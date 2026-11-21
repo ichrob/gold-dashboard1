@@ -34,9 +34,9 @@ internal object QuoteLayout {
         var invalidLabelledLeverage = false
         // DEGIRO may show BAR/BP/Bv on an SG Mini-Future header without LV.
         // LV is optional, but NEVER inferred from the price/KO/graph.
-        val pattern = Regex("(?i)\\bBAR\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+BP\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+Bv\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?:\\s+[0-9]{2}/[0-9]{2}/20[0-9]{2})?(?![0-9A-Za-z.,])")
-        val leverageSuffix = Regex("(?i)^\\s+LV\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
-        val leverageMarker = Regex("(?i)^\\s+LV\\b")
+        val pattern = Regex("(?i)\\b(?:BAR|Barriere|KO[-\\s]?(?:Schwelle|Level))\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:BP|Basispreis|Strike)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:Bv|Bezugsverh(?:ältnis|aeltnis)|Ratio)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?:\\s+[0-9]{2}/[0-9]{2}/20[0-9]{2})?(?![0-9A-Za-z.,])")
+        val leverageSuffix = Regex("(?i)^\\s+(?:LV|Hebel|Leverage)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
+        val leverageMarker = Regex("(?i)^\\s+(?:LV|Hebel|Leverage)\\b")
         for (title in titles) {
             // The SG title, BAR/BP/Bv and explicit LV can be separate Samsung
             // accessibility nodes spread across several visual rows.
@@ -61,7 +61,7 @@ internal object QuoteLayout {
         // BNP uses different literal labels. Preserve SL/STR and explicit LV;
         // R is not silently converted to the SG Bv notation or an inferred leverage.
         val bnpTitles = lines.filter { Regex("(?i)^BNP\\s+GOLD\\s+(?:Mini|Unlimited)\\s+(?:Long|Short)\\b").containsMatchIn(it.text.trim()) }
-        val bnp = Regex("(?i)\\bSL\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+STR\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+R\\s+[0-9]{1,5}(?:[.,][0-9]{1,4})?(?![0-9A-Za-z.,])")
+        val bnp = Regex("(?i)\\b(?:SL|Stop[-\\s]?Loss(?:[-\\s]?(?:Level|Niveau))?)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:STR|Strike|Basispreis)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:R|Ratio|Bezugsverh(?:ältnis|aeltnis))\\s+[0-9]{1,5}(?:[.,][0-9]{1,4})?(?![0-9A-Za-z.,])")
         for (title in bnpTitles) {
             val text = lines.filter { it.top >= title.top && it.top <= title.bottom + max(90, title.height * 3) }
                 .sortedWith(compareBy(Line::top, Line::left)).joinToString(" ") { it.text }
@@ -69,7 +69,7 @@ internal object QuoteLayout {
                 val numbers = match.groupValues.drop(1).map { it.replace('.', ',') }
                 if (numbers.any { (it.replace(',', '.').toDoubleOrNull() ?: 0.0) <= 0 }) continue
                 val fields = listOf("KO-Schwelle", "Basispreis").zip(numbers).toMap().toMutableMap()
-                val leverage = Regex("(?i)^\\s+LV\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
+                val leverage = Regex("(?i)^\\s+(?:LV|Hebel|Leverage)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
                     .find(text.substring(match.range.last + 1))?.groupValues?.get(1)
                 if (leverage != null && (leverage.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0)
                     fields["Hebel"] = leverage.replace('.', ',')
