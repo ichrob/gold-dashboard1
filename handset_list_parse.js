@@ -16,6 +16,10 @@ function normalizeLayout(text){
   .replace(/Warrant(?=Open|Call|Put)/g,'Warrant ')
   .replace(/Future(?=Faktor)/g,'Future ')
   .replace(/Faktor(?=Long|Short)/g,'Faktor ')
+  // Restore only label boundaries sometimes joined by handset/native OCR.
+  // This never modifies an ISIN, price, ratio, or source image.
+  .replace(/Constant(?=Leverage)/gi,'Constant ')
+  .replace(/Leverage(?=Long|Short)/gi,'Leverage ')
   .replace(/Turbo(?=BEST|Unlimited)/g,'Turbo ')
   .replace(/BEST(?=Open)/g,'BEST ')
   .replace(/Open-End(?=Call|Put)/g,'Open-End ')
