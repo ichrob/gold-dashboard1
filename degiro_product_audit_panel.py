@@ -23,6 +23,13 @@ PANEL = r'''<section id="bobProductAudit" class="card">
 <p class="small">Historische App-Anzeigen, ausdrücklich ungeprüft. Keine aktuellen Handelskurse, kein DEGIRO-Ordernachweis und keine Handelsfreigabe.</p>
 <div id="bobHandyReadEvidenceItems" role="status"></div>
 </section>
+<section id="bobDegiroExecutionResearch" class="card">
+<details>
+<summary>DEGIRO · zusätzliche Handelsplatz- und Ausführungsprüfungen</summary>
+<p class="small">Nur originale Beobachtungen. Gleiche ISIN auf mehreren Handelsplätzen ist nicht automatisch ein anderes Produkt. Stop-Auslösung ist keine Ausführung. Keine neuen Datenquellen, Orders oder Handelsfreigaben.</p>
+<div id="bobDegiroExecutionResearchItems" role="status"></div>
+</details>
+</section>
 <section id="bobProductAuditProblem" class="card">
 <h3>Produktprobleme · KI-Hilfe</h3>
 <p id="bobProductAuditProblemCount"></p>
@@ -198,6 +205,8 @@ PANEL = r'''<section id="bobProductAudit" class="card">
   else if(byId('bob-view-products')&&audit)byId('bob-view-products').append(audit);
   const handset=byId('bobHandyReadEvidence');
   if(audit&&handset)audit.after(handset);
+  const execution=byId('bobDegiroExecutionResearch');
+  if(handset&&execution)handset.after(execution);
   const problems=byId('bob-view-problems');
   if(problems)problems.append(byId('bobProductAuditProblem'));
   else {const main=document.querySelector('main');if(main)main.append(byId('bobProductAuditProblem'));}
@@ -214,6 +223,26 @@ PANEL = r'''<section id="bobProductAudit" class="card">
   const good=r.status==='ok',rawItems=Array.isArray(r.items)?r.items:[],
    items=activeProducts(rawItems),factorCount=rawItems.length-items.length,
    incomplete=Number.isInteger(r.incomplete)?r.incomplete:null;
+  const execution=byId('bobDegiroExecutionResearchItems');
+  if(execution){
+   execution.replaceChildren();
+   if(!good){
+    const note=document.createElement('p');note.className='small';
+    note.textContent='Kein aktueller Produktbericht: Ausführungsinformationen nicht bestätigt.';
+    execution.append(note);
+   }else for(const item of items){
+    const research=item.executionResearch||{},listing=research.listing||{},
+     account=research.accountCategory||{},settlement=research.knockoutSettlement||{};
+    const row=document.createElement('p');row.className='small';
+    const venueNames=Array.isArray(listing.venues)?listing.venues.slice(0,4).map(safe):[];
+    row.textContent=safe(item.isin)+' · Handelsplätze: '+(venueNames.length?venueNames.join(' / '):'nicht bestätigt')+
+     (listing.preferredVenue?' · bevorzugt (belegt): '+safe(listing.preferredVenue):' · bevorzugter Platz nicht belegt')+
+     ' · Konto: '+safe(account.state||'unbekannt')+
+     (item.state==='terminated'?' · KO-Abrechnung: '+safe(settlement.state||'unbekannt'):'')+
+     ' · Orderregeln/Stop-Ausführung: nur mit Originalnachweisen prüfbar; keine Handelsfreigabe.';
+    execution.append(row);
+   }
+  }
   const handset=byId('bobHandyReadEvidenceItems');
   if(handset){
    const oldOpen=new Map([...handset.querySelectorAll('details[data-isin]')].map(x=>[x.dataset.isin,x.open]));
