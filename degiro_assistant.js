@@ -4645,10 +4645,19 @@ function parseDegiroListRow(raw){
   return m.length===1?Number(m[0][1].replace(',','.')):null;
  };
  const directions=[...new Set((title.match(/\b(?:Long|Short|Call|Put)\b/gi)||[]).map(x=>/long|call/i.test(x)?'LONG':'SHORT'))];
- const ratioDivisor=get('Bv|R'),ko=get('BAR|SL'),strike=get('BP|STR'),leverage=get('LV');
+ const issuer=/^SG\b/i.test(title)?'SG':'BNP';
+ // Product-title-only aliases: BP/STR denote strike; BAR/SL denote
+ // barrier. Bv/R are ratio DENOMINATORS, never measured leverage.
+ // Unknown text, duplicate labels and any conflicting original fields fail.
+ const sg=issuer==='SG';
+ const ratioDivisor=sg?get('Bv|Bezugsverh(?:ältnis|aeltnis)|Ratio'):
+                       get('R|Ratio|Bezugsverh(?:ältnis|aeltnis)');
+ const ko=sg?get('BAR|Barriere|KO[-\\s]?(?:Schwelle|Level)'):
+             get('SL|Stop[-\\s]?Loss(?:[-\\s]?(?:Level|Niveau))?|KO[-\\s]?(?:Schwelle|Level)');
+ const strike=sg?get('BP|Basispreis|Strike'):get('STR|Strike|Basispreis');
+ const leverage=get('LV|Leverage|Hebel');
  const maturity=(title.match(/\b\d{2}\/\d{2}\/\d{4}\b/)||[])[0]||(/Open[ -]?End/i.test(title)?'Open End':null);
  const venue=venues.length===1?venues[0][1].replace(/\s+/g,' '):null,currency=venues.length===1?venues[0][2].toUpperCase():null;
- const issuer=/^SG\b/i.test(title)?'SG':'BNP';
  const consistentVenue=issuer==='SG'?/^Soci[eé]t[eé]/i.test(venue||''):/^BNP/i.test(venue||'');
  return {isin:identity.isin,originalIsin:identity.originalIsin,identityCorrection:identity.identityCorrection||'',
   name:title,direction:directions.length===1?directions[0]:'',ko:ko??'',leverage:leverage??'',price:'',spread:'',
