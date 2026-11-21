@@ -203,13 +203,19 @@ def order_lifecycle(*, order_id, requested_quantity, events):
             if not isinstance(fid, str) or not fid or amount is None or amount != amount.to_integral_value():
                 conflict = True
                 continue
-            if fid in fills and fills[fid] != amount:
+            if fid in fills and fills[fid][0] != amount:
                 conflict = True
+            elif fid in fills:
+                # An identical official receipt upgrades a previously reviewed
+                # screenshot without double-counting the same fill.
+                if event["sourceKind"] == "broker-execution-receipt":
+                    fills[fid] = (amount, True)
             else:
-                fills[fid] = amount
+                fills[fid] = (amount, event["sourceKind"] == "broker-execution-receipt")
         elif kind in ("OPEN", "PARTIAL", "FILLED", "REJECTED", "CANCELLED", "EXPIRED"):
             status = kind
-    filled = sum(fills.values(), Decimal(0))
+    filled = sum((value[0] for value in fills.values()), Decimal(0))
+    official = bool(fills) and all(value[1] for value in fills.values())
     if filled > quantity:
         conflict = True
     if status == "FILLED" and filled != quantity:
@@ -219,12 +225,12 @@ def order_lifecycle(*, order_id, requested_quantity, events):
     if conflict:
         return dict(base, state="EVIDENCE_CONFLICT")
     remaining = quantity-filled
-    state = ("FILLED" if filled == quantity else
+    state = (("FILLED" if official else "FULLY_OBSERVED_NOT_CONFIRMED") if filled == quantity else
              "PARTIAL_TERMINAL" if filled and status in TERMINAL else
              "PARTIAL_OPEN_OR_UNKNOWN" if filled else
              status if status else "UNVERIFIED")
     return dict(base, state=state, filledQuantity=int(filled),
-                remainingQuantity=int(remaining), executionConfirmed=bool(filled),
+                remainingQuantity=int(remaining), executionConfirmed=bool(filled) and official,
                 fullyFilled=filled==quantity, brokerOrderSubmitted=status is not None or bool(filled))
 
 
