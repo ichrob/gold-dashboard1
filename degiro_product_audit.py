@@ -6,6 +6,7 @@ All per-ISIN details stay in the authenticated private database/API.
 """
 import json
 import math
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -304,7 +305,20 @@ def _shared_leverage(quote, isin, now_ms):
             "kind": "shared-issuer-observation", "researchOnly": True}
 
 
-def examine(product, quote, now_ms, list_uploaded_at=None):
+def _confirmed_constant_leverage_label(product):
+    """Use only the exact current DEGIRO source-row identity and title.
+
+    Caller must independently establish a successfully synced original list;
+    this is never issuer verification or proof of a tradable KO product.
+    """
+    return (isinstance(product, dict)
+            and product.get("isin") == "DE000PK778A1"
+            and (product.get("productDirection") or product.get("direction")) == "SHORT"
+            and re.search(r"\bconstant\s+leverage\b",
+                          str(product.get("name") or ""), re.I) is not None)
+
+
+def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor=False):
     """Return diagnostic evidence, not a new eligibility verdict."""
     isin = str(product.get("isin") or "").upper()
     direction = product.get("productDirection") or product.get("direction")
@@ -336,11 +350,15 @@ def examine(product, quote, now_ms, list_uploaded_at=None):
     # BNP's official product details: derivate.bnpparibas.com/product-details/DE000PU0D101/
     # This is identity/type evidence ONLY, never a fresh bid/ask or KO record.
     official_factor = isin == 'DE000PU0D101'
-    if (verified and 'FACTOR' in (metadata.get('type'), metadata.get('productType'))) or official_factor:
+    list_factor = (confirmed_list_factor is True
+                   and _confirmed_constant_leverage_label(product))
+    issuer_factor = verified and 'FACTOR' in (metadata.get('type'), metadata.get('productType'))
+    if issuer_factor or official_factor or list_factor:
         return dict(isin=isin, direction=direction, state='excluded-factor', excluded=True,
             missing=['factor'], messages=[CODES['factor']],
             source=('BNP Paribas · offizieller Faktor-15-Produktnachweis' if official_factor
-                    else str(quote.get('source') or 'Emittent')[:80]),
+                    else 'DEGIRO-Goldliste · Constant Leverage (Originalzeile)'
+                    if list_factor else str(quote.get('source') or 'Emittent')[:80]),
             sourceStatusEvidence=dict(issuerVerified=verified, issuerProductType='FACTOR',
                 issuerStatus=metadata.get('status'),
                 officialReference=('https://derivate.bnpparibas.com/product-details/DE000PU0D101/'
@@ -350,6 +368,7 @@ def examine(product, quote, now_ms, list_uploaded_at=None):
             leverageObservation=None, sourceObservations=[],
             dataQuoteSource=None, dataQuoteKind=None,
             identityEvidence=('public-issuer-factor-exclusion' if official_factor and not verified
+                              else 'list-confirmed-factor-exclusion' if list_factor and not verified
                               else 'issuer-confirmed-excluded'),
             tradeApproved=False, degiroVerified=False,
             autoRecovery='Faktorprodukt ausgeschlossen; keine laufenden Kurs-, Hebel- oder KO-Nachweise erforderlich.')
@@ -703,7 +722,8 @@ def build(feed, quotes, now_ms=None, previous=None):
             continue
         isin = str(product.get("isin") or "").upper()
         quote = quotes.get(isin)
-        item = examine(product, quote, now_ms, generation)
+        item = examine(product, quote, now_ms, generation,
+                       confirmed_list_factor=_confirmed_constant_leverage_label(product))
         before = old.get(isin, {})
         _retain_verified_terminal(item, before, quote)
         _retain_recent_issuer_leverage(item, quote, before, now_ms)
@@ -781,18 +801,26 @@ def store(conn, feed, quotes, now_ms):
 
 
 
-def research_compatibility_view(stored, now_ms):
+def research_compatibility_view(stored, now_ms, listed_products=()):
     """View old audit rows under the current research rules, without re-dating.
 
     Source-backed bid/ask/KO timestamps, database records and the original audit
     completion timestamp are immutable. An older venue *research blocker* is
     removed from this read-only display only; this grants no broker execution.
-    The one exact BNP future-factor ISIN is excluded using official public
-    product identity, never an assumed issuer price or synthetic KO barrier.
+    The official BNP factor retains its issuer identity proof. The second
+    Constant Leverage screenshot type is projected only when the exact
+    original same-generation DEGIRO list row is present. No quote clock,
+    KO term or trade permission is invented.
     """
     if not isinstance(stored, dict) or not isinstance(stored.get("items"), list):
         return stored
     changed = False
+    # Supplied only by read() after strict listUploadedAt generation equality.
+    # An older list, a stale external title or an unmatched ISIN grants nothing.
+    list_factors = {
+        p["isin"]: p for p in listed_products
+        if _confirmed_constant_leverage_label(p)
+    }
     output = []
     for raw in stored["items"]:
         if not isinstance(raw, dict):
@@ -800,11 +828,13 @@ def research_compatibility_view(stored, now_ms):
             continue
         isin = raw.get("isin")
         missing = raw.get("missing")
-        if isin == "DE000PU0D101" and raw.get("state") != "excluded-factor":
+        if (isin == "DE000PU0D101" or isin in list_factors) and raw.get("state") != "excluded-factor":
             # This is a type/exclusion projection, NOT a newly observed issuer
             # quote, original proof clock or evidence of account tradability.
-            factor = examine({"isin":isin,"productDirection":raw.get("direction")},
-                             {}, now_ms)
+            source_row = list_factors.get(isin) or {
+                "isin":isin, "productDirection":raw.get("direction")}
+            factor = examine(source_row, {}, now_ms,
+                             confirmed_list_factor=isin in list_factors)
             factor["originalAuditState"] = raw.get("state")
             factor["originalAuditCheckedAt"] = stored.get("lastCheckedAt")
             factor["needsKiHelp"] = False
@@ -868,7 +898,7 @@ def research_compatibility_view(stored, now_ms):
                                  if isinstance(x,dict))
     view["excluded"] = sum(x.get("state")=="excluded-factor" for x in output
                            if isinstance(x,dict))
-    view["researchCompatibilityView"] = "venue-optional-and-factor-excluded-v1"
+    view["researchCompatibilityView"] = "venue-optional-and-factor-excluded-v2"
     view["underlyingAuditUnchanged"] = True
     return view
 
@@ -886,7 +916,8 @@ def read(conn, now_ms=None):
                 "lastCheckedAt":None,"listUploadedAt":generation,
                 "incomplete":None,"needsHelp":None, "items":[],
                 "readOnly":True,"degiroConnected":False}
-    report = research_compatibility_view(dict(row[0]), now_ms)
+    report = research_compatibility_view(
+        dict(row[0]), now_ms, listed_products=feed[0].get("products") or [])
     # Handset data is an independent, historical, non-trading display layer.
     # NEVER overwrite issuer quotes, audit missing-codes, or trade approval.
     try:
