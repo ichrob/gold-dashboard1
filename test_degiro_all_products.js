@@ -66,6 +66,23 @@ const activeNine=combined.combine(null,sourceTen,
 assert.equal(activeNine.length,9,'Ten original entries minus one excluded factor = nine active KO products');
 assert(activeNine.every(x=>x.isin!==factorIsin));
 assert(activeNine.every(x=>x.rankingEligible===false),'A display-count change must not grant broker execution');
+const secondFactorIsin='DE000PK778A1';
+assert.equal(combined.validIsin(secondFactorIsin),true);
+const screenshotTen=[
+ ...ids.slice(0,8).map(isin=>({isin,name:'Gold Turbo '+isin})),
+ {isin:factorIsin,name:'BNP GOLD Faktor 15 Long'},
+ {isin:secondFactorIsin,name:'BNP GOLD Constant Leverage short'}
+];
+assert.equal(screenshotTen.length,10);
+const activeEight=combined.combine(null,screenshotTen,
+ {status:'ok',items:screenshotTen.map(p=>({
+  isin:p.isin,state:[factorIsin,secondFactorIsin].includes(p.isin)?
+   'excluded-factor':'analysis-evidence-complete'
+ }))},[],Date.now());
+assert.equal(activeEight.length,8,'Two screenshot-proven factor rows leave exactly eight KO candidates');
+assert(activeEight.every(x=>![factorIsin,secondFactorIsin].includes(x.isin)));
+assert(activeEight.every(x=>x.rankingEligible===false));
+
 
 assert.equal(combined.factorExcluded({isin:factorIsin,state:'excluded-factor'}),true);
 const hiddenFactor=combined.combine(null,[{isin:factorIsin,name:'BNP Faktor 15',direction:'LONG'}],

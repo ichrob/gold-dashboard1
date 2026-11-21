@@ -73,6 +73,27 @@ class ProvisionalIsinReadPolicyTest {
             source,batch,"a".repeat(32),"read-failed","MemoryError",4,false))
     }
 
+    @Test fun twoScreenshotFactorTypesRemainOriginalButAreNotLocallyResearched() {
+        // Two Nov 21 screenshot identities are real list rows, not KO products.
+        // Never tamper with the original ten-row server evidence gate.
+        val faktor="DE000PU0D101"
+        val constant="DE000PK778A1"
+        assertTrue(SeriesEvidence.validIsin(faktor))
+        assertTrue(SeriesEvidence.validIsin(constant))
+        val source=listOf(local[0],faktor,local[1],local[2],constant)+local.drop(3).take(5)
+        assertEquals(10,source.size)
+        assertEquals(local.take(8),decision(ids=source,images=4))
+        assertEquals(local.take(8),decision(ids=source,images=3))
+        assertNull(decision(ids=listOf(faktor,constant)))
+        assertNull(decision(ids=listOf(constant)))
+        assertNull(decision(ids=source.dropLast(1)+faktor))
+        val batch="b".repeat(32)
+        assertEquals(local.take(8),ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,batch,"read-failed","MemoryError",4,false))
+        assertNull(ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,"c".repeat(32),"read-failed","MemoryError",4,false))
+    }
+
     @Test fun memoryExhaustionAllowsOnlyFreshBatchTenLocallyObservedIdentityReads() {
         val batch="a".repeat(32)
         fun memory(

@@ -7,11 +7,11 @@ package ch.bob.degirocompanion
  * This does not validate a list, price, venue, KO threshold or trade; it never
  * uploads this unconfirmed list as a signed broker source. */
 internal object ProvisionalIsinReadPolicy {
-    // Independently proven from the original DEGIRO Gold list: BNP Faktor 15.
-    // The original list keeps all TEN source rows for the strict server
-    // receipt; this exclusion affects ONLY owner-started local read-only
-    // follow-up from a rejected 9/10 list, never the stored evidence.
-    private val excludedFactorIsins = setOf("DE000PU0D101")
+    // The Nov 21 DEGIRO screenshots show TWO non-KO Gold factors:
+    // BNP Faktor 15 and BNP Constant Leverage short. Preserve both
+    // among the TEN original source rows for server verification.
+    // Exclude them only from owner-started, research-only ISIN follow-up.
+    private val excludedFactorIsins = setOf("DE000PU0D101", "DE000PK778A1")
 
     private fun activeLocalResearch(local: List<String>): List<String>? =
         local.filterNot { it in excludedFactorIsins }.takeIf { it.isNotEmpty() }
