@@ -15,9 +15,9 @@ internal object QuoteLayout {
         val height: Int get() = max(1, bottom - top)
     }
 
-    private val label = Regex("^(Geld|Brief|Zuletzt)\\s*[:：]?$", RegexOption.IGNORE_CASE)
-    private val numeric = Regex("^\\s*(?:€\\s*|EUR\\s*)?([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*€|\\s*EUR)?\\s*$", RegexOption.IGNORE_CASE)
-    private val inline = Regex("^(Geld|Brief|Zuletzt)\\s*[:：]?\\s*(?:€\\s*|EUR\\s*)?([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*€|\\s*EUR)?\\s*$", RegexOption.IGNORE_CASE)
+    private val label = Regex("^(" + DegiroVocabulary.QUOTE_TOKEN + ")\\s*[:：]?$", RegexOption.IGNORE_CASE)
+    private val numeric = Regex("^\\s*(?:(?:€|EUR|CHF)\\s*)?([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*(?:€|EUR|CHF))?\\s*$", RegexOption.IGNORE_CASE)
+    private val inline = Regex("^(" + DegiroVocabulary.QUOTE_TOKEN + ")\\s*[:：]?\\s*(?:(?:€|EUR|CHF)\\s*)?([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*(?:€|EUR|CHF))?\\s*$", RegexOption.IGNORE_CASE)
     private val venue = Regex("(?i)\\b((?:SOCI[EÉ]T[EÉ]\\s+G[EÉ]N[EÉ]RALE|[A-ZÀ-ÿ]{2,18})\\s+(?:OTC|DOT))\\b")
     private val date = Regex("^(\\d{2}/\\d{2}/20\\d{2}\\s+\\d{2}:\\d{2})$")
     private val heading = Regex("^(?:Handelsplatz|Börse|Venue)\\s*[:：]?\\s*(.*)$", RegexOption.IGNORE_CASE)
@@ -34,9 +34,9 @@ internal object QuoteLayout {
         var invalidLabelledLeverage = false
         // DEGIRO may show BAR/BP/Bv on an SG Mini-Future header without LV.
         // LV is optional, but NEVER inferred from the price/KO/graph.
-        val pattern = Regex("(?i)\\bBAR\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+BP\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+Bv\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?:\\s+[0-9]{2}/[0-9]{2}/20[0-9]{2})?(?![0-9A-Za-z.,])")
-        val leverageSuffix = Regex("(?i)^\\s+LV\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
-        val leverageMarker = Regex("(?i)^\\s+LV\\b")
+        val pattern = Regex("(?i)\\b(?:BAR|Barriere|KO[-\\s]?(?:Schwelle|Level))\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:BP|Basispreis|Strike)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:Bv|Bezugsverh(?:ältnis|aeltnis)|Ratio)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?:\\s+[0-9]{2}/[0-9]{2}/20[0-9]{2})?(?![0-9A-Za-z.,])")
+        val leverageSuffix = Regex("(?i)^\\s+(?:LV|Hebel|Leverage)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
+        val leverageMarker = Regex("(?i)^\\s+(?:LV|Hebel|Leverage)\\b")
         for (title in titles) {
             // The SG title, BAR/BP/Bv and explicit LV can be separate Samsung
             // accessibility nodes spread across several visual rows.
@@ -61,7 +61,7 @@ internal object QuoteLayout {
         // BNP uses different literal labels. Preserve SL/STR and explicit LV;
         // R is not silently converted to the SG Bv notation or an inferred leverage.
         val bnpTitles = lines.filter { Regex("(?i)^BNP\\s+GOLD\\s+(?:Mini|Unlimited)\\s+(?:Long|Short)\\b").containsMatchIn(it.text.trim()) }
-        val bnp = Regex("(?i)\\bSL\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+STR\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+R\\s+[0-9]{1,5}(?:[.,][0-9]{1,4})?(?![0-9A-Za-z.,])")
+        val bnp = Regex("(?i)\\b(?:SL|Stop[-\\s]?Loss(?:[-\\s]?(?:Level|Niveau))?)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:STR|Strike|Basispreis)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)\\s+(?:R|Ratio|Bezugsverh(?:ältnis|aeltnis))\\s+[0-9]{1,5}(?:[.,][0-9]{1,4})?(?![0-9A-Za-z.,])")
         for (title in bnpTitles) {
             val text = lines.filter { it.top >= title.top && it.top <= title.bottom + max(90, title.height * 3) }
                 .sortedWith(compareBy(Line::top, Line::left)).joinToString(" ") { it.text }
@@ -69,7 +69,7 @@ internal object QuoteLayout {
                 val numbers = match.groupValues.drop(1).map { it.replace('.', ',') }
                 if (numbers.any { (it.replace(',', '.').toDoubleOrNull() ?: 0.0) <= 0 }) continue
                 val fields = listOf("KO-Schwelle", "Basispreis").zip(numbers).toMap().toMutableMap()
-                val leverage = Regex("(?i)^\\s+LV\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
+                val leverage = Regex("(?i)^\\s+(?:LV|Hebel|Leverage)\\s+([0-9]{1,5}(?:[.,][0-9]{1,4})?)(?![0-9A-Za-z.,])")
                     .find(text.substring(match.range.last + 1))?.groupValues?.get(1)
                 if (leverage != null && (leverage.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0)
                     fields["Hebel"] = leverage.replace('.', ',')
@@ -95,17 +95,17 @@ internal object QuoteLayout {
             val distinct = candidates.distinct()
             if (distinct.size == 1) results[field] = distinct.single()
         }
-        val fullRow = Regex("(?i)^(?:(?:Geld|Brief|Zuletzt)\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*(?:[0-9]{1,5}[,.][0-9]{2,4}|[—–-])(?:\\s*(?:€|EUR|CHF))?\\s*)+(?:[0-9]{2}/[0-9]{2}/20[0-9]{2}\\s+[0-9]{2}:[0-9]{2})?$")
-        val rowField = Regex("(?i)(Geld|Brief|Zuletzt)\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*(?:€|EUR|CHF))?")
+        val fullRow = Regex("(?i)^(?:" + DegiroVocabulary.QUOTE_TOKEN + "\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*(?:[0-9]{1,5}[,.][0-9]{2,4}|[—–-])(?:\\s*(?:€|EUR|CHF))?\\s*)+(?:[0-9]{2}/[0-9]{2}/20[0-9]{2}\\s+[0-9]{2}:[0-9]{2})?$")
+        val rowField = Regex("(?i)(" + DegiroVocabulary.QUOTE_TOKEN + ")\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*(?:€|EUR|CHF))?")
         val inlineTimes = mutableListOf<String>()
         val expanded = lines.flatMap { line ->
             val texts = line.text.lineSequence().map { it.trim() }.toList()
             val rows = texts.filter { fullRow.matches(it) }
             if (rows.isEmpty()) listOf(line) else listOf(line) + rows.flatMap { row ->
-                if (row.startsWith("Zuletzt", true))
+                if (DegiroVocabulary.quoteLabel(rowField.find(row)?.groupValues?.get(1).orEmpty())=="Zuletzt")
                     Regex("[0-9]{2}/[0-9]{2}/20[0-9]{2}\\s+[0-9]{2}:[0-9]{2}$").find(row)?.let { inlineTimes += it.value }
                 rowField.findAll(row).map { match ->
-                    line.copy(text = match.groupValues[1] + " " + match.groupValues[2])
+                    line.copy(text = DegiroVocabulary.quoteLabel(match.groupValues[1]).orEmpty() + " " + match.groupValues[2])
                 }.toList()
             }
         }
@@ -115,12 +115,12 @@ internal object QuoteLayout {
             for (line in sorted) {
                 val text = line.text.trim()
                 val oneLine = inline.matchEntire(text)
-                if (oneLine != null && oneLine.groupValues[1].equals(field, ignoreCase = true)) {
-                    found += oneLine.groupValues[2].replace('.', ',')
+                if (oneLine != null && DegiroVocabulary.quoteLabel(oneLine.groupValues[1]) == field) {
+                    DegiroVocabulary.displayedDecimal(oneLine.groupValues[2])?.let { found += it }
                     continue
                 }
                 val labelMatch = label.matchEntire(text)
-                if (labelMatch == null || !labelMatch.groupValues[1].equals(field, ignoreCase = true)) continue
+                if (labelMatch == null || DegiroVocabulary.quoteLabel(labelMatch.groupValues[1]) != field) continue
                 val nearby = sorted.filter { candidate ->
                     candidate !== line &&
                     candidate.left >= line.right &&
@@ -135,7 +135,8 @@ internal object QuoteLayout {
                     (label.matches(other.text.trim()) || heading.matches(other.text.trim()))
                 }.minByOrNull { it.left }
                 val value = nearby.firstOrNull { nextLabel == null || it.left < nextLabel.left }
-                if (value != null) found += numeric.matchEntire(value.text.trim())!!.groupValues[1].replace('.', ',')
+                if (value != null) DegiroVocabulary.displayedDecimal(
+                    numeric.matchEntire(value.text.trim())!!.groupValues[1])?.let { found += it }
             }
             addIfUnique(field, found)
         }
@@ -196,7 +197,7 @@ internal object QuoteLayout {
         val dateFragment=Regex("^(?:0[1-9]|[12][0-9]|3[01])/(?:0[1-9]|1[0-2])/20[0-9]{2}$")
         val timeFragment=Regex("^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
         for (line in sorted) {
-            if (label.matchEntire(line.text.trim())?.groupValues?.get(1)?.equals("Zuletzt", true) != true) continue
+            if (DegiroVocabulary.quoteLabel(label.matchEntire(line.text.trim())?.groupValues?.get(1).orEmpty()) != "Zuletzt") continue
             val sameRow=sorted.filter { other ->
                 other.left > line.right &&
                 abs(other.centerY-line.centerY) <= max(16,line.height)
@@ -213,6 +214,8 @@ internal object QuoteLayout {
         // Product leverage can appear as a separate, explicitly labelled
         // field rather than "LV" in a compact title. Never use an unlabelled
         // chart/account number; never interpret prices or volumes as leverage.
+        // A bare LV label is ONLY valid in the recognized product title above.
+        // A chart/account number next to an isolated LV is not product leverage.
         val leverageLabel=Regex("(?i)^(Hebel|Leverage)\\s*[:：]?$")
         val leverageInline=Regex("(?i)^(?:Hebel|Leverage)\\s*[:：]?\\s*(?:x\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*x?$")
         val leverageNumber=Regex("(?i)^\\s*(?:x\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*x?\\s*$")
