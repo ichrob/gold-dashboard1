@@ -214,8 +214,10 @@ internal object QuoteLayout {
         // Product leverage can appear as a separate, explicitly labelled
         // field rather than "LV" in a compact title. Never use an unlabelled
         // chart/account number; never interpret prices or volumes as leverage.
-        val leverageLabel=Regex("(?i)^(LV|Hebel|Leverage)\\s*[:：]?$")
-        val leverageInline=Regex("(?i)^(?:LV|Hebel|Leverage)\\s*[:：]?\\s*(?:x\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*x?$")
+        // A bare LV label is ONLY valid in the recognized product title above.
+        // A chart/account number next to an isolated LV is not product leverage.
+        val leverageLabel=Regex("(?i)^(Hebel|Leverage)\\s*[:：]?$")
+        val leverageInline=Regex("(?i)^(?:Hebel|Leverage)\\s*[:：]?\\s*(?:x\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*x?$")
         val leverageNumber=Regex("(?i)^\\s*(?:x\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*x?\\s*$")
         val observedLeverage=mutableListOf<String>()
         for (line in sorted) {
