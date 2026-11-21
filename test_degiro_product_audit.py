@@ -434,6 +434,53 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item["degiroVerified"])
         self.assertFalse(item["tradeApproved"])
 
+    def test_synced_ten_row_list_restores_only_list_identity_in_readonly_view(self):
+        # All identities originate in the same confirmed ten-product DEGIRO
+        # original batch. Older audit projections may still say list-identity
+        # missing for rows originally parsed from server OCR instead of app text.
+        ids = [
+            "DE000FB084D1", "DE000PU0D101", "DE000PJ74D83",
+            "DE000FH0S6S7", "DE000PK778A1", "DE000FB1FU59",
+            "DE000SX7PE74", "DE000PJ77NE7", "DE000FG0SGZ2",
+            "DE000SJ4GZ72"
+        ]
+        self.assertTrue(all(audit.valid_isin(i) for i in ids))
+        products=[dict(isin=i,productDirection="SHORT") for i in ids]
+        original = dict(status="ok", lastCheckedAt=iso(NOW),
+            listUploadedAt=GEN, incomplete=1, needsHelp=1, readOnly=True,
+            items=[dict(isin="DE000FG0SGZ2",direction="LONG",
+                state="incomplete",identityEvidence="missing",
+                missing=["list-identity","identity","quote","quote-time"],
+                messages=[audit.CODES[c] for c in
+                    ["list-identity","identity","quote","quote-time"]],
+                missingChecks={"list-identity":5,"identity":5,"quote":3},
+                missingSince={"list-identity":iso(NOW-5000),"identity":iso(NOW-5000)},
+                quoteSourceAt=None, leverageSourceAt=None,
+                tradeApproved=False,degiroVerified=False)])
+        from copy import deepcopy
+        frozen=deepcopy(original)
+        report=audit.research_compatibility_view(original,NOW,listed_products=products)
+        row=report["items"][0]
+        self.assertNotIn("list-identity",row["missing"])
+        self.assertEqual(row["missing"],["identity","quote","quote-time"])
+        self.assertEqual(row["identityEvidence"],"list-confirmed")
+        self.assertNotIn("list-identity",row["missingChecks"])
+        self.assertNotIn("list-identity",row["missingSince"])
+        self.assertEqual(row["quoteSourceAt"],None)
+        self.assertEqual(row["leverageSourceAt"],None)
+        self.assertFalse(row["tradeApproved"])
+        self.assertFalse(row["degiroVerified"])
+        self.assertEqual(report["lastCheckedAt"],original["lastCheckedAt"])
+        self.assertEqual(original,frozen)
+        for invalid in [products[:9],products+[products[0]],
+                        products[:9]+[dict(products[0])],
+                        products[:9]+[dict(isin="NOT-ISIN")]]:
+            result=audit.research_compatibility_view(original,NOW,listed_products=invalid)
+            self.assertIn("list-identity",result["items"][0]["missing"],
+                "Invalid/partial/duplicate sources cannot prove list identity")
+        no_source=audit.research_compatibility_view(original,NOW)
+        self.assertIn("list-identity",no_source["items"][0]["missing"])
+
     def test_constant_leverage_source_row_only_in_fresh_confirmed_list(self):
         # Exact current signed 10/10 source row: classification, not a quote.
         product = dict(isin="DE000PK778A1", name=(
