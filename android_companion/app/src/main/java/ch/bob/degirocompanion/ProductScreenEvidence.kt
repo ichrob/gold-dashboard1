@@ -25,7 +25,7 @@ internal object ProductScreenEvidence {
         val currencyPattern = Regex("\\b(EUR|CHF)\\b|€")
         fun currencies(value: String) = currencyPattern.findAll(value.uppercase())
             .map { if (it.value == "€") "EUR" else it.value }.distinct().toList()
-        val labels = lines.filter { Regex("(?i)^(Geld|Brief|Zuletzt)\\s*[:：]?$").matches(it.text.trim()) }
+        val labels = lines.filter { DegiroVocabulary.quoteLabel(it.text)!=null }
         // Currency must belong to a labelled quote, not the account balance above it.
         val quoteCurrencies = lines.flatMap { line ->
             val units = currencies(line.text)
@@ -74,9 +74,14 @@ internal object ProductScreenEvidence {
         // Require both labelled cells on this exact product's Kursdaten screen.
         fun emptyCell(label: String): Boolean {
             val empty = Regex("(?iu)^(?:(?:CHF|EUR|€)\\s*)?[—–-]$")
-            val inline = Regex("(?iu)^$label\\s*[:：]?\\s*(?:(?:CHF|EUR|€)\\s*)?[—–-]$")
-            return lines.any { inline.matches(it.text.trim()) } || lines.any { key ->
-                key.text.trim() == label && lines.any { value ->
+            val inline = Regex("(?iu)^(" + DegiroVocabulary.QUOTE_TOKEN +
+                ")\\s*[:：]?\\s*(?:(?:CHF|EUR|€)\\s*)?[—–-]$")
+            return lines.any { line ->
+                inline.matchEntire(line.text.trim())?.let {
+                    DegiroVocabulary.quoteLabel(it.groupValues[1]) == label
+                } == true
+            } || lines.any { key ->
+                DegiroVocabulary.quoteLabel(key.text.trim()) == label && lines.any { value ->
                     value.left >= key.right && value.left - key.right <= 540 &&
                     kotlin.math.abs(value.centerY - key.centerY) <= kotlin.math.max(16, key.height) &&
                     empty.matches(value.text.trim())
