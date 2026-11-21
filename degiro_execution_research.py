@@ -268,7 +268,7 @@ def knockout_settlement(*, issuer_terminated=False, knockout_at=None,
     return dict(base, state=state, approximateReviewDate=True)
 
 
-def account_product_permissions(*, product_group, observation=None):
+def account_product_permissions(*, product_group, observation=None, now=None):
     """Account-level tests are distinct from ISIN listing and issuer terms."""
     result = {"state": "ACCOUNT_STATUS_UNKNOWN", "tradeApproved": False,
               "listingConfirmed": False, "scope": product_group}
@@ -276,8 +276,14 @@ def account_product_permissions(*, product_group, observation=None):
         return result
     if not isinstance(observation, dict) or observation.get("sourceKind") != "owner-reviewed-account-screen":
         return result
-    if observation.get("productGroup") != product_group or not _clock(observation.get("observedAt")):
+    observed_at = _clock(observation.get("observedAt"))
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("Zeit muss eine Zeitzone haben")
+    if observation.get("productGroup") != product_group or observed_at is None:
         return result
+    if not 0 <= (now-observed_at).total_seconds() <= 24*3600:
+        return dict(result, state="ACCOUNT_STATUS_STALE")
     if observation.get("enabled") is False or observation.get("testResult") == "FAILED":
         return dict(result, state="ACCOUNT_REVIEW_REQUIRED")
     if observation.get("enabled") is True and observation.get("testResult") == "PASSED":
