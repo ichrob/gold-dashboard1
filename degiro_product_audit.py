@@ -821,6 +821,17 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
         p["isin"]: p for p in listed_products
         if _confirmed_constant_leverage_label(p)
     }
+    # The read() caller already verified this is the exact stored generation.
+    # Require a full distinct ten-source universe before exposing original-list
+    # membership that was actually proven by the parser's synced receipt. This
+    # is *not* issuer identity, a quote, price clock, venue or trade permission.
+    list_rows = listed_products if isinstance(listed_products, (list, tuple)) else ()
+    list_ids = [p.get("isin") for p in list_rows if isinstance(p, dict)]
+    original_list_identities = (
+        set(list_ids) if len(list_rows) == 10 and len(list_ids) == 10
+        and len(set(list_ids)) == 10
+        and all(isinstance(i, str) and valid_isin(i) for i in list_ids)
+        else set())
     output = []
     for raw in stored["items"]:
         if not isinstance(raw, dict):
@@ -841,23 +852,31 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
             output.append(factor)
             changed = True
             continue
-        if not isinstance(missing, list) or "venue" not in missing:
+        if not isinstance(missing, list):
             output.append(raw)
             continue
-        # Existing stored row may contain old venue-specific counters. Keep
-        # independent product failures and their exact source provenance.
+        removed = {"venue"} if "venue" in missing else set()
+        if isin in original_list_identities and "list-identity" in missing:
+            removed.add("list-identity")
+        if not removed:
+            output.append(raw)
+            continue
+        # Only the *list membership* diagnostic is repaired by the exact
+        # ten-row source; every issuer/product term stays independently missing.
         row = deepcopy(raw)
-        row["missing"] = [code for code in missing if code != "venue"]
+        row["missing"] = [code for code in missing if code not in removed]
+        if "list-identity" in removed and row.get("identityEvidence") in (None,"missing"):
+            row["identityEvidence"] = "list-confirmed"
         if isinstance(row.get("messages"), list):
             if len(row["messages"]) == len(missing):
                 row["messages"] = [message for code, message in
-                                   zip(missing, row["messages"]) if code != "venue"]
+                                   zip(missing, row["messages"]) if code not in removed]
             else:
                 row["messages"] = [CODES.get(code, "Nachweis prüfen")
                                    for code in row["missing"]]
         for key in ("missingChecks","missingSince"):
             if isinstance(row.get(key), dict):
-                row[key].pop("venue", None)
+                for code in removed: row[key].pop(code, None)
         counts = row.get("missingChecks")
         if isinstance(counts, dict):
             row["consecutiveChecks"] = max(
@@ -898,7 +917,7 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
                                  if isinstance(x,dict))
     view["excluded"] = sum(x.get("state")=="excluded-factor" for x in output
                            if isinstance(x,dict))
-    view["researchCompatibilityView"] = "venue-optional-and-factor-excluded-v2"
+    view["researchCompatibilityView"] = "venue-optional-and-list-membership-v3"
     view["underlyingAuditUnchanged"] = True
     return view
 
