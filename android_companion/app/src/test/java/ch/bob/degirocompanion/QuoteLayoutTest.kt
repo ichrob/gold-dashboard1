@@ -7,6 +7,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuoteLayoutTest {
+    @Test fun screenshotAliasBidAskLastAndNoQuoteButtons() {
+        val result=QuoteLayout.extract(listOf(
+            QuoteLayout.Line("CHF 503,79",110,75,460,105),
+            QuoteLayout.Line("Last € 32,92 21/11/2026 20:05",35,278,665,313),
+            QuoteLayout.Line("Bid € 32,92",40,340,300,371),
+            QuoteLayout.Line("Ask € 32,93",380,340,680,371),
+            QuoteLayout.Line("Bid Vol. 20K",40,392,330,425),
+            QuoteLayout.Line("K",562,1330,608,1370),
+            QuoteLayout.Line("V",632,1330,680,1370)))
+        assertEquals("32,92",result["Zuletzt"])
+        assertEquals("32,92",result["Geld"])
+        assertEquals("32,93",result["Brief"])
+        assertEquals("21/11/2026 20:05",result["Anzeigezeit"])
+        assertNull(result["Hebel"])
+        assertFalse(result.values.contains("503,79"))
+        assertFalse(result.values.contains("20K"))
+        val noQuotes=QuoteLayout.extract(listOf(
+            QuoteLayout.Line("Last € 0,001",30,280,340,315),
+            QuoteLayout.Line("Bid € —",30,350,220,387),
+            QuoteLayout.Line("Ask € —",380,350,560,387)))
+        assertEquals("0,001",noQuotes["Zuletzt"])
+        assertNull(noQuotes["Geld"])
+        assertNull(noQuotes["Brief"])
+    }
+
     @Test fun oneSidedCombinedQuoteKeepsOriginalBidWithoutInventingAsk() {
         val fields = QuoteLayout.extract(listOf(
             QuoteLayout.Line("Zuletzt € 0,001 16/11/2026 08:00", 0, 200, 650, 230),
