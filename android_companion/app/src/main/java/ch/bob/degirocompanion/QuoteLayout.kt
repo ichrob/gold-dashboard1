@@ -26,7 +26,10 @@ internal object QuoteLayout {
     // Read the broker's compact title literally. Bv is an observed notation,
     // not a validated multiplier or a conversion to a product ratio.
     fun productParameters(lines: List<Line>): Map<String, String> {
-        val titles = lines.filter { Regex("(?i)\\bGold\\s+(?:Turbo|Knock[ -]?Out\\s+Warrant|Mini[ -]?Future)\\b").containsMatchIn(it.text) }
+        // The real Samsung SG Gold Future Turbo BEST header includes a
+        // separate "Future" word before Turbo. It is still a literal
+        // product title, never a quote, model future conversion or trade gate.
+        val titles = lines.filter { Regex("(?i)\\bGold\\s+(?:Future\\s+)?(?:Turbo|Knock[ -]?Out\\s+Warrant|Mini[ -]?Future)\\b").containsMatchIn(it.text) }
         val values = mutableListOf<Map<String, String>>()
         var invalidLabelledLeverage = false
         // DEGIRO may show BAR/BP/Bv on an SG Mini-Future header without LV.
