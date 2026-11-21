@@ -454,9 +454,12 @@ class ProductAuditTests(unittest.TestCase):
         self.assertIsNone(row["quoteSourceAt"])
         self.assertIsNone(row["leverageSourceAt"])
         self.assertFalse(row["tradeApproved"])
+        # Invalid ISIN is a classifier-negative, not a broker-list candidate;
+        # never route a bad check digit into unrelated audit quote machinery.
+        self.assertFalse(audit._confirmed_constant_leverage_label(
+            dict(product, isin="DE000PK778A0")))
         for invalid in [
             dict(product, productDirection="LONG"),
-            dict(product, isin="DE000PK778A0"),
             dict(product, name="BNP GOLD Knock Out Short"),
             dict(product, name="BNP GOLD (COMEX) DEC. 26 Constant Long")
         ]:
