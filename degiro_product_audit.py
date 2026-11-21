@@ -724,6 +724,30 @@ def build(feed, quotes, now_ms=None, previous=None):
         quote = quotes.get(isin)
         item = examine(product, quote, now_ms, generation,
                        confirmed_list_factor=_confirmed_constant_leverage_label(product))
+        # Optional broker-execution diagnostics. Never alters the issuer audit,
+        # rank, paper selection or any real-order permission.
+        from degiro_execution_research import (
+            listing_venues, knockout_settlement, account_product_permissions,
+        )
+        issuer = quote if isinstance(quote, dict) else {}
+        terms = issuer.get("metadata") if isinstance(issuer.get("metadata"), dict) else {}
+        item["executionResearch"] = {
+            "listing": listing_venues(feed.get("products"), isin, generation),
+            "accountCategory": account_product_permissions(
+                product_group=product.get("productType") or terms.get("type"),
+                observation=product.get("accountProductPermission")),
+            "knockoutSettlement": knockout_settlement(
+                issuer_terminated=(item.get("state") == "terminated"
+                    and (item.get("sourceStatusEvidence") or {}).get("issuerTerminal") is True),
+                knockout_at=issuer.get("knockoutAt"),
+                residual_amount=issuer.get("residualAmount"),
+                residual_currency=issuer.get("residualCurrency"),
+                cash_booking=product.get("cashBookingEvidence")),
+            "stopExecution": "REQUIRES_OBSERVED_PRODUCT_TRIGGER_AND_BROKER_RULES",
+            "orderRuleReview": "REQUIRES_BROKER_ORDER_FORM_EVIDENCE",
+            "orderLifecycle": "REQUIRES_ORIGINAL_ORDER_ID_AND_EVENTS",
+            "tradeApproved": False, "brokerOrderSubmitted": False,
+        }
         before = old.get(isin, {})
         _retain_verified_terminal(item, before, quote)
         _retain_recent_issuer_leverage(item, quote, before, now_ms)
