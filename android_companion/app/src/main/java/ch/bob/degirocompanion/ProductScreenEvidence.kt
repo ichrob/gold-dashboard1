@@ -45,9 +45,19 @@ internal object ProductScreenEvidence {
         val amounts = listOf("Geld", "Brief", "Zuletzt", "Hebel", "KO-Schwelle", "Basispreis", "Bv")
         val selected = fields.filterKeys { it in amounts || it == "Handelsplatz" || it == "Anzeigezeit" }
         val hasQuote = selected.keys.any { it in setOf("Geld", "Brief", "Zuletzt") }
+        // Some real DEGIRO product pages show a bare header price alongside
+        // "No data available". That text may describe the chart, not every
+        // broker quote source. It is evidence of a missing *visible* labelled
+        // quote, never proof that the product is untradable or knocked out.
+        val noDataVisible = Regex("(?iu)(?:no\\s+data\\s+available|keine\\s+(?:kurs)?daten\\s+verfügbar|kursdaten\\s+nicht\\s+verfügbar)")
+            .containsMatchIn(text)
         if (!hasQuote && (!allowTermsOnly || selected.keys.none {
                 it in setOf("Hebel", "KO-Schwelle", "Basispreis", "Bv")
-            })) return Result(message = "ISIN sichtbar, aber keine eindeutig beschrifteten Kurse zugänglich. Screenshot-Teilen bleibt möglich.", reason = Reason.QUOTES_MISSING)
+            })) return Result(
+                message = if (noDataVisible)
+                    "DEGIRO zeigt 'No data available'. Keine beschrifteten Geld-/Briefkurse im sichtbaren Ausschnitt; unbeschrifteter Kopfpreis ist kein Kursnachweis."
+                else "ISIN sichtbar, aber keine eindeutig beschrifteten Kurse zugänglich. Screenshot-Teilen bleibt möglich.",
+                reason = Reason.QUOTES_MISSING)
         // Without quotes, never infer product currency from account balances.
         // Require its explicit identity line or a labelled product-currency row.
         val productCurrency = lines.filter { n ->
@@ -104,6 +114,8 @@ internal object ProductScreenEvidence {
             else appendLine("Produktwährung nicht nachgewiesen; nur ausdrücklich beschriftete Produktparameter, keine Kurse.")
             for ((key, value) in selected) appendLine("$key (Anzeige ungeprüft): $value")
             if (unavailable) appendLine("Kursstatus (Anzeige ungeprüft): Geld/Brief nicht angezeigt")
+            if (noDataVisible && !hasQuote)
+                appendLine("Kursstatus (Anzeige ungeprüft): Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar")
             appendLine("Hinweis (Anzeige ungeprüft): $warning")
             append("Kein automatischer Handelsnachweis, keine Freigabe, keine Order.")
         }
