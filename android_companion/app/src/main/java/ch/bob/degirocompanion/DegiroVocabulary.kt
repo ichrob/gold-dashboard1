@@ -66,9 +66,10 @@ internal object DegiroVocabulary {
                 "SL", "STOPLOSS", "STOPLOSSLEVEL", "STOPLOSSNIVEAU" -> if(!sg) Meaning.BARRIER else null
                 "BP", "BASISPREIS" -> if(sg) Meaning.STRIKE else null
                 "STR", "STRIKE" -> if(!sg) Meaning.STRIKE else null
-                "BV", "BEZUGSVERHÄLTNIS", "BEZUGSVERHAELTNIS", "RATIO" ->
+                "BV", "BEZUGSVERHÄLTNIS", "BEZUGSVERHAELTNIS" ->
                     if(sg) Meaning.RATIO_DENOMINATOR else null
-                "R", "RATIO" -> if(!sg) Meaning.RATIO_DENOMINATOR else null
+                "R" -> if(!sg) Meaning.RATIO_DENOMINATOR else null
+                "RATIO" -> Meaning.RATIO_DENOMINATOR
                 "OPENEND", "UNLIMITED" -> Meaning.MATURITY
                 else -> null
             }
