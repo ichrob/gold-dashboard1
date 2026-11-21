@@ -15,40 +15,40 @@ class DegiroVocabularyTest {
             assertEquals("Zuletzt",v.quoteLabel(word))
         for(word in listOf("K", "V", "Kauf", "Verkauf", "Kaufkurs", "G/V", "Geld Vol."))
             assertNull("not a quote label: "+word,v.quoteLabel(word))
-        assertEquals(v.Meaning.BUY_BUTTON,v.meaning("K",v.Scope.SEARCH_RESULT))
-        assertEquals(v.Meaning.SELL_BUTTON,v.meaning("V",v.Scope.SEARCH_RESULT))
-        assertNull(v.meaning("K",v.Scope.PRODUCT_QUOTE))
-        assertNull(v.meaning("V",v.Scope.PRODUCT_QUOTE))
+        assertEquals(DegiroVocabulary.Meaning.BUY_BUTTON,v.meaning("K",DegiroVocabulary.Scope.SEARCH_RESULT))
+        assertEquals(DegiroVocabulary.Meaning.SELL_BUTTON,v.meaning("V",DegiroVocabulary.Scope.SEARCH_RESULT))
+        assertNull(v.meaning("K",DegiroVocabulary.Scope.PRODUCT_QUOTE))
+        assertNull(v.meaning("V",DegiroVocabulary.Scope.PRODUCT_QUOTE))
     }
 
     @Test fun issuerTermsAreScopedAndTheirNumbersHaveSeparateMeanings() {
-        val sg=v.Scope.SG_PRODUCT_TITLE
-        val bnp=v.Scope.BNP_PRODUCT_TITLE
-        assertEquals(v.Meaning.BARRIER,v.meaning("BAR",sg))
-        assertEquals(v.Meaning.BARRIER,v.meaning("Barriere",sg))
-        assertEquals(v.Meaning.STRIKE,v.meaning("BP",sg))
-        assertEquals(v.Meaning.RATIO_DENOMINATOR,v.meaning("Bv",sg))
-        assertEquals(v.Meaning.LEVERAGE,v.meaning("LV",sg))
-        assertEquals(v.Meaning.BARRIER,v.meaning("SL",bnp))
-        assertEquals(v.Meaning.STRIKE,v.meaning("STR",bnp))
-        assertEquals(v.Meaning.RATIO_DENOMINATOR,v.meaning("R",bnp))
-        assertEquals(v.Meaning.LEVERAGE,v.meaning("Leverage",bnp))
+        val sg=DegiroVocabulary.Scope.SG_PRODUCT_TITLE
+        val bnp=DegiroVocabulary.Scope.BNP_PRODUCT_TITLE
+        assertEquals(DegiroVocabulary.Meaning.BARRIER,v.meaning("BAR",sg))
+        assertEquals(DegiroVocabulary.Meaning.BARRIER,v.meaning("Barriere",sg))
+        assertEquals(DegiroVocabulary.Meaning.STRIKE,v.meaning("BP",sg))
+        assertEquals(DegiroVocabulary.Meaning.RATIO_DENOMINATOR,v.meaning("Bv",sg))
+        assertEquals(DegiroVocabulary.Meaning.LEVERAGE,v.meaning("LV",sg))
+        assertEquals(DegiroVocabulary.Meaning.BARRIER,v.meaning("SL",bnp))
+        assertEquals(DegiroVocabulary.Meaning.STRIKE,v.meaning("STR",bnp))
+        assertEquals(DegiroVocabulary.Meaning.RATIO_DENOMINATOR,v.meaning("R",bnp))
+        assertEquals(DegiroVocabulary.Meaning.LEVERAGE,v.meaning("Leverage",bnp))
         assertNull(v.meaning("R",sg))
         assertNull(v.meaning("BP",bnp))
         assertNull(v.meaning("SL",sg))
-        assertNull(v.meaning("BAR",v.Scope.ACCOUNT))
-        assertNull(v.meaning("BP",v.Scope.PRODUCT_QUOTE))
-        assertNull(v.meaning("R",v.Scope.PRODUCT_QUOTE))
-        assertNull(v.meaning("J",v.Scope.PRODUCT_QUOTE))
+        assertNull(v.meaning("BAR",DegiroVocabulary.Scope.ACCOUNT))
+        assertNull(v.meaning("BP",DegiroVocabulary.Scope.PRODUCT_QUOTE))
+        assertNull(v.meaning("R",DegiroVocabulary.Scope.PRODUCT_QUOTE))
+        assertNull(v.meaning("J",DegiroVocabulary.Scope.PRODUCT_QUOTE))
     }
 
     @Test fun isinWknAndTickerAreDistinctIdentifiers() {
-        assertEquals(v.Meaning.ISIN,v.meaning("ISIN",v.Scope.PRODUCT_QUOTE))
-        assertEquals(v.Meaning.WKN,v.meaning("WKN",v.Scope.PRODUCT_QUOTE))
-        assertEquals(v.Meaning.SYMBOL,v.meaning("Ticker",v.Scope.PRODUCT_QUOTE))
-        assertEquals(v.Meaning.VENUE,v.meaning("OTC",v.Scope.PRODUCT_QUOTE))
-        assertEquals(v.Meaning.ACCOUNT_GAIN_LOSS,v.meaning("G/V",v.Scope.ACCOUNT))
-        assertNull(v.meaning("G/V",v.Scope.PRODUCT_QUOTE))
+        assertEquals(DegiroVocabulary.Meaning.ISIN,v.meaning("ISIN",DegiroVocabulary.Scope.PRODUCT_QUOTE))
+        assertEquals(DegiroVocabulary.Meaning.WKN,v.meaning("WKN",DegiroVocabulary.Scope.PRODUCT_QUOTE))
+        assertEquals(DegiroVocabulary.Meaning.SYMBOL,v.meaning("Ticker",DegiroVocabulary.Scope.PRODUCT_QUOTE))
+        assertEquals(DegiroVocabulary.Meaning.VENUE,v.meaning("OTC",DegiroVocabulary.Scope.PRODUCT_QUOTE))
+        assertEquals(DegiroVocabulary.Meaning.ACCOUNT_GAIN_LOSS,v.meaning("G/V",DegiroVocabulary.Scope.ACCOUNT))
+        assertNull(v.meaning("G/V",DegiroVocabulary.Scope.PRODUCT_QUOTE))
     }
 
     @Test fun sourceAbsenceAndTypedDecimalsCannotCreateMissingQuotes() {
