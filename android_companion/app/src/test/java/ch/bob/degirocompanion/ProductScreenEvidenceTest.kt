@@ -48,6 +48,27 @@ class ProductScreenEvidenceTest {
             read(product+cell("DE000FG0SGZ2",480,1020)).reason)
     }
 
+    @Test fun englishQuoteAliasesDoNotInheritAccountOrCreateMissingBidAsk() {
+        val values=read(lines(
+            "CHF 503,79", "DE000FD0S0G4", "Kursdaten",
+            "Last € 32,92 21/11/2026 20:05",
+            "Bid € 32,92", "Ask € 32,93",
+            "Bid Vol. 20K", "K", "V"))
+        assertEquals(ProductScreenEvidence.Reason.NONE,values.reason)
+        assertTrue(values.draft.contains("Geld (Anzeige ungeprüft): 32,92"))
+        assertTrue(values.draft.contains("Brief (Anzeige ungeprüft): 32,93"))
+        assertTrue(values.draft.contains("Zuletzt (Anzeige ungeprüft): 32,92"))
+        assertTrue(values.draft.contains("Anzeigezeit (Anzeige ungeprüft): 21/11/2026 20:05"))
+        assertFalse(values.draft.contains("503,79"))
+        assertFalse(values.draft.contains("20K"))
+        val empty=read(lines("DE000FD0S0G4","Kursdaten",
+            "Last € 0,001", "Bid € —","Ask € —"))
+        assertEquals(ProductScreenEvidence.Reason.NONE,empty.reason)
+        assertTrue(empty.draft.contains("Kursstatus (Anzeige ungeprüft): Geld/Brief nicht angezeigt"))
+        assertFalse(empty.draft.contains("Geld (Anzeige ungeprüft):"))
+        assertFalse(empty.draft.contains("Brief (Anzeige ungeprüft):"))
+    }
+
     @Test fun groupedTableRowsKeepEuroQuotesSeparateFromChfAccount() {
         val result = read(lines("CHF 505,05", "DE000FG77MY4 • Societe Generale OTC",
             "Zuletzt € 11,15 28/10/2026 07:55", "Geld € 11,14 Brief € 11,16"))
