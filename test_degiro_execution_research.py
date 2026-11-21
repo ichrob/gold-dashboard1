@@ -146,13 +146,27 @@ class ExecutionResearchTests(unittest.TestCase):
         observed = {"sourceKind": "owner-reviewed-account-screen",
                     "productGroup": "TURBO", "observedAt": AT,
                     "testResult": "PASSED", "enabled": True}
-        result = account_product_permissions(product_group="TURBO", observation=observed)
+        result = account_product_permissions(product_group="TURBO", observation=observed, now=NOW)
         self.assertEqual(result["state"], "ACCOUNT_PRECONDITIONS_OBSERVED")
         self.assertFalse(result["tradeApproved"])
         observed["productGroup"] = "WARRANT"
         self.assertEqual(account_product_permissions(
-            product_group="TURBO", observation=observed)["state"],
+            product_group="TURBO", observation=observed, now=NOW)["state"],
             "ACCOUNT_STATUS_UNKNOWN")
+        observed["productGroup"] = "TURBO"
+        self.assertEqual(account_product_permissions(
+            product_group="TURBO", observation=observed,
+            now=NOW+timedelta(hours=25))["state"], "ACCOUNT_STATUS_STALE")
+
+    def test_unreviewed_fills_never_become_confirmed_broker_executions(self):
+        events = [{"orderId": "order-2", "kind": "FILL", "fillId": "a",
+                   "quantity": 2, "sourceKind": "owner-reviewed-degiro-order",
+                   "originalAt": AT},
+                  {"orderId": "order-2", "kind": "FILLED",
+                   "sourceKind": "owner-reviewed-degiro-order", "originalAt": AT}]
+        result = order_lifecycle(order_id="order-2", requested_quantity=2, events=events)
+        self.assertEqual(result["state"], "FULLY_OBSERVED_NOT_CONFIRMED")
+        self.assertFalse(result["executionConfirmed"])
 
 
 if __name__ == "__main__":
