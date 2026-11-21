@@ -62,11 +62,11 @@ internal object DegiroVocabulary {
             return when(label) {
                 "ISIN" -> Meaning.ISIN
                 "LV", "HEBEL", "LEVERAGE" -> Meaning.LEVERAGE
-                "BAR", "BARRIERE", "KO", "KOSCHWELLE" -> if(sg) Meaning.BARRIER else null
-                "SL", "STOPLOSSLEVEL" -> if(!sg) Meaning.BARRIER else null
+                "BAR", "BARRIERE", "KO", "KOSCHWELLE", "KOLEVEL" -> if(sg) Meaning.BARRIER else null
+                "SL", "STOPLOSS", "STOPLOSSLEVEL", "STOPLOSSNIVEAU" -> if(!sg) Meaning.BARRIER else null
                 "BP", "BASISPREIS" -> if(sg) Meaning.STRIKE else null
                 "STR", "STRIKE" -> if(!sg) Meaning.STRIKE else null
-                "BV", "BEZUGSVERHÄLTNIS", "BEZUGSVERHAELTNIS" ->
+                "BV", "BEZUGSVERHÄLTNIS", "BEZUGSVERHAELTNIS", "RATIO" ->
                     if(sg) Meaning.RATIO_DENOMINATOR else null
                 "R", "RATIO" -> if(!sg) Meaning.RATIO_DENOMINATOR else null
                 "OPENEND", "UNLIMITED" -> Meaning.MATURITY
