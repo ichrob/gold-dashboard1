@@ -461,7 +461,7 @@ function renderScreenshotCurrentState(p,bundle,now=Date.now()){
 }
 function conditionalCandidate(p,context={},now=Date.now()){
  if(knockoutStatus(p))return {ok:false,isin:p.isin,reason:"Ausgeknockt – Produkt ausgeschlossen"};
- if(isExcludedGoldFactorTitle(p.name||''))return {ok:false,isin:p.isin,reason:"Faktorprodukt benötigt eigenes tägliches Anpassungsmodell",scope:"FACTOR",direction:p.productDirection};
+ if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test(p.name||''))return {ok:false,isin:p.isin,reason:"Faktorprodukt benötigt eigenes tägliches Anpassungsmodell",scope:"FACTOR",direction:p.productDirection};
  const q=p.quote,fail=reason=>({ok:false,isin:p.isin,reason,scope:isFutureProduct(p)?q?.futureResearch?.contract||q?.metadata?.contract||"FUTURE":"XAU/USD",direction:isFutureProduct(p)?q?.futureResearch?.direction:q?.productModel?.direction||q?.direction||p.productDirection});
  if(!q||q.isin!==p.isin||!validIsin(p.isin)||p.isinConfirmed!==true)return fail("ISIN oder Produktidentität nicht bestätigt");
  let basis,ask,bid,ko,strike,ratio,fx,errorPrice=0,errorBasis=0,scope,ctx,quality,priceKind,at,rankingQuoteAt,analysisGearing,gearingAt;
@@ -582,7 +582,7 @@ function terminalProductCard(p,label,kind='ended'){
 function knockoutCard(p){
  return knockoutStatus(p)?terminalProductCard(p,'Produkt ausgeknockt','knocked-out'):'';
 }
-function evaluateProduct(p){if(knockoutStatus(p))return{ok:false,fit:false,score:0,reasons:["Ausgeknockt – Produkt ausgeschlossen. Keine weiteren Daten erforderlich."],warnings:[]};if(p.quote?.isin===p.isin&&p.quote?.productVerified&&p.quote?.metadata?.status!==undefined&&p.quote.metadata.status!==1)return{ok:false,fit:false,score:0,reasons:["Produkt laut Quelle ausgeknockt oder beendet – ausgeschlossen."],warnings:[]};if(isExcludedGoldFactorTitle([p.name,p.quote?.name,p.snapshot?.terms?.type?.value].join(" ")))return{ok:false,fit:false,score:0,reasons:["Faktorprodukt ausgeschlossen – keine Produktfreigabe."],warnings:[]};if(isFutureProduct(p))return{ok:false,fit:false,score:0,reasons:["Gold-Future benötigt eigene Basiswertdaten und Trendprüfung; keine XAU/USD-Spot-Freigabe."],warnings:[]};return evaluateProductCore(p);}
+function evaluateProduct(p){if(knockoutStatus(p))return{ok:false,fit:false,score:0,reasons:["Ausgeknockt – Produkt ausgeschlossen. Keine weiteren Daten erforderlich."],warnings:[]};if(p.quote?.isin===p.isin&&p.quote?.productVerified&&p.quote?.metadata?.status!==undefined&&p.quote.metadata.status!==1)return{ok:false,fit:false,score:0,reasons:["Produkt laut Quelle ausgeknockt oder beendet – ausgeschlossen."],warnings:[]};if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,p.quote?.name,p.snapshot?.terms?.type?.value].join(" ")))return{ok:false,fit:false,score:0,reasons:["Faktorprodukt ausgeschlossen – keine Produktfreigabe."],warnings:[]};if(isFutureProduct(p))return{ok:false,fit:false,score:0,reasons:["Gold-Future benötigt eigene Basiswertdaten und Trendprüfung; keine XAU/USD-Spot-Freigabe."],warnings:[]};return evaluateProductCore(p);}
 // Bob ranking policy v2: continuous KO-buffer comparison, never a profit probability.
 // Shared KO early-warning levels for every Bob product decision. Advisory only:
 // the protective Gold reference is not an executable EUR-product stop/order.
@@ -1657,7 +1657,7 @@ function selectionWorkflow(products,context={},bundle,references=[]){
   if(knockoutStatus(p)){result.waiting.push({isin:p.isin,reason:"Ausgeknockt – Produkt ausgeschlossen"});continue;}
   if(conflicting.has(p.isin)){result.waiting.push({isin:p.isin,reason:'Widersprüchliche doppelte ISIN: Listen und Detailbilder am Original prüfen'});continue;}
   if(p.productDirection!==direction){result.waiting.push({isin:p.isin,reason:'Produktrichtung '+(p.productDirection||'unbekannt')+' passt nicht zu '+direction});continue;}
-  if(isExcludedGoldFactorTitle(p.name||'')){result.waiting.push({isin:p.isin,reason:'Faktorprodukt: eigenes tägliches Anpassungsmodell fehlt'});continue;}
+  if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test(p.name||'')){result.waiting.push({isin:p.isin,reason:'Faktorprodukt: eigenes tägliches Anpassungsmodell fehlt'});continue;}
   const terms=finalProductStatus(p,now,references[p.index-1]);
   if(!terms.complete){result.requests.push({isin:p.isin,name:p.name,index:p.index,reasons:terms.reasons,scope:isFutureProduct(p)?'FUTURE':'XAU/USD'});continue;}
   const cond=conditionalCandidate(p,context,now);if(cond.ok){if(cond.direction===direction)add({...cond,score:cond.scoreLow});else result.waiting.push({isin:p.isin,reason:"Eigene Future-Analyse passt nicht zur aktuellen Vorauswahl-Richtung"});continue;}
@@ -2215,7 +2215,7 @@ function serverIssuerTerminated(p,now=Date.now()){
 }
 function compactProductExclusion(p){
  const direct=p.quote?.isin===p.isin&&p.quote?.productVerified?p.quote:null;
- return direct?.metadata?.status===2||(typeof serverIssuerTerminated==='function'&&serverIssuerTerminated(p))?'Produkt beendet – ausgeschlossen':isExcludedGoldFactorTitle([p.name,direct?.metadata?.name,p.snapshot?.terms?.type?.value].join(' '))?'Faktorprodukt ausgeschlossen':null;
+ return direct?.metadata?.status===2||(typeof serverIssuerTerminated==='function'&&serverIssuerTerminated(p))?'Produkt beendet – ausgeschlossen':/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,direct?.metadata?.name,p.snapshot?.terms?.type?.value].join(' '))?'Faktorprodukt ausgeschlossen':null;
 }
 function additionalProductsComplete(products,now=Date.now()){
  const remaining=products.filter(p=>!knockoutStatus(p)&&!compactProductExclusion(p));
@@ -3709,7 +3709,7 @@ function productTermsStatus(p,now=Date.now(),allowObserved=false){
  }
  if(!validIsin(p.isin)||p.isinConfirmed!==true)reasons.push('Eindeutige Produktzuordnung oder widerspruchsfreie Bildwerte fehlen');
  if(!['LONG','SHORT'].includes(p.productDirection))reasons.push('Long/Short fehlt');
- if(isExcludedGoldFactorTitle([p.name,q?.name,meta?.name,terms.type?.value].join(' ')))reasons.push('Faktorprodukt ausgeschlossen');
+ if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,q?.name,meta?.name,terms.type?.value].join(' ')))reasons.push('Faktorprodukt ausgeschlossen');
  const api=model&&q?.productVerified&&q.source&&q.checkedAt&&now>=Date.parse(q.checkedAt)&&now-Date.parse(q.checkedAt)<=86400000?model:null;
  // Explicit issuer conditions take precedence over generic historical list labels.
  for(const key of ['ratio','underlying','contract','type','maturity','currency']){
