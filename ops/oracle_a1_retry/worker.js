@@ -163,6 +163,14 @@ async function run(env){
   if(!plan.ok||plan.data?.operation!=='PLAN'||plan.data?.lifecycleState!=='SUCCEEDED'||plan.data?.stackId!==trim(env.OCI_STACK_OCID))return {status:'plan_not_valid'};
   // Oracle returns a downloadable Terraform JSON plan stream. Never trust a
   // completed PLAN status alone, especially if it predates network creation.
+  // A reviewed plan is a finite campaign. Count manual and automatic Applies
+  // from the complete stack job history, even after a Worker restart.
+  const planFinished=Date.parse(plan.data.timeFinished);
+  const planAge=Date.now()-planFinished;
+  if(!Number.isFinite(planAge)||planAge<0||planAge>=24*60*60*1000)return {status:'plan_retry_window_closed'};
+  const applyTimes=applies.map(job=>Date.parse(job.timeCreated));
+  if(applyTimes.some(time=>!Number.isFinite(time)))return {status:'apply_history_uncertain'};
+  if(applyTimes.filter(time=>time>=planFinished).length>=3)return {status:'apply_budget_exhausted'};
   const planFile=await request(env,'GET','/20180917/jobs/'+encodeURIComponent(trim(env.OCI_PLAN_JOB_OCID))+'/tfPlan?tfPlanFormat=JSON');
   if(!planFile.ok)return {status:'plan_content_unavailable',http:planFile.status};
   let content=planFile.data;

@@ -31,7 +31,7 @@ for (const bad of [
   {...goodPlan,resource_changes:[{...goodPlan.resource_changes[0],change:{...goodPlan.resource_changes[0].change,after:{...goodPlan.resource_changes[0].change.after,create_vnic_details:[{subnet_id:'subnet',assign_public_ip:true}]}}}]},
   {...goodPlan,resource_changes:[{...goodPlan.resource_changes[0],change:{...goodPlan.resource_changes[0].change,after:{...goodPlan.resource_changes[0].change.after,source_details:[{...goodPlan.resource_changes[0].change.after.source_details[0],source_id:'unexpected'}]}}}]}
 ])assert.equal(verifyPlan(bad,networkState),false);
-function mock(jobs,text='Out of host capacity',vmPresent=false,stateStatus=200,planFile=goodPlan,computeInstances=[],computeHttp=200){
+function mock(jobs,text='Out of host capacity',vmPresent=false,stateStatus=200,planFile=goodPlan,computeInstances=[],computeHttp=200,planFinished=new Date(Date.now()-4*3600000).toISOString()){
   writes=0; tokens=[];
   globalThis.fetch=async (url,opts)=>{
     const u=new URL(url),p=u.pathname;
@@ -48,7 +48,7 @@ function mock(jobs,text='Out of host capacity',vmPresent=false,stateStatus=200,p
       result={...networkState,resources:[...networkState.resources,...(vmPresent?[{mode:'managed',type:'oci_core_instance',name:'bob',instances:[{attributes:{id:'ocid1.instance.oc1..test'}}]}]:[])]};
     }
     else if(p.endsWith('/tfPlan'))result=planFile;
-    else result={id:e.OCI_PLAN_JOB_OCID,operation:'PLAN',lifecycleState:'SUCCEEDED',stackId:e.OCI_STACK_OCID};
+    else result={id:e.OCI_PLAN_JOB_OCID,operation:'PLAN',lifecycleState:'SUCCEEDED',timeFinished:planFinished,stackId:e.OCI_STACK_OCID};
     return new Response(typeof result==='string'?result:JSON.stringify(result),{headers:{'content-type':typeof result==='string'?'text/plain':'application/json'}});
   };
 }
@@ -97,3 +97,17 @@ mock([{...failed,timeCreated:new Date(Date.now()-7200000).toISOString(),timeFini
 assert.equal((await run(e)).status,'cooldown');
 assert.equal(writes,0);
 console.log('oracle-a1-retry: safety guards, signed retry, idempotency and timestamps OK');
+
+for(const finish of ['invalid',new Date(Date.now()-86400000).toISOString(),new Date(Date.now()+3600000).toISOString()]){
+  mock([failed],'Out of host capacity',false,200,goodPlan,[],200,finish);
+  assert.equal((await run(e)).status,'plan_retry_window_closed');
+  assert.equal(writes,0);
+}
+for(const count of [2,3,4]){
+  mock(Array.from({length:count},(_,i)=>({...failed,id:failed.id+i})));
+  assert.equal((await run(e)).status,count<3?'apply_submitted':'apply_budget_exhausted');
+  assert.equal(writes,count<3?1:0);
+}
+mock([failed,{...failed,id:failed.id+'bad',timeCreated:'invalid'}]);
+assert.equal((await run(e)).status,'apply_history_uncertain');
+assert.equal(writes,0);
