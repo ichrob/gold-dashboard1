@@ -19,6 +19,36 @@ class QuoteLayoutTest {
             QuoteLayout.Line("Kaufen Geld € 0,001 Brief € —", 0, 0, 650, 30)))["Geld"])
     }
 
+    @Test fun screenshotSgFutureTurboTitleRetainsExplicitLvWithoutInventingMissingValues() {
+        // 21 Nov Samsung screenshot: exact SG "Gold Future Turbo BEST"
+        // split across accessibility lines. LV 9.99 is labelled in the
+        // product header; not a substitute for a dated executable quote.
+        val lines=listOf(
+            QuoteLayout.Line("CHF 503,79", 130, 70, 470, 112),
+            QuoteLayout.Line("DE000FH0S6S7 • Societe Generale OTC", 24, 204, 560, 238),
+            QuoteLayout.Line("SG Gold Future Turbo BEST Open-End", 85, 275, 640, 310),
+            QuoteLayout.Line("Put BAR 3883.48 BP 3883.48 Bv 10 LV",85,330,650,368),
+            QuoteLayout.Line("9.99",85,381,160,413),
+            QuoteLayout.Line("€ 32,92",24,439,215,478),
+            QuoteLayout.Line("34.99",560,731,665,760)
+        )
+        val observed=QuoteLayout.extract(lines)
+        assertEquals("3883,48",observed["KO-Schwelle"])
+        assertEquals("3883,48",observed["Basispreis"])
+        assertEquals("10",observed["Bv"])
+        assertEquals("9,99",observed["Hebel"])
+        assertNull(observed["Geld"])
+        assertNull(observed["Brief"])
+        assertNull(observed["Anzeigezeit"])
+        val noTitle=lines.filterNot { it.text.contains("SG Gold Future Turbo") }
+        assertNull(QuoteLayout.extract(noTitle)["Hebel"])
+        val noLabel=lines.map { it.copy(text=it.text.replace(" LV","")) }
+        assertNull(QuoteLayout.extract(noLabel)["Hebel"])
+        val conflicting=lines+QuoteLayout.Line(
+            "BAR 3883.48 BP 3883.48 Bv 10 LV 9.98",85,408,660,433)
+        assertNull(QuoteLayout.extract(conflicting)["Hebel"])
+    }
+
     @Test fun unlimitedHeaderReadsLiteralTermsWithoutInventingLeverageOrRatio() {
         val fields = QuoteLayout.productParameters(listOf(
             QuoteLayout.Line("BNP GOLD Unlimited Long SL 3854.1119", 0, 200, 680, 230),
