@@ -777,16 +777,15 @@ def loop(connect):
     # reader's two-minute cadence, with handset work first in each cycle.
     import video_ocr
     last_video=0.0
-    last_image_gc=0.0
+    image_gc_interval = 600
+    next_image_gc = time.monotonic() + image_gc_interval
     while True:
         try:tick(connect)
         except Exception as exc:
             observe("queue-error", type(exc).__name__)
             print("BOB_HANDSET_LIST error="+type(exc).__name__,flush=True)
-        # One small cleanup only every ten minutes. No raw image IDs, PNGs,
-        # source values or product identifiers are ever logged. This does not
-        # delay a new authenticated handset import and never scans all images.
-        if time.monotonic()-last_image_gc>=600:
+        # Give imports priority after startup and back off under database pressure.
+        if time.monotonic() >= next_image_gc:
             try:
                 from android_image_retention import sweep_once
                 freed=sweep_once(connect)
@@ -795,8 +794,15 @@ def loop(connect):
                           ' logicalPayloadBytes='+str(freed['logicalPayloadBytes'])+
                           ' physicalBytesFreed=unknown',flush=True)
             except Exception as exc:
-                print('BOB_ANDROID_IMAGE_EXPIRY status=blocked error='+type(exc).__name__,flush=True)
-            last_image_gc=time.monotonic()
+                if getattr(exc, 'sqlstate', None) in ('57014', '55P03'):
+                    image_gc_interval = min(3600, image_gc_interval * 2)
+                else:
+                    image_gc_interval = 600
+                print('BOB_ANDROID_IMAGE_EXPIRY status=blocked error='+type(exc).__name__+
+                      ' retrySeconds='+str(image_gc_interval),flush=True)
+            else:
+                image_gc_interval = 600
+            next_image_gc = time.monotonic() + image_gc_interval
         if time.monotonic()-last_video>=120:
             try:print('BOB_VIDEO_OCR status='+video_ocr.tick(connect),flush=True)
             except Exception as exc:print('BOB_VIDEO_OCR error='+type(exc).__name__,flush=True)
