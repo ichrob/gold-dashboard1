@@ -309,7 +309,7 @@ internal object MorningListDelivery {
                                 status(c,"Originalbilder konnten nicht sicher gespeichert werden. Keine lokale ISIN-Recherche.")
                                 PhoneRemote.stop(c,"STORAGE_ERROR")
                             } else {
-                                status(c,"Goldliste wegen Serverspeicher nicht bestätigt. Bob prüft zehn lokal beobachtete ISINs ausschließlich lesend; keine Handels- oder Rankingfreigabe.")
+                                status(c,"Goldliste wegen Serverspeicher nicht bestätigt. Bob prüft lokal beobachtete Nicht-Faktor-ISINs ausschließlich lesend; keine Handels- oder Rankingfreigabe.")
                                 runCatching { onProvisionalResearch?.invoke(local) }.onFailure {
                                     status(c,"Lokale ISIN-Recherche konnte die sichere Suchansicht nicht bestätigen. Originalbilder bleiben gespeichert.")
                                     PhoneRemote.stop(c,"LOCAL_RESEARCH_START_BLOCKED")

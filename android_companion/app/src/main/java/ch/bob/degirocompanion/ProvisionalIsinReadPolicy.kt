@@ -7,6 +7,15 @@ package ch.bob.degirocompanion
  * This does not validate a list, price, venue, KO threshold or trade; it never
  * uploads this unconfirmed list as a signed broker source. */
 internal object ProvisionalIsinReadPolicy {
+    // Independently proven from the original DEGIRO Gold list: BNP Faktor 15.
+    // The original list keeps all TEN source rows for the strict server
+    // receipt; this exclusion affects ONLY owner-started local read-only
+    // follow-up from a rejected 9/10 list, never the stored evidence.
+    private val excludedFactorIsins = setOf("DE000PU0D101")
+
+    private fun activeLocalResearch(local: List<String>): List<String>? =
+        local.filterNot { it in excludedFactorIsins }.takeIf { it.isNotEmpty() }
+
     fun candidates(
         local: List<String>,
         serverBatchMatches: Boolean,
@@ -22,7 +31,7 @@ internal object ProvisionalIsinReadPolicy {
             !enhanced || recognized!=9 || expected!=10 || images !in 3..4 ||
             conflicts!=0 || local.size !in 1..10 || local.distinct()!=local ||
             local.any { !SeriesEvidence.validIsin(it) }) return null
-        return local.toList()
+        return activeLocalResearch(local)
     }
 
     /** Memory exhaustion is not a validated broker list. After bounded server
@@ -44,6 +53,6 @@ internal object ProvisionalIsinReadPolicy {
             images !in 3..4 ||
             local.size != 10 || local.distinct().size != local.size ||
             local.any { !SeriesEvidence.validIsin(it) }) return null
-        return local.toList()
+        return activeLocalResearch(local)
     }
 }

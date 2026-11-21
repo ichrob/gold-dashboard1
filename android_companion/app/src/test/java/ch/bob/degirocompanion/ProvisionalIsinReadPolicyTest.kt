@@ -53,6 +53,26 @@ class ProvisionalIsinReadPolicyTest {
         assertNull(decision(conflicts=1))
     }
 
+    @Test fun knownFactorIsExcludedOnlyFromLocalResearchNotOriginalTenRowEvidence() {
+        // Screenshot-original row remains part of the unmodified ten-row
+        // DEGIRO source series. The locally researched, non-tradable ISINs
+        // must omit the separately established BNP Faktor 15.
+        val factor="DE000PU0D101"
+        assertTrue(SeriesEvidence.validIsin(factor))
+        val source=listOf(factor)+local.take(9)
+        assertEquals(10,source.size)
+        assertEquals(local.take(9),decision(ids=source,images=4))
+        assertEquals(local.take(9),decision(ids=source,images=3))
+        assertNull(decision(ids=listOf(factor)))
+        assertNull(decision(ids=source.dropLast(1)+factor))
+        assertEquals(local,decision(ids=local))
+        val batch="b".repeat(32)
+        assertEquals(local.take(9),ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,batch,"read-failed","MemoryError",4,false))
+        assertNull(ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,"a".repeat(32),"read-failed","MemoryError",4,false))
+    }
+
     @Test fun memoryExhaustionAllowsOnlyFreshBatchTenLocallyObservedIdentityReads() {
         val batch="a".repeat(32)
         fun memory(
