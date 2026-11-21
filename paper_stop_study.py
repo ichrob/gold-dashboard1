@@ -10,7 +10,8 @@ LABELS={'trailing2':'2 % unter höchstem Produkt-Geldkurs','bob':'Bob-Stopp dyna
 NOTE=('Prospektiver Vergleich getrennt je Testkonto: gleicher Einstieg, gleiche Stückzahl, gleiches Ziel und Zeitende; vollständiger Modellverkauf je Variante. '
       'ATR und Struktur werden beim Einstieg eingefroren. Bob-Stopp und 2-%-Produkt-Trailing laufen dynamisch, ohne Stopplockerung. Beispielkosten einschließlich Spread über Brief/Geld, keine bestätigten Brokergebühren. '
       'Kurslücken bleiben nicht auswertbar. Keine Änderung des Kontostands, des echten Bob-Stopps oder der Handelsfreigabe. '
-      'Varianten haben unterschiedliche Anfangsrisiken; keine automatische Übernahme einer Gewinnerregel.')
+      'Varianten haben unterschiedliche Anfangsrisiken; keine automatische Übernahme einer Gewinnerregel. '
+      'Exit-Geldkurs und Stop-Auslösung der Goldanalyse sind kein DEGIRO-Fill; Ausführungsrisiko bleibt getrennt.')
 
 def positive(v):return type(v) in (int,float) and math.isfinite(v) and v>0
 
@@ -85,6 +86,13 @@ def advance(original,market,quote,now):
                 v['stop']=(max if sign==1 else min)(v['stop'],engine['trade']['stop'])
             continue
         v.update(status='inconclusive' if s['gap'] or terminal_state or (guard and guard['crossed']) else 'observed-'+reason,exitAt=qa,exitGoldAt=at,bid=q['bid'])
+        # Model stop is defined in Gold USD except for trailing2 (product EUR).
+        # Neither a Gold threshold nor a fresh issuer bid proves broker fill.
+        from paper_execution_overlay import assess_paper_exit
+        v['executionResearch'] = assess_paper_exit(
+            isin=s['isin'], reason=reason, quote=q, now_ms=now,
+            stop_unit='EUR/product' if key=='trailing2' else s.get('unit'),
+            model_stop=v.get('stop'), product=s.get('product'))
         if v['status']!='inconclusive':
             c=dict(status='closed',productReturnKnown=True,pendingUnits=0,remainingUnits=0,quantity=s['quantity'],
                 allocated=s['quantity']*s['entryAsk'],cashReleased=s['quantity']*q['bid'],startedAt=s['startedAt'],closedAt=now,
@@ -125,4 +133,11 @@ def report(conn,day,profile='balanced'):
         unavailable=sum(s['complete'] and s not in paired for s in rows),limit=100,
         variants=[dict(key=k,label=label,paired=len(paired),modelNetEur=sum(s['variants'][k]['modelNetEur'] for s in paired) if paired else None,
                        stopHits=sum(s['variants'][k]['status']=='observed-stop' for s in paired)) for k,label in LABELS.items()],
+        executionEvidence=dict(version='paper-execution-evidence-v1',
+            pairedModelCases=len(paired),brokerConfirmedExits=0,
+            unverifiedExitObservations=sum(
+                bool(v.get('executionResearch')) and
+                v['executionResearch'].get('brokerFillConfirmed') is not True
+                for case in rows for v in case['variants'].values()),
+            note='Beobachtete Produktpreise sind keine DEGIRO-Ausführungen; keine P&L-Freigabe'),
         note=NOTE,status='collecting' if len(paired)<20 else 'research-only',promoted=False)
