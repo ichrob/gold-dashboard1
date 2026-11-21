@@ -118,6 +118,30 @@ class ExecutionResearchTests(unittest.TestCase):
         self.assertEqual(knockout_settlement()["state"],
                          "NOT_TERMINATED_OR_UNCONFIRMED")
 
+    def test_existing_product_audit_exposes_readonly_execution_research(self):
+        from degiro_product_audit import build
+        from test_degiro_product_audit import feed, provider, NOW as AUDIT_NOW, ISIN as AUDIT_ISIN
+        report = build(feed(), {AUDIT_ISIN: provider()}, now_ms=AUDIT_NOW)
+        self.assertEqual(report["total"], 1)
+        check = report["items"][0]["executionResearch"]
+        self.assertFalse(check["tradeApproved"])
+        self.assertFalse(check["brokerOrderSubmitted"])
+        self.assertFalse(check["listing"]["executionConfirmed"])
+        self.assertEqual(check["accountCategory"]["state"], "ACCOUNT_STATUS_UNKNOWN")
+
+    def test_manual_buy_handoff_rejects_only_witnessed_invalid_order_grid(self):
+        from degiro_manual_trade_handoff import buy_handoff
+        from test_degiro_manual_trade_handoff import approved_review, NOW as REVIEW_NOW
+        old = approved_review()
+        self.assertEqual(buy_handoff(old, now=REVIEW_NOW)["state"], "MANUAL_BUY_REVIEW")
+        witnessed = dict(old, brokerOrderRules={
+            "observedForOrder": True, "tickSize": "0.03", "lotSize": 1,
+            "marketOpen": True})
+        blocked = buy_handoff(witnessed, now=REVIEW_NOW)
+        self.assertEqual(blocked["state"], "BLOCKED")
+        self.assertEqual(blocked["orderRuleReview"]["state"], "INVALID")
+        self.assertFalse(blocked["orderSubmitted"])
+
     def test_account_permission_never_grants_trading_approval(self):
         observed = {"sourceKind": "owner-reviewed-account-screen",
                     "productGroup": "TURBO", "observedAt": AT,
