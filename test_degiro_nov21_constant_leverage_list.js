@@ -64,6 +64,11 @@ assert.deepEqual(factors.map(r=>r.isin),faktorIsins);
 assert.equal(result.evidence.products.length,10,'10-row source evidence preserved');
 assert.equal(result.evidence.products.every(p=>p.price===null),true,'list screenshots are not executable quotes');
 const constant=top[4];
+const fused=constant.replace('Constant Leverage short','ConstantLeverageshort');
+assert.equal(list.normalizeLayout(fused),constant,
+ 'OCR-only label normalization restores factor identity without changing terms');
+assert.equal(b.agreedExcludedDegiroFactorRow(
+ [list.normalizeLayout(fused),list.normalizeLayout(fused)])?.listRow.excluded,true);
 assert.equal(b.agreedExcludedDegiroFactorRow([constant,constant.replace('EUR','CHF')]),null,
  'cross-pass venue/currency mismatch must remain unconfirmed');
 assert.equal(b.agreedExcludedDegiroFactorRow([constant,constant.replace('short','Long')]),null,
