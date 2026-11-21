@@ -47,7 +47,7 @@ for(const text of all.filter(s=>!faktorIsins.some(id=>s.includes(id)))){
 for(const rows of [top,lower]){
  const semantic=list.appImage({before:rows,after:[...rows]});
  assert(semantic && semantic.length===2,'all five app-text rows, including factors, stay exportable');
- assert.equal(list.agreedImageRows([rows.join('\n'),rows.join('\n')]).length,5);
+ assert.equal(semantic[0],rows.join('\n'),'app row transcripts remain unchanged');
 }
 const originalImages=[
  [top.join('\n'),top.join('\n')],
