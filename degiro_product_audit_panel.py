@@ -34,7 +34,7 @@ PANEL = r'''<section id="bobProductAudit" class="card">
  let latestReport=null;
  let preparedAuditText='';
  const safe=value=>String(value??'unbekannt').replace(/[\r\n\t\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').slice(0,180);
- const factorExcluded=item=>item?.isin==='DE000PU0D101' ||
+ const factorExcluded=item=>['DE000PU0D101','DE000PK778A1'].includes(item?.isin) ||
   item?.state==='excluded-factor' ||
   (Array.isArray(item?.missing)&&item.missing.includes('factor')) ||
   /\b(faktor(?:produkt)?|factor(?:product)?|constant leverage)\b/i

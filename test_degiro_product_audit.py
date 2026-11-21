@@ -434,6 +434,70 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item["degiroVerified"])
         self.assertFalse(item["tradeApproved"])
 
+    def test_constant_leverage_source_row_only_in_fresh_confirmed_list(self):
+        # Exact current signed 10/10 source row: classification, not a quote.
+        product = dict(isin="DE000PK778A1", name=(
+            "BNP GOLD (COMEX) DEC. 26 Constant Leverage short R 1"),
+            productDirection="SHORT", isinConfirmed=False)
+        self.assertTrue(audit._confirmed_constant_leverage_label(product))
+        raw = audit.examine(product, {}, NOW)
+        self.assertNotEqual(raw["state"], "excluded-factor",
+            "Standalone unproven text must not count as an original broker list")
+        feed = dict(listOrigin="degiro-screenshot", listUploadedAt=GEN,
+                    products=[product])
+        row = audit.build(feed, {}, NOW)["items"][0]
+        self.assertEqual(row["state"], "excluded-factor")
+        self.assertEqual(row["missing"], ["factor"])
+        self.assertEqual(row["identityEvidence"], "list-confirmed-factor-exclusion")
+        self.assertFalse(row["sourceStatusEvidence"]["issuerVerified"])
+        self.assertIsNone(row["sourceStatusEvidence"]["officialReference"])
+        self.assertIsNone(row["quoteSourceAt"])
+        self.assertIsNone(row["leverageSourceAt"])
+        self.assertFalse(row["tradeApproved"])
+        # Invalid ISIN is a classifier-negative, not a broker-list candidate;
+        # never route a bad check digit into unrelated audit quote machinery.
+        self.assertFalse(audit._confirmed_constant_leverage_label(
+            dict(product, isin="DE000PK778A0")))
+        for invalid in [
+            dict(product, productDirection="LONG"),
+            dict(product, name="BNP GOLD Knock Out Short"),
+            dict(product, name="BNP GOLD (COMEX) DEC. 26 Constant Long")
+        ]:
+            self.assertFalse(audit._confirmed_constant_leverage_label(invalid))
+            self.assertNotEqual(audit.build(
+                dict(feed, products=[invalid]), {}, NOW)["items"][0]["state"],
+                "excluded-factor")
+
+    def test_constant_leverage_projection_requires_matching_current_list(self):
+        factor = "DE000PK778A1"
+        original = {"status":"ok", "lastCheckedAt":iso(NOW),
+            "listUploadedAt":GEN, "total":1, "incomplete":1,
+            "needsHelp":1, "excluded":0, "items":[{
+                "isin":factor, "direction":"SHORT", "state":"incomplete",
+                "missing":["list-identity", "quote", "ko"],
+                "needsKiHelp":True, "quoteSourceAt":None,
+                "tradeApproved":False}]}
+        copied = __import__("copy").deepcopy(original)
+        source = {"isin":factor, "productDirection":"SHORT",
+            "name":"BNP GOLD (COMEX) DEC. 26 Constant Leverage short R 1"}
+        unchanged = audit.research_compatibility_view(original, NOW)
+        self.assertEqual(unchanged["items"][0]["state"], "incomplete")
+        view = audit.research_compatibility_view(
+            original, NOW, listed_products=[source])
+        row = view["items"][0]
+        self.assertEqual(row["state"], "excluded-factor")
+        self.assertEqual(row["identityEvidence"], "list-confirmed-factor-exclusion")
+        self.assertEqual(row["missing"], ["factor"])
+        self.assertFalse(row["sourceStatusEvidence"]["issuerVerified"])
+        self.assertFalse(row["tradeApproved"])
+        self.assertEqual(view["excluded"], 1)
+        self.assertEqual(view["incomplete"], 0)
+        self.assertEqual(view["lastCheckedAt"], original["lastCheckedAt"])
+        self.assertEqual(original, copied, "Projection may not mutate saved audit")
+        self.assertEqual(audit.research_compatibility_view(original,NOW,
+            listed_products=[dict(source,productDirection="LONG")])["items"][0]["state"],
+            "incomplete")
+
     def test_official_bnp_factor_future_is_excluded_without_false_missing_quotes(self):
         item=audit.examine(dict(isin='DE000PU0D101',productDirection='LONG',
                                 isinConfirmed=True),{},NOW)
