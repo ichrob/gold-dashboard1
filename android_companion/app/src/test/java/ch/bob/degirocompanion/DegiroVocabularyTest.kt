@@ -32,6 +32,10 @@ class DegiroVocabularyTest {
         assertEquals(DegiroVocabulary.Meaning.BARRIER,v.meaning("SL",bnp))
         assertEquals(DegiroVocabulary.Meaning.STRIKE,v.meaning("STR",bnp))
         assertEquals(DegiroVocabulary.Meaning.RATIO_DENOMINATOR,v.meaning("R",bnp))
+        // Ratio is the common spelled-out term in both issuers' titles.
+        // R and Bv are issuer-specific shorthand, never "LV".
+        assertEquals(DegiroVocabulary.Meaning.RATIO_DENOMINATOR,v.meaning("Ratio",bnp))
+        assertEquals(DegiroVocabulary.Meaning.RATIO_DENOMINATOR,v.meaning("Ratio",sg))
         assertEquals(DegiroVocabulary.Meaning.LEVERAGE,v.meaning("Leverage",bnp))
         assertNull(v.meaning("R",sg))
         assertNull(v.meaning("BP",bnp))
