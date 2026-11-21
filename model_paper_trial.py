@@ -230,9 +230,13 @@ def evolve(control, market, bundle, audit, now):
                 else 'model-reversal')
         record={k:position[k] for k in ('isin','currency','direction','enteredAt',
             'entryModelEur','goldEntry','goldStop','goldTarget','quantity')}
+        from paper_execution_overlay import assess_paper_exit
         record.update(status=ending,closedAt=now,modelExitEur=round(received,4),
             modelReturnEur=round(outcome,4),originalSourceAt=spots.get('spot_price_as_of'),
-            modelOnly=True,brokerFillVerified=False,productNetVerified=False)
+            modelOnly=True,brokerFillVerified=False,productNetVerified=False,
+            executionResearch=assess_paper_exit(
+                isin=position['isin'],reason=ending,quote=None,now_ms=now,
+                stop_unit='USD/oz',model_stop=position['goldStop']))
         c['recent']=(c.get('recent') or [])[-19:]+[record]
         c['active']=None
         c['modelEquityEur']=c['cashEur']
