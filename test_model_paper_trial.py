@@ -81,6 +81,10 @@ class ModelPaperTrials(unittest.TestCase):
         self.assertEqual(done['recent'][0]['status'],'model-target')
         self.assertFalse(done['recent'][0]['brokerFillVerified'])
         self.assertFalse(done['recent'][0]['productNetVerified'])
+        evidence=done['recent'][0]['executionResearch']
+        self.assertEqual(evidence['state'],'MODEL_EXIT_BID_NOT_CURRENT')
+        self.assertFalse(evidence['brokerFillConfirmed'])
+        self.assertFalse(evidence['modelExitBidObserved'])
         self.assertGreater(done['realizedModelProfitEur'],0)
         self.assertEqual(done['brokerFills'],0)
         self.assertFalse(done['realOrders'])
@@ -166,6 +170,7 @@ class ModelPaperTrials(unittest.TestCase):
         self.assertEqual(end['recent'][0]['status'],'model-ko')
         self.assertLess(end['realizedModelProfitEur'],0)
         self.assertEqual(end['recent'][0]['modelExitEur'],0)
+        self.assertFalse(end['recent'][0]['executionResearch']['brokerFillConfirmed'])
 
     def test_no_model_trades_when_any_required_proof_fails(self):
         for which in ('intrinsic','expired','old-reference','no-audit','stale-spot','future-fx',

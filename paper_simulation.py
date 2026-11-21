@@ -337,7 +337,12 @@ def advance_case(original, market, quote, now):
             c.get('koWatchStatus') not in ('knockout-confirmed','product-terminated') and
             stamp(q.get('bidAt') or q.get('quoteAt'))>=c['pendingSince']):
         units=c['pendingUnits'];c['cashReleased']+=units*q['bid'];c['bookedUnits']+=units;c['pendingUnits']=0
-        event('deferred-sale',units=units,quote=q,reason='Späterer Modellverkauf zum ersten verfügbaren frischen Geldkurs; kein rückdatierter Ausstieg')
+        import paper_execution_overlay
+        event('deferred-sale',units=units,quote=q,
+              executionResearch=paper_execution_overlay.assess_paper_exit(
+                  isin=c['product']['isin'],reason='deferred-sale',quote=q,now_ms=now,
+                  stop_unit=c['plan'].get('unit'),product=c['product']),
+              reason='Späterer Modellverkauf zum ersten verfügbaren frischen Geldkurs; kein rückdatierter Ausstieg')
         if not c.get('remainingUnits'):
             c.update(productReturnKnown=True,productGrossPct=(c['cashReleased']/c['allocated']-1)*100,settledAt=now)
     if c['status']!='open':return c
@@ -368,7 +373,11 @@ def advance_case(original, market, quote, now):
         if q and c['productGrossPct'] is not None:c['productGrossPct']+=(q['bid']/c['entryAsk']-1)*100*weight
         else:c.update(productGrossPct=None,productReturnKnown=False)
         c['remaining']=max(0,c['remaining']-weight)
-        event(kind,gold=p,weight=weight,units=units,quote=q,stop=t['stop'],target=t['target'])
+        import paper_execution_overlay
+        event(kind,gold=p,weight=weight,units=units,quote=q,stop=t['stop'],target=t['target'],
+              executionResearch=paper_execution_overlay.assess_paper_exit(
+                  isin=c['product']['isin'],reason=kind,quote=q,now_ms=now,
+                  stop_unit=c['plan'].get('unit'),model_stop=t['stop'],product=c['product']))
         if c['remaining']<1e-9:
             c.update(status='closed',closedAt=now,exitReason=kind)
             if c.get('quantity') and not c.get('pendingUnits'):
