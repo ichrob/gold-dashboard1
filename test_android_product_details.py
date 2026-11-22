@@ -101,6 +101,9 @@ class DetailsTest(unittest.TestCase):
                                   metadata={'status':1})
         self.assertEqual(a.reader_terminal_isins(db,products,now),{ended[1]})
         self.assertIn(ended[0],[x['isin'] for x in a.detail_plan(list_rows,products,now)])
+        products[0]['quote']=dict(isin=active,productVerified=True,
+                                  metadata={'status':2})
+        self.assertIn(ended[0],[x['isin'] for x in a.detail_plan(list_rows,products,now)])
         del products[0]['quote']
         audit['items'].append(dict(isin=active,state='terminated',sourceStatusEvidence=dict(
             original,terminalKind='knocked_out')))
