@@ -793,7 +793,9 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item['tradeApproved'])
         self.assertEqual(item['sourceObservations'],[])
         self.assertIsNone(item['sourceStatusEvidence']['terminalKind'])
-        for other in ('DE000PJ74D83','DE000PJ77NE7','DE000FB084D1'):
+        # Other non-mapped products remain link-free. The two newly
+        # explicitly mapped SG products have their own manual-only test.
+        for other in ('DE000PJ74D83','DE000PJ77NE7','DE000FH0S6S7'):
             self.assertEqual(audit._research_links(other),[])
 
     def test_ko_requires_specific_evidence_not_just_recent_receipt(self):
