@@ -16,18 +16,23 @@ class EngineTests(unittest.TestCase):
         main.TextClassifier = classifier
         package = types.ModuleType('rapidocr_onnxruntime')
         package.main = main
-        modules={'rapidocr_onnxruntime':package, 'rapidocr_onnxruntime.main':main,'onnxruntime':types.SimpleNamespace(GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_BASIC='basic')),
-                 'rapidocr_onnxruntime.utils':types.SimpleNamespace(OrtInferSession=Session)}
+        modules = {
+            'rapidocr_onnxruntime': package,
+            'rapidocr_onnxruntime.main': main,
+            'rapidocr_onnxruntime.utils': types.SimpleNamespace(OrtInferSession=Session),
+            'onnxruntime': types.SimpleNamespace(
+                GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_BASIC='basic')
+            ),
+        }
         for fail in (False,True):
             def create():
                 opt=Session._init_sess_opts({'threads':1})
                 self.assertEqual(opt.graph_optimization_level,'basic')
                 self.assertFalse(opt.enable_mem_pattern)
                 self.assertFalse(opt.enable_cpu_mem_arena)
-                self.assertEqual(opt.graph_optimization_level,'basic')
                 self.assertEqual(opt.threads,1)
-                if fail:raise RuntimeError('engine unavailable')
                 self.assertIsNone(main.TextClassifier({}))
+                if fail:raise RuntimeError('engine unavailable')
                 return types.SimpleNamespace(use_cls=True)
             with patch.dict(sys.modules,modules),patch('video_ocr.offline_engine',side_effect=create):
                 if fail:
