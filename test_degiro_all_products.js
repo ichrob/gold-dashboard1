@@ -149,6 +149,27 @@ assert.equal(combined.quoteObservation({isin:ids[1],quote:{...quoted.quote,isin:
  Date.parse('2026-10-20T02:00:00Z')),null,'No undated quotes');
 assert.equal(combined.quoteObservation({isin:ids[1],quote:{...quoted.quote,isin:ids[1],askAt:null,quoteAt:null}},
  Date.parse('2026-10-20T02:00:00Z')),null,'Missing ask timestamp must not look fresh');
+
+const originalNow=Date.parse('2026-10-20T02:00:00Z');
+const pair={...quoted.quote,isin:ids[1],currency:'EUR',bid:3.15,ask:3.18,
+ quoteAt:'2026-10-20T01:59:58Z',bidAt:'2026-10-20T01:59:35Z',
+ askAt:'2026-10-20T01:59:40Z'};
+assert.equal(combined.quoteObservation({isin:ids[1],quote:pair},originalNow).fresh,true,
+ 'Two separate dated components remain visible');
+for(const removed of ['bidAt','askAt']){
+ const partial={...pair,[removed]:null};
+ assert.equal(combined.quoteObservation({isin:ids[1],quote:partial},originalNow),null,
+  'Aggregate quoteAt cannot replace missing original '+removed);
+ delete partial[removed];
+ assert.equal(combined.quoteObservation({isin:ids[1],quote:partial},originalNow),null);
+}
+assert.equal(combined.quoteObservation({isin:ids[1],quote:{...pair,bid:0}},originalNow),null,
+ 'Zero Geldkurs is not an observed two-sided quote');
+assert.equal(combined.quoteObservation({isin:ids[1],quote:{...pair,askAt:'2026-10-20T02:01:00Z'}},originalNow),null,
+ 'Future-dated ask cannot be shown as a verified pair');
+assert.equal(combined.quoteObservation({isin:ids[1],quote:{...pair,bidAt:'2026-10-19T20:00:00Z'}},originalNow).fresh,false,
+ 'An old component cannot inherit recent aggregate quoteAt as freshness');
+
 const injected=combined.combine(saved,watchlist,{status:'ok',items:[
  {isin:'INVALID-ISIN',name:'spoofed'},
  {isin:ids[1],tradeApproved:true,degiroVerified:true,degiroExecutable:true}
