@@ -123,6 +123,19 @@ class MorningLocalOcrTest {
         assertFalse(selected.joinToString().contains("987654"))
     }
 
+    @Test fun clippedViewsAndRegionalPairsPreserveOnlyTwiceSeenRows() {
+        val confirmed=MorningLocalOcr.ConfirmedRows(listOf(first,second,"DE000FD0S0G4"))
+        confirmed.offer(MorningLocalOcr.Rows(listOf(first,second),listOf("a1","b1")))
+        assertNull(confirmed.pair())
+        confirmed.offer(MorningLocalOcr.Rows(listOf(second,"DE000FD0S0G4"),listOf("b2","c2")))
+        assertEquals(listOf(second),confirmed.pair()!!.first().ids)
+        confirmed.replaceWithRegionPair(listOf("a3","a4").map { MorningLocalOcr.Rows(listOf(first),listOf(it)) })
+        val result=confirmed.pair()!!
+        assertEquals(listOf(first,second),result.first().ids)
+        assertEquals(listOf("a3","b1"),result.first().values)
+        assertEquals(listOf("a4","b2"),result.last().values)
+    }
+
     private val first="DE000SQ02JQ6"
     private val second="DE000FG8NHQ3"
     private val firstRow="SG Gold Turbo Unlimited Mini Call BAR 2166 BP 2125.38 Bv 10 | $first Societe Generale OTC EUR K V"

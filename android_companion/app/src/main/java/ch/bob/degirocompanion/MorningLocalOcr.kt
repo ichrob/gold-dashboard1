@@ -50,6 +50,33 @@ internal object MorningLocalOcr {
         next(0)
     }
 
+    /** Keep independently recognized row pairs in the approved viewport order. */
+    internal class ConfirmedRows(private val expected:List<String>) {
+        private val reads=mutableMapOf<String,MutableList<String>>()
+
+        fun offer(rows:Rows) {
+            if(rows.ids.isEmpty() || rows.ids.size!=rows.values.size ||
+                expected.windowed(rows.ids.size).none { it==rows.ids }) return
+            rows.ids.forEachIndexed { index,id ->
+                val values=reads.getOrPut(id) { mutableListOf() }
+                if(values.size<2) values.add(rows.values[index])
+            }
+        }
+
+        fun replaceWithRegionPair(pair:List<Rows>) {
+            reads.remove(pair.first().ids.single())
+            pair.forEach(::offer)
+        }
+
+        fun hasPair(id:String)=reads[id]?.size==2
+
+        fun pair():List<Rows>? {
+            val ids=expected.filter { hasPair(it) }
+            if(ids.isEmpty())return null
+            return (0..1).map { pass -> Rows(ids,ids.map { reads.getValue(it)[pass] }) }
+        }
+    }
+
     /** Unique widths: retrying an identical bitmap is not an optical second pass. */
     fun passWidths(width:Int):List<Int> = listOf(width,minOf(1600,(width*1.15).toInt()),
         minOf(1600,(width*1.5).toInt()),maxOf(200,(minOf(width,1600)*.85).toInt()),maxOf(200,(minOf(width,1600)*.7).toInt()))
@@ -188,23 +215,25 @@ internal object MorningLocalOcr {
             .put("expectedIsins",JSONArray(reads.first().ids))
             .put("passes",JSONArray().put(JSONArray(reads[0].values)).put(JSONArray(reads[1].values)))
         }.getOrNull() }
+        val confirmed=ConfirmedRows(expected)
         fun recoverRegions() {
             // Independent app geometry breaks the circular dependency: an
             // unreadable full-image ISIN need not seed its own optical crop.
             val fromApp=MorningListRegions.bands(appAnchors,expected,crop.height)
             val bands=fromApp ?: recovery.bands
-            if(bands==null) { complete(null);return }
+            if(bands==null) { complete(pack(confirmed.pair()));return }
             if(fromApp!=null)ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_APP_ANCHORS)
             ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_REGIONS_STARTED)
-            val first=mutableListOf<String>();val second=mutableListOf<String>()
+            var acceptedBand=false
             fun nextBand(index:Int) {
                 if(index==bands.size) {
-                    ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_REGIONS_ACCEPTED)
-                    complete(pack(listOf(Rows(expected,first),Rows(expected,second))));return
+                    if(acceptedBand) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_REGIONS_ACCEPTED)
+                    complete(pack(confirmed.pair()));return
                 }
                 val band=bands[index]
+                if(confirmed.hasPair(band.id)) { nextBand(index+1);return }
                 val region=runCatching { Bitmap.createBitmap(crop,0,band.top,crop.width,band.bottom-band.top) }.getOrNull()
-                if(region==null) { complete(null);return }
+                if(region==null) { nextBand(index+1);return }
                 collectPasses({ pass,accept ->
                     runCatching {
                         val width=passWidths(region.width)[pass]
@@ -226,8 +255,11 @@ internal object MorningLocalOcr {
                     }
                 }) { pair ->
                     if(region!==crop && !region.isRecycled) region.recycle()
-                    if(pair==null) complete(null)
-                    else { first.add(pair[0].values.single());second.add(pair[1].values.single());nextBand(index+1) }
+                    if(pair!=null) {
+                        confirmed.replaceWithRegionPair(pair)
+                        acceptedBand=true
+                    }
+                    nextBand(index+1)
                 }
             }
             nextBand(0)
@@ -259,6 +291,7 @@ internal object MorningLocalOcr {
                     // Release each temporary bitmap before scheduling another.
                     if(input!==crop && !input.isRecycled) input.recycle()
                     scaled=null
+                    rows?.let(confirmed::offer)
                     accept(rows)
                 }
             }.onFailure {
@@ -269,7 +302,7 @@ internal object MorningLocalOcr {
         }) { pair ->
             // The server still reconciles every field across the two genuine
             // optical reads; never duplicate one pass to manufacture agreement.
-            if(pair==null) recoverRegions() else complete(pack(pair))
+            if(pair==null || pair.first().ids!=expected) recoverRegions() else complete(pack(pair))
         }
     }
 }
