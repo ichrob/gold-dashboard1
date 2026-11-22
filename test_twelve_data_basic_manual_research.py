@@ -12,7 +12,7 @@ START = "2026-11-17T10:00:00"
 END = "2026-11-17T12:00:00"
 
 
-def candle(at="2026-11-17T11:00:00"):
+def candle(at="2026-11-17 11:00:00"):
     return {"datetime": at, "open": "4050.1", "high": "4055.2",
             "low": "4048.0", "close": "4052.0"}
 
@@ -94,6 +94,33 @@ class BasicManualResearchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             td.validate("bars", {"status": "error", "message": "premium"},
                         "XAU/USD", "1h", START, END)
+
+    def test_provider_datetime_space_and_iso_t_both_parse(self):
+        # Twelve Data documents ISO 'T' for request boundaries, while its
+        # time_series response example uses a literal space.
+        self.assertEqual(td.validate("bars", payload(), "XAU/USD", "1h", START, END), 1)
+        p = payload()
+        p["values"][0]["datetime"] = "2026-11-17T11:00:00"
+        self.assertEqual(td.validate("bars", p, "XAU/USD", "1h", START, END), 1)
+        p["values"][0]["datetime"] = "2026-11-17X11:00:00"
+        with self.assertRaises(ValueError):
+            td.validate("bars", p, "XAU/USD", "1h", START, END)
+
+    def test_earliest_requires_both_documented_fields(self):
+        self.assertEqual(td.validate("earliest",
+                {"datetime": "1980-12-12", "unix_time": 345479400},
+                "XAU/USD", "1day"), 1)
+        self.assertEqual(td.validate("earliest",
+                {"datetime": "2019-09-20 00:00:00", "unix_time": 1568937600},
+                "XAU/USD", "1min"), 1)
+        for invalid in [
+            {"datetime": "1980-12-12"},
+            {"datetime": "nonsense", "unix_time": 345479400},
+            {"datetime": "1980-12-12", "unix_time": "345479400"},
+            {"datetime": "1980-12-12", "unix_time": False},
+        ]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                td.validate("earliest", invalid, "XAU/USD", "1day")
 
     def test_daily_keeps_original_sydney_dates(self):
         p = {"meta": {"symbol": "XAU/USD", "interval": "1day"},
