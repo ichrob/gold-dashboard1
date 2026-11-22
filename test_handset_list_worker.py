@@ -424,6 +424,17 @@ if(complementImage(phone,[row(7)+'\n'+row(8),row(7)+'\n'+row(8)])!==null)
                     worker.process({'images': images, '_ocr_mode': 'enhanced'}, at)
                 heavy.assert_not_called()
 
+    def test_private_coverage_is_saved_from_paired_text(self):
+        from unittest.mock import MagicMock
+        from types import SimpleNamespace
+        db=MagicMock()
+        db.execute.return_value.fetchone.return_value=('batch',[{'localOcr':None}])
+        with patch('evaluator_runtime.run',return_value=SimpleNamespace(stdout='{"version":1,"products":[]}')) as run:
+            worker.save_phone_product_coverage(db)
+        run.assert_called_once()
+        self.assertIn('productCoverage',db.execute.call_args.args[0])
+        db.commit.assert_called_once()
+
     def test_previous_exhausted_memory_receipt_is_eligible_for_resumption(self):
         from types import SimpleNamespace
         queries=[]
