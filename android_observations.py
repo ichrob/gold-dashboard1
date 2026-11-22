@@ -232,9 +232,18 @@ def research_summary(conn, list_uploaded_at, isins, now=None):
                         continue
                 except (ValueError, TypeError):
                     continue
+            from handset_import_assessment import extreme_display_spread_pct
+            extreme_pct = extreme_display_spread_pct(shown)
             result[isin] = {
                 'code': entry.get('code') if entry.get('code') in CODES else 'UNAVAILABLE',
                 'fields': shown, 'observedAt': obs.get('observedAt') if shown else None,
+                # Read-only derived warning; original, unverified price cells
+                # and all independent issuer/market evidence remain unchanged.
+                'quoteQuality': {'code': 'EXTREME_DISPLAY_SPREAD',
+                                 'percentOfBid': extreme_pct,
+                                 'knockoutVerified': False,
+                                 'tradeApproved': False}
+                                 if extreme_pct is not None else None,
                 'requestedFields': [x for x in entry.get('requestedFields', []) if x in REQUESTABLE][:8]
                     if isinstance(entry.get('requestedFields'), list) else [],
                 'missingFields': [x for x in obs.get('missingFields', []) if x in REQUESTABLE][:8]
