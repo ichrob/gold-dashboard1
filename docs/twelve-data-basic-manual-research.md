@@ -47,6 +47,13 @@ neue HTTP-Route. Die unveränderten Live-Datenquellen bleiben maßgeblich.
   Originalantworten werden mit Quelle und Parameterbezug separat gespeichert.
   Die Kommandoausgabe enthält nur Status, Zeilenzahl und kurzen Hash.
   Der Research-Status ist niemals Live-Preis, exekutierbarer Kurs oder Signal.
+- Intraday-Parameter verwenden UTC. Der Provider akzeptiert ISO-Requestzeiten
+  wie `2026-11-17T10:00:00`, liefert `values[].datetime` bei intraday
+  aber als `2026-11-17 10:00:00`. Der Parser unterstützt beide Formen,
+  ohne die ursprüngliche Antwort im Archiv umzuschreiben.
+- `/earliest_timestamp` muss sowohl eine gültige `datetime` als auch
+  den dokumentierten ganzzahligen `unix_time` enthalten; unvollständige
+  Antworten sind kein Nachweis der Historienverfügbarkeit.
 - Intraday-Parameter verwenden UTC. **Tageskerzen von XAU/USD folgen laut
   Twelve-Data-Support dem Kalendertag Australia/Sydney**, und Twelve Data
   ignoriert `timezone` bei 1day. Original-Tagesdaten bleiben unverändert;
