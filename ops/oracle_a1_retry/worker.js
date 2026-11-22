@@ -82,7 +82,7 @@ async function request(env,method,path,obj,extra={},host=HOST){
   const id=[env.OCI_TENANCY_OCID,env.OCI_USER_OCID,env.OCI_API_FINGERPRINT].map(trim).join('/');
   headers.authorization='Signature version="1",keyId="'+id+'",algorithm="rsa-sha256",headers="'+signed.join(' ')+'",signature="'+sig+'"';
   Object.assign(headers,extra);
-  const r=await fetch('https://'+host+path,{method,headers,body,redirect:'error'});
+  const r=await fetch('https://'+host+path,{method,headers,body,redirect:'manual'});
   if(!r.ok)return {ok:false,status:r.status};
   const type=r.headers.get('content-type')||'';
   return {ok:true,status:r.status,data:type.includes('json')?await r.json():await r.text(),next:r.headers.get('opc-next-page')};
