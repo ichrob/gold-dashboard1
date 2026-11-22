@@ -1608,16 +1608,10 @@ class ProductReadService : AccessibilityService() {
                     .takeIf { it.isNotEmpty() }?.let { return it }
             }
         }
-        val local=image.optJSONObject("localOcr") ?: return emptySet()
-        val expected=local.optJSONArray("expectedIsins") ?: return emptySet()
-        val passes=local.optJSONArray("passes") ?: return emptySet()
-        if(passes.length()!=2 || expected.length() !in 1..visible.size ||
-            (0..1).any { passes.optJSONArray(it)?.length()!=expected.length() })
-            return emptySet()
-        val ids=(0 until expected.length()).map { expected.optString(it) }
-        return ids.toSet().takeIf { it.size==ids.size && ids.all { id ->
-            id in visible && SeriesEvidence.validIsin(id)
-        } } ?: emptySet()
+        // ML Kit can confirm an identity twice while misreading its contract
+        // fields. Only paired complete app text may skip the last capture.
+        // The OCR attachment itself is still uploaded for field reconciliation.
+        return emptySet()
     }
 
     private fun acceptCapturedMorningImage(image:org.json.JSONObject,ids:List<String>,
@@ -2046,11 +2040,16 @@ class ProductReadService : AccessibilityService() {
                 if(value.optBoolean("all",false) && MorningReadPolicy.fullGoldResultsView(view))
                     listAllResultsTappedAt=SystemClock.elapsedRealtime()
                 savedImages.forEach { listImages.put(it) };listSeenIds.addAll(seenIds)
-                val coverage=value.optJSONArray("covered")
-                if(coverage!=null) {
-                    val captured=(0 until coverage.length()).map { coverage.getString(it) }
-                    check(captured.distinct()==captured && captured.all { it in seenIds })
-                    listCoveredIds.addAll(captured)
+                // Old checkpoints counted optical identities as complete.
+                // Rebuild skip eligibility from the retained app-text pairs.
+                for(image in savedImages) {
+                    val before=image.optJSONObject("appText")?.optJSONArray("before") ?: continue
+                    val identities=(0 until before.length()).mapNotNull { index ->
+                        Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(before.optString(index))
+                            .singleOrNull()?.value
+                    }
+                    if(identities.size==before.length() && identities.all { it in listSeenIds })
+                        listCoveredIds.addAll(capturedRowCoverage(image,identities))
                 }
                 listFirstIds=ids;listScrolled=false
                 if(listSeenIds.size==10 &&
