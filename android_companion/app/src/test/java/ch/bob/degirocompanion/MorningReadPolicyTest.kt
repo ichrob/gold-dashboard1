@@ -733,6 +733,10 @@ class MorningReadPolicyTest {
         assertEquals(3,a.index)
         assertNotEquals(9,a.index)
         assertNotEquals(10,a.index)
+        val bareRoot = nodes.toMutableList().apply { this[0] = this[0].copy(row="") }
+        val visibleSearch = MorningReadPolicy.localResearchDecision(bareRoot,target,false,false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,visibleSearch.kind)
+        assertEquals(3,visibleSearch.index)
         val ambiguous=nodes.toMutableList().apply {
             add(5,MorningReadPolicy.Node("Gold",parent=2,row="Gold"))
         }
