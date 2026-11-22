@@ -136,6 +136,22 @@ class MorningLocalOcrTest {
         assertEquals(listOf("a4","b2"),result.last().values)
     }
 
+    @Test fun stripOwnershipIsContinuousEvenForShortLastTile() {
+        for(height in listOf(512,513,896,897,2000)) {
+            val tiles=MorningLocalOcr.strips(height)
+            assertEquals(0,tiles.first().lower)
+            assertEquals(height,tiles.last().upper)
+            assertTrue(tiles.zipWithNext().all { (a,b) -> a.upper==b.lower && a.bottom>b.top })
+        }
+    }
+
+    @Test fun stripOpticsCanProveACompleteRowMissingFromWebViewLabels() {
+        val rows=MorningLocalOcr.stripRows(firstRow+" "+secondRow,listOf(first))
+        assertEquals(listOf(first,second),rows?.ids)
+        assertNull(MorningLocalOcr.stripRows(secondRow,listOf(first)))
+        assertNull(MorningLocalOcr.stripRows(firstRow+" "+secondRow,listOf(second,first)))
+    }
+
     private val first="DE000SQ02JQ6"
     private val second="DE000FG8NHQ3"
     private val firstRow="SG Gold Turbo Unlimited Mini Call BAR 2166 BP 2125.38 Bv 10 | $first Societe Generale OTC EUR K V"
