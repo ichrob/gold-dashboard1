@@ -1010,7 +1010,7 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
                            if isinstance(x,dict))
     view["terminated"] = sum(x.get("state")=="terminated" for x in output
                              if isinstance(x,dict))
-    view["researchCompatibilityView"] = "venue-optional-and-list-membership-v4-bnp-ko"
+    view["researchCompatibilityView"] = "venue-optional-and-list-membership-v3"
     view["underlyingAuditUnchanged"] = True
     return view
 
