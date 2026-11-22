@@ -17,6 +17,22 @@ DETAIL_FIELDS = ('Geld', 'Brief', 'Anzeigezeit', 'Hebel', 'KO-Schwelle',
 
 def confirmed_terminal(product, isin):
     q = product.get('quote') if isinstance(product, dict) else None
+    if isinstance(product, dict) and product.get('isin') not in (None, isin):
+        return False
+    from public_product_terms import TERMINAL
+    official = TERMINAL.get(isin, {})
+    if (official.get('status') == 'knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and official.get('confirmedOn')
+            and official.get('sourceUrl') ==
+                'https://derivate.bnpparibas.com/product-details/'+isin+'/'):
+        # A contradictory exact verified active issuer report must be reviewed,
+        # not silently hidden by a stale local selection. No order is allowed.
+        if isinstance(q,dict) and q.get('isin') == isin and q.get('productVerified') is True:
+            meta = q.get('metadata')
+            if isinstance(meta,dict) and meta.get('status') == 1:
+                return False
+        return True
     if not isinstance(q, dict) or q.get('isin') != isin or q.get('productVerified') is not True:
         return False
     meta = q.get('metadata')
