@@ -192,7 +192,7 @@ PANEL = r'''<section id="bobProductAudit" class="card">
  // This label never modifies stored evidence or trading gates.
  function productCardHeadline(reportStatus,item){
   const isin=typeof item?.isin==='string'?item.isin:'ISIN unbekannt';
-  if(item?.state==='terminated')return isin+' · Produkt beendet';
+  if(item?.state==='terminated')return isin+(item?.sourceStatusEvidence?.terminalKind==='knocked_out'?' – ausgenockt':' · Produkt beendet');
   if(reportStatus!=='ok')return '⚠ '+isin+' · Historische Prüfdaten · aktuelle Quellenprüfung fehlt';
   if(['issuer-evidence-complete','analysis-evidence-complete'].includes(item?.state))
    return '✓ '+isin+' · Produktnachweise im aktuellen Prüfbericht vorhanden';
@@ -309,11 +309,11 @@ PANEL = r'''<section id="bobProductAudit" class="card">
    node.dataset.isin=item.isin;node.dataset.productIsin=item.isin;node.open=opened.get(item.isin)===true;
    const ended=item.state==='terminated';
    summary.textContent=productCardHeadline(r.status,item);
-   // A source-confirmed terminal instrument has no live quote/leverage problem
-   // to repair. Show only the ISIN and issuer-ended state, no X or extra fields.
-   // "Beendet" is intentional: terminal status alone is not KO proof.
+   // A source-confirmed terminal instrument has no live quote/leverage
+   // problem to repair. Only an exact issuer knockout proof merits "ausgenockt";
+   // other terminal reasons remain generic. Show one compact line, no X.
    if(ended){
-    summary.textContent=(item.isin||'ISIN unbekannt')+' · Produkt beendet';
+    summary.textContent=productCardHeadline(r.status,item);
     node.append(summary);out.append(node);continue;
    }
    const list=document.createElement('p');list.style.whiteSpace='pre-line';
