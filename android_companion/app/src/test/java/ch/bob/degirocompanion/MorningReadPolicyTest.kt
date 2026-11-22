@@ -737,6 +737,10 @@ class MorningReadPolicyTest {
         val visibleSearch = MorningReadPolicy.localResearchDecision(bareRoot,target,false,false)
         assertEquals(MorningReadPolicy.Kind.SEARCH,visibleSearch.kind)
         assertEquals(3,visibleSearch.index)
+        val plainPreview=nodes.dropLast(1)
+        val plainAction=MorningReadPolicy.localResearchDecision(plainPreview,target,false,false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,plainAction.kind)
+        assertEquals(3,plainAction.index)
         val ambiguous=nodes.toMutableList().apply {
             add(5,MorningReadPolicy.Node("Gold",parent=2,row="Gold"))
         }
@@ -1096,6 +1100,10 @@ class MorningReadPolicyTest {
             base+launcher,setOf(1),local))
         // The one actionable Markets launcher may have a purely passive
         // duplicate in the WebView tree. This is a SCROLL, never an order tap.
+        val realRoot=MorningReadPolicy.Node("",row="$title\nOrder platzieren")
+        val rooted=listOf(realRoot,base[0].copy(parent=0),base[1].copy(parent=0),
+            base[2].copy(parent=2),launcher.copy(parent=0))
+        assertEquals(2,MorningReadPolicy.quarantinedGoldReturnScrollTarget(rooted,setOf(2),local))
         val passive=launcher.copy(clickable=false)
         assertEquals(1,MorningReadPolicy.quarantinedGoldReturnScrollTarget(
             base+launcher+passive,setOf(1),local))
