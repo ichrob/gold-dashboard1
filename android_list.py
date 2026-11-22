@@ -17,6 +17,24 @@ DETAIL_FIELDS = ('Geld', 'Brief', 'Anzeigezeit', 'Hebel', 'KO-Schwelle',
 
 def confirmed_terminal(product, isin):
     q = product.get('quote') if isinstance(product, dict) else None
+    if isinstance(product, dict) and product.get('isin') not in (None, isin):
+        return False
+    from public_product_terms import TERMINAL
+    official = TERMINAL.get(isin, {})
+    if (official.get('status') == 'knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and official.get('confirmedOn')
+            and official.get('sourceUrl') ==
+                'https://derivate.bnpparibas.com/product-details/'+isin+'/'):
+        # A contradictory exact verified active issuer report must be reviewed,
+        # not silently hidden by a stale local selection. No order is allowed.
+        if isinstance(q,dict) and q.get('productVerified') is True:
+            if q.get('isin') != isin:
+                return False
+            meta = q.get('metadata')
+            if isinstance(meta,dict) and meta.get('status') == 1:
+                return False
+        return True
     if not isinstance(q, dict) or q.get('isin') != isin or q.get('productVerified') is not True:
         return False
     meta = q.get('metadata')
@@ -50,9 +68,21 @@ def reader_terminal_isins(conn, products, now):
         isin=item['isin']; proof=item.get('sourceStatusEvidence')
         if not isinstance(proof,dict):continue
         raw=proof.get('issuerRawStatus')
+        from public_product_terms import TERMINAL
+        official=TERMINAL.get(isin, {})
+        # SG's original raw terminal bitmask remains supported. BNP's two
+        # explicitly verified, dated issuer KO records have no SG raw field.
+        # An arbitrary closed market, old bid/ask or uploaded screenshot
+        # must never suppress a live product read.
+        raw_terminal=(type(raw) is int and bool(raw & (2|8|16|32)))
+        exact_issuer_knockout=(official.get('status')=='knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and proof.get('terminalKind')=='knocked_out'
+            and proof.get('terminalDate')==official.get('confirmedOn')
+            and proof.get('terminalSourceUrl')==official.get('sourceUrl'))
         if (item.get('state')!='terminated' or proof.get('issuerVerified') is not True
                 or proof.get('issuerTerminal') is not True or type(proof.get('issuerStatus')) is not int
-                or proof['issuerStatus']!=2 or type(raw) is not int or not raw & (2|8|16|32)):
+                or proof['issuerStatus']!=2 or not (raw_terminal or exact_issuer_knockout)):
             continue
         q=by_id[isin].get('quote')
         if isinstance(q,dict) and q.get('productVerified') is True:
