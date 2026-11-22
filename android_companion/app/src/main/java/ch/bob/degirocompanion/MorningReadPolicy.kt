@@ -10,7 +10,8 @@ internal object MorningReadPolicy {
                     val enabled: Boolean = true, val parent: Int = -1, val imeEnter: Boolean = false,
                     val writtenQueryExpected: Boolean = false, val writtenQueryPresent: Boolean = false,
                     val writtenNodeIdentity: Boolean = false, val focused: Boolean = true, val focusAction: Boolean = false,
-                    val selected: Boolean = false, val scrollRight: Boolean = false, val captureComplete: Boolean = true)
+                    val selected: Boolean = false, val scrollRight: Boolean = false, val captureComplete: Boolean = true,
+                    val bounds: SearchInputCluster.Box? = null)
     enum class Kind { WAIT, SEARCH, FOCUS, QUERY, SUBMIT, CATEGORY, CATEGORY_SCROLL, RESULT, READ, BACK, BLOCK, COLLECT }
     data class Action(val kind: Kind, val index: Int = -1, val code: String = "", val isins: List<String> = emptyList())
     private val ids = Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b")
@@ -1016,6 +1017,34 @@ internal object MorningReadPolicy {
         return Action(Kind.SEARCH,target,code="GOLD_GLOBAL_LAUNCHER_SEARCH")
     }
 
+    /** Samsung can expose a focused search query as text while its IME is hidden.
+     * Tree order can put the tabs first and the toolbar can have a second loupe.
+     * Resolve the word by its displayed bounds, above the verified results tab.
+     */
+    private fun goldHeaderWithHiddenKeyboard(nodes:List<Node>):Int? {
+        if(nodes.size !in 1..500 || nodes.any { it.editable || it.password || it.sensitive } ||
+            protection(nodes) !in setOf(null,"PROTECTED_ORDER_CONFIRM") ||
+            genericTurboDirectory(nodes)) return null
+        fun boundsFor(label:String)=nodes.filter { normalized(it.text).equals(label,true) }
+            .mapNotNull { it.bounds }.filter { it.valid() }.distinct()
+        val tabs=boundsFor("Hebelprodukte")
+        val links=boundsFor("Alle Ergebnisse in Hebelprodukte")
+        val headings=boundsFor("Top Ergebnisse")
+        if(tabs.isEmpty() || links.isEmpty() || headings.isEmpty())return null
+        val tabTop=tabs.minOf { it.top }
+        if(links.minOf { it.top } < tabs.maxOf { it.bottom } ||
+            headings.minOf { it.top } < links.maxOf { it.bottom })return null
+        val candidates=nodes.indices.filter { i ->
+            val n=nodes[i]
+            val box=n.bounds
+            n.enabled && box!=null && box.valid() && box.bottom<=tabTop &&
+                normalized(n.text).equals("Gold",true) &&
+                n.row.lines().filter(String::isNotBlank).all { normalized(it).equals("Gold",true) } &&
+                nodes.none { it.parent==i }
+        }
+        return candidates.singleOrNull()
+    }
+
     fun localResearchDecision(nodes: List<Node>, target: String,
                               keyboardReady: Boolean = true,
                               resultOpened: Boolean = true): Action {
@@ -1028,6 +1057,11 @@ internal object MorningReadPolicy {
                     listOf(n.text,n.description,n.hint,n.row)
                         .any { hasActualOrderOrPrivateMarker(it,goldResearchProtectedForm) }
             })return Action(Kind.BLOCK,code="PROTECTED_PRIVATE_OR_ORDER")
+        if(!keyboardReady && !resultOpened && SeriesEvidence.validIsin(target)) {
+            goldHeaderWithHiddenKeyboard(nodes)?.let { index ->
+                return Action(Kind.SEARCH,index,code="GOLD_GLOBAL_LAUNCHER_SEARCH")
+            }
+        }
         val ordinary=detailDecision(nodes,target,false,keyboardReady,resultOpened)
         if(!resultOpened && protection(nodes)==null) {
             visibleGoldSearchTextAfterLauncher(nodes)?.let { return it }
