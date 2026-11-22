@@ -15,7 +15,7 @@ class RetentionScheduleTest(unittest.TestCase):
         class DatabaseTimeout(Exception):
             sqlstate = '57014'
 
-        def sweep(connect):
+        def sweep(connect, cursor):
             sweeps.append(now - start)
             if len(sweeps) <= 4:
                 raise DatabaseTimeout()
