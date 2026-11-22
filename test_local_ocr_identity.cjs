@@ -44,3 +44,10 @@ assert.equal(labels('BNP'+optical.slice(2)),'BNP'+optical.slice(2));
 assert.equal(labels(row+' By 10'),row+' By 10','Never edit a footer');
 assert.equal(localOcrImage({expectedIsins:[id],passes:[[optical.replace('By 10','By 10 Bv 100')],[optical]]}),null);
 console.log('Scoped local By/Bv label recovery passed; raw text, numbers and accessibility remain unchanged.');
+
+const unreadable=row.replace(raw,other).replace('BP 2126.05','BP 21O6.05');
+const both={expectedIsins:[id,other],passes:[[row,unreadable],[row,unreadable]]};
+assert.deepEqual(localOcrImage(both),[row,row]);
+const plain=row.replace(raw,id);
+assert.deepEqual(appImage({before:[plain,unreadable],after:[plain,unreadable]}),[plain,plain]);
+assert.equal(localOcrImage({...both,passes:[[row,unreadable],[row,unreadable+' Portfolio']]}),null);
