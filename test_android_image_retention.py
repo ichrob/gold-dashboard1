@@ -28,6 +28,23 @@ class ImageRetentionUnitTests(unittest.TestCase):
         db_sql=sql.split('matched = conn.execute(',1)[1].split(').fetchall()',1)[0]
         self.assertNotIn("VACUUM",db_sql.upper())
 
+    def test_empty_metadata_window_never_reads_pngs_and_restarts_scan(self):
+        from unittest.mock import MagicMock
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.execute.return_value.fetchone.return_value = ('bob_android_list_images',)
+        conn.execute.return_value.fetchall.return_value = []
+        cursor = retention.SweepCursor()
+        cursor.after = ('previous-original', 'previous-replacement')
+        result = retention.sweep_once(lambda: conn, cursor)
+        self.assertEqual(conn.execute.call_count, 2)
+        query, params = conn.execute.call_args.args
+        self.assertNotIn('payload', query.lower())
+        self.assertNotIn('delete', query.lower())
+        self.assertEqual(params, ('previous-original', 'previous-replacement', 8))
+        self.assertEqual((result['checkedPairs'], result['removed']), (0, 0))
+        self.assertIsNone(cursor.after)
+
     def test_absent_image_table_has_no_mutation(self):
         class Query:
             def __init__(self,value): self.value=value
