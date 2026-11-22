@@ -205,7 +205,9 @@ internal object MorningListDelivery {
                                 recognized=counts.optInt("uniqueRows",-1),
                                 expected=counts.optInt("expectedRows",-1),
                                 images=counts.optInt("imagesTotal",-1),
-                                conflicts=counts.optInt("conflictingRows",-1))
+                                conflicts=counts.optInt("conflictingRows",-1),
+                                phoneRecapture=receipt?.optString("reason")=="PHONE_LIST_RECAPTURE_REQUIRED" &&
+                                    counts.optString("reason")=="incomplete")
                         if(archivedReady && provisional!=null && PhoneRemote.active() &&
                             PhoneRemote.sessionId()==session && onProvisionalResearch!=null) {
                             status(c,"Goldliste nicht vollständig bestätigt" +
