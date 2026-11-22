@@ -887,15 +887,16 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
     # Never alter the stored audit row, its completion time or quote clocks.
     from public_product_terms import TERMINAL, get_product
     by_list_isin = {p["isin"]: p for p in list_rows
-                    if isinstance(p, dict) and p.get("isin") in original_list_identities}
+                    if isinstance(p, dict) and isinstance(p.get("isin"), str)
+                    and p["isin"] in original_list_identities}
     for raw in stored["items"]:
         if not isinstance(raw, dict):
             output.append(raw)
             continue
         isin = raw.get("isin")
         missing = raw.get("missing")
-        event = TERMINAL.get(isin, {})
-        list_row = by_list_isin.get(isin)
+        event = TERMINAL.get(isin, {}) if isinstance(isin, str) else {}
+        list_row = by_list_isin.get(isin) if isinstance(isin, str) else None
         previous_status = raw.get("sourceStatusEvidence") or {}
         exact_bnp_ko = (list_row is not None
             and raw.get("state") not in ("terminated", "excluded-factor")
