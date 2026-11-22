@@ -749,6 +749,30 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item["tradeApproved"])
         self.assertEqual(audit.examine(feed()["products"][0], {}, NOW)["researchLinks"], [])
 
+    def test_two_more_sg_gold_onvista_manual_links_do_not_promote_product_proof(self):
+        # Exact WKN and ISIN in the public onvista URL are only a manual
+        # research shortcut; the page's relative 'heute' is no source clock.
+        links = {
+            "DE000FB084D1":
+                "https://www.onvista.de/derivate/Knock-Outs/346082244-FB084D-DE000FB084D1",
+            "DE000FB1FU59":
+                "https://www.onvista.de/derivate/Knock-Outs/346690684-FB1FU5-DE000FB1FU59",
+        }
+        for isin, url in links.items():
+            with self.subTest(isin=isin):
+                item = audit.examine({"isin": isin, "isinConfirmed": True,
+                                      "productDirection": "SHORT"}, {}, NOW)
+                self.assertEqual(item["researchLinks"][0]["url"], url)
+                self.assertEqual(item["researchLinks"][0]["mode"], "manual-only")
+                self.assertEqual(item["sourceObservations"], [])
+                self.assertEqual(item["state"], "incomplete")
+                for proof in ("quote", "leverage", "ko", "ko-time"):
+                    self.assertIn(proof, item["missing"])
+                self.assertFalse(item["degiroVerified"])
+                self.assertFalse(item["tradeApproved"])
+        self.assertEqual(audit._research_links("DE000FH0S6S7"), [])
+        self.assertEqual(audit._research_links("DE000FG0SGZ2"), [])
+
     def test_sg_sx7pe74_onvista_manual_reference_never_imports_quotes_or_ko(self):
         # The public onvista product link is for owner-opened comparison only.
         # An index with 'heute' quotes or an underlying below the barrier
