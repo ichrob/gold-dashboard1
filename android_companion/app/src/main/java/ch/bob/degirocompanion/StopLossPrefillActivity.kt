@@ -156,8 +156,8 @@ class StopLossPrefillActivity : Activity() {
         confirmation.isChecked=false
         AlertDialog.Builder(this)
             .setTitle("Nur Labortest · KEINE gehaltene Position")
-            .setMessage("ISIN: ${draft.isin}\\nFiktiv: ${draft.quantity} Stück\\n" +
-                "Fiktiver Stop-Loss: ${draft.stopText} EUR\\n\\n" +
+            .setMessage("ISIN: ${draft.isin}\nFiktiv: ${draft.quantity} Stück\n" +
+                "Fiktiver Stop-Loss: ${draft.stopText} EUR\n\n" +
                 "Bob darf NUR in der Debug-Labor-App die reale DEGIRO-Verkaufsmaske öffnen, " +
                 "Stop Loss auswählen und diese beiden Werte eintragen und rücklesen. " +
                 "Keine Position wird behauptet. Keine Orderfreigabe ist möglich. " +
