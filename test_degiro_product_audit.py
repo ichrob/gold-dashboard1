@@ -1035,7 +1035,14 @@ class ProductAuditTests(unittest.TestCase):
             self.assertIsNone(row['quoteSourceAt'])
             self.assertIsNone(row['leverageSourceAt'])
             self.assertFalse(row['tradeApproved'])
-        self.assertEqual(by_id['DE000SX7PE74'],rows[2])
+        # The unchanged historical SG terms are still incomplete. A
+        # separately labeled manual reference is now the sole allowed
+        # addition to this same-generation stale read projection.
+        sg=by_id['DE000SX7PE74']
+        self.assertEqual({k:v for k,v in sg.items()
+                          if k not in ('researchLinks','manualReferenceProjection')},rows[2])
+        self.assertEqual(sg['researchLinks'],audit._research_links('DE000SX7PE74'))
+        self.assertTrue(sg['manualReferenceProjection'])
         self.assertEqual(view['terminated'],2)
         self.assertEqual(view['incomplete'],1)
         self.assertEqual(view['lastCheckedAt'],old)
