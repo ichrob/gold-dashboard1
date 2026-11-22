@@ -181,6 +181,15 @@ if(complementImage(phone,[row(7)+'\n'+row(8),row(7)+'\n'+row(8)])!==null)
         self.assertEqual(result['recognitionRoute']['phoneMlKitImages'],1)
         self.assertEqual(len(result['items']),10)
 
+        # On the deployed Render route, the same genuine partial ML Kit pair
+        # must stop at the original diagnosis, including during an old retry.
+        with patch.dict(worker.os.environ, {'RENDER': 'true'}), patch(
+                'evaluator_runtime.run', side_effect=responses[:3]) as run:
+            with self.assertRaises(worker.ListVerificationError) as failed:
+                worker.process(dict(payload, _ocr_mode='enhanced'), '2026-11-18T18:43:10Z')
+        self.assertEqual(failed.exception.diagnostics['uniqueRows'], 8)
+        self.assertTrue(all(call.args[0][0] == 'node' for call in run.call_args_list))
+
     def test_conflicting_ocr_complement_never_authorizes_missing_rows(self):
         from types import SimpleNamespace
         failure=subprocess.CalledProcessError(1,['node'])
@@ -350,6 +359,7 @@ if(complementImage(phone,[row(7)+'\n'+row(8),row(7)+'\n'+row(8)])!==null)
         self.assertTrue(all(item['listRow']['crossChecked'] for item in result['items']))
         self.assertTrue(all(item['originalIsin'] in raw_ids for item in result['items']))
 
+    @patch.dict(worker.os.environ, {'RENDER': 'true'})
     def test_verified_phone_rows_can_prove_ten_without_native_ocr_for_rejected_image(self):
         from product_quotes import valid_isin
         def identifier(n):
@@ -399,6 +409,20 @@ if(complementImage(phone,[row(7)+'\n'+row(8),row(7)+'\n'+row(8)])!==null)
             with self.assertRaises(worker.OcrMemoryDeferred):
                 worker.process({'images':images},'2026-11-18T18:37:00Z')
         heavy.assert_called_once()
+
+    @patch.dict(worker.os.environ, {'RENDER': 'true'})
+    def test_render_never_runs_native_ocr_for_incomplete_phone_evidence(self):
+        at = '2026-11-22T14:00:00Z'
+        samples = [
+            [{'png': 'image only'}],
+            [{'png': 'original', 'localOcr': {'expectedIsins': [], 'passes': []}}],
+        ]
+        for images in samples:
+            with self.subTest(images=images), patch.object(worker, 'guarded_ocr_run',
+                    side_effect=AssertionError('Render attempted native OCR')) as heavy:
+                with self.assertRaises(worker.ListVerificationError):
+                    worker.process({'images': images, '_ocr_mode': 'enhanced'}, at)
+                heavy.assert_not_called()
 
     def test_previous_exhausted_memory_receipt_is_eligible_for_resumption(self):
         from types import SimpleNamespace
