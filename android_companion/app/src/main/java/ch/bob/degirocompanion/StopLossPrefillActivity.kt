@@ -78,7 +78,8 @@ class StopLossPrefillActivity : Activity() {
             }
             val labStop=EditText(this).apply {
                 hint="Fiktiver Stoppreis EUR"; setText("25.90")
-                inputType=android.text.InputType.TYPE_CLASS_DECIMAL
+                inputType=android.text.InputType.TYPE_CLASS_NUMBER or
+                    android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
             }
             content.addView(labIsin)
             content.addView(labQuantity)
