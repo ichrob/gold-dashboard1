@@ -1224,7 +1224,8 @@ class ProductReadService : AccessibilityService() {
                 .map { bounds(it).top }.filter { it>rootBounds.centerY() }.minOrNull() ?: rootBounds.bottom
             descriptions.indices.forEach { i ->
                 val r=bounds(i)
-                descriptions[i]=descriptions[i].copy(captureComplete=r.height()>0 && r.top>=top && r.bottom<=bottom)
+                descriptions[i]=descriptions[i].copy(bounds=SearchInputCluster.Box(r.left,r.top,r.right,r.bottom),
+                    captureComplete=r.height()>0 && r.top>=top && r.bottom<=bottom)
             }
             for(index in SearchInputCluster.spatial(descriptions,nodes.map(::box),box(root))) {
                 ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_INPUT_SPATIAL)
@@ -1545,13 +1546,15 @@ class ProductReadService : AccessibilityService() {
             }
             val target=live[targetIndex]
             if(!target.isVisibleToUser || !target.isEnabled || target.isEditable!=input || target.isPassword) return false
-            val resultLabel=if(productResult) (target.text ?: target.contentDescription)?.toString() else null
+            val verifyGoldLabel=action.code=="GOLD_GLOBAL_LAUNCHER_SEARCH" &&
+                descriptions[targetIndex].text.trim().equals("Gold",true)
+            val resultLabel=if(productResult || verifyGoldLabel) (target.text ?: target.contentDescription)?.toString() else null
             val bounds=Rect();target.getBoundsInScreen(bounds)
             val screen=Rect();root.getBoundsInScreen(screen)
             val point=SearchTapPolicy.center(
                 SearchTapPolicy.Box(bounds.left,bounds.top,bounds.right,bounds.bottom),
                 SearchTapPolicy.Box(screen.left,screen.top,screen.right,screen.bottom)) ?: return false
-            if((productResult || allResults) && live.indices.any { i ->
+            if((productResult || allResults || action.code=="GOLD_GLOBAL_LAUNCHER_SEARCH") && live.indices.any { i ->
                 val label=descriptions[i].text.trim().lowercase()
                 label in setOf("k","v","kauf","verkauf","kaufen","verkaufen","buy","sell") &&
                     Rect().also { live[i].getBoundsInScreen(it) }.contains(point.first,point.second)
@@ -1567,7 +1570,7 @@ class ProductReadService : AccessibilityService() {
                 }) return false
             } finally { currentWindows.forEach { it.recycle() } }
             if(!target.refresh()) return false
-            if(productResult && (target.text ?: target.contentDescription)?.toString()!=resultLabel) return false
+            if((productResult || verifyGoldLabel) && (target.text ?: target.contentDescription)?.toString()!=resultLabel) return false
             val refreshed=Rect();target.getBoundsInScreen(refreshed)
             if(refreshed!=bounds || !authorized()) return false
             val foreground=rootInActiveWindow
