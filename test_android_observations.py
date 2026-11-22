@@ -217,6 +217,39 @@ class AndroidObservations(unittest.TestCase):
         self.assertEqual(set(result),{ISIN,'DE000FE2JJ20'})
         self.assertEqual(result[ISIN]['fields']['Geld'],'14,00')
 
+    def test_historical_sg_extreme_spread_is_display_warning_not_issuer_status(self):
+        payload={**run(),'listSource':'degiro-gold-search',
+                 'listUploadedAt':'2026-10-28T11:00:30Z'}
+        saved=a.prepare(payload,{},NOW)
+        saved['receivedAt']=NOW.isoformat()
+        original_observation=saved['results'][0]['observation']
+        original_observation['fields'].update(
+            Geld='0,62',Brief='3,49',Anzeigezeit='20/11/2026 19:28')
+        original=copy.deepcopy(saved)
+        class Db:
+            def execute(self,sql):
+                assert 'bob_android_read_runs' in sql
+                return self
+            def fetchall(self):return [(saved,)]
+        report=a.research_summary(Db(),'2026-10-28T11:00:00Z',[ISIN],NOW)
+        q=report[ISIN]['quoteQuality']
+        self.assertEqual(q['code'],'EXTREME_DISPLAY_SPREAD')
+        self.assertEqual(q['percentOfBid'],462.9)
+        self.assertFalse(q['knockoutVerified'])
+        self.assertFalse(q['tradeApproved'])
+        self.assertFalse(report[ISIN]['verified'])
+        self.assertIsNone(report[ISIN]['sourceTime'])
+        self.assertEqual(report[ISIN]['fields']['Geld'],'0,62')
+        self.assertEqual(report[ISIN]['fields']['Brief'],'3,49')
+        self.assertEqual(saved,original)
+        # No warning for a regular pair or an incomplete quote.
+        original_observation['fields']['Brief']='0,63'
+        report=a.research_summary(Db(),'2026-10-28T11:00:00Z',[ISIN],NOW)
+        self.assertIsNone(report[ISIN]['quoteQuality'])
+        original_observation['fields'].pop('Brief')
+        report=a.research_summary(Db(),'2026-10-28T11:00:00Z',[ISIN],NOW)
+        self.assertIsNone(report[ISIN]['quoteQuality'])
+
     def test_research_summary_is_generation_matched_and_never_promotes_market_data(self):
         run_data=a.prepare({**run(),'listSource':'degiro-gold-search',
                             'listUploadedAt': '2026-10-28T11:00:30Z'}, {}, NOW)
