@@ -38,6 +38,10 @@ const missingProof=combined.rankingProof({...originalProof,state:'incomplete',
  missing:['quote','ko-time','leverage-time','quote']},'ok',proofNow);
 assert.equal(missingProof.state,'incomplete');
 assert.deepEqual(missingProof.missing,['Geld-/Briefpaar','KO-Gültigkeitszeit','Hebelzeit']);
+assert.equal(combined.rankingProof({...originalProof,state:'incomplete',
+ missing:['unrecognized-issuer-check']},'ok',proofNow).state,'incomplete');
+assert.deepEqual(combined.rankingProof({...originalProof,state:'incomplete',
+ missing:['toString']},'ok',proofNow).missing,['Weiterer Pflichtnachweis']);
 assert.equal(combined.rankingProof(originalProof,'stale',proofNow).state,'stale');
 assert.equal(combined.rankingProof({...originalProof,quoteSourceAt:null},'ok',proofNow).state,'unverified');
 assert.equal(combined.rankingProof({...originalProof,quoteSourceAt:'2026-10-19T12:00:00Z'},'ok',proofNow).state,'unverified');
