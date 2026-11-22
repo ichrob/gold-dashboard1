@@ -749,6 +749,29 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item["tradeApproved"])
         self.assertEqual(audit.examine(feed()["products"][0], {}, NOW)["researchLinks"], [])
 
+    def test_sg_sx7pe74_onvista_manual_reference_never_imports_quotes_or_ko(self):
+        # The public onvista product link is for owner-opened comparison only.
+        # An index with 'heute' quotes or an underlying below the barrier
+        # must not turn into an issuer-confirmed KO or executable price.
+        isin='DE000SX7PE74'
+        manual=audit._research_links(isin)
+        self.assertEqual(len(manual),1)
+        self.assertEqual(manual[0]['mode'],'manual-only')
+        self.assertEqual(manual[0]['url'],
+             'https://www.onvista.de/derivate/Knock-Outs/295895658-SX7PE7-DE000SX7PE74')
+        self.assertIn('schriftliche',manual[0]['note'])
+        item=audit.examine({'isin':isin,'isinConfirmed':True,
+                            'productDirection':'LONG'}, {}, NOW)
+        self.assertEqual(item['researchLinks'],manual)
+        self.assertEqual(item['state'],'incomplete')
+        self.assertIn('quote',item['missing'])
+        self.assertIn('leverage',item['missing'])
+        self.assertFalse(item['tradeApproved'])
+        self.assertEqual(item['sourceObservations'],[])
+        self.assertIsNone(item['sourceStatusEvidence']['terminalKind'])
+        for other in ('DE000PJ74D83','DE000PJ77NE7','DE000FB084D1'):
+            self.assertEqual(audit._research_links(other),[])
+
     def test_ko_requires_specific_evidence_not_just_recent_receipt(self):
         q=provider()
         q["metadata"].pop("termsFixed")
