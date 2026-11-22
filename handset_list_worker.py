@@ -377,6 +377,7 @@ def process(payload,at,*,progress=None,save_progress=None):
 def _process(payload,at,*,progress=None,save_progress=None):
     # An internal, bounded second pass only for a verification failure.
     # Original screenshot bytes are never changed or persisted in this mode.
+    phone_only = os.environ.get('RENDER') == 'true'
     enhanced=payload.get('_ocr_mode')=='enhanced'
     env={k:v for k,v in os.environ.items() if k in ('PATH','LANG','LD_LIBRARY_PATH')}
     env.update(OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1')
@@ -409,7 +410,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
     # screenshot contributes zero rows, is never treated as verified, and
     # remains retained in its original authenticated batch. The image index
     # is preserved for every accepted row's source reference.
-    if any(p is not None for p in prepared) and any(p is None for p in prepared):
+    if not phone_only and any(p is not None for p in prepared) and any(p is None for p in prepared):
         preview=[p if p is not None else ['',''] for p in prepared]
         try:
             preview_result=evaluator_runtime.run(
@@ -432,8 +433,10 @@ def _process(payload,at,*,progress=None,save_progress=None):
             return parsed
     # Share subprocess admission with Node analyses, releasing it after each
     # image. Never overlap a native OCR model with a heavy JS evaluator.
+    skipped = ({i for i, reading in enumerate(prepared) if reading is None}
+               if phone_only else repeated_footer)
     for index,image in enumerate(payload['images']):
-        if index in repeated_footer:
+        if index in skipped:
             # Leave the original index in the parser but contribute ZERO
             # optically recognized rows. Do not run costly native OCR again.
             images.append(['',''])
@@ -492,7 +495,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
         # original ML Kit images after an incomplete, conflict-free ten-row
         # assessment, then merge each strictly double-confirmed row. Never
         # infer missing ISINs or accept a conflicting contractual term.
-        if details is not None and details['reason']=='incomplete' and details['uniqueRows']<10:
+        if not phone_only and details is not None and details['reason']=='incomplete' and details['uniqueRows']<10:
             for index,item in enumerate(payload['images']):
                 if not local_sources[index] or 'png' not in item:continue
                 # Contradictory phone optical values are a hard stop, not an
@@ -545,7 +548,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
     # The persisted counts describe recognition routes, never product text.
     # Complementary OCR does not create an independent source or authorization.
     parsed['recognitionRoute']=recognition_route(payload['images'],prepared,
-                                                skipped=repeated_footer,
+                                                skipped=skipped,
                                                 complemented=complemented)
     return parsed
 
@@ -659,6 +662,7 @@ def tick(connect,runner=process):
             JOIN bob_android_diagnostic_devices d USING(token_hash)
             WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
             AND COALESCE(i.import_receipt->>'stage','') NOT IN ('synced','superseded')
+            AND COALESCE(i.import_receipt->>'reason','') <> 'PHONE_LIST_RECAPTURE_REQUIRED'
             AND NOT (COALESCE(i.import_receipt->>'error','')='ListVerificationError'
                 AND COALESCE(i.import_receipt->>'enhancedVerification','false')='true'
                 AND (COALESCE(i.import_receipt->>'complementRecovery','')='phone-native-v1'
@@ -762,6 +766,8 @@ def tick(connect,runner=process):
                      'memoryDeferrals':memory_deferrals(previous),
                      'enhancedVerification':bool(alternate and isinstance(exc,ListVerificationError)),
                      'complementRecovery':'phone-native-v1'}
+            if os.environ.get('RENDER') == 'true' and isinstance(exc, ListVerificationError):
+                receipt['reason'] = 'PHONE_LIST_RECAPTURE_REQUIRED'
             if details is not None:
                 receipt['verificationCounts']=details
             conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",
