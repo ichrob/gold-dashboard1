@@ -705,6 +705,20 @@ class MorningReadPolicyTest {
         }
     }
 
+    @Test fun hiddenKeyboardFindsGoldByScreenPositionDespiteToolbarLoupeAndTreeOrder() {
+        fun node(text:String,top:Int,clickable:Boolean=false)=MorningReadPolicy.Node(
+            text,clickable=clickable,bounds=SearchInputCluster.Box(10,top,160,top+18))
+        val screen=listOf(node("Suche",32,true),node("Hebelprodukte",140),
+            node("Alle Ergebnisse in Hebelprodukte",210),node("Top Ergebnisse",280),
+            node("Gold",330),node("Gold",90),node("Order platzieren",650,true))
+        fun decide(view:List<MorningReadPolicy.Node>)=
+            MorningReadPolicy.localResearchDecision(view,"DE000SQ02JQ6",false,false)
+        assertEquals(5,decide(screen).index)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,decide(screen).kind)
+        assertNotEquals(5,decide(screen+node("Gold",92)).index)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,decide(screen+node("Order bestätigen",420)).kind)
+    }
+
     @Test fun visibleGoldSearchTextAboveLeveragePreviewMayReopenKeyboard() {
         val target="DE000SQ02JQ6"
         // Synthetic accessibility tree with top Gold search and four
