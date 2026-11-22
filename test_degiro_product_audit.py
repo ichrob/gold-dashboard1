@@ -908,6 +908,77 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(row["sourceStatusEvidence"]["secondaryInactive"])
         self.assertFalse(row["tradeApproved"])
 
+    def test_weekend_read_projects_only_exact_bnp_terminal_proofs_without_mutation(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        when = datetime(2026,11,22,9,0,tzinfo=ZoneInfo("Europe/Zurich")).timestamp()*1000
+        ids = ['DE000FB084D1','DE000PU0D101','DE000PJ74D83','DE000FH0S6S7',
+               'DE000PK778A1','DE000FB1FU59','DE000SX7PE74','DE000PJ77NE7',
+               'DE000FG0SGZ2','DE000SJ4GZ72']
+        source = [dict(isin=isin,productDirection=('LONG' if isin in
+                 ('DE000PJ74D83','DE000PJ77NE7','DE000SX7PE74') else 'SHORT'))
+                 for isin in ids]
+        old = datetime(2026,11,22,5,23,tzinfo=ZoneInfo("Europe/Zurich")).isoformat()
+        rows = [dict(isin=isin,direction='LONG',state='incomplete',
+                     missing=['quote','quote-time','leverage'],
+                     sourceStatusEvidence={'issuerVerified':False},
+                     quoteSourceAt=None,tradeApproved=False)
+                for isin in ['DE000PJ74D83','DE000PJ77NE7','DE000SX7PE74']]
+        stored = dict(status='ok',listUploadedAt='generation-X',lastCheckedAt=old,
+                      incomplete=3,terminated=0,items=rows)
+        frozen = deepcopy(stored)
+        view = audit.research_compatibility_view(stored,when,source)
+        by_id = {i['isin']:i for i in view['items']}
+        for isin in ('DE000PJ74D83','DE000PJ77NE7'):
+            row = by_id[isin]
+            self.assertEqual(row['state'],'terminated')
+            self.assertEqual(row['missing'],['terminated'])
+            self.assertTrue(row['readOnlyTerminalProjection'])
+            self.assertEqual(row['originalAuditCheckedAt'],old)
+            self.assertEqual(row['sourceStatusEvidence']['terminalKind'],'knocked_out')
+            self.assertEqual(row['sourceStatusEvidence']['terminalDate'],'2026-11-19')
+            self.assertIsNone(row['quoteSourceAt'])
+            self.assertIsNone(row['leverageSourceAt'])
+            self.assertFalse(row['tradeApproved'])
+        self.assertEqual(by_id['DE000SX7PE74'],rows[2])
+        self.assertEqual(view['terminated'],2)
+        self.assertEqual(view['incomplete'],1)
+        self.assertEqual(view['lastCheckedAt'],old)
+        self.assertEqual(stored,frozen)
+        # Do not project an unverified list or a contradictory newer issuer.
+        partial = audit.research_compatibility_view(stored,when,source[:9])
+        self.assertEqual(partial,stored)
+        conflicting = deepcopy(stored)
+        conflicting['items'][0]['sourceStatusEvidence']={
+            'issuerVerified':True,'issuerStatus':1}
+        original_conflicting = deepcopy(conflicting)
+        conflict_view = audit.research_compatibility_view(conflicting,when,source)
+        self.assertEqual(conflict_view['items'][0],conflicting['items'][0])
+        self.assertEqual(conflicting,original_conflicting)
+        wrong_side = deepcopy(source)
+        wrong_side[2]['productDirection']='SHORT'
+        unmatched = audit.research_compatibility_view(stored,when,wrong_side)
+        self.assertEqual(unmatched['items'][0],rows[0])
+        # The read API still marks the entire old market report stale, but
+        # immutable issuer KO evidence remains visible in its product rows.
+        feed={'listOrigin':'degiro-screenshot','listUploadedAt':'generation-X',
+              'products':source}
+        class Db:
+            def execute(self,sql,params=()):
+                self.kind='audit' if 'FROM bob_degiro_product_audit' in sql else 'feed'
+                return self
+            def fetchone(self):
+                return (deepcopy(stored if self.kind=='audit' else feed),)
+        with patch('android_observations.research_summary',return_value={}):
+            report = audit.read(Db(),when)
+        self.assertEqual(report['status'],'stale')
+        self.assertIsNone(report['incomplete'])
+        self.assertEqual(report['lastCheckedAt'],old)
+        self.assertEqual(report['terminated'],2)
+        self.assertEqual({r['isin'] for r in report['items'] if r['state']=='terminated'},
+                         {'DE000PJ74D83','DE000PJ77NE7'})
+        self.assertEqual(stored,frozen)
+
     def test_issuer_confirmed_bnp_knockout_is_single_terminal_not_missing_prices(self):
         from public_product_terms import get_product
         asof = datetime(2026,11,22,8,0,tzinfo=ZoneInfo("Europe/Zurich")).timestamp()*1000
