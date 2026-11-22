@@ -929,6 +929,12 @@ class ProductAuditTests(unittest.TestCase):
                 self.assertEqual(proof['terminalKind'],'knocked_out')
                 self.assertEqual(proof['terminalDate'],original_event_date)
                 self.assertEqual(proof['terminalSourceUrl'],source['sourceUrl'])
+                wrong = dict(source,terminalEvidence=dict(source['terminalEvidence'],
+                    sourceUrl='https://example.invalid/not-issuer'))
+                untrusted = audit.examine(product,wrong,asof)
+                self.assertEqual(untrusted['state'],'terminated')
+                self.assertIsNone(untrusted['sourceStatusEvidence']['terminalKind'])
+                self.assertFalse(untrusted['tradeApproved'])
 
         # A naked ended/status bit is not an issuer-verified KO subtype.
         unknown = provider(asof)
