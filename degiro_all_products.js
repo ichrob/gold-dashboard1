@@ -110,6 +110,39 @@ function safeAudit(report){
  const checkedAt=safeTime(report.lastCheckedAt)||safeTime(report.checkedAt)||safeTime(report.observedAt);
  return {items:report.items.slice(0,MAX_ITEMS),status,checkedAt};
 }
+/** Pure evidence projection for the research shortlist. Never approves an
+ * order, upgrades an issuer observation to DEGIRO, or affects the list reader.
+ * Display conditions may be stale while the original archived audit is intact. */
+const RANKING_PROOF_NAMES=Object.freeze({
+ identity:'Emittentenidentität',direction:'Richtung',underlying:'Gold-Spot-Basiswert',
+ currency:'Währung',quote:'Geld-/Briefpaar','quote-time':'Originalkurszeit',
+ leverage:'Hebel','leverage-time':'Hebelzeit',ko:'KO-Schwelle',
+ 'ko-time':'KO-Gültigkeitszeit',strike:'Basispreis',ratio:'Bezugsverhältnis',
+ maturity:'Laufzeit','market-status':'Emittenten-Handelsstatus',
+ 'list-identity':'Listenzuordnung'
+});
+function rankingProof(info,reportStatus,now=Date.now()){
+ const base={state:'unknown',reason:'Noch kein aktueller Produktnachweis',
+  missing:[],brokerExecutionConfirmed:false,tradeApproved:false};
+ if(!info||!validIsin(info.isin))return base;
+ if(info.state==='excluded-factor'||info.state==='terminated')
+  return {...base,state:'excluded',reason:info.state==='excluded-factor'
+   ?'Faktorprodukt – ausgeschlossen':'Emittent beendet – ausgeschlossen'};
+ const missing=Array.isArray(info.missing)?
+  [...new Set(info.missing.filter(x=>typeof x==='string'&&x in RANKING_PROOF_NAMES))]
+   .slice(0,15).map(x=>RANKING_PROOF_NAMES[x]):[];
+ if(reportStatus!=='ok')return {...base,state:'stale',reason:'Prüfbericht nicht aktuell – keine Ranglistenfreigabe',missing};
+ if(missing.length)return {...base,state:'incomplete',
+  reason:'Ranglistenvergleich: verpflichtende Produktwerte noch nicht belegt',missing};
+ const at=safeTime(info.quoteSourceAt),age=at?now-Date.parse(at):NaN;
+ if(!['issuer-evidence-complete','analysis-evidence-complete'].includes(info.state)
+  ||!Number.isFinite(age)||age<0||age>90000)
+  return {...base,state:'unverified',
+   reason:'Quellenzeit oder vollständig geprüfter Emittentenstatus fehlt',missing};
+ return {...base,state:'issuer-observed',
+  reason:'Emittentendaten datiert geprüft; separater DEGIRO-Ausführungsnachweis fehlt',
+  missing};
+}
 function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
  const indexed=new Map();
  const ensure=isin=>{
@@ -149,6 +182,7 @@ function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
   x.sourceStatus=typeof info.state==='string'?info.state.slice(0,80):'';
   if(factorExcluded(info))x.productKind='factor';
   x.quoteSourceAt=safeTime(info.quoteSourceAt);
+  x.rankingProof=rankingProof(info,a.status,now);
   if(!x.direction&&['LONG','SHORT'].includes(info.direction))x.direction=info.direction;
   if(!x.inDepot&&!x.inWatchlist&&typeof info.name==='string')x.name=info.name.slice(0,180);
   const observation=auditQuote(info,now,a.status);
@@ -321,6 +355,13 @@ function mount(){
   }else card.append(el(doc,'p','dg-unified-subtle','Keine aktuelle, datierte Vergleichsquote verfügbar.'));
   if(x.inAudit&&x.auditStatus!=='ok')card.append(el(doc,'p','dg-unified-subtle',
    'Bob-Prüfbericht '+(x.auditStatus==='stale'?'veraltet':x.auditStatus==='partial'?'nur teilweise geprüft':'momentan nicht erreichbar')+'.'));
+  if(x.rankingProof){
+   const proof=x.rankingProof;
+   card.append(el(doc,'p','dg-unified-subtle',
+    'Ranglisten-Datenlage: '+proof.reason+
+    (proof.missing.length?' · offen: '+proof.missing.join(', '):'')+
+    '. Keine automatische Handelsfreigabe.'));
+  }
   if(x.evidence){
    card.append(el(doc,'p','dg-unified-subtle',
     'Getrennte Identitätsquellen: '+x.evidence.identity.text+
@@ -387,7 +428,7 @@ function mount(){
  });
  setTimeout(()=>paint(),2000);
 }
-const api={validIsin,factorExcluded,readWatchlist,updateEvidenceHistory,safeTime,numericPrice,quoteObservation,auditQuote,safeAudit,combine,summary,zurichQuotePhase,quotePhaseMessage,mount};
+const api={validIsin,factorExcluded,readWatchlist,updateEvidenceHistory,safeTime,numericPrice,quoteObservation,auditQuote,safeAudit,rankingProof,combine,summary,zurichQuotePhase,quotePhaseMessage,mount};
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.BobDegiroAllProducts=api;
 if(!root.document)return;
