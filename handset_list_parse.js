@@ -270,5 +270,48 @@ function diagnose(images,appSources=[],localSources=[]){
   duplicateRows:Math.min(10,duplicateRows),
   reason:conflictingRows?'conflict':unique.size!==10?'incomplete':'other'};
 }
-module.exports={normalizeLocalOcrLabels,canonicalLocalOcrIdentity,parse,diagnose,normalizeLayout,appImage,localOcrImage,nativeImage,complementImage,complementEligible};
-if(require.main===module){try{const x=JSON.parse(fs.readFileSync(0,'utf8'));process.stdout.write(JSON.stringify(x.mode==='prepare-app'?x.images.map(i=>appImage(i.appText)||localOcrImage(i.localOcr)):x.mode==='prepare-native'?nativeImage(x.passes):x.mode==='complement'?complementImage(x.phone,x.native):x.mode==='complement-eligible'?complementEligible(x.phone):x.mode==='diagnose'?diagnose(x.images,x.appSources,x.localSources):parse(x.images,x.at,x.appSources,x.localSources)));}catch(e){process.stderr.write('List verification failed\n');process.exitCode=1;}}
+// Private receipt only. Identify a product only from two readings of this capture.
+function productCoverage(images) {
+ const products=new Map();
+ for(const [index,image] of images.entries()) {
+  if(image.duplicate)continue;
+  const local=image.localOcr;
+  const passes=local?.passes || [image.appText?.before,image.appText?.after];
+  if(passes.length!==2 || !passes.every(Array.isArray) ||
+     passes[0].length!==passes[1].length || passes[0].length>10)continue;
+  const prepared=local?localOcrImage(local):appImage(image.appText);
+  const verified=new Set(prepared?agreedImageRows(local?
+    prepared.map(pass=>pass.split('\n').map(normalizeLocalOcrLabels).join('\n')):prepared).map(row=>row.isin):[]);
+  for(let i=0;i<passes[0].length;i++) {
+   const ids=passes.map(pass=>{
+    const row=pass[i];
+    if(typeof row!=='string'||row.length>800)return null;
+    const matches=row.match(/\b(?:[A-Z]{2}[A-Z0-9]{9}[0-9]|DE[0OQ]{3}[A-Z0-9]{7})\b/gi)||[];
+    if(matches.length!==1)return null;
+    return local?canonicalLocalOcrIdentity(matches[0]):matches[0];
+   });
+   const id=ids[0];
+   if(!id||id!==ids[1]||!b.validIsin(id)||(local&&local.expectedIsins?.[i]!==id))continue;
+   const product=products.get(id)||{isin:id,images:[],complete:false};
+   if(!product.images.includes(index+1))product.images.push(index+1);
+   product.complete ||= verified.has(id);
+   if(!product.complete) {
+    const fields=new Set(product.unverifiedFields||[]);
+    for(const pass of passes) {
+     const raw=pass[i];
+     const row=b.parseDegiroListRow(local?normalizeLayout(normalizeLocalOcrLabels(raw)):raw);
+     if(!row) { fields.add('row-format');continue; }
+     if(!row.direction)fields.add('direction');
+     for(const key of ['ko','strike','ratio','venue','currency']) {
+      if(!row.listRow[key])fields.add(key);
+     }
+    }
+    product.unverifiedFields=[...fields];
+   } else delete product.unverifiedFields;
+   products.set(id,product);
+  }
+ }
+ return {version:1,products:[...products.values()]};
+}
+module.exports={productCoverage,normalizeLocalOcrLabels,canonicalLocalOcrIdentity,parse,diagnose,normalizeLayout,appImage,localOcrImage,nativeImage,complementImage,complementEligible};
+if(require.main===module){try{const x=JSON.parse(fs.readFileSync(0,'utf8'));process.stdout.write(JSON.stringify(x.mode==='product-coverage'?productCoverage(x.images):x.mode==='prepare-app'?x.images.map(i=>appImage(i.appText)||localOcrImage(i.localOcr)):x.mode==='prepare-native'?nativeImage(x.passes):x.mode==='complement'?complementImage(x.phone,x.native):x.mode==='complement-eligible'?complementEligible(x.phone):x.mode==='diagnose'?diagnose(x.images,x.appSources,x.localSources):parse(x.images,x.at,x.appSources,x.localSources)));}catch(e){process.stderr.write('List verification failed\n');process.exitCode=1;}}
