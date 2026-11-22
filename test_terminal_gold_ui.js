@@ -44,7 +44,7 @@ ctx.window.BobProductAuditReport.listUploadedAt=stamp;
 ctx.window.BobProductAuditReport.items=[{...terminal,sourceStatusEvidence:{issuerTerminal:false,issuerStatus:1}}];
 assert(!ctx.serverIssuerTerminated({isin},at));
 assert(source.includes("return terminalProductCard(p,'Produkt beendet')"));
-assert(panel.includes("if(ended){\n    summary.textContent=(item.isin||'ISIN unbekannt')+' · Produkt beendet';"));
+assert(panel.includes("if(ended){\n    summary.textContent=productCardHeadline(r.status,item);"));
 assert(panel.includes('node.append(summary);out.append(node);continue;'));
 
 // Same-list, current server analysis can correct stale handset presentation;
