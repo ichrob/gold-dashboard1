@@ -30,8 +30,20 @@ internal class ProductReturnTransition {
 
     private fun searchReady(nodes: List<MorningReadPolicy.Node>, previous: String): Boolean {
         fun has(label: String) = nodes.any { it.text.trim().equals(label, true) }
+        // Some Samsung WebViews expose the Markets navigation label only
+        // after the product BACK has completed. The exact home/search prompt,
+        // browse heading and recent-list controls form a separate recognizable
+        // read-only Markets surface. No single generic search icon suffices.
+        val prompt = nodes.count { n ->
+            listOf(n.text, n.description, n.hint).any {
+                it.trim().equals("Mit Namen, ISIN oder Symbol suchen", true)
+            }
+        } == 1
+        val explicitRecentSearch = prompt && has("Nach Produkttyp durchsuchen") &&
+            has("Zuletzt") && has("Alle löschen")
         // A detail's overview/search icon is not the Markets search page.
-        if (nodes.size > 500 || !has("Märkte") ||
+        if (nodes.size > 500 ||
+            !(has("Märkte") || explicitRecentSearch) ||
             !(has("Nach Produkttyp durchsuchen") || has("Top Ergebnisse") ||
                 (has("Zuletzt") && has("Alle löschen"))) ||
             listOf("Kursdaten", "Produktdetails", "Orderdetails", "Orderübersicht",
@@ -47,12 +59,16 @@ internal class ProductReturnTransition {
             decision.kind in setOf(MorningReadPolicy.Kind.FOCUS, MorningReadPolicy.Kind.QUERY,
                 MorningReadPolicy.Kind.SUBMIT, MorningReadPolicy.Kind.RESULT, MorningReadPolicy.Kind.WAIT) &&
                 decision.code !in setOf("SEARCH_AMBIGUOUS", "SEARCH_NOT_ACTIONABLE")
-        else decision.kind == MorningReadPolicy.Kind.SEARCH
+        else decision.kind == MorningReadPolicy.Kind.SEARCH || explicitRecentSearch
     }
 
     fun poll(nodes: List<MorningReadPolicy.Node>, currentWindow: Int, now: Long): State {
         val previous=target ?: return State.IDLE
-        if (now < started || now-started >= 5000) {
+        // Slow or memory-constrained DEGIRO WebViews can expose the verified
+        // search surface a few seconds after the guarded BACK. Only extend
+        // passive observation; the same identity, window and order-form
+        // rejections remain active, with no additional search or broker action.
+        if (now < started || now-started >= 9000) {
             return fail(Failure.TIMEOUT)
         }
         // Real order forms, sensitive inputs, and credentials are never
