@@ -2160,6 +2160,9 @@ class ProductReadService : AccessibilityService() {
             val ready=decision.kind in setOf(MorningReadPolicy.Kind.SEARCH,
                 MorningReadPolicy.Kind.FOCUS,MorningReadPolicy.Kind.QUERY) &&
                 !MorningReadPolicy.genericTurboDirectory(descriptions)
+            if(!ready && attempt==8) {
+                ProductReadDiagnostics.launcher(MorningReadPolicy.launcherSearchIssue(descriptions),descriptions)
+            }
             if(!ready && attempt<3 && !keyboardVisible()) {
                 // Version 10930 already scrolled within an exact ISIN list
                 // toward the Markets search. Reuse that one read-only gesture

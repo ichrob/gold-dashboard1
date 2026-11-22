@@ -943,7 +943,7 @@ internal object MorningReadPolicy {
      */
     private fun visibleGoldSearchTextAfterLauncher(nodes:List<Node>): Action? {
         if(nodes.isEmpty() || nodes.size>500 || genericTurboDirectory(nodes) ||
-            protection(nodes)!="PROTECTED_ORDER_CONFIRM" ||
+            protection(nodes) !in setOf(null,"PROTECTED_ORDER_CONFIRM") ||
             nodes.any { it.editable || it.containsInput || it.password || it.sensitive })
             return null
         if(nodes.any { n -> listOf(n.text,n.description,n.hint,n.row)
@@ -958,17 +958,20 @@ internal object MorningReadPolicy {
             listOf(nodes[i].text,nodes[i].description,nodes[i].hint)
                 .any(orderMarkers.first().second::containsMatchIn)
         }
-        val launcher=marked.singleOrNull() ?: return null
-        val order=nodes[launcher]
-        val exactOrder=Regex("(?iu)^(order platzieren|place order)$")
-        if(!canClick(order) || order.editable || order.containsInput ||
-            order.password || order.sensitive ||
-            listOf(order.text,order.description,order.hint,order.row)
-                .filter(String::isNotBlank).flatMap { it.lines() }
-                .filter(String::isNotBlank)
-                .let { it.isEmpty() || it.any { label ->
-                    !exactOrder.matches(normalized(label))
-                } })return null
+        if(marked.size>1)return null
+        val launcher=marked.singleOrNull()
+        if(launcher!=null) {
+            val order=nodes[launcher]
+            val exactOrder=Regex("(?iu)^(order platzieren|place order)$")
+            if(!canClick(order) || order.editable || order.containsInput ||
+                order.password || order.sensitive ||
+                listOf(order.text,order.description,order.hint,order.row)
+                    .filter(String::isNotBlank).flatMap { it.lines() }
+                    .filter(String::isNotBlank)
+                    .let { it.isEmpty() || it.any { label ->
+                        !exactOrder.matches(normalized(label))
+                    } })return null
+        }
         fun below(child:Int,ancestor:Int):Boolean {
             var p=nodes[child].parent;var steps=0
             while(p in nodes.indices && steps++<nodes.size) {
@@ -977,7 +980,7 @@ internal object MorningReadPolicy {
             }
             return false
         }
-        if(nodes.indices.any { it!=launcher && below(it,launcher) })return null
+        if(launcher!=null && nodes.indices.any { it!=launcher && below(it,launcher) })return null
         // Do not treat a button embedded in a product card as the global
         // Markets launcher. Ignore the root's aggregate row ONLY here.
         fun inProductCard(index:Int):Boolean {
@@ -992,7 +995,7 @@ internal object MorningReadPolicy {
             }
             return false
         }
-        if(inProductCard(launcher))return null
+        if(launcher!=null && inProductCard(launcher))return null
         // A separately actionable search exists but failed verification;
         // do not bypass that failure by clicking a bare Gold label instead.
         if(nodes.indices.any { i -> canClick(nodes[i]) &&
@@ -1006,7 +1009,7 @@ internal object MorningReadPolicy {
                 exact(n.text,"Gold") &&
                 n.row.lines().filter(String::isNotBlank)
                     .all { exact(it,"Gold") } &&
-                !below(i,launcher) && !below(launcher,i) &&
+                (launcher==null || (!below(i,launcher) && !below(launcher,i))) &&
                 !inProductCard(i) &&
                 nodes.indices.none { j -> j!=i && below(j,i) }
         }.singleOrNull() ?: return null
@@ -1026,6 +1029,9 @@ internal object MorningReadPolicy {
                         .any { hasActualOrderOrPrivateMarker(it,goldResearchProtectedForm) }
             })return Action(Kind.BLOCK,code="PROTECTED_PRIVATE_OR_ORDER")
         val ordinary=detailDecision(nodes,target,false,keyboardReady,resultOpened)
+        if(!resultOpened && protection(nodes)==null) {
+            visibleGoldSearchTextAfterLauncher(nodes)?.let { return it }
+        }
         if(ordinary.kind==Kind.BLOCK && ordinary.code=="PROTECTED_ORDER_CONFIRM") {
             // Only an original, owner-started quarantined Gold research run
             // can use this narrow extra classification. Genuine order views
@@ -1166,7 +1172,7 @@ internal object MorningReadPolicy {
             // This is only a semantic BACKWARD scroll on a pre-existing,
             // observed Gold product row; never a launcher or order click.
             val marked=nodes.indices.filter { i ->
-                listOf(nodes[i].text,nodes[i].description,nodes[i].hint,nodes[i].row)
+                listOf(nodes[i].text,nodes[i].description,nodes[i].hint)
                     .any(orderMarkers.first().second::containsMatchIn)
             }
             if(marked.size !in 1..4)return null
@@ -1203,7 +1209,8 @@ internal object MorningReadPolicy {
                 var p=nodes[marker].parent;var hops=0;var productAncestor=false
                 while(p in nodes.indices && hops++<nodes.size) {
                     if(ids.containsMatchIn(nodes[p].text.uppercase()) ||
-                        ids.containsMatchIn(nodes[p].row.uppercase()))
+                        (!(p==0 && nodes[p].parent==-1 && nodes[p].text.isBlank()) &&
+                         ids.containsMatchIn(nodes[p].row.uppercase())))
                         productAncestor=true
                     p=nodes[p].parent
                 }
