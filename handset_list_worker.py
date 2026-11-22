@@ -659,6 +659,7 @@ def save_phone_product_coverage(conn):
             ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
     if not row:return
     batch,images=row
+    import evaluator_runtime
     result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],
         input=json.dumps({'mode':'product-coverage','images':images}),text=True,
         capture_output=True,timeout=20,check=True)
