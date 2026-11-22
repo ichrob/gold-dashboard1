@@ -59,10 +59,13 @@ def _day(value):
 def _date(value, daily):
     if daily:
         return _day(value)
-    if type(value) is not str or len(value) != 19:
-        raise ValueError("Expected UTC YYYY-MM-DDTHH:MM:SS")
-    moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
-    if moment.strftime("%Y-%m-%dT%H:%M:%S") != value:
+    if type(value) is not str or len(value) != 19 or value[10] not in ("T", " "):
+        raise ValueError("Expected UTC YYYY-MM-DDTHH:MM:SS or provider space separator")
+    # Twelve Data accepts 'T' in request dates, but returns a space in values[].datetime.
+    # Normalize solely for parsing; archive the untouched provider payload.
+    normalized = value[:10] + "T" + value[11:]
+    moment = datetime.strptime(normalized, "%Y-%m-%dT%H:%M:%S")
+    if moment.strftime("%Y-%m-%dT%H:%M:%S") != normalized:
         raise ValueError("Invalid datetime")
     return moment
 
@@ -109,10 +112,13 @@ def validate(kind, payload, symbol, interval, start=None, end=None):
     if not isinstance(payload, dict) or payload.get("status") == "error":
         raise ValueError("Provider rejected request")
     if kind == "earliest":
-        # Provider has documented datetime; preserve other fields verbatim.
+        # Check both documented fields, rather than accepting arbitrary strings
+        # as proof of history availability. Keep Sydney daily dates as given.
         timestamp = payload.get("datetime")
-        if not isinstance(timestamp, str) or not 10 <= len(timestamp) <= 32:
-            raise ValueError("Unrecognized earliest timestamp")
+        _date(timestamp, interval == "1day")
+        unix_time = payload.get("unix_time")
+        if type(unix_time) is not int or not 0 < unix_time < 4102444800:
+            raise ValueError("Unrecognized earliest unix_time")
         return 1
     if not isinstance(payload.get("meta"), dict) or not isinstance(payload.get("values"), list):
         raise ValueError("Missing OHLC schema")
