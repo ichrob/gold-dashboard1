@@ -662,7 +662,13 @@ def tick(connect,runner=process):
             JOIN bob_android_diagnostic_devices d USING(token_hash)
             WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
             AND COALESCE(i.import_receipt->>'stage','') NOT IN ('synced','superseded')
-            AND COALESCE(i.import_receipt->>'reason','') <> 'PHONE_LIST_RECAPTURE_REQUIRED'
+            AND (COALESCE(i.import_receipt->>'reason','') <> 'PHONE_LIST_RECAPTURE_REQUIRED'
+                OR (%s AND i.processing_attempts=1 AND i.created_at>now()-interval '1 hour'
+                    AND i.import_receipt->>'stage'='read-failed'
+                    AND i.import_receipt->>'error'='ListVerificationError'
+                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'2'
+                    AND NOT EXISTS (SELECT 1 FROM bob_android_list_images newer
+                        WHERE newer.token_hash=i.token_hash AND newer.created_at>i.created_at)))
             AND NOT (COALESCE(i.import_receipt->>'error','')='ListVerificationError'
                 AND COALESCE(i.import_receipt->>'enhancedVerification','false')='true'
                 AND (COALESCE(i.import_receipt->>'complementRecovery','')='phone-native-v1'
@@ -686,7 +692,7 @@ def tick(connect,runner=process):
                 OR (i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
                     AND i.processing_at<now()-interval '30 seconds'))
-            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""",(os.environ.get('RENDER')=='true',)).fetchone()
         if not row:
             observe("idle")
             return False
@@ -768,6 +774,7 @@ def tick(connect,runner=process):
                      'complementRecovery':'phone-native-v1'}
             if os.environ.get('RENDER') == 'true' and isinstance(exc, ListVerificationError):
                 receipt['reason'] = 'PHONE_LIST_RECAPTURE_REQUIRED'
+                receipt['phoneParserRevision'] = '2'
             if details is not None:
                 receipt['verificationCounts']=details
             conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",
