@@ -27,6 +27,15 @@ class StopLossNoPositionLabTest {
         assertTrue(session.status.contains("KEINE Order"))
     }
 
+    @Test fun syntheticLabForcedIntoSubmitStageStillStopsWithoutOrder() {
+        val session = StopLossPrefillSession
+        assertTrue(session.armNoPositionLab(draft, 1000L))
+        session.move(StopLossPrefillPolicy.Stage.SUBMIT_ORDER)
+        assertFalse(session.active(1010L))
+        assertFalse(session.takeSubmissionAttempt(1010L))
+        assertFalse(session.authorizeSubmission(draft, 1010L))
+    }
+
     @Test fun expiredSyntheticLabCannotInteractOrSend() {
         val session = StopLossPrefillSession
         assertTrue(session.armNoPositionLab(draft, 1000L))
