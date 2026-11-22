@@ -51,3 +51,8 @@ assert.deepEqual(localOcrImage(both),[row,row]);
 const plain=row.replace(raw,id);
 assert.deepEqual(appImage({before:[plain,unreadable],after:[plain,unreadable]}),[plain,plain]);
 assert.equal(localOcrImage({...both,passes:[[row,unreadable],[row,unreadable+' Portfolio']]}),null);
+
+const {productCoverage}=require('./handset_list_parse');
+const evidence=productCoverage([{localOcr:both},{appText:{before:[plain],after:[plain]}}]);
+assert.deepEqual(evidence.products,[{isin:id,images:[1,2],complete:true},{isin:other,images:[1],complete:false,unverifiedFields:['strike']}]);
+assert.deepEqual(productCoverage([{duplicate:true,localOcr:both}]).products,[]);
