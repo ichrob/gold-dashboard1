@@ -28,7 +28,9 @@ def confirmed_terminal(product, isin):
                 'https://derivate.bnpparibas.com/product-details/'+isin+'/'):
         # A contradictory exact verified active issuer report must be reviewed,
         # not silently hidden by a stale local selection. No order is allowed.
-        if isinstance(q,dict) and q.get('isin') == isin and q.get('productVerified') is True:
+        if isinstance(q,dict) and q.get('productVerified') is True:
+            if q.get('isin') != isin:
+                return False
             meta = q.get('metadata')
             if isinstance(meta,dict) and meta.get('status') == 1:
                 return False
