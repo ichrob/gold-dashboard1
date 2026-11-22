@@ -66,11 +66,40 @@ internal object MorningListDelivery {
      * by resume() before the fresh capture; no silent new session is started. */
     var onFreshCaptureRequired:(()->Unit)?=null
     private fun file(c:Context)=AtomicFile(File(c.filesDir,"morning-list-pending.json"))
+    /**
+     * Gold screenshots are encoded only into filesDir, never shared Gallery
+     * storage. Keep a no-media marker as a defensive extra measure.
+     * Pruning touches only archives whose authenticated server receipt
+     * was bound to the exact captured batch. Unconfirmed data is preserved.
+     */
+    private fun keepEvidencePrivate(c:Context) {
+        runCatching { File(c.filesDir,".nomedia").createNewFile() }
+    }
+    private fun pruneReceivedHistory(c:Context) {
+        val candidates=c.filesDir.listFiles()?.filter {
+            it.isFile && MorningListArchiveRetention.isConfirmedName(it.name)
+        } ?: return
+        val entries=candidates.map { MorningListArchiveRetention.Entry(it.name,it.lastModified()) }
+        val remove=MorningListArchiveRetention.toDelete(entries,System.currentTimeMillis())
+        candidates.filter { it.name in remove }.forEach { AtomicFile(it).delete() }
+    }
+    private fun archivePending(c:Context,body:JSONObject,batch:String,prefix:String) {
+        // Mark "received" only after a matching authenticated server receipt.
+        val safePrefix=if(body.optBoolean("serverReceived",false)) "received" else prefix
+        val archive=AtomicFile(File(c.filesDir,"morning-list-"+safePrefix+"-"+batch+".json"))
+        val stream=archive.startWrite()
+        try { stream.write(body.toString().toByteArray(Charsets.UTF_8));archive.finishWrite(stream) }
+        catch(e:Exception) { archive.failWrite(stream);throw e }
+        // Do not discard the only pending evidence before atomic archival.
+        cancel();file(c).delete()
+        pruneReceivedHistory(c)
+    }
     private fun prefs(c:Context)=c.getSharedPreferences("morning_list_delivery",Context.MODE_PRIVATE)
     fun status(c:Context)=prefs(c).getString("status","").orEmpty()
     private fun status(c:Context,text:String) { prefs(c).edit().putString("status",text).apply() }
     fun cancel() { generation++;waiting=false }
     fun save(c:Context,body:JSONObject) {
+        keepEvidencePrivate(c)
         val f=file(c);val stream=f.startWrite()
         try { stream.write(JSONObject(body.toString()).put("localRecognitionRevision",CAPTURE_REVISION).toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream) }
         catch(e:Exception) { f.failWrite(stream);throw e }
@@ -84,11 +113,7 @@ internal object MorningListDelivery {
             // an updated reader's explicit fresh start.
             val batch=body.optString("batchId")
             if(!batch.matches(Regex("[a-f0-9]{32}"))) return false
-            val archive=AtomicFile(File(c.filesDir,"morning-list-legacy-"+batch+".json"))
-            val stream=archive.startWrite()
-            try { stream.write(body.toString().toByteArray(Charsets.UTF_8));archive.finishWrite(stream) }
-            catch(e:Exception) { archive.failWrite(stream);throw e }
-            cancel();file(c).delete()
+            archivePending(c,body,batch,"legacy")
             status(c,"Frühere Aufnahme gesichert; aktualisierte lokale Erkennung startet neu.")
             return false
         }
@@ -101,11 +126,7 @@ internal object MorningListDelivery {
             if(!batch.matches(Regex("[a-f0-9]{32}"))) return false
             // Preserve each original separately; a later failed run must not
             // overwrite a previous capture. Delete only after atomic archival.
-            val archive=AtomicFile(File(c.filesDir,"morning-list-previous-"+batch+".json"))
-            val stream=archive.startWrite()
-            try { stream.write(body.toString().toByteArray(Charsets.UTF_8));archive.finishWrite(stream) }
-            catch(e:Exception) { archive.failWrite(stream);throw e }
-            cancel();file(c).delete()
+            archivePending(c,body,batch,"previous")
             status(c,"Frühere Aufnahme gesichert; neuer Listenlauf startet.")
             return false
         }
@@ -130,7 +151,7 @@ internal object MorningListDelivery {
                 val result=runCatching {
                     if(!uploaded) { check(PhoneRemote.active() && PhoneRemote.sessionId()==session);PhoneDiagnostics.uploadList(c,JSONObject(body.toString()).apply {
                         remove("resumeCount");remove("localRecognitionRevision");remove("verificationFailed")
-                        remove("receiptUnconfirmed")
+                        remove("receiptUnconfirmed");remove("serverReceived")
                         // Captured candidate identity hints stay on this
                         // handset, never enter the authenticated 10-row API.
                         remove("localCandidates")
@@ -155,7 +176,7 @@ internal object MorningListDelivery {
                     }
                     val response=result.getOrNull();val receipt=response?.optJSONObject("import")
                     if(response?.optString("batchId")==batch && receipt?.optString("stage")=="synced" && receipt.optInt("count")==10) {
-                        waiting=false;file(c).delete()
+                        waiting=false;file(c).delete();pruneReceivedHistory(c)
                         val ids=response.optJSONArray("detailIsins")
                         val values=if(ids==null) null else (0 until ids.length()).map { ids.optString(it) }
                         val plan=values?.let { SelectiveDetailPlan.parse(response.optJSONArray("detailPlan"),it) }
@@ -183,7 +204,9 @@ internal object MorningListDelivery {
                         // Archive this rejected batch before requesting any
                         // new screenshot; never relabel its old data as current.
                         val archivedReady=runCatching {
-                            save(c,JSONObject(body.toString()).put("verificationFailed",true))
+                            save(c,JSONObject(body.toString())
+                                .put("verificationFailed",true)
+                                .put("serverReceived",true))
                         }.isSuccess
                         waiting=false
                         // Never accept this incomplete batch as a valid list.
