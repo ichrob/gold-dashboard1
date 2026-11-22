@@ -50,9 +50,21 @@ def reader_terminal_isins(conn, products, now):
         isin=item['isin']; proof=item.get('sourceStatusEvidence')
         if not isinstance(proof,dict):continue
         raw=proof.get('issuerRawStatus')
+        from public_product_terms import TERMINAL
+        official=TERMINAL.get(isin, {})
+        # SG's original raw terminal bitmask remains supported. BNP's two
+        # explicitly verified, dated issuer KO records have no SG raw field.
+        # An arbitrary closed market, old bid/ask or uploaded screenshot
+        # must never suppress a live product read.
+        raw_terminal=(type(raw) is int and bool(raw & (2|8|16|32)))
+        exact_issuer_knockout=(official.get('status')=='knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and proof.get('terminalKind')=='knocked_out'
+            and proof.get('terminalDate')==official.get('confirmedOn')
+            and proof.get('terminalSourceUrl')==official.get('sourceUrl'))
         if (item.get('state')!='terminated' or proof.get('issuerVerified') is not True
                 or proof.get('issuerTerminal') is not True or type(proof.get('issuerStatus')) is not int
-                or proof['issuerStatus']!=2 or type(raw) is not int or not raw & (2|8|16|32)):
+                or proof['issuerStatus']!=2 or not (raw_terminal or exact_issuer_knockout)):
             continue
         q=by_id[isin].get('quote')
         if isinstance(q,dict) and q.get('productVerified') is True:
