@@ -166,14 +166,29 @@ def _market_cross_check(observations):
 
 def _research_links(isin):
     """Only identity-verified destination URLs; links never run a crawler."""
-    if isin == "DE000FG7N6Z2":
-        return [{
-            "name": "Onvista – SG OTC / Frankfurt / Stuttgart",
-            "url": "https://www.onvista.de/derivate/Knock-Outs/341942224-FG7N6Z-DE000FG7N6Z2",
-            "mode": "manual-only",
-            "note": "Geld/Brief, Originaluhrzeit, Stückzahl und Handelsplatz im Browser vergleichen. Automatische Onvista-Abfragen sind ohne Anbietergenehmigung gesperrt.",
-        }]
-    return []
+    # The two exact product pages were visually matched to their ISIN/WKN.
+    # Only URLs are surfaced. No automated request, quote import, calculated
+    # gearing, issuer termination or broker execution approval is authorized.
+    pages = {
+        "DE000FG7N6Z2": "https://www.onvista.de/derivate/Knock-Outs/341942224-FG7N6Z-DE000FG7N6Z2",
+        "DE000SX7PE74": "https://www.onvista.de/derivate/Knock-Outs/295895658-SX7PE7-DE000SX7PE74",
+    }
+    url = pages.get(isin)
+    if url is None:
+        return []
+    return [{
+        "name": "Onvista – SG OTC / Frankfurt / Stuttgart",
+        "url": url,
+        "mode": "manual-only",
+        "note": (
+            "Nur manueller Vergleich: exakte ISIN, Originalzeit, Status, "
+            "Geld/Brief, Hebel und Handelsplatz vor Ort prüfen. "
+            "Ein Portal-Suchindex oder ein Goldkurs unter der KO-Barriere "
+            "beweist keinen Emittenten-Knock-out. "
+            "Automatische Onvista-Abfragen sind ohne schriftliche "
+            "Anbietergenehmigung gesperrt."
+        ),
+    }]
 
 
 def _dated_barrier(quote, metadata, now_ms):
