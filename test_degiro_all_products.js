@@ -24,6 +24,35 @@ const watchlist=ids.slice(4,12).map(id=>({isin:id,name:'Screenshot product '+id,
 const status={status:'stale',lastCheckedAt:'2026-10-19T19:34:03Z',
  items:watchlist.map(w=>({isin:w.isin,direction:'SHORT',state:'analysis-evidence-complete',
  quoteSourceAt:'2026-10-19T19:33:00+00:00',tradeApproved:false}))};
+const proofNow=Date.parse('2026-10-20T02:00:00Z');
+const originalProof={
+ isin:ids[6],state:'analysis-evidence-complete',
+ quoteSourceAt:'2026-10-20T01:59:35Z',missing:[],
+ tradeApproved:true,degiroVerified:true
+};
+const issuerOnly=combined.rankingProof(originalProof,'ok',proofNow);
+assert.equal(issuerOnly.state,'issuer-observed');
+assert.equal(issuerOnly.brokerExecutionConfirmed,false);
+assert.equal(issuerOnly.tradeApproved,false);
+const missingProof=combined.rankingProof({...originalProof,state:'incomplete',
+ missing:['quote','ko-time','leverage-time','quote']},'ok',proofNow);
+assert.equal(missingProof.state,'incomplete');
+assert.deepEqual(missingProof.missing,['Geld-/Briefpaar','KO-Gültigkeitszeit','Hebelzeit']);
+assert.equal(combined.rankingProof({...originalProof,state:'incomplete',
+ missing:['unrecognized-issuer-check']},'ok',proofNow).state,'incomplete');
+assert.deepEqual(combined.rankingProof({...originalProof,state:'incomplete',
+ missing:['toString']},'ok',proofNow).missing,['Weiterer Pflichtnachweis']);
+assert.equal(combined.rankingProof(originalProof,'stale',proofNow).state,'stale');
+assert.equal(combined.rankingProof({...originalProof,quoteSourceAt:null},'ok',proofNow).state,'unverified');
+assert.equal(combined.rankingProof({...originalProof,quoteSourceAt:'2026-10-19T12:00:00Z'},'ok',proofNow).state,'unverified');
+assert.equal(combined.rankingProof({...originalProof,state:'excluded-factor'},'ok',proofNow).state,'excluded');
+assert.equal(combined.rankingProof({...originalProof,state:'terminated'},'ok',proofNow).state,'excluded');
+const safeDisplay=combined.combine(null,[{isin:ids[6],name:'Gold Turbo'}],
+ {status:'ok',items:[{...originalProof,missing:['quote','ko-time'],state:'incomplete'}]},[],proofNow);
+assert.equal(safeDisplay[0].rankingProof.state,'incomplete');
+assert.equal(safeDisplay[0].rankingEligible,false);
+assert.equal(safeDisplay[0].executableQuote,false);
+
 const items=combined.combine(saved,watchlist,status,[],Date.parse('2026-10-20T02:00:00Z'));
 assert.equal(items.length,12,'5 portfolio + 8 watchlist, one overlap');
 const overlap=items.find(x=>x.isin===ids[4]);
