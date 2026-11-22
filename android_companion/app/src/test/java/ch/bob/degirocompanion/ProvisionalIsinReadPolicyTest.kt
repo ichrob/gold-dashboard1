@@ -23,6 +23,14 @@ class ProvisionalIsinReadPolicyTest {
     )=ProvisionalIsinReadPolicy.candidates(
         ids,same,stage,error,enhanced,recognized,expected,images,conflicts)
 
+    @Test fun freshIncompletePhoneListCanContinueWithObservedIsins() {
+        fun phone(ids:List<String>,conflicts:Int)=ProvisionalIsinReadPolicy.candidates(
+            ids,true,"read-failed","ListVerificationError",false,8,10,4,conflicts,true)
+        assertEquals(local,phone(local,0))
+        assertNull(phone(local.take(9),0))
+        assertNull(phone(local,1))
+    }
+
     @Test fun nineOfTenSupportsOnlyLocalResearchNotListValidation() {
         assertEquals(local,decision())
         assertEquals(local.take(9),decision(ids=local.take(9)))
