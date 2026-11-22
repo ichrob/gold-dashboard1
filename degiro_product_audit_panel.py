@@ -271,6 +271,10 @@ PANEL = r'''<section id="bobProductAudit" class="card">
      (receipt?'\nZuletzt empfangenes Leseergebnis: '+safe(receipt.code)+' · '+fmt(receipt.receivedAt)+
       (!receipt.hasObservation&&Object.keys(vals).length?'\nAktualisierung ohne neue Werte. Die folgenden Werte stammen aus einer früheren Lesung.':''):'')+
      '\n'+(fieldLines.length?fieldLines.join('\n'):'Keine verifizierbaren App-Felder gespeichert')+
+     (read.quoteQuality?.code==='EXTREME_DISPLAY_SPREAD' &&
+      Number.isFinite(read.quoteQuality.percentOfBid)?
+      '\n⚠ Auffälliges historisches Geld-/Briefpaar: Abstand '+
+      read.quoteQuality.percentOfBid.toFixed(1)+' % des Geldkurses. Keine Kurs-, Hebel- oder KO-Bestätigung; nicht für Handel oder Ranglistenfreigabe.':'')+
      '\nFehlende angeforderte Werte: '+(Array.isArray(read.missingFields)&&read.missingFields.length?read.missingFields.join(', '):'keine')+
      (Array.isArray(read.missingFields)&&read.missingFields.length===1&&read.missingFields[0]==='Hebel'?
       '\nHinweis: DEGIRO-Hebel aus dieser Lesung nicht belegt. Separate Emittenten-Recherche: '+leverageObservationLabel(item,r.status):'')+
