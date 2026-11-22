@@ -643,6 +643,32 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
             sleep(.25*(2**attempt))
 
 
+def save_phone_product_coverage(conn):
+    """Annotate an incomplete private receipt from its own handset text only."""
+    row=conn.execute("""SELECT i.batch_id,
+            (SELECT jsonb_agg(jsonb_build_object(
+                 'appText',img->'appText','localOcr',img->'localOcr',
+                 'duplicate', n=4 AND img->>'png'=(i.payload->'images'->2->>'png'))
+                 ORDER BY n) FROM jsonb_array_elements(i.payload->'images')
+                 WITH ORDINALITY AS source(img,n))
+            FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
+            WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
+            AND i.import_receipt->>'reason'='PHONE_LIST_RECAPTURE_REQUIRED'
+            AND i.import_receipt->'verificationCounts'->>'reason'='incomplete'
+            AND NOT (i.import_receipt ? 'productCoverage')
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
+    if not row:return
+    batch,images=row
+    result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+        input=json.dumps({'mode':'product-coverage','images':images}),text=True,
+        capture_output=True,timeout=20,check=True)
+    coverage=json.loads(result.stdout)
+    conn.execute("""UPDATE bob_android_list_images SET import_receipt=
+        jsonb_set(import_receipt,'{productCoverage}',%s::jsonb)
+        WHERE batch_id=%s""",(json.dumps(coverage),batch))
+    conn.commit()
+
+
 def tick(connect,runner=process):
     observe("checking")
     with connect() as conn:
@@ -694,6 +720,8 @@ def tick(connect,runner=process):
                     AND i.processing_at<now()-interval '30 seconds'))
             ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""",(os.environ.get('RENDER')=='true',)).fetchone()
         if not row:
+            if os.environ.get("RENDER")=="true" and runner is process:
+                save_phone_product_coverage(conn)
             observe("idle")
             return False
         batch,payload,created,attempts,previous,*extra=row
