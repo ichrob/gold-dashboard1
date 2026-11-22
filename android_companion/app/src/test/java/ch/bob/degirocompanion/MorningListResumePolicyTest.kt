@@ -7,6 +7,13 @@ class MorningListResumePolicyTest {
     private val policy=MorningListResumePolicy
     private val minute=60_000L
 
+    @Test fun phoneOnlyRecaptureIsTerminalForTheFailedListReceipt() {
+        val reason="PHONE_LIST_RECAPTURE_REQUIRED"
+        assertTrue(policy.terminalVerificationFailed("read-failed","ListVerificationError",false,reason))
+        assertFalse(policy.terminalVerificationFailed("processing","ListVerificationError",false,reason))
+        assertFalse(policy.terminalVerificationFailed("read-failed","ListVerificationError",false,"other"))
+    }
+
     @Test fun rejectedListDoesNotMonopolizeAnotherExplicitStart() {
         assertTrue(policy.verificationFailed("read-failed","ListVerificationError"))
         for(age in listOf(0L, 3*minute, 60*minute))
