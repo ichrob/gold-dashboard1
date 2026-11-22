@@ -908,6 +908,37 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(row["sourceStatusEvidence"]["secondaryInactive"])
         self.assertFalse(row["tradeApproved"])
 
+    def test_issuer_confirmed_bnp_knockout_is_single_terminal_not_missing_prices(self):
+        from public_product_terms import get_product
+        asof = datetime(2026,11,22,8,0,tzinfo=ZoneInfo("Europe/Zurich")).timestamp()*1000
+        expected = {'DE000PJ74D83': '2026-11-19',
+                    'DE000PJ77NE7': '2026-11-19'}
+        for isin, original_event_date in expected.items():
+            with self.subTest(isin=isin):
+                source = get_product(isin)
+                product = dict(isin=isin,productDirection="LONG",isinConfirmed=True)
+                row = audit.examine(product,source,asof)
+                self.assertEqual(row['state'],'terminated')
+                self.assertEqual(row['missing'],['terminated'])
+                self.assertFalse(row['tradeApproved'])
+                self.assertIsNone(row['quoteSourceAt'])
+                self.assertIsNone(row['leverageSourceAt'])
+                proof = row['sourceStatusEvidence']
+                self.assertTrue(proof['issuerVerified'])
+                self.assertTrue(proof['issuerTerminal'])
+                self.assertEqual(proof['terminalKind'],'knocked_out')
+                self.assertEqual(proof['terminalDate'],original_event_date)
+                self.assertEqual(proof['terminalSourceUrl'],source['sourceUrl'])
+
+        # A naked ended/status bit is not an issuer-verified KO subtype.
+        unknown = provider(asof)
+        unknown["metadata"]["status"] = 2
+        unknown.update(found=False,bid=None,ask=None)
+        row = audit.examine(dict(isin=ISIN,productDirection='SHORT',isinConfirmed=True),
+                            unknown,asof)
+        self.assertEqual(row['state'],'terminated')
+        self.assertIsNone(row['sourceStatusEvidence']['terminalKind'])
+
     def test_chf_quote_outage_keeps_source_reason_without_approval(self):
         q = provider()
         q.update(found=False, currency="CHF", marketOpen=None,
