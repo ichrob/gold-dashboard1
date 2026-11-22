@@ -882,12 +882,53 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
         and all(isinstance(i, str) and valid_isin(i) for i in list_ids)
         else set())
     output = []
+    # An old weekend report may predate a later, immutable issuer KO proof.
+    # This view is already bound by read() to the exact saved list generation.
+    # Never alter the stored audit row, its completion time or quote clocks.
+    from public_product_terms import TERMINAL, get_product
+    by_list_isin = {p["isin"]: p for p in list_rows
+                    if isinstance(p, dict) and p.get("isin") in original_list_identities}
     for raw in stored["items"]:
         if not isinstance(raw, dict):
             output.append(raw)
             continue
         isin = raw.get("isin")
         missing = raw.get("missing")
+        event = TERMINAL.get(isin, {})
+        list_row = by_list_isin.get(isin)
+        previous_status = raw.get("sourceStatusEvidence") or {}
+        exact_bnp_ko = (list_row is not None
+            and raw.get("state") not in ("terminated", "excluded-factor")
+            and raw.get("direction") == "LONG"
+            and (list_row.get("productDirection") or list_row.get("direction")) == "LONG"
+            and event.get("status") == "knocked_out"
+            and event.get("source") == "BNP Paribas · offizielle Produktseite"
+            and event.get("sourceUrl") ==
+                "https://derivate.bnpparibas.com/product-details/" + isin + "/"
+            and isinstance(event.get("confirmedOn"), str)
+            # An exactly verified contradictory active issuer source is not
+            # silently overridden by a historical research display.
+            and not (isinstance(previous_status, dict)
+                     and previous_status.get("issuerVerified") is True
+                     and previous_status.get("issuerStatus") == 1))
+        if exact_bnp_ko:
+            # Static terminal records are never fetched over the network and
+            # cannot become a live quote or a fresh source timestamp.
+            confirmed = examine(list_row, get_product(isin), now_ms)
+            if (confirmed.get("state") == "terminated"
+                    and (confirmed.get("sourceStatusEvidence") or {}).get("terminalKind")
+                        == "knocked_out"):
+                confirmed["originalAuditState"] = raw.get("state")
+                confirmed["originalAuditCheckedAt"] = stored.get("lastCheckedAt")
+                confirmed["readOnlyTerminalProjection"] = True
+                confirmed["needsKiHelp"] = False
+                confirmed["missingChecks"] = {}
+                confirmed["missingSince"] = {}
+                confirmed["tradeApproved"] = False
+                confirmed["degiroVerified"] = False
+                output.append(confirmed)
+                changed = True
+                continue
         if (isin == "DE000PU0D101" or isin in list_factors) and raw.get("state") != "excluded-factor":
             # This is a type/exclusion projection, NOT a newly observed issuer
             # quote, original proof clock or evidence of account tradability.
@@ -966,7 +1007,9 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
                                  if isinstance(x,dict))
     view["excluded"] = sum(x.get("state")=="excluded-factor" for x in output
                            if isinstance(x,dict))
-    view["researchCompatibilityView"] = "venue-optional-and-list-membership-v3"
+    view["terminated"] = sum(x.get("state")=="terminated" for x in output
+                             if isinstance(x,dict))
+    view["researchCompatibilityView"] = "venue-optional-and-list-membership-v4-bnp-ko"
     view["underlyingAuditUnchanged"] = True
     return view
 
