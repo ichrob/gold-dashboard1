@@ -78,12 +78,18 @@ function quoteObservation(item,now){
  const q=item?.quote;
  if(!q||q.isin!==item.isin)return null;
  const bid=numericPrice(q.bid),ask=numericPrice(q.ask);
- const bidAt=safeTime(q.bidAt)||safeTime(q.quoteAt);
- const askAt=safeTime(q.askAt)||safeTime(q.quoteAt);
- if(bid===null||ask===null||bid>ask||!bidAt||!askAt)return null;
- // The older original component time governs freshness; never invent an ask clock.
- const at=new Date(Math.min(Date.parse(bidAt),Date.parse(askAt))).toISOString();
+ // A received quoteAt may be a request or aggregate timestamp. It is not
+ // proof of the missing ORIGINAL bidAt or askAt component clock.
+ // Require both observed sides rather than manufacturing a valid-looking pair.
+ const bidAt=safeTime(q.bidAt),askAt=safeTime(q.askAt);
+ if(!(bid>0&&ask>=bid)||!bidAt||!askAt)return null;
+ const bidMs=Date.parse(bidAt),askMs=Date.parse(askAt);
+ // Both clocks must be in the past; checking only the older age would let
+ // a future-dated second side masquerade as a verified historical pair.
+ if(!Number.isFinite(now)||bidMs>now||askMs>now)return null;
+ const at=new Date(Math.min(bidMs,askMs)).toISOString();
  const age=(now-Date.parse(at))/1000;
+ if(!Number.isFinite(age)||age<0)return null;
  return {bid,ask,currency:typeof q.currency==='string'?q.currency.slice(0,3):'',
    at,source:typeof q.source==='string'?q.source.slice(0,120):'Emittentenvergleich',
    fresh:age>=0&&age<=90,ageSeconds:age,researchOnly:true,degiroExecutable:false};
