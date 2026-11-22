@@ -62,6 +62,37 @@ class StopLossPrefillActivity : Activity() {
         }
         content.addView(confirmation)
         status=label(StopLossPrefillSession.status)
+        if (BuildConfig.DEBUG) {
+            label("LABOR OHNE POSITION · reale DEGIRO-Eingabefelder, aber KEINE Order. " +
+                "Eine fiktive Stückzahl ist kein Nachweis eines Bestands. " +
+                "Nur die separate Android-Labor-App bietet diesen Modus.")
+            val labIsin=EditText(this).apply {
+                hint="ISIN des in DEGIRO geöffneten Produkts (12 Zeichen)"
+                setSingleLine(true)
+                inputType=android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            }
+            val labQuantity=EditText(this).apply {
+                hint="Fiktive Stückzahl"; setText("1")
+                inputType=android.text.InputType.TYPE_CLASS_NUMBER
+            }
+            val labStop=EditText(this).apply {
+                hint="Fiktiver Stoppreis EUR"; setText("25.90")
+                inputType=android.text.InputType.TYPE_CLASS_DECIMAL
+            }
+            content.addView(labIsin)
+            content.addView(labQuantity)
+            content.addView(labStop)
+            content.addView(Button(this).apply {
+                isAllCaps=false
+                text="LABOR · fiktive Werte in DEGIRO-Felder eintragen · keine Order"
+                setOnClickListener {
+                    startNoPositionLab(
+                        labIsin.text.toString(),labQuantity.text.toString(),
+                        labStop.text.toString())
+                }
+            })
+        }
         content.addView(Button(this).apply {
             isAllCaps=false
             text="SIMULATION starten · ohne DEGIRO und ohne Position"
@@ -97,6 +128,53 @@ class StopLossPrefillActivity : Activity() {
         setContentView(scroll)
     }
     override fun onResume() { super.onResume(); if(::status.isInitialized) status.text=StopLossPrefillSession.status }
+    /** Synthetic-input lab mode: never require a false held-position attestation. */
+    private fun startNoPositionLab(isinText: String, quantityText: String, stopText: String) {
+        if (!BuildConfig.DEBUG) { status.text="Nur in der Android-Labor-App verfügbar."; return }
+        val normalizedIsin=isinText.trim().uppercase(java.util.Locale.ROOT)
+        val normalizedStop=stopText.trim().replace(",",".")
+        val now=System.currentTimeMillis()
+        val draft=StopLossDraftCodec.parse(
+            "BOB-STOP/1|$normalizedIsin|EUR|${quantityText.trim()}|$normalizedStop|$now",now)
+        if(draft==null) {
+            status.text="Testwerte ungültig: gültige Produkt-ISIN, ganze Stückzahl und EUR-Stoppreis erforderlich."
+            return
+        }
+        if (!ProductReadDiagnostics.connected ||
+            !getSharedPreferences("product_reader",MODE_PRIVATE).getBoolean("enabled",false)) {
+            status.text="Bob-Lesedienst zuerst einschalten."; return
+        }
+        if (PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running ||
+            PinReadinessProbe.running || ProductReadRequest.active(SystemClock.elapsedRealtime()) ||
+            MorningListDelivery.waiting || BobTradeDimMode.running ||
+            DegiroReadOnlySession.active(SystemClock.elapsedRealtime())) {
+            status.text="Andere DEGIRO-Lesesitzung läuft. Zuerst STOPP wählen."; return
+        }
+        val launch=packageManager.getLaunchIntentForPackage("nl.degiro.trader")
+        if(launch==null) { status.text="DEGIRO-App nicht installiert.";return }
+        submissionConsent.isChecked=false
+        confirmation.isChecked=false
+        AlertDialog.Builder(this)
+            .setTitle("Nur Labortest · KEINE gehaltene Position")
+            .setMessage("ISIN: ${draft.isin}\nFiktiv: ${draft.quantity} Stück\n" +
+                "Fiktiver Stop-Loss: ${draft.stopText} EUR\n\n" +
+                "Bob darf NUR in der Debug-Labor-App die reale DEGIRO-Verkaufsmaske öffnen, " +
+                "Stop Loss auswählen und diese beiden Werte eintragen und rücklesen. " +
+                "Keine Position wird behauptet. Keine Orderfreigabe ist möglich. " +
+                "NICHT selbst auf \"Order platzieren\" oder \"Order bestätigen\" drücken. " +
+                "Nach dem Test die DEGIRO-Maske ohne Absendung verlassen. " +
+                "Wenn DEGIRO eine Verkaufsmaske ohne Position verweigert, wird abgebrochen.")
+            .setNegativeButton("Abbrechen",null)
+            .setPositiveButton("Nur Eingabe testen") { _,_ ->
+                if (!StopLossPrefillSession.armNoPositionLab(draft,SystemClock.elapsedRealtime())) {
+                    status.text="Labor-Modus nicht freigeschaltet.";return@setPositiveButton
+                }
+                runCatching { startActivity(launch) }.onFailure {
+                    StopLossPrefillSession.finish("APP_NICHT_GESTARTET")
+                    status.text=StopLossPrefillSession.status
+                }
+            }.show()
+    }
     private fun prepare() {
         val draft=StopLossDraftCodec.parse(payload.text.toString(),System.currentTimeMillis())
         if (draft==null) { status.text="Ungültiger oder älter als 5 Minuten alter Bob-Entwurf. Neu berechnen und erneut kopieren."; return }

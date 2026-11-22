@@ -6,6 +6,7 @@ internal object StopLossPrefillSession {
     private var expiresAt = 0L
     private var armedAt = 0L
     private var submitAttempted = false
+    private var noPositionLab = false
     // Optional in-process callback, never persisted or reachable by remote intents.
     var onArmed: (() -> Unit)? = null
     var stage = StopLossPrefillPolicy.Stage.OPEN_FORM
@@ -18,12 +19,24 @@ internal object StopLossPrefillSession {
         expiresAt = nowElapsed + 120_000L
         armedAt = nowElapsed
         submitAttempted = false
+        noPositionLab = false
         stage = StopLossPrefillPolicy.Stage.OPEN_FORM
         status = "Entwurf aktiv: DEGIRO-Verkaufsmaske vorbereiten; Order erst nach erneuter Freigabe."
         onArmed?.invoke()
     }
+    /** Debug APK only. A fictitious position never authorizes any order action. */
+    fun armNoPositionLab(value: StopLossPrefillDraft, nowElapsed: Long): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        arm(value, nowElapsed)
+        noPositionLab = true
+        status = "LABOR ohne Position: nur DEGIRO-Felder testen, niemals Order senden."
+        return true
+    }
     fun active(nowElapsed: Long): Boolean {
         if (draft == null) return false
+        if (noPositionLab && !BuildConfig.DEBUG) {
+            finish("LABOR_IN_RELEASE_GESPERRT"); return false
+        }
         if (nowElapsed >= expiresAt) { finish("ZEITLIMIT"); return false }
         return true
     }
@@ -37,6 +50,10 @@ internal object StopLossPrefillSession {
     /** Form fields were re-read. No order permission yet; owner can inspect DEGIRO. */
     fun readyForOwner(nowElapsed: Long): Boolean {
         if (!active(nowElapsed) || stage != StopLossPrefillPolicy.Stage.VERIFY_QUANTITY) return false
+        if (noPositionLab) {
+            finish("LAB_FELDER_GEPRUEFT")
+            return true
+        }
         stage = StopLossPrefillPolicy.Stage.WAIT_OWNER
         status = "Stop-Loss und Anzahl geprüft. In Bob Handy diese EINE Verkaufsorder separat freigeben."
         return true
@@ -45,7 +62,7 @@ internal object StopLossPrefillSession {
     /** Approval must come from the non-exported local Activity, never from network. */
     fun canAuthorize(value: StopLossPrefillDraft, nowElapsed: Long): Boolean =
         active(nowElapsed) && stage == StopLossPrefillPolicy.Stage.WAIT_OWNER &&
-            !submitAttempted && draft == value
+            !noPositionLab && !submitAttempted && draft == value
 
     fun authorizeSubmission(value: StopLossPrefillDraft, nowElapsed: Long): Boolean {
         if (!canAuthorize(value, nowElapsed)) return false
@@ -58,7 +75,7 @@ internal object StopLossPrefillSession {
 
     /** Consumed BEFORE the irreversible click. A delayed callback cannot replay it. */
     fun takeSubmissionAttempt(nowElapsed: Long): Boolean {
-        if (!active(nowElapsed) || submitAttempted ||
+        if (!active(nowElapsed) || noPositionLab || submitAttempted ||
             stage != StopLossPrefillPolicy.Stage.SUBMIT_ORDER) return false
         submitAttempted = true
         stage = StopLossPrefillPolicy.Stage.DONE
@@ -69,8 +86,10 @@ internal object StopLossPrefillSession {
         expiresAt = 0L
         armedAt = 0L
         submitAttempted = false
+        noPositionLab = false
         stage = StopLossPrefillPolicy.Stage.DONE
         status = when(code) {
+            "LAB_FELDER_GEPRUEFT" -> "LABOR erfolgreich: Stop-Loss und Stückzahl in DEGIRO eingetragen und zurückgelesen. KEINE Order gesendet. Testmaske ohne Orderplatzierung verlassen."
             "VORBEREITET" -> "Stop-Loss und Anzahl geprüft; noch kein Orderauftrag."
             "LAB_ORDER_READY_NOT_SENT" -> "LABOR-TEST bestanden: der richtige DEGIRO-Orderknopf wurde erkannt. Er wurde NICHT gedrückt; keine Order aus diesem Test."
             "ORDER_SENDUNG_UNBESTAETIGT" -> "Einmal auf Order platzieren geklickt. Ob DEGIRO die Order angenommen oder erst eine Bestätigung geöffnet hat, bitte direkt in DEGIRO prüfen."
