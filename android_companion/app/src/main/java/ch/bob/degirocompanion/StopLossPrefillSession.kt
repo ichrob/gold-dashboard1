@@ -34,6 +34,10 @@ internal object StopLossPrefillSession {
     }
     fun active(nowElapsed: Long): Boolean {
         if (draft == null) return false
+        // Defence in depth: a synthetic test may never reach the submit stage.
+        if (noPositionLab && stage == StopLossPrefillPolicy.Stage.SUBMIT_ORDER) {
+            finish("LABOR_ORDER_GESPERRT"); return false
+        }
         if (noPositionLab && !BuildConfig.DEBUG) {
             finish("LABOR_IN_RELEASE_GESPERRT"); return false
         }
