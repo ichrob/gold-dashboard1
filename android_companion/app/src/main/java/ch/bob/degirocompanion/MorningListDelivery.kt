@@ -177,8 +177,8 @@ internal object MorningListDelivery {
                     } else if(response?.optString("batchId")==batch &&
                         MorningListResumePolicy.terminalVerificationFailed(
                             receipt?.optString("stage"),receipt?.optString("error"),
-                            receipt?.optBoolean("enhancedVerification",false)==true)) {
-                        // The ORIGINAL enhanced two-pass OCR has definitively
+                            receipt?.optBoolean("enhancedVerification",false)==true, receipt?.optString("reason"))) {
+                        // The server has definitively
                         // rejected this list. Re-polling it is not a new read.
                         // Archive this rejected batch before requesting any
                         // new screenshot; never relabel its old data as current.
@@ -218,6 +218,7 @@ internal object MorningListDelivery {
                                 PhoneRemote.stop(c,"LOCAL_RESEARCH_START_BLOCKED")
                             }
                         } else if(archivedReady && PhoneRemote.active() &&
+                            (resumeSavedCapture || receipt?.optString("reason")!="PHONE_LIST_RECAPTURE_REQUIRED") &&
                             PhoneRemote.sessionId()==session && onFreshCaptureRequired!=null) {
                             status(c,"Gespeicherte Liste endgültig abgelehnt" +
                                 rejectedListHint(receipt) +

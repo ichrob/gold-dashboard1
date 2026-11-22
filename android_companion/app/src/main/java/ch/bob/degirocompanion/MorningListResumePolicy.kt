@@ -12,11 +12,11 @@ internal object MorningListResumePolicy {
         stage == "read-failed" && error == "ListVerificationError"
 
     /** The first optical verification failure may still be retried by the
-     * server. Only a completed, unsuccessful enhanced pass is terminal and
+     * server. A handset recapture request or a failed enhanced pass is terminal and
      * can turn one explicit handset start into a fresh Gold capture. */
     fun terminalVerificationFailed(stage: String?, error: String?,
-                                   enhancedVerification: Boolean): Boolean =
-        verificationFailed(stage,error) && enhancedVerification
+                                   enhancedVerification: Boolean, reason: String? = null): Boolean =
+        verificationFailed(stage,error) && (enhancedVerification || reason=="PHONE_LIST_RECAPTURE_REQUIRED")
 
     /** An old receipt has no verifiable server response after bounded read-only
      * checks. Preserve its images, but do not monopolize a new explicit Gold run.
