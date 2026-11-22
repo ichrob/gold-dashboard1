@@ -776,6 +776,8 @@ def loop(connect):
     # One OCR process at a time on the small server. Keep the existing video
     # reader's two-minute cadence, with handset work first in each cycle.
     import video_ocr
+    import android_image_retention
+    image_cursor = android_image_retention.SweepCursor()
     last_video=0.0
     image_gc_interval = 600
     next_image_gc = time.monotonic() + image_gc_interval
@@ -787,8 +789,9 @@ def loop(connect):
         # Give imports priority after startup and back off under database pressure.
         if time.monotonic() >= next_image_gc:
             try:
-                from android_image_retention import sweep_once
-                freed=sweep_once(connect)
+                freed=android_image_retention.sweep_once(connect, image_cursor)
+                if 'checkedPairs' in freed:
+                    print('BOB_ANDROID_IMAGE_EXPIRY status=checked pairs='+str(freed['checkedPairs']),flush=True)
                 if freed['removed']:
                     print('BOB_ANDROID_IMAGE_EXPIRY rows='+str(freed['removed'])+
                           ' logicalPayloadBytes='+str(freed['logicalPayloadBytes'])+
