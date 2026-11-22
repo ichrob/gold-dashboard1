@@ -166,12 +166,16 @@ def _market_cross_check(observations):
 
 def _research_links(isin):
     """Only identity-verified destination URLs; links never run a crawler."""
-    # The two exact product pages were visually matched to their ISIN/WKN.
+    # Exact product destinations have been matched to their ISIN/WKN on the
+    # public page. Read-only, user-opened comparisons: never scrape or copy
+    # portal quotes, gearing, issuer KO status or execution permission.
     # Only URLs are surfaced. No automated request, quote import, calculated
     # gearing, issuer termination or broker execution approval is authorized.
     pages = {
         "DE000FG7N6Z2": "https://www.onvista.de/derivate/Knock-Outs/341942224-FG7N6Z-DE000FG7N6Z2",
         "DE000SX7PE74": "https://www.onvista.de/derivate/Knock-Outs/295895658-SX7PE7-DE000SX7PE74",
+        "DE000FB084D1": "https://www.onvista.de/derivate/Knock-Outs/346082244-FB084D-DE000FB084D1",
+        "DE000FB1FU59": "https://www.onvista.de/derivate/Knock-Outs/346690684-FB1FU5-DE000FB1FU59",
     }
     url = pages.get(isin)
     if url is None:
@@ -958,6 +962,20 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
             output.append(factor)
             changed = True
             continue
+        # The stored weekend projection may predate later manual-only link
+        # additions. Restore just a user-opened URL for an exact identity on
+        # the *same* verified 10-row list generation; do not re-date or
+        # recalculate audit observations and do not invent issuer evidence.
+        list_direction = ((list_row.get("productDirection") or list_row.get("direction"))
+                          if list_row is not None else None)
+        reference = (_research_links(isin)
+                     if isinstance(isin, str) and raw.get("state") == "incomplete"
+                     and raw.get("direction") in ("LONG", "SHORT")
+                     and raw.get("direction") == list_direction else [])
+        if reference and not raw.get("researchLinks"):
+            raw = dict(raw, researchLinks=reference,
+                       manualReferenceProjection=True)
+            changed = True
         if not isinstance(missing, list):
             output.append(raw)
             continue

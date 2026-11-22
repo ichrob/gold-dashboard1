@@ -749,6 +749,76 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item["tradeApproved"])
         self.assertEqual(audit.examine(feed()["products"][0], {}, NOW)["researchLinks"], [])
 
+    def test_stale_same_generation_audit_can_show_manual_links_readonly(self):
+        # Main's static link map was updated after the saved weekend audit.
+        # Its stale original and every market/issuer field remain untouched.
+        from copy import deepcopy
+        listed = [
+            "DE000FB084D1", "DE000PU0D101", "DE000PJ74D83",
+            "DE000FH0S6S7", "DE000PK778A1", "DE000FB1FU59",
+            "DE000SX7PE74", "DE000PJ77NE7", "DE000FG0SGZ2",
+            "DE000SJ4GZ72",
+        ]
+        list_products = [
+            {"isin": isin, "productDirection": "LONG" if isin == "DE000SX7PE74" else "SHORT"}
+            for isin in listed
+        ]
+        original = {
+            "status": "stale", "lastCheckedAt": iso(NOW-3*3600000),
+            "listUploadedAt": GEN,
+            "readOnly": True, "degiroConnected": False,
+            "items": [{
+                "isin": "DE000SX7PE74", "direction": "LONG",
+                "state": "incomplete", "missing": ["identity", "quote", "ko", "leverage"],
+                "researchLinks": [], "quoteSourceAt": None, "leverageSourceAt": None,
+                "tradeApproved": False, "degiroVerified": False,
+            }],
+        }
+        frozen = deepcopy(original)
+        result = audit.research_compatibility_view(original, NOW, list_products)
+        row = result["items"][0]
+        self.assertEqual(original, frozen)
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(result["lastCheckedAt"], frozen["lastCheckedAt"])
+        self.assertEqual(row["researchLinks"], audit._research_links("DE000SX7PE74"))
+        self.assertEqual(row["researchLinks"][0]["mode"], "manual-only")
+        self.assertTrue(row["manualReferenceProjection"])
+        self.assertEqual(row["missing"], frozen["items"][0]["missing"])
+        self.assertIsNone(row["quoteSourceAt"])
+        self.assertIsNone(row["leverageSourceAt"])
+        self.assertFalse(row["tradeApproved"])
+        self.assertFalse(row["degiroVerified"])
+        # A 9-row partial list and mismatched direction are never enough.
+        partial = audit.research_compatibility_view(original, NOW, list_products[:-1])
+        self.assertEqual(partial, original)
+        inverse = deepcopy(list_products)
+        inverse[6]["productDirection"] = "SHORT"
+        self.assertEqual(audit.research_compatibility_view(original, NOW, inverse), original)
+
+    def test_two_more_sg_gold_onvista_manual_links_do_not_promote_product_proof(self):
+        # Exact WKN and ISIN in the public onvista URL are only a manual
+        # research shortcut; the page's relative 'heute' is no source clock.
+        links = {
+            "DE000FB084D1":
+                "https://www.onvista.de/derivate/Knock-Outs/346082244-FB084D-DE000FB084D1",
+            "DE000FB1FU59":
+                "https://www.onvista.de/derivate/Knock-Outs/346690684-FB1FU5-DE000FB1FU59",
+        }
+        for isin, url in links.items():
+            with self.subTest(isin=isin):
+                item = audit.examine({"isin": isin, "isinConfirmed": True,
+                                      "productDirection": "SHORT"}, {}, NOW)
+                self.assertEqual(item["researchLinks"][0]["url"], url)
+                self.assertEqual(item["researchLinks"][0]["mode"], "manual-only")
+                self.assertEqual(item["sourceObservations"], [])
+                self.assertEqual(item["state"], "incomplete")
+                for proof in ("quote", "leverage", "ko", "ko-time"):
+                    self.assertIn(proof, item["missing"])
+                self.assertFalse(item["degiroVerified"])
+                self.assertFalse(item["tradeApproved"])
+        self.assertEqual(audit._research_links("DE000FH0S6S7"), [])
+        self.assertEqual(audit._research_links("DE000FG0SGZ2"), [])
+
     def test_sg_sx7pe74_onvista_manual_reference_never_imports_quotes_or_ko(self):
         # The public onvista product link is for owner-opened comparison only.
         # An index with 'heute' quotes or an underlying below the barrier
@@ -769,7 +839,9 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item['tradeApproved'])
         self.assertEqual(item['sourceObservations'],[])
         self.assertIsNone(item['sourceStatusEvidence']['terminalKind'])
-        for other in ('DE000PJ74D83','DE000PJ77NE7','DE000FB084D1'):
+        # Other non-mapped products remain link-free. The two newly
+        # explicitly mapped SG products have their own manual-only test.
+        for other in ('DE000PJ74D83','DE000PJ77NE7','DE000FH0S6S7'):
             self.assertEqual(audit._research_links(other),[])
 
     def test_ko_requires_specific_evidence_not_just_recent_receipt(self):
@@ -963,7 +1035,14 @@ class ProductAuditTests(unittest.TestCase):
             self.assertIsNone(row['quoteSourceAt'])
             self.assertIsNone(row['leverageSourceAt'])
             self.assertFalse(row['tradeApproved'])
-        self.assertEqual(by_id['DE000SX7PE74'],rows[2])
+        # The unchanged historical SG terms are still incomplete. A
+        # separately labeled manual reference is now the sole allowed
+        # addition to this same-generation stale read projection.
+        sg=by_id['DE000SX7PE74']
+        self.assertEqual({k:v for k,v in sg.items()
+                          if k not in ('researchLinks','manualReferenceProjection')},rows[2])
+        self.assertEqual(sg['researchLinks'],audit._research_links('DE000SX7PE74'))
+        self.assertTrue(sg['manualReferenceProjection'])
         self.assertEqual(view['terminated'],2)
         self.assertEqual(view['incomplete'],1)
         self.assertEqual(view['lastCheckedAt'],old)
