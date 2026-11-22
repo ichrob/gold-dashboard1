@@ -32,17 +32,18 @@ function normalizeLayout(text){
 function appImage(value){
  if(!value||!Array.isArray(value.before)||value.before.length<1||value.before.length>10
     ||JSON.stringify(value.before)!==JSON.stringify(value.after))return null;
- const seen=new Set();
+ const seen=new Set(),complete=new Set();
  for(const text of value.before){
   if(typeof text!=='string'||text.length>800)return null;
   const ids=text.match(/\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b/g)||[];
   const row=b.parseDegiroListRow(text);
   // Accessibility text is not OCR: never apply character correction.
-  if(ids.length!==1||!b.validIsin(ids[0])||!row||row.isin!==ids[0]||row.identityCorrection
-     ||seen.has(ids[0])||!(row.listRow.complete||b.agreedExcludedDegiroFactorRow([text,text])))return null;
+  if(ids.length!==1||!b.validIsin(ids[0])||seen.has(ids[0])||/passwort|password|kontostand|portfolio|order bestätigen|stückzahl kaufen/i.test(text))return null;
+  if(row && (row.isin!==ids[0]||row.identityCorrection))return null;
+  if(row && (row.listRow.complete||b.agreedExcludedDegiroFactorRow([text,text])))complete.add(text);
   seen.add(ids[0]);
  }
- return [value.before.join('\n'),value.after.join('\n')];
+ return complete.size?[value.before,value.after].map(pass=>pass.filter(row=>complete.has(row)).join('\n')):null;
 }
 // Two differently scaled on-device OCR passes of ONE approved screenshot.
 // This is a faster recognition route, not a second independent source.
@@ -75,6 +76,7 @@ function localOcrImage(value) {
     new Set(value.expectedIsins).size!==value.expectedIsins.length ||
     value.expectedIsins.some(id=>typeof id!=='string'||!b.validIsin(id)))
    return null;
+ const incomplete=new Set();
  for(const pass of value.passes) {
   if(!Array.isArray(pass) || pass.length!==value.expectedIsins.length)return null;
   for(let i=0;i<pass.length;i++){
@@ -84,12 +86,13 @@ function localOcrImage(value) {
      return null;
    const actual=text.match(/\b(?:[A-Z]{2}[A-Z0-9]{9}[0-9]|DE[0OQ]{3}[A-Z0-9]{7})\b/gi)||[];
    if(actual.length!==1||canonicalLocalOcrIdentity(actual[0])!==id)return null;
-   const row=b.parseDegiroListRow(normalizeLocalOcrLabels(text));
-   if(!row||row.isin!==id ||
-      !(row.listRow.complete||b.agreedExcludedDegiroFactorRow([text,text])))return null;
+   const row=b.parseDegiroListRow(normalizeLayout(normalizeLocalOcrLabels(text)));
+   if(row && row.isin!==id)return null;
+   if(!row || !(row.listRow.complete||b.agreedExcludedDegiroFactorRow([text,text])))incomplete.add(i);
   }
  }
- return value.passes.map(pass=>pass.join('\n'));
+ return incomplete.size===value.expectedIsins.length?null:
+   value.passes.map(pass=>pass.filter((_,index)=>!incomplete.has(index)).join('\n'));
 }
 // Checkpoints contain only product grammar accepted from actual optical
 // passes. Never store a raw screen transcript or turn one read into two.
