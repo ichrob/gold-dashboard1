@@ -416,6 +416,19 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
         missing.append("factor")
     status = metadata.get("status")
     terminated = verified and ((type(status) is int and bool(status & (2 | 8 | 16 | 32))) or quote.get("terminated") is True)
+    # A terminal quote status alone does not establish *why* a product ended.
+    # Use only an exact, issuer-dated knockout record. This is irreversible
+    # lifecycle evidence, never a live price, issuer quote clock or order.
+    terminal_proof = quote.get("terminalEvidence")
+    terminal_proof = terminal_proof if isinstance(terminal_proof, dict) else {}
+    issuer_knockout = (terminated and terminal_proof.get("isin") == isin
+        and terminal_proof.get("status") == "knocked_out"
+        and terminal_proof.get("confirmedOn")
+        and metadata.get("direction") == direction
+        and metadata.get("underlyingType") == "SPOT"
+        and metadata.get("underlying") == "XAU/USD"
+        and metadata.get("currency") == "EUR"
+        and (not product.get("currency") or product["currency"] == "EUR"))
     # A portal's confirmed full product identity is useful status evidence,
     # but only the issuer can confirm the issuer's terminal status. Do not
     # confuse 'Knock Out erreicht: Ja' with an ordinary transient quote outage.
@@ -505,6 +518,11 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
         missing = [code for code in missing if code not in (
             "quote", "quote-time", "leverage", "leverage-time",
             "market-status", "market-closed")]
+    if issuer_knockout:
+        # Do not create fourteen false repair incidents for a product the
+        # issuer explicitly confirms as knocked out. The original phone
+        # observation stays historical, not a tradeable quote.
+        missing = ["terminated"]
     # No independent DEGIRO feed exists: even a perfect issuer audit can NEVER
     # validate actual DEGIRO executable quotes/tradability.
     codes = list(dict.fromkeys(missing))
@@ -565,6 +583,9 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
             "issuerStatus": status if type(status) is int else None,
             "issuerRawStatus": metadata.get("sgStatus") if type(metadata.get("sgStatus")) is int else None,
             "issuerTerminal": terminated,
+            "terminalKind": "knocked_out" if issuer_knockout else None,
+            "terminalDate": terminal_proof.get("confirmedOn") if issuer_knockout else None,
+            "terminalSourceUrl": terminal_proof.get("sourceUrl") if issuer_knockout else None,
             "secondaryInactive": secondary_inactive,
             "secondarySource": fallback_fields.get("source") if secondary_inactive else None,
             "secondaryCheckedAt": fallback_fields.get("checkedAt") if secondary_inactive else None,
