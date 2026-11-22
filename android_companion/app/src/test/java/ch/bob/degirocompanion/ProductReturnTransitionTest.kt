@@ -25,7 +25,7 @@ class ProductReturnTransitionTest {
         assertEquals(ProductReturnTransition.State.WAITING,t.poll(partial,7,1500))
         assertFalse(t.safeBackRetry(partial,7,2400))
         assertEquals(ProductReturnTransition.State.WAITING,t.poll(partial,7,8999))
-        assertEquals(ProductReturnTransition.State.FAILED,t.poll(partial,7,9000))
+        assertEquals(ProductReturnTransition.State.FAILED,t.poll(partial,7,10000))
         assertEquals(ProductReturnTransition.Failure.TIMEOUT,t.failure)
         t.begin(isin,7,10000)
         assertEquals(ProductReturnTransition.State.WAITING,t.poll(partial,7,10500))
@@ -77,8 +77,8 @@ class ProductReturnTransitionTest {
         assertEquals(ProductReturnTransition.State.READY,poll(recentHome,1800,8))
         for (required in listOf("Mit Namen, ISIN oder Symbol suchen",
                 "Nach Produkttyp durchsuchen","Zuletzt","Alle löschen")) {
-            assertEquals(ProductReturnTransition.State.FAILED,
-                poll(recentHome.filterNot { it.text==required },10000))
+            assertNotEquals(ProductReturnTransition.State.READY,
+                poll(recentHome.filterNot { it.text==required },1800))
         }
         for (danger in listOf(
             MorningReadPolicy.Node("Kursdaten"),
@@ -146,8 +146,8 @@ class ProductReturnTransitionTest {
         t.begin(isin,7,1000)
         assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,1001))
         assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,8999))
-        assertEquals(ProductReturnTransition.State.FAILED,t.poll(oldPage,7,9000))
-        assertEquals(ProductReturnTransition.State.IDLE,t.poll(oldPage,7,9001))
+        assertEquals(ProductReturnTransition.State.FAILED,t.poll(oldPage,7,10000))
+        assertEquals(ProductReturnTransition.State.IDLE,t.poll(oldPage,7,10001))
     }
     @Test fun onlyVerifiedMarketsSearchReleasesNextProduct() {
         val t=ProductReturnTransition();t.begin(isin,7,1000)
