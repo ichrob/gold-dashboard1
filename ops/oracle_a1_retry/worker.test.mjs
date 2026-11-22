@@ -25,6 +25,11 @@ const goodPlan={resource_changes:[{
   }}
 }]};
 assert.equal(verifyPlan(goodPlan,networkState),true);
+for(const value of ['false','true',null,undefined,0,'']){
+  const plan=structuredClone(goodPlan);
+  plan.resource_changes[0].change.after.create_vnic_details[0].assign_public_ip=value;
+  assert.equal(verifyPlan(plan,networkState),value==='false');
+}
 for (const bad of [
   {...goodPlan,resource_changes:[...goodPlan.resource_changes,{address:'oci_core_vcn.extra',mode:'managed',type:'oci_core_vcn',change:{actions:['create'],after:{}}}]},
   {...goodPlan,resource_changes:[{...goodPlan.resource_changes[0],change:{...goodPlan.resource_changes[0].change,after:{...goodPlan.resource_changes[0].change.after,shape_config:[{ocpus:2,memory_in_gbs:8}]}}}]},
