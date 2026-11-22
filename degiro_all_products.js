@@ -83,9 +83,12 @@ function quoteObservation(item,now){
  // Require both observed sides rather than manufacturing a valid-looking pair.
  const bidAt=safeTime(q.bidAt),askAt=safeTime(q.askAt);
  if(!(bid>0&&ask>=bid)||!bidAt||!askAt)return null;
- const at=new Date(Math.min(Date.parse(bidAt),Date.parse(askAt))).toISOString();
+ const bidMs=Date.parse(bidAt),askMs=Date.parse(askAt);
+ // Both clocks must be in the past; checking only the older age would let
+ // a future-dated second side masquerade as a verified historical pair.
+ if(!Number.isFinite(now)||bidMs>now||askMs>now)return null;
+ const at=new Date(Math.min(bidMs,askMs)).toISOString();
  const age=(now-Date.parse(at))/1000;
- // Future-dated display evidence is not a valid historical quote.
  if(!Number.isFinite(age)||age<0)return null;
  return {bid,ask,currency:typeof q.currency==='string'?q.currency.slice(0,3):'',
    at,source:typeof q.source==='string'?q.source.slice(0,120):'Emittentenvergleich',
