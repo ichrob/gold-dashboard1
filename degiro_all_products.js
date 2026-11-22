@@ -128,9 +128,12 @@ function rankingProof(info,reportStatus,now=Date.now()){
  if(info.state==='excluded-factor'||info.state==='terminated')
   return {...base,state:'excluded',reason:info.state==='excluded-factor'
    ?'Faktorprodukt – ausgeschlossen':'Emittent beendet – ausgeschlossen'};
+ // Never ignore an unknown missing-code or inherit Object.prototype as a
+ // supposed evidence label. Unknown obligations remain visibly unresolved.
  const missing=Array.isArray(info.missing)?
-  [...new Set(info.missing.filter(x=>typeof x==='string'&&x in RANKING_PROOF_NAMES))]
-   .slice(0,15).map(x=>RANKING_PROOF_NAMES[x]):[];
+  [...new Set(info.missing.slice(0,40).map(x=>
+   typeof x==='string'&&Object.prototype.hasOwnProperty.call(RANKING_PROOF_NAMES,x)
+    ?RANKING_PROOF_NAMES[x]:'Weiterer Pflichtnachweis'))].slice(0,15):[];
  if(reportStatus!=='ok')return {...base,state:'stale',reason:'Prüfbericht nicht aktuell – keine Ranglistenfreigabe',missing};
  if(missing.length)return {...base,state:'incomplete',
   reason:'Ranglistenvergleich: verpflichtende Produktwerte noch nicht belegt',missing};
