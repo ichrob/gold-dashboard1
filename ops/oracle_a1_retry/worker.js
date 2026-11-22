@@ -38,7 +38,7 @@ function verifyPlan(plan,state){
   return Boolean(shape&&src&&nic&&opts&&Number(shape.ocpus)===1&&Number(shape.memory_in_gbs)===4&&
     src.source_type==='image'&&src.source_id===REVIEWED_IMAGE&&
     Number(src.boot_volume_size_in_gbs)===50&&Number(src.boot_volume_vpus_per_gb)===10&&
-    nic.subnet_id===subnet.id&&nic.assign_public_ip===false&&
+    nic.subnet_id===subnet.id&&(nic.assign_public_ip===false||nic.assign_public_ip==='false')&&
     opts.are_legacy_imds_endpoints_disabled===true);
 }
 
