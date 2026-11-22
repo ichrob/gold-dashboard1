@@ -421,9 +421,13 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
     # lifecycle evidence, never a live price, issuer quote clock or order.
     terminal_proof = quote.get("terminalEvidence")
     terminal_proof = terminal_proof if isinstance(terminal_proof, dict) else {}
+    from public_product_terms import TERMINAL
+    immutable_issuer_record = TERMINAL.get(isin, {})
     issuer_knockout = (terminated and terminal_proof.get("isin") == isin
         and terminal_proof.get("status") == "knocked_out"
-        and terminal_proof.get("confirmedOn")
+        and immutable_issuer_record.get("status") == "knocked_out"
+        and terminal_proof.get("confirmedOn") == immutable_issuer_record.get("confirmedOn")
+        and terminal_proof.get("sourceUrl") == immutable_issuer_record.get("sourceUrl")
         and metadata.get("direction") == direction
         and metadata.get("underlyingType") == "SPOT"
         and metadata.get("underlying") == "XAU/USD"
