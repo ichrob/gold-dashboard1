@@ -962,6 +962,20 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
             output.append(factor)
             changed = True
             continue
+        # The stored weekend projection may predate later manual-only link
+        # additions. Restore just a user-opened URL for an exact identity on
+        # the *same* verified 10-row list generation; do not re-date or
+        # recalculate audit observations and do not invent issuer evidence.
+        list_direction = ((list_row.get("productDirection") or list_row.get("direction"))
+                          if list_row is not None else None)
+        reference = (_research_links(isin)
+                     if isinstance(isin, str) and raw.get("state") == "incomplete"
+                     and raw.get("direction") in ("LONG", "SHORT")
+                     and raw.get("direction") == list_direction else [])
+        if reference and not raw.get("researchLinks"):
+            raw = dict(raw, researchLinks=reference,
+                       manualReferenceProjection=True)
+            changed = True
         if not isinstance(missing, list):
             output.append(raw)
             continue
