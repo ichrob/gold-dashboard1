@@ -83,6 +83,10 @@ class DetailsTest(unittest.TestCase):
         list_rows=[dict(isin=x) for x in ended+[active]]
         self.assertEqual([x['isin'] for x in a.detail_plan(list_rows,products,now,set(ended))],[active])
         self.assertEqual(a.refresh_plan(list_rows,products,ended,set(ended)),[])
+        # The irreversible official record also prevents futile reads if an
+        # older audit was rotated out before the next morning's import.
+        self.assertEqual([x['isin'] for x in a.detail_plan(list_rows,products,now)],[active])
+        self.assertEqual(a.refresh_plan(list_rows,products,ended),[])
         # Reject a spoofed terminal reason, wrong event date or unrelated URL.
         original=copy.deepcopy(audit['items'][0]['sourceStatusEvidence'])
         for change in ({'terminalKind':None},{'terminalDate':'2026-11-20'},
@@ -96,6 +100,7 @@ class DetailsTest(unittest.TestCase):
         products[0]['quote']=dict(isin=ended[0],productVerified=True,
                                   metadata={'status':1})
         self.assertEqual(a.reader_terminal_isins(db,products,now),{ended[1]})
+        self.assertIn(ended[0],[x['isin'] for x in a.detail_plan(list_rows,products,now)])
         del products[0]['quote']
         audit['items'].append(dict(isin=active,state='terminated',sourceStatusEvidence=dict(
             original,terminalKind='knocked_out')))
