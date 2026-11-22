@@ -1030,8 +1030,8 @@ internal object MorningReadPolicy {
             // Only an original, owner-started quarantined Gold research run
             // can use this narrow extra classification. Genuine order views
             // stay BLOCK: the actual search must be separately labelled.
-            isolatedGoldSearchAfterLauncher(nodes)?.let { return it }
             visibleGoldSearchTextAfterLauncher(nodes)?.let { return it }
+            isolatedGoldSearchAfterLauncher(nodes)?.let { return it }
             readOnlyGoldResearchWithOrderLabel(nodes,target,keyboardReady)?.let { return it }
             // After an exact ISIN was typed, Samsung sometimes drops the
             // "Hebelprodukte" header while retaining the isolated global

@@ -38,6 +38,7 @@ class ProductReadService : AccessibilityService() {
     private var localResearchWaitTicket = ""
     private var localResearchOwnerLoginWaiting = false
     private var localResearchLoginTicket = ""
+    private var localResearchPendingTicket = ""
     private var localResearchGoldRebuilding = false
     // Passive grace after the already authorized research handoff; never
     // enables a search action, new session or broker UI interaction.
@@ -45,6 +46,7 @@ class ProductReadService : AccessibilityService() {
     private var localResearchHandoffTicket = ""
     private var localResearchScreenLease: PowerManager.WakeLock? = null
     private fun clearLocalResearchWait() {
+        localResearchPendingTicket = ""
         localResearchAwaitingDegiro = false
         localResearchWaitTicket = ""
         localResearchOwnerLoginWaiting = false
@@ -433,6 +435,7 @@ class ProductReadService : AccessibilityService() {
             check(PhoneRemote.active())
             // The OCR receipt released its own dim-screen lease; carry it
             // into the read-only research phase before Android sleeps.
+            localResearchPendingTicket = ticket
             keepLocalResearchScreen(ticket)
             continueLocalGoldResearch(local.toList(),ticket,0,
                 SystemClock.elapsedRealtime())
@@ -1313,6 +1316,10 @@ class ProductReadService : AccessibilityService() {
             return observation("LOCAL_RESEARCH_OWNER_LOGIN_REQUIRED")
         if(localResearchGoldRebuilding && PhoneRemote.active())
             return observation("LOCAL_RESEARCH_GOLD_SEARCH_REBUILDING")
+        // During the handoff the local reader owns screen classification.
+        if(command == null && localResearchPendingTicket.isNotEmpty() &&
+            localResearchPendingTicket == PhoneRemote.sessionId())
+            return observation(if(localResearchAwaitingDegiro) "LOCAL_RESEARCH_AWAITING_DEGIRO" else "LOCAL_RESEARCH_ACTIVE")
         // One remotely requested, hard-coded, non-secret Termux help probe.
         // The user must have started this time-limited handset session and
         // granted Android permission. Never run an arbitrary shell command or
