@@ -447,7 +447,9 @@ class IndependentPaperTests(unittest.TestCase):
         missing["history"]["bars_by_tf"]["1m"][-1]["source"]=""
         state=paper.advance(paper.seed(NOW),missing,market,NOW)
         audit=state["originalMinuteSourceAudit"]
-        self.assertEqual(audit["validatorCode"],"original-minute-source-unverified")
+        # The strict existing validator classifies mixed blank/nonblank IDs
+        # as mixed sources; the new cause counter explains the blank identity.
+        self.assertEqual(audit["validatorCode"],"mixed-minute-sources")
         self.assertEqual(audit["reasonCodes"]["minute-source-identity-missing"],1)
         self.assertNotIn("xaus",json.dumps(audit).lower())
         class Conn:
