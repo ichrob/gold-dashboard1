@@ -285,6 +285,21 @@ def paper_entry_window(now):
     return local.weekday()<5 and (8,0)<=(local.hour,local.minute)<(21,45)
 
 
+def remember_last_trading_entry_block(control, reason, now, entered=False):
+    """Keep the last in-window PAPER gate; after-hours state stays separate.
+
+    The regular entry journal may continue recording the 21:45 cutoff, but it
+    must not replace the final genuine trading-window diagnosis or its time.
+    """
+    if not paper_entry_window(now):
+        return False
+    from paper_profit_summary import entry_block_code
+    control['lastTradingEntryBlockCode'] = (
+        None if entered else entry_block_code(reason))
+    control['lastTradingEntryBlockAt'] = now
+    return True
+
+
 def new_case(market, choice, quote, now, cash=100., cost_model=None,bundle=None,max_holding_minutes=240):
     p=copy.deepcopy(market['plan']);direction=p['direction'];risk=abs(p['entry']-p['stop'])
     local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'))
@@ -1070,10 +1085,8 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                     'trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov',
                     'trend1000dec', 'normal1000dec', 'early1000dec',
                     'early5m1000nov'):
-                from paper_profit_summary import entry_block_code
-                control['lastTradingEntryBlockCode'] = (
-                    None if entered else entry_block_code(reason))
-                control['lastTradingEntryBlockAt'] = now
+                remember_last_trading_entry_block(
+                    control, reason, now, entered=entered)
             control.update(status='running',reason=reason)
             day_update(conn,day,wait=None if entered else reason,now=now,capital=control,checklist=entry_checklist,
                        entry=entry_block_context(market, choice, control)
