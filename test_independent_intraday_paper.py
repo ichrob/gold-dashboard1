@@ -401,6 +401,60 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertEqual(db.payload["accounts"]["early800"]["entries"],1)
         self.assertFalse(any("bob_paper_control_" in q for q in db.calls))
 
+
+    def test_ema_pairing_requires_same_original_identity_and_source_clocks(self):
+        state=paper.seed(NOW)
+        names=paper.NEW_EMA_COMPARISON_PROFILES
+        for n,net in zip(names,(-3.7,-4.3,-4.0)):
+            a=state["accounts"][n]
+            a["entries"]=a["exits"]=1
+            a["recent"]=[dict(signalKey="original:1m:LONG",
+                entrySourceAt=NOW+MINUTE,exitSourceAt=NOW+2*MINUTE,
+                modelNetEur=net,spotProxyOnly=True,
+                productProfitVerified=False,brokerFillVerified=False)]
+        cmp=paper._ema_paired_model_outcomes(state)
+        self.assertTrue(cmp["commonStartTimeVerified"])
+        self.assertEqual(cmp["pairedClosedCases"],1)
+        self.assertAlmostEqual(cmp["differenceVsFixed1p5AtrEur"][names[0]],.6)
+        self.assertFalse(cmp["strategyWinnerConfirmed"])
+        self.assertFalse(cmp["productNetVerified"])
+        state["accounts"][names[-1]]["recent"][0]["exitSourceAt"]+=MINUTE
+        self.assertEqual(paper._ema_paired_model_outcomes(state)["pairedClosedCases"],0)
+        state["accounts"][names[-1]]["recent"][0].pop("signalKey")
+        incomplete=paper._ema_paired_model_outcomes(state)
+        self.assertEqual(incomplete["pairedClosedCases"],0)
+        self.assertEqual(incomplete["profiles"][-1]["legacyOrUnverifiedRecentCases"],1)
+
+    def test_ema_comparison_bounded_sample_never_approves_broker(self):
+        state=paper.seed(NOW)
+        for n in paper.NEW_EMA_COMPARISON_PROFILES:
+            a=state["accounts"][n]
+            a["entries"]=a["exits"]=15
+            a["recent"]=[dict(signalKey="sig:%s"%i,
+                  entrySourceAt=NOW+i*MINUTE,
+                  exitSourceAt=NOW+(i+1)*MINUTE,modelNetEur=-4.,
+                  spotProxyOnly=True,productProfitVerified=False,
+                  brokerFillVerified=False) for i in range(15)]
+        cmp=paper._ema_paired_model_outcomes(state)
+        self.assertEqual(cmp["pairedClosedCases"],8)
+        self.assertEqual(len(cmp["pairedCases"]),8)
+        self.assertFalse(cmp["completeHistoricCoverage"])
+        self.assertFalse(cmp["strategyWinnerConfirmed"])
+        self.assertFalse(cmp["realOrders"])
+
+    def test_paper_entry_records_prospective_signal_key_and_costs(self):
+        bundle,market=fixture("LONG")
+        state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        position=state["accounts"]["flex1000"]["position"]
+        self.assertIsInstance(position.get("signalKey"),str)
+        self.assertEqual(position["signalClosedAt"],NOW)
+        finished=paper.advance(state,next_spot(bundle,NOW+10000,
+                             bundle["spots"]["xaus"]+25),market,NOW+11000)
+        event=finished["accounts"]["flex1000"]["recent"][-1]
+        self.assertEqual(event["signalKey"],position["signalKey"])
+        self.assertGreater(event["assumedRoundtripCostEur"],2)
+        self.assertFalse(event["brokerFillVerified"])
+
     def test_ema_matched_policy_controls_same_candle_both_directions(self):
         for side in ("LONG", "SHORT"):
             with self.subTest(side=side):
