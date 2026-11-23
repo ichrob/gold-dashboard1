@@ -800,17 +800,31 @@ class ProductReadService : AccessibilityService() {
         }
         fun boxes(label:String)=nodes.filter { it.label.trim().equals(label,true) }
             .map { Rect(it.left,it.top,it.right,it.bottom) }.distinct()
-        // Nested caption and button can both name the same tab. Use the
-        // innermost non-empty caption when every matching box encloses it.
-        fun unique(boxes:List<Rect>)=boxes.filterNot { it.isEmpty }.let { visible ->
-            visible.singleOrNull { inner->visible.all { it.contains(inner) } }
+        // Restrict both tab labels to the same row ABOVE the order type.
+        // A second purchase launcher below the form cannot identify its side.
+        val captionTop=boxes("Ordertyp").filterNot { it.isEmpty }.minOfOrNull { it.top }
+            ?: return stop("TYPE_LABEL_MISSING")
+        fun candidates(label:String)=boxes(label).filter { !it.isEmpty && it.bottom<=captionTop }
+        fun paired(buy:Rect,sell:Rect)=buy.right<=sell.left &&
+            buy.centerY() in sell.top until sell.bottom && sell.centerY() in buy.top until buy.bottom
+        val buys=candidates("Kauf")
+        val sells=candidates("Verkauf")
+        if(buys.isEmpty())return stop("BUY_TAB_MISSING")
+        if(sells.isEmpty())return stop("SELL_TAB_MISSING")
+        val pairedBuys=buys.filter { buy->sells.any { paired(buy,it) } }
+        val pairedSells=sells.filter { sell->buys.any { paired(it,sell) } }
+        if(pairedBuys.isEmpty())return stop("TAB_GEOMETRY_INVALID")
+        // Parent, caption and slightly offset accessibility boxes must share
+        // one visible region. Separate competing tabs remain ambiguous.
+        fun shared(boxes:List<Rect>):Rect? {
+            val common=Rect(boxes.first())
+            for(box in boxes.drop(1)) if(!common.intersect(box)) return null
+            val smallest=boxes.minOf { it.width().toLong()*it.height() }
+            return common.takeIf { it.width().toLong()*it.height()*2>=smallest }
         }
-        val buys=boxes("Kauf")
-        val sells=boxes("Verkauf")
-        val buy=unique(buys) ?: return stop(if(buys.isEmpty()) "BUY_TAB_MISSING" else "BUY_TAB_AMBIGUOUS")
-        val sell=unique(sells) ?: return stop(if(sells.isEmpty()) "SELL_TAB_MISSING" else "SELL_TAB_AMBIGUOUS")
-        if(buy.right>sell.left || buy.centerY() !in sell.top until sell.bottom ||
-            sell.centerY() !in buy.top until buy.bottom)return stop("TAB_GEOMETRY_INVALID")
+        val buy=shared(pairedBuys) ?: return stop("BUY_TAB_AMBIGUOUS")
+        val sell=shared(pairedSells) ?: return stop("SELL_TAB_AMBIGUOUS")
+        if(!paired(buy,sell))return stop("TAB_GEOMETRY_INVALID")
         if(nodes.any { it.selected && it.label.trim().equals("Verkauf",true) })return stop("SELL_SELECTED")
         StopLossPrefillSession.checkpoint("TABS_FOUND")
         return buy to sell
