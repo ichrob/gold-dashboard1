@@ -215,7 +215,7 @@ class DetailsTest(unittest.TestCase):
         db=Db()
         original=__import__('android_observations').prepare
         with patch('android_observations.prepare',
-                   side_effect=lambda r,f:original(r,f,datetime.fromtimestamp(NOW,timezone.utc))):
+                   side_effect=lambda r,f,**kw:original(r,f,datetime.fromtimestamp(NOW,timezone.utc),**kw)):
             saved=a.handle(db,{'action':'list-details','token':'a'*64,
                                'value':{'batchId':'b'*32,'run':payload}},NOW)
         self.assertTrue(saved['saved'])
@@ -244,7 +244,7 @@ class DetailsTest(unittest.TestCase):
         # The Android result-tap event used to reject the whole saved run with HTTP 400.
         payload['value']['run']['events'].insert(0,dict(isin=ISIN,attempt=1,code='RESULT_TAP_SENT',at=datetime.fromtimestamp(NOW,timezone.utc).isoformat()))
         original=__import__('android_observations').prepare
-        with patch('android_observations.prepare',side_effect=lambda r,f:original(r,f,datetime.fromtimestamp(NOW,timezone.utc))):
+        with patch('android_observations.prepare',side_effect=lambda r,f,**kw:original(r,f,datetime.fromtimestamp(NOW,timezone.utc),**kw)):
             answer=a.handle(db,payload,NOW)
             self.assertTrue(answer['saved']);self.assertFalse(answer['verified'])
             self.assertTrue(a.handle(db,payload,NOW)['duplicate'])
