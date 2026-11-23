@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import intraday_timing_study as timing
 import rapid_leverage_study as rapid
+import paper_ema_paired_cohort as paired_cohort
 
 VERSION = "independent-intraday-paper-20261123-v1"
 MINUTE = 60000
@@ -640,8 +641,17 @@ def _advance_core(old, bundle, market, now):
 
 
 def advance(old, bundle, market, now):
-    """Existing model transition with observation-only gate audit."""
-    return _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+    """Model transition, gate counts and independent forward-only pairing."""
+    modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+    # An OPTIONAL study must never abort a cash/stop/position transaction.
+    # Keep any previously persisted evidence unchanged if pairing cannot run.
+    try:
+        result = paired_cohort.advance(old, modeled, now)
+        result.pop("emaPairAuditError", None)
+        return result
+    except Exception:
+        modeled["emaPairAuditError"] = "optional-forward-pairing-unavailable"
+        return modeled
 
 
 def _gate_report(raw):
@@ -1124,6 +1134,11 @@ def report(conn):
         accountCount=len(out),accounts=out,
         originalMinuteSourceAudit=s.get("originalMinuteSourceAudit"),
         emaPairedComparison=_ema_paired_model_outcomes(s),
+        emaPairedForwardCohort=(dict(
+            paired_cohort.report(s),
+            status="unavailable-optional-pairing-error")
+            if s.get("emaPairAuditError") == "optional-forward-pairing-unavailable"
+            else paired_cohort.report(s)),
         emaDistanceComparison=ema_distance_comparison(s),
         productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
