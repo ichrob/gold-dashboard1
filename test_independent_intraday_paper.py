@@ -205,12 +205,65 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertEqual(row["modelProfitEur"],0.)
         self.assertEqual(row["knownClosedNetSumAcrossIndependentEpochsEur"],-16.03)
         self.assertEqual(row["opportunities"],3)
+        self.assertTrue(row["opportunitiesComplete"])
+        self.assertTrue(row["unknownPriorCapitalAtRiskComplete"])
         self.assertEqual(row["currentEpochOpportunities"],0)
         self.assertEqual(row["exits"],2)
         self.assertEqual(row["losses"],2)
         self.assertFalse(row["acrossEpochReturnVerified"])
         self.assertTrue(row["knownNetSumIsNotContinuousAccountReturn"])
         self.assertFalse(row["brokerFillVerified"])
+
+
+    def test_legacy_restart_does_not_fabricate_lost_opportunity_history(self):
+        bundle,market=fixture()
+        old=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        a=old["accounts"]["flex1000"]
+        a["epoch"]=2
+        a["priorEpochs"]=1
+        a["archivedRecent"]=[dict(epoch=1,endedAt=NOW-1000,
+                                  unknownCapitalAtRiskEur=491.9864,
+                                  knownClosedModelNetEur=-16.0273)]
+        a["archivedKnownModelNetEur"]=-16.0273
+        a.pop("archivedUnknownCapitalAtRiskEur")
+        a.pop("archivedOpportunities")
+        a.pop("opportunityHistoryComplete")
+        a.pop("unknownRiskHistoryComplete")
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (old,)
+        row=next(x for x in paper.report(Conn())["accounts"]
+                 if x["profile"]=="flex1000")
+        self.assertEqual(row["knownClosedNetSumAcrossIndependentEpochsEur"],-16.03)
+        self.assertEqual(row["opportunities"],1)  # Lower bound, not reconstructed.
+        self.assertFalse(row["opportunitiesComplete"])
+        self.assertTrue(row["opportunitiesLowerBound"])
+        self.assertAlmostEqual(row["unknownPriorCapitalAtRiskEur"],491.99)
+        self.assertTrue(row["unknownPriorCapitalAtRiskComplete"])
+        a["position"]["unresolved"]=True
+        following=paper.advance(old,next_spot(bundle,NOW+10000,
+                        bundle["spots"]["xaus"]+2),market,NOW+11000)
+        b=following["accounts"]["flex1000"]
+        self.assertFalse(b["opportunityHistoryComplete"])
+        self.assertTrue(b["unknownRiskHistoryComplete"])
+        self.assertEqual(b["archivedOpportunities"],1)
+        self.assertGreater(b["archivedUnknownCapitalAtRiskEur"],491.9864)
+
+    def test_legacy_rotated_archive_reports_unknown_risk_lower_bound(self):
+        bundle,market=fixture()
+        state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        a=state["accounts"]["early800"]
+        a["priorEpochs"]=12
+        a["archivedRecent"]=[dict(unknownCapitalAtRiskEur=20.)
+                             for _ in range(8)]
+        a.pop("archivedUnknownCapitalAtRiskEur")
+        a.pop("unknownRiskHistoryComplete")
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (state,)
+        row=paper.report(Conn())["accounts"][0]
+        self.assertEqual(row["unknownPriorCapitalAtRiskEur"],160.)
+        self.assertFalse(row["unknownPriorCapitalAtRiskComplete"])
 
     def test_restart_needs_future_original_signal_and_never_replays(self):
         bundle,market=fixture("LONG")
