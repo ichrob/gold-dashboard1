@@ -709,7 +709,20 @@ class ProductReadService : AccessibilityService() {
                         left=rect.left,top=rect.top,right=rect.right,bottom=rect.bottom
                     )
                 })
-                val decision=StopLossPrefillPolicy.decide(StopLossPrefillSession.stage,frame,draft)
+                val stage=StopLossPrefillSession.stage
+                val preliminary=StopLossPrefillPolicy.decide(stage,frame,draft)
+                val proof=buyColourProof
+                buyColourProof=null
+                val tabs=buyFormTabs(frame)
+                val proven=proof!=null && proof.draft===draft && proof.stage==stage &&
+                    proof.window==root.windowId && proof.tabs==tabs && now-proof.at in 0..750
+                val decision=if(proven) StopLossPrefillPolicy.decide(stage,frame.copy(visualBuy=true),draft)
+                    else preliminary
+                if(decision.code=="KAUF_NICHT_BESTAETIGT" && tabs!=null &&
+                    android.os.Build.VERSION.SDK_INT>=34 && !proven) {
+                    if(!buyColourPending) readBuyFormColour(root,tabs,draft,stage)
+                    return
+                }
                 when(decision.kind) {
                     StopLossPrefillPolicy.Kind.BLOCK -> {
                         if(StopLossPrefillSession.waitingForForm(now) &&
@@ -755,6 +768,77 @@ class ProductReadService : AccessibilityService() {
             } finally { root.recycle() }
         }
     }
+    private data class BuyColourProof(val draft:StopLossPrefillDraft,val stage:StopLossPrefillPolicy.Stage,
+        val window:Int,val tabs:Pair<Rect,Rect>,val at:Long)
+    private var buyColourProof:BuyColourProof?=null
+    private var buyColourPending=false
+    private fun buyFormTabs(frame:StopLossPrefillPolicy.Frame):Pair<Rect,Rect>? {
+        val nodes=frame.nodes
+        if(!listOf("Ordertyp","Order platzieren","Anzahl").all { label->nodes.any { it.label.trim()==label } })return null
+        fun tab(label:String)=nodes.filter { it.label.trim().equals(label,true) }
+            .map { Rect(it.left,it.top,it.right,it.bottom) }.distinct().singleOrNull()
+        val buy=tab("Kauf") ?: return null
+        val sell=tab("Verkauf") ?: return null
+        if(buy.isEmpty || sell.isEmpty || buy.right>sell.left ||
+            buy.centerY() !in sell.top until sell.bottom || sell.centerY() !in buy.top until buy.bottom ||
+            nodes.any { it.selected && it.label.trim().equals("Verkauf",true) })return null
+        return buy to sell
+    }
+
+    @android.annotation.TargetApi(34)
+    private fun readBuyFormColour(root:AccessibilityNodeInfo,tabs:Pair<Rect,Rect>,draft:StopLossPrefillDraft,
+                                  stage:StopLossPrefillPolicy.Stage) {
+        val window=root.windowId
+        val bounds=Rect().also { root.getBoundsInScreen(it) }
+        buyColourPending=true
+        fun finish(matched:Boolean) {
+            buyColourPending=false
+            val now=SystemClock.elapsedRealtime()
+            if(StopLossPrefillSession.current(now)!==draft || StopLossPrefillSession.stage!=stage)return
+            if(matched) {
+                buyColourProof=BuyColourProof(draft,stage,window,tabs,now)
+                queueStopLossPrefill(20)
+            } else if(StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(550)
+            else StopLossPrefillSession.finish("KAUF_NICHT_BESTAETIGT")
+        }
+        try { takeScreenshotOfWindow(window,mainExecutor,object:TakeScreenshotCallback {
+            override fun onFailure(errorCode:Int) {
+                if(errorCode==ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    buyColourPending=false
+                    if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
+                        queueStopLossPrefill(650)
+                } else finish(false)
+            }
+            override fun onSuccess(result:ScreenshotResult) {
+                val buffer=result.hardwareBuffer
+                val matched=try {
+                    val hardware=android.graphics.Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)
+                    if(hardware==null) false else {
+                        val bitmap=try { hardware.copy(android.graphics.Bitmap.Config.ARGB_8888,false) }
+                            finally { hardware.recycle() }
+                        try {
+                            fun pixels(rect:Rect,green:Boolean):Int {
+                                var count=0
+                                for(y in rect.top until rect.bottom step 2) for(x in rect.left until rect.right step 2) {
+                                    val pixel=bitmap.getPixel(x-bounds.left,y-bounds.top)
+                                    val r=android.graphics.Color.red(pixel)
+                                    val g=android.graphics.Color.green(pixel)
+                                    val b=android.graphics.Color.blue(pixel)
+                                    if(if(green) g>r+35 && g>b+35 && r<150 else r>g+45 && r>b+45)count++
+                                }
+                                return count
+                            }
+                            bitmap.width==bounds.width() && bitmap.height==bounds.height() &&
+                                bounds.contains(tabs.first) && bounds.contains(tabs.second) &&
+                                pixels(tabs.first,true)>=8 && pixels(tabs.second,false)<3
+                        } finally { bitmap.recycle() }
+                    }
+                } catch(_:Exception) { false } finally { buffer.close() }
+                finish(matched)
+            }
+        }) } catch(_:Exception) { finish(false) }
+    }
+
     private fun tapVerifiedBuyDetail(root:AccessibilityNodeInfo,target:AccessibilityNodeInfo,
                                      frame:StopLossPrefillPolicy.Frame,draft:StopLossPrefillDraft):Boolean {
         val rect=Rect()

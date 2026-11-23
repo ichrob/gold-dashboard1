@@ -52,7 +52,7 @@ internal object StopLossPrefillPolicy {
         val right: Int = 0,
         val bottom: Int = 0
     )
-    data class Frame(val app: String, val nodes: List<Node>)
+    data class Frame(val app: String, val nodes: List<Node>, val visualBuy: Boolean = false)
     enum class Stage { OPEN_FORM, VERIFY_FORM, ORDER_TYPE, CHOOSE_STOP, WRITE_STOP, VERIFY_STOP, WRITE_QUANTITY, VERIFY_QUANTITY, DONE }
     enum class Kind { CLICK, WRITE, ADVANCE, DONE, BLOCK }
     data class Decision(val kind: Kind, val index: Int = -1, val text: String = "", val next: Stage = Stage.DONE, val code: String = "")
@@ -95,7 +95,7 @@ internal object StopLossPrefillPolicy {
         fun block(code: String) = Decision(Kind.BLOCK, code = code)
         val side=if(draft.buyLimit) "KAUF" else "VERKAUF"
         val correctSide=if(draft.buyLimit)
-            f.nodes.count { norm(it.label)=="kauf" && it.selected }==1 &&
+            (f.visualBuy || f.nodes.any { norm(it.label)=="kauf" && it.selected }) &&
                 f.nodes.none { norm(it.label)=="verkauf" && it.selected }
         else isSell(f)
         val priceLabel=if(draft.buyLimit) Regex("limit "+Regex.escape("(€)"))

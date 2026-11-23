@@ -53,6 +53,9 @@ class StopLossPrefillPolicyTest {
         val switch=p.decide(StopLossPrefillPolicy.Stage.OPEN_FORM,wrongSide,buy)
         assertEquals("Kauf",wrongSide.nodes[switch.index].label)
         assertEquals("KAUF_NICHT_BESTAETIGT",p.decide(switch.next,wrongSide,buy).code)
+        val visual=frame(selectedSell=false).let { f->f.copy(nodes=f.nodes.map { it.copy(selected=false) },visualBuy=true) }
+        assertEquals(StopLossPrefillPolicy.Kind.ADVANCE,p.decide(StopLossPrefillPolicy.Stage.VERIFY_FORM,visual,buy).kind)
+        assertEquals(StopLossPrefillPolicy.Kind.BLOCK,p.decide(StopLossPrefillPolicy.Stage.VERIFY_FORM,frame().copy(visualBuy=true),buy).kind)
         val opening=p.decide(StopLossPrefillPolicy.Stage.OPEN_FORM,detail,buy)
         assertEquals("KAUF",detail.nodes[opening.index].label)
         val sellFrame=frame(selectedSell=false,type="Stop Loss",stop="26,90",quantity="3")
