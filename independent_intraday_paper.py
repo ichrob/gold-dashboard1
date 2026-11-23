@@ -637,8 +637,15 @@ def _advance_core(old, bundle, market, now):
 def advance(old, bundle, market, now):
     """Model transition, gate counts and independent forward-only pairing."""
     modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
-    # Pairing is evidence-only: never changes balance, orders, signal or risk.
-    return paired_cohort.advance(old, modeled, now)
+    # An OPTIONAL study must never abort a cash/stop/position transaction.
+    # Keep any previously persisted evidence unchanged if pairing cannot run.
+    try:
+        result = paired_cohort.advance(old, modeled, now)
+        result.pop("emaPairAuditError", None)
+        return result
+    except Exception:
+        modeled["emaPairAuditError"] = "optional-forward-pairing-unavailable"
+        return modeled
 
 
 def _gate_report(raw):
@@ -1049,7 +1056,11 @@ def report(conn):
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
         accountCount=len(out),accounts=out,
         emaPairedComparison=_ema_paired_model_outcomes(s),
-        emaPairedForwardCohort=paired_cohort.report(s),
+        emaPairedForwardCohort=(dict(
+            paired_cohort.report(s),
+            status="unavailable-optional-pairing-error")
+            if s.get("emaPairAuditError") == "optional-forward-pairing-unavailable"
+            else paired_cohort.report(s)),
         emaDistanceComparison=ema_distance_comparison(s),
         productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
