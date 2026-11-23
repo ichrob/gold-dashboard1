@@ -283,7 +283,13 @@ internal class ProductPageReader {
                     backward++
                     return Step(Move.BACKWARD, ProductScreenEvidence.Result(message = "Bob sucht die fehlenden Produktparameter in der Kopfzeile."))
                 }
-                val value = candidate?.let { observation ->
+                // The round trip has returned to the actual requested ISIN. Keep
+                // labelled terms from this frame if no priced draft was captured.
+                val termsOnReturn = if(candidate==null && requireParameters && expectedIsin==isin)
+                    ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,lines,at,sensitive,
+                        allowTermsOnly=true).takeIf { it.draft.isNotBlank() }
+                else null
+                val value = (candidate ?: termsOnReturn)?.let { observation ->
                     val extra = parameters.filterKeys { !observation.draft.contains("$it (Anzeige ungeprüft):") }
                         .map { (key, field) -> "$key (Anzeige ungeprüft): $field" }.joinToString("\n")
                     if (extra.isEmpty()) observation else observation.copy(draft = observation.draft + "\n" + extra)
@@ -325,7 +331,7 @@ internal class ProductPageReader {
             returning = true
             return inspect(windowId, lines, at, sensitive, canForward, canBackward,
                 requireParameters = requireParameters, requestedTermsOnly = requestedTermsOnly,
-                seekLeverage = seekLeverage)
+                seekLeverage = seekLeverage, expectedIsin = expectedIsin)
         }
         // The broker's overview often shows a full dated bid/ask pair but no
         // leverage. When that field was explicitly requested, read up to three
@@ -340,13 +346,13 @@ internal class ProductPageReader {
                 returning = true
                 return inspect(windowId, lines, at, sensitive, canForward, canBackward,
                     requireParameters = requireParameters, requestedTermsOnly = requestedTermsOnly,
-                    seekLeverage = seekLeverage)
+                    seekLeverage = seekLeverage, expectedIsin = expectedIsin)
             }
             if (anchorParameters.containsKey("Hebel")) {
                 returning = true
                 return inspect(windowId, lines, at, sensitive, canForward, canBackward,
                     requireParameters = requireParameters, requestedTermsOnly = requestedTermsOnly,
-                    seekLeverage = seekLeverage)
+                    seekLeverage = seekLeverage, expectedIsin = expectedIsin)
             }
             if (canForward && forward < 3) {
                 forward++
@@ -356,7 +362,7 @@ internal class ProductPageReader {
             returning = true
             return inspect(windowId, lines, at, sensitive, canForward, canBackward,
                 requireParameters = requireParameters, requestedTermsOnly = requestedTermsOnly,
-                seekLeverage = seekLeverage)
+                seekLeverage = seekLeverage, expectedIsin = expectedIsin)
         }
         // A complete labelled quote pair is the useful end of this read. Avoid
         // scrolling through unrelated footer sections or probing the page bottom.
@@ -373,7 +379,7 @@ internal class ProductPageReader {
                 collectingHeader = true
             } else returning = true
             val next = inspect(windowId, lines, at, sensitive, canForward, canBackward, requireParameters = requireParameters, requestedTermsOnly = requestedTermsOnly,
-                seekLeverage = seekLeverage)
+                seekLeverage = seekLeverage, expectedIsin = expectedIsin)
             return if (next.move == Move.BACKWARD) next.copy(cause = Cause.QUOTES_CAPTURED) else next
         }
         if (readBackward) {
@@ -383,7 +389,7 @@ internal class ProductPageReader {
             }
             returning = true
             return inspect(windowId, lines, at, sensitive, canForward, canBackward, requireParameters = requireParameters, requestedTermsOnly = requestedTermsOnly,
-                seekLeverage = seekLeverage)
+                seekLeverage = seekLeverage, expectedIsin = expectedIsin)
         }
         if (canForward) {
             if (forward >= 8) return stop("Scrollgrenze erreicht. Keine vollständige Seitenprüfung; kein Entwurf übernommen.", Cause.SCROLL_LIMIT)
@@ -396,6 +402,6 @@ internal class ProductPageReader {
         }
         returning = true
         return inspect(windowId, lines, at, sensitive, canForward, canBackward, requireParameters = requireParameters, requestedTermsOnly = requestedTermsOnly,
-                seekLeverage = seekLeverage)
+                seekLeverage = seekLeverage, expectedIsin = expectedIsin)
     }
 }
