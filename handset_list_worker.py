@@ -697,8 +697,8 @@ def issuer_list_exclusions(conn, captured_at):
         terms=TERMINAL.get(isin,{})
         if (terms.get('status')=='knocked_out' and terms.get('sourceUrl')==url
                 and terms.get('confirmedOn','9999')<day and android_list.confirmed_terminal(item,isin)
-                and item.get('state')=='terminated' and proof.get('issuerVerified') is True
-                and proof.get('issuerTerminal') is True and proof.get('terminalKind')=='knocked_out'):
+                and not (proof.get('issuerVerified') is True and
+                         (proof.get('issuerStatus')==1 or proof.get('issuerTerminal') is False))):
             exclusions[isin]={'reason':'knocked_out','source':url,'date':terms['confirmedOn']}
     return exclusions
 
@@ -726,7 +726,7 @@ def tick(connect,runner=process):
                 OR (%s AND i.processing_attempts<=2 AND i.created_at>now()-interval '3 hours'
                     AND i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
-                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'3'
+                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'4'
                     AND NOT EXISTS (SELECT 1 FROM bob_android_list_images newer
                         WHERE newer.token_hash=i.token_hash AND newer.created_at>i.created_at)))
             AND NOT (COALESCE(i.import_receipt->>'error','')='ListVerificationError'
@@ -840,7 +840,7 @@ def tick(connect,runner=process):
                      'complementRecovery':'phone-native-v1'}
             if os.environ.get('RENDER') == 'true' and isinstance(exc, ListVerificationError):
                 receipt['reason'] = 'PHONE_LIST_RECAPTURE_REQUIRED'
-                receipt['phoneParserRevision'] = '3'
+                receipt['phoneParserRevision'] = '4'
             if details is not None:
                 receipt['verificationCounts']=details
             conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",
