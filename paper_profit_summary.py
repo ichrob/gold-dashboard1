@@ -58,7 +58,7 @@ def entry_block_code(value):
     # This classifies the wait only; it never weakens minimum CRV.
     if 'mindest-crv bis zur hürde nicht erfüllt' in reason:
         return 'crv-obstacle'
-    if any(word in reason for word in ('außerhalb','nachtmodus','markt geschlossen',
+    if any(word in reason for word in ('außerhalb','ausserhalb','nachtmodus','markt geschlossen',
                                       'börsenpause','einstiegszeit')):
         return 'session-paused'
     # In the paper evaluator this exact generic ABWARTEN text is emitted only
