@@ -512,7 +512,7 @@ function ensurePanel(){
  panel.id='bobManualTop3';
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
- panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
+ panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3><section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
   '<p class="small">Bob verwendet exakt die bestehende LONG-/SHORT-Auswahl. Kein GO, keine Order und kein Klick auf DEGIRO. Aktualisierung mit Bobs bestehender Marktprüfung (im Handelsfenster etwa 30 Sek.); Quellenzeiten bestimmen die Gültigkeit, nicht das Neuladen der Anzeige.</p>'+
   '<div class="grid">'+
    '<div><label for="bobManualBudget">Maximaler Einsatz (CHF)</label><input id="bobManualBudget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="selbst festlegen"></div>'+
@@ -694,9 +694,53 @@ function renderBrokerComparison(panel,selected,plans,now){
   '. Stopp-Basis: '+result.stopBasis+' · Kurszeit '+seenAt(result.sourceAt)+' Zürich · FX-Basis: '+result.fxBasis+
   '. '+result.reason+' Kein DEGIRO-Fill, keine automatische Kauf-/Verkaufsorder.';
 }
+function budgetDraft(snapshot,now){
+ const report=root.BobProductAuditReport,spots=snapshot.bundle?.spots;
+ const budget=session.budgetCHF===''?100:parseAmount(session.budgetCHF);
+ if(!positive(budget))return {message:'Bitte einen positiven Einsatz in CHF eingeben.'};
+ const fx=readChfFx(spots,now);
+ if(!fx.available)return {message:fx.reason};
+ const candidates=[];
+ for(const product of snapshot.products||[]){
+  const isin=product.isin;
+  if(!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)||!importHandsetReport(report,isin,now).available)continue;
+  const source=selectQuoteByPriority(product,now),q=source?.quote;
+  if(!q||source.calculated||q.chart||q.currency!=='EUR'||!fresh(q.askAt,now,MAX_QUOTE_AGE))continue;
+  const cents=Math.round(q.ask*100);
+  if(cents<1||cents>99999999||Math.abs(cents-q.ask*100)>0.000001)continue;
+  candidates.push({isin,q,cents});
+ }
+ candidates.sort((a,b)=>a.cents-b.cents);
+ let reason='Kein eingelesenes EUR-Produkt mit frischem Briefkurs verfügbar.';
+ for(const {isin,q,cents} of candidates){
+  const fees=resolveFees({config:{budgetCHF:budget,feeProfile:session.feeProfile,fxMode:session.fxMode,
+   feesCHF:session.feesCHF.trim()===''?null:parseAmount(session.feesCHF)},report,isin,spots,now});
+  if(!fees.available){reason=fees.reason;continue;}
+  const units=Math.min(1000000,Math.floor((Math.floor(budget*100)-Math.ceil(fees.feesCHF*100))/(cents*fx.rate)));
+  if(units<1){reason='Der Einsatz reicht einschließlich Gebührenreserve für kein ganzes Stück.';continue;}
+  const price=(cents/100).toFixed(2);
+  return {key:[isin,units,price,budget,fees.feesCHF].join('|'),
+   draft:['BOB-BUY-TEST/1',isin,'EUR',units,price,stamp(q.askAt)].join('|'),
+   message:isin+' · '+units+' Stück · Limit '+fmt(cents/100)+' EUR · Briefkurs '+seenAt(q.askAt)+' ('+q.source+') · geschätzt '+fmt(Math.ceil(units*cents*fx.rate+fees.feesCHF*100)/100)+' CHF inkl. Reserve · Testbudget '+fmt(budget)+' CHF (unten änderbar).'};
+ }
+ return {message:reason};
+}
+function refreshBudgetTest(panel,snapshot){
+ const view=panel.querySelector('[data-budget-preview]'),button=panel.querySelector('[data-budget-start]');
+ if(!view||!button)return;
+ const preview=budgetDraft(snapshot,Date.now());
+ view.textContent=preview.message;
+ button.disabled=!preview.draft;
+ button.onclick=()=>{
+  const latest=budgetDraft(session.last||snapshot,Date.now());
+  if(!latest.draft||latest.key!==preview.key){refreshBudgetTest(panel,session.last||snapshot);return;}
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(latest.draft);
+ };
+}
 function renderFrom(snapshot){
  const panel=ensurePanel();if(!panel)return;
  void loadPlanning(panel);
+ refreshBudgetTest(panel,snapshot);
  const now=Date.now(),{flow,products,bundle}=snapshot,side=flow?.direction;
  const rows=panel.querySelector('[data-manual-top3-rows]');
  const status=panel.querySelector('[data-manual-top3-status]');
