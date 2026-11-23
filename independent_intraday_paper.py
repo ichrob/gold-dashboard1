@@ -22,6 +22,8 @@ FIXED_ROUND_TRIP_COST_EUR = 2.0
 RISK_BUDGET = .01
 DAILY_LOSS_CAP = .03
 MAX_HOLD_MINUTES = 300
+MAX_EPOCH_RESTARTS_PER_DAY = 3
+MAX_ARCHIVED_EPOCH_SUMMARIES = 8
 PROFILES = {
     "early800": dict(initialEur=800.0, exposureCap=.35,
         title="800 EUR · 5m-Ausbruch / 15m-Bestaetigung · 1h neutral erlaubt",
@@ -35,7 +37,9 @@ NOTE = ("Zwei getrennte prospektive Schattenkonten auf originalen XAU/USD-Spotku
         "Roundtrip-Kosten und 2 EUR je Abschluss; keine Emittenten-Geld/Briefkurse, "
         "keine KO-Produktgewinne, keine Ausfuehrungen, keine Echtgeldorders. "
         "Stops und Exits nur beim naechsten tatsaechlich beobachteten Kurs. "
-        "Datenluecken bleiben unbewertet; kein rueckwirkendes Auffuellen.")
+        "Datenluecken bleiben unbewertet; kein rueckwirkendes Auffuellen. "
+        "Nach Beobachtungsluecken beginnt nur eine neue isolierte Paper-Epoche "
+        "mit frischem fiktivem Kapital; alte Ergebnisse bleiben ungeklärt.")
 
 
 def finite(v):
@@ -60,7 +64,11 @@ def seed(now):
             dayRealizedEur=0.0, position=None, entries=0, exits=0, wins=0,
             losses=0, inconclusive=0, opportunities=0, lastSignal=None,
             lastExitAt=None, lastWait="awaiting-new-original-signal",
-            lastObservedAt=None, lastModelNetEur=0.0, recent=[])
+            lastObservedAt=None, lastModelNetEur=0.0, recent=[], epoch=1,
+             epochStartedAt=None, priorEpochs=0, archivedEntries=0,
+             archivedExits=0, archivedWins=0, archivedLosses=0,
+             archivedInconclusive=0, archivedKnownModelNetEur=0.0,
+             archivedRecent=[], epochRestartsDay=None, epochRestartsToday=0)
             for name,policy in PROFILES.items()}, realOrders=False)
 
 
@@ -177,6 +185,54 @@ def _model_net(p, spot):
     return max(-p["allocatedEur"], gross-costs)
 
 
+
+def _restart_independent_epoch(state, name, now, day):
+    """Quarantine unknown P/L; fresh capital means a NEW independent study epoch.
+
+    Never settle a price gap, invent a stop fill, or combine equity across epochs.
+    Three restarts per Zurich day prevent unbounded resets during bad feeds.
+    """
+    old = state["accounts"][name]
+    restarts = (old.get("epochRestartsToday", 0)
+                if old.get("epochRestartsDay") == day else 0)
+    if restarts >= MAX_EPOCH_RESTARTS_PER_DAY:
+        old["lastWait"] = "unresolved-epoch-restart-cap"
+        old["markedEquityEur"] = None
+        return False
+    p = old["position"]
+    closed_net = round(old["balanceEur"] - old["initialEur"], 4)
+    archive = dict(epoch=old.get("epoch", 1), endedAt=now,
+                   reason="unresolved-observation-gap",
+                   unknownPositionEnteredAt=p.get("enteredAt"),
+                   unknownCapitalAtRiskEur=round(p["allocatedEur"], 4),
+                   knownClosedModelNetEur=closed_net, entries=old["entries"],
+                   exits=old["exits"], wins=old["wins"], losses=old["losses"],
+                   inconclusive=old["inconclusive"],
+                   outcomeVerified=False, productProfitVerified=False,
+                   brokerFillVerified=False)
+    fresh = seed(now)["accounts"][name]
+    fresh["epoch"] = old.get("epoch", 1) + 1
+    fresh["epochStartedAt"] = now
+    fresh["priorEpochs"] = old.get("priorEpochs", 0) + 1
+    for key, source in (("archivedEntries", "entries"),
+                        ("archivedExits", "exits"),
+                        ("archivedWins", "wins"),
+                        ("archivedLosses", "losses"),
+                        ("archivedInconclusive", "inconclusive")):
+        fresh[key] = old.get(key, 0) + old[source]
+    fresh["archivedKnownModelNetEur"] = round(
+        old.get("archivedKnownModelNetEur", 0.0) + closed_net, 4)
+    fresh["archivedRecent"] = (
+        old.get("archivedRecent", []) + [archive])[-MAX_ARCHIVED_EPOCH_SUMMARIES:]
+    fresh["epochRestartsDay"] = day
+    fresh["epochRestartsToday"] = restarts + 1
+    fresh["lastObservedAt"] = now
+    fresh["lastWait"] = "new-independent-epoch-awaiting-future-signal"
+    # No old candle may open a trade in the new epoch, even with a fresh spot.
+    state["accounts"][name] = fresh
+    return True
+
+
 def advance(old, bundle, market, now):
     """Pure testable transition. Never rewrites existing paper control tables."""
     state=copy.deepcopy(old)
@@ -198,8 +254,12 @@ def advance(old, bundle, market, now):
         p=a["position"]
         if p is not None:
             if p.get("unresolved") is True:
-                a["lastWait"]="unresolved-observation-gap"
-                a["markedEquityEur"]=None
+                if (valid and finite(p.get("lastSourceAt"))
+                        and price["at"] > p["lastSourceAt"]):
+                    _restart_independent_epoch(state, name, now, day)
+                else:
+                    a["lastWait"]="unresolved-observation-gap"
+                    a["markedEquityEur"]=None
                 continue
             if (not valid and now-p["lastObservedAt"]>90000 or
                     valid and (now-p["lastObservedAt"]>90000 or
@@ -270,6 +330,10 @@ def advance(old, bundle, market, now):
             a["lastWait"]=reason
             continue
         side=sig["direction"]
+        if (finite(a.get("epochStartedAt"))
+                and sig["closedAt"] <= a["epochStartedAt"]):
+            a["lastWait"]="awaiting-new-signal-after-gap"
+            continue
         if not 0 <= now-sig["closedAt"] <= (2 if name=="early800" else 20)*MINUTE:
             a["lastWait"]="signal-too-old"
             continue
@@ -356,9 +420,18 @@ def report(conn):
             modelProfitEur=round(bal-a["initialEur"],2),
             markedSpotProxyEquityEur=(round(a["markedEquityEur"],2)
                 if finite(a["markedEquityEur"]) else None),
-            entries=a["entries"],exits=a["exits"],wins=a["wins"],
-            losses=a["losses"],inconclusive=a["inconclusive"],
+            entries=a.get("archivedEntries",0)+a["entries"],
+            exits=a.get("archivedExits",0)+a["exits"],
+            wins=a.get("archivedWins",0)+a["wins"],
+            losses=a.get("archivedLosses",0)+a["losses"],
+            inconclusive=a.get("archivedInconclusive",0)+a["inconclusive"],
             opportunities=a["opportunities"],positionOpen=bool(a["position"]),
+            currentEpoch=a.get("epoch",1),priorEpochs=a.get("priorEpochs",0),
+            currentEpochEntries=a["entries"],currentEpochExits=a["exits"],
+            archivedKnownClosedModelNetEur=round(a.get("archivedKnownModelNetEur",0),2),
+            archivedEpochsRecent=a.get("archivedRecent",[]),
+            capitalResetIsNewIndependentPaperEpoch=a.get("priorEpochs",0)>0,
+            acrossEpochReturnVerified=a.get("priorEpochs",0)==0,
             unresolvedPosition=bool((a["position"] or {}).get("unresolved")),
             lastWait=a["lastWait"],lastObservedAt=a["lastObservedAt"],
             modelOnly=True,realOrders=False,productProfitVerified=False,
@@ -366,4 +439,5 @@ def report(conn):
     return dict(status="observed",version=VERSION,checkedAt=s["checkedAt"],
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
         accountCount=2,accounts=out,productProfitVerified=False,
-        brokerFillVerified=False,strategyWinnerConfirmed=False,note=NOTE)
+        brokerFillVerified=False,strategyWinnerConfirmed=False,
+        missingProductQuoteAndKoProofNotWaived=True,note=NOTE)
