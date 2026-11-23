@@ -954,7 +954,7 @@ def _sample_minute_source_health(state,bundle,now):
     diag=(_minute_quality_diagnostic(bundle,now) if failed else None)
     checks=min(MAX_SOURCE_AUDIT_COUNT,(old.get("checks",0) if
                 isinstance(old,dict) else 0)+1)
-    failures=min(MAX_SOURCE_AUDIT_COUNT,(old.get("failures",0) if
+    failures=min(MAX_SOURCE_AUDIT_COUNT,(old.get("failedChecks",0) if
                   isinstance(old,dict) else 0)+int(failed))
     state["originalMinuteSourceAudit"]=dict(
         status=("invalid-original-1m" if failed else "valid-original-1m"),
