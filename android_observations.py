@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timezone
 from product_quotes import valid_isin
 
-FIELDS = ('Geld','Brief','Zuletzt','Anzeigezeit','Hebel','KO-Schwelle','Basispreis','Bv','Handelsplatz','Tagesänderung (%)')
+FIELDS = ('Geld','Brief','Zuletzt','Anzeigezeit','Hebel','KO-Schwelle','Basispreis','Bv','Handelsplatz','Tagesänderung (%)','Produktkopf')
 REQUIRED = ('Geld','Brief','Anzeigezeit','Hebel','KO-Schwelle','Basispreis','Bv')
 REQUESTABLE = REQUIRED + ('Währung',)
 CODES = set('CONNECTION_ERROR LIST_TOP_RESULTS_MISSING LIST_TOP_RESULTS_OVERFLOW LIST_TOP_RESULTS_INCOMPLETE KEYBOARD_HIDE_FAILED LIST_IMAGES_DELIVERED LIST_FIRST_CAPTURED LIST_UPLOAD_FAILED LIST_SCROLL_UNAVAILABLE LIST_SCROLL_REJECTED LIST_SCROLL_NO_PROGRESS LIST_CAPTURE_FAILED LIST_CAPTURE_ANDROID_VERSION LIST_CAPTURE_SEARCH_MISSING LIST_CAPTURE_BOUNDS LIST_CAPTURE_WINDOW_CHANGED SEARCH_NO_PROGRESS SEARCH_TRANSITION_PENDING SEARCH_RETRY_PARENT COMPLETE PARTIAL READ_TIMEOUT SEARCH_MISSING SEARCH_TREE_EMPTY SEARCH_NOT_ACTIONABLE GOLD_IDENTITIES_MISSING SEARCH_AMBIGUOUS RESULT_MISSING NAVIGATION_REJECTED PROTECTED_VIEW PROTECTED_PASSWORD PROTECTED_LOGIN PROTECTED_ORDER PROTECTED_ORDER_CONFIRM PROTECTED_ORDER_TYPE PROTECTED_ORDER_PRICE PROTECTED_ORDER_QUANTITY PROTECTED_SENSITIVE_INPUT PROTECTED_SENSITIVE_CONTENT UNRECOGNIZED_INPUT INVALID_VIEW IDENTITY_CHANGED NO_QUOTES RETURN_FAILED SCROLL_LIMIT INVALID_QUOTES SEEK_LIMIT SCROLL_LAYOUT_CHANGED UNSAFE_VIEW USER_STOP STOPPED RUN_TIMEOUT USER_INTERRUPTED TRANSFER_ERROR STORAGE_ERROR SCREEN_LOCKED SERVICE_INTERRUPTED'.split())
@@ -74,7 +74,7 @@ def parse_draft(raw, isin, now, requested_fields=None, *, owned_list=False):
     requested_terms = (isinstance(requested_fields, list) and bool(requested_fields)
                        and set(requested_fields) <= {'Hebel','KO-Schwelle','Basispreis','Bv','Währung'}
                        and bool(set(requested_fields) & set(fields) & {'Hebel','KO-Schwelle','Basispreis','Bv'}))
-    owned_terms = owned_list and not has_quote and bool(set(fields) & {'Hebel','KO-Schwelle','Basispreis','Bv','Tagesänderung (%)'})
+    owned_terms = owned_list and not has_quote and bool(set(fields) & {'Hebel','KO-Schwelle','Basispreis','Bv','Tagesänderung (%)','Produktkopf'})
     if unpriced:
         # Only a precisely requested no-quote parameter observation may omit
         # currency. No quote, product-currency inference or market approval.
@@ -100,6 +100,10 @@ def parse_draft(raw, isin, now, requested_fields=None, *, owned_list=False):
             "Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar") or
             'Geld' in fields or 'Brief' in fields):
         raise ValueError('Widersprüchlicher Kursstatus')
+    if 'Produktkopf' in fields:
+        number = r'[+−-]?\d{1,7}(?:[.,]\d{1,5})?'
+        if not re.fullmatch(rf'(?:CHF|EUR|€) \d{{1,7}}[.,]\d{{1,5}} {number} \({number}%\)', fields['Produktkopf']):
+            raise ValueError('Ungültige Produktkopfanzeige')
     if 'Tagesänderung (%)' in fields and not re.fullmatch(r'[+-]?\d{1,4}(?:[,.]\d{1,4})?', fields['Tagesänderung (%)']):
         raise ValueError('Ungültige Tagesänderung')
     if 'Anzeigezeit' in fields:
@@ -219,7 +223,7 @@ def research_summary(conn, list_uploaded_at, isins, now=None):
             obs = entry.get('observation') or {}
             fields = obs.get('fields') if isinstance(obs, dict) else {}
             if not isinstance(fields, dict): fields = {}
-            allowed = ('Geld','Brief','Zuletzt','Tagesänderung (%)','Anzeigezeit','Hebel','KO-Schwelle',
+            allowed = ('Geld','Brief','Zuletzt','Tagesänderung (%)','Produktkopf','Anzeigezeit','Hebel','KO-Schwelle',
                        'Basispreis','Bv','Währung','Handelsplatz','Hinweis')
             # Safe display-only subset from previously validated app observations.
             shown = {k: str(fields[k])[:60] for k in allowed
