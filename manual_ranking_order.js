@@ -739,6 +739,12 @@ function renderFrom(snapshot){
    line('KAUF · Briefkurs als Limit-Richtwert',entry,orderCopy?String(plan.entry):null)+
    line('STOP-LOSS · Modell für späteren VERKAUF',stop,orderCopy?String(Number(plan.stop.toFixed(4))):null)+
    line('Stückzahl',plan.available?String(plan.quantity):'—',orderCopy?String(plan.quantity):null)+
+   (orderCopy&&plan.currency==='EUR'&&Number.isInteger(plan.quantity)&&plan.quantity<=1000000&&
+    Math.abs(plan.entry*100-Math.round(plan.entry*100))<1e-7&&plan.stop>=.01?
+     line('Kauf-Testentwurf für Bob Handy','Limit und Anzahl',
+      ['BOB-BUY-TEST/1',candidate.isin,'EUR',plan.quantity,plan.entry.toFixed(2),stamp(plan.quoteAt)].join('|'))+
+     line('Stop-Testentwurf für Bob Handy','Verkauf-Stop und Anzahl',
+      ['BOB-STOP/1',candidate.isin,'EUR',plan.quantity,(Math.floor(plan.stop*100+1e-8)/100).toFixed(2),stamp(plan.quoteAt)].join('|')):'')+
    line('Geschätzter Gesamtbetrag',plan.available?fmt(plan.totalCHF)+' CHF':'—',orderCopy?String(Number(plan.totalCHF.toFixed(2))):null)+
    line('Kauf-/Verkaufsgebühren',feeAssessment.available?fmt(feesCHF)+' CHF · '+feeAssessment.reason:feeAssessment.reason,null)+
    calculationNote+

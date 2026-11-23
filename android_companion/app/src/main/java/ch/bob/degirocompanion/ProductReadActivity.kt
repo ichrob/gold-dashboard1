@@ -260,6 +260,7 @@ class ProductReadActivity : Activity() {
             // ProductReadService or access an actual DEGIRO order.
             startActivity(Intent(this,StopLossSimulationActivity::class.java))
         }
+        button("Fiktiver Eingabetest in DEGIRO") { startActivity(Intent(this,StopLossPrefillActivity::class.java)) }
         button("Einstiegskurs-Navigation sofort testen · ohne Signal") {
             chooseEntryNavigationTest()
         }
