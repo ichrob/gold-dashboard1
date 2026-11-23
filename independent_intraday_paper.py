@@ -22,6 +22,8 @@ FIXED_ROUND_TRIP_COST_EUR = 2.0
 RISK_BUDGET = .01
 DAILY_LOSS_CAP = .03
 MAX_HOLD_MINUTES = 300
+MAX_QUARANTINED_CASES = 20
+QUARANTINE_COOLDOWN_MS = 3 * MINUTE
 PROFILES = {
     "early800": dict(initialEur=800.0, exposureCap=.35,
         title="800 EUR · 5m-Ausbruch / 15m-Bestaetigung · 1h neutral erlaubt",
@@ -59,7 +61,9 @@ def seed(now):
             peakEur=policy["initialEur"], day=None, dayOpeningEur=policy["initialEur"],
             dayRealizedEur=0.0, position=None, entries=0, exits=0, wins=0,
             losses=0, inconclusive=0, opportunities=0, lastSignal=None,
-            lastExitAt=None, lastWait="awaiting-new-original-signal",
+            lastExitAt=None, lastQuarantineAt=None,
+            unresolvedCases=[], quarantinedExposureEur=0.0,
+            lastWait="awaiting-new-original-signal",
             lastObservedAt=None, lastModelNetEur=0.0, recent=[])
             for name,policy in PROFILES.items()}, realOrders=False)
 
@@ -177,6 +181,47 @@ def _model_net(p, spot):
     return max(-p["allocatedEur"], gross-costs)
 
 
+def _reserved_unknown(a):
+    """Never release model exposure after a gap without an observed exit."""
+    episodes = a.get("unresolvedCases", [])
+    if not isinstance(episodes, list) or len(episodes) > MAX_QUARANTINED_CASES:
+        return None
+    total = 0.0
+    for item in episodes:
+        p = item.get("position") if isinstance(item, dict) else None
+        amount = p.get("allocatedEur") if isinstance(p, dict) else None
+        if not positive(amount) or amount > 1e9:
+            return None
+        total += amount
+    return round(total, 4)
+
+
+def _quarantine_gap(a, p, now, *, counted):
+    """Persist an unknown outcome; no invented sale or replenished capital.
+
+    Keep up to twenty original positions in the durable per-account ledger.
+    At capacity, fail closed rather than discarding original evidence.
+    """
+    episodes = a["unresolvedCases"]
+    if len(episodes) >= MAX_QUARANTINED_CASES or not positive(p.get("allocatedEur")):
+        a["lastWait"] = "quarantine-capacity-or-evidence-block"
+        a["markedEquityEur"] = None
+        return False
+    saved = copy.deepcopy(p)
+    saved["unresolved"] = True
+    episodes.append(dict(status="inconclusive-source-gap",
+                         sourceGapAt=now, position=saved,
+                         modelExitVerified=False, brokerFillVerified=False))
+    if not counted:
+        a["inconclusive"] += 1
+    a["position"] = None
+    a["lastQuarantineAt"] = now
+    a["quarantinedExposureEur"] = _reserved_unknown(a)
+    a["markedEquityEur"] = None
+    a["lastWait"] = "gap-quarantined-exposure-reserved"
+    return True
+
+
 def advance(old, bundle, market, now):
     """Pure testable transition. Never rewrites existing paper control tables."""
     state=copy.deepcopy(old)
@@ -188,6 +233,14 @@ def advance(old, bundle, market, now):
     valid=price["available"] and not price["estimated"]
     for name,policy in PROFILES.items():
         a=state["accounts"][name]
+        a.setdefault("unresolvedCases", [])
+        a.setdefault("lastQuarantineAt", None)
+        held = _reserved_unknown(a)
+        if held is None:
+            a["lastWait"] = "quarantine-ledger-invalid"
+            a["markedEquityEur"] = None
+            continue
+        a["quarantinedExposureEur"] = held
         a["lastObservedAt"]=now
         dt=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich"))
         day=dt.date().isoformat()
@@ -198,16 +251,13 @@ def advance(old, bundle, market, now):
         p=a["position"]
         if p is not None:
             if p.get("unresolved") is True:
-                a["lastWait"]="unresolved-observation-gap"
-                a["markedEquityEur"]=None
+                # A previously counted gap is quarantined just once.
+                _quarantine_gap(a,p,now,counted=True)
                 continue
             if (not valid and now-p["lastObservedAt"]>90000 or
                     valid and (now-p["lastObservedAt"]>90000 or
                     price["at"]-p["lastSourceAt"]>90000)):
-                p["unresolved"]=True
-                a["inconclusive"]+=1
-                a["markedEquityEur"]=None
-                a["lastWait"]="unresolved-observation-gap"
+                _quarantine_gap(a,p,now,counted=False)
                 continue
             if not valid or price["at"]<=p["lastSourceAt"]:
                 a["lastWait"]="awaiting-new-original-spot"
@@ -252,6 +302,8 @@ def advance(old, bundle, market, now):
                 p["lastSourceAt"]=price["at"]
                 p["lastObservedAt"]=now
                 a["lastWait"]="model-position-open"
+            if a["unresolvedCases"]:
+                a["markedEquityEur"]=None  # Total equity remains unknown.
             continue
         if not valid:
             a["lastWait"]="original-spot-not-fresh"
@@ -261,6 +313,14 @@ def advance(old, bundle, market, now):
             continue
         if a["dayRealizedEur"]<=-DAILY_LOSS_CAP*a["dayOpeningEur"]:
             a["lastWait"]="daily-loss-cap"
+            continue
+        free_capital=max(0.0,a["balanceEur"]-held)
+        if free_capital < 10:
+            a["lastWait"]="reserved-unknown-exposure-exhausts-budget"
+            continue
+        if (finite(a.get("lastQuarantineAt")) and
+                now-a["lastQuarantineAt"]<QUARANTINE_COOLDOWN_MS):
+            a["lastWait"]="gap-quarantine-cooldown"
             continue
         if finite(a.get("lastExitAt")) and now-a["lastExitAt"]<3*MINUTE:
             a["lastWait"]="cooldown"
@@ -306,8 +366,8 @@ def advance(old, bundle, market, now):
         if per_eur<=0:
             a["lastWait"]="risk-budget-unavailable"
             continue
-        allocation=min(a["balanceEur"]*policy["exposureCap"],
-                       max(0,(a["balanceEur"]*RISK_BUDGET-potential_cost)/per_eur))
+        allocation=min(free_capital*policy["exposureCap"],
+                       max(0,(free_capital*RISK_BUDGET-potential_cost)/per_eur))
         if allocation<10:
             a["lastWait"]="risk-budget-unavailable"
             continue
@@ -319,8 +379,9 @@ def advance(old, bundle, market, now):
             target=price["price"]+sign*(2 if name=="early800" else 1.8)*stop_risk,
             realOrders=False,brokerFillVerified=False,productProfitVerified=False)
         a["entries"]+=1
-        a["markedEquityEur"]=round(max(0,a["balanceEur"]+_model_net(
-            a["position"],price["price"])),4)
+        a["markedEquityEur"]=(None if a["unresolvedCases"] else
+            round(max(0,a["balanceEur"]+_model_net(
+                a["position"],price["price"])),4))
         a["lastWait"]="model-position-open"
     return state
 
