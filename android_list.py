@@ -345,17 +345,42 @@ def receipt(value, now):
 
 def status(conn):
     if not conn.execute("SELECT to_regclass('bob_android_list_images')").fetchone()[0]:return []
-    rows=conn.execute("""SELECT i.batch_id, i.created_at, jsonb_array_length(i.payload->'images'), i.import_receipt, i.processing_attempts, i.processing_at,
-        (SELECT count(*) FROM jsonb_array_elements(i.payload->'images') image WHERE image ? 'appText'),
-        (SELECT count(*) FROM jsonb_array_elements(i.payload->'images') image WHERE image ? 'localOcr')
+    rows=conn.execute("""SELECT i.batch_id, i.created_at, i.import_receipt, i.processing_attempts, i.processing_at
         FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
         WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
         ORDER BY i.created_at DESC LIMIT 5""").fetchall()
+    counts={}
+    fallback=[]
+    for row in rows:
+        route=(row[2] or {}).get('recognitionRoute')
+        fields=('appTextImages','phoneMlKitImages','serverOcrFallbackImages')
+        optional=route.get('skippedUnneededImages',0) if isinstance(route,dict) else None
+        if (isinstance(route,dict) and all(type(route.get(k)) is int and 0<=route[k]<=4 for k in fields)
+                and type(optional) is int and 0<=optional<=4
+                and 1<=sum(route[k] for k in fields)+optional<=4):
+            app=route['appTextImages']; local=route['phoneMlKitImages']
+            total=app+local+route['serverOcrFallbackImages']+optional
+            counts[row[0]]=(total,app,local)
+        else:fallback.append(row[0])
+    if fallback:
+        # Only legacy or incomplete receipts need their original image JSON.
+        # Expand each selected payload once; never detoast all five recent PNG
+        # documents repeatedly when the persisted bounded route already proves
+        # the exact attachment counts.
+        fallback_rows=conn.execute("""SELECT i.batch_id, count(*)::int,
+            count(*) FILTER (WHERE image ? 'appText')::int,
+            count(*) FILTER (WHERE image ? 'localOcr')::int
+            FROM bob_android_list_images i
+            JOIN bob_android_diagnostic_devices d USING(token_hash)
+            CROSS JOIN LATERAL jsonb_array_elements(i.payload->'images') image
+            WHERE i.batch_id=ANY(%s) AND NOT d.revoked AND d.expires_at>now()
+            GROUP BY i.batch_id""",(fallback,)).fetchall()
+        counts.update({row[0]:(row[1],row[2],row[3]) for row in fallback_rows})
     # Counts only: no PNG, OCR strings, coordinates or product/account values.
     # Presence is not parser acceptance or proof of a successful import.
-    return [{'batchId':r[0],'uploadedAt':r[1].isoformat(),'imageCount':r[2],'import':r[3],'processingAttempts':r[4],'processingAt':r[5].isoformat() if r[5] else None,
-             'recognitionAttachments':{'appTextImages':r[6],'localOcrImages':r[7],
-                 'imageOnly':r[2]-r[6]-r[7]}} for r in rows]
+    return [{'batchId':r[0],'uploadedAt':r[1].isoformat(),'imageCount':counts[r[0]][0],'import':r[2],'processingAttempts':r[3],'processingAt':r[4].isoformat() if r[4] else None,
+             'recognitionAttachments':{'appTextImages':counts[r[0]][1],'localOcrImages':counts[r[0]][2],
+                 'imageOnly':counts[r[0]][0]-counts[r[0]][1]-counts[r[0]][2]}} for r in rows if r[0] in counts]
 
 def handle(conn,payload,now):
     # Original screenshots with verified parsed fields may carry unique venue

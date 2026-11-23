@@ -12,16 +12,39 @@ class ListTests(unittest.TestCase):
     def test_status_exposes_recognition_counts_without_image_contents(self):
         from unittest.mock import MagicMock
         conn=MagicMock()
-        conn.execute.return_value.fetchone.return_value=('bob_android_list_images',)
-        conn.execute.return_value.fetchall.return_value=[(
-            'a'*32,datetime.fromtimestamp(NOW,timezone.utc),3,
-            {'stage':'waiting-memory','count':0},0,None,1,1)]
+        table=MagicMock();table.fetchone.return_value=('bob_android_list_images',)
+        recent=MagicMock();recent.fetchall.return_value=[(
+            'a'*32,datetime.fromtimestamp(NOW,timezone.utc),
+            {'stage':'waiting-memory','count':0},0,None)]
+        fallback=MagicMock();fallback.fetchall.return_value=[('a'*32,3,1,1)]
+        conn.execute.side_effect=[table,recent,fallback]
         report=images.status(conn)[0]
         self.assertEqual(report['recognitionAttachments'],{
             'appTextImages':1,'localOcrImages':1,'imageOnly':1})
         self.assertEqual(report['import']['stage'],'waiting-memory')
         self.assertNotIn('payload',report)
         self.assertNotIn('images',report)
+        sql=conn.execute.call_args_list[2].args[0]
+        self.assertEqual(conn.execute.call_args_list[2].args[1],(['a'*32],))
+        self.assertEqual(sql.count("jsonb_array_elements(i.payload->'images')"),1)
+
+    def test_status_uses_persisted_route_without_reading_large_image_payload(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock()
+        table=MagicMock();table.fetchone.return_value=('bob_android_list_images',)
+        receipt={'stage':'synced','count':10,'recognitionRoute':{
+            'appTextImages':3,'phoneMlKitImages':1,
+            'serverOcrFallbackImages':0,'missingPhoneReadingImages':0,
+            'rejectedPhoneReadingImages':0}}
+        recent=MagicMock();recent.fetchall.return_value=[(
+            'b'*32,datetime.fromtimestamp(NOW,timezone.utc),receipt,1,None)]
+        conn.execute.side_effect=[table,recent]
+        report=images.status(conn)[0]
+        self.assertEqual(report['imageCount'],4)
+        self.assertEqual(report['recognitionAttachments'],{
+            'appTextImages':3,'localOcrImages':1,'imageOnly':0})
+        self.assertEqual(conn.execute.call_count,2)
+        self.assertNotIn('payload',conn.execute.call_args_list[1].args[0])
 
     def test_daily_list_reuse_requires_full_verified_evidence(self):
         ids=['DE000SQ02JQ6','DE000FG8NHQ3','DE000FB0CVV9','DE000FG0SGZ2',
