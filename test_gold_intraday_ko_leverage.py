@@ -80,6 +80,44 @@ class IntradayKoLeverageTest(unittest.TestCase):
         self.assertEqual(state["policies"]["high-safe"]["eligiblePricePairs"],1)
         self.assertEqual(state["policies"]["balanced"]["eligiblePricePairs"],1)
 
+    def test_small_plan_spot_drift_is_allowed_only_in_paper_within_strict_cap(self):
+        # A fresh original spot can move slightly after the stop/target plan
+        # was constructed. The old hard $0.01 test rejected these setups.
+        for side in ("LONG", "SHORT"):
+            with self.subTest(side=side):
+                sign = 1 if side == "LONG" else -1
+                market, selection, quotes = fixture(side=side)
+                market["price"] += sign * .20
+                p1, p2, p3, p4, p5 = self._patch()
+                with p1, p2, p3, p4, p5:
+                    accepted = study.advance(study.seed(NOW - 1000),
+                                             market, selection, quotes, NOW)
+                self.assertEqual(
+                    accepted["policies"]["high-safe"]["arms"][BAND]["started"], 1)
+                self.assertEqual(
+                    accepted["policies"]["balanced"]["arms"][BAND]["started"], 1)
+                self.assertFalse(accepted["realOrders"])
+                # The cap is never larger than 25 cents, even if ATR is high.
+                market["price"] += sign * .10
+                p1, p2, p3, p4, p5 = self._patch()
+                with p1, p2, p3, p4, p5:
+                    rejected = study.advance(study.seed(NOW - 1000),
+                                             market, selection, quotes, NOW)
+                self.assertTrue(all(arm["started"] == 0
+                    for policy in rejected["policies"].values()
+                    for arm in policy["arms"].values()))
+                # The original clock and KO safeguards remain binding.
+                market, selection, quotes = fixture(side=side)
+                market["price"] += sign * .20
+                market["dataAt"] = NOW - 120000
+                p1, p2, p3, p4, p5 = self._patch()
+                with p1, p2, p3, p4, p5:
+                    stale = study.advance(study.seed(NOW - 1000),
+                                          market, selection, quotes, NOW)
+                self.assertTrue(all(arm["started"] == 0
+                    for policy in stale["policies"].values()
+                    for arm in policy["arms"].values()))
+
     def test_ko_too_close_to_stop_rejects_high_leverage_even_if_marked_safe(self):
         market,selection,quotes=fixture()
         last=selection["choices"][-1]["isin"]

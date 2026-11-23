@@ -34,6 +34,11 @@ def entry_block_code(value):
     reason=value.lower()
     if reason.startswith('zwei-5m-test:'):
         return 'two-candle-wait'
+    # A missing early warning is an expected early-entry wait, not an
+    # unclassified technical failure or a confirmation of NEUTRAL main trend.
+    if (reason.startswith('frühwarn-test:')
+            and 'keine aktuelle gültige frühwarnung' in reason):
+        return 'no-early-warning'
     # These two timing gates are the dominant actual November no-entry
     # observations. Reuse the fixed codes from the 15-minute paper buckets.
     # Never expose the original free-text reason or change entry approval.
@@ -96,7 +101,7 @@ ENTRY_BLOCK_CODES = frozenset((
     'product-quote-missing','knockout-protection','product-not-approved',
     'signal-score-weak','risk-limit','no-direction','other-or-unclassified',
     'ema-stretch-and-signal-age','ema-stretch','signal-age',
-    'two-candle-wait'))
+    'two-candle-wait','no-early-warning'))
 
 
 FORWARD_VERSION = 'prospective-paper-v1'

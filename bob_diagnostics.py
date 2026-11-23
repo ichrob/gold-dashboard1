@@ -877,6 +877,31 @@ def rapid_leverage_brief(control):
         setups.append(row)
     result['setups']=setups
     result['configurationsReported']=sum(len(a['levers']) for a in setups)
+    # A technically running study may still be a losing model. Expose an
+    # explicit review flag rather than implying that "no worker alert" means
+    # profitable trading. Compare both fixed 5x and 10x paper variants, only
+    # after at least 20 paired closed cases; this is NOT a broker P/L finding.
+    negative_setups=[]
+    for row in setups:
+        by_leverage={v['leverage']:v for v in row['levers']}
+        a,b=by_leverage.get(5),by_leverage.get(10)
+        if (type(row.get('closed')) is int and row['closed']>=20
+                and a and b and type(a.get('completed')) is int
+                and type(b.get('completed')) is int
+                and a['completed']>=20 and b['completed']>=20
+                and a.get('modeledReturnPct') is not None
+                and b.get('modeledReturnPct') is not None
+                and a['modeledReturnPct']<=-10 and b['modeledReturnPct']<=-10):
+            negative_setups.append(row['setup'])
+    result['modelRiskAssessment']={
+        'status':('negative-proxy-review' if negative_setups
+                  else 'no-qualifying-negative-pair'),
+        'setupsRequiringReview':negative_setups,
+        'assessedLeverages':[5,10],
+        'minimumCompletedCases':20,'modeledLossThresholdPct':-10,
+        'actualProductLossVerified':False,'strategyWinnerConfirmed':False,
+        'changesTradeRules':False,
+        'scope':'cumulative-cost-assumed-spot-proxy-not-broker-result'}
     result['scope']='original-spot-paper-counterfactual-not-product-profit'
     return result
 
