@@ -7,6 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuoteLayoutTest {
+    @Test fun productHeaderExcludesAccountBannerAndChart() {
+        fun line(text:String,y:Int)=QuoteLayout.Line(text,0,y,300,y+20)
+        val page=listOf(line("CHF 999,00 2,00 (1,00%)",0),line("SG Gold Knock-Out Warrant",30),
+            line("CHF 11,31 0,00 (0,00%)",60),line("Übersicht",90),line("CHF 17,25 0,00 (0,00%)",120))
+        assertEquals("CHF 11,31 0,00 (0,00%)",QuoteLayout.productHeader(page))
+        assertNull(QuoteLayout.productHeader(page.filterNot { it.top==60 }))
+    }
     @Test fun oneSidedCombinedQuoteKeepsOriginalBidWithoutInventingAsk() {
         val fields = QuoteLayout.extract(listOf(
             QuoteLayout.Line("Zuletzt € 0,001 16/11/2026 08:00", 0, 200, 650, 230),
