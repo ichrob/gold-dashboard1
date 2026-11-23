@@ -31,11 +31,11 @@ def fixture(side="LONG"):
     spot=rows[-1]["close"]+sign*.05
     bundle=dict(spots=dict(xaus=spot,xaus_is_spot=True,
         is_genuine_xauusd_spot=True,estimated=False,
-        spot_price_as_of=datetime.fromtimestamp((NOW-1000)/1000,timezone.utc).isoformat()),
+        spot_price_as_of=datetime.fromtimestamp(NOW/1000,timezone.utc).isoformat()),
         history=dict(bars_by_tf={"1m":rows,"5m":project(five),
                                   "15m":project(fifteen)}))
     market=dict(ready=True,priceFresh=True,direction="NEUTRAL",
-                dataAt=NOW-1000)
+                dataAt=NOW)
     return bundle,market
 
 
