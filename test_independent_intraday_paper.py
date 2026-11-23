@@ -178,7 +178,9 @@ class IndependentPaperTests(unittest.TestCase):
             self.assertEqual(a["entries"],0)
             self.assertEqual(a["exits"],0)
             self.assertEqual(a["archivedEntries"],1)
+            self.assertEqual(a["archivedOpportunities"],1)
             self.assertEqual(a["archivedInconclusive"],1)
+            self.assertGreater(a["archivedUnknownCapitalAtRiskEur"],0)
             self.assertEqual(a["archivedKnownModelNetEur"],0)
             self.assertEqual(a["archivedRecent"][-1]["outcomeVerified"],False)
             self.assertIsNone(a["position"])
@@ -195,12 +197,106 @@ class IndependentPaperTests(unittest.TestCase):
                 self.assertTrue(row["acrossEpochReturnVerified"])
                 continue
             self.assertEqual(row["entries"],1)
+            self.assertEqual(row["opportunities"],1)
+            self.assertEqual(row["currentEpochOpportunities"],0)
             self.assertEqual(row["inconclusive"],1)
             self.assertEqual(row["currentEpochEntries"],0)
+            self.assertEqual(row["knownClosedNetSumAcrossIndependentEpochsEur"],0)
+            self.assertGreater(row["unknownPriorCapitalAtRiskEur"],0)
             self.assertTrue(row["capitalResetIsNewIndependentPaperEpoch"])
             self.assertFalse(row["acrossEpochReturnVerified"])
             self.assertFalse(row["brokerFillVerified"])
 
+
+
+    def test_known_closed_model_losses_survive_epoch_restart_without_fake_return(self):
+        bundle,market=fixture("LONG")
+        started=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        first=started["accounts"]["flex1000"]
+        first["balanceEur"]=983.97   # Two previously observed COSTED closes
+        first["entries"]=3
+        first["exits"]=2
+        first["wins"]=0
+        first["losses"]=2
+        first["opportunities"]=3
+        first["inconclusive"]=1
+        first["position"]["unresolved"]=True
+        after=paper.advance(started,next_spot(bundle,NOW+10000,
+                     bundle["spots"]["xaus"]+2),market,NOW+11000)
+        arm=after["accounts"]["flex1000"]
+        self.assertEqual(arm["archivedOpportunities"],3)
+        self.assertEqual(arm["archivedEntries"],3)
+        self.assertEqual(arm["archivedExits"],2)
+        self.assertAlmostEqual(arm["archivedKnownModelNetEur"],-16.03)
+        self.assertGreater(arm["archivedUnknownCapitalAtRiskEur"],0)
+        self.assertEqual(arm["balanceEur"],1000.) # A new independent study
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (after,)
+        row=next(x for x in paper.report(Conn())["accounts"]
+                 if x["profile"]=="flex1000")
+        self.assertEqual(row["modelProfitEur"],0.)
+        self.assertEqual(row["knownClosedNetSumAcrossIndependentEpochsEur"],-16.03)
+        self.assertEqual(row["opportunities"],3)
+        self.assertTrue(row["opportunitiesComplete"])
+        self.assertTrue(row["unknownPriorCapitalAtRiskComplete"])
+        self.assertEqual(row["currentEpochOpportunities"],0)
+        self.assertEqual(row["exits"],2)
+        self.assertEqual(row["losses"],2)
+        self.assertFalse(row["acrossEpochReturnVerified"])
+        self.assertTrue(row["knownNetSumIsNotContinuousAccountReturn"])
+        self.assertFalse(row["brokerFillVerified"])
+
+
+    def test_legacy_restart_does_not_fabricate_lost_opportunity_history(self):
+        bundle,market=fixture()
+        old=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        a=old["accounts"]["flex1000"]
+        a["epoch"]=2
+        a["priorEpochs"]=1
+        a["archivedRecent"]=[dict(epoch=1,endedAt=NOW-1000,
+                                  unknownCapitalAtRiskEur=491.9864,
+                                  knownClosedModelNetEur=-16.0273)]
+        a["archivedKnownModelNetEur"]=-16.0273
+        a.pop("archivedUnknownCapitalAtRiskEur")
+        a.pop("archivedOpportunities")
+        a.pop("opportunityHistoryComplete")
+        a.pop("unknownRiskHistoryComplete")
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (old,)
+        row=next(x for x in paper.report(Conn())["accounts"]
+                 if x["profile"]=="flex1000")
+        self.assertEqual(row["knownClosedNetSumAcrossIndependentEpochsEur"],-16.03)
+        self.assertEqual(row["opportunities"],1)  # Lower bound, not reconstructed.
+        self.assertFalse(row["opportunitiesComplete"])
+        self.assertTrue(row["opportunitiesLowerBound"])
+        self.assertAlmostEqual(row["unknownPriorCapitalAtRiskEur"],491.99)
+        self.assertTrue(row["unknownPriorCapitalAtRiskComplete"])
+        a["position"]["unresolved"]=True
+        following=paper.advance(old,next_spot(bundle,NOW+10000,
+                        bundle["spots"]["xaus"]+2),market,NOW+11000)
+        b=following["accounts"]["flex1000"]
+        self.assertFalse(b["opportunityHistoryComplete"])
+        self.assertTrue(b["unknownRiskHistoryComplete"])
+        self.assertEqual(b["archivedOpportunities"],1)
+        self.assertGreater(b["archivedUnknownCapitalAtRiskEur"],491.9864)
+
+    def test_legacy_rotated_archive_reports_unknown_risk_lower_bound(self):
+        bundle,market=fixture()
+        state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        a=state["accounts"]["early800"]
+        a["priorEpochs"]=12
+        a["archivedRecent"]=[dict(unknownCapitalAtRiskEur=20.)
+                             for _ in range(8)]
+        a.pop("archivedUnknownCapitalAtRiskEur")
+        a.pop("unknownRiskHistoryComplete")
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (state,)
+        row=paper.report(Conn())["accounts"][0]
+        self.assertEqual(row["unknownPriorCapitalAtRiskEur"],160.)
+        self.assertFalse(row["unknownPriorCapitalAtRiskComplete"])
 
     def test_restart_needs_future_original_signal_and_never_replays(self):
         bundle,market=fixture("LONG")
