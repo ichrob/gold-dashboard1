@@ -30,6 +30,42 @@ class PaperEntryMonitorWindowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Monitorfensters"):
             paper.new_case(market,choice,None,millis(21,50),cash=800)
 
+    def test_last_trading_gate_and_time_survive_the_cutoff(self):
+        control = {}
+        before = millis(21,44,59)
+        cutoff = millis(21,45)
+        self.assertTrue(paper.remember_last_trading_entry_block(
+            control, 'ABWARTEN: kein bestätigter gültiger Goldplan', before))
+        self.assertEqual(control['lastTradingEntryBlockCode'], 'no-direction')
+        self.assertEqual(control['lastTradingEntryBlockAt'], before)
+
+        # The after-hours gate remains available through the normal journal,
+        # but must not replace the final in-window code or original time.
+        self.assertFalse(paper.remember_last_trading_entry_block(
+            control,
+            'Paper-Einstieg ausserhalb des 08:00-21:45 Monitorfensters; '
+            'keine Position ohne anschliessenden Ausstiegsmonitor',
+            cutoff))
+        self.assertEqual(control['lastTradingEntryBlockCode'], 'no-direction')
+        self.assertEqual(control['lastTradingEntryBlockAt'], before)
+
+    def test_genuine_entry_clears_the_in_window_gate_but_night_does_not(self):
+        control = {
+            'lastTradingEntryBlockCode': 'product-quote-missing',
+            'lastTradingEntryBlockAt': millis(21,44,58),
+        }
+        entered_at = millis(21,44,59)
+        self.assertTrue(paper.remember_last_trading_entry_block(
+            control, 'Neuer Simulationsfall gespeichert', entered_at,
+            entered=True))
+        self.assertIsNone(control['lastTradingEntryBlockCode'])
+        self.assertEqual(control['lastTradingEntryBlockAt'], entered_at)
+
+        self.assertFalse(paper.remember_last_trading_entry_block(
+            control, 'DEGIRO-Produkte nachts nicht handelbar', millis(22,0)))
+        self.assertIsNone(control['lastTradingEntryBlockCode'])
+        self.assertEqual(control['lastTradingEntryBlockAt'], entered_at)
+
 
 if __name__ == "__main__":
     unittest.main()
