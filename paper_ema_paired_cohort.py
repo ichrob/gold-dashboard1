@@ -99,9 +99,19 @@ def advance(before, after, now):
         return after
     cohort = after.get("emaPairedForward")
     if not isinstance(cohort, dict) or cohort.get("version") != VERSION:
-        after["emaPairedForward"] = _new(now)
-        return after
+        # A pure transition may rebuild its modeled state without carrying
+        # optional diagnostics. Recover ONLY the previous audit baseline.
+        # Neither source is allowed to manufacture earlier finished trades.
+        prior = ((before or {}).get("emaPairedForward")
+                 if isinstance(before, dict) else None)
+        if isinstance(prior, dict) and prior.get("version") == VERSION:
+            cohort = prior
+        else:
+            after["emaPairedForward"] = _new(now)
+            return after
     if not finite(cohort.get("lastAt")) or now <= cohort["lastAt"]:
+        if "emaPairedForward" not in after:
+            after["emaPairedForward"] = copy.deepcopy(cohort)
         return after
     result = copy.deepcopy(cohort)
     result["lastAt"] = now
