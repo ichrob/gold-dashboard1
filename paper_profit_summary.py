@@ -54,6 +54,10 @@ def entry_block_code(value):
     if any(word in reason for word in ('goldkurs nicht aktuell','quellenzeit','marktdaten',
                                       'daten fehlen','quellenlücke','5m-daten veraltet')):
         return 'source-not-fresh'
+    # Do not report a documented early-warning target obstacle as NEUTRAL.
+    # This classifies the wait only; it never weakens minimum CRV.
+    if 'mindest-crv bis zur hürde nicht erfüllt' in reason:
+        return 'crv-obstacle'
     if any(word in reason for word in ('außerhalb','nachtmodus','markt geschlossen',
                                       'börsenpause','einstiegszeit')):
         return 'session-paused'
@@ -102,7 +106,7 @@ ENTRY_BLOCK_CODES = frozenset((
     'product-quote-missing','knockout-protection','product-not-approved',
     'signal-score-weak','risk-limit','no-direction','other-or-unclassified',
     'ema-stretch-and-signal-age','ema-stretch','signal-age',
-    'two-candle-wait','no-early-warning'))
+    'two-candle-wait','no-early-warning','crv-obstacle'))
 
 
 FORWARD_VERSION = 'prospective-paper-v1'

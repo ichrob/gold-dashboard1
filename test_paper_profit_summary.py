@@ -67,6 +67,13 @@ class PaperProfitSummaryTests(unittest.TestCase):
             'Frühwarn-Test: Keine aktuelle gültige Frühwarnung'),
             'no-early-warning')
         self.assertIn('no-early-warning', profit.ENTRY_BLOCK_CODES)
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Unterstützung vor dem Ziel: 3619.89 USD/oz · bis dorthin 0.81R vor Kosten. Mindest-CRV bis zur Hürde nicht erfüllt; neuen Einstieg abwarten.'),
+            'crv-obstacle')
+        self.assertIn('crv-obstacle', profit.ENTRY_BLOCK_CODES)
+        self.assertEqual(profit.entry_block_code(
+            'Goldkurs nicht aktuell bestätigt; Quellenzeit prüfen · Mindest-CRV bis zur Hürde nicht erfüllt'),
+            'source-not-fresh')
         # No inferred main trend or approval is made from early-test absence.
         self.assertEqual(profit.entry_block_code(
             'Frühwarn-Test: Preis nicht aktuell bestätigt'), 'other-or-unclassified')

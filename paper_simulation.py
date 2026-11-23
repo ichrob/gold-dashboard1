@@ -273,12 +273,28 @@ def sync(conn, payload):
             WHERE selection_evidence IS NOT NULL OR product_selection IS NOT NULL''')
     return dict(ok=True,products=len(safe['products']),listUploadedAt=uploaded)
 
+def paper_entry_window(now):
+    """New PAPER positions must fit inside the 21:45 Zurich exit monitor.
+
+    The broader DEGIRO 22:00 listing window is not an exit-capable paper
+    session. Market signal/session evidence is checked separately.
+    """
+    if type(now) not in (int,float) or not math.isfinite(now) or now<=0:
+        return False
+    local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'))
+    return local.weekday()<5 and (8,0)<=(local.hour,local.minute)<(21,45)
+
+
 def new_case(market, choice, quote, now, cash=100., cost_model=None,bundle=None,max_holding_minutes=240):
     p=copy.deepcopy(market['plan']);direction=p['direction'];risk=abs(p['entry']-p['stop'])
     local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'))
     if type(max_holding_minutes) is not int or not 1<=max_holding_minutes<=300:
         raise ValueError('Ungültiges Intraday-Zeitlimit')
+    if not paper_entry_window(now):
+        raise ValueError('PAPER-Einstieg ausserhalb des 08:00-21:45 Monitorfensters')
     end=min(now+max_holding_minutes*60000,local.replace(hour=21,minute=45,second=0,microsecond=0).timestamp()*1000)
+    if end<=now:
+        raise ValueError('PAPER-Ausstiegsmonitor muss nach Einstieg liegen')
     key=hashlib.sha256(json.dumps([VERSION,market.get('ruleVersion'),market.get('learningPolicy'),market.get('analysisBarAt'),direction,choice['isin']],sort_keys=True).encode()).hexdigest()
     # No currency model is guessed from a leverage number or future contract.
     q=None if choice.get('indicative') or choice.get('estimated') else fresh_quote(quote,now,choice['isin'])
@@ -951,6 +967,8 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                     details=market.get('analysisWarnings') or [market.get('decisionReason') or 'Analysedaten noch unvollständig']
                     reason='Marktanalyse wartet: '+'; '.join(str(v) for v in details)
             elif not (market.get('session') or {}).get('entryAllowed'):reason='Außerhalb von Bobs Einstiegszeit'
+            elif not paper_entry_window(now):
+                reason='Paper-Einstieg ausserhalb des 08:00-21:45 Monitorfensters; keine Position ohne anschliessenden Ausstiegsmonitor'
             elif profile_policy and profile_policy.get('early_impulse') and market.get('paperEntrySource')!='early-impulse-paper-v1':
                 reason='Frühimpuls-Strategie: '+str(market.get('earlyPaperBlockReason') or 'kein bestätigter 5m/15m-Frühimpuls')
             elif profile_policy and profile_policy.get('early_warning') and market.get('paperEntrySource')!='early-warning-paper-v2':
