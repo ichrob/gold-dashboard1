@@ -22,7 +22,7 @@ class Boundary(unittest.TestCase):
                    stage='VERIFY_FORM',code='KAUF_NICHT_BESTAETIGT')
         value['formTest']=event
         a.validate_report(value)
-        for reason in ('BUY_TAB_AMBIGUOUS','IMAGE_SECURE_WINDOW','BUY_GREEN_MISSING'):
+        for reason in ('BUY_TAB_AMBIGUOUS','IMAGE_SECURE_WINDOW','BUY_GREEN_MISSING','TREE_CHANGED','TYPE_LABEL_MISSING','BUY_TOUCH_COMPLETED'):
             event['trace']=['OPEN_FORM/ACCEPTED','VERIFY_FORM/'+reason,'VERIFY_FORM/'+event['code']]
             self.assertEqual(a.validate_report(value)['formTest']['trace'],event['trace'])
         for trace in ([],['VERIFY_FORM/private text'],['VERIFY_FORM/ENTERED']*41):
