@@ -306,7 +306,10 @@ class AndroidStableReleaseTests(unittest.TestCase):
         # The only two dispatchGesture call sites are the already verified
         # Gold product-search tap and the short, once-per-run footer reframe.
         # Reject any extra gesture or a footer swipe lacking source guards.
-        self.assertEqual(service.count('dispatchGesture('), 2)
+        self.assertEqual(service.count('dispatchGesture('), 3)
+        buy=service.split('private fun tapVerifiedBuyDetail(',1)[1].split('private fun queueStopLossPrefill',1)[0]
+        for check in ('target.refresh()', 'equals("KAUF",true)', 'windowId!=root.windowId', 'screen.contains(rect)', 'it.layer>=app.layer'):
+            self.assertIn(check,buy)
         footer = service.split('private fun captureMorningList(',1)[1].split(
             'private fun checkpoint()',1)[0]
         self.assertIn('footerFirst && listImages.length()==3 && !listGapReframeAttempted',footer)

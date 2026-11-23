@@ -738,7 +738,10 @@ class ProductReadService : AccessibilityService() {
                         // This reader retains its original, read-only action budget.
                         val sideClick=StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.OPEN_FORM
                         if(sideClick) StopLossPrefillSession.sideClick("ATTEMPTED")
-                        val success=StopLossPrefillExecutor.execute(
+                        val buyDetail=sideClick && draft.buyLimit && frame.nodes.any { it.label.trim()=="Übersicht" } &&
+                            frame.nodes.none { it.editable || it.label.trim() in setOf("Ordertyp","Order platzieren") }
+                        val success=if(buyDetail) tapVerifiedBuyDetail(root,target,frame,draft)
+                        else StopLossPrefillExecutor.execute(
                             target,frame.nodes[decision.index].label,decision,
                             StopLossPrefillSession.stage
                         )
@@ -752,6 +755,42 @@ class ProductReadService : AccessibilityService() {
             } finally { root.recycle() }
         }
     }
+    private fun tapVerifiedBuyDetail(root:AccessibilityNodeInfo,target:AccessibilityNodeInfo,
+                                     frame:StopLossPrefillPolicy.Frame,draft:StopLossPrefillDraft):Boolean {
+        val rect=Rect()
+        val screen=Rect()
+        root.getBoundsInScreen(screen)
+        target.getBoundsInScreen(rect)
+        val x=rect.centerX()
+        val y=rect.centerY()
+        if(rect.isEmpty || !screen.contains(rect) || x>=screen.centerX() ||
+            y<screen.top+screen.height()*2/3 || magnificationController.scale!=1f) return false
+        val manager=getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+        if(manager.isTouchExplorationEnabled || frame.nodes.any {
+            it.label.trim().equals("VERKAUF",true) && Rect(it.left,it.top,it.right,it.bottom).contains(x,y)
+        }) return false
+        val layers=windows
+        try {
+            val app=layers.singleOrNull { it.id==root.windowId && it.isActive && it.isFocused &&
+                it.type==AccessibilityWindowInfo.TYPE_APPLICATION } ?: return false
+            if(android.os.Build.VERSION.SDK_INT>=30 && app.displayId!=android.view.Display.DEFAULT_DISPLAY) return false
+            if(layers.any { it.id!=app.id && it.layer>=app.layer &&
+                    Rect().also { box->it.getBoundsInScreen(box) }.contains(x,y) }) return false
+        } finally { layers.forEach { it.recycle() } }
+        if(!target.refresh() || !target.isEnabled || !target.isVisibleToUser || target.isPassword ||
+            target.packageName?.toString()!=ProductScreenEvidence.PACKAGE ||
+            !(target.text ?: target.contentDescription).toString().trim().equals("KAUF",true) ||
+            Rect().also { target.getBoundsInScreen(it) }!=rect ||
+            StopLossPrefillSession.current(SystemClock.elapsedRealtime())!==draft) return false
+        val foreground=rootInActiveWindow ?: return false
+        try { if(foreground.windowId!=root.windowId || foreground.packageName!=root.packageName) return false }
+        finally { foreground.recycle() }
+        val path=android.graphics.Path().apply { moveTo(x.toFloat(),y.toFloat()) }
+        val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
+            android.accessibilityservice.GestureDescription.StrokeDescription(path,0,60)).build()
+        return dispatchGesture(gesture,null,null)
+    }
+
     private fun queueStopLossPrefill(delay: Long) {
         if(!stopLossPrefillQueued && StopLossPrefillSession.active(SystemClock.elapsedRealtime())) {
             stopLossPrefillQueued=true
