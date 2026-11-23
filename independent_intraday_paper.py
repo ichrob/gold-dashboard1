@@ -70,7 +70,9 @@ def seed(now):
              archivedInconclusive=0, archivedOpportunities=0,
              archivedKnownModelNetEur=0.0,
              archivedUnknownCapitalAtRiskEur=0.0,
-             archivedRecent=[], epochRestartsDay=None, epochRestartsToday=0)
+             archivedRecent=[], opportunityHistoryComplete=True,
+             unknownRiskHistoryComplete=True,
+             epochRestartsDay=None, epochRestartsToday=0)
             for name,policy in PROFILES.items()}, realOrders=False)
 
 
@@ -188,6 +190,23 @@ def _model_net(p, spot):
 
 
 
+
+def _archived_unknown_risk(account):
+    """Legacy epoch-2 data had recent archived positions but no total.
+
+    Recover only the exact risk of retained original archive entries. If
+    older archives were rotated away, explicitly mark it a lower bound.
+    """
+    recorded = account.get("archivedUnknownCapitalAtRiskEur")
+    if finite(recorded) and recorded >= 0:
+        return recorded, account.get("unknownRiskHistoryComplete", True)
+    recent = account.get("archivedRecent") or []
+    observed = [r.get("unknownCapitalAtRiskEur") for r in recent]
+    complete = (len(recent) == account.get("priorEpochs", 0)
+                and all(finite(v) and v >= 0 for v in observed))
+    return sum(v for v in observed if finite(v) and v >= 0), complete
+
+
 def _restart_independent_epoch(state, name, now, day):
     """Quarantine unknown P/L; fresh capital means a NEW independent study epoch.
 
@@ -224,14 +243,17 @@ def _restart_independent_epoch(state, name, now, day):
         fresh[key] = old.get(key, 0) + old[source]
     fresh["archivedOpportunities"] = (
         old.get("archivedOpportunities", 0) + old["opportunities"])
+    fresh["opportunityHistoryComplete"] = old.get(
+        "opportunityHistoryComplete", old.get("priorEpochs", 0) == 0)
     fresh["archivedKnownModelNetEur"] = round(
         old.get("archivedKnownModelNetEur", 0.0) + closed_net, 4)
     # Worst-case capital at risk in an unresolved *model* position; not
     # an observed or realized loss. Preserve a bounded aggregate even after
     # the per-epoch archive's last-eight-detail rotation.
+    prior_unknown, prior_complete = _archived_unknown_risk(old)
     fresh["archivedUnknownCapitalAtRiskEur"] = round(
-        old.get("archivedUnknownCapitalAtRiskEur", 0.0)
-        + p["allocatedEur"], 4)
+        prior_unknown + p["allocatedEur"], 4)
+    fresh["unknownRiskHistoryComplete"] = prior_complete
     fresh["archivedRecent"] = (
         old.get("archivedRecent", []) + [archive])[-MAX_ARCHIVED_EPOCH_SUMMARIES:]
     fresh["epochRestartsDay"] = day
@@ -424,6 +446,9 @@ def report(conn):
     for name,policy in PROFILES.items():
         a=s["accounts"][name]
         bal=a["balanceEur"]
+        unknown_risk, unknown_complete = _archived_unknown_risk(a)
+        opportunity_complete = a.get(
+            "opportunityHistoryComplete", a.get("priorEpochs", 0) == 0)
         out.append(dict(profile=name,referenceAccount=policy["reference"],
             label=policy["title"],initialEur=a["initialEur"],
             closedModelBalanceEur=round(bal,2),
@@ -436,6 +461,8 @@ def report(conn):
             losses=a.get("archivedLosses",0)+a["losses"],
             inconclusive=a.get("archivedInconclusive",0)+a["inconclusive"],
             opportunities=a.get("archivedOpportunities",0)+a["opportunities"],
+            opportunitiesComplete=bool(opportunity_complete),
+            opportunitiesLowerBound=not opportunity_complete,
             positionOpen=bool(a["position"]),
             currentEpoch=a.get("epoch",1),priorEpochs=a.get("priorEpochs",0),
             currentEpochEntries=a["entries"],currentEpochExits=a["exits"],
@@ -443,8 +470,8 @@ def report(conn):
             archivedKnownClosedModelNetEur=round(a.get("archivedKnownModelNetEur",0),2),
             knownClosedNetSumAcrossIndependentEpochsEur=round(
                 a.get("archivedKnownModelNetEur",0)+bal-a["initialEur"],2),
-            unknownPriorCapitalAtRiskEur=round(
-                a.get("archivedUnknownCapitalAtRiskEur",0),2),
+            unknownPriorCapitalAtRiskEur=round(unknown_risk,2),
+            unknownPriorCapitalAtRiskComplete=bool(unknown_complete),
             knownNetSumIsNotContinuousAccountReturn=True,
             priorUnknownPositionOutcomesNotPriced=True,
             archivedEpochsRecent=a.get("archivedRecent",[]),
