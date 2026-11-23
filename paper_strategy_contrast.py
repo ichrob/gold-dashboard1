@@ -9,7 +9,7 @@ import math
 PROFILE_A = "ema3000nov"
 PROFILE_B = "early1000dec"
 PROFILES = (PROFILE_A, PROFILE_B)
-MIN_VALIDATION_CASES = 20
+MIN_VALIDATION_CASES = 30
 
 
 def _finite(value):
@@ -107,11 +107,14 @@ def compare(rows):
         reasons.append("different-start-times")
     if abs(a["checkedAt"] - b["checkedAt"]) > 60000:
         reasons.append("different-snapshot-times")
-    if any(x["forwardValidation"]["cases"] is None or
-           x["forwardValidation"]["cases"] < MIN_VALIDATION_CASES
-           for x in (a, b)):
+    if any(x[phase]["cases"] is None or
+           x[phase]["cases"] < MIN_VALIDATION_CASES
+           for x in (a, b)
+           for phase in ("forwardCalibration", "forwardValidation")):
         reasons.append("insufficient-forward-validation-cases")
-    if a["forwardExcluded"] or b["forwardExcluded"]:
+    if a["forwardExcluded"] is None or b["forwardExcluded"] is None:
+        reasons.append("forward-exclusions-not-observed")
+    elif a["forwardExcluded"] or b["forwardExcluded"]:
         reasons.append("forward-evidence-exclusions")
     if any(x["recentExitUnpriced"] is None or x["recentExitUnpriced"] > 0
            for x in (a, b)):
