@@ -619,6 +619,44 @@ def advance(old, bundle, market, now):
     return _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
 
 
+def _gate_report(raw):
+    """Project only fixed, nonfinancial codes from a retained daily count."""
+    unavailable = dict(status="not-yet-observed", tradeApproval=False,
+                       brokerFillVerified=False)
+    if not isinstance(raw, dict):
+        return unavailable
+    checks = raw.get("checks")
+    day = raw.get("localDay")
+    if (type(checks) is not int or not 0 <= checks <= 1000000
+            or not isinstance(day, str) or len(day) != 10):
+        return unavailable
+    counts = raw.get("categories")
+    if not isinstance(counts, dict):
+        return unavailable
+    safe_counts = {code: count for code, count in counts.items()
+                   if code in ENTRY_GATE_CATEGORY_KEYS
+                   and type(count) is int and 0 <= count <= checks}
+    if sum(safe_counts.values()) != checks:
+        return unavailable
+    fields = ("entryEvents", "exitEvents", "unknownOutcomeEvents",
+              "epochRestartEvents")
+    events = {}
+    for field in fields:
+        v = raw.get(field)
+        if type(v) is not int or not 0 <= v <= checks:
+            return unavailable
+        events[field] = v
+    last = raw.get("lastAt")
+    if not finite(last) or last <= 0:
+        return unavailable
+    return dict(status="observed", localDay=day, checks=checks,
+                categories=safe_counts, **events, lastAt=last,
+                lastCode=_gate_code(raw.get("lastCode")),
+                lastCategory=_gate_category(_gate_code(raw.get("lastCode"))),
+                scope="today-evaluator-checks-not-unique-trade-opportunities",
+                tradeApproval=False, brokerFillVerified=False)
+
+
 def init(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS bob_independent_intraday_paper
         (id TEXT PRIMARY KEY, payload JSONB NOT NULL)""")
@@ -654,12 +692,7 @@ def report(conn):
             accountStartedAt=a.get("startedAt", s["startedAt"]),
             emaPolicy=policy.get("emaPolicy"),
             emaRejectedChecks=a.get("emaRejectedChecks", 0),
-            entryGateAudit=(dict(a["gateAudit"], status="observed",
-                scope="today-evaluator-checks-not-unique-trade-opportunities",
-                tradeApproval=False, brokerFillVerified=False)
-                if isinstance(a.get("gateAudit"), dict) else dict(
-                    status="not-yet-observed", tradeApproval=False,
-                    brokerFillVerified=False)),
+            entryGateAudit=_gate_report(a.get("gateAudit")),
             closedModelBalanceEur=round(bal,2),
             modelProfitEur=round(bal-a["initialEur"],2),
             markedSpotProxyEquityEur=(round(a["markedEquityEur"],2)
