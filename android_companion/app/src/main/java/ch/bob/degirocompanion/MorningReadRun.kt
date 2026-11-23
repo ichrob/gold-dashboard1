@@ -222,7 +222,7 @@ internal object MorningReadRun {
         }
         event(c,finalCode)
         ProductDetailDelivery.streamCurrent(c)
-        if(MorningReadRetryPolicy.retry(finalCode,draft.isNotEmpty(),missing,attempt)) {
+        if(!researchOnlyActive() && MorningReadRetryPolicy.retry(finalCode,draft.isNotEmpty(),missing,attempt)) {
             attempt++; reading=false;backSteps=0;return true
         }
         index++;skipCompleted();attempt=(savedResult()?.optInt("attempts") ?: 0)+1;reading=false;backSteps=0
@@ -237,7 +237,7 @@ internal object MorningReadRun {
         while(index<count) {
             val row=savedResult() ?: break
             val missing=row.optJSONArray("missingFields") ?: JSONArray()
-            if(MorningReadRetryPolicy.retry(row.optString("code"),row.optString("draft").isNotEmpty(),
+            if(data?.optBoolean("researchOnly")!=true && MorningReadRetryPolicy.retry(row.optString("code"),row.optString("draft").isNotEmpty(),
                     (0 until missing.length()).map { missing.optString(it) },row.optInt("attempts"))) break
             index++
         }
