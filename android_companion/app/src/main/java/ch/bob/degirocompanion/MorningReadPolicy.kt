@@ -1064,6 +1064,20 @@ internal object MorningReadPolicy {
                     listOf(n.text,n.description,n.hint,n.row)
                         .any { hasActualOrderOrPrivateMarker(it,goldResearchProtectedForm) }
             })return Action(Kind.BLOCK,code="PROTECTED_PRIVATE_OR_ORDER")
+        // Clearing Gold can replace the preview with recent searches immediately.
+        // An explicit, focused broker search prompt still identifies the destination.
+        if(keyboardReady && !resultOpened && SeriesEvidence.validIsin(target)) {
+            val field=nodes.indices.singleOrNull { nodes[it].editable }
+            if(field!=null) {
+                val input=nodes[field]
+                if(input.enabled && input.focused && input.text.isBlank() &&
+                    listOf(input.hint,input.description).any(SearchInputCluster::explicitPrompt) &&
+                    !ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text,it.description) }) &&
+                    (protection(nodes)==null || (protection(nodes)=="PROTECTED_ORDER_CONFIRM" &&
+                        productSearchWithoutLauncher(nodes)?.let { protection(it)==null }==true)))
+                    return Action(Kind.QUERY,field)
+            }
+        }
         if(!keyboardReady && !resultOpened && SeriesEvidence.validIsin(target)) {
             goldHeaderWithHiddenKeyboard(nodes)?.let { index ->
                 return Action(Kind.SEARCH,index,code="GOLD_GLOBAL_LAUNCHER_SEARCH")
