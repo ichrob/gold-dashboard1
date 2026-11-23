@@ -460,6 +460,7 @@ def _advance_core(old, bundle, market, now):
     state["checkedAt"]=now
     price=timing.source(bundle, now, modeled=False)
     valid=price["available"] and not price["estimated"]
+    original_minute_inspection=None
     for name,policy in PROFILES.items():
         # Existing accounts remain untouched; new arms are created on this
         # first live tick, and may only trade subsequently closed signals.
@@ -556,6 +557,14 @@ def _advance_core(old, bundle, market, now):
                              not_before=a.get("epochStartedAt"))
         if sig is None:
             a["lastWait"]=reason
+            if reason in ("minute-evidence-invalid", "minute-history-gap",
+                          "mixed-minute-sources"):
+                if original_minute_inspection is None:
+                    original_minute_inspection=_minute_quality_diagnostic(
+                        bundle,now)
+                a["lastMinuteEvidenceQuality"]=dict(
+                    original_minute_inspection,observedAt=now,
+                    originalGateReason=reason)
             if reason and reason.startswith("ema-over-"):
                 # Per-tick checks, not unique trade opportunities.
                 a["emaRejectedChecks"] = a.get("emaRejectedChecks", 0) + 1
@@ -681,6 +690,75 @@ def tick(conn,bundle,market,now):
 
 
 
+def _minute_quality_diagnostic(bundle, now):
+    """Bounded, sanitized classification of failed ORIGINAL minute validation.
+
+    Inspection only: this does not remove a candle, choose an alternate source,
+    estimate a price, or change minute_history() admission and trade guards.
+    """
+    raw=(((bundle or {}).get("history") or {}).get("bars_by_tf") or {}).get("1m")
+    codes={
+        "duplicate-original-minute":0,
+        "estimated-minute":0,
+        "instrument-not-xauusd":0,
+        "provider-not-closed":0,
+        "malformed-original-ohlc":0,
+        "misaligned-minute-clock":0,
+    }
+    if not isinstance(raw,list):
+        return dict(status="inspection-only",reasonCodes={"minute-source-missing":1},
+                    inspectedOriginalWindowMinutes=120,validDistinctMinutes=0,
+                    missingMinutes=120,tradeRulesChanged=False,
+                    originalPriceRecovered=False,sourceValuesExposed=False)
+    if not finite(now) or now<=0:
+        return dict(status="inspection-only",reasonCodes={"invalid-check-clock":1},
+                    inspectedOriginalWindowMinutes=120,validDistinctMinutes=0,
+                    missingMinutes=None,tradeRulesChanged=False,
+                    originalPriceRecovered=False,sourceValuesExposed=False)
+    end=int(now//MINUTE)*MINUTE
+    start=end-120*MINUTE
+    by_time=set()
+    sources=set()
+    for bar in raw:
+        if not isinstance(bar,dict) or not finite(bar.get("openTime")):
+            continue
+        at=bar["openTime"]
+        if not start<=at<end:
+            continue
+        if at in by_time:
+            codes["duplicate-original-minute"]+=1
+        by_time.add(at)
+        if at%MINUTE:
+            codes["misaligned-minute-clock"]+=1
+        if bar.get("estimated") is True:
+            codes["estimated-minute"]+=1
+        if bar.get("instrument")!="XAU/USD":
+            codes["instrument-not-xauusd"]+=1
+        if bar.get("isOpen") is not False or bar.get("providerIsOpen") is True:
+            codes["provider-not-closed"]+=1
+        fields=("open","high","low","close")
+        if (not all(positive(bar.get(k)) for k in fields)
+            or not (positive(bar.get("high")) and positive(bar.get("low"))
+                and bar["low"]<=min(bar.get("open",0),bar.get("close",0))
+                <=max(bar.get("open",0),bar.get("close",0))<=bar["high"])):
+            codes["malformed-original-ohlc"]+=1
+        if isinstance(bar.get("source"),str) and bar["source"]:
+            sources.add(bar["source"])
+    valid_times=sum(int(start<=at<end and at%MINUTE==0) for at in by_time)
+    if len(sources)>1:
+        codes["mixed-original-sources"]=len(sources)
+    found={k:v for k,v in codes.items() if v}
+    missing=max(0,120-valid_times)
+    if missing:
+        found["missing-original-minutes"]=missing
+    return dict(status="inspection-only",
+                reasonCodes=found or {"reason-not-classified":1},
+                inspectedOriginalWindowMinutes=120,
+                validDistinctMinutes=valid_times,missingMinutes=missing,
+                tradeRulesChanged=False,originalPriceRecovered=False,
+                sourceValuesExposed=False)
+
+
 def _ema_paired_model_outcomes(state):
     """Strict read-only EMA A/B/C paired sample. Unknown old IDs stay unknown."""
     accounts=(state or {}).get("accounts") or {}
@@ -800,6 +878,10 @@ def report(conn):
             acrossEpochReturnVerified=a.get("priorEpochs",0)==0,
             unresolvedPosition=bool((a["position"] or {}).get("unresolved")),
             lastWait=a["lastWait"],lastObservedAt=a["lastObservedAt"],
+            minuteQualityGateCurrentlyFailed=a["lastWait"] in
+                ("minute-evidence-invalid","minute-history-gap",
+                 "mixed-minute-sources"),
+            lastMinuteEvidenceQuality=a.get("lastMinuteEvidenceQuality"),
             modelOnly=True,realOrders=False,productProfitVerified=False,
             brokerFillVerified=False))
     return dict(status="observed",version=VERSION,checkedAt=s["checkedAt"],
