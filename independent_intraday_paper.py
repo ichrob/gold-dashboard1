@@ -24,6 +24,8 @@ DAILY_LOSS_CAP = .03
 MAX_HOLD_MINUTES = 300
 MAX_EPOCH_RESTARTS_PER_DAY = 3
 MAX_ARCHIVED_EPOCH_SUMMARIES = 8
+SOURCE_AUDIT_CADENCE_MS = 60000
+MAX_SOURCE_AUDIT_COUNT = 1000000
 EMA_MIN_COMPLETE_CASES_FOR_REVIEW = 30
 EMA_PAIRED_SAMPLE_LIMIT = 8
 PROFILES = {
@@ -72,6 +74,7 @@ def session(now):
 
 def seed(now):
     return dict(version=VERSION, startedAt=now, checkedAt=None,
+        originalMinuteSourceAudit=None,
         accounts={name:dict(startedAt=now,emaRejectedChecks=0,
             initialEur=policy["initialEur"],
             balanceEur=policy["initialEur"], markedEquityEur=policy["initialEur"],
@@ -461,6 +464,9 @@ def _advance_core(old, bundle, market, now):
     state["checkedAt"]=now
     price=timing.source(bundle, now, modeled=False)
     valid=price["available"] and not price["estimated"]
+    # Independent, bounded evidence ONLY. Open paper positions do not hide
+    # changes in 120 consecutive original 1m candle quality.
+    _sample_minute_source_health(state,bundle,now)
     original_minute_inspection=None
     for name,policy in PROFILES.items():
         # Existing accounts remain untouched; new arms are created on this
@@ -901,6 +907,9 @@ def _minute_quality_diagnostic(bundle, now):
             codes["malformed-original-ohlc"]+=1
         if isinstance(bar.get("source"),str) and bar["source"]:
             sources.add(bar["source"])
+        else:
+            codes["minute-source-identity-missing"] = (
+                codes.get("minute-source-identity-missing",0)+1)
     valid_times=sum(int(start<=at<end and at%MINUTE==0) for at in by_time)
     if len(sources)>1:
         codes["mixed-original-sources"]=len(sources)
@@ -914,6 +923,54 @@ def _minute_quality_diagnostic(bundle, now):
                 validDistinctMinutes=valid_times,missingMinutes=missing,
                 tradeRulesChanged=False,originalPriceRecovered=False,
                 sourceValuesExposed=False)
+
+
+
+def _sample_minute_source_health(state,bundle,now):
+    """Sample strict ORIGINAL 120m input once/minute, including open positions.
+
+    This is read-only diagnostic work over ALREADY loaded candles. The real
+    validator stays the sole source of truth; its output is never replaced by
+    this classifier, and no position/trade/price is changed.
+    """
+    old=state.get("originalMinuteSourceAudit")
+    last=old.get("checkedAt") if isinstance(old,dict) else None
+    if finite(last) and now-last<SOURCE_AUDIT_CADENCE_MS:
+        return
+    bars,reason=timing.minute_history(bundle,now,modeled=False)
+    if bars:
+        providers={b.get("source") for b in bars}
+        if len(providers)!=1 or not next(iter(providers)):
+            reason="original-minute-source-unverified"
+    elif reason is None:
+        reason="no-original-1m"
+    # Never display arbitrary provider error text. Fixed codes only.
+    supported=("minute-evidence-invalid","minute-history-gap",
+               "mixed-minute-sources","original-minute-source-unverified",
+               "no-original-1m")
+    code=(reason if reason in supported else
+          "valid-120-original-minutes" if bars else "other-input-unavailable")
+    failed=code!="valid-120-original-minutes"
+    diag=(_minute_quality_diagnostic(bundle,now) if failed else None)
+    checks=min(MAX_SOURCE_AUDIT_COUNT,(old.get("checks",0) if
+                isinstance(old,dict) else 0)+1)
+    failures=min(MAX_SOURCE_AUDIT_COUNT,(old.get("failures",0) if
+                  isinstance(old,dict) else 0)+int(failed))
+    state["originalMinuteSourceAudit"]=dict(
+        status=("invalid-original-1m" if failed else "valid-original-1m"),
+        checkedAt=now,validatorCode=code,
+        reasonCodes=(diag.get("reasonCodes") if diag else {}),
+        inspectedWindowMinutes=120,
+        distinctMinutes=(diag.get("validDistinctMinutes") if diag else 120),
+        missingOriginalMinutes=(diag.get("missingMinutes") if diag else 0),
+        checks=checks,failedChecks=failures,
+        lastFailureAt=(now if failed else old.get("lastFailureAt")
+                       if isinstance(old,dict) else None),
+        lastSuccessfulAt=(now if not failed else old.get("lastSuccessfulAt")
+                          if isinstance(old,dict) else None),
+        readOnly=True,tradeRulesChanged=False,
+        originalDataReconstructed=False,
+        brokerFillVerified=False,productProfitVerified=False)
 
 
 def _ema_paired_model_outcomes(state):
@@ -1045,6 +1102,7 @@ def report(conn):
     return dict(status="observed",version=VERSION,checkedAt=s["checkedAt"],
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
         accountCount=len(out),accounts=out,
+        originalMinuteSourceAudit=s.get("originalMinuteSourceAudit"),
         emaPairedComparison=_ema_paired_model_outcomes(s),
         emaDistanceComparison=ema_distance_comparison(s),
         productProfitVerified=False,
