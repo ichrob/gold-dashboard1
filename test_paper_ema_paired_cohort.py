@@ -138,6 +138,27 @@ class PairedForwardTests(unittest.TestCase):
         self.assertEqual(cohort.report(before)["status"],
                          "unavailable-invalid-stored-summary")
 
+    def test_optional_paired_audit_failure_never_blocks_existing_paper_entry(self):
+        import independent_intraday_paper as paper
+        from test_independent_intraday_paper import fixture, NOW
+        from unittest.mock import patch
+        bundle,market=fixture("LONG")
+        with patch.object(paper.paired_cohort, "advance",
+                          side_effect=RuntimeError("BROKEN-OPTIONAL-AUDIT")):
+            result=paper.advance(paper.seed(NOW-120000),bundle,market,NOW)
+        self.assertEqual(result["accounts"]["early800"]["entries"],1)
+        self.assertEqual(result["accounts"]["flex1000"]["entries"],1)
+        self.assertEqual(result["emaPairAuditError"],
+                         "optional-forward-pairing-unavailable")
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (result,)
+        view=paper.report(Conn())
+        self.assertEqual(view["emaPairedForwardCohort"]["status"],
+                         "unavailable-optional-pairing-error")
+        self.assertFalse(view["emaPairedForwardCohort"]["strategyWinnerConfirmed"])
+        self.assertNotIn("BROKEN-OPTIONAL-AUDIT",json.dumps(view))
+
     def test_existing_model_function_runs_and_keeps_same_trades(self):
         import independent_intraday_paper as paper
         from test_independent_intraday_paper import fixture, next_spot, NOW
