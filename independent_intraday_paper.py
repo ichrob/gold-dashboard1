@@ -162,7 +162,7 @@ def _ema_gate(name, five, reference, side, atr):
                 gapAtr=round(gap/atr, 5), limitAtr=multiple,
                 gapPct=round(100*gap/reference, 5), rule=policy)
 
-def _signals(bundle, now, name):
+def _signals(bundle, now, name, not_before=None):
     if name == "early800":
         # This arm intentionally trades only immediately after an original
         # completed 5m breakout confirmed by separately closed 15m bars.
@@ -224,6 +224,9 @@ def _signals(bundle, now, name):
         reference=five[-1]["close"]
     else:
         return None, "no-1m-5m-continuation"
+    # Ignore already-closed signals at the moment a new paper arm starts.
+    if finite(not_before) and clock <= not_before:
+        return None, "awaiting-new-signal-after-gap"
     gate = _ema_gate(name, five, reference, side, atr)
     if not gate["accepted"]:
         return None, gate["reason"]
@@ -385,7 +388,8 @@ def advance(old, bundle, market, now):
         if finite(a.get("lastExitAt")) and now-a["lastExitAt"]<3*MINUTE:
             a["lastWait"]="cooldown"
             continue
-        sig, reason=_signals(bundle,now,name)
+        sig, reason=_signals(bundle,now,name,
+                             not_before=a.get("epochStartedAt"))
         if sig is None:
             a["lastWait"]=reason
             if reason and reason.startswith("ema-over-"):

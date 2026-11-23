@@ -59,6 +59,14 @@ class IndependentPaperTests(unittest.TestCase):
                 for name,policy in paper.PROFILES.items():
                     capital=policy["initialEur"]
                     arm=state["accounts"][name]
+                    if name == "ema_fixedatr1000":
+                        # A real 1.5 ATR denial, not an artificial entry.
+                        self.assertEqual(arm["entries"],0)
+                        self.assertEqual(arm["opportunities"],0)
+                        self.assertEqual(arm["lastWait"],"ema-over-1p5-atr")
+                        self.assertEqual(arm["emaRejectedChecks"],1)
+                        self.assertIsNone(arm["position"])
+                        continue
                     self.assertEqual(arm["entries"],1,(name,arm["lastWait"]))
                     self.assertEqual(arm["opportunities"],1)
                     self.assertEqual(arm["initialEur"],capital)
@@ -108,6 +116,12 @@ class IndependentPaperTests(unittest.TestCase):
                              bundle["spots"]["xaus"]+25.),market,NOW+11000)
         for name in paper.PROFILES:
             row=result["accounts"][name]
+            if name == "ema_fixedatr1000":
+                self.assertEqual(row["exits"],0)
+                self.assertEqual(row["balanceEur"],row["initialEur"])
+                self.assertIsNone(row["position"])
+                self.assertEqual(row["recent"],[])
+                continue
             self.assertEqual(row["exits"],1)
             self.assertIsNone(row["position"])
             self.assertGreater(row["balanceEur"],row["initialEur"])
@@ -136,6 +150,12 @@ class IndependentPaperTests(unittest.TestCase):
                         bundle["spots"]["xaus"]+20),market,NOW+100000)
         for name in paper.PROFILES:
             a=unknown["accounts"][name]
+            if name == "ema_fixedatr1000":
+                self.assertEqual(a["entries"],0)
+                self.assertEqual(a["inconclusive"],0)
+                self.assertIsNone(a["position"])
+                self.assertEqual(a["balanceEur"],1000.)
+                continue
             self.assertEqual(a["exits"],0)
             self.assertEqual(a["inconclusive"],1)
             self.assertIsNone(a["markedEquityEur"])
@@ -147,6 +167,12 @@ class IndependentPaperTests(unittest.TestCase):
                            bundle["spots"]["xaus"]+20),market,NOW+111000)
         for name in paper.PROFILES:
             a=resumed["accounts"][name]
+            if name == "ema_fixedatr1000":
+                self.assertEqual(a["epoch"],1)
+                self.assertEqual(a["archivedEntries"],0)
+                self.assertEqual(a["archivedInconclusive"],0)
+                self.assertIsNone(a["position"])
+                continue
             self.assertEqual(a["epoch"],2)
             self.assertEqual(a["priorEpochs"],1)
             self.assertEqual(a["entries"],0)
@@ -162,6 +188,12 @@ class IndependentPaperTests(unittest.TestCase):
             def fetchone(self):return (resumed,)
         report=paper.report(Conn())
         for row in report["accounts"]:
+            if row["profile"] == "ema_fixedatr1000":
+                self.assertEqual(row["entries"],0)
+                self.assertEqual(row["inconclusive"],0)
+                self.assertFalse(row["capitalResetIsNewIndependentPaperEpoch"])
+                self.assertTrue(row["acrossEpochReturnVerified"])
+                continue
             self.assertEqual(row["entries"],1)
             self.assertEqual(row["inconclusive"],1)
             self.assertEqual(row["currentEpochEntries"],0)
@@ -242,8 +274,10 @@ class IndependentPaperTests(unittest.TestCase):
         market["direction"]="SHORT"
         state=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
         self.assertEqual(sum(a["entries"] for a in state["accounts"].values()),0)
-        for a in state["accounts"].values():
-            self.assertEqual(a["lastWait"],"confirmed-main-opposes")
+        for name,a in state["accounts"].items():
+            self.assertEqual(a["lastWait"],
+                             "ema-over-1p5-atr" if name == "ema_fixedatr1000"
+                             else "confirmed-main-opposes")
 
     def test_previous_paper_profiles_remain_exactly_separate(self):
         import paper_portfolios
@@ -341,10 +375,14 @@ class IndependentPaperTests(unittest.TestCase):
         market["dataAt"]=later
         later_state=paper.advance(now,future,market,later)
         for name in paper.NEW_EMA_COMPARISON_PROFILES:
-            self.assertEqual(later_state["accounts"][name]["entries"],1,
-                             later_state["accounts"][name]["lastWait"])
-            self.assertGreater(later_state["accounts"][name]["position"][
-                "entrySourceAt"],now["accounts"][name]["startedAt"])
+            arm=later_state["accounts"][name]
+            if name == "ema_fixedatr1000":
+                self.assertEqual(arm["entries"],0)
+                self.assertEqual(arm["lastWait"],"ema-over-1p5-atr")
+                continue
+            self.assertEqual(arm["entries"],1,arm["lastWait"])
+            self.assertGreater(arm["position"]["entrySourceAt"],
+                               now["accounts"][name]["startedAt"])
 
 
 if __name__=="__main__":
