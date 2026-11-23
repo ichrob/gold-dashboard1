@@ -1,4 +1,4 @@
-"""Prospective early800/flex1000 paper-account regressions, no broker access."""
+"""Prospective original and three matched EMA paper-account regressions."""
 import copy
 import json
 import unittest
@@ -48,15 +48,16 @@ def next_spot(bundle, at, value):
 
 
 class IndependentPaperTests(unittest.TestCase):
-    def test_two_new_accounts_open_on_fresh_neutral_main_in_both_directions(self):
+    def test_all_mature_accounts_open_on_fresh_neutral_main_in_both_directions(self):
         for side in ("LONG","SHORT"):
             with self.subTest(side=side):
                 bundle,market=fixture(side)
                 original=copy.deepcopy(bundle)
-                state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+                state=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
                 self.assertEqual(bundle,original)
-                self.assertEqual(set(state["accounts"]),{"early800","flex1000"})
-                for name,capital in (("early800",800),("flex1000",1000)):
+                self.assertEqual(set(state["accounts"]),set(paper.PROFILES))
+                for name,policy in paper.PROFILES.items():
+                    capital=policy["initialEur"]
                     arm=state["accounts"][name]
                     self.assertEqual(arm["entries"],1,(name,arm["lastWait"]))
                     self.assertEqual(arm["opportunities"],1)
@@ -102,7 +103,7 @@ class IndependentPaperTests(unittest.TestCase):
 
     def test_fresh_observed_exit_books_model_only_profit_not_product_fill(self):
         bundle,market=fixture("LONG")
-        started=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        started=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
         result=paper.advance(started,next_spot(bundle,NOW+10000,
                              bundle["spots"]["xaus"]+25.),market,NOW+11000)
         for name in paper.PROFILES:
@@ -117,7 +118,7 @@ class IndependentPaperTests(unittest.TestCase):
             def execute(self,*args):return self
             def fetchone(self):return (result,)
         report=paper.report(Conn())
-        self.assertEqual(report["accountCount"],2)
+        self.assertEqual(report["accountCount"],len(paper.PROFILES))
         self.assertTrue(report["accounts"][0]["modelOnly"])
         self.assertFalse(report["productProfitVerified"])
         self.assertFalse(report["realOrders"])
@@ -129,7 +130,7 @@ class IndependentPaperTests(unittest.TestCase):
 
     def test_original_input_gaps_do_not_forge_outcomes_or_fill(self):
         bundle,market=fixture()
-        baseline=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        baseline=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
         # An original gap invalidates any idealized stop/target settlement.
         unknown=paper.advance(baseline,next_spot(bundle,NOW+99000,
                         bundle["spots"]["xaus"]+20),market,NOW+100000)
@@ -239,7 +240,7 @@ class IndependentPaperTests(unittest.TestCase):
     def test_confirmed_opposite_main_signal_is_a_veto_not_neutral(self):
         bundle,market=fixture("LONG")
         market["direction"]="SHORT"
-        state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        state=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
         self.assertEqual(sum(a["entries"] for a in state["accounts"].values()),0)
         for a in state["accounts"].values():
             self.assertEqual(a["lastWait"],"confirmed-main-opposes")
@@ -269,6 +270,81 @@ class IndependentPaperTests(unittest.TestCase):
         paper.tick(db,bundle,market,NOW)
         self.assertEqual(db.payload["accounts"]["early800"]["entries"],1)
         self.assertFalse(any("bob_paper_control_" in q for q in db.calls))
+
+    def test_ema_matched_policy_controls_same_candle_both_directions(self):
+        for side in ("LONG", "SHORT"):
+            with self.subTest(side=side):
+                sign = 1 if side == "LONG" else -1
+                five = [{"close": 3600 + sign * i * .6} for i in range(20)]
+                last_ema = timing.ema([b["close"] for b in five], 20)[-1]
+                reference = last_ema + sign * 4  # 2 ATR stretch
+                fixed = paper._ema_gate("ema_fixedatr1000",five,reference,side,2)
+                adaptive = paper._ema_gate("ema_adaptiveatr1000",five,reference,side,2)
+                pct = paper._ema_gate("ema_fixedpct1000",five,reference,side,2)
+                self.assertFalse(fixed["accepted"])
+                self.assertEqual(fixed["reason"],"ema-over-1p5-atr")
+                self.assertTrue(adaptive["accepted"])
+                self.assertEqual(adaptive["limitAtr"],2.5)
+                self.assertTrue(pct["accepted"])
+                self.assertEqual(pct["rule"],"fixed_0p5_pct")
+        # Without a verified same-direction slope, adaptive does NOT expand.
+        flat = [{"close": 3600.0} for _ in range(20)]
+        gate = paper._ema_gate("ema_adaptiveatr1000",flat,3604,"LONG",2)
+        self.assertFalse(gate["accepted"])
+        self.assertEqual(gate["limitAtr"],1.5)
+        self.assertEqual(gate["reason"],"ema-over-adaptive-atr")
+        self.assertFalse(paper._ema_gate(
+            "ema_adaptiveatr1000", flat,3604,"LONG",None)["accepted"])
+
+    def test_existing_paper_state_migrates_without_reset_or_backfill(self):
+        bundle,market = fixture("LONG")
+        previous=paper.seed(NOW-60000)
+        for key in ("ema_fixedpct1000","ema_fixedatr1000","ema_adaptiveatr1000"):
+            del previous["accounts"][key]
+        original=copy.deepcopy(previous["accounts"])
+        changed=paper.advance(previous,bundle,market,NOW)
+        self.assertEqual(previous["accounts"],original)
+        self.assertEqual(changed["startedAt"],NOW-60000)
+        for key in ("early800","flex1000"):
+            self.assertEqual(changed["accounts"][key]["startedAt"],NOW-60000)
+            self.assertEqual(changed["accounts"][key]["initialEur"],original[key]["initialEur"])
+        for key in ("ema_fixedpct1000","ema_fixedatr1000","ema_adaptiveatr1000"):
+            self.assertEqual(changed["accounts"][key]["startedAt"],NOW)
+            self.assertEqual(changed["accounts"][key]["initialEur"],1000)
+            self.assertEqual(changed["accounts"][key]["entries"],0)
+            self.assertIsNone(changed["accounts"][key]["position"])
+            self.assertEqual(changed["accounts"][key]["epochStartedAt"],NOW)
+        self.assertEqual(paper.advance(changed,bundle,market,NOW),changed)
+
+    def test_ema_policy_distinguishes_rejections_without_fake_trades(self):
+        five=[{"close":3600.0} for _ in range(20)]
+        self.assertFalse(paper._ema_gate(
+            "ema_fixedatr1000", five,3604,"LONG",2)["accepted"])
+        self.assertFalse(paper._ema_gate(
+            "ema_adaptiveatr1000", five,3604,"LONG",2)["accepted"])
+        self.assertTrue(paper._ema_gate(
+            "ema_fixedpct1000", five,3604,"LONG",2)["accepted"])
+
+    def test_first_activation_never_uses_an_earlier_closed_candle(self):
+        bundle,market=fixture("LONG")
+        now=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            self.assertEqual(now["accounts"][name]["entries"],0)
+            self.assertEqual(now["accounts"][name]["lastWait"],
+                             "awaiting-new-signal-after-gap")
+        future=copy.deepcopy(bundle)
+        later=NOW+2*MINUTE
+        for b in future["history"]["bars_by_tf"]["1m"]:
+            b["openTime"]+=2*MINUTE
+        future["spots"]["spot_price_as_of"]=datetime.fromtimestamp(
+            later/1000,timezone.utc).isoformat()
+        market["dataAt"]=later
+        later_state=paper.advance(now,future,market,later)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            self.assertEqual(later_state["accounts"][name]["entries"],1,
+                             later_state["accounts"][name]["lastWait"])
+            self.assertGreater(later_state["accounts"][name]["position"][
+                "entrySourceAt"],now["accounts"][name]["startedAt"])
 
 
 if __name__=="__main__":
