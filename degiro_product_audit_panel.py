@@ -263,7 +263,7 @@ PANEL = r'''<section id="bobProductAudit" class="card">
     row.append(summary);
     const display=document.createElement('p');display.className='small';display.style.whiteSpace='pre-line';
     const vals=read.fields||{};
-    const labels={'Geld':'Geld','Brief':'Brief','Anzeigezeit':'Angezeigte Kurszeit (nicht validiert)','Hebel':'Hebel','KO-Schwelle':'KO-Schwelle','Basispreis':'Basispreis','Bv':'Bezugsverhältnis','Währung':'Währung'};
+    const labels={'Tagesänderung (%)':'Tagesänderung (%)','Zuletzt':'Zuletzt','Handelsplatz':'Handelsplatz','Geld':'Geld','Brief':'Brief','Anzeigezeit':'Angezeigte Kurszeit (nicht validiert)','Hebel':'Hebel','KO-Schwelle':'KO-Schwelle','Basispreis':'Basispreis','Bv':'Bezugsverhältnis','Währung':'Währung'};
     const fieldLines=Object.entries(labels).filter(([k])=>typeof vals[k]==='string')
      .map(([k,label])=>label+': '+safe(vals[k]));
     display.textContent=(item.state==='terminated'?'⚠ Produkt vom Emittenten als beendet gemeldet. Nachfolgende alte App-Kurse sind nicht aktuell oder handelbar.\n':'')+
@@ -279,6 +279,13 @@ PANEL = r'''<section id="bobProductAudit" class="card">
      (Array.isArray(read.missingFields)&&read.missingFields.length===1&&read.missingFields[0]==='Hebel'?
       '\nHinweis: DEGIRO-Hebel aus dieser Lesung nicht belegt. Separate Emittenten-Recherche: '+leverageObservationLabel(item,r.status):'')+
      '\nKeine Handelsfreigabe. Erfassungszeit ist keine Kurszeit. Emittenten-/KO-Nachweise bleiben separat.';
+    for(const [key,label] of Object.entries({ko:'KO-Schwelle',strike:'Basispreis',ratio:'Bezugsverhältnis',leverage:'Hebel'})){
+     const evidence=item.fieldRecovery?.observations?.[key];
+     if(!Number.isFinite(evidence?.value))continue;
+     const stamp=evidence.at?'Quellenzeit '+fmt(evidence.at):'Originalzeit offen';
+     display.textContent+='\n'+label+' '+evidence.value+' · '+safe(evidence.source||'Produktrecherche')+' · '+stamp+
+      (evidence.conditionVerified===true?' · bestätigt':' · Gültigkeit offen');
+    }
     row.append(display);handset.append(row);
    }
   }

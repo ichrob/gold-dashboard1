@@ -119,9 +119,12 @@ internal object QuoteLayout {
         // Accept only explicitly labelled daily percentage changes. Account P/L and chart ticks
         // are also percentages and must never become product observations.
         val dailyPercent = Regex("""(?iu)^(?:Tagesänderung|Tagesveränderung|Veränderung zum Vortag)\s*(?:\(%\))?\s*[:：]?\s*([+−-]?\d{1,4}(?:[.,]\d{1,4})?)\s*%$""")
-        addIfUnique("Tagesänderung (%)", lines.mapNotNull {
+        val labelledChanges = lines.mapNotNull {
             dailyPercent.matchEntire(it.text.trim())?.groupValues?.get(1)?.replace('−','-')?.replace('.',',')
-        })
+        }
+        val headerChange = productHeader(lines)?.substringAfterLast('(')?.removeSuffix("%)")
+            ?.replace('−','-')?.replace('.',',')
+        addIfUnique("Tagesänderung (%)", labelledChanges + listOfNotNull(headerChange))
         val fullRow = Regex("(?i)^(?:" + DegiroVocabulary.QUOTE_TOKEN + "\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*(?:[0-9]{1,5}[,.][0-9]{2,4}|[—–-])(?:\\s*(?:€|EUR|CHF))?\\s*)+(?:[0-9]{2}/[0-9]{2}/20[0-9]{2}\\s+[0-9]{2}:[0-9]{2})?$")
         val rowField = Regex("(?i)(" + DegiroVocabulary.QUOTE_TOKEN + ")\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*(?:€|EUR|CHF))?")
         val inlineTimes = mutableListOf<String>()
@@ -244,8 +247,8 @@ internal object QuoteLayout {
         // A bare LV label is ONLY valid in the recognized product title above.
         // A chart/account number next to an isolated LV is not product leverage.
         val leverageLabel=Regex("(?i)^(Hebel|Leverage)\\s*[:：]?$")
-        val leverageInline=Regex("(?i)^(?:Hebel|Leverage)\\s*[:：]?\\s*(?:x\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*x?$")
-        val leverageNumber=Regex("(?i)^\\s*(?:x\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*x?\\s*$")
+        val leverageInline=Regex("(?i)^(?:Hebel|Leverage)\\s*[:：]?\\s*(?:[x×]\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*[x×]?$")
+        val leverageNumber=Regex("(?i)^\\s*(?:[x×]\\s*)?([0-9]{1,5}(?:[,.][0-9]{1,4})?)\\s*[x×]?\\s*$")
         val observedLeverage=mutableListOf<String>()
         for (line in sorted) {
             val current=line.text.trim()

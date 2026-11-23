@@ -1199,6 +1199,29 @@ class ProductReadService : AccessibilityService() {
                         "Lesung gespeichert; Rückkehr nicht sicher möglich. Bob Handy manuell öffnen.",
                         Toast.LENGTH_LONG).show()
                 }
+                if(backSent) handler.postDelayed({
+                    val active=rootInActiveWindow
+                    val screen=try {
+                        when(active?.packageName?.toString()) {
+                            packageName -> ProductReadDiagnostics.Outcome.FINAL_SCREEN_BOB
+                            ProductScreenEvidence.PACKAGE -> {
+                                val refs=mutableListOf<AccessibilityNodeInfo>()
+                                val view=mutableListOf<MorningReadPolicy.Node>()
+                                try {
+                                    navigationTree(requireNotNull(active),refs,view)
+                                    if(MorningReadPolicy.fullGoldResultsView(view))
+                                        ProductReadDiagnostics.Outcome.FINAL_SCREEN_GOLD_LIST
+                                    else ProductReadDiagnostics.Outcome.FINAL_SCREEN_DEGIRO_OTHER
+                                } finally { refs.forEach { it.recycle() } }
+                            }
+                            else -> ProductReadDiagnostics.Outcome.FINAL_SCREEN_UNKNOWN
+                        }
+                    } catch (_:RuntimeException) {
+                        ProductReadDiagnostics.Outcome.FINAL_SCREEN_UNKNOWN
+                    } finally { active?.recycle() }
+                    ProductReadDiagnostics.record(screen)
+                    PhoneDiagnostics.queue(this)
+                },700)
                 PhoneDiagnostics.queue(this)
             }
         }.onFailure {
