@@ -152,6 +152,11 @@ class ProductReadService : AccessibilityService() {
     private val pageReader = ProductPageReader()
     private var batchReadWindow: Int? = null
     private var batchResultOpened = false
+    private var resultWindow = -1
+    private var resultIsin = ""
+    private fun openedResearchResult(window:Int) = MorningReadRun.researchOnlyActive() &&
+        batchResultOpened && resultWindow==window && resultIsin==MorningReadRun.target
+    private fun canSeekSymbol(window:Int) = MorningReadRun.importedListRun() || openedResearchResult(window)
     private val productReturnTransition = ProductReturnTransition()
     private val remoteSearchProgress = SearchClickProgress()
     private val remoteGestureBudget = RemoteGestureBudget()
@@ -886,7 +891,7 @@ class ProductReadService : AccessibilityService() {
                             .map { it.value }.toSet().singleOrNull().orEmpty()
                     val readable=MorningReadPolicy.detailReadLines(detailView,lines,target,
                         MorningReadRun.running && MorningReadRun.reading && pageReader.sameWindow(root.windowId),
-                        symbolProbe=MorningReadRun.importedListRun())
+                        symbolProbe=canSeekSymbol(root.windowId))
                     if(readable !== lines) { lines.clear();lines.addAll(readable) }
                 } finally { detailNodes.forEach { it.recycle() } }
                 // Reject navigation during traversal; never combine two screens.
@@ -908,7 +913,7 @@ class ProductReadService : AccessibilityService() {
                         symbolMemory.getString(it, null)
                     }
                     // Mark only the exact header's ancestors, never unrelated chart containers.
-                    if (identityHint != null || (MorningReadRun.importedListRun() && !sensitive &&
+                    if (identityHint != null || (canSeekSymbol(root.windowId) && !sensitive &&
                         ProductSymbolMemory.detailSymbol(lines.map { it.text })!=null)) for ((_, containers) in symbolContainers)
                         for (index in containers) capabilities[index] = capabilities[index].copy(evidence = capabilities[index].evidence or 1)
 
@@ -953,7 +958,7 @@ class ProductReadService : AccessibilityService() {
                         forwardIndex != null, backwardIndex != null,
                         scrollAmbiguous = capabilities.size > 1 && surface == null,
                         requireParameters = MorningReadRun.running, identityHint = identityHint,
-                        allowSymbolProbe = MorningReadRun.importedListRun(),
+                        allowSymbolProbe = canSeekSymbol(root.windowId),
                         requestedTermsOnly = MorningReadRun.requestedTermsOnly(),
                         seekLeverage = MorningReadRun.requestedLeverage(),
                         expectedIsin = if (MorningReadRun.running) MorningReadRun.target else null)
@@ -1423,7 +1428,7 @@ class ProductReadService : AccessibilityService() {
                     .map { it.value }.toSet().singleOrNull().orEmpty()
             val anchoredDetail=MorningReadRun.running && MorningReadRun.reading && pageReader.sameWindow(root.windowId)
             val detailLauncher=MorningReadPolicy.detailLauncherIndex(descriptions,observedTarget,anchoredDetail,
-                symbolProbe=MorningReadRun.importedListRun())
+                symbolProbe=canSeekSymbol(root.windowId))
             ProductReadDiagnostics.detailProduct(descriptions,detailLauncher!=null)
             val restoring=MorningReadPolicy.detailSearchRestore(descriptions,MorningReadRun.importedListRun())
             val proposed=if(actionName=="inspect" && detailLauncher!=null) MorningReadPolicy.Action(MorningReadPolicy.Kind.READ)
@@ -1463,7 +1468,7 @@ class ProductReadService : AccessibilityService() {
                     if(value.isBlank() || bounds.isEmpty)null else QuoteLayout.Line(value.take(2000),bounds.left,bounds.top,bounds.right,bounds.bottom)
                 }
                 val readable=MorningReadPolicy.detailReadLines(descriptions,lines,observedTarget,anchoredDetail,
-                    symbolProbe=MorningReadRun.importedListRun())
+                    symbolProbe=canSeekSymbol(root.windowId))
                 val data=ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,readable,Instant.now().toString(),false)
                 result.put("draft",data.draft.take(8000))
             }
@@ -1556,7 +1561,8 @@ class ProductReadService : AccessibilityService() {
                 if(remoteQuery == "Gold") MorningReadPolicy.discoverGold(descriptions)
                 else MorningReadPolicy.ownerProductDecision(descriptions,remoteQuery,keyboardVisible())
             } else if(MorningReadRun.researchOnlyActive()) MorningReadPolicy.localResearchDecision(
-                descriptions,MorningReadRun.target,keyboardVisible(),resultOpened=batchResultOpened)
+                descriptions,MorningReadRun.target,keyboardVisible(),resultOpened=batchResultOpened,
+                seekOpenedSymbol=openedResearchResult(root.windowId))
                 else if(MorningReadRun.running) MorningReadPolicy.detailDecision(descriptions,MorningReadRun.target,MorningReadRun.importedListRun(),keyboardVisible())
                 else if(GoldSearchRun.openingProduct) MorningReadPolicy.ownerProductDecision(descriptions,GoldSearchRun.query,keyboardVisible())
                 else if(GoldSearchRun.running && GoldSearchRun.searchOnlyQuery != null) MorningReadPolicy.searchLeveraged(descriptions,GoldSearchRun.query)
@@ -2767,7 +2773,8 @@ class ProductReadService : AccessibilityService() {
             }
             val proposed=if(openingProduct) MorningReadPolicy.ownerProductDecision(descriptions,productTarget,keyboardVisible()) else if(searchOnly) MorningReadPolicy.searchLeveraged(descriptions,GoldSearchRun.query,searchCategoryTappedAt > 0L) else if(gold) MorningReadPolicy.captureGoldList(descriptions,listImages.length()>0 || listAllResultsTappedAt>0L,fullPage=listAllResultsTappedAt>0L)
             else if(MorningReadRun.researchOnlyActive()) MorningReadPolicy.localResearchDecision(
-                descriptions,MorningReadRun.target,keyboardVisible(),resultOpened=batchResultOpened)
+                descriptions,MorningReadRun.target,keyboardVisible(),resultOpened=batchResultOpened,
+                seekOpenedSymbol=openedResearchResult(root.windowId))
             else MorningReadPolicy.detailDecision(descriptions,MorningReadRun.target,MorningReadRun.importedListRun(),keyboardVisible(),resultOpened=batchResultOpened) {
                 symbolMemory.getString(it, null)
             }
@@ -2813,7 +2820,12 @@ class ProductReadService : AccessibilityService() {
                 val tapped=tapRecognizedSearch(root.windowId,productResult=true)
                 val code=if(tapped) "RESULT_TAP_SENT" else "RESULT_TAP_REJECTED"
                 record(code);lastNavigationIssue=code
-                if(tapped) { batchResultOpened=true;return true }
+                if(tapped) {
+                    resultWindow=root.windowId
+                    resultIsin=productTarget
+                    batchResultOpened=true
+                    return true
+                }
             }
             when(action.kind) {
                 MorningReadPolicy.Kind.BLOCK -> {
@@ -2839,7 +2851,7 @@ class ProductReadService : AccessibilityService() {
                         return true
                     }
                     if(!gold && action.code=="PROTECTED_ORDER_CONFIRM") MorningReadPolicy.detailLauncherIndex(
-                        descriptions,MorningReadRun.target,symbolProbe=MorningReadRun.importedListRun(),rejected=ProductReadDiagnostics::detailGuard)
+                        descriptions,MorningReadRun.target,symbolProbe=canSeekSymbol(root.windowId),rejected=ProductReadDiagnostics::detailGuard)
                     if(action.code=="PROTECTED_ORDER_CONFIRM") ProductReadDiagnostics.launcher(MorningReadPolicy.launcherSearchIssue(descriptions),descriptions)
                     if(gold) { lastNavigationIssue=action.code;record(action.code);GoldSearchRun.stop(action.code,Instant.now().toString()) }
                     else MorningReadRun.stop(this,action.code)
