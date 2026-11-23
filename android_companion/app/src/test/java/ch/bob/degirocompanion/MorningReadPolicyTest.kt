@@ -718,6 +718,21 @@ class MorningReadPolicyTest {
             MorningReadPolicy.localResearchDecision(recent+MorningReadPolicy.Node("Limitpreis"),"DE000SQ02JQ6",true,false).kind)
     }
 
+    @Test fun openedResearchOverviewWithNumericHeaderMaySeekExactIdentity() {
+        val target="DE000SQ02JQ6"
+        val view=listOf(MorningReadPolicy.Node("123456789 • Societe Generale OTC | R"),
+            MorningReadPolicy.Node("SG Gold Knock-Out Warrant Call BAR 3400 BP 3400 Bv 10"),
+            MorningReadPolicy.Node("Übersicht"), MorningReadPolicy.Node("Dokumente"),
+            MorningReadPolicy.Node("Kauf",clickable=true),MorningReadPolicy.Node("Verkauf",clickable=true),
+            MorningReadPolicy.Node("Order platzieren",clickable=true))
+        fun action(v:List<MorningReadPolicy.Node>,opened:Boolean)=
+            MorningReadPolicy.localResearchDecision(v,target,false,opened,seekOpenedSymbol=opened)
+        assertEquals(MorningReadPolicy.Kind.READ,action(view,true).kind)
+        assertNotEquals(MorningReadPolicy.Kind.READ,action(view,false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.READ,action(view+MorningReadPolicy.Node("DE000FB0CVV9"),true).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,action(view+MorningReadPolicy.Node("Order bestätigen"),true).kind)
+    }
+
     @Test fun opticalFocusRequiresOneGoldWordAboveTheVerifiedPreview() {
         fun label(t:String,y:Int)=GoldPreviewFocus.Label(t,24,y)
         val gold=label("Gold",30)

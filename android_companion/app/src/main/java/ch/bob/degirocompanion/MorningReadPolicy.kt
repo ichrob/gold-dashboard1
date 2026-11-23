@@ -1054,7 +1054,7 @@ internal object MorningReadPolicy {
 
     fun localResearchDecision(nodes: List<Node>, target: String,
                               keyboardReady: Boolean = true,
-                              resultOpened: Boolean = true): Action {
+                              resultOpened: Boolean = true, seekOpenedSymbol:Boolean = false): Action {
         // The older generic productSearchWithoutLauncher() may find a valid
         // search control even when an account/order summary is elsewhere in
         // the same WebView. Refuse such surfaces BEFORE any ordinary
@@ -1083,6 +1083,10 @@ internal object MorningReadPolicy {
                 return Action(Kind.SEARCH,index,code="GOLD_GLOBAL_LAUNCHER_SEARCH")
             }
         }
+        // After the exact result tap, the overview can show only the numeric
+        // broker symbol. READ enters the existing bounded identity search.
+        if(resultOpened && seekOpenedSymbol && detailLauncherIndex(nodes,target,symbolProbe=true)!=null)
+            return Action(Kind.READ)
         val ordinary=detailDecision(nodes,target,false,keyboardReady,resultOpened)
         if(!resultOpened && protection(nodes)==null) {
             visibleGoldSearchTextAfterLauncher(nodes)?.let { return it }
