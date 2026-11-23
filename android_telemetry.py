@@ -249,13 +249,26 @@ def validate_report(value, now=None):
         if event.year<2020 or (now-event).total_seconds() < -60:raise ValueError('Invalid event time')
     if 'formTest' in value:
         event=value['formTest']
-        if (not isinstance(event,dict) or set(event)!={'id','at','side','stage','code','click'} or
+        stages='NAVIGATION OPEN_FORM VERIFY_FORM ORDER_TYPE CHOOSE_STOP WRITE_STOP VERIFY_STOP WRITE_QUANTITY VERIFY_QUANTITY DONE'.split()
+        codes='ACCEPTED ANSICHT_GESCHUETZT ANSICHT_GEWECHSELT ANSICHT_NICHT_LESBAR ANSICHT_UNVOLLSTAENDIG ANZAHL_EINGABE_NICHT_BESTAETIGT ANZAHL_FELD_NICHT_EINDEUTIG APP_WECHSEL ATTEMPTED DIENST_GESTOPPT ENTERED FELDAKTION_ABGELEHNT FENSTER_FEHLT ISIN_ODER_ANSICHT_NICHT_EINDEUTIG KAUFLIMIT_FEHLT KAUF_BUTTON_NICHT_EINDEUTIG KAUF_NICHT_BESTAETIGT ORDERMASKE_NICHT_ERKANNT ORDERTYP_DIALOG_NICHT_ERKANNT ORDERTYP_FEHLT ORDERTYP_UNKLAR PARALLELER_AUFTRAG PREISFELD_FEHLT PREIS_GEAENDERT PRODUKT_DETAIL_NICHT_ERKANNT PRODUKT_ISIN_NICHT_ERKANNT REJECTED SCREEN_LOCKED STARTED STOP_EINGABE_NICHT_BESTAETIGT STOP_FELD_NICHT_EINDEUTIG STOP_LOSS_NICHT_AUSGEWAEHLT STOP_LOSS_OPTION_FEHLT USER_STOP VERKAUFSFORM_NICHT_ERKANNT VERKAUF_BUTTON_NICHT_EINDEUTIG VERKAUF_NICHT_BESTAETIGT VORBEREITET ZEITLIMIT'.split()
+        if (not isinstance(event,dict) or set(event)-{'trace'}!={'id','at','side','stage','code','click'} or
                 not isinstance(event['id'],str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',event['id']) or
                 event['side'] not in ('BUY','SELL') or event['click'] not in ('NONE','ATTEMPTED','ACCEPTED','REJECTED') or
-                event['stage'] not in 'NAVIGATION OPEN_FORM VERIFY_FORM ORDER_TYPE CHOOSE_STOP WRITE_STOP VERIFY_STOP WRITE_QUANTITY VERIFY_QUANTITY DONE'.split() or
-                event['code'] not in 'ACCEPTED ANSICHT_GESCHUETZT ANSICHT_GEWECHSELT ANSICHT_NICHT_LESBAR ANSICHT_UNVOLLSTAENDIG ANZAHL_EINGABE_NICHT_BESTAETIGT ANZAHL_FELD_NICHT_EINDEUTIG APP_WECHSEL ATTEMPTED DIENST_GESTOPPT ENTERED FELDAKTION_ABGELEHNT FENSTER_FEHLT ISIN_ODER_ANSICHT_NICHT_EINDEUTIG KAUFLIMIT_FEHLT KAUF_BUTTON_NICHT_EINDEUTIG KAUF_NICHT_BESTAETIGT ORDERMASKE_NICHT_ERKANNT ORDERTYP_DIALOG_NICHT_ERKANNT ORDERTYP_FEHLT ORDERTYP_UNKLAR PARALLELER_AUFTRAG PREISFELD_FEHLT PREIS_GEAENDERT PRODUKT_DETAIL_NICHT_ERKANNT PRODUKT_ISIN_NICHT_ERKANNT REJECTED SCREEN_LOCKED STARTED STOP_EINGABE_NICHT_BESTAETIGT STOP_FELD_NICHT_EINDEUTIG STOP_LOSS_NICHT_AUSGEWAEHLT STOP_LOSS_OPTION_FEHLT USER_STOP VERKAUFSFORM_NICHT_ERKANNT VERKAUF_BUTTON_NICHT_EINDEUTIG VERKAUF_NICHT_BESTAETIGT VORBEREITET ZEITLIMIT'.split() or
+                event['stage'] not in stages or
+                event['code'] not in codes or
                 not -60 <= (at-timestamp(event['at'])).total_seconds() <= 86400):
             raise ValueError('Invalid form test observation')
+        if 'trace' in event:
+            trace=event['trace']
+            allowed=codes+'TABS_FOUND FORM_LABELS_MISSING BUY_TAB_MISSING BUY_TAB_AMBIGUOUS SELL_TAB_MISSING SELL_TAB_AMBIGUOUS TAB_GEOMETRY_INVALID SELL_SELECTED PROOF_STALE_OR_CHANGED IMAGE_API_UNAVAILABLE IMAGE_RATE_LIMIT IMAGE_SECURE_WINDOW IMAGE_INVALID_WINDOW IMAGE_REQUEST_FAILED IMAGE_BUFFER_FAILED IMAGE_SIZE_MISMATCH TABS_OUTSIDE_IMAGE SELL_RED_VISIBLE BUY_GREEN_MISSING BUY_GREEN_CONFIRMED IMAGE_READ_FAILED'.split()
+            if not isinstance(trace,list) or not 1<=len(trace)<=40:
+                raise ValueError('Invalid form test trace length')
+            for step in trace:
+                if not isinstance(step,str) or len(step)>80:
+                    raise ValueError('Invalid form test trace entry')
+                stage,_,reason=step.partition('/')
+                if stage not in stages or reason not in allowed:
+                    raise ValueError('Invalid form test trace entry')
     if 'runDelivery' in value:
         delivery=value['runDelivery']
         if (not isinstance(delivery,dict) or

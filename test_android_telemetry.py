@@ -16,6 +16,19 @@ def report(at=None):
         **{k:False for k in a.BOOLS})
 
 class Boundary(unittest.TestCase):
+    def test_form_trace_distinguishes_tab_image_and_colour_failures(self):
+        value=report()
+        event=dict(id=str(uuid.uuid4()),at=value['observedAt'],side='BUY',click='ACCEPTED',
+                   stage='VERIFY_FORM',code='KAUF_NICHT_BESTAETIGT')
+        value['formTest']=event
+        a.validate_report(value)
+        for reason in ('BUY_TAB_AMBIGUOUS','IMAGE_SECURE_WINDOW','BUY_GREEN_MISSING'):
+            event['trace']=['OPEN_FORM/ACCEPTED','VERIFY_FORM/'+reason,'VERIFY_FORM/'+event['code']]
+            self.assertEqual(a.validate_report(value)['formTest']['trace'],event['trace'])
+        for trace in ([],['VERIFY_FORM/private text'],['VERIFY_FORM/ENTERED']*41):
+            event['trace']=trace
+            with self.assertRaises(ValueError):a.validate_report(value)
+
     def test_current_receipt_is_independent_of_legacy_pending_archive(self):
         p=report();p['pendingRun']=True
         p['runDelivery']={'currentPending':False,'currentConfirmed':True,'archivedPending':2}
