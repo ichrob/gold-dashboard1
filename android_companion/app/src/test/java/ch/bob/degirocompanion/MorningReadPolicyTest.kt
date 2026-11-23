@@ -705,6 +705,19 @@ class MorningReadPolicyTest {
         }
     }
 
+    @Test fun clearedFocusedBrokerSearchAcceptsFirstIsinAfterGoldResultsDisappear() {
+        val field=MorningReadPolicy.Node("",editable=true,focused=true,
+            hint="Mit Namen, ISIN oder Symbol suchen")
+        val recent=listOf(field,MorningReadPolicy.Node("Zuletzt"))
+        val action=MorningReadPolicy.localResearchDecision(recent,"DE000SQ02JQ6",true,false)
+        assertEquals(MorningReadPolicy.Kind.QUERY,action.kind)
+        assertEquals(0,action.index)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(recent,"DE000SQ02JQ6",false,false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(recent+MorningReadPolicy.Node("Limitpreis"),"DE000SQ02JQ6",true,false).kind)
+    }
+
     @Test fun opticalFocusRequiresOneGoldWordAboveTheVerifiedPreview() {
         fun label(t:String,y:Int)=GoldPreviewFocus.Label(t,24,y)
         val gold=label("Gold",30)
