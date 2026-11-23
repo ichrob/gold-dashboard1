@@ -24,6 +24,17 @@ class MemoryDb:
     def fetchone(self):return self.result
 
 class AndroidObservations(unittest.TestCase):
+    def test_owned_list_preserves_labelled_terms_when_quotes_are_missing(self):
+        payload=run()
+        payload['results'][0]['draft']=DRAFT.replace('Geld (Anzeige ungeprüft): 13,06','Bv (Anzeige ungeprüft): 0,1').replace(
+            'Brief (Anzeige ungeprüft): 13,07',"Kursstatus (Anzeige ungeprüft): Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar")
+        with self.assertRaises(ValueError):
+            a.prepare(payload,{},NOW)
+        item=a.prepare(payload,{},NOW,owned_list=True)['results'][0]
+        self.assertEqual(item['code'],'PARTIAL')
+        self.assertIn('Brief',item['missingFields'])
+        self.assertFalse(item['observation']['executable'])
+
     def test_latest_run_reader_materializes_keys_before_payload(self):
         sql=a._LATEST_RUNS_50_SQL
         self.assertIn('WITH latest_run_keys AS MATERIALIZED',sql)
