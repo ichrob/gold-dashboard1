@@ -4,9 +4,28 @@ package ch.bob.degirocompanion
 internal object StopLossPrefillSession {
     private var draft: StopLossPrefillDraft? = null
     private var navigationDraft:Pair<String,StopLossPrefillDraft>?=null
+    var onReport: ((org.json.JSONObject)->Unit)? = null
+    private var id=""
+    private var buy=false
+    private var click="NONE"
+    private var verifyUntil=0L
+    private fun begin(value:StopLossPrefillDraft) {
+        id=java.util.UUID.randomUUID().toString()
+        buy=value.buyLimit
+        click="NONE"
+        verifyUntil=0L
+    }
+    fun report(phase:String,code:String) {
+        if(id.isEmpty()) return
+        onReport?.invoke(org.json.JSONObject().put("id",id).put("at",java.time.Instant.now().toString())
+            .put("side",if(buy) "BUY" else "SELL").put("stage",phase).put("code",code).put("click",click))
+    }
+    fun sideClick(result:String) { click=result;report(stage.name,result) }
+    fun waitingForForm(now:Long)=stage==StopLossPrefillPolicy.Stage.VERIFY_FORM && now<verifyUntil
     fun bindRead(value:StopLossPrefillDraft) {
         val run=org.json.JSONObject(requireNotNull(MorningReadRun.currentSnapshot()))
         navigationDraft=run.getString("batchId") to value
+        begin(value);report("NAVIGATION","STARTED")
     }
     fun takeRead(batch:String?,isin:String):StopLossPrefillDraft? {
         val pending=navigationDraft ?: return null
@@ -24,11 +43,13 @@ internal object StopLossPrefillSession {
         private set
 
     fun arm(value: StopLossPrefillDraft, nowElapsed: Long) {
+        if(id.isEmpty()) begin(value)
         draft = value
         expiresAt = nowElapsed + 120_000L
         armedAt = nowElapsed
         stage = StopLossPrefillPolicy.Stage.OPEN_FORM
         status = "Entwurf aktiv: DEGIRO-Ordermaske prüfen; niemals Order platzieren."
+        report(stage.name,"STARTED")
         onArmed?.invoke()
     }
     fun active(nowElapsed: Long): Boolean {
@@ -40,8 +61,14 @@ internal object StopLossPrefillSession {
     fun waitingForBrokerLaunch(nowElapsed: Long): Boolean =
         active(nowElapsed) && stage==StopLossPrefillPolicy.Stage.OPEN_FORM &&
         nowElapsed >= armedAt && nowElapsed - armedAt < 4_000L
-    fun move(to: StopLossPrefillPolicy.Stage) { stage = to }
+    fun move(to: StopLossPrefillPolicy.Stage) {
+        stage = to
+        if(to==StopLossPrefillPolicy.Stage.VERIFY_FORM) verifyUntil=android.os.SystemClock.elapsedRealtime()+4000L
+        report(stage.name,"ENTERED")
+    }
     fun finish(code: String) {
+        report(if(draft==null) "NAVIGATION" else stage.name,code)
+        id=""
         navigationDraft=null
         val completed=draft
         draft = null

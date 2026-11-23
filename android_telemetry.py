@@ -234,7 +234,7 @@ def validate_degiro_ram(value, now):
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','degiroRam','runDelivery'}
+    optional={'pinProbe','detailTransfer','workflow','degiroRam','runDelivery','formTest'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -247,6 +247,15 @@ def validate_report(value, now=None):
     if value['lastEventAt'] is not None:
         event=timestamp(value['lastEventAt'])
         if event.year<2020 or (now-event).total_seconds() < -60:raise ValueError('Invalid event time')
+    if 'formTest' in value:
+        event=value['formTest']
+        if (not isinstance(event,dict) or set(event)!={'id','at','side','stage','code','click'} or
+                not isinstance(event['id'],str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',event['id']) or
+                event['side'] not in ('BUY','SELL') or event['click'] not in ('NONE','ATTEMPTED','ACCEPTED','REJECTED') or
+                event['stage'] not in 'NAVIGATION OPEN_FORM VERIFY_FORM ORDER_TYPE CHOOSE_STOP WRITE_STOP VERIFY_STOP WRITE_QUANTITY VERIFY_QUANTITY DONE'.split() or
+                event['code'] not in 'ACCEPTED ANSICHT_GESCHUETZT ANSICHT_GEWECHSELT ANSICHT_NICHT_LESBAR ANSICHT_UNVOLLSTAENDIG ANZAHL_EINGABE_NICHT_BESTAETIGT ANZAHL_FELD_NICHT_EINDEUTIG APP_WECHSEL ATTEMPTED DIENST_GESTOPPT ENTERED FELDAKTION_ABGELEHNT FENSTER_FEHLT ISIN_ODER_ANSICHT_NICHT_EINDEUTIG KAUFLIMIT_FEHLT KAUF_BUTTON_NICHT_EINDEUTIG KAUF_NICHT_BESTAETIGT ORDERMASKE_NICHT_ERKANNT ORDERTYP_DIALOG_NICHT_ERKANNT ORDERTYP_FEHLT ORDERTYP_UNKLAR PARALLELER_AUFTRAG PREISFELD_FEHLT PREIS_GEAENDERT PRODUKT_DETAIL_NICHT_ERKANNT PRODUKT_ISIN_NICHT_ERKANNT REJECTED SCREEN_LOCKED STARTED STOP_EINGABE_NICHT_BESTAETIGT STOP_FELD_NICHT_EINDEUTIG STOP_LOSS_NICHT_AUSGEWAEHLT STOP_LOSS_OPTION_FEHLT USER_STOP VERKAUFSFORM_NICHT_ERKANNT VERKAUF_BUTTON_NICHT_EINDEUTIG VERKAUF_NICHT_BESTAETIGT VORBEREITET ZEITLIMIT'.split() or
+                not -60 <= (at-timestamp(event['at'])).total_seconds() <= 86400):
+            raise ValueError('Invalid form test observation')
     if 'runDelivery' in value:
         delivery=value['runDelivery']
         if (not isinstance(delivery,dict) or

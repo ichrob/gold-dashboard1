@@ -195,6 +195,11 @@ internal object PhoneDiagnostics {
             .putString("lastEventAt",Instant.now().toString()).commit()
         queue(c)
     }
+    fun recordFormTest(c:Context,event:JSONObject) {
+        if(!enabled(c))return
+        prefs(c).edit().putString("formTest",event.toString()).apply()
+        queue(c)
+    }
     fun snapshot(c:Context):String {
         val p=prefs(c)
         val event=runCatching { JSONObject(MorningReadRun.pending(c) ?: "{}").optJSONArray("events")?.let { it.optJSONObject(it.length()-1) } }.getOrNull()
@@ -225,6 +230,12 @@ internal object PhoneDiagnostics {
             .also { report ->
                 // Strictly bounded aggregate only, sent under already opted-in
                 // technical diagnostics. Never attach screen text or product IDs.
+                p.getString("formTest",null)?.let { raw ->
+                    runCatching { JSONObject(raw) }.getOrNull()?.let { event ->
+                        if(System.currentTimeMillis()-Instant.parse(event.getString("at")).toEpochMilli() in 0..86400000)
+                            report.put("formTest",event)
+                    }
+                }
                 report.put("runDelivery",MorningReadRun.deliveryDiagnostic(c))
                 WorkflowHealth.diagnostic(c)?.let { report.put("workflow", it) }
                 ProductDetailDelivery.diagnostic(c)?.let { report.put("detailTransfer",it) }

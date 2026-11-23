@@ -14,6 +14,7 @@ class StopLossPrefillPolicyTest {
             StopLossPrefillPolicy.Node("Order platzieren",clickable=true),
             StopLossPrefillPolicy.Node("Kauf",clickable=true,selected=!selectedSell),
             StopLossPrefillPolicy.Node("Verkauf",clickable=true,selected=selectedSell),
+            StopLossPrefillPolicy.Node("Finanzrahmen"),
             StopLossPrefillPolicy.Node("Ordertyp"),
             StopLossPrefillPolicy.Node(type,clickable=true)
         )

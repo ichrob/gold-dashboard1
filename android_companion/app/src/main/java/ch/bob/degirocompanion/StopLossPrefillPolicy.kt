@@ -19,7 +19,7 @@ internal data class StopLossPrefillDraft(
 }
 
 internal object StopLossDraftCodec {
-    private val isinPattern = Regex("[A-Z]{2}[A-Z0-9]{10}")
+    private val isinPattern = Regex("[A-Z]{2}[A-Z0-9]{9}[0-9]")
     private val amountPattern = Regex("[0-9]{1,6}(?:\\.[0-9]{1,2})?")
     private const val MAX_AGE_MS = 5 * 60_000L
 
@@ -67,9 +67,9 @@ internal object StopLossPrefillPolicy {
     private fun base(f: Frame, draft: StopLossPrefillDraft) =
         f.app == "nl.degiro.trader" && f.nodes.size in 4..1200 &&
         f.nodes.none { it.password || secret.containsMatchIn(it.label) } &&
-        f.nodes.any { Regex("\\b[A-Z]{2}[A-Z0-9]{10}\\b").containsMatchIn(it.label.uppercase(Locale.ROOT)) &&
-            Regex("\\b[A-Z]{2}[A-Z0-9]{10}\\b").findAll(it.label.uppercase(Locale.ROOT)).all { m -> m.value == draft.isin } } &&
-        f.nodes.flatMap { Regex("\\b[A-Z]{2}[A-Z0-9]{10}\\b").findAll(it.label.uppercase(Locale.ROOT)).map { m -> m.value }.toList() }
+        f.nodes.any { Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").containsMatchIn(it.label.uppercase(Locale.ROOT)) &&
+            Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(it.label.uppercase(Locale.ROOT)).all { m -> m.value == draft.isin } } &&
+        f.nodes.flatMap { Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(it.label.uppercase(Locale.ROOT)).map { m -> m.value }.toList() }
             .distinct() == listOf(draft.isin)
 
     /** Associate an editable field with the unique nearest caption above it, in the same column. */

@@ -475,6 +475,7 @@ class ProductReadService : AccessibilityService() {
             GoldSearchRun.start()
             startBoundedGoldOrProductRead()
         }
+        StopLossPrefillSession.onReport={PhoneDiagnostics.recordFormTest(this,it)}
         StopLossPrefillSession.onArmed={handler.post { queueStopLossPrefill(550) }}
         DegiroReadOnlySession.onStart={handler.post {queueDegiroReadOnly(450)}}
         PhoneRemote.onStop={ code ->
@@ -710,7 +711,13 @@ class ProductReadService : AccessibilityService() {
                 })
                 val decision=StopLossPrefillPolicy.decide(StopLossPrefillSession.stage,frame,draft)
                 when(decision.kind) {
-                    StopLossPrefillPolicy.Kind.BLOCK -> StopLossPrefillSession.finish(decision.code)
+                    StopLossPrefillPolicy.Kind.BLOCK -> {
+                        if(StopLossPrefillSession.waitingForForm(now) &&
+                            decision.code in setOf("KAUF_NICHT_BESTAETIGT","VERKAUF_NICHT_BESTAETIGT",
+                                "ORDERMASKE_NICHT_ERKANNT","VERKAUFSFORM_NICHT_ERKANNT"))
+                            queueStopLossPrefill(350)
+                        else StopLossPrefillSession.finish(decision.code)
+                    }
                     StopLossPrefillPolicy.Kind.DONE -> {
                         StopLossPrefillSession.finish("VORBEREITET")
                         Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
@@ -729,10 +736,13 @@ class ProductReadService : AccessibilityService() {
                         }
                         // All UI actions are audited in a separate, exact allowlist.
                         // This reader retains its original, read-only action budget.
+                        val sideClick=StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.OPEN_FORM
+                        if(sideClick) StopLossPrefillSession.sideClick("ATTEMPTED")
                         val success=StopLossPrefillExecutor.execute(
                             target,frame.nodes[decision.index].label,decision,
                             StopLossPrefillSession.stage
                         )
+                        if(sideClick) StopLossPrefillSession.sideClick(if(success) "ACCEPTED" else "REJECTED")
                         if(!success) StopLossPrefillSession.finish("FELDAKTION_ABGELEHNT")
                         else { StopLossPrefillSession.move(decision.next);queueStopLossPrefill(600) }
                     }
@@ -819,11 +829,11 @@ class ProductReadService : AccessibilityService() {
         queueRead(400)
     }
     override fun onInterrupt() {
-        StopLossPrefillSession.onArmed=null; StopLossPrefillSession.finish("DIENST_GESTOPPT"); handler.removeCallbacks(stopLossPrefillTick); stopLossPrefillQueued=false
+        StopLossPrefillSession.onArmed=null; StopLossPrefillSession.finish("DIENST_GESTOPPT"); StopLossPrefillSession.onReport=null; handler.removeCallbacks(stopLossPrefillTick); stopLossPrefillQueued=false
         DegiroReadOnlySession.finish("DIENST_GESTOPPT");DegiroReadOnlySession.onStart=null;handler.removeCallbacks(degiroReadOnlyTick)
         BobTradeDimMode.stop("Android-Lesedienst unterbrochen."); LoginToReadHandoff.clear(); if(PinReadinessProbe.running) PinReadinessProbe.stop("Lesedienst unterbrochen. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.SERVICE_STOPPED); PhoneRemote.stop(this,"SERVICE_INTERRUPTED"); GoldSearchRun.stop("SERVICE_INTERRUPTED",Instant.now().toString()); MorningReadRun.stop(this,"SERVICE_INTERRUPTED"); ProductReadRequest.cancel(); handler.removeCallbacks(pendingRead); readQueued = false; ProductReadSession.clear() }
     override fun onDestroy() {
-        StopLossPrefillSession.onArmed=null; StopLossPrefillSession.finish("DIENST_GESTOPPT"); handler.removeCallbacks(stopLossPrefillTick); stopLossPrefillQueued=false
+        StopLossPrefillSession.onArmed=null; StopLossPrefillSession.finish("DIENST_GESTOPPT"); StopLossPrefillSession.onReport=null; handler.removeCallbacks(stopLossPrefillTick); stopLossPrefillQueued=false
         DegiroReadOnlySession.finish("DIENST_GESTOPPT");DegiroReadOnlySession.onStart=null;handler.removeCallbacks(degiroReadOnlyTick)
         BobTradeDimMode.stop("Android-Lesedienst beendet."); LoginToReadHandoff.clear(); if(PinReadinessProbe.running) PinReadinessProbe.stop("Lesedienst beendet. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.SERVICE_STOPPED);PinReadinessProbe.onStart=null;PinReadinessProbe.onLoginTouch=null;PinReadinessProbe.onDigitTouch=null;PinReadinessProbe.onDeleteTouch=null;PinReadinessProbe.onStop=null;PinReadinessProbe.onTimeout=null;handler.removeCallbacks(pinProbeTick); MorningListDelivery.onConfirmed=null;MorningListDelivery.onProvisionalResearch=null;MorningListDelivery.onFreshCaptureRequired=null;PhoneRemote.stop(this,"SERVICE_STOPPED");PhoneRemote.reader=null;PhoneRemote.onStop=null;
         GoldSearchRun.stop("SERVICE_INTERRUPTED",Instant.now().toString())
