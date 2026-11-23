@@ -24,7 +24,7 @@ def record(now, label="signal-a", net=-4.5, exit_source=None):
 def account(exits=0, event=None, *, start=START, epoch=0):
     return dict(exits=exits, archivedExits=0, startedAt=start,
                 priorEpochs=epoch, inconclusive=0,
-                recent=[event] if event else [])
+                recent=[copy.deepcopy(event)] if event else [])
 
 
 def state(now, exits=0, event=None):
