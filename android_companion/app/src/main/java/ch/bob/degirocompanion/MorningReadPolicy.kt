@@ -202,26 +202,32 @@ internal object MorningReadPolicy {
     }
     enum class DetailIssue { INPUT_OR_TARGET, MARKER_COUNT, LAUNCHER_LABEL, LAUNCHER_CHILD,
         PROTECTED_CONTENT, ORDER_FIELD, SECTION_MISSING, IDENTITY_CONTEXT }
+    private val detailActionLabel = Regex("(?iu)^(order platzieren|place order|order abschließen)$")
     fun detailLauncherIndex(nodes: List<Node>, target: String, anchored: Boolean = false, symbolProbe: Boolean = false, rejected: (DetailIssue) -> Unit = {}, explicitOwnerTarget: Boolean = false): Int? {
         fun reject(issue: DetailIssue): Int? { rejected(issue); return null }
         if(nodes.size>500 || !SeriesEvidence.validIsin(target) ||
             nodes.any { it.editable || it.containsInput || it.password || it.sensitive }) return reject(DetailIssue.INPUT_OR_TARGET)
         val values: (Node) -> List<String> = { listOf(it.text,it.description,it.hint) }
-        val marked=nodes.indices.filter { i -> values(nodes[i]).any(orderMarkers.first().second::containsMatchIn) }
-        val index=marked.singleOrNull() ?: return reject(DetailIssue.MARKER_COUNT)
-        val launcher=nodes[index]
-        val exact=Regex("(?iu)^(order platzieren|place order)$")
-        if(!canClick(launcher) || values(launcher).filter(String::isNotBlank).any { !exact.matches(normalized(it)) } ||
-            launcher.row.lines().filter(String::isNotBlank).any { !exact.matches(normalized(it)) }) return reject(DetailIssue.LAUNCHER_LABEL)
-        // No descendant may hide other controls or product content in the launcher.
+        val marked=nodes.indices.filter { i -> values(nodes[i]).any {
+            orderMarkers.first().second.containsMatchIn(it) || normalized(it).equals("Order abschließen",true)
+        } }
+        val index=marked.firstOrNull() ?: return reject(DetailIssue.MARKER_COUNT)
+        val labels=mutableSetOf<String>()
+        for (i in marked) {
+            val action=nodes[i]
+            val parts=(values(action) + action.row.lines()).filter(String::isNotBlank).map(::normalized)
+            val label=parts.map { it.lowercase() }.distinct().singleOrNull()
+            if(label==null || !detailActionLabel.matches(label) || !canClick(action)) return reject(DetailIssue.LAUNCHER_LABEL)
+            if(!labels.add(label)) return reject(DetailIssue.MARKER_COUNT)
+        }
         for(i in nodes.indices) {
             var cursor=nodes[i].parent;var steps=0
             while(cursor in nodes.indices && steps++<nodes.size) {
-                if(cursor==index) return reject(DetailIssue.LAUNCHER_CHILD)
+                if(cursor in marked) return reject(DetailIssue.LAUNCHER_CHILD)
                 cursor=nodes[cursor].parent
             }
         }
-        val cleaned=nodes.mapIndexed { i,n -> if(i==index) Node("") else n }
+        val cleaned=nodes.mapIndexed { i,n -> if(i in marked) Node("") else n }
         if(protection(cleaned)!=null) return reject(DetailIssue.PROTECTED_CONTENT)
         if(cleaned.any { n -> values(n).any { Regex("(?iu)order type|limit price|quantity").containsMatchIn(it) } }) return reject(DetailIssue.ORDER_FIELD)
         val seen=cleaned.flatMap { n -> values(n).flatMap { ids.findAll(it.uppercase()).map { m -> m.value }.toList() } }.toSet()
@@ -316,8 +322,7 @@ internal object MorningReadPolicy {
         if(detailLauncherIndex(nodes,target,anchored,symbolProbe)==null) return lines
         // A second traversal must not smuggle a compound order label past the
         // strict parser. Remove only the exact isolated launcher label.
-        val exact=Regex("(?iu)^(order platzieren|place order)$")
-        return lines.filterNot { exact.matches(normalized(it.text)) }
+        return lines.filterNot { detailActionLabel.matches(normalized(it.text)) }
     }
     /** A market navigation launcher is not an open order form. This exception
      * permits only opening an isolated, explicit product search on Markets;
