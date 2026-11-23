@@ -28,6 +28,7 @@ MAX_ARCHIVED_EPOCH_SUMMARIES = 8
 SOURCE_AUDIT_CADENCE_MS = 60000
 MAX_SOURCE_AUDIT_COUNT = 1000000
 EMA_MIN_COMPLETE_CASES_FOR_REVIEW = 30
+EMA_FORWARD_VALIDATION_VERSION = "ema-forward-review-v1"
 EMA_PAIRED_SAMPLE_LIMIT = 8
 PROFILES = {
     "early800": dict(initialEur=800.0, exposureCap=.35,
@@ -268,7 +269,6 @@ def _archived_unknown_risk(account):
     complete = (len(recent) == account.get("priorEpochs", 0)
                 and all(finite(v) and v >= 0 for v in observed))
     return sum(v for v in observed if finite(v) and v >= 0), complete
-
 
 
 def _observation_gap_evidence(position, price, now, valid):
@@ -677,17 +677,155 @@ def _advance_core(old, bundle, market, now):
     return state
 
 
+
+def _new_ema_forward_review(now, account, interrupted=False):
+    """Start evidence on the FIRST tick of this release, without backfilling."""
+    exits = account.get("exits", 0)
+    epoch = account.get("epoch", 1)
+    opening_balance=account.get("balanceEur")
+    return dict(version=EMA_FORWARD_VALIDATION_VERSION, startedAt=now,
+                baselineExits=exits if type(exits) is int and exits >= 0 else 0,
+                startEpoch=epoch if type(epoch) is int and epoch >= 1 else 1,
+                qualifiedClosedCases=0, excludedClosedCases=0,
+                qualifiedModelNetEur=0.0,
+                startBalanceEur=(opening_balance if positive(opening_balance)
+                                 else None),
+                interrupted=bool(interrupted), modelOnly=True,
+                realOrders=False, productProfitVerified=False)
+
+
+def _ema_forward_shape(raw):
+    return (isinstance(raw, dict) and
+            raw.get("version") == EMA_FORWARD_VALIDATION_VERSION
+            and positive(raw.get("startedAt"))
+            and all(type(raw.get(k)) is int and 0 <= raw[k] <= 1000000
+                    for k in ("baselineExits", "qualifiedClosedCases",
+                              "excludedClosedCases"))
+            and type(raw.get("startEpoch")) is int and raw["startEpoch"] >= 1
+            and positive(raw.get("startBalanceEur"))
+            and finite(raw.get("qualifiedModelNetEur"))
+            and abs(raw["qualifiedModelNetEur"]) <= 10000000
+            and type(raw.get("interrupted")) is bool
+            and raw.get("realOrders") is False
+            and raw.get("productProfitVerified") is False)
+
+
+def _ema_forward_exit_valid(event, started_at, account):
+    """Original, prospective CLOSED spot-proxy record; no guessed fills."""
+    if not isinstance(event, dict) or not isinstance(account, dict):
+        return False
+    if not (isinstance(event.get("signalKey"), str)
+            and bool(event["signalKey"])
+            and event.get("direction") in ("LONG", "SHORT")
+            and event.get("exitReason") in
+                ("stop-observed", "target-observed", "session-end-observed",
+                 "time-limit-observed", "no-progress-observed")
+            and event.get("spotProxyOnly") is True
+            and event.get("productProfitVerified") is False
+            and event.get("brokerFillVerified") is False
+            and all(positive(event.get(k))
+                    for k in ("entryAt", "exitAt", "entrySourceAt",
+                              "exitSourceAt"))
+            and event["entryAt"] > started_at
+            and event["entrySourceAt"] > started_at
+            and event["exitAt"] >= event["entryAt"]
+            and event["exitSourceAt"] > event["entrySourceAt"]
+            and event.get("exitAt") == account.get("lastExitAt")
+            and finite(event.get("modelNetEur"))
+            and finite(event.get("assumedRoundtripCostEur"))
+            and event["assumedRoundtripCostEur"] >= FIXED_ROUND_TRIP_COST_EUR):
+        return False
+    return True
+
+
+def _track_forward_ema_review(old, current, now):
+    """Only add audit metadata to a completed market transition.
+
+    No mutation of the input, strategy signals, allocation, stops or exits.
+    A legacy position closed during first activation is never counted.
+    """
+    if not isinstance(old, dict) or not isinstance(current, dict):
+        return current
+    if current.get("checkedAt") == old.get("checkedAt"):
+        return current
+    old_accounts = old.get("accounts") if isinstance(old.get("accounts"), dict) else {}
+    accounts = current.get("accounts") if isinstance(current.get("accounts"), dict) else {}
+    for name in NEW_EMA_COMPARISON_PROFILES:
+        a = accounts.get(name)
+        if not isinstance(a, dict):
+            continue
+        previous = old_accounts.get(name)
+        previous = previous if isinstance(previous, dict) else {}
+        prior = previous.get("emaForwardReview")
+        if not _ema_forward_shape(prior):
+            # Keep a corrupt formerly present tracker fail-closed.
+            a["emaForwardReview"] = _new_ema_forward_review(
+                now, a, interrupted="emaForwardReview" in previous)
+            continue
+        tracker = copy.deepcopy(prior)
+        a["emaForwardReview"] = tracker
+        if (a.get("epoch") != previous.get("epoch")
+                or type(a.get("inconclusive")) is not int
+                or type(previous.get("inconclusive")) is not int
+                or a["inconclusive"] > previous["inconclusive"]):
+            tracker["interrupted"] = True
+        before, after = previous.get("exits"), a.get("exits")
+        if type(before) is not int or type(after) is not int or after-before not in (0, 1):
+            tracker["interrupted"] = True
+            continue
+        if after == before:
+            continue
+        event = (a.get("recent") or [])[-1] if isinstance(a.get("recent"), list) and a.get("recent") else None
+        if _ema_forward_exit_valid(event, tracker["startedAt"], a):
+            tracker["qualifiedClosedCases"] += 1
+            tracker["qualifiedModelNetEur"] = round(
+                tracker["qualifiedModelNetEur"] + event["modelNetEur"], 4)
+        else:
+            tracker["excludedClosedCases"] += 1
+    return current
+
+
+def _ema_forward_report(account):
+    if not isinstance(account, dict):
+        return None
+    raw = account.get("emaForwardReview")
+    if not _ema_forward_shape(raw):
+        return None
+    completed = account.get("exits")
+    if (type(completed) is not int or completed < raw["baselineExits"]
+            or account.get("epoch") != raw["startEpoch"]
+            or raw["qualifiedClosedCases"] + raw["excludedClosedCases"] >
+               completed - raw["baselineExits"]):
+        return None
+    return dict(version=EMA_FORWARD_VALIDATION_VERSION,
+                startedAt=raw["startedAt"],
+                qualifiedClosedCases=raw["qualifiedClosedCases"],
+                excludedClosedCases=raw["excludedClosedCases"],
+                startBalanceEur=round(raw["startBalanceEur"],2),
+                qualifiedModelNetEur=round(raw["qualifiedModelNetEur"],2),
+                qualifiedModelReturnOnStartingBalancePct=round(
+                    100*raw["qualifiedModelNetEur"]/raw["startBalanceEur"],4),
+                interrupted=raw["interrupted"], readOnly=True,
+                legacyBackfilled=False, realOrders=False,
+                productProfitVerified=False)
+
+
 def advance(old, bundle, market, now):
-    """Model transition, gate counts and independent forward-only pairing."""
+    """Original model transition; independent audits may never block it."""
     modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
-    # An OPTIONAL study must never abort a cash/stop/position transaction.
-    # Keep any previously persisted evidence unchanged if pairing cannot run.
     try:
-        result = paired_cohort.advance(old, modeled, now)
-        result.pop("emaPairAuditError", None)
-        return result
+        modeled = paired_cohort.advance(old, modeled, now)
+        modeled.pop("emaPairAuditError", None)
     except Exception:
         modeled["emaPairAuditError"] = "optional-forward-pairing-unavailable"
+    try:
+        tracked = _track_forward_ema_review(old, modeled, now)
+        tracked.pop("emaForwardAuditError", None)
+        return tracked
+    except Exception:
+        # An optional research summary cannot cancel a model entry/exit or
+        # leak a traceback, broker field, account secret or source content.
+        modeled["emaForwardAuditError"] = "optional-forward-review-unavailable"
         return modeled
 
 
@@ -770,7 +908,6 @@ def last_completed_spot_proxy_exit(account):
                 productProfitVerified=False,brokerFillVerified=False)
 
 
-
 def _ema_opportunity_history_evidence(account):
     """Handle legacy first-epoch rows without inventing missing trade history.
 
@@ -801,6 +938,10 @@ def ema_distance_comparison(state):
                 historicalTradePairingVerified=False,
                 automaticallyChangeEntryPolicy=False,
                 requiredCompletedCasesPerArm=EMA_MIN_COMPLETE_CASES_FOR_REVIEW)
+    if (isinstance(state, dict) and
+            state.get("emaForwardAuditError") == "optional-forward-review-unavailable"):
+        return dict(base, status="unavailable-forward-audit-error",
+                    reasonCodes=["optional-forward-review-unavailable"])
     accounts = state.get("accounts") if isinstance(state, dict) else None
     if not isinstance(accounts, dict):
         return dict(base, reasonCodes=["paper-state-unavailable"])
@@ -831,6 +972,17 @@ def ema_distance_comparison(state):
     minimum_exits = all(type(a.get("exits")) is int and
                         a["exits"] >= EMA_MIN_COMPLETE_CASES_FOR_REVIEW
                         for a in arms)
+    forward = [_ema_forward_report(a) for a in arms]
+    forward_present = all(isinstance(f, dict) for f in forward)
+    forward_starts_match = (forward_present and len({
+        f["startedAt"] for f in forward}) == 1)
+    forward_uninterrupted = (forward_present and all(
+        f["interrupted"] is False for f in forward))
+    forward_complete = (forward_present and all(
+        f["qualifiedClosedCases"] >= EMA_MIN_COMPLETE_CASES_FOR_REVIEW
+        for f in forward))
+    same_forward_capital = (forward_present and len({
+        f["startBalanceEur"] for f in forward}) == 1)
     # Compare only the current open positions. Identical entry tuples do NOT
     # imply historical pairing or make an unpriced product return executable.
     positions = [a.get("position") for a in arms]
@@ -849,10 +1001,13 @@ def ema_distance_comparison(state):
     reasons = []
     if not same_start: reasons.append("different-or-missing-start-times")
     if not same_capital: reasons.append("different-initial-capital")
-    if not no_reset: reasons.append("unpaired-epochs-after-observation-gap")
-    if not no_gaps: reasons.append("unresolved-original-observations")
-    if not histories_complete: reasons.append("incomplete-opportunity-history")
     if not minimum_exits: reasons.append("insufficient-closed-paper-cases")
+    if not forward_present: reasons.append("forward-validation-not-started")
+    elif not forward_starts_match: reasons.append("different-forward-validation-starts")
+    if forward_present and not forward_uninterrupted:
+        reasons.append("forward-validation-interrupted")
+    if forward_present and not forward_complete:
+        reasons.append("insufficient-prospective-closed-cases")
     if not internally_consistent_counts:
         reasons.append("inconsistent-paper-trade-counts")
     if not same_current_entry:
@@ -875,6 +1030,7 @@ def ema_distance_comparison(state):
             emaRejectedChecks=a.get("emaRejectedChecks"),
             emaRejectedChecksAreNotUniqueSignals=True,
             hasOpenPosition=bool(a.get("position")),
+            forwardReview=_ema_forward_report(a),
             lastCompletedSpotProxyExit=last_completed_spot_proxy_exit(a),
             closedModelNetEur=(round(balance-capital, 2)
                                if can_value else None),
@@ -886,9 +1042,19 @@ def ema_distance_comparison(state):
             continuousReturnAcrossEpochsVerified=False if not no_reset
                                                     else can_value,
             productProfitVerified=False, brokerFillVerified=False))
-    review_ready=(same_start and same_capital and no_reset and no_gaps
-                  and histories_complete and internally_consistent_counts
-                  and minimum_exits)
+    # Legacy opportunity counts may remain permanently incomplete after an
+    # older schema migration. They stay a visible caveat, but only NEW,
+    # original-spot closed cases can qualify this descriptive review.
+    review_ready=(same_start and same_capital
+                  and internally_consistent_counts and minimum_exits
+                  and forward_starts_match and forward_uninterrupted
+                  and forward_complete)
+    legacy_caveats = (
+        ([] if histories_complete else ["incomplete-legacy-opportunity-history"])
+        + ([] if no_reset else ["legacy-epoch-restart"])
+        + ([] if no_gaps else ["preexisting-unresolved-observations"])
+        + ([] if not forward_present or same_forward_capital else
+           ["different-forward-start-balances"]))
     return dict(base, status=("descriptive-review-required" if review_ready
                               else "collecting"),
                 commonStartAt=starts[0] if same_start else None,
@@ -896,13 +1062,23 @@ def ema_distance_comparison(state):
                 equalInitialCapitalVerified=bool(same_capital),
                 continuousForwardEpochs=bool(no_reset),
                 allOriginalObservationOutcomesKnown=bool(no_gaps),
+                legacyOpportunityHistoryComplete=bool(histories_complete),
+                legacyHistoryCaveats=legacy_caveats,
+                sameForwardStartingBalance=bool(same_forward_capital),
+                prospectiveValidationStartAt=(forward[0]["startedAt"]
+                    if forward_starts_match else None),
+                prospectiveValidationComplete=bool(forward_complete and
+                    forward_uninterrupted and forward_starts_match),
                 currentOpenEntryMatched=bool(same_current_entry),
                 currentOpenEntryApplicable=bool(valid_open),
                 descriptiveReviewReady=bool(review_ready),
                 reasonCodes=reasons+list(reason_common), accounts=summaries,
-                note=("Only model-only costs and spot-proxy values. A shared "
-                      "current open trade is not a verified causal or historical "
-                      "paired comparison. No automatic strategy selection."))
+                note=("Only ORIGINAL new spot-proxy exits after the next "
+                      "deployment count toward descriptive review. Older "
+                      "unpriced gap epochs and unequal forward-start balances "
+                      "remain visible, not silently combined into one return. "
+                      "No verified issuer product result or causal winner; "
+                      "no automatic strategy selection."))
 
 
 def init(conn):
