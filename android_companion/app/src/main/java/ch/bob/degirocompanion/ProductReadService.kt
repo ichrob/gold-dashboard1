@@ -788,8 +788,11 @@ class ProductReadService : AccessibilityService() {
         val path=android.graphics.Path().apply { moveTo(x.toFloat(),y.toFloat()) }
         val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
             android.accessibilityservice.GestureDescription.StrokeDescription(path,0,60)).build()
-        return dispatchGesture(gesture,null,null)
+        return sendVerifiedTap(gesture,null)
     }
+
+    private fun sendVerifiedTap(gesture:android.accessibilityservice.GestureDescription,callback:GestureResultCallback?):Boolean =
+        dispatchGesture(gesture,callback,handler)
 
     private fun queueStopLossPrefill(delay: Long) {
         if(!stopLossPrefillQueued && StopLossPrefillSession.active(SystemClock.elapsedRealtime())) {
@@ -1835,7 +1838,7 @@ class ProductReadService : AccessibilityService() {
             val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
                 android.accessibilityservice.GestureDescription.StrokeDescription(path,0,60)).build()
             lastNavigation=SystemClock.elapsedRealtime()
-            val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
+            val accepted=sendVerifiedTap(gesture,object: GestureResultCallback() {
                 override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
                     ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_TAP_COMPLETED)
                     if(ProductReadRequest.active(SystemClock.elapsedRealtime())) queueRead(400)
@@ -1843,7 +1846,7 @@ class ProductReadService : AccessibilityService() {
                 override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
                     ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_TAP_CANCELLED)
                 }
-            },handler)
+            })
             if(accepted) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_TAP_SENT)
             return accepted
         } finally { live.forEach { it.recycle() };root.recycle() }
