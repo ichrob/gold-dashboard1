@@ -84,6 +84,25 @@ class StopLossPrefillPolicyTest {
         assertEquals(StopLossPrefillPolicy.Kind.BLOCK,p.decide(StopLossPrefillPolicy.Stage.ORDER_TYPE,passwordFrame,draft).kind)
         assertEquals(StopLossPrefillPolicy.Kind.BLOCK,p.decide(StopLossPrefillPolicy.Stage.ORDER_TYPE,frame().copy(app="com.example.other"),draft).kind)
     }
+    @Test fun wholeEuroReadbackRemainsValidThroughQuantityVerification() {
+        val plan=draft.copy(stopCents=100,buyLimit=true,quantity=1)
+        fun decision(price:String,stage:StopLossPrefillPolicy.Stage):StopLossPrefillPolicy.Kind {
+            val f=frame(selectedSell=false,type="Stop Loss",stop=price,quantity="1")
+            val buy=f.copy(nodes=f.nodes.map { when(it.label) {
+                "Stop Loss" -> it.copy(label="Limit")
+                "Stop (€)" -> it.copy(label="Limit (€)")
+                else -> it
+            } })
+            return StopLossPrefillPolicy.decide(stage,buy,plan).kind
+        }
+        for(price in listOf("1","1,0","€ 1,00","1.00")) {
+            assertEquals(StopLossPrefillPolicy.Kind.ADVANCE,decision(price,StopLossPrefillPolicy.Stage.VERIFY_STOP))
+            assertEquals(StopLossPrefillPolicy.Kind.WRITE,decision(price,StopLossPrefillPolicy.Stage.WRITE_QUANTITY))
+            assertEquals(StopLossPrefillPolicy.Kind.DONE,decision(price,StopLossPrefillPolicy.Stage.VERIFY_QUANTITY))
+        }
+        for(price in listOf("","0","1,01","100","1.000","1 CHF"))
+            assertEquals(StopLossPrefillPolicy.Kind.BLOCK,decision(price,StopLossPrefillPolicy.Stage.VERIFY_STOP))
+    }
     @Test fun orderTypeAndFieldsOnly() {
         val p=StopLossPrefillPolicy
         assertEquals(StopLossPrefillPolicy.Kind.CLICK,p.decide(StopLossPrefillPolicy.Stage.ORDER_TYPE,frame(),draft).kind)

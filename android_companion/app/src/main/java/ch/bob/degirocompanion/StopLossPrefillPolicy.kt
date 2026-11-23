@@ -91,6 +91,15 @@ internal object StopLossPrefillPolicy {
     private fun visibleNumber(text: String): String =
         text.replace("€","").replace("\u00a0","").replace(" ","").replace(",",".").trim()
 
+    private fun matchesPrice(text:String, expectedCents:Long):Boolean {
+        val amount=text.trim().removePrefix("€").removeSuffix("€").trim()
+        if(!Regex("[0-9]{1,12}([,.][0-9]{1,2})?").matches(amount))return false
+        val decimal=amount.replace(',','.')
+        val euros=decimal.substringBefore('.').toLong()
+        val cents=decimal.substringAfter('.', "").padEnd(2,'0').toLong()
+        return euros*100+cents==expectedCents
+    }
+
     fun decide(stage: Stage, f: Frame, draft: StopLossPrefillDraft): Decision {
         fun block(code: String) = Decision(Kind.BLOCK, code = code)
         val side=if(draft.buyLimit) "KAUF" else "VERKAUF"
@@ -154,15 +163,14 @@ internal object StopLossPrefillPolicy {
                     val index = inputFor(f,priceLabel)
                         ?: return block("STOP_FELD_NICHT_EINDEUTIG")
                     if(stage==Stage.WRITE_STOP) Decision(Kind.WRITE,index,draft.stopText,Stage.VERIFY_STOP)
-                    else if (visibleNumber(f.nodes[index].input) ==
-                        visibleNumber(draft.stopText)) Decision(Kind.ADVANCE,next=Stage.WRITE_QUANTITY)
+                    else if (matchesPrice(f.nodes[index].input,draft.stopCents)) Decision(Kind.ADVANCE,next=Stage.WRITE_QUANTITY)
                     else block("STOP_EINGABE_NICHT_BESTAETIGT")
                 }
             }
             Stage.WRITE_QUANTITY, Stage.VERIFY_QUANTITY -> {
                 val priceIndex=inputFor(f,priceLabel) ?: return block("PREISFELD_FEHLT")
                 if(!has(f,if(draft.buyLimit) "Limit" else "Stop Loss") ||
-                    visibleNumber(f.nodes[priceIndex].input)!=visibleNumber(draft.stopText))
+                    !matchesPrice(f.nodes[priceIndex].input,draft.stopCents))
                     return block("PREIS_GEAENDERT")
                 val index=inputFor(f,Regex("(anzahl|stückzahl|stueckzahl)"))
                     ?: return block("ANZAHL_FELD_NICHT_EINDEUTIG")
