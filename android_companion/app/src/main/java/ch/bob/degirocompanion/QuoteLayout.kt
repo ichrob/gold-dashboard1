@@ -88,6 +88,27 @@ internal object QuoteLayout {
         return agreed
     }
 
+    /** The account banner sits above the product title. Read the separate price/change
+     * row only between a single product title and its overview tab. */
+    fun productHeader(lines: List<Line>): String? {
+        val title = lines.singleOrNull {
+            Regex("""(?iu)\bGold\b.*\b(?:Turbo|Knock[ -]?Out|Mini[ -]?Future|Unlimited)\b""").containsMatchIn(it.text)
+        } ?: return null
+        val overview = lines.filter { it.top >= title.bottom && it.text.trim().equals("Übersicht", true) }
+            .minByOrNull { it.top } ?: return null
+        val region = lines.filter { it.top >= title.bottom && it.bottom <= overview.top }
+        val number = """[+−-]?\d{1,7}(?:[.,]\d{1,5})?"""
+        val rowPattern = Regex("""(?iu)^(CHF|EUR|€)\s*(\d{1,7}[.,]\d{1,5})\s+($number)\s*\(\s*($number)\s*%\s*\)$""")
+        val rows = region.filter { Regex("""(?iu)^(CHF|EUR|€)""").containsMatchIn(it.text.trim()) }.mapNotNull { start ->
+            val row = region.filter { it === start || it.left >= start.right && abs(it.centerY-start.centerY) <= max(8,start.height/2) }
+                .sortedBy { it.left }.joinToString(" ") { it.text.trim() }
+            val match = rowPattern.matchEntire(row) ?: return@mapNotNull null
+            val (unit,price,change,percent) = match.destructured
+            "$unit $price $change ($percent%)"
+        }
+        return rows.distinct().singleOrNull()
+    }
+
     fun extract(lines: List<Line>): Map<String, String> {
         if (lines.isEmpty()) return emptyMap()
         val results = linkedMapOf<String, String>()
