@@ -512,7 +512,7 @@ function ensurePanel(){
  panel.id='bobManualTop3';
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
- panel.innerHTML='<h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
+ panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
   '<p class="small">Bob verwendet exakt die bestehende LONG-/SHORT-Auswahl. Kein GO, keine Order und kein Klick auf DEGIRO. Aktualisierung mit Bobs bestehender Marktprüfung (im Handelsfenster etwa 30 Sek.); Quellenzeiten bestimmen die Gültigkeit, nicht das Neuladen der Anzeige.</p>'+
   '<div class="grid">'+
    '<div><label for="bobManualBudget">Maximaler Einsatz (CHF)</label><input id="bobManualBudget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="selbst festlegen"></div>'+
@@ -555,7 +555,7 @@ function ensurePanel(){
   '<p class="small">Ein Nutzer-Abgleich ist keine Broker-API-Prüfung und keine Orderannahme. Der Stopp bleibt ein Gold-basiertes <b>Modell</b>, kein sichtbarer DEGIRO-Verkaufsstopp. Nach einem tatsächlichen Kauf muss die echte Ausführung separat bestätigt werden.</p>'+
   '</details>'+
   '<p class="small">Preisfolge: Originalquelle → Ersatzquelle → Berechnung. Die Berechnung ist kein verbindliches DEGIRO-Limit. Ein Schutzstopp ist eine getrennte VERKAUF-Order nach tatsächlichem Kauf; Stop- und KO-Gaps können höhere Verluste verursachen. Stückzahlen sind Planwerte, keine Brokerbestätigung.</p>';
- anchor.insertAdjacentElement('afterend',panel);
+ anchor.insertAdjacentElement('beforebegin',panel);
  for(const [id,key] of [['bobManualBudget','budgetCHF'],['bobManualRisk','riskCHF'],['bobManualFees','feesCHF']]){
   const input=panel.querySelector('#'+id);
   input.value=session[key];
@@ -707,6 +707,7 @@ function renderFrom(snapshot){
  const planByIsin=new Map();
  const handsetComparisons=[];
  let testStart="";
+ const testReasons=[];
  const offers=selected.map((candidate,i)=>{
   const product=(products||[]).find(p=>p.isin===candidate.isin);
   const currency=product?.quote?.metadata?.currency||product?.quote?.currency;
@@ -739,6 +740,9 @@ function renderFrom(snapshot){
     button('Verkauf-Stop testen','BOB-STOP/1',(Math.floor(plan.stop*100+1e-8)/100).toFixed(2))+
     ' · '+escape(candidate.isin)+'</p>';
   }
+  if(!testStart) testReasons.push(candidate.isin+' · '+(plan.available?
+   (plan.currency!=='EUR'?'Der Eingabetest unterstützt EUR-Produkte.':!orderCopy?'Für diese Kursquelle ist kein Formentwurf verfügbar.':'Preis oder Stückzahl liegt außerhalb des Testformats.'):
+   plan.reason));
   const sourceLine=selectedQuote?.label||'Keine aktuelle belegte Quelle';
   const calculationNote=selectedQuote?.calculated?
    '<div class="small" style="color:#92400e"><b>Berechnet – NICHT als DEGIRO-Kaufpreis übernehmen.</b> Stückzahl und Stopp sind nur ein rechnerisches Szenario; keine Kopierfreigabe.</div>':'';
@@ -767,7 +771,12 @@ function renderFrom(snapshot){
  status.textContent=selected.length?
   'Richtung '+side+' · '+selected.length+' Ranking-Produkte · geprüft '+new Date(now).toLocaleTimeString('de-CH',{timeZone:'Europe/Zurich'})+' · keine DEGIRO-Ausführungszusage':
   'ABWARTEN · keine aktuellen freigegebenen Ranking-Produkte, daher keine Kauf-/Stop-/Stückzahlwerte.';
- const output=offers.length?testStart+offers.join(''):'<p class="small">Keine drei Kandidaten erzwingen. Erst bestätigtes Markt- und Produktsignal abwarten.</p>';
+ const unavailable='<button type="button" disabled>Kauf-Eingabe testen</button> <button type="button" disabled>Verkauf-Stop testen</button><p role="status">'+
+  escape(testReasons.join(' · ') || flow?.gateReasons?.join(' · ') || 'Bob wartet auf ein bestätigtes Markt- und Produktsignal.')+'</p>';
+ const testHtml=testStart||unavailable;
+ const controls=panel.querySelector('[data-form-test-controls]');
+ if(controls.innerHTML!==testHtml)controls.innerHTML=testHtml;
+ const output=offers.join('');
  if(rows._html!==output){rows.innerHTML=output;rows._html=output;}
  panel.querySelector('[data-handset-run-summary]').textContent=handsetRunSummary(root.BobProductAuditReport,handsetComparisons,now);
  renderBrokerComparison(panel,selected,planByIsin,now);
