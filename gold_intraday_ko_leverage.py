@@ -57,7 +57,14 @@ def _safe(item, market, cash):
                  guard["protectiveDistancePct"]+MIN_KO_GUARD_SURPLUS_PCT):
         return False
     sign = 1 if market["direction"] == "LONG" else -1
-    if (not 0 <= abs(plan["entry"]-spot) <= .01
+    # The paper evaluator may refresh a genuine spot quote after computing a
+    # confirmed entry plan. A hard one-cent limit discarded otherwise valid
+    # opportunities. Permit only a *small*, ATR/stop-bounded drift, never a
+    # late/chased move; all independent KO, timing, issuer and budget guards stay.
+    stop_distance = abs(spot-plan["stop"])
+    entry_drift_cap = (max(.01, min(.25, .1*atr, .05*stop_distance))
+                       if cohorts.positive(atr) else .01)
+    if (abs(plan["entry"]-spot) > entry_drift_cap
             or sign*(spot-plan["stop"]) <= 0
             or sign*(plan["target"]-spot) <= 0
             or sign*(plan["stop"]-guard["barrierUsd"]) <=
