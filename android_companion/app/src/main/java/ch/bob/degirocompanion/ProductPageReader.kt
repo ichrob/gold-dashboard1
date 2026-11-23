@@ -9,6 +9,7 @@ internal class ProductPageReader {
     private var rejectedForward = 0
     private var rejectedBackward = 0
     private var layoutWaits = 0
+    private var seekLayoutWaits = 0
     private var seekSteps = 0
     private var seekWindow: Int? = null
     private var seekingSymbol: String? = null
@@ -26,7 +27,7 @@ internal class ProductPageReader {
     private var candidate: ProductScreenEvidence.Result? = null
     val anchored get() = isin != null
     fun sameWindow(windowId: Int): Boolean = (anchored && window == windowId) || (seekingSymbol != null && seekWindow == windowId)
-    fun reset() { verifiedProbeSymbol = null; collectingHeader = false; readBackward = false; seekingSymbol = null; seekingParameters = emptyMap(); rejectedForward = 0; rejectedBackward = 0; layoutWaits = 0; seekSteps = 0; seekWindow = null; isin = null; window = null; returning = false; forward = 0; backward = 0; returnSurfaceWaits = 0; candidate = null; anchorParameters = emptyMap() }
+    fun reset() { seekLayoutWaits = 0; verifiedProbeSymbol = null; collectingHeader = false; readBackward = false; seekingSymbol = null; seekingParameters = emptyMap(); rejectedForward = 0; rejectedBackward = 0; layoutWaits = 0; seekSteps = 0; seekWindow = null; isin = null; window = null; returning = false; forward = 0; backward = 0; returnSurfaceWaits = 0; candidate = null; anchorParameters = emptyMap() }
     private fun stop(message: String, cause: Cause, reason: ProductScreenEvidence.Reason = ProductScreenEvidence.Reason.NONE): Step {
         reset(); return Step(Move.ABORT, ProductScreenEvidence.Result(message = message, reason = reason), cause)
     }
@@ -172,7 +173,7 @@ internal class ProductPageReader {
                 val symbol = ProductSymbolMemory.detailSymbol(lines.map { it.text })
                 if (seekingSymbol == null && symbol != null) {
                     seekingSymbol = symbol; seekWindow = windowId
-                    seekingParameters = QuoteLayout.productParameters(lines)
+                    seekingParameters = scopedParameters(lines)
                 }
                 if (seekingSymbol != null) {
                     // A verified product-symbol header with explicit product
@@ -181,6 +182,9 @@ internal class ProductPageReader {
                     // A symbol alone still gets only four steps. Neither case
                     // substitutes the requested ISIN or publishes a draft.
                     val limit = if (seekingParameters.isNotEmpty()) 6 else 4
+                    if (!canForward && seekSteps < limit && !MorningReadPolicy.detailFooter(lines.map { it.text }) && ++seekLayoutWaits <= 3)
+                        return Step(Move.NONE, direct, Cause.WAIT_SCROLL_LAYOUT)
+                    if (canForward) seekLayoutWaits = 0
                     if (!canForward || seekSteps >= limit || MorningReadPolicy.detailFooter(lines.map { it.text }))
                         return stop("ISIN nach begrenzter Produktsuche nicht gefunden. Nichts übernommen.", Cause.SEEK_LIMIT)
                     seekSteps++
