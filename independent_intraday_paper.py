@@ -270,6 +270,39 @@ def _archived_unknown_risk(account):
     return sum(v for v in observed if finite(v) and v >= 0), complete
 
 
+
+def _observation_gap_evidence(position, price, now, valid):
+    """Bounded clocks at the *original* point a paper outcome becomes unknown.
+
+    A gap can result from worker observation timing, original spot-source
+    timing or both. Never infer a stop fill inside the interval.
+    """
+    observed_at = position.get("lastObservedAt")
+    original_at = position.get("lastSourceAt")
+    source_at = price.get("at") if valid and isinstance(price, dict) else None
+    worker_gap = (now-observed_at
+                  if finite(now) and finite(observed_at) else None)
+    original_gap = (source_at-original_at
+                    if finite(source_at) and finite(original_at) else None)
+    reasons = []
+    if finite(worker_gap) and worker_gap > 90000:
+        reasons.append("worker-observation-gap-over-90s")
+    if valid and finite(original_gap) and original_gap > 90000:
+        reasons.append("original-spot-clock-gap-over-90s")
+    if not valid:
+        reasons.append("original-spot-not-fresh-or-unverified")
+    if not reasons:
+        reasons.append("gap-evidence-insufficient")
+    return dict(checkedAt=now, previousWorkerAt=observed_at,
+                previousOriginalSpotAt=original_at,
+                nextOriginalSpotAt=source_at if valid else None,
+                workerObservationGapMs=worker_gap,
+                originalSpotSourceGapMs=original_gap,
+                originalSpotVerified=bool(valid),
+                causeCodes=reasons, outcomeVerified=False,
+                reconstructedExit=False, brokerFillVerified=False)
+
+
 def _restart_independent_epoch(state, name, now, day):
     """Quarantine unknown P/L; fresh capital means a NEW independent study epoch.
 
@@ -289,6 +322,8 @@ def _restart_independent_epoch(state, name, now, day):
                    reason="unresolved-observation-gap",
                    unknownPositionEnteredAt=p.get("enteredAt"),
                    unknownCapitalAtRiskEur=round(p["allocatedEur"], 4),
+                   gapObservation=(p.get("gapObservation") if
+                                   isinstance(p.get("gapObservation"),dict) else None),
                    knownClosedModelNetEur=closed_net, entries=old["entries"],
                    exits=old["exits"], wins=old["wins"], losses=old["losses"],
                    inconclusive=old["inconclusive"],
@@ -496,6 +531,8 @@ def _advance_core(old, bundle, market, now):
                     valid and (now-p["lastObservedAt"]>90000 or
                     price["at"]-p["lastSourceAt"]>90000)):
                 p["unresolved"]=True
+                p["gapObservation"]=_observation_gap_evidence(
+                    p, price, now, valid)
                 a["inconclusive"]+=1
                 a["markedEquityEur"]=None
                 a["lastWait"]="unresolved-observation-gap"
@@ -1122,6 +1159,10 @@ def report(conn):
             capitalResetIsNewIndependentPaperEpoch=a.get("priorEpochs",0)>0,
             acrossEpochReturnVerified=a.get("priorEpochs",0)==0,
             unresolvedPosition=bool((a["position"] or {}).get("unresolved")),
+            currentUnresolvedGapObservation=(
+                (a["position"] or {}).get("gapObservation")
+                if (a["position"] or {}).get("unresolved") is True
+                else None),
             lastWait=a["lastWait"],lastObservedAt=a["lastObservedAt"],
             minuteQualityGateCurrentlyFailed=a["lastWait"] in
                 ("minute-evidence-invalid","minute-history-gap",

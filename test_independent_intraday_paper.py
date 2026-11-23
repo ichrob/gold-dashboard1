@@ -826,5 +826,71 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertFalse(missing["descriptiveReviewReady"])
 
 
+    def test_inconclusive_gap_preserves_both_original_clocks_in_archive(self):
+        bundle,market=fixture("LONG")
+        entered=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
+        missing=paper.advance(entered,next_spot(bundle,NOW+99000,
+                    bundle["spots"]["xaus"]+20.),market,NOW+100000)
+        arm=missing["accounts"]["ema_fixedpct1000"]
+        ev=arm["position"]["gapObservation"]
+        self.assertTrue(arm["position"]["unresolved"])
+        self.assertEqual(ev["workerObservationGapMs"],100000)
+        self.assertEqual(ev["originalSpotSourceGapMs"],99000)
+        self.assertEqual(ev["causeCodes"],[
+            "worker-observation-gap-over-90s",
+            "original-spot-clock-gap-over-90s"])
+        self.assertFalse(ev["outcomeVerified"])
+        self.assertFalse(ev["reconstructedExit"])
+        recovered=paper.advance(missing,next_spot(bundle,NOW+110000,
+                  bundle["spots"]["xaus"]+20.),market,NOW+111000)
+        archived=recovered["accounts"]["ema_fixedpct1000"]["archivedRecent"][-1]
+        self.assertEqual(archived["gapObservation"],ev)
+        self.assertFalse(archived["outcomeVerified"])
+        self.assertEqual(recovered["accounts"]["ema_fixedpct1000"]["exits"],0)
+        self.assertEqual(recovered["accounts"]["ema_fixedpct1000"]["balanceEur"],1000)
+
+    def test_original_spot_gap_classified_without_worker_delay(self):
+        bundle,market=fixture("LONG")
+        entered=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
+        a=entered["accounts"]["ema_fixedpct1000"]
+        self.assertIsNotNone(a["position"])
+        # A synthetic intermediate heartbeat: worker is on time but the
+        # original source observation itself has a 99-second hole.
+        a["position"]["lastObservedAt"]=NOW+60000
+        changed=paper.advance(entered,next_spot(bundle,NOW+99000,
+                   bundle["spots"]["xaus"]+.1),market,NOW+100000)
+        arm=changed["accounts"]["ema_fixedpct1000"]
+        evidence=arm["position"]["gapObservation"]
+        self.assertEqual(evidence["workerObservationGapMs"],40000)
+        self.assertEqual(evidence["originalSpotSourceGapMs"],99000)
+        self.assertEqual(evidence["causeCodes"],
+                         ["original-spot-clock-gap-over-90s"])
+        self.assertEqual(arm["exits"],0)
+        self.assertTrue(arm["position"]["unresolved"])
+
+    def test_invalid_spot_gap_records_no_fabricated_price(self):
+        bundle,market=fixture("LONG")
+        entered=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
+        invalid=copy.deepcopy(bundle)
+        invalid["spots"]["spot_price_as_of"]=datetime.fromtimestamp(
+            (NOW-120000)/1000,timezone.utc).isoformat()
+        changed=paper.advance(entered,invalid,market,NOW+100000)
+        arm=changed["accounts"]["ema_fixedpct1000"]
+        ev=arm["position"]["gapObservation"]
+        self.assertIn("original-spot-not-fresh-or-unverified",ev["causeCodes"])
+        self.assertIsNone(ev["nextOriginalSpotAt"])
+        self.assertIsNone(ev["originalSpotSourceGapMs"])
+        self.assertEqual(arm["exits"],0)
+        self.assertEqual(arm["balanceEur"],1000)
+        class Conn:
+            def execute(self,*args): return self
+            def fetchone(self):return (changed,)
+        report=paper.report(Conn())
+        row=next(x for x in report["accounts"]
+                 if x["profile"]=="ema_fixedpct1000")
+        self.assertEqual(row["currentUnresolvedGapObservation"],ev)
+        self.assertFalse(row["brokerFillVerified"])
+
+
 if __name__=="__main__":
     unittest.main()
