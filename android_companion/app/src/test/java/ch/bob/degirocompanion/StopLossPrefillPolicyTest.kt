@@ -43,6 +43,19 @@ class StopLossPrefillPolicyTest {
         val allowed=p.decide(StopLossPrefillPolicy.Stage.OPEN_FORM,detail,draft)
         assertEquals(StopLossPrefillPolicy.Kind.CLICK,allowed.kind)
         assertEquals("VERKAUF",detail.nodes[allowed.index].label)
+        val buy=draft.copy(buyLimit=true)
+        val opening=p.decide(StopLossPrefillPolicy.Stage.OPEN_FORM,detail,buy)
+        assertEquals("KAUF",detail.nodes[opening.index].label)
+        val sellFrame=frame(selectedSell=false,type="Stop Loss",stop="26,90",quantity="3")
+        val buyFrame=sellFrame.copy(nodes=sellFrame.nodes.map {
+            when(it.label) {
+                "Stop Loss" -> it.copy(label="Limit")
+                "Stop (€)" -> it.copy(label="Limit (€)")
+                else -> it
+            }
+        })
+        assertEquals(StopLossPrefillPolicy.Kind.DONE,p.decide(StopLossPrefillPolicy.Stage.VERIFY_QUANTITY,buyFrame,buy).kind)
+        assertEquals(StopLossPrefillPolicy.Kind.BLOCK,p.decide(StopLossPrefillPolicy.Stage.VERIFY_QUANTITY,sellFrame,buy).kind)
         assertEquals(StopLossPrefillPolicy.Stage.VERIFY_FORM,allowed.next)
         assertEquals(StopLossPrefillPolicy.Kind.ADVANCE,p.decide(StopLossPrefillPolicy.Stage.OPEN_FORM,frame(),draft).kind)
         assertEquals(StopLossPrefillPolicy.Kind.ADVANCE,p.decide(StopLossPrefillPolicy.Stage.VERIFY_FORM,frame(),draft).kind)

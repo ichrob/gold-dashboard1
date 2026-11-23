@@ -12,7 +12,8 @@ internal data class StopLossPrefillDraft(
     val isin: String,
     val quantity: Int,
     val stopCents: Long,
-    val preparedAtMs: Long
+    val preparedAtMs: Long,
+    val buyLimit: Boolean = false
 ) {
     val stopText: String get() = "%d,%02d".format(Locale.ROOT, stopCents / 100, stopCents % 100)
 }
@@ -22,9 +23,9 @@ internal object StopLossDraftCodec {
     private val amountPattern = Regex("[0-9]{1,6}(?:\\.[0-9]{1,2})?")
     private const val MAX_AGE_MS = 5 * 60_000L
 
-    fun parse(raw: String, nowMs: Long): StopLossPrefillDraft? {
+    fun parse(raw: String, nowMs: Long, allowBuyTest: Boolean = false): StopLossPrefillDraft? {
         val parts = raw.trim().split('|')
-        if (parts.size != 6 || parts[0] != "BOB-STOP/1" || parts[2] != "EUR" ||
+        if (parts.size != 6 || (parts[0] != "BOB-STOP/1" && !(allowBuyTest && parts[0]=="BOB-BUY-TEST/1")) || parts[2] != "EUR" ||
             !isinPattern.matches(parts[1]) || !amountPattern.matches(parts[4])) return null
         val quantity = parts[3].toIntOrNull()?.takeIf { it in 1..1_000_000 } ?: return null
         val at = parts[5].toLongOrNull() ?: return null
@@ -33,7 +34,7 @@ internal object StopLossDraftCodec {
             BigDecimal(parts[4]).movePointRight(2).setScale(0, RoundingMode.UNNECESSARY).longValueExact()
         }.getOrNull() ?: return null
         if (cents !in 1..100_000_000L) return null
-        return StopLossPrefillDraft(parts[1],quantity,cents,at)
+        return StopLossPrefillDraft(parts[1],quantity,cents,at,parts[0]=="BOB-BUY-TEST/1")
     }
 }
 
@@ -92,10 +93,17 @@ internal object StopLossPrefillPolicy {
 
     fun decide(stage: Stage, f: Frame, draft: StopLossPrefillDraft): Decision {
         fun block(code: String) = Decision(Kind.BLOCK, code = code)
+        val side=if(draft.buyLimit) "KAUF" else "VERKAUF"
+        val correctSide=if(draft.buyLimit)
+            f.nodes.count { norm(it.label)=="kauf" && it.selected }==1 &&
+                f.nodes.none { norm(it.label)=="verkauf" && it.selected }
+        else isSell(f)
+        val priceLabel=if(draft.buyLimit) Regex("limit "+Regex.escape("(€)"))
+            else Regex("(stop|stopp|stop[- ]?kurs|stopp[- ]?kurs|stop "+Regex.escape("(€)")+"|stopp "+Regex.escape("(€)")+"|stop[- ]?preis "+Regex.escape("(€)")+")")
         if(stage==Stage.OPEN_FORM) {
             if(!base(f,draft)) return block("PRODUKT_ISIN_NICHT_ERKANNT")
             if(has(f,"Order platzieren")) {
-                return if(isSell(f) && has(f,"Ordertyp"))
+                return if(correctSide && has(f,"Ordertyp"))
                     Decision(Kind.ADVANCE,next=Stage.ORDER_TYPE) else block("VERKAUF_NICHT_BESTAETIGT")
             }
             // The verified DEGIRO product detail shown by the owner has a
@@ -103,7 +111,7 @@ internal object StopLossPrefillPolicy {
             // the broker's final "Order platzieren" control is never called.
             if(!has(f,"Übersicht") || has(f,"Ordertyp") ||
                 !has(f,"KAUF") || !has(f,"VERKAUF")) return block("PRODUKT_DETAIL_NICHT_ERKANNT")
-            return exact(f,"VERKAUF",clickable=true)?.let {
+            return exact(f,side,clickable=true)?.let {
                 Decision(Kind.CLICK,it,next=Stage.VERIFY_FORM)
             } ?: block("VERKAUF_BUTTON_NICHT_EINDEUTIG")
         }
@@ -119,13 +127,15 @@ internal object StopLossPrefillPolicy {
             } ?: block("STOP_LOSS_OPTION_FEHLT")
         }
         if (!base(f,draft)) return block("ISIN_ODER_ANSICHT_NICHT_EINDEUTIG")
-        if (!isSell(f)) return block("VERKAUF_NICHT_BESTAETIGT")
+        if (!correctSide) return block("VERKAUF_NICHT_BESTAETIGT")
         if (!has(f,"Order platzieren")) return block("ORDERMASKE_NICHT_ERKANNT")
         return when(stage) {
             Stage.OPEN_FORM -> block("PRODUKT_DETAIL_NICHT_ERKANNT")
             Stage.VERIFY_FORM -> if(has(f,"Ordertyp"))
                 Decision(Kind.ADVANCE,next=Stage.ORDER_TYPE) else block("VERKAUFSFORM_NICHT_ERKANNT")
             Stage.ORDER_TYPE -> {
+                if(draft.buyLimit) return if(has(f,"Limit") && inputFor(f,priceLabel)!=null)
+                    Decision(Kind.ADVANCE,next=Stage.WRITE_STOP) else block("KAUFLIMIT_FEHLT")
                 if (has(f,"Stop Loss") && f.nodes.none { norm(it.label) == "market" && it.clickable })
                     Decision(Kind.ADVANCE, next=Stage.WRITE_STOP)
                 else if (!has(f,"Ordertyp")) block("ORDERTYP_FEHLT")
@@ -136,9 +146,9 @@ internal object StopLossPrefillPolicy {
                 Decision(Kind.CLICK,it,next=Stage.WRITE_STOP)
             } ?: block("STOP_LOSS_OPTION_FEHLT")
             Stage.WRITE_STOP, Stage.VERIFY_STOP -> {
-                if (!has(f,"Stop Loss")) block("STOP_LOSS_NICHT_AUSGEWAEHLT")
+                if (!has(f,if(draft.buyLimit) "Limit" else "Stop Loss")) block("STOP_LOSS_NICHT_AUSGEWAEHLT")
                 else {
-                    val index = inputFor(f,Regex("(stop|stopp|stop[- ]?kurs|stopp[- ]?kurs|stop \\(€\\)|stopp \\(€\\)|stop[- ]?preis \\(€\\))"))
+                    val index = inputFor(f,priceLabel)
                         ?: return block("STOP_FELD_NICHT_EINDEUTIG")
                     if(stage==Stage.WRITE_STOP) Decision(Kind.WRITE,index,draft.stopText,Stage.VERIFY_STOP)
                     else if (visibleNumber(f.nodes[index].input) ==
@@ -147,6 +157,10 @@ internal object StopLossPrefillPolicy {
                 }
             }
             Stage.WRITE_QUANTITY, Stage.VERIFY_QUANTITY -> {
+                val priceIndex=inputFor(f,priceLabel) ?: return block("PREISFELD_FEHLT")
+                if(!has(f,if(draft.buyLimit) "Limit" else "Stop Loss") ||
+                    visibleNumber(f.nodes[priceIndex].input)!=visibleNumber(draft.stopText))
+                    return block("PREIS_GEAENDERT")
                 val index=inputFor(f,Regex("(anzahl|stückzahl|stueckzahl)"))
                     ?: return block("ANZAHL_FELD_NICHT_EINDEUTIG")
                 if(stage==Stage.WRITE_QUANTITY) Decision(Kind.WRITE,index,draft.quantity.toString(),Stage.VERIFY_QUANTITY)

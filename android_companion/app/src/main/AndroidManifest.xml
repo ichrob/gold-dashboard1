@@ -40,6 +40,7 @@
         <activity android:name=".ProductReadActivity" android:exported="false" />
         <!-- Strictly local mock simulator; neither activity can start an order or
              access the broker's UI. No new permissions or exported intent. -->
+        <activity android:name=".StopLossPrefillActivity" android:exported="false" />
         <activity android:name=".StopLossSimulationActivity" android:exported="false" />
         <activity android:name=".StopLossMockOrderActivity" android:exported="false" />
         <!-- Reuses existing stable ProductReadService, never exported or broker-action capable. -->
