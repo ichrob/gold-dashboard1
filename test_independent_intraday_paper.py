@@ -774,5 +774,57 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertIsNone(paper.last_completed_spot_proxy_exit(bad))
 
 
+    def test_ema_legacy_first_epoch_history_flag_is_not_false_alarm(self):
+        state=paper.seed(NOW)
+        original=copy.deepcopy(state)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            a=state["accounts"][name]
+            # These live accounts began before the completion flag existed.
+            del a["opportunityHistoryComplete"]
+            a["entries"]=a["exits"]=a["opportunities"]=30
+            a["wins"]=10
+            a["losses"]=20
+        before=copy.deepcopy(state)
+        result=paper.ema_distance_comparison(state)
+        self.assertEqual(state,before)
+        self.assertEqual(original["accounts"]["ema_fixedpct1000"]["entries"],0)
+        self.assertEqual(result["status"],"descriptive-review-required")
+        self.assertNotIn("incomplete-opportunity-history",result["reasonCodes"])
+        self.assertFalse(result["strategyWinnerConfirmed"])
+        self.assertFalse(result["productNetVerified"])
+        self.assertFalse(result["historicalTradePairingVerified"])
+        for a in result["accounts"]:
+            self.assertTrue(a["opportunityHistoryComplete"])
+            self.assertEqual(a["opportunityHistoryEvidenceBasis"],
+                             "legacy-uninterrupted-first-epoch")
+        # Explicit FALSE cannot be overridden by a clean first-epoch clock.
+        state["accounts"]["ema_fixedatr1000"]["opportunityHistoryComplete"]=False
+        blocked=paper.ema_distance_comparison(state)
+        self.assertIn("incomplete-opportunity-history",blocked["reasonCodes"])
+        self.assertFalse(blocked["descriptiveReviewReady"])
+        flag=next(x for x in blocked["accounts"]
+                  if x["profile"]=="ema_fixedatr1000")
+        self.assertFalse(flag["opportunityHistoryComplete"])
+        self.assertEqual(flag["opportunityHistoryEvidenceBasis"],
+                         "explicit-incomplete-or-invalid")
+
+    def test_ema_legacy_gap_or_unknown_epoch_never_grants_history(self):
+        state=paper.seed(NOW)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            del state["accounts"][name]["opportunityHistoryComplete"]
+        arm=state["accounts"]["ema_adaptiveatr1000"]
+        arm["priorEpochs"]=1
+        arm["epoch"]=2
+        result=paper.ema_distance_comparison(state)
+        self.assertIn("incomplete-opportunity-history",result["reasonCodes"])
+        self.assertIn("unpaired-epochs-after-observation-gap",result["reasonCodes"])
+        self.assertFalse(result["descriptiveReviewReady"])
+        arm["priorEpochs"]=None
+        arm["epoch"]=None
+        missing=paper.ema_distance_comparison(state)
+        self.assertIn("incomplete-opportunity-history",missing["reasonCodes"])
+        self.assertFalse(missing["descriptiveReviewReady"])
+
+
 if __name__=="__main__":
     unittest.main()
