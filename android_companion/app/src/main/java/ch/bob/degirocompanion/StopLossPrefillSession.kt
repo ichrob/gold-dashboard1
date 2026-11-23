@@ -8,8 +8,19 @@ internal object StopLossPrefillSession {
     private var id=""
     private var buy=false
     private var click="NONE"
+    private val trace=mutableListOf<String>()
+    private fun append(phase:String,code:String) {
+        val entry="$phase/$code"
+        if(trace.lastOrNull()==entry)return
+        if(trace.size==40)trace.removeAt(1)
+        trace.add(entry)
+    }
+    fun checkpoint(code:String) {
+        if(id.isNotEmpty())append(stage.name,code)
+    }
     private var verifyUntil=0L
     private fun begin(value:StopLossPrefillDraft) {
+        trace.clear()
         id=java.util.UUID.randomUUID().toString()
         buy=value.buyLimit
         click="NONE"
@@ -17,8 +28,10 @@ internal object StopLossPrefillSession {
     }
     fun report(phase:String,code:String) {
         if(id.isEmpty()) return
+        append(phase,code)
         onReport?.invoke(org.json.JSONObject().put("id",id).put("at",java.time.Instant.now().toString())
-            .put("side",if(buy) "BUY" else "SELL").put("stage",phase).put("code",code).put("click",click))
+            .put("side",if(buy) "BUY" else "SELL").put("stage",phase).put("code",code).put("click",click)
+            .put("trace",org.json.JSONArray(trace)))
     }
     fun sideClick(result:String) { click=result;report(stage.name,result) }
     fun waitingForForm(now:Long)=stage==StopLossPrefillPolicy.Stage.VERIFY_FORM && now<verifyUntil

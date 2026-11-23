@@ -713,9 +713,11 @@ class ProductReadService : AccessibilityService() {
                 val preliminary=StopLossPrefillPolicy.decide(stage,frame,draft)
                 val proof=buyColourProof
                 buyColourProof=null
-                val tabs=buyFormTabs(frame)
+                val tabs=if(preliminary.code=="KAUF_NICHT_BESTAETIGT") buyFormTabs(frame) else null
                 val proven=proof!=null && proof.draft===draft && proof.stage==stage &&
                     proof.window==root.windowId && proof.tabs==tabs && now-proof.at in 0..750
+                if(proof!=null && !proven) StopLossPrefillSession.checkpoint("PROOF_STALE_OR_CHANGED")
+                if(tabs!=null && android.os.Build.VERSION.SDK_INT<34) StopLossPrefillSession.checkpoint("IMAGE_API_UNAVAILABLE")
                 val decision=if(proven) StopLossPrefillPolicy.decide(stage,frame.copy(visualBuy=true),draft)
                     else preliminary
                 if(decision.code=="KAUF_NICHT_BESTAETIGT" && tabs!=null &&
@@ -774,14 +776,27 @@ class ProductReadService : AccessibilityService() {
     private var buyColourPending=false
     private fun buyFormTabs(frame:StopLossPrefillPolicy.Frame):Pair<Rect,Rect>? {
         val nodes=frame.nodes
-        if(!listOf("Ordertyp","Order platzieren","Anzahl").all { label->nodes.any { it.label.trim()==label } })return null
-        fun tab(label:String)=nodes.filter { it.label.trim().equals(label,true) }
-            .map { Rect(it.left,it.top,it.right,it.bottom) }.distinct().singleOrNull()
-        val buy=tab("Kauf") ?: return null
-        val sell=tab("Verkauf") ?: return null
-        if(buy.isEmpty || sell.isEmpty || buy.right>sell.left ||
-            buy.centerY() !in sell.top until sell.bottom || sell.centerY() !in buy.top until buy.bottom ||
-            nodes.any { it.selected && it.label.trim().equals("Verkauf",true) })return null
+        fun stop(code:String):Pair<Rect,Rect>? {
+            StopLossPrefillSession.checkpoint(code)
+            return null
+        }
+        if(!listOf("Ordertyp","Order platzieren","Anzahl").all { label->nodes.any { it.label.trim().equals(label,true) } })
+            return stop("FORM_LABELS_MISSING")
+        fun boxes(label:String)=nodes.filter { it.label.trim().equals(label,true) }
+            .map { Rect(it.left,it.top,it.right,it.bottom) }.distinct()
+        // Nested caption and button can both name the same tab. Use the
+        // innermost non-empty caption when every matching box encloses it.
+        fun unique(boxes:List<Rect>)=boxes.filterNot { it.isEmpty }.let { visible ->
+            visible.singleOrNull { inner->visible.all { it.contains(inner) } }
+        }
+        val buys=boxes("Kauf")
+        val sells=boxes("Verkauf")
+        val buy=unique(buys) ?: return stop(if(buys.isEmpty()) "BUY_TAB_MISSING" else "BUY_TAB_AMBIGUOUS")
+        val sell=unique(sells) ?: return stop(if(sells.isEmpty()) "SELL_TAB_MISSING" else "SELL_TAB_AMBIGUOUS")
+        if(buy.right>sell.left || buy.centerY() !in sell.top until sell.bottom ||
+            sell.centerY() !in buy.top until buy.bottom)return stop("TAB_GEOMETRY_INVALID")
+        if(nodes.any { it.selected && it.label.trim().equals("Verkauf",true) })return stop("SELL_SELECTED")
+        StopLossPrefillSession.checkpoint("TABS_FOUND")
         return buy to sell
     }
 
@@ -791,11 +806,12 @@ class ProductReadService : AccessibilityService() {
         val window=root.windowId
         val bounds=Rect().also { root.getBoundsInScreen(it) }
         buyColourPending=true
-        fun finish(matched:Boolean) {
+        fun finish(reason:String) {
             buyColourPending=false
             val now=SystemClock.elapsedRealtime()
             if(StopLossPrefillSession.current(now)!==draft || StopLossPrefillSession.stage!=stage)return
-            if(matched) {
+            StopLossPrefillSession.checkpoint(reason)
+            if(reason=="BUY_GREEN_CONFIRMED") {
                 buyColourProof=BuyColourProof(draft,stage,window,tabs,now)
                 queueStopLossPrefill(20)
             } else if(StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(550)
@@ -805,15 +821,21 @@ class ProductReadService : AccessibilityService() {
             override fun onFailure(errorCode:Int) {
                 if(errorCode==ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                     buyColourPending=false
-                    if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
+                    if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft) {
+                        StopLossPrefillSession.checkpoint("IMAGE_RATE_LIMIT")
                         queueStopLossPrefill(650)
-                } else finish(false)
+                    }
+                } else finish(when(errorCode) {
+                    ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "IMAGE_SECURE_WINDOW"
+                    ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> "IMAGE_INVALID_WINDOW"
+                    else -> "IMAGE_REQUEST_FAILED"
+                })
             }
             override fun onSuccess(result:ScreenshotResult) {
                 val buffer=result.hardwareBuffer
                 val matched=try {
                     val hardware=android.graphics.Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)
-                    if(hardware==null) false else {
+                    if(hardware==null) "IMAGE_BUFFER_FAILED" else {
                         val bitmap=try { hardware.copy(android.graphics.Bitmap.Config.ARGB_8888,false) }
                             finally { hardware.recycle() }
                         try {
@@ -828,15 +850,19 @@ class ProductReadService : AccessibilityService() {
                                 }
                                 return count
                             }
-                            bitmap.width==bounds.width() && bitmap.height==bounds.height() &&
-                                bounds.contains(tabs.first) && bounds.contains(tabs.second) &&
-                                pixels(tabs.first,true)>=8 && pixels(tabs.second,false)<3
+                            when {
+                                bitmap.width!=bounds.width() || bitmap.height!=bounds.height() -> "IMAGE_SIZE_MISMATCH"
+                                !bounds.contains(tabs.first) || !bounds.contains(tabs.second) -> "TABS_OUTSIDE_IMAGE"
+                                pixels(tabs.second,false)>=3 -> "SELL_RED_VISIBLE"
+                                pixels(tabs.first,true)<8 -> "BUY_GREEN_MISSING"
+                                else -> "BUY_GREEN_CONFIRMED"
+                            }
                         } finally { bitmap.recycle() }
                     }
-                } catch(_:Exception) { false } finally { buffer.close() }
+                } catch(_:Exception) { "IMAGE_READ_FAILED" } finally { buffer.close() }
                 finish(matched)
             }
-        }) } catch(_:Exception) { finish(false) }
+        }) } catch(_:Exception) { finish("IMAGE_REQUEST_FAILED") }
     }
 
     private fun tapVerifiedBuyDetail(root:AccessibilityNodeInfo,target:AccessibilityNodeInfo,
