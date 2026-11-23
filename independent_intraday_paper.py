@@ -291,6 +291,7 @@ def _restart_independent_epoch(state, name, now, day):
     fresh = seed(now)["accounts"][name]
     fresh["startedAt"] = old.get("startedAt", state["startedAt"])
     fresh["emaRejectedChecks"] = old.get("emaRejectedChecks", 0)
+    fresh["gateAudit"] = copy.deepcopy(old.get("gateAudit"))
     fresh["epoch"] = old.get("epoch", 1) + 1
     fresh["epochStartedAt"] = now
     fresh["priorEpochs"] = old.get("priorEpochs", 0) + 1
@@ -324,7 +325,132 @@ def _restart_independent_epoch(state, name, now, day):
     return True
 
 
-def advance(old, bundle, market, now):
+# Fixed, private-data-free audit taxonomy for observable model checks.
+# Counts are *evaluator ticks*, NEVER independent trading opportunities.
+ENTRY_GATE_CATEGORY_KEYS = (
+    "model-position", "source-or-candle", "signal-not-found",
+    "trend-confirmation", "ema-distance", "signal-timing",
+    "risk-budget", "spot-chase", "session", "source-gap",
+    "other-or-unclassified")
+ENTRY_GATE_CODES = frozenset((
+    "awaiting-new-original-signal", "awaiting-new-original-spot",
+    "original-spot-not-fresh", "original-spot-before-signal",
+    "original-minute-source-unverified", "no-original-1m",
+    "no-original-5m", "no-original-5m-context", "no-5m-breakout",
+    "no-15m-alignment", "no-1m-5m-continuation",
+    "minute-evidence-invalid", "minute-history-gap",
+    "five-minute-signal-not-fresh", "atr-unavailable",
+    "ema-input-unavailable", "ema-over-0p5pct", "ema-over-1p5-atr",
+    "ema-over-2p5-atr", "ema-over-adaptive-atr",
+    "signal-too-old", "awaiting-new-signal-after-gap",
+    "signal-already-used", "confirmed-main-opposes",
+    "spot-extended-from-closed-signal", "stop-risk-unavailable",
+    "risk-budget-unavailable", "daily-loss-cap", "cooldown",
+    "session-paused", "model-position-open", "model-exit-recorded",
+    "unresolved-observation-gap", "unresolved-epoch-restart-cap",
+    "new-independent-epoch-awaiting-future-signal",
+))
+
+
+def _gate_code(reason):
+    # Never expose an arbitrary external error, quote, user input or free text.
+    return reason if isinstance(reason, str) and reason in ENTRY_GATE_CODES else "other-or-unclassified"
+
+
+def _gate_category(code):
+    if code in ("model-position-open", "model-exit-recorded",
+                "awaiting-new-original-spot"):
+        return "model-position"
+    if code in ("unresolved-observation-gap", "unresolved-epoch-restart-cap",
+                "new-independent-epoch-awaiting-future-signal"):
+        return "source-gap"
+    if code in ("no-5m-breakout", "no-1m-5m-continuation"):
+        return "signal-not-found"
+    if code in ("no-15m-alignment", "confirmed-main-opposes"):
+        return "trend-confirmation"
+    if code.startswith("ema-over-") or code == "ema-input-unavailable":
+        return "ema-distance"
+    if code in ("signal-too-old", "awaiting-new-signal-after-gap",
+                "signal-already-used", "cooldown"):
+        return "signal-timing"
+    if code in ("risk-budget-unavailable", "daily-loss-cap", "stop-risk-unavailable"):
+        return "risk-budget"
+    if code == "spot-extended-from-closed-signal":
+        return "spot-chase"
+    if code == "session-paused":
+        return "session"
+    if code in ("original-spot-not-fresh", "original-spot-before-signal",
+                "original-minute-source-unverified", "no-original-1m",
+                "no-original-5m", "no-original-5m-context",
+                "minute-evidence-invalid", "minute-history-gap",
+                "five-minute-signal-not-fresh", "atr-unavailable",
+                "awaiting-new-original-signal"):
+        return "source-or-candle"
+    return "other-or-unclassified"
+
+
+def _total(account, k):
+    if not isinstance(account, dict):
+        return 0
+    a, b = account.get("archived" + k, 0), account.get(k.lower(), 0)
+    if type(a) is not int or a < 0 or type(b) is not int or b < 0:
+        return None
+    return a + b
+
+
+def _audit_entry_gate(previous, current, now):
+    """Attach bounded, prospective daily gate evidence to pure model output.
+
+    Does not create a signal, fill, trade, equity, stop, cost or price.
+    A tick already evaluated is not counted again.
+    """
+    previous_at = previous.get("checkedAt") if isinstance(previous, dict) else None
+    if (not finite(now) or (finite(previous_at) and now <= previous_at)
+            or current.get("checkedAt") != now):
+        return current
+    old_accounts = previous.get("accounts", {}) if isinstance(previous, dict) else {}
+    day = datetime.fromtimestamp(now / 1000, ZoneInfo("Europe/Zurich")).date().isoformat()
+    for name in PROFILES:
+        account = current.get("accounts", {}).get(name)
+        if not isinstance(account, dict):
+            continue
+        before = old_accounts.get(name) if isinstance(old_accounts, dict) else None
+        original_audit = account.get("gateAudit")
+        if not isinstance(original_audit, dict) or original_audit.get("localDay") != day:
+            audit = dict(localDay=day, checks=0, categories={}, entryEvents=0,
+                         exitEvents=0, unknownOutcomeEvents=0, epochRestartEvents=0)
+        else:
+            audit = copy.deepcopy(original_audit)
+        code = _gate_code(account.get("lastWait"))
+        category = _gate_category(code)
+        counts = audit["categories"]
+        counts[category] = counts.get(category, 0) + 1
+        audit["checks"] += 1
+        audit["lastAt"] = now
+        audit["lastCode"] = code
+        audit["lastCategory"] = category
+        entry0 = _total(before, "Entries")
+        entry1 = _total(account, "Entries")
+        exit0 = _total(before, "Exits")
+        exit1 = _total(account, "Exits")
+        gap0 = _total(before, "Inconclusive")
+        gap1 = _total(account, "Inconclusive")
+        for value, old, field in (
+            (entry1, entry0, "entryEvents"),
+            (exit1, exit0, "exitEvents"),
+            (gap1, gap0, "unknownOutcomeEvents")):
+            if value is not None and old is not None and value > old:
+                audit[field] += value - old
+        epoch0 = before.get("epoch", 1) if isinstance(before, dict) else 1
+        epoch1 = account.get("epoch", 1)
+        if type(epoch1) is int and type(epoch0) is int and epoch1 > epoch0:
+            audit["epochRestartEvents"] += epoch1 - epoch0
+        # Never imply that 10,000 checks represent 10,000 trade opportunities.
+        account["gateAudit"] = audit
+    return current
+
+
+def _advance_core(old, bundle, market, now):
     """Pure testable transition. Never rewrites existing paper control tables."""
     state=copy.deepcopy(old)
     if not finite(now) or now <= 0 or (
@@ -488,6 +614,49 @@ def advance(old, bundle, market, now):
     return state
 
 
+def advance(old, bundle, market, now):
+    """Existing model transition with observation-only gate audit."""
+    return _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+
+
+def _gate_report(raw):
+    """Project only fixed, nonfinancial codes from a retained daily count."""
+    unavailable = dict(status="not-yet-observed", tradeApproval=False,
+                       brokerFillVerified=False)
+    if not isinstance(raw, dict):
+        return unavailable
+    checks = raw.get("checks")
+    day = raw.get("localDay")
+    if (type(checks) is not int or not 0 <= checks <= 1000000
+            or not isinstance(day, str) or len(day) != 10):
+        return unavailable
+    counts = raw.get("categories")
+    if not isinstance(counts, dict):
+        return unavailable
+    safe_counts = {code: count for code, count in counts.items()
+                   if code in ENTRY_GATE_CATEGORY_KEYS
+                   and type(count) is int and 0 <= count <= checks}
+    if sum(safe_counts.values()) != checks:
+        return unavailable
+    fields = ("entryEvents", "exitEvents", "unknownOutcomeEvents",
+              "epochRestartEvents")
+    events = {}
+    for field in fields:
+        v = raw.get(field)
+        if type(v) is not int or not 0 <= v <= checks:
+            return unavailable
+        events[field] = v
+    last = raw.get("lastAt")
+    if not finite(last) or last <= 0:
+        return unavailable
+    return dict(status="observed", localDay=day, checks=checks,
+                categories=safe_counts, **events, lastAt=last,
+                lastCode=_gate_code(raw.get("lastCode")),
+                lastCategory=_gate_category(_gate_code(raw.get("lastCode"))),
+                scope="today-evaluator-checks-not-unique-trade-opportunities",
+                tradeApproval=False, brokerFillVerified=False)
+
+
 def init(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS bob_independent_intraday_paper
         (id TEXT PRIMARY KEY, payload JSONB NOT NULL)""")
@@ -523,6 +692,7 @@ def report(conn):
             accountStartedAt=a.get("startedAt", s["startedAt"]),
             emaPolicy=policy.get("emaPolicy"),
             emaRejectedChecks=a.get("emaRejectedChecks", 0),
+            entryGateAudit=_gate_report(a.get("gateAudit")),
             closedModelBalanceEur=round(bal,2),
             modelProfitEur=round(bal-a["initialEur"],2),
             markedSpotProxyEquityEur=(round(a["markedEquityEur"],2)
