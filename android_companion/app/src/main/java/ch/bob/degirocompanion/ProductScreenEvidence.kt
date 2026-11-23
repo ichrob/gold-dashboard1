@@ -43,7 +43,8 @@ internal object ProductScreenEvidence {
         // QuoteLayout consumes geometry, never arbitrary neighboring text or account data.
         val fields = QuoteLayout.extract(lines.map { it.copy(text = it.text.replace("CHF", "EUR")) })
         val amounts = listOf("Geld", "Brief", "Zuletzt", "Hebel", "KO-Schwelle", "Basispreis", "Bv")
-        val selected = fields.filterKeys { it in amounts || it == "Handelsplatz" || it == "Anzeigezeit" }
+        val selected = fields.filterKeys { it in amounts || it == "Handelsplatz" || it == "Anzeigezeit" || it == "Tagesänderung (%)" }.toMutableMap()
+        QuoteLayout.productHeader(lines)?.let { selected["Produktkopf"] = it }
         val hasQuote = selected.keys.any { it in setOf("Geld", "Brief", "Zuletzt") }
         // Some real DEGIRO product pages show a bare header price alongside
         // "No data available". That text may describe the chart, not every
@@ -52,7 +53,7 @@ internal object ProductScreenEvidence {
         val noDataVisible = Regex("(?iu)(?:no\\s+data\\s+available|keine\\s+(?:kurs)?daten\\s+verfügbar|kursdaten\\s+nicht\\s+verfügbar)")
             .containsMatchIn(text)
         if (!hasQuote && (!allowTermsOnly || selected.keys.none {
-                it in setOf("Hebel", "KO-Schwelle", "Basispreis", "Bv")
+                it in setOf("Hebel", "KO-Schwelle", "Basispreis", "Bv", "Tagesänderung (%)", "Produktkopf")
             })) return Result(
                 message = if (noDataVisible)
                     "DEGIRO zeigt 'No data available'. Keine beschrifteten Geld-/Briefkurse im sichtbaren Ausschnitt; unbeschrifteter Kopfpreis ist kein Kursnachweis."

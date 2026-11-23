@@ -88,6 +88,27 @@ internal object QuoteLayout {
         return agreed
     }
 
+    /** The account banner sits above the product title. Read the separate price/change
+     * row only between a single product title and its overview tab. */
+    fun productHeader(lines: List<Line>): String? {
+        val title = lines.singleOrNull {
+            Regex("""(?iu)\bGold\b.*\b(?:Turbo|Knock[ -]?Out|Mini[ -]?Future|Unlimited)\b""").containsMatchIn(it.text)
+        } ?: return null
+        val overview = lines.filter { it.top >= title.bottom && it.text.trim().equals("Übersicht", true) }
+            .minByOrNull { it.top } ?: return null
+        val region = lines.filter { it.top >= title.bottom && it.bottom <= overview.top }
+        val number = """[+−-]?\d{1,7}(?:[.,]\d{1,5})?"""
+        val rowPattern = Regex("""(?iu)^(CHF|EUR|€)\s*(\d{1,7}[.,]\d{1,5})\s+($number)\s*\(\s*($number)\s*%\s*\)$""")
+        val rows = region.filter { Regex("""(?iu)^(CHF|EUR|€)""").containsMatchIn(it.text.trim()) }.mapNotNull { start ->
+            val row = region.filter { it === start || it.left >= start.right && abs(it.centerY-start.centerY) <= max(8,start.height/2) }
+                .sortedBy { it.left }.joinToString(" ") { it.text.trim() }
+            val match = rowPattern.matchEntire(row) ?: return@mapNotNull null
+            val (unit,price,change,percent) = match.destructured
+            "$unit $price $change ($percent%)"
+        }
+        return rows.distinct().singleOrNull()
+    }
+
     fun extract(lines: List<Line>): Map<String, String> {
         if (lines.isEmpty()) return emptyMap()
         val results = linkedMapOf<String, String>()
@@ -95,6 +116,12 @@ internal object QuoteLayout {
             val distinct = candidates.distinct()
             if (distinct.size == 1) results[field] = distinct.single()
         }
+        // Accept only explicitly labelled daily percentage changes. Account P/L and chart ticks
+        // are also percentages and must never become product observations.
+        val dailyPercent = Regex("""(?iu)^(?:Tagesänderung|Tagesveränderung|Veränderung zum Vortag)\s*(?:\(%\))?\s*[:：]?\s*([+−-]?\d{1,4}(?:[.,]\d{1,4})?)\s*%$""")
+        addIfUnique("Tagesänderung (%)", lines.mapNotNull {
+            dailyPercent.matchEntire(it.text.trim())?.groupValues?.get(1)?.replace('−','-')?.replace('.',',')
+        })
         val fullRow = Regex("(?i)^(?:" + DegiroVocabulary.QUOTE_TOKEN + "\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*(?:[0-9]{1,5}[,.][0-9]{2,4}|[—–-])(?:\\s*(?:€|EUR|CHF))?\\s*)+(?:[0-9]{2}/[0-9]{2}/20[0-9]{2}\\s+[0-9]{2}:[0-9]{2})?$")
         val rowField = Regex("(?i)(" + DegiroVocabulary.QUOTE_TOKEN + ")\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*(?:€|EUR|CHF))?")
         val inlineTimes = mutableListOf<String>()
