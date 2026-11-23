@@ -402,6 +402,65 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertFalse(any("bob_paper_control_" in q for q in db.calls))
 
 
+
+    def test_rejected_minute_quality_is_classified_without_entry_bypass(self):
+        for damage,code in (
+            ("duplicate","duplicate-original-minute"),
+            ("estimate","estimated-minute"),
+            ("instrument","instrument-not-xauusd"),
+            ("open","provider-not-closed"),
+            ("ohlc","malformed-original-ohlc"),
+        ):
+            with self.subTest(damage=damage):
+                bundle,market=fixture("LONG")
+                last=bundle["history"]["bars_by_tf"]["1m"][-1]
+                if damage=="duplicate":
+                    bundle["history"]["bars_by_tf"]["1m"].append(copy.deepcopy(last))
+                elif damage=="estimate":
+                    last["estimated"]=True
+                elif damage=="instrument":
+                    last["instrument"]="GCZ26"
+                elif damage=="open":
+                    last["providerIsOpen"]=True
+                elif damage=="ohlc":
+                    last["high"]=last["low"]-1
+                state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+                flex=state["accounts"]["flex1000"]
+                self.assertEqual(flex["entries"],0)
+                self.assertEqual(flex["lastWait"],"minute-evidence-invalid")
+                detail=flex["lastMinuteEvidenceQuality"]
+                self.assertGreater(detail["reasonCodes"][code],0)
+                self.assertFalse(detail["tradeRulesChanged"])
+                self.assertFalse(detail["originalPriceRecovered"])
+                self.assertFalse(detail["sourceValuesExposed"])
+                self.assertNotIn("price",json.dumps(detail).lower())
+        # Valid originals are NOT reclassified as an invalid data source.
+        bundle,market=fixture("LONG")
+        ok=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        self.assertEqual(ok["accounts"]["flex1000"]["entries"],1)
+        self.assertNotIn("lastMinuteEvidenceQuality",
+                         ok["accounts"]["flex1000"])
+
+    def test_original_minute_missing_source_reports_counts_not_fake_bars(self):
+        bundle,market=fixture("LONG")
+        raw=bundle["history"]["bars_by_tf"]["1m"]
+        bundle["history"]["bars_by_tf"]["1m"]=raw[:-1]
+        state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        a=state["accounts"]["flex1000"]
+        self.assertEqual(a["entries"],0)
+        self.assertEqual(a["lastWait"],"minute-history-gap")
+        self.assertEqual(
+            a["lastMinuteEvidenceQuality"]["reasonCodes"]["missing-original-minutes"],1)
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (state,)
+        row=next(x for x in paper.report(Conn())["accounts"]
+                 if x["profile"]=="flex1000")
+        self.assertTrue(row["minuteQualityGateCurrentlyFailed"])
+        self.assertEqual(row["lastMinuteEvidenceQuality"]["missingMinutes"],1)
+        self.assertFalse(row["productProfitVerified"])
+        self.assertFalse(row["realOrders"])
+
     def test_ema_pairing_requires_same_original_identity_and_source_clocks(self):
         state=paper.seed(NOW)
         names=paper.NEW_EMA_COMPARISON_PROFILES
