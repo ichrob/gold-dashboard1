@@ -24,6 +24,7 @@ DAILY_LOSS_CAP = .03
 MAX_HOLD_MINUTES = 300
 MAX_EPOCH_RESTARTS_PER_DAY = 3
 MAX_ARCHIVED_EPOCH_SUMMARIES = 8
+EMA_MIN_COMPLETE_CASES_FOR_REVIEW = 30
 EMA_PAIRED_SAMPLE_LIMIT = 8
 PROFILES = {
     "early800": dict(initialEur=800.0, exposureCap=.35,
@@ -675,6 +676,162 @@ def _gate_report(raw):
                 tradeApproval=False, brokerFillVerified=False)
 
 
+def last_completed_spot_proxy_exit(account):
+    """Sanitize last recorded *current epoch* paper exit, not a broker fill."""
+    if not isinstance(account, dict):
+        return None
+    recent = account.get("recent")
+    if not isinstance(recent, list) or not recent:
+        return None
+    record = recent[-1]
+    if not isinstance(record, dict):
+        return None
+    reasons = ("stop-observed", "target-observed", "session-end-observed",
+               "time-limit-observed", "no-progress-observed")
+    if (record.get("direction") not in ("LONG", "SHORT")
+            or record.get("exitReason") not in reasons
+            or not isinstance(record.get("signalKind"), str)
+            or not record["signalKind"]
+            or not all(positive(record.get(k))
+                       for k in ("entryAt","exitAt","entrySourceAt","exitSourceAt"))
+            or not finite(record.get("modelNetEur"))
+            or record["exitAt"] < record["entryAt"]
+            or record["exitSourceAt"] < record["entrySourceAt"]
+            or record.get("brokerFillVerified") is not False
+            or record.get("productProfitVerified") is not False):
+        return None
+    return dict(direction=record["direction"],
+                signalKind=record["signalKind"],
+                signalKey=(record.get("signalKey") if
+                           isinstance(record.get("signalKey"), str) else None),
+                assumedRoundtripCostEur=(
+                    round(record["assumedRoundtripCostEur"], 2)
+                    if finite(record.get("assumedRoundtripCostEur")) and
+                    record["assumedRoundtripCostEur"] >= 0 else None),
+                exitReason=record["exitReason"],
+                entryAt=record["entryAt"],exitAt=record["exitAt"],
+                entrySourceAt=record["entrySourceAt"],
+                exitSourceAt=record["exitSourceAt"],
+                modelNetAfterAssumedCostsEur=round(record["modelNetEur"],2),
+                currentEpochOnly=True,spotProxyOnly=True,
+                productProfitVerified=False,brokerFillVerified=False)
+
+
+def ema_distance_comparison(state):
+    """Read-only, bounded prospective A/B/C evidence; never select a winner.
+
+    Equal start and an identical open paper entry can be observed, but do not
+    establish paired COMPLETE trade histories, KO performance, or causality.
+    """
+    names = NEW_EMA_COMPARISON_PROFILES
+    base = dict(status="unavailable", profiles=list(names), readOnly=True,
+                realOrders=False, brokerFillsVerified=False,
+                productNetVerified=False, strategyWinnerConfirmed=False,
+                historicalTradePairingVerified=False,
+                automaticallyChangeEntryPolicy=False,
+                requiredCompletedCasesPerArm=EMA_MIN_COMPLETE_CASES_FOR_REVIEW)
+    accounts = state.get("accounts") if isinstance(state, dict) else None
+    if not isinstance(accounts, dict):
+        return dict(base, reasonCodes=["paper-state-unavailable"])
+    missing = [name for name in names if not isinstance(accounts.get(name), dict)]
+    if missing:
+        return dict(base, status="awaiting-all-prospective-arms",
+                    missingProfiles=missing, reasonCodes=["new-arm-not-started"])
+    arms = [accounts[name] for name in names]
+    starts = [a.get("startedAt") for a in arms]
+    same_start = (all(positive(t) for t in starts) and len(set(starts)) == 1)
+    same_capital = all(a.get("initialEur") == 1000.0 for a in arms)
+    no_reset = all(a.get("priorEpochs") == 0 and a.get("epoch") == 1
+                   for a in arms)
+    no_gaps = all(
+        a.get("inconclusive") == 0 and
+        (not isinstance(a.get("position"), dict) or
+         a["position"].get("unresolved") is not True)
+        for a in arms)
+    histories_complete = all(
+        a.get("opportunityHistoryComplete") is True for a in arms)
+    internally_consistent_counts = all(
+        all(type(a.get(k)) is int and a[k] >= 0
+            for k in ("entries", "exits", "wins", "losses", "opportunities"))
+        and a["entries"] >= a["exits"]
+        and a["opportunities"] >= a["entries"]
+        and a["wins"] + a["losses"] == a["exits"]
+        for a in arms)
+    minimum_exits = all(type(a.get("exits")) is int and
+                        a["exits"] >= EMA_MIN_COMPLETE_CASES_FOR_REVIEW
+                        for a in arms)
+    # Compare only the current open positions. Identical entry tuples do NOT
+    # imply historical pairing or make an unpriced product return executable.
+    positions = [a.get("position") for a in arms]
+    keys = ("direction", "signalKind", "enteredAt", "entrySourceAt",
+            "entrySpot", "allocatedEur", "risk", "stop", "target")
+    valid_open = all(
+        isinstance(p, dict) and p.get("unresolved") is not True
+        and p.get("direction") in ("LONG", "SHORT")
+        and isinstance(p.get("signalKind"), str) and bool(p["signalKind"])
+        and all(positive(p.get(k)) for k in keys[2:])
+        and positive(a.get("startedAt"))
+        and p["entrySourceAt"] > a["startedAt"]
+        for a,p in zip(arms,positions))
+    same_current_entry = (valid_open and len({
+        tuple(p[k] for k in keys) for p in positions}) == 1)
+    reasons = []
+    if not same_start: reasons.append("different-or-missing-start-times")
+    if not same_capital: reasons.append("different-initial-capital")
+    if not no_reset: reasons.append("unpaired-epochs-after-observation-gap")
+    if not no_gaps: reasons.append("unresolved-original-observations")
+    if not histories_complete: reasons.append("incomplete-opportunity-history")
+    if not minimum_exits: reasons.append("insufficient-closed-paper-cases")
+    if not internally_consistent_counts:
+        reasons.append("inconsistent-paper-trade-counts")
+    if not same_current_entry:
+        reasons.append("currently-unpaired-or-no-open-entry")
+    reason_common = ("no-verified-issuer-bid-ask-and-ko",
+                     "no-complete-paired-trade-history")
+    summaries=[]
+    for name, a in zip(names, arms):
+        capital=a.get("initialEur")
+        balance=a.get("balanceEur")
+        can_value=(positive(capital) and finite(balance) and balance>=0
+                   and a.get("priorEpochs")==0)
+        marked=a.get("markedEquityEur")
+        summaries.append(dict(
+            profile=name, startAt=a.get("startedAt"),
+            epoch=a.get("epoch"), entries=a.get("entries"),
+            closedCases=a.get("exits"), inconclusive=a.get("inconclusive"),
+            emaRejectedChecks=a.get("emaRejectedChecks"),
+            emaRejectedChecksAreNotUniqueSignals=True,
+            hasOpenPosition=bool(a.get("position")),
+            lastCompletedSpotProxyExit=last_completed_spot_proxy_exit(a),
+            closedModelNetEur=(round(balance-capital, 2)
+                               if can_value else None),
+            closedModelReturnPct=(round(100*(balance-capital)/capital, 4)
+                                  if can_value else None),
+            markedSpotProxyEquityEur=(round(marked, 2)
+                                      if can_value and finite(marked)
+                                      else None),
+            continuousReturnAcrossEpochsVerified=False if not no_reset
+                                                    else can_value,
+            productProfitVerified=False, brokerFillVerified=False))
+    review_ready=(same_start and same_capital and no_reset and no_gaps
+                  and histories_complete and internally_consistent_counts
+                  and minimum_exits)
+    return dict(base, status=("descriptive-review-required" if review_ready
+                              else "collecting"),
+                commonStartAt=starts[0] if same_start else None,
+                sameStartVerified=bool(same_start),
+                equalInitialCapitalVerified=bool(same_capital),
+                continuousForwardEpochs=bool(no_reset),
+                allOriginalObservationOutcomesKnown=bool(no_gaps),
+                currentOpenEntryMatched=bool(same_current_entry),
+                currentOpenEntryApplicable=bool(valid_open),
+                descriptiveReviewReady=bool(review_ready),
+                reasonCodes=reasons+list(reason_common), accounts=summaries,
+                note=("Only model-only costs and spot-proxy values. A shared "
+                      "current open trade is not a verified causal or historical "
+                      "paired comparison. No automatic strategy selection."))
+
+
 def init(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS bob_independent_intraday_paper
         (id TEXT PRIMARY KEY, payload JSONB NOT NULL)""")
@@ -850,6 +1007,7 @@ def report(conn):
             emaPolicy=policy.get("emaPolicy"),
             emaRejectedChecks=a.get("emaRejectedChecks", 0),
             entryGateAudit=_gate_report(a.get("gateAudit")),
+            lastCompletedSpotProxyExit=last_completed_spot_proxy_exit(a),
             closedModelBalanceEur=round(bal,2),
             modelProfitEur=round(bal-a["initialEur"],2),
             markedSpotProxyEquityEur=(round(a["markedEquityEur"],2)
@@ -888,6 +1046,7 @@ def report(conn):
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
         accountCount=len(out),accounts=out,
         emaPairedComparison=_ema_paired_model_outcomes(s),
+        emaDistanceComparison=ema_distance_comparison(s),
         productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
         missingProductQuoteAndKoProofNotWaived=True,
