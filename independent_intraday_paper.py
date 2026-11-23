@@ -420,7 +420,12 @@ def report(conn):
             entries=a["entries"],exits=a["exits"],wins=a["wins"],
             losses=a["losses"],inconclusive=a["inconclusive"],
             opportunities=a["opportunities"],positionOpen=bool(a["position"]),
-            unresolvedPosition=bool((a["position"] or {}).get("unresolved")),
+            unresolvedPosition=(bool((a["position"] or {}).get("unresolved"))
+                                or bool(a.get("unresolvedCases"))),
+            quarantinedCases=len(a.get("unresolvedCases") or []),
+            reservedUnknownExposureEur=round(a.get("quarantinedExposureEur") or 0,2),
+            availableNewBudgetEur=round(max(0,bal-(a.get("quarantinedExposureEur") or 0)),2),
+            totalEquityUnknown=bool(a.get("unresolvedCases")),
             lastWait=a["lastWait"],lastObservedAt=a["lastObservedAt"],
             modelOnly=True,realOrders=False,productProfitVerified=False,
             brokerFillVerified=False))
