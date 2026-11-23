@@ -14,7 +14,7 @@ internal object LoginToReadHandoff {
     // verified on-device DEGIRO PIN handoff; no general reader escalation.
     var entryReadOnly = false; private set
     var resumeAfterOwnerUnlock = false; private set
-    data class DetailRefresh(val batch: String, val listAt: String, val entries: List<SelectiveDetailPlan.Entry>)
+    data class DetailRefresh(val batch: String, val listAt: String, val entries: List<SelectiveDetailPlan.Entry>, val formDraft:StopLossPrefillDraft?=null)
     var detailRefresh: DetailRefresh? = null; private set
     var freshGold = false; private set
     var generation = 0; private set

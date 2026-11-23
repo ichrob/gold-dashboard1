@@ -3,6 +3,17 @@ package ch.bob.degirocompanion
 /** RAM only, owner-triggered, 120-second broker form draft; never an order permission. */
 internal object StopLossPrefillSession {
     private var draft: StopLossPrefillDraft? = null
+    private var navigationDraft:Pair<String,StopLossPrefillDraft>?=null
+    fun bindRead(value:StopLossPrefillDraft) {
+        val run=org.json.JSONObject(requireNotNull(MorningReadRun.currentSnapshot()))
+        navigationDraft=run.getString("batchId") to value
+    }
+    fun takeRead(batch:String?,isin:String):StopLossPrefillDraft? {
+        val pending=navigationDraft ?: return null
+        navigationDraft=null
+        return pending.second.takeIf { pending.first==batch && it.isin==isin &&
+            System.currentTimeMillis()-it.preparedAtMs in 0L..300000L }
+    }
     private var expiresAt = 0L
     private var armedAt = 0L
     // Optional in-process callback, never persisted or reachable by remote intents.
@@ -31,12 +42,14 @@ internal object StopLossPrefillSession {
         nowElapsed >= armedAt && nowElapsed - armedAt < 4_000L
     fun move(to: StopLossPrefillPolicy.Stage) { stage = to }
     fun finish(code: String) {
+        navigationDraft=null
+        val completed=draft
         draft = null
         expiresAt = 0L
         armedAt = 0L
         stage = StopLossPrefillPolicy.Stage.DONE
         status = when(code) {
-            "VORBEREITET" -> "Preis und Anzahl eingegeben und ausgelesen. NICHT platziert; selbst kontrollieren."
+            "VORBEREITET" -> "Geprüft: ${completed?.isin} · ${completed?.quantity} Stück · ${completed?.stopText} EUR. Preis und Stückzahl stimmen mit dem Entwurf überein."
             "USER_STOP" -> "Stop-Loss-Vorbereitung durch Bedienung beendet; bisherige Felder manuell prüfen."
             else -> "Vorbereitung gestoppt: $code. Keine Order ausgelöst; eventuell schon ausgefüllte Felder selbst prüfen."
         }
