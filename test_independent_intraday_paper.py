@@ -432,12 +432,14 @@ class IndependentPaperTests(unittest.TestCase):
                          advanced["accounts"]["flex1000"]["entries"])
         # Following minute, the new valid source restores the monitor.
         fresh=next_spot(bundle,NOW+2*MINUTE+10000,bundle["spots"]["xaus"]+.06)
+        for candle in fresh["history"]["bars_by_tf"]["1m"]:
+            candle["openTime"]+=2*MINUTE
         recovered=paper.advance(again,fresh,market,NOW+2*MINUTE+11000)
         self.assertEqual(recovered["originalMinuteSourceAudit"]["status"],
-                         "invalid-original-1m" if recovered[
-                             "originalMinuteSourceAudit"]["missingOriginalMinutes"]
-                         else "valid-original-1m")
+                         "valid-original-1m")
+        self.assertEqual(recovered["originalMinuteSourceAudit"]["checks"],3)
         self.assertEqual(recovered["originalMinuteSourceAudit"]["failedChecks"],1)
+        self.assertEqual(recovered["originalMinuteSourceAudit"]["missingOriginalMinutes"],0)
 
     def test_source_audit_distinguishes_missing_identity_and_validates_report(self):
         bundle,market=fixture("LONG")
