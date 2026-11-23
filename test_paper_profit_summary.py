@@ -63,6 +63,13 @@ class PaperProfitSummaryTests(unittest.TestCase):
                          'no-direction')
         self.assertEqual(profit.entry_block_code('Zwei-5m-Test: Kerzen nicht bestätigt'),
                          'two-candle-wait')
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Keine aktuelle gültige Frühwarnung'),
+            'no-early-warning')
+        self.assertIn('no-early-warning', profit.ENTRY_BLOCK_CODES)
+        # No inferred main trend or approval is made from early-test absence.
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Preis nicht aktuell bestätigt'), 'other-or-unclassified')
         self.assertIn('early5m1000nov',profit.PROFILES)
         self.assertEqual(profit.entry_block_code('ABWARTEN: kein bestätigter gültiger Goldplan'),
                          'no-direction')
