@@ -92,9 +92,9 @@ internal class ProductPageReader {
         // exact planned ISIN, a real Kursdaten heading and an explicitly
         // currency-labelled Geld/Zuletzt quote in the SAME screenshot tree.
         // The account's CHF balance alone cannot prove quote currency.
-        val quoteLabels = setOf("Geld", "Zuletzt")
+        val quoteLabels = setOf("Geld", "Brief", "Zuletzt")
         val inlineCurrencyQuote = Regex(
-            "(?iu)^(?:Geld|Zuletzt)\\s*[:：]?\\s*(?:(?:CHF|EUR|€)\\s*[0-9]{1,5}[,.][0-9]{2,4}|[0-9]{1,5}[,.][0-9]{2,4}\\s*(?:CHF|EUR|€))\\s*$"
+            "(?iu)^(?:Geld|Brief|Zuletzt)\\s*[:：]?\\s*(?:(?:CHF|EUR|€)\\s*[0-9]{1,5}[,.][0-9]{2,4}|[0-9]{1,5}[,.][0-9]{2,4}\\s*(?:CHF|EUR|€))\\s*$"
         )
         val adjacentCurrency = Regex(
             "(?iu)^(?:CHF|EUR|€)\\s*[0-9]{1,5}[,.][0-9]{2,4}\\s*$"
