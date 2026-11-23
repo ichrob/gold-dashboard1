@@ -723,6 +723,24 @@ def last_completed_spot_proxy_exit(account):
                 productProfitVerified=False,brokerFillVerified=False)
 
 
+
+def _ema_opportunity_history_evidence(account):
+    """Handle legacy first-epoch rows without inventing missing trade history.
+
+    Early live EMA accounts were created before the explicit completion flag
+    existed. Their intact first epoch is a supported legacy basis, not a claim
+    of cross-epoch or complete issuer trade evidence.
+    """
+    flag = account.get("opportunityHistoryComplete")
+    if flag is True:
+        return dict(complete=True, basis="explicit-recorded-flag")
+    if "opportunityHistoryComplete" in account:
+        return dict(complete=False, basis="explicit-incomplete-or-invalid")
+    intact = (account.get("priorEpochs") == 0 and account.get("epoch") == 1)
+    return dict(complete=bool(intact),
+                basis=("legacy-uninterrupted-first-epoch" if intact
+                       else "legacy-epoch-not-proven"))
+
 def ema_distance_comparison(state):
     """Read-only, bounded prospective A/B/C evidence; never select a winner.
 
@@ -754,8 +772,8 @@ def ema_distance_comparison(state):
         (not isinstance(a.get("position"), dict) or
          a["position"].get("unresolved") is not True)
         for a in arms)
-    histories_complete = all(
-        a.get("opportunityHistoryComplete") is True for a in arms)
+    history_evidence = [_ema_opportunity_history_evidence(a) for a in arms]
+    histories_complete = all(e["complete"] for e in history_evidence)
     internally_consistent_counts = all(
         all(type(a.get(k)) is int and a[k] >= 0
             for k in ("entries", "exits", "wins", "losses", "opportunities"))
@@ -795,7 +813,7 @@ def ema_distance_comparison(state):
     reason_common = ("no-verified-issuer-bid-ask-and-ko",
                      "no-complete-paired-trade-history")
     summaries=[]
-    for name, a in zip(names, arms):
+    for name, a, history in zip(names, arms, history_evidence):
         capital=a.get("initialEur")
         balance=a.get("balanceEur")
         can_value=(positive(capital) and finite(balance) and balance>=0
@@ -805,6 +823,8 @@ def ema_distance_comparison(state):
             profile=name, startAt=a.get("startedAt"),
             epoch=a.get("epoch"), entries=a.get("entries"),
             closedCases=a.get("exits"), inconclusive=a.get("inconclusive"),
+            opportunityHistoryComplete=history["complete"],
+            opportunityHistoryEvidenceBasis=history["basis"],
             emaRejectedChecks=a.get("emaRejectedChecks"),
             emaRejectedChecksAreNotUniqueSignals=True,
             hasOpenPosition=bool(a.get("position")),
