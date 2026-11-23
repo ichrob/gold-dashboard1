@@ -4,6 +4,7 @@ This is *not* a historical trade replay and never certifies a profitable strateg
 No SQL, product IDs, raw case payloads, broker records or new market assumptions.
 """
 import math
+import paper_strategy_contrast
 
 PROFILES = ('conservative', 'balanced', 'offensive', 'early100', 'trend800',
             'early1000oct', 'normal1000oct', 'trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov',
@@ -385,6 +386,7 @@ def snapshot(accounts):
         readOnly=True, realOrders=False,
         strategyWinnerConfirmed=False, netProductReturnsVerified=False,
         fullHistoryRead=False, rows=rows,
+        strategyContrast=paper_strategy_contrast.compare(rows),
         proofReasons=list(PROOF_REASONS),
         modelNetAuditAvailable=any(row.get('recentModelNetSample',{}).get(
             'modelEvidenceEligible',0)>0 for row in rows),
