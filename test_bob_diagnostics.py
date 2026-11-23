@@ -971,6 +971,42 @@ class RapidStudyDiagnosticTests(unittest.TestCase):
         self.assertFalse(result['productReturnVerified'])
         self.assertFalse(result['strategyWinnerConfirmed'])
 
+    def test_losing_rapid_proxies_are_flagged_without_broker_profit_claim(self):
+        rapid=dict(status='collecting',checkedAt=1795423210000,
+            setups=[
+                dict(setup='impulse',started=25,closed=24,inconclusive=1,
+                     open=False,levers=[
+                         dict(leverage=5,completed=24,wins=2,
+                              modeledReturnPct=-16.0,maxDrawdownPct=17.0),
+                         dict(leverage=10,completed=24,wins=3,
+                              modeledReturnPct=-12.0,maxDrawdownPct=15.0)],
+                     privateIsin='DO-NOT-LEAK'),
+                dict(setup='fast1m-rebound',started=25,closed=24,
+                     inconclusive=1,open=False,levers=[
+                         dict(leverage=5,completed=24,modeledReturnPct=-16.0),
+                         dict(leverage=10,completed=23,modeledReturnPct=-8.0)]),
+            ])
+        report=diagnostics.rapid_leverage_brief(rapid)
+        risk=report['modelRiskAssessment']
+        self.assertEqual(risk['status'],'negative-proxy-review')
+        self.assertEqual(risk['setupsRequiringReview'],['impulse'])
+        self.assertFalse(risk['actualProductLossVerified'])
+        self.assertFalse(risk['strategyWinnerConfirmed'])
+        self.assertFalse(risk['changesTradeRules'])
+        self.assertNotIn('DO-NOT-LEAK',json.dumps(report))
+
+    def test_tiny_or_unpriced_rapid_samples_cannot_claim_negative_model(self):
+        rapid=dict(status='collecting',setups=[
+            dict(setup='breakout',started=5,closed=5,
+                levers=[dict(leverage=5,completed=5,modeledReturnPct=-40.0),
+                        dict(leverage=10,completed=5,modeledReturnPct=-45.0)]),
+            dict(setup='impulse',started=25,closed=25,
+                levers=[dict(leverage=5,completed=25,modeledReturnPct=None),
+                        dict(leverage=10,completed=25,modeledReturnPct=-20.0)])])
+        risk=diagnostics.rapid_leverage_brief(rapid)['modelRiskAssessment']
+        self.assertEqual(risk['status'],'no-qualifying-negative-pair')
+        self.assertEqual(risk['setupsRequiringReview'],[])
+
     def test_missing_rapid_study_is_not_reported_as_healthy(self):
         result=diagnostics.rapid_leverage_brief(None)
         self.assertEqual(result['status'],'unavailable')
