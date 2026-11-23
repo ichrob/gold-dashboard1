@@ -39,7 +39,10 @@ class ProductReadService : AccessibilityService() {
     private var localResearchOwnerLoginWaiting = false
     private var localResearchLoginTicket = ""
     private var localResearchPendingTicket = ""
-    private var opticalFocusTicket = ""
+    private var opticalFocusAttempts = 0
+    private var opticalFocusSent = false
+    private var researchBrokerWindow = -1
+    private var researchWindowTicket = ""
     private var localResearchGoldRebuilding = false
     // Passive grace after the already authorized research handoff; never
     // enables a search action, new session or broker UI interaction.
@@ -436,6 +439,10 @@ class ProductReadService : AccessibilityService() {
             check(PhoneRemote.active())
             // The OCR receipt released its own dim-screen lease; carry it
             // into the read-only research phase before Android sleeps.
+            opticalFocusAttempts = 0
+            opticalFocusSent = false
+            researchBrokerWindow = -1
+            researchWindowTicket = ticket
             localResearchPendingTicket = ticket
             keepLocalResearchScreen(ticket)
             continueLocalGoldResearch(local.toList(),ticket,0,
@@ -738,6 +745,29 @@ class ProductReadService : AccessibilityService() {
         }
         val direct = rootInActiveWindow
         if (direct != null) {
+            // A Samsung IME can own the active root after the Gold field opens.
+            // Resolve only the same broker window from this research session.
+            if(direct.packageName?.toString()!=ProductScreenEvidence.PACKAGE &&
+                PhoneRemote.active() && researchWindowTicket==PhoneRemote.sessionId() &&
+                (localResearchPendingTicket==researchWindowTicket || MorningReadRun.researchOnlyActive())) {
+                val visible=windows
+                try {
+                    val ime=visible.singleOrNull { it.id==direct.windowId &&
+                        it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                    val app=visible.singleOrNull { it.id==researchBrokerWindow &&
+                        it.type==AccessibilityWindowInfo.TYPE_APPLICATION && (it.isFocused || it.isActive) }
+                    if(ime!=null && app!=null && ime.layer>app.layer &&
+                        visible.none { it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.layer>app.layer }) {
+                        val broker=app.root
+                        if(broker!=null && broker.packageName?.toString()==ProductScreenEvidence.PACKAGE) {
+                            direct.recycle()
+                            note(ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_IME_BROKER_WINDOW)
+                            return broker
+                        }
+                        broker?.recycle()
+                    }
+                } finally { visible.forEach { it.recycle() } }
+            }
             note(if (direct.packageName?.toString() == ProductScreenEvidence.PACKAGE)
                 ProductReadDiagnostics.Outcome.DIRECT_ROOT else ProductReadDiagnostics.Outcome.OTHER_APP)
             return direct
@@ -2146,6 +2176,7 @@ class ProductReadService : AccessibilityService() {
         var goldSearchRebuilding=false
         var passiveSearchWait=false
         val window=root.windowId
+        researchBrokerWindow=window
         val frame=Rect().also { root.getBoundsInScreen(it) }
         val safe=try {
             navigationTree(root,live,descriptions)
@@ -2244,9 +2275,9 @@ class ProductReadService : AccessibilityService() {
             },650)
             return
         }
-        if(!safe && (attempt>=2 || goldSearchRebuilding) && opticalFocusTicket!=ticket &&
+        if(!safe && (attempt>=2 || goldSearchRebuilding) && !opticalFocusSent && opticalFocusAttempts<2 &&
             android.os.Build.VERSION.SDK_INT>=34 && !keyboardVisible()) {
-            opticalFocusTicket=ticket
+            opticalFocusAttempts++
             fun current():Boolean {
                 if(!PhoneRemote.active() || PhoneRemote.sessionId()!=ticket ||
                     localResearchPendingTicket!=ticket || !power.isInteractive || keyguard.isDeviceLocked ||
@@ -2274,6 +2305,7 @@ class ProductReadService : AccessibilityService() {
             }
             GoldPreviewFocus.start(this,handler,window,frame,::current) { sent ->
                 if(localResearchPendingTicket==ticket && PhoneRemote.active() && PhoneRemote.sessionId()==ticket) {
+                    opticalFocusSent=sent
                     ProductReadDiagnostics.record(if(sent) ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_OPTICAL_TAP_SENT
                         else ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_OPTICAL_TAP_UNAVAILABLE)
                     handler.postDelayed({ continueLocalGoldResearch(local,ticket,attempt+1,startedAt) },650)
@@ -2319,6 +2351,7 @@ class ProductReadService : AccessibilityService() {
             localResearchHandoffAt=SystemClock.elapsedRealtime()
             localResearchHandoffTicket=ticket
             ProductReadRequest.start(SystemClock.elapsedRealtime())
+            queueRead(120)
             PhoneDiagnostics.queue(this)
         } else if(attempt<8) {
             // These attempts count only genuine DEGIRO foreground views,
@@ -2738,6 +2771,9 @@ class ProductReadService : AccessibilityService() {
             else MorningReadPolicy.detailDecision(descriptions,MorningReadRun.target,MorningReadRun.importedListRun(),keyboardVisible(),resultOpened=batchResultOpened) {
                 symbolMemory.getString(it, null)
             }
+            if(!gold && MorningReadRun.researchOnlyActive() && descriptions.any {
+                it.editable && it.writtenQueryPresent && it.text==productTarget
+            }) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_ISIN_VISIBLE)
             val action=automaticSearchProgress.select(descriptions,proposed,root.windowId,SystemClock.elapsedRealtime())
             fun record(code:String) {
                 if(gold) { GoldSearchRun.event(code,Instant.now().toString());PhoneDiagnostics.queue(this) }
@@ -2770,7 +2806,9 @@ class ProductReadService : AccessibilityService() {
                 if(descriptions.any { !it.editable && Regex("(?iu)\\b(gold|xau)\\b").containsMatchIn(it.text) })
                     ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.RESULT_NAME_PRESENT)
             }
-            if(productLookup && !resultTapAttempted && resultTarget!=null) {
+            val editingIsin=!gold && MorningReadRun.researchOnlyActive() &&
+                action.kind in setOf(MorningReadPolicy.Kind.QUERY,MorningReadPolicy.Kind.FOCUS)
+            if(productLookup && !editingIsin && !resultTapAttempted && resultTarget!=null) {
                 resultTapAttempted=true
                 val tapped=tapRecognizedSearch(root.windowId,productResult=true)
                 val code=if(tapped) "RESULT_TAP_SENT" else "RESULT_TAP_REJECTED"
@@ -2870,7 +2908,13 @@ class ProductReadService : AccessibilityService() {
                     lastNavigation=SystemClock.elapsedRealtime()
                     val success=if(action.kind==MorningReadPolicy.Kind.QUERY) {
                         val args=android.os.Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,if(gold) GoldSearchRun.query else MorningReadRun.target) }
-                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
+                        val sent=node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
+                        if(!gold && MorningReadRun.researchOnlyActive()) {
+                            ProductReadDiagnostics.record(if(sent) ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_ISIN_WRITE_SENT
+                                else ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_ISIN_WRITE_REJECTED)
+                            if(sent)queueRead(250)
+                        }
+                        sent
                     } else if(action.kind==MorningReadPolicy.Kind.FOCUS) {
                         if(!inputTapAttempted) {
                             inputTapAttempted=true
