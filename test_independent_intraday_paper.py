@@ -76,6 +76,30 @@ class IndependentPaperTests(unittest.TestCase):
                 again=paper.advance(state,bundle,market,NOW)
                 self.assertEqual(again,state)
 
+    def test_flex1000_can_enter_on_original_1m_between_5m_closes(self):
+        # Move every original minute candle two minutes forward. Its new 1m
+        # impulse is fully closed; original 5m source's last close is 2m old.
+        bundle,market=fixture("LONG")
+        later=NOW+2*MINUTE
+        for candle in bundle["history"]["bars_by_tf"]["1m"]:
+            candle["openTime"]+=2*MINUTE
+        bundle["spots"]["spot_price_as_of"]=datetime.fromtimestamp(
+            later/1000,timezone.utc).isoformat()
+        market["dataAt"]=later
+        state=paper.advance(paper.seed(later),bundle,market,later)
+        self.assertEqual(state["accounts"]["early800"]["entries"],0)
+        self.assertEqual(state["accounts"]["early800"]["lastWait"],
+                         "five-minute-signal-not-fresh")
+        self.assertEqual(state["accounts"]["flex1000"]["entries"],1,
+                         state["accounts"]["flex1000"]["lastWait"])
+        self.assertEqual(state["accounts"]["flex1000"]["position"]["signalKind"],
+                         "original-1m-follow-through")
+        # The 1m account never depends on another quote provider's 5m feed.
+        bundle["history"]["bars_by_tf"].pop("5m")
+        fresh=paper.advance(paper.seed(later),bundle,market,later)
+        self.assertEqual(fresh["accounts"]["flex1000"]["entries"],1)
+        self.assertEqual(fresh["accounts"]["early800"]["entries"],0)
+
     def test_fresh_observed_exit_books_model_only_profit_not_product_fill(self):
         bundle,market=fixture("LONG")
         started=paper.advance(paper.seed(NOW),bundle,market,NOW)

@@ -98,13 +98,15 @@ def original_15m_direction(bundle, now):
 
 
 def _signals(bundle, now, name):
-    five, error = rapid.original_five_minute_bars(bundle, now)
-    if not five:
-        return None, error or "no-original-5m"
-    atr = rapid.atr5(five)
-    if not positive(atr):
-        return None, "atr-unavailable"
     if name == "early800":
+        # This arm intentionally trades only immediately after an original
+        # completed 5m breakout confirmed by separately closed 15m bars.
+        five, error = rapid.original_five_minute_bars(bundle, now)
+        if not five:
+            return None, error or "no-original-5m"
+        atr = rapid.atr5(five)
+        if not positive(atr):
+            return None, "atr-unavailable"
         breakout = rapid.candidate_signals([], now, original_bars=five)["breakout"]
         side = breakout.get("direction")
         if side not in ("LONG", "SHORT"):
@@ -114,18 +116,34 @@ def _signals(bundle, now, name):
         return dict(direction=side, closedAt=breakout["closedAt"],
                     signalKind="5m-breakout-15m-confirmed", atr=atr,
                     referenceClose=five[-1]["close"]), None
+
+    # Unlike the 800 EUR 5m-breakout arm, this 1000 EUR *1m* arm must not
+    # wait for a NEW 5m close. The old shared 90s 5m freshness gate wrongly
+    # blocked valid, newly closed 1m continuation signals for most of each
+    # 5-minute interval. Reuse 120 contiguous ORIGINAL 1m candles, and derive
+    # 5m volatility/context causally from those exact same originals.
     minute, error = timing.minute_history(bundle, now, modeled=False)
     if not minute:
         return None, error or "no-original-1m"
+    sources = {b.get("source") for b in minute}
+    if len(sources) != 1 or not next(iter(sources)):
+        return None, "original-minute-source-unverified"
+    five = timing.aggregate(minute, 5, now)[-20:]
+    if len(five) != 20 or any(b.get("estimated") is True for b in five):
+        return None, "no-original-5m-context"
+    atr = rapid.atr5(five)
+    if not positive(atr):
+        return None, "atr-unavailable"
     latest = minute[-1]
     recent_side = ("LONG" if latest["close"] > latest["open"] else
                    "SHORT" if latest["close"] < latest["open"] else None)
-    # Closed 1m impulse or a newly closed 5m continuation, never the
-    # stale main 15m decision, provides the experimental signal clock.
     fast = rapid.fast_signals(minute, now)["fast1m-impulse"]
-    five_signal = rapid.candidate_signals([],now,original_bars=five)
+    # The 5m *entry* alternative still requires a genuinely newly completed
+    # 5m bar; an old 5m candle is never promoted to a fresh entry signal.
+    five_signal = (rapid.candidate_signals([],now,original_bars=five)
+                   if 0 <= now-five[-1]["closeTime"] <= 90000 else {})
     follow = next((x for x in ("breakout", "impulse")
-                   if five_signal[x].get("direction") == recent_side
+                   if five_signal.get(x,{}).get("direction") == recent_side
                    and recent_side in ("LONG", "SHORT")
                    and recent_side == ("LONG" if five[-1]["close"] > five[-2]["close"]
                                        else "SHORT")), None)
@@ -149,7 +167,6 @@ def _signals(bundle, now, name):
         return None, "ema-over-2p5-atr"
     return dict(direction=side, closedAt=clock,signalKind=kind,atr=atr,
                 referenceClose=reference), None
-
 
 def _model_net(p, spot):
     sign = 1 if p["direction"] == "LONG" else -1
