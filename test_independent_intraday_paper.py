@@ -403,6 +403,59 @@ class IndependentPaperTests(unittest.TestCase):
 
 
 
+
+    def test_minute_source_audit_runs_when_position_open_without_changing_trades(self):
+        bundle,market=fixture("LONG")
+        started=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        self.assertEqual(started["originalMinuteSourceAudit"]["status"],
+                         "valid-original-1m")
+        self.assertEqual(started["originalMinuteSourceAudit"]["checks"],1)
+        self.assertIsNotNone(started["accounts"]["flex1000"]["position"])
+        damaged=next_spot(bundle,NOW+MINUTE,bundle["spots"]["xaus"]+.05)
+        damaged["history"]["bars_by_tf"]["1m"][-1]["estimated"]=True
+        advanced=paper.advance(started,damaged,market,NOW+MINUTE)
+        self.assertIsNotNone(advanced["accounts"]["flex1000"]["position"])
+        audit=advanced["originalMinuteSourceAudit"]
+        self.assertEqual(audit["validatorCode"],"minute-evidence-invalid")
+        self.assertEqual(audit["reasonCodes"]["estimated-minute"],1)
+        self.assertEqual(audit["checks"],2)
+        self.assertEqual(audit["failedChecks"],1)
+        self.assertTrue(audit["readOnly"])
+        self.assertFalse(audit["originalDataReconstructed"])
+        self.assertFalse(audit["tradeRulesChanged"])
+        self.assertFalse(audit["brokerFillVerified"])
+        # Less than 60 seconds later: no repeated full 120-minute scans.
+        near=next_spot(bundle,NOW+MINUTE+10000,bundle["spots"]["xaus"]+.05)
+        again=paper.advance(advanced,near,market,NOW+MINUTE+11000)
+        self.assertEqual(again["originalMinuteSourceAudit"],audit)
+        self.assertEqual(again["accounts"]["flex1000"]["entries"],
+                         advanced["accounts"]["flex1000"]["entries"])
+        # Following minute, the new valid source restores the monitor.
+        fresh=next_spot(bundle,NOW+2*MINUTE+10000,bundle["spots"]["xaus"]+.06)
+        recovered=paper.advance(again,fresh,market,NOW+2*MINUTE+11000)
+        self.assertEqual(recovered["originalMinuteSourceAudit"]["status"],
+                         "invalid-original-1m" if recovered[
+                             "originalMinuteSourceAudit"]["missingOriginalMinutes"]
+                         else "valid-original-1m")
+        self.assertEqual(recovered["originalMinuteSourceAudit"]["failedChecks"],1)
+
+    def test_source_audit_distinguishes_missing_identity_and_validates_report(self):
+        bundle,market=fixture("LONG")
+        missing=copy.deepcopy(bundle)
+        missing["history"]["bars_by_tf"]["1m"][-1]["source"]=""
+        state=paper.advance(paper.seed(NOW),missing,market,NOW)
+        audit=state["originalMinuteSourceAudit"]
+        self.assertEqual(audit["validatorCode"],"original-minute-source-unverified")
+        self.assertEqual(audit["reasonCodes"]["minute-source-identity-missing"],1)
+        self.assertNotIn("xaus",json.dumps(audit).lower())
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (state,)
+        report=paper.report(Conn())
+        self.assertEqual(report["originalMinuteSourceAudit"],audit)
+        self.assertFalse(report["realOrders"])
+        self.assertFalse(report["productProfitVerified"])
+
     def test_rejected_minute_quality_is_classified_without_entry_bypass(self):
         for damage,code in (
             ("duplicate","duplicate-original-minute"),
