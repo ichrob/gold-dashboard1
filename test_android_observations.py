@@ -24,6 +24,15 @@ class MemoryDb:
     def fetchone(self):return self.result
 
 class AndroidObservations(unittest.TestCase):
+    def test_product_header_change_and_last_price_survive_transfer(self):
+        raw = DRAFT + '\nProduktkopf (Anzeige ungeprüft): CHF 11,31 −0,10 (−0,88%)\nTagesänderung (%) (Anzeige ungeprüft): -0,88\nZuletzt (Anzeige ungeprüft): 11,31'
+        fields = a.parse_draft(raw, ISIN, NOW)['fields']
+        self.assertEqual(fields['Produktkopf'], 'CHF 11,31 −0,10 (−0,88%)')
+        self.assertEqual(fields['Tagesänderung (%)'], '-0,88')
+        self.assertEqual(fields['Zuletzt'], '11,31')
+        with self.assertRaises(ValueError):
+            a.parse_draft(raw.replace('−0,88%', 'unbekannt'), ISIN, NOW)
+
     def test_owned_list_preserves_labelled_terms_when_quotes_are_missing(self):
         payload=run()
         payload['results'][0]['draft']=DRAFT.replace('Geld (Anzeige ungeprüft): 13,06','Bv (Anzeige ungeprüft): 0,1').replace(
