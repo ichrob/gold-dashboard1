@@ -36,6 +36,58 @@ internal object GoldPreviewFocus {
             recognizer.close()
             done(sent)
         }
+        fun recognize(bitmap:Bitmap, complete:(Label?)->Unit) {
+            val full=recognizer.process(InputImage.fromBitmap(bitmap,0))
+            full.addOnCompleteListener(service.mainExecutor) { task ->
+                if(!task.isSuccessful) { complete(null);return@addOnCompleteListener }
+                fun label(text:String,box:Rect?)=box?.let { Label(text.trim(),it.centerX(),it.centerY()) }
+                val blocks=task.result.textBlocks.flatMap { it.lines }
+                val words=blocks.flatMap { it.elements }.mapNotNull { label(it.text,it.boundingBox) }
+                val lines=blocks.mapNotNull { label(it.text,it.boundingBox) }
+                val direct=query(words,lines)
+                if(direct!=null) { complete(direct);return@addOnCompleteListener }
+                // The blue border and text-selection handle can fuse with the word.
+                // Locate both long blue edges above the tab, then read just their interior.
+                val link=lines.singleOrNull { it.text.contains("Alle Ergebnisse in Hebelprodukte",true) }
+                val tab=words.singleOrNull { it.text.equals("Hebelprodukte",true) && link!=null && it.y<link.y }
+                if(tab==null || tab.y<=0 || tab.y>=bitmap.height) { complete(null);return@addOnCompleteListener }
+                val edges=mutableListOf<IntRange>()
+                var start=-1
+                val w=bitmap.width
+                for(y in 0 until tab.y) {
+                    var blue=0
+                    for(x in 0 until w step 4) {
+                        val c=bitmap.getPixel(x,y)
+                        val red=android.graphics.Color.red(c)
+                        if(android.graphics.Color.blue(c)>red+35 && android.graphics.Color.green(c)>red+20)blue++
+                    }
+                    if(blue*4>w*0.65) { if(start<0)start=y }
+                    else if(start>=0) { edges.add(start until y);start=-1 }
+                }
+                val pairs=edges.zipWithNext().filter { (a,b) ->
+                    a.count()<=w/60+1 && b.count()<=w/60+1 && b.first-a.last in w/15..w/5
+                }
+                val pair=pairs.singleOrNull()
+                if(pair==null) { complete(null);return@addOnCompleteListener }
+                val height=pair.second.first-pair.first.last
+                val top=pair.first.last+height/5
+                val left=w*13/100
+                val inner=Bitmap.createBitmap(bitmap,left,top,w*60/100,height*55/100)
+                val scaled=try { Bitmap.createScaledBitmap(inner,inner.width*2,inner.height*2,true) }
+                    finally { inner.recycle() }
+                val fieldTask=try { recognizer.process(InputImage.fromBitmap(scaled,0)) }
+                    catch(_:RuntimeException) { scaled.recycle();complete(null);return@addOnCompleteListener }
+                fieldTask.addOnCompleteListener(service.mainExecutor) { field ->
+                    scaled.recycle()
+                    val word=if(field.isSuccessful) field.result.textBlocks.flatMap { it.lines }
+                        .flatMap { it.elements }.singleOrNull() else null
+                    val box=word?.boundingBox
+                    val recovered=if(word!=null && box!=null)
+                        Label(word.text,left+box.centerX()/2,top+box.centerY()/2) else null
+                    complete(recovered?.let { query(words+it,lines) })
+                }
+            }
+        }
         fun capture(previous:Label?) {
             if(!current()) { finish(false);return }
             val at=SystemClock.elapsedRealtime()
@@ -55,19 +107,13 @@ internal object GoldPreviewFocus {
                         }
                     } catch(_:RuntimeException) { null } finally { buffer.close() }
                     if(cropped==null) { finish(false);return }
-                    val task=try { recognizer.process(InputImage.fromBitmap(cropped,0)) }
-                        catch(_:RuntimeException) { cropped.recycle();finish(false);return }
-                    task.addOnCompleteListener(service.mainExecutor) { completed ->
+                    recognize(cropped) callback@{ candidate ->
                         cropped.recycle()
-                        if(!completed.isSuccessful || !current()) { finish(false);return@addOnCompleteListener }
-                        val lines=completed.result.textBlocks.flatMap { it.lines }
-                        fun label(text:String,box:Rect?)=box?.let { Label(text.trim(),it.centerX(),it.centerY()) }
-                        val candidate=query(lines.flatMap { it.elements }.mapNotNull { label(it.text,it.boundingBox) },
-                            lines.mapNotNull { label(it.text,it.boundingBox) })
-                        if(candidate==null) { finish(false);return@addOnCompleteListener }
-                        if(previous==null) { handler.postDelayed({ capture(candidate) },650);return@addOnCompleteListener }
+                        if(!current()) { finish(false);return@callback }
+                        if(candidate==null) { finish(false);return@callback }
+                        if(previous==null) { handler.postDelayed({ capture(candidate) },650);return@callback }
                         if(kotlin.math.abs(previous.x-candidate.x)>3 || kotlin.math.abs(previous.y-candidate.y)>3 ||
-                            SystemClock.elapsedRealtime()-at>2500L) { finish(false);return@addOnCompleteListener }
+                            SystemClock.elapsedRealtime()-at>2500L) { finish(false);return@callback }
                         val path=Path().apply { moveTo((frame.left+candidate.x).toFloat(),(frame.top+cropTop+candidate.y).toFloat()) }
                         finish(service.dispatchGesture(GestureDescription.Builder()
                             .addStroke(GestureDescription.StrokeDescription(path,0,60)).build(),null,null))
