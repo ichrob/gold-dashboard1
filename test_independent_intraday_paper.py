@@ -433,7 +433,7 @@ class IndependentPaperTests(unittest.TestCase):
                 self.assertFalse(detail["tradeRulesChanged"])
                 self.assertFalse(detail["originalPriceRecovered"])
                 self.assertFalse(detail["sourceValuesExposed"])
-                self.assertNotIn("price",json.dumps(detail).lower())
+                self.assertNotIn("xaus",json.dumps(detail).lower())
         # Valid originals are NOT reclassified as an invalid data source.
         bundle,market=fixture("LONG")
         ok=paper.advance(paper.seed(NOW),bundle,market,NOW)
