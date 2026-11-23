@@ -832,6 +832,23 @@ class FocusedReadAccessTests(unittest.TestCase):
         self.assertFalse(data['realOrders'])
         self.assertEqual(diagnostics_reader.call_count,1)
 
+    def test_two_experimental_paper_accounts_survive_bounded_focus(self):
+        experimental={'status':'observed','version':'independent-intraday-paper-20261123-v1',
+            'accountCount':2,'realOrders':False,'productProfitVerified':False,
+            'accounts':[dict(profile='early800',entries=1,exits=0,
+                             modelOnly=True,brokerFillVerified=False),
+                        dict(profile='flex1000',entries=0,exits=0,
+                             modelOnly=True,brokerFillVerified=False)]}
+        raw=diagnostics.collect({'simulationAndPush':lambda:{
+            'status':'observed','accounts':[],
+            'independentIntradayPaper':experimental}})
+        result=diagnostics.focused_report(raw,'simulation')
+        view=result['areas']['independentIntradayPaper']
+        self.assertEqual(view['accountCount'],2)
+        self.assertEqual(view['accounts'][0]['entries'],1)
+        self.assertFalse(view['productProfitVerified'])
+        self.assertFalse(view['realOrders'])
+
     def test_invalid_focus_rejected_without_starting_reader(self):
         reader=Mock(side_effect=AssertionError('reader must not run'))
         for args in ({'focus':'../../secret'}, {'focus':5},
@@ -1035,7 +1052,7 @@ class FastSimulationStatusTests(unittest.TestCase):
         # Two bounded model-ledger and current-list audit scopes add five
         # small indexed/PK reads; no history/case scans or broker permissions.
         # The optional KO-leverage comparison adds one more indexed, single-row read.
-        self.assertEqual(len(selects), 18)
+        self.assertEqual(len(selects), 19)
         sql = [call.args[0] for call in selects]
         self.assertEqual(sum('bob_model_paper_trial WHERE profile=ANY(%s::text[])' in q
                              for q in sql),1)
@@ -1048,6 +1065,8 @@ class FastSimulationStatusTests(unittest.TestCase):
         self.assertEqual(sum('bob_short_regime_state WHERE id=%s' in q for q in sql), 1)
         self.assertEqual(sum('bob_ko_distance_state WHERE id=%s' in q for q in sql), 1)
         self.assertEqual(sum('bob_intraday_ko_leverage WHERE id=%s' in q for q in sql), 1)
+        self.assertEqual(sum('bob_independent_intraday_paper WHERE id=%s' in q
+                             for q in sql), 1)
         self.assertFalse(any('bob_rapid_leverage_cases' in q for q in sql))
         self.assertEqual(sum('bob_intraday_timing_state WHERE id=%s' in q for q in sql),1)
         self.assertFalse(any('bob_intraday_timing_cases' in q for q in sql))

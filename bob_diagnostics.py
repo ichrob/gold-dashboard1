@@ -941,6 +941,13 @@ def collect(readers):
     brief = simulation_runtime_brief(areas.get('simulationAndPush'))
     if brief.get('status') != 'unavailable':
         areas['simulationRuntimeBrief'] = brief
+    # The two isolated experimental accounts have their own compact,
+    # read-only control. No new SQL is issued by this projection.
+    paper_for_experiments = areas.get('simulationAndPush')
+    if isinstance(paper_for_experiments, dict):
+        experiment = paper_for_experiments.get('independentIntradayPaper')
+        if isinstance(experiment, dict):
+            areas['independentIntradayPaper'] = experiment
     # New studies must remain inspectable even when their detailed 18-arm
     # report exceeds the private response cap.
     studies = new_studies_brief(areas.get('simulationAndPush'))
@@ -1564,6 +1571,16 @@ def simulation_status(conn, evaluator, paper_health, portfolios):
             'productReturnVerified':False,'strategyWinnerConfirmed':False}
     try:
         with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['independentIntradayPaper'] = (
+                __import__('independent_intraday_paper').report(conn))
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['independentIntradayPaper'] = {'status':'unavailable',
+            'readOnly':True,'realOrders':False,
+            'productProfitVerified':False,'reason':'independent-paper-report-unavailable'}
+    try:
+        with conn.transaction():
             conn.execute("SET LOCAL statement_timeout='700ms'")
             result['entryOpportunityStudy'] = __import__('entry_opportunity_study').report(conn)
     except Exception:
@@ -2153,7 +2170,7 @@ DIAGNOSTIC_FOCUS = ('overview', 'simulation', 'trades', 'signals',
                     'storage')
 _FOCUS_AREAS = {
     'storage': ('storageBrief',),
-    'simulation': ('modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
+    'simulation': ('independentIntradayPaper', 'modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
                    'comparisonHealth', 'entryBlockEvidence', 'background', 'collection',
                    'gapEvidence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'sources': ('signalFreshness', 'market', 'sourceReliability', 'collection', 'background', 'analysis'),
