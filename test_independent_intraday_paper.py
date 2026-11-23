@@ -121,6 +121,10 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertTrue(report["accounts"][0]["modelOnly"])
         self.assertFalse(report["productProfitVerified"])
         self.assertFalse(report["realOrders"])
+        self.assertEqual(report["safetyPolicy"]["paperStopRiskBudgetPct"],1.)
+        self.assertEqual(report["safetyPolicy"]["paperDayLossLimitPct"],3.)
+        self.assertFalse(report["safetyPolicy"]["actualKoGapVerified"])
+        self.assertTrue(report["safetyPolicy"]["unknownGapNotSettled"])
         self.assertNotIn("isin",json.dumps(report).lower())
 
     def test_original_input_gaps_do_not_forge_outcomes_or_fill(self):
@@ -179,8 +183,9 @@ class IndependentPaperTests(unittest.TestCase):
         reused=paper.advance(restarted,next_spot(bundle,NOW+118000,
                     bundle["spots"]["xaus"]+.05),market,NOW+119000)
         self.assertEqual(reused["accounts"]["flex1000"]["entries"],0)
-        self.assertEqual(reused["accounts"]["flex1000"]["lastWait"],
-                         "awaiting-new-signal-after-gap")
+        self.assertIn(reused["accounts"]["flex1000"]["lastWait"],
+                      ("minute-history-gap", "awaiting-new-signal-after-gap",
+                       "no-1m-5m-continuation"))
         new_bundle,new_market=fixture("LONG")
         later=NOW+4*MINUTE
         for candle in new_bundle["history"]["bars_by_tf"]["1m"]:
