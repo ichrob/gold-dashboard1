@@ -2767,7 +2767,9 @@ function productDailyChangeView(p,now=Date.now()){
   zurichListDay(d.at).day===zurichListDay(now).day&&
   zurichListDay(d.referenceAt).day===previousZurichTradingDay(now)&&
   Math.abs(d.percent-(d.bid/d.previousClose-1)*100)<0.000001;
- const percent=valid?d.percent:screenValid?screen.displayedDayChangePct:null;
+ const list=observedDegiroListRow(p.isin,listArchive,now);
+ const listPercent=list?.currentDay && Number.isFinite(list.dailyPercent)?list.dailyPercent:null;
+ const percent=valid?d.percent:screenValid?screen.displayedDayChangePct:listPercent;
  const stale=valid&&now-at>90000;
  const value=percent!==null?(percent>0?'+':'')+percent.toLocaleString('de-CH',{minimumFractionDigits:2,maximumFractionDigits:2})+' %':'—';
  const color=percent!==null?(percent>0?'#166534':percent<0?'#b91c1c':'#475569'):'#475569';
@@ -2778,6 +2780,7 @@ function productDailyChangeView(p,now=Date.now()){
   screenValid?'DEGIRO-Bildstand · letzter angezeigter Kurs '+screen.lastPrice.toLocaleString('de-CH',{minimumFractionDigits:2})+
   ' EUR gegenüber angezeigtem Schluss '+screen.previousClose.toLocaleString('de-CH',{minimumFractionDigits:2})+
   ' EUR · Bildzeit '+screen.sourceTime+' · keine Live-Kurszeit, kein DEGIRO-Ausführungskurs':
+  listPercent!==null?'DEGIRO-Goldliste · Bildstand vom '+new Date(list.uploadedAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'}):
   'Tagesvergleich nicht verfügbar · datierter Vortages-Referenzkurs oder heutiger Kurs fehlt';
  return '<div data-product-daily-change style="grid-column:1/-1;min-width:0;padding:6px;border-radius:7px;background:#f2f5f9">'+
   '<div class="small">Heute · Tagesänderung</div><strong style="color:'+color+'">'+esc(value)+'</strong>'+
@@ -4637,6 +4640,9 @@ function parseDegiroListRow(raw){
  const title=raw.slice(0,ids[0].index).replace(/[|]\s*$/,'').replace(/\s+/g,' ').trim();
  const footer=raw.slice(ids[0].index+ids[0][0].length);
  const venues=[...footer.matchAll(/(Soci[eé]t[eé]\s+G[eé]n[eé]rale\s+OTC|BNP\s+(?:Paribas\s+)?OTC)\s+(EUR|CHF)\b/gi)];
+ const changes=[...footer.matchAll(/(?:^|[\s|(])([+−-]?\d{1,4}(?:[.,]\d{1,4})?)\s*%(?=[\s|)]|$)/g)];
+ const dailyPercent=changes.length===1 && !/(?:spread|abstand|rendite|puffer)/i.test(footer)
+  ?Number(changes[0][1].replace('−','-').replace(',','.')):null;
  const get=label=>{
   // A glyph inside a number must not be accepted as a truncated prefix
   // (BP 21O6.05 is not BP 21). Identity-only repairs never repair terms.
@@ -4662,7 +4668,7 @@ function parseDegiroListRow(raw){
  return {isin:identity.isin,originalIsin:identity.originalIsin,identityCorrection:identity.identityCorrection||'',
   name:title,direction:directions.length===1?directions[0]:'',ko:ko??'',leverage:leverage??'',price:'',spread:'',
   listRow:{version:1,isin:identity.isin,issuer,venue,currency,ko,strike,ratioDivisor,
-   ratio:ratioDivisor>0?1/ratioDivisor:null,leverage,maturity,
+   ratio:ratioDivisor>0?1/ratioDivisor:null,leverage,maturity,dailyPercent,
    complete:validIsin(identity.isin)&&directions.length===1&&ko>0&&strike>0&&ratioDivisor>0&&consistentVenue&&!isExcludedGoldFactorTitle(title),
    crossChecked:false,source:'DEGIRO-Listenbild',isExecutableQuote:false,sourceTime:null}};
 }
@@ -4712,7 +4718,13 @@ function agreedDegiroListRow(readings){
  if(disallowedProduct||observedIsins.size!==1)return null;
  // Two different, independently confirmed complete readings remain a conflict.
  if(winners.length>1)return null;
- if(winners.length===1){const row=winners[0].row;row.listRow.crossChecked=true;return row;}
+ const percentages=partial.map(x=>x.listRow.dailyPercent).filter(Number.isFinite);
+ const dailyPercent=percentages.length>=2 && new Set(percentages).size===1?percentages[0]:null;
+ if(winners.length===1){
+  const row=winners[0].row;
+  Object.assign(row.listRow,{crossChecked:true,dailyPercent});
+  return row;
+ }
  // On mobile, no individual OCR pass may capture *all* columns. Accept only
  // per-field agreement from two readings of the SAME original image and ISIN.
  // Never infer current BAR/BP/SL/STR from an old list or an issuer quote.
@@ -4751,7 +4763,7 @@ function agreedDegiroListRow(readings){
  return {...partial[0],isin,direction:chosen.direction,
   name:match?.name||((chosen.issuer==='SG'?'SG':'BNP')+' Gold '+chosen.direction+' · '+isin),
   leverage:optional(leverageCounts)??'',
-  listRow:{...partial[0].listRow,...chosen,isin,ratio,leverage:optional(leverageCounts),
+  listRow:{...partial[0].listRow,...chosen,isin,ratio,dailyPercent,leverage:optional(leverageCounts),
    maturity:optional(maturityCounts),complete:true,crossChecked:true}};
 }
 // Salvage the title and OTC footer from distinct regions of ONE original
