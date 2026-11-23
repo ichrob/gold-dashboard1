@@ -126,7 +126,6 @@ class IndependentPaperTests(unittest.TestCase):
     def test_original_input_gaps_do_not_forge_outcomes_or_fill(self):
         bundle,market=fixture()
         baseline=paper.advance(paper.seed(NOW),bundle,market,NOW)
-        # An original gap invalidates any idealized stop/target settlement.
         unknown=paper.advance(baseline,next_spot(bundle,NOW+99000,
                         bundle["spots"]["xaus"]+20),market,NOW+100000)
         for name in paper.PROFILES:
@@ -134,13 +133,71 @@ class IndependentPaperTests(unittest.TestCase):
             self.assertEqual(a["exits"],0)
             self.assertEqual(a["inconclusive"],1)
             self.assertIsNone(a["markedEquityEur"])
-            self.assertTrue(a["position"]["unresolved"])
+            self.assertIsNone(a["position"])  # Quarantined, not sold.
+            self.assertEqual(len(a["unresolvedCases"]),1)
+            self.assertTrue(a["unresolvedCases"][0]["position"]["unresolved"])
             self.assertEqual(a["balanceEur"],a["initialEur"])
+            self.assertGreater(a["quarantinedExposureEur"],0)
+            self.assertFalse(a["unresolvedCases"][0]["brokerFillVerified"])
         # No retrospective repair when an original spot appears later.
         resumed=paper.advance(unknown,next_spot(bundle,NOW+110000,
                            bundle["spots"]["xaus"]+20),market,NOW+111000)
         self.assertEqual(resumed["accounts"]["early800"]["exits"],0)
         self.assertIsNone(resumed["accounts"]["flex1000"]["markedEquityEur"])
+        self.assertEqual(resumed["accounts"]["flex1000"]["entries"],1)
+        self.assertEqual(resumed["accounts"]["flex1000"]["inconclusive"],1)
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (resumed,)
+        report=paper.report(Conn())
+        self.assertTrue(all(row["totalEquityUnknown"] for row in report["accounts"]))
+        self.assertTrue(all(row["quarantinedCases"]==1 for row in report["accounts"]))
+        self.assertTrue(all(row["availableNewBudgetEur"]<row["initialEur"]
+                            for row in report["accounts"]))
+        self.assertTrue(all(row["markedSpotProxyEquityEur"] is None
+                            for row in report["accounts"]))
+
+    def test_fresh_entry_after_gap_only_from_unencumbered_capital(self):
+        bundle,market=fixture()
+        baseline=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        unknown=paper.advance(baseline,next_spot(bundle,NOW+99000,
+                    bundle["spots"]["xaus"]+20),market,NOW+100000)
+        # Entirely NEW original source candles 15m later; no reused bar/stop fill.
+        later=NOW+15*MINUTE
+        fresh=copy.deepcopy(bundle)
+        for bars in fresh["history"]["bars_by_tf"].values():
+            for row in bars:
+                row["openTime"]+=15*MINUTE
+        fresh["spots"]["spot_price_as_of"]=datetime.fromtimestamp(
+            later/1000,timezone.utc).isoformat()
+        market=dict(market,dataAt=later)
+        advanced=paper.advance(unknown,fresh,market,later)
+        for name,policy in paper.PROFILES.items():
+            row=advanced["accounts"][name]
+            self.assertEqual(row["entries"],2,(name,row["lastWait"]))
+            self.assertEqual(row["exits"],0)
+            self.assertEqual(row["inconclusive"],1)
+            self.assertEqual(len(row["unresolvedCases"]),1)
+            self.assertIsNone(row["markedEquityEur"])
+            self.assertLessEqual(row["position"]["allocatedEur"],
+                (row["balanceEur"]-row["quarantinedExposureEur"])*policy["exposureCap"]+1e-7)
+        self.assertEqual(advanced["accounts"]["flex1000"]["unresolvedCases"][0]
+                         ["position"]["entrySourceAt"],NOW)
+
+    def test_previous_unresolved_migrates_once_without_double_counting(self):
+        bundle,market=fixture()
+        state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        arm=state["accounts"]["early800"]
+        arm["position"]["unresolved"]=True
+        arm["inconclusive"]=1  # Previous version already counted the gap.
+        next_state=paper.advance(state,bundle,market,NOW+10000)
+        a=next_state["accounts"]["early800"]
+        self.assertEqual(a["inconclusive"],1)
+        self.assertEqual(len(a["unresolvedCases"]),1)
+        self.assertIsNone(a["position"])
+        again=paper.advance(next_state,bundle,market,NOW+20000)
+        self.assertEqual(again["accounts"]["early800"]["inconclusive"],1)
+        self.assertEqual(len(again["accounts"]["early800"]["unresolvedCases"]),1)
 
     def test_missing_source_or_15m_context_has_explicit_wait(self):
         bundle,market=fixture()
