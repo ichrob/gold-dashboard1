@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import intraday_timing_study as timing
 import rapid_leverage_study as rapid
+import paper_ema_paired_cohort as paired_cohort
 
 VERSION = "independent-intraday-paper-20261123-v1"
 MINUTE = 60000
@@ -634,8 +635,10 @@ def _advance_core(old, bundle, market, now):
 
 
 def advance(old, bundle, market, now):
-    """Existing model transition with observation-only gate audit."""
-    return _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+    """Model transition, gate counts and independent forward-only pairing."""
+    modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+    # Pairing is evidence-only: never changes balance, orders, signal or risk.
+    return paired_cohort.advance(old, modeled, now)
 
 
 def _gate_report(raw):
@@ -1046,6 +1049,7 @@ def report(conn):
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
         accountCount=len(out),accounts=out,
         emaPairedComparison=_ema_paired_model_outcomes(s),
+        emaPairedForwardCohort=paired_cohort.report(s),
         emaDistanceComparison=ema_distance_comparison(s),
         productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
