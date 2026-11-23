@@ -773,9 +773,28 @@ function renderFrom(snapshot){
   'ABWARTEN · keine aktuellen freigegebenen Ranking-Produkte, daher keine Kauf-/Stop-/Stückzahlwerte.';
  const unavailable='<button type="button" disabled>Kauf-Eingabe testen</button> <button type="button" disabled>Verkauf-Stop testen</button><p role="status">'+
   escape(testReasons.join(' · ') || flow?.gateReasons?.join(' · ') || 'Bob wartet auf ein bestätigtes Markt- und Produktsignal.')+'</p>';
- const testHtml=testStart||unavailable;
+ const testHtml=testStart||unavailable+
+  '<details><summary>Fiktiven Eingabetest ohne Marktsignal starten</summary>'+
+  '<p>ISIN von der DEGIRO-Produktseite eingeben. Testwerte: 1 Stück, Kauf-Limit 1,00 EUR oder Verkauf-Stop 0,90 EUR. Nur für EUR-Produkte.</p>'+
+  '<label>EUR-Produkt · ISIN <input data-test-isin maxlength="12"></label> '+
+  '<button type="button" data-fictional="buy">Kauf-Eingabe üben</button> '+
+  '<button type="button" data-fictional="stop">Verkauf-Stop üben</button><p data-test-message role="status"></p></details>';
  const controls=panel.querySelector('[data-form-test-controls]');
- if(controls.innerHTML!==testHtml)controls.innerHTML=testHtml;
+ if(controls.dataset.rendered!==testHtml){
+  controls.innerHTML=testHtml;
+  controls.dataset.rendered=testHtml;
+ }
+ controls.onclick=event=>{
+  const kind=event.target.dataset.fictional;
+  if(kind!=='buy' && kind!=='stop')return;
+  const isin=controls.querySelector('[data-test-isin]').value.trim().toUpperCase();
+  if(!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)){
+   controls.querySelector('[data-test-message]').textContent='Bitte die zwölfstellige ISIN prüfen.';
+   return;
+  }
+  const draft=[kind==='buy'?'BOB-BUY-TEST/1':'BOB-STOP/1',isin,'EUR',1,kind==='buy'?'1.00':'0.90',Date.now()];
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
+ };
  const output=offers.join('');
  if(rows._html!==output){rows.innerHTML=output;rows._html=output;}
  panel.querySelector('[data-handset-run-summary]').textContent=handsetRunSummary(root.BobProductAuditReport,handsetComparisons,now);
