@@ -129,6 +129,7 @@ internal object StopLossPrefillPolicy {
             } ?: block("STOP_LOSS_OPTION_FEHLT")
         }
         if (!base(f,draft)) return block("ISIN_ODER_ANSICHT_NICHT_EINDEUTIG")
+        if(stage==Stage.VERIFY_FORM && !has(f,"Order platzieren")) return block("ORDERMASKE_NICHT_ERKANNT")
         if (!correctSide) return block("${side}_NICHT_BESTAETIGT")
         if (!has(f,"Order platzieren")) return block("ORDERMASKE_NICHT_ERKANNT")
         return when(stage) {
