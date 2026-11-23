@@ -1142,7 +1142,20 @@ class ProductReadService : AccessibilityService() {
                                 authorized,view)
                         } finally { refs.forEach { it.recycle() } }
                     }.getOrDefault(FinalReadReturnPolicy.LastBackBlock.SURFACE)
-                    statusAllowed to reason
+                    // A bounded identity search may end without a draft. Show the saved
+                    // run in Bob on a recognized information page, without sending BACK.
+                    val showIncomplete = code=="SEEK_LIMIT" && authorized && foreground!=null &&
+                        pkg==ProductScreenEvidence.PACKAGE && priorWindow!=null && window==priorWindow &&
+                        power.isInteractive && !keyguard.isKeyguardLocked && runCatching {
+                            val refs=mutableListOf<AccessibilityNodeInfo>()
+                            val view=mutableListOf<MorningReadPolicy.Node>()
+                            try {
+                                navigationTree(foreground,refs,view)
+                                MorningReadPolicy.safeStatusReturn(view,priorTarget) ||
+                                    MorningReadPolicy.detailLauncherIndex(view,priorTarget,symbolProbe=true)!=null
+                            } finally { refs.forEach { it.recycle() } }
+                        }.getOrDefault(false)
+                    (statusAllowed || showIncomplete) to reason
                 } finally { foreground?.recycle() }
                 val returnToBob=finalReturn.first
                 val backReason=finalReturn.second
