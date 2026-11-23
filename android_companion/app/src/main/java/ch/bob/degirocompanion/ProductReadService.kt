@@ -698,7 +698,10 @@ class ProductReadService : AccessibilityService() {
                     val selected=node.isSelected || node.isChecked ||
                         (node.parent?.let { it.isSelected || it.isChecked } == true)
                     StopLossPrefillPolicy.Node(
-                        label=label.take(200),clickable=node.isClickable && node.isEnabled,
+                        label=label.take(200),clickable=node.isEnabled && (node.isClickable ||
+                            (StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.OPEN_FORM &&
+                                (label.equals("KAUF",true) || label.equals("VERKAUF",true)) &&
+                                StopLossPrefillExecutor.hasSideParent(node))),
                         editable=node.isEditable && node.isEnabled,selected=selected,
                         password=node.isPassword,input=if(node.isEditable && !node.isShowingHintText)
                             node.text?.toString().orEmpty() else "",
@@ -1052,6 +1055,23 @@ class ProductReadService : AccessibilityService() {
                     if(MorningReadRun.running) {
                         val ids=Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(lines.joinToString("\n"){it.text.uppercase()}).map{it.value}.toSet()
                         if(ids.isNotEmpty() && ids!=setOf(MorningReadRun.target)) { finishBatchProduct("IDENTITY_CHANGED");return }
+                        // Hand the verified detail directly to the form test while its ISIN
+                        // and side buttons are visible, before the reader scrolls to quotes.
+                        if(MorningReadRun.reading && PhoneRemote.active() && ids==setOf(MorningReadRun.target) &&
+                            listOf("Übersicht","KAUF","VERKAUF").all { label ->
+                                lines.any { it.text.trim().equals(label,ignoreCase=true) }
+                            }) {
+                            val batch=MorningReadRun.currentSnapshot()?.let { org.json.JSONObject(it).optString("batchId") }
+                            val pending=StopLossPrefillSession.takeRead(batch,MorningReadRun.target.orEmpty())
+                            if(pending!=null) {
+                                MorningReadRun.stop(this,"FORM_TEST_DETAIL_READY")
+                                ProductReadRequest.cancel()
+                                PhoneRemote.stop(this,"COMPLETED")
+                                productReturnTransition.clear()
+                                StopLossPrefillSession.arm(pending,SystemClock.elapsedRealtime())
+                                return
+                            }
+                        }
                     }
                     // Diagnostic counters are coarse shape flags; no raw text, prices,
                     // ISINs or account content are retained or transferred.
