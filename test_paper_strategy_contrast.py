@@ -70,9 +70,11 @@ class ContrastTests(unittest.TestCase):
         self.assertFalse(out["strategyContrast"]["strategyWinnerConfirmed"])
 
     def test_no_false_validation_pass_on_large_unpaired_samples(self):
-        self.a["forwardValidation"]["validation"]["cases"]=100
-        self.b["forwardValidation"]["validation"]["cases"]=100
-        # Larger independent sets do not establish matched entries/exits.
+        for candidate in (self.a, self.b):
+            candidate["forwardValidation"]["validation"]["cases"]=100
+            candidate["forwardValidation"]["calibration"]={
+                "cases": 100, "netEur": 10., "grossEur": 13.}
+        # Even large independent samples do not establish matched entries/exits.
         out=summary.snapshot([self.a,self.b])["strategyContrast"]
         self.assertNotIn("insufficient-forward-validation-cases",out["reasonCodes"])
         self.assertIn("unpaired-entries-and-exits",out["reasonCodes"])
