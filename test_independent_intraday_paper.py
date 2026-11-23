@@ -703,8 +703,23 @@ class IndependentPaperTests(unittest.TestCase):
             a["wins"]=15
             a["losses"]=15
             a["opportunities"]=30
+        # Legacy exits alone can never satisfy the new forward-only gate.
+        self.assertFalse(paper.ema_distance_comparison(state)["descriptiveReviewReady"])
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            state["accounts"][name]["emaForwardReview"] = dict(
+                version=paper.EMA_FORWARD_VALIDATION_VERSION,
+                startedAt=NOW+MINUTE, baselineExits=0, startEpoch=1,
+                qualifiedClosedCases=30, excludedClosedCases=0,
+                qualifiedModelNetEur=-150.0, startBalanceEur=1000.0,
+                interrupted=False, modelOnly=True,realOrders=False,
+                productProfitVerified=False)
+            # A missing legacy opportunity history is a caveat, never a
+            # license to backfill or a permanent forward-review deadlock.
+            state["accounts"][name]["opportunityHistoryComplete"]=False
         clean=paper.ema_distance_comparison(state)
         self.assertEqual(clean["status"],"descriptive-review-required")
+        self.assertFalse(clean["legacyOpportunityHistoryComplete"])
+        self.assertFalse(clean["strategyWinnerConfirmed"])
         self.assertTrue(clean["descriptiveReviewReady"])
         broken_counts=copy.deepcopy(state)
         broken_counts["accounts"]["ema_fixedpct1000"]["entries"]=29
@@ -717,11 +732,17 @@ class IndependentPaperTests(unittest.TestCase):
         bad["accounts"]["ema_adaptiveatr1000"]["inconclusive"]=1
         bad["accounts"]["ema_adaptiveatr1000"]["priorEpochs"]=1
         bad["accounts"]["ema_adaptiveatr1000"]["epoch"]=2
+        bad["accounts"]["ema_adaptiveatr1000"][
+            "emaForwardReview"]["startEpoch"]=2
+        bad["accounts"]["ema_adaptiveatr1000"][
+            "emaForwardReview"]["interrupted"]=True
         contrast=paper.ema_distance_comparison(bad)
         self.assertEqual(contrast["status"],"collecting")
         self.assertFalse(contrast["continuousForwardEpochs"])
         self.assertFalse(contrast["descriptiveReviewReady"])
-        self.assertIn("unpaired-epochs-after-observation-gap",
+        self.assertIn("legacy-epoch-restart",
+                      contrast["legacyHistoryCaveats"])
+        self.assertIn("forward-validation-interrupted",
                       contrast["reasonCodes"])
         self.assertIsNone(next(a for a in contrast["accounts"]
                                if a["profile"]=="ema_adaptiveatr1000")[
@@ -774,6 +795,127 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertIsNone(paper.last_completed_spot_proxy_exit(bad))
 
 
+    def test_ema_forward_tracker_starts_after_legacy_and_never_backfills(self):
+        old=paper.seed(NOW)
+        old["checkedAt"]=NOW
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            a=old["accounts"][name]
+            a.update(entries=2,exits=2,wins=0,losses=2,opportunities=2)
+        newer=copy.deepcopy(old)
+        newer["checkedAt"]=NOW+MINUTE
+        tracked=paper._track_forward_ema_review(old,newer,NOW+MINUTE)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            v=tracked["accounts"][name]["emaForwardReview"]
+            self.assertEqual(v["baselineExits"],2)
+            self.assertEqual(v["qualifiedClosedCases"],0)
+            self.assertEqual(v["startedAt"],NOW+MINUTE)
+        self.assertNotIn("emaForwardReview",
+                         old["accounts"]["ema_fixedatr1000"])
+        self.assertEqual(paper._track_forward_ema_review(tracked,tracked,NOW+MINUTE),
+                         tracked)
+        next_state=copy.deepcopy(tracked)
+        next_state["checkedAt"]=NOW+2*MINUTE
+        a=next_state["accounts"]["ema_fixedpct1000"]
+        a.update(entries=3,exits=3,wins=1,losses=2,
+                 opportunities=3,lastExitAt=NOW+2*MINUTE)
+        a["recent"]=[dict(direction="LONG",
+            signalKind="original-1m-follow-through",
+            signalKey="fresh-original-bar:LONG",entryAt=NOW+MINUTE+1000,
+            exitAt=NOW+2*MINUTE,entrySourceAt=NOW+MINUTE+1000,
+            exitSourceAt=NOW+2*MINUTE-1000,modelNetEur=5.0,
+            assumedRoundtripCostEur=2.6,spotProxyOnly=True,
+            productProfitVerified=False,brokerFillVerified=False,
+            exitReason="target-observed")]
+        updated=paper._track_forward_ema_review(tracked,next_state,NOW+2*MINUTE)
+        self.assertEqual(updated["accounts"]["ema_fixedpct1000"][
+            "emaForwardReview"]["qualifiedClosedCases"],1)
+        self.assertEqual(updated["accounts"]["ema_fixedpct1000"][
+            "emaForwardReview"]["qualifiedModelNetEur"],5.0)
+        self.assertEqual(updated["accounts"]["ema_fixedatr1000"][
+            "emaForwardReview"]["qualifiedClosedCases"],0)
+        self.assertEqual(tracked["accounts"]["ema_fixedpct1000"]["exits"],2)
+
+    def test_ema_forward_validation_invalidates_gap_and_missing_original_id(self):
+        old=paper.seed(NOW)
+        old["checkedAt"]=NOW
+        begin=copy.deepcopy(old)
+        begin["checkedAt"]=NOW+MINUTE
+        anchored=paper._track_forward_ema_review(old,begin,NOW+MINUTE)
+        after=copy.deepcopy(anchored)
+        after["checkedAt"]=NOW+2*MINUTE
+        a=after["accounts"]["ema_adaptiveatr1000"]
+        a.update(entries=1,exits=1,losses=1,
+                 opportunities=1,lastExitAt=NOW+2*MINUTE)
+        a["recent"]=[dict(direction="SHORT",
+              signalKind="original-1m-follow-through",
+              signalKey=None,entryAt=NOW+MINUTE+1000,
+              exitAt=NOW+2*MINUTE,entrySourceAt=NOW+MINUTE+1000,
+              exitSourceAt=NOW+2*MINUTE-1000,modelNetEur=-8.0,
+              assumedRoundtripCostEur=2.6,spotProxyOnly=True,
+              productProfitVerified=False,brokerFillVerified=False,
+              exitReason="stop-observed")]
+        checked=paper._track_forward_ema_review(anchored,after,NOW+2*MINUTE)
+        f=checked["accounts"]["ema_adaptiveatr1000"]["emaForwardReview"]
+        self.assertEqual(f["qualifiedClosedCases"],0)
+        self.assertEqual(f["excludedClosedCases"],1)
+        self.assertEqual(f["qualifiedModelNetEur"],0.0)
+        later=copy.deepcopy(checked)
+        later["checkedAt"]=NOW+3*MINUTE
+        later["accounts"]["ema_adaptiveatr1000"]["inconclusive"]=1
+        failed=paper._track_forward_ema_review(checked,later,NOW+3*MINUTE)
+        self.assertTrue(failed["accounts"]["ema_adaptiveatr1000"][
+            "emaForwardReview"]["interrupted"])
+        self.assertFalse(paper.ema_distance_comparison(failed)[
+            "descriptiveReviewReady"])
+
+    def test_corrupt_forward_validation_does_not_reinitialize_clean(self):
+        old=paper.seed(NOW)
+        old["checkedAt"]=NOW
+        a=old["accounts"]["ema_fixedatr1000"]
+        a["emaForwardReview"]={"version":paper.EMA_FORWARD_VALIDATION_VERSION,
+                                "startedAt":float("nan")}
+        nxt=copy.deepcopy(old)
+        nxt["checkedAt"]=NOW+MINUTE
+        result=paper._track_forward_ema_review(old,nxt,NOW+MINUTE)
+        self.assertTrue(result["accounts"]["ema_fixedatr1000"][
+            "emaForwardReview"]["interrupted"])
+        self.assertFalse(paper.ema_distance_comparison(result)[
+            "descriptiveReviewReady"])
+
+
+    def test_old_ema_epoch_gap_is_a_caveat_not_permanent_validation_lock(self):
+        state=paper.seed(NOW)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            a=state["accounts"][name]
+            a.update(entries=30,exits=30,opportunities=30,
+                     wins=10,losses=20)
+            a["emaForwardReview"]=dict(
+                version=paper.EMA_FORWARD_VALIDATION_VERSION,
+                startedAt=NOW+MINUTE, baselineExits=0,startEpoch=1,
+                qualifiedClosedCases=30,excludedClosedCases=0,
+                qualifiedModelNetEur=-150.0,startBalanceEur=1000.,
+                interrupted=False,modelOnly=True,realOrders=False,
+                productProfitVerified=False)
+        old_gap=state["accounts"]["ema_fixedatr1000"]
+        old_gap["priorEpochs"]=1
+        old_gap["epoch"]=2
+        old_gap["emaForwardReview"]["startEpoch"]=2
+        old_gap["opportunityHistoryComplete"]=False
+        # It was a pre-validation gap. Do not pretend it never happened,
+        # but do not invalidate future original-close observations either.
+        contrast=paper.ema_distance_comparison(state)
+        self.assertTrue(contrast["descriptiveReviewReady"])
+        self.assertIn("legacy-epoch-restart", contrast["legacyHistoryCaveats"])
+        self.assertFalse(contrast["continuousForwardEpochs"])
+        self.assertFalse(contrast["strategyWinnerConfirmed"])
+        self.assertTrue(contrast["sameForwardStartingBalance"])
+        old_gap["emaForwardReview"]["startBalanceEur"]=925.
+        contrasted=paper.ema_distance_comparison(state)
+        self.assertIn("different-forward-start-balances",
+                      contrasted["legacyHistoryCaveats"])
+        self.assertFalse(contrasted["sameForwardStartingBalance"])
+        self.assertFalse(contrasted["strategyWinnerConfirmed"])
+
     def test_ema_legacy_first_epoch_history_flag_is_not_false_alarm(self):
         state=paper.seed(NOW)
         original=copy.deepcopy(state)
@@ -788,8 +930,9 @@ class IndependentPaperTests(unittest.TestCase):
         result=paper.ema_distance_comparison(state)
         self.assertEqual(state,before)
         self.assertEqual(original["accounts"]["ema_fixedpct1000"]["entries"],0)
-        self.assertEqual(result["status"],"descriptive-review-required")
-        self.assertNotIn("incomplete-opportunity-history",result["reasonCodes"])
+        self.assertEqual(result["status"],"collecting")
+        self.assertIn("forward-validation-not-started",result["reasonCodes"])
+        self.assertTrue(result["legacyOpportunityHistoryComplete"])
         self.assertFalse(result["strategyWinnerConfirmed"])
         self.assertFalse(result["productNetVerified"])
         self.assertFalse(result["historicalTradePairingVerified"])
@@ -800,7 +943,8 @@ class IndependentPaperTests(unittest.TestCase):
         # Explicit FALSE cannot be overridden by a clean first-epoch clock.
         state["accounts"]["ema_fixedatr1000"]["opportunityHistoryComplete"]=False
         blocked=paper.ema_distance_comparison(state)
-        self.assertIn("incomplete-opportunity-history",blocked["reasonCodes"])
+        self.assertIn("incomplete-legacy-opportunity-history",
+                      blocked["legacyHistoryCaveats"])
         self.assertFalse(blocked["descriptiveReviewReady"])
         flag=next(x for x in blocked["accounts"]
                   if x["profile"]=="ema_fixedatr1000")
@@ -816,14 +960,58 @@ class IndependentPaperTests(unittest.TestCase):
         arm["priorEpochs"]=1
         arm["epoch"]=2
         result=paper.ema_distance_comparison(state)
-        self.assertIn("incomplete-opportunity-history",result["reasonCodes"])
-        self.assertIn("unpaired-epochs-after-observation-gap",result["reasonCodes"])
+        self.assertIn("incomplete-legacy-opportunity-history",
+                      result["legacyHistoryCaveats"])
+        self.assertIn("legacy-epoch-restart",result["legacyHistoryCaveats"])
         self.assertFalse(result["descriptiveReviewReady"])
         arm["priorEpochs"]=None
         arm["epoch"]=None
         missing=paper.ema_distance_comparison(state)
-        self.assertIn("incomplete-opportunity-history",missing["reasonCodes"])
+        self.assertIn("incomplete-legacy-opportunity-history",
+                      missing["legacyHistoryCaveats"])
         self.assertFalse(missing["descriptiveReviewReady"])
+
+
+    def test_optional_ema_forward_report_failure_never_blocks_model_trades(self):
+        from unittest.mock import patch
+        bundle,market=fixture("LONG")
+        with patch.object(paper, "_track_forward_ema_review",
+                          side_effect=RuntimeError("SECRET-INVALID-EVIDENCE")):
+            out=paper.advance(paper.seed(NOW-120000),bundle,market,NOW)
+        self.assertEqual(out["accounts"]["early800"]["entries"],1)
+        self.assertEqual(out["accounts"]["flex1000"]["entries"],1)
+        self.assertEqual(out["emaForwardAuditError"],
+                         "optional-forward-review-unavailable")
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (out,)
+        r=paper.report(Conn())
+        self.assertEqual(r["emaDistanceComparison"]["status"],
+                         "unavailable-forward-audit-error")
+        self.assertFalse(r["emaDistanceComparison"]["strategyWinnerConfirmed"])
+        self.assertNotIn("SECRET-INVALID-EVIDENCE",json.dumps(r))
+
+
+    def test_forward_tracker_epoch_mismatch_fail_closed_not_legacy_evidence(self):
+        state=paper.seed(NOW)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            a=state["accounts"][name]
+            a.update(entries=30,exits=30,opportunities=30,wins=10,losses=20)
+            a["emaForwardReview"]=dict(
+                version=paper.EMA_FORWARD_VALIDATION_VERSION,
+                startedAt=NOW+MINUTE,baselineExits=0,startEpoch=1,
+                qualifiedClosedCases=30,excludedClosedCases=0,
+                qualifiedModelNetEur=-80.0,startBalanceEur=1000.,
+                interrupted=False,modelOnly=True,realOrders=False,
+                productProfitVerified=False)
+        self.assertTrue(paper.ema_distance_comparison(state)["descriptiveReviewReady"])
+        corrupt=state["accounts"]["ema_fixedatr1000"]
+        corrupt["epoch"]=2
+        result=paper.ema_distance_comparison(state)
+        self.assertFalse(result["descriptiveReviewReady"])
+        self.assertIn("forward-validation-not-started",result["reasonCodes"])
+        self.assertNotIn("different-forward-start-balances",
+                         result["legacyHistoryCaveats"])
 
 
     def test_inconclusive_gap_preserves_both_original_clocks_in_archive(self):
