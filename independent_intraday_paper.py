@@ -1,4 +1,4 @@
-"""Two independent, forward-only intraday spot-proxy paper accounts.
+"""Independent, forward-only intraday spot-proxy accounts; EMA A/B/C controls.
 
 Started only at first live tick after release; no backfill, issuer prices,
 DEGIRO orders, trading permissions or changes to the existing 15 accounts.
@@ -30,9 +30,21 @@ PROFILES = {
         reference="trend800nov"),
     "flex1000": dict(initialEur=1000.0, exposureCap=.50,
         title="1000 EUR · 1m/5m-Folgebewegung · EMA bis 2,5 ATR",
-        reference="normal1000nov"),
+        reference="normal1000nov", emaPolicy="fixed_2p5_atr"),
+    "ema_fixedpct1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · EMA-Abstand max. 0,5 % (fix)",
+        reference="normal1000nov", emaPolicy="fixed_0p5_pct"),
+    "ema_fixedatr1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · EMA-Abstand max. 1,5 ATR (Kontrolle)",
+        reference="normal1000nov", emaPolicy="fixed_1p5_atr"),
+    "ema_adaptiveatr1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · EMA-Abstand dynamisch 1,5–2,5 ATR",
+        reference="normal1000nov", emaPolicy="adaptive_1p5_2p5_atr"),
 }
-NOTE = ("Zwei getrennte prospektive Schattenkonten auf originalen XAU/USD-Spotkursen. "
+NEW_EMA_COMPARISON_PROFILES = (
+    "ema_fixedpct1000", "ema_fixedatr1000", "ema_adaptiveatr1000")
+NOTE = ("Fuenf getrennte prospektive Schattenkonten auf originalen XAU/USD-Spotkursen; "
+        "drei EMA-Kontrollen beginnen erst ab dem ersten neuen produktiven Tick. "
         "Nur mathematische 5x-Spot-Proxys mit angenommenen 0,6 Prozent variablen "
         "Roundtrip-Kosten und 2 EUR je Abschluss; keine Emittenten-Geld/Briefkurse, "
         "keine KO-Produktgewinne, keine Ausfuehrungen, keine Echtgeldorders. "
@@ -58,14 +70,16 @@ def session(now):
 
 def seed(now):
     return dict(version=VERSION, startedAt=now, checkedAt=None,
-        accounts={name:dict(initialEur=policy["initialEur"],
+        accounts={name:dict(startedAt=now,emaRejectedChecks=0,
+            initialEur=policy["initialEur"],
             balanceEur=policy["initialEur"], markedEquityEur=policy["initialEur"],
             peakEur=policy["initialEur"], day=None, dayOpeningEur=policy["initialEur"],
             dayRealizedEur=0.0, position=None, entries=0, exits=0, wins=0,
             losses=0, inconclusive=0, opportunities=0, lastSignal=None,
             lastExitAt=None, lastWait="awaiting-new-original-signal",
             lastObservedAt=None, lastModelNetEur=0.0, recent=[], epoch=1,
-             epochStartedAt=None, priorEpochs=0, archivedEntries=0,
+             epochStartedAt=(now if name in NEW_EMA_COMPARISON_PROFILES else None),
+             priorEpochs=0, archivedEntries=0,
              archivedExits=0, archivedWins=0, archivedLosses=0,
              archivedInconclusive=0, archivedKnownModelNetEur=0.0,
              archivedRecent=[], epochRestartsDay=None, epochRestartsToday=0)
@@ -105,7 +119,50 @@ def original_15m_direction(bundle, now):
             else None)
 
 
-def _signals(bundle, now, name):
+def _ema_gate(name, five, reference, side, atr):
+    """Causal, signal-close EMA admission for matched 1m/5m paper arms.
+
+    The only variable among the three NEW arms is the permitted EMA stretch.
+    The adaptive slope uses completed original 5m bars, never later prices.
+    """
+    if not (len(five) >= 20 and positive(reference) and positive(atr)
+            and side in ("LONG", "SHORT")):
+        return dict(accepted=False, reason="ema-input-unavailable")
+    closes = [b.get("close") for b in five]
+    if not all(positive(v) for v in closes):
+        return dict(accepted=False, reason="ema-input-unavailable")
+    series = timing.ema(closes, 20)
+    gap = abs(reference-series[-1])
+    policy = PROFILES[name].get("emaPolicy", "fixed_2p5_atr")
+    reason = {
+        "fixed_0p5_pct": "ema-over-0p5pct",
+        "fixed_1p5_atr": "ema-over-1p5-atr",
+        "fixed_2p5_atr": "ema-over-2p5-atr",
+        "adaptive_1p5_2p5_atr": "ema-over-adaptive-atr",
+    }[policy]
+    multiple = None
+    if policy == "fixed_0p5_pct":
+        threshold = reference * .005
+    elif policy == "fixed_1p5_atr":
+        multiple = 1.5
+        threshold = multiple * atr
+    elif policy == "fixed_2p5_atr":
+        multiple = 2.5
+        threshold = multiple * atr
+    else:
+        sign = 1 if side == "LONG" else -1
+        slope_atr = sign * (series[-1]-series[-4]) / atr
+        aligned = sign * (reference-series[-1]) > 0
+        # More room ONLY with a demonstrably stronger same-direction trend.
+        # Flat/contradictory EMA slope stays at the conservative 1.5 ATR.
+        multiple = (2.5 if aligned and slope_atr >= .5 else
+                    2.0 if aligned and slope_atr >= .25 else 1.5)
+        threshold = multiple * atr
+    return dict(accepted=gap<=threshold, reason=None if gap<=threshold else reason,
+                gapAtr=round(gap/atr, 5), limitAtr=multiple,
+                gapPct=round(100*gap/reference, 5), rule=policy)
+
+def _signals(bundle, now, name, not_before=None):
     if name == "early800":
         # This arm intentionally trades only immediately after an original
         # completed 5m breakout confirmed by separately closed 15m bars.
@@ -167,14 +224,14 @@ def _signals(bundle, now, name):
         reference=five[-1]["close"]
     else:
         return None, "no-1m-5m-continuation"
-    # Experimental alternative to the main 1.5 ATR EMA stretch filter,
-    # preserving an independent, bounded 2.5 ATR stop-chasing test.
-    closes = [b["close"] for b in five]
-    ema = timing.ema(closes, 20)[-1]
-    if abs(reference-ema)>2.5*atr:
-        return None, "ema-over-2p5-atr"
+    # Ignore already-closed signals at the moment a new paper arm starts.
+    if finite(not_before) and clock <= not_before:
+        return None, "awaiting-new-signal-after-gap"
+    gate = _ema_gate(name, five, reference, side, atr)
+    if not gate["accepted"]:
+        return None, gate["reason"]
     return dict(direction=side, closedAt=clock,signalKind=kind,atr=atr,
-                referenceClose=reference), None
+                referenceClose=reference, emaGate=gate), None
 
 def _model_net(p, spot):
     sign = 1 if p["direction"] == "LONG" else -1
@@ -211,6 +268,8 @@ def _restart_independent_epoch(state, name, now, day):
                    outcomeVerified=False, productProfitVerified=False,
                    brokerFillVerified=False)
     fresh = seed(now)["accounts"][name]
+    fresh["startedAt"] = old.get("startedAt", state["startedAt"])
+    fresh["emaRejectedChecks"] = old.get("emaRejectedChecks", 0)
     fresh["epoch"] = old.get("epoch", 1) + 1
     fresh["epochStartedAt"] = now
     fresh["priorEpochs"] = old.get("priorEpochs", 0) + 1
@@ -243,6 +302,10 @@ def advance(old, bundle, market, now):
     price=timing.source(bundle, now, modeled=False)
     valid=price["available"] and not price["estimated"]
     for name,policy in PROFILES.items():
+        # Existing accounts remain untouched; new arms are created on this
+        # first live tick, and may only trade subsequently closed signals.
+        if name not in state["accounts"]:
+            state["accounts"][name] = seed(now)["accounts"][name]
         a=state["accounts"][name]
         a["lastObservedAt"]=now
         dt=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich"))
@@ -325,9 +388,13 @@ def advance(old, bundle, market, now):
         if finite(a.get("lastExitAt")) and now-a["lastExitAt"]<3*MINUTE:
             a["lastWait"]="cooldown"
             continue
-        sig, reason=_signals(bundle,now,name)
+        sig, reason=_signals(bundle,now,name,
+                             not_before=a.get("epochStartedAt"))
         if sig is None:
             a["lastWait"]=reason
+            if reason and reason.startswith("ema-over-"):
+                # Per-tick checks, not unique trade opportunities.
+                a["emaRejectedChecks"] = a.get("emaRejectedChecks", 0) + 1
             continue
         side=sig["direction"]
         if (finite(a.get("epochStartedAt"))
@@ -412,10 +479,15 @@ def report(conn):
     s=row[0]
     out=[]
     for name,policy in PROFILES.items():
-        a=s["accounts"][name]
+        a=s["accounts"].get(name)
+        if not a:
+            continue  # Old v1 payload before first upgraded live tick.
         bal=a["balanceEur"]
         out.append(dict(profile=name,referenceAccount=policy["reference"],
             label=policy["title"],initialEur=a["initialEur"],
+            accountStartedAt=a.get("startedAt", s["startedAt"]),
+            emaPolicy=policy.get("emaPolicy"),
+            emaRejectedChecks=a.get("emaRejectedChecks", 0),
             closedModelBalanceEur=round(bal,2),
             modelProfitEur=round(bal-a["initialEur"],2),
             markedSpotProxyEquityEur=(round(a["markedEquityEur"],2)
@@ -438,7 +510,7 @@ def report(conn):
             brokerFillVerified=False))
     return dict(status="observed",version=VERSION,checkedAt=s["checkedAt"],
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
-        accountCount=2,accounts=out,productProfitVerified=False,
+        accountCount=len(out),accounts=out,productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
         missingProductQuoteAndKoProofNotWaived=True,
         safetyPolicy=dict(originalSpotRequired=True,
