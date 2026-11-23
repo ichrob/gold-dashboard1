@@ -55,6 +55,12 @@ class PaperProfitSummaryTests(unittest.TestCase):
         json.dumps(out, allow_nan=False)
 
     def test_november_blockers_are_classified_without_leaking_private_reasons(self):
+        self.assertEqual(profit.entry_block_code(
+            'Außerhalb von Bobs Einstiegszeit'), 'session-paused')
+        self.assertEqual(profit.entry_block_code(
+            'Paper-Einstieg ausserhalb des 08:00-21:45 Monitorfensters; '
+            'keine Position ohne anschliessenden Ausstiegsmonitor'),
+            'session-paused')
         self.assertEqual(profit.entry_block_code('Goldkurs nicht aktuell bestätigt; Quellenzeit prüfen'),
                          'source-not-fresh')
         self.assertEqual(profit.entry_block_code('KO-Schutz: Barriere fehlt'),
