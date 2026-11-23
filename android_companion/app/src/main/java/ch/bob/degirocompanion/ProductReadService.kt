@@ -39,6 +39,7 @@ class ProductReadService : AccessibilityService() {
     private var localResearchOwnerLoginWaiting = false
     private var localResearchLoginTicket = ""
     private var localResearchPendingTicket = ""
+    private var opticalFocusTicket = ""
     private var localResearchGoldRebuilding = false
     // Passive grace after the already authorized research handoff; never
     // enables a search action, new session or broker UI interaction.
@@ -2144,6 +2145,8 @@ class ProductReadService : AccessibilityService() {
         var ownerLoginVisible=false
         var goldSearchRebuilding=false
         var passiveSearchWait=false
+        val window=root.windowId
+        val frame=Rect().also { root.getBoundsInScreen(it) }
         val safe=try {
             navigationTree(root,live,descriptions)
             ownerLoginVisible=LocalResearchOwnerLoginPolicy.visible(descriptions)
@@ -2239,6 +2242,43 @@ class ProductReadService : AccessibilityService() {
             handler.postDelayed({
                 continueLocalGoldResearch(local,ticket,attempt+1,startedAt)
             },650)
+            return
+        }
+        if(!safe && (attempt>=2 || goldSearchRebuilding) && opticalFocusTicket!=ticket &&
+            android.os.Build.VERSION.SDK_INT>=34 && !keyboardVisible()) {
+            opticalFocusTicket=ticket
+            fun current():Boolean {
+                if(!PhoneRemote.active() || PhoneRemote.sessionId()!=ticket ||
+                    localResearchPendingTicket!=ticket || !power.isInteractive || keyguard.isDeviceLocked ||
+                    magnificationController.scale!=1f ||
+                    (getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager).isTouchExplorationEnabled)
+                    return false
+                val open=windows
+                val clear=try {
+                    val app=open.singleOrNull { it.id==window && it.isActive && it.isFocused &&
+                        it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.displayId==android.view.Display.DEFAULT_DISPLAY }
+                    app!=null && open.none { it.id!=window && it.layer>=app.layer &&
+                        Rect.intersects(Rect(frame.left,frame.top+frame.height()/10,frame.right,
+                            frame.top+frame.height()/10+frame.height()/2),Rect().also(it::getBoundsInScreen)) }
+                } finally { open.forEach { it.recycle() } }
+                if(!clear)return false
+                val page=rootInActiveWindow ?: return false
+                val refs=mutableListOf<AccessibilityNodeInfo>()
+                val view=mutableListOf<MorningReadPolicy.Node>()
+                return try {
+                    page.packageName?.toString()==ProductScreenEvidence.PACKAGE && page.windowId==window &&
+                        Rect().also(page::getBoundsInScreen)==frame && !keyboardVisible() &&
+                        run { navigationTree(page,refs,view); MorningReadPolicy.opticalFocusAllowed(view) }
+                } catch(_:RuntimeException) { false }
+                finally { refs.forEach { it.recycle() };page.recycle() }
+            }
+            GoldPreviewFocus.start(this,handler,window,frame,::current) { sent ->
+                if(localResearchPendingTicket==ticket && PhoneRemote.active() && PhoneRemote.sessionId()==ticket) {
+                    ProductReadDiagnostics.record(if(sent) ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_OPTICAL_TAP_SENT
+                        else ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_OPTICAL_TAP_UNAVAILABLE)
+                    handler.postDelayed({ continueLocalGoldResearch(local,ticket,attempt+1,startedAt) },650)
+                }
+            }
             return
         }
         if(goldSearchRebuilding) {

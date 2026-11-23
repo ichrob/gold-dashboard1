@@ -1045,6 +1045,13 @@ internal object MorningReadPolicy {
         return candidates.singleOrNull()
     }
 
+    fun opticalFocusAllowed(nodes:List<Node>):Boolean =
+        nodes.isNotEmpty() && nodes.size<=500 && protection(nodes) in setOf(null,"PROTECTED_ORDER_CONFIRM") &&
+            nodes.none { n -> n.editable || n.sensitive || n.password ||
+                listOf(n.text,n.description,n.hint,n.row).any {
+                    hasActualOrderOrPrivateMarker(it,goldResearchProtectedForm)
+                } }
+
     fun localResearchDecision(nodes: List<Node>, target: String,
                               keyboardReady: Boolean = true,
                               resultOpened: Boolean = true): Action {

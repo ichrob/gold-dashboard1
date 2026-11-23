@@ -705,6 +705,18 @@ class MorningReadPolicyTest {
         }
     }
 
+    @Test fun opticalFocusRequiresOneGoldWordAboveTheVerifiedPreview() {
+        fun label(t:String,y:Int)=GoldPreviewFocus.Label(t,24,y)
+        val gold=label("Gold",30)
+        val words=listOf(gold,label("Hebelprodukte",90),label("Gold",220))
+        val lines=listOf(label("Alle Ergebnisse in Hebelprodukte ›",130),label("Top Ergebnisse",180))
+        assertEquals(gold,GoldPreviewFocus.query(words,lines))
+        assertNull(GoldPreviewFocus.query(words.drop(1),lines))
+        assertNull(GoldPreviewFocus.query(words+label("Gold",42),lines))
+        assertNull(GoldPreviewFocus.query(words,lines.drop(1)))
+        assertFalse(MorningReadPolicy.opticalFocusAllowed(listOf(MorningReadPolicy.Node("Order bestätigen"))))
+    }
+
     @Test fun hiddenKeyboardFindsGoldByScreenPositionDespiteToolbarLoupeAndTreeOrder() {
         fun node(text:String,top:Int,clickable:Boolean=false)=MorningReadPolicy.Node(
             text,clickable=clickable,bounds=SearchInputCluster.Box(10,top,160,top+18))
