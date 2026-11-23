@@ -121,6 +121,10 @@ class IndependentPaperTests(unittest.TestCase):
         self.assertTrue(report["accounts"][0]["modelOnly"])
         self.assertFalse(report["productProfitVerified"])
         self.assertFalse(report["realOrders"])
+        self.assertEqual(report["safetyPolicy"]["paperStopRiskBudgetPct"],1.)
+        self.assertEqual(report["safetyPolicy"]["paperDayLossLimitPct"],3.)
+        self.assertFalse(report["safetyPolicy"]["actualKoGapVerified"])
+        self.assertTrue(report["safetyPolicy"]["unknownGapNotSettled"])
         self.assertNotIn("isin",json.dumps(report).lower())
 
     def test_original_input_gaps_do_not_forge_outcomes_or_fill(self):
@@ -136,11 +140,82 @@ class IndependentPaperTests(unittest.TestCase):
             self.assertIsNone(a["markedEquityEur"])
             self.assertTrue(a["position"]["unresolved"])
             self.assertEqual(a["balanceEur"],a["initialEur"])
-        # No retrospective repair when an original spot appears later.
+        # New original spot starts a separate prospective study epoch;
+        # unknown prior position is quarantined, NEVER marked as profit/loss.
         resumed=paper.advance(unknown,next_spot(bundle,NOW+110000,
                            bundle["spots"]["xaus"]+20),market,NOW+111000)
-        self.assertEqual(resumed["accounts"]["early800"]["exits"],0)
-        self.assertIsNone(resumed["accounts"]["flex1000"]["markedEquityEur"])
+        for name in paper.PROFILES:
+            a=resumed["accounts"][name]
+            self.assertEqual(a["epoch"],2)
+            self.assertEqual(a["priorEpochs"],1)
+            self.assertEqual(a["entries"],0)
+            self.assertEqual(a["exits"],0)
+            self.assertEqual(a["archivedEntries"],1)
+            self.assertEqual(a["archivedInconclusive"],1)
+            self.assertEqual(a["archivedKnownModelNetEur"],0)
+            self.assertEqual(a["archivedRecent"][-1]["outcomeVerified"],False)
+            self.assertIsNone(a["position"])
+            self.assertEqual(a["balanceEur"],paper.PROFILES[name]["initialEur"])
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (resumed,)
+        report=paper.report(Conn())
+        for row in report["accounts"]:
+            self.assertEqual(row["entries"],1)
+            self.assertEqual(row["inconclusive"],1)
+            self.assertEqual(row["currentEpochEntries"],0)
+            self.assertTrue(row["capitalResetIsNewIndependentPaperEpoch"])
+            self.assertFalse(row["acrossEpochReturnVerified"])
+            self.assertFalse(row["brokerFillVerified"])
+
+
+    def test_restart_needs_future_original_signal_and_never_replays(self):
+        bundle,market=fixture("LONG")
+        started=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        unknown=paper.advance(started,next_spot(bundle,NOW+99000,
+                   bundle["spots"]["xaus"]+3),market,NOW+100000)
+        stale=paper.advance(unknown,bundle,market,NOW+101000)
+        self.assertTrue(stale["accounts"]["flex1000"]["position"]["unresolved"])
+        restarted=paper.advance(stale,next_spot(bundle,NOW+109000,
+                    bundle["spots"]["xaus"]+3),market,NOW+110000)
+        self.assertEqual(restarted["accounts"]["flex1000"]["epoch"],2)
+        self.assertEqual(restarted["accounts"]["flex1000"]["entries"],0)
+        reused=paper.advance(restarted,next_spot(bundle,NOW+118000,
+                    bundle["spots"]["xaus"]+.05),market,NOW+119000)
+        self.assertEqual(reused["accounts"]["flex1000"]["entries"],0)
+        self.assertIn(reused["accounts"]["flex1000"]["lastWait"],
+                      ("minute-history-gap", "awaiting-new-signal-after-gap",
+                       "no-1m-5m-continuation"))
+        new_bundle,new_market=fixture("LONG")
+        later=NOW+4*MINUTE
+        for candle in new_bundle["history"]["bars_by_tf"]["1m"]:
+            candle["openTime"]+=4*MINUTE
+        new_bundle["spots"]["spot_price_as_of"]=datetime.fromtimestamp(
+            later/1000,timezone.utc).isoformat()
+        new_market["dataAt"]=later
+        following=paper.advance(reused,new_bundle,new_market,later)
+        self.assertEqual(following["accounts"]["flex1000"]["epoch"],2)
+        self.assertEqual(following["accounts"]["flex1000"]["entries"],1,
+                         following["accounts"]["flex1000"]["lastWait"])
+        self.assertEqual(following["accounts"]["flex1000"]["archivedEntries"],1)
+        self.assertFalse(following["accounts"]["flex1000"]["position"]["realOrders"])
+
+    def test_gap_restarts_have_daily_cap_and_never_force_settlement(self):
+        bundle,market=fixture()
+        state=paper.advance(paper.seed(NOW),bundle,market,NOW)
+        account=state["accounts"]["early800"]
+        account["position"]["unresolved"]=True
+        account["epochRestartsDay"]=datetime.fromtimestamp(
+            NOW/1000,timezone.utc).date().isoformat()
+        account["epochRestartsToday"]=paper.MAX_EPOCH_RESTARTS_PER_DAY
+        out=paper.advance(state,next_spot(bundle,NOW+10000,
+                      bundle["spots"]["xaus"]+.1),market,NOW+11000)
+        self.assertEqual(out["accounts"]["early800"]["epoch"],1)
+        self.assertTrue(out["accounts"]["early800"]["position"]["unresolved"])
+        self.assertEqual(out["accounts"]["early800"]["lastWait"],
+                         "unresolved-epoch-restart-cap")
+        self.assertIsNone(out["accounts"]["early800"]["markedEquityEur"])
+        self.assertEqual(out["accounts"]["early800"]["balanceEur"],800.)
 
     def test_missing_source_or_15m_context_has_explicit_wait(self):
         bundle,market=fixture()
