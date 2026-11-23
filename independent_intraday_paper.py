@@ -67,7 +67,9 @@ def seed(now):
             lastObservedAt=None, lastModelNetEur=0.0, recent=[], epoch=1,
              epochStartedAt=None, priorEpochs=0, archivedEntries=0,
              archivedExits=0, archivedWins=0, archivedLosses=0,
-             archivedInconclusive=0, archivedKnownModelNetEur=0.0,
+             archivedInconclusive=0, archivedOpportunities=0,
+             archivedKnownModelNetEur=0.0,
+             archivedUnknownCapitalAtRiskEur=0.0,
              archivedRecent=[], epochRestartsDay=None, epochRestartsToday=0)
             for name,policy in PROFILES.items()}, realOrders=False)
 
@@ -220,8 +222,16 @@ def _restart_independent_epoch(state, name, now, day):
                         ("archivedLosses", "losses"),
                         ("archivedInconclusive", "inconclusive")):
         fresh[key] = old.get(key, 0) + old[source]
+    fresh["archivedOpportunities"] = (
+        old.get("archivedOpportunities", 0) + old["opportunities"])
     fresh["archivedKnownModelNetEur"] = round(
         old.get("archivedKnownModelNetEur", 0.0) + closed_net, 4)
+    # Worst-case capital at risk in an unresolved *model* position; not
+    # an observed or realized loss. Preserve a bounded aggregate even after
+    # the per-epoch archive's last-eight-detail rotation.
+    fresh["archivedUnknownCapitalAtRiskEur"] = round(
+        old.get("archivedUnknownCapitalAtRiskEur", 0.0)
+        + p["allocatedEur"], 4)
     fresh["archivedRecent"] = (
         old.get("archivedRecent", []) + [archive])[-MAX_ARCHIVED_EPOCH_SUMMARIES:]
     fresh["epochRestartsDay"] = day
@@ -425,10 +435,18 @@ def report(conn):
             wins=a.get("archivedWins",0)+a["wins"],
             losses=a.get("archivedLosses",0)+a["losses"],
             inconclusive=a.get("archivedInconclusive",0)+a["inconclusive"],
-            opportunities=a["opportunities"],positionOpen=bool(a["position"]),
+            opportunities=a.get("archivedOpportunities",0)+a["opportunities"],
+            positionOpen=bool(a["position"]),
             currentEpoch=a.get("epoch",1),priorEpochs=a.get("priorEpochs",0),
             currentEpochEntries=a["entries"],currentEpochExits=a["exits"],
+            currentEpochOpportunities=a["opportunities"],
             archivedKnownClosedModelNetEur=round(a.get("archivedKnownModelNetEur",0),2),
+            knownClosedNetSumAcrossIndependentEpochsEur=round(
+                a.get("archivedKnownModelNetEur",0)+bal-a["initialEur"],2),
+            unknownPriorCapitalAtRiskEur=round(
+                a.get("archivedUnknownCapitalAtRiskEur",0),2),
+            knownNetSumIsNotContinuousAccountReturn=True,
+            priorUnknownPositionOutcomesNotPriced=True,
             archivedEpochsRecent=a.get("archivedRecent",[]),
             capitalResetIsNewIndependentPaperEpoch=a.get("priorEpochs",0)>0,
             acrossEpochReturnVerified=a.get("priorEpochs",0)==0,
@@ -448,4 +466,6 @@ def report(conn):
             modelRoundTripVariableCostPct=100*VARIABLE_ROUND_TRIP_COST,
             modelRoundTripFixedCostEur=FIXED_ROUND_TRIP_COST_EUR,
             maxHoldMinutes=MAX_HOLD_MINUTES, modelOnly=True,
-            noOrders=True, unknownGapNotSettled=True),note=NOTE)
+            noOrders=True, unknownGapNotSettled=True,
+            perEpochRiskLimitsCannotProveContinuousAccountRiskAfterReset=True),
+        note=NOTE)
