@@ -47,7 +47,9 @@ internal class ProductPageReader {
                 allowSymbolProbe: Boolean = false, requestedTermsOnly: Set<String> = emptySet(),
                 seekLeverage: Boolean = false, expectedIsin: String? = null): Step {
         fun scopedParameters(values: List<QuoteLayout.Line>) = QuoteLayout.extract(values)
-            .filterKeys { it in setOf("Hebel", "KO-Schwelle", "Basispreis", "Bv") }
+            .filterKeys { it in setOf("Hebel", "KO-Schwelle", "Basispreis", "Bv", "Tagesänderung (%)") }.toMutableMap().apply {
+                QuoteLayout.productHeader(values)?.let { put("Produktkopf", it) }
+            }
         if (VerificationChallenge.detected(lines.joinToString("\n") { it.text }))
             return stop("Sicherheitsabfrage erkannt; bitte selbst in DEGIRO prüfen.",
                 Cause.UNSAFE_VIEW, ProductScreenEvidence.Reason.PROTECTED)
