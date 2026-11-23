@@ -63,14 +63,20 @@ internal object StopLossPrefillExecutor {
                     finally { parent.recycle() }
                 } else false
             }
-            StopLossPrefillPolicy.Kind.WRITE ->
-                stage in setOf(StopLossPrefillPolicy.Stage.WRITE_STOP,
+            StopLossPrefillPolicy.Kind.WRITE -> {
+                val writable=stage in setOf(StopLossPrefillPolicy.Stage.WRITE_STOP,
                     StopLossPrefillPolicy.Stage.WRITE_QUANTITY) &&
-                target.isEditable && valuePattern.matches(decision.text) &&
+                target.isEditable && valuePattern.matches(decision.text)
+                if(!writable)return false
+                if(!target.isFocused) target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                if(!target.refresh() || !target.isEditable || !target.isVisibleToUser || !target.isEnabled ||
+                    target.isPassword || target.packageName?.toString()!=DEGIRO ||
+                    (Build.VERSION.SDK_INT>=34 && target.isAccessibilityDataSensitive))return false
                 target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
                         decision.text)
                 })
+            }
             else -> false
         }
     }
