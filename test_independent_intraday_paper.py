@@ -376,9 +376,14 @@ class IndependentPaperTests(unittest.TestCase):
         later_state=paper.advance(now,future,market,later)
         for name in paper.NEW_EMA_COMPARISON_PROFILES:
             arm=later_state["accounts"][name]
-            if name == "ema_fixedatr1000":
+            if name in ("ema_fixedatr1000","ema_adaptiveatr1000"):
+                # Both protections may reject the fixture's 3 USD impulse;
+                # an absent entry is intentional rather than a bogus fill.
                 self.assertEqual(arm["entries"],0)
-                self.assertEqual(arm["lastWait"],"ema-over-1p5-atr")
+                self.assertEqual(arm["lastWait"],
+                                 "ema-over-1p5-atr" if name == "ema_fixedatr1000"
+                                 else "ema-over-adaptive-atr")
+                self.assertIsNone(arm["position"])
                 continue
             self.assertEqual(arm["entries"],1,arm["lastWait"])
             self.assertGreater(arm["position"]["entrySourceAt"],
