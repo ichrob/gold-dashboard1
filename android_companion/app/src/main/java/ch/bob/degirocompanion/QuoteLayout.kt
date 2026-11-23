@@ -95,6 +95,12 @@ internal object QuoteLayout {
             val distinct = candidates.distinct()
             if (distinct.size == 1) results[field] = distinct.single()
         }
+        // Accept only explicitly labelled daily percentage changes. Account P/L and chart ticks
+        // are also percentages and must never become product observations.
+        val dailyPercent = Regex("""(?iu)^(?:Tagesänderung|Tagesveränderung|Veränderung zum Vortag)\s*(?:\(%\))?\s*[:：]?\s*([+−-]?\d{1,4}(?:[.,]\d{1,4})?)\s*%$""")
+        addIfUnique("Tagesänderung (%)", lines.mapNotNull {
+            dailyPercent.matchEntire(it.text.trim())?.groupValues?.get(1)?.replace('−','-')?.replace('.',',')
+        })
         val fullRow = Regex("(?i)^(?:" + DegiroVocabulary.QUOTE_TOKEN + "\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*(?:[0-9]{1,5}[,.][0-9]{2,4}|[—–-])(?:\\s*(?:€|EUR|CHF))?\\s*)+(?:[0-9]{2}/[0-9]{2}/20[0-9]{2}\\s+[0-9]{2}:[0-9]{2})?$")
         val rowField = Regex("(?i)(" + DegiroVocabulary.QUOTE_TOKEN + ")\\s*[:：]?\\s*(?:€|EUR|CHF)?\\s*([0-9]{1,5}[,.][0-9]{2,4})(?:\\s*(?:€|EUR|CHF))?")
         val inlineTimes = mutableListOf<String>()
