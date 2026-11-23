@@ -196,6 +196,7 @@ def init(conn):
     __import__('research_restart').init(conn)
     __import__('intraday_timing_study').init(conn)
     __import__('rapid_leverage_study').init(conn)
+    __import__('independent_intraday_paper').init(conn)
     __import__('entry_opportunity_study').init(conn)
     __import__('gold_short_scenarios').init(conn)
     __import__('gold_ko_distance_cohorts').init(conn)
@@ -1962,6 +1963,16 @@ def _worker(db):
                                 __import__('rapid_leverage_study').tick(conn,bundle,int(time.time()*1000))
                         except Exception as rapid_exc:
                             print('BOB_RAPID_LEVERAGE error='+type(rapid_exc).__name__,flush=True)
+                        # Two owner-requested separate 800/1000 EUR research
+                        # accounts. This transaction is independent of the
+                        # existing 15 ledgers and all broker/product routines.
+                        try:
+                            with conn.transaction():
+                                __import__('independent_intraday_paper').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as independent_exc:
+                            print('BOB_INDEPENDENT_INTRADAY error='+
+                                  type(independent_exc).__name__,flush=True)
                         # Independent bounded, original-minute Gold regime paper models.
                         # A study error never changes already committed EUR ledgers.
                         try:
