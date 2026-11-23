@@ -540,5 +540,123 @@ class IndependentPaperTests(unittest.TestCase):
                                now["accounts"][name]["startedAt"])
 
 
+    def test_ema_distance_comparison_starts_no_winner_and_no_fake_pairing(self):
+        original=paper.seed(NOW)
+        preserved=copy.deepcopy(original)
+        contrast=paper.ema_distance_comparison(original)
+        self.assertEqual(original,preserved)
+        self.assertEqual(contrast["status"],"collecting")
+        self.assertTrue(contrast["sameStartVerified"])
+        self.assertTrue(contrast["equalInitialCapitalVerified"])
+        self.assertFalse(contrast["currentOpenEntryMatched"])
+        self.assertFalse(contrast["descriptiveReviewReady"])
+        self.assertFalse(contrast["strategyWinnerConfirmed"])
+        self.assertFalse(contrast["productNetVerified"])
+        self.assertIn("insufficient-closed-paper-cases",
+                      contrast["reasonCodes"])
+        self.assertEqual(len(contrast["accounts"]),3)
+        self.assertTrue(all(a["closedModelNetEur"] == 0
+                            for a in contrast["accounts"]))
+
+    def test_ema_comparison_current_entry_is_same_but_not_historical_proof(self):
+        state=paper.seed(NOW)
+        opened=dict(direction="LONG",signalKind="original-1m-follow-through",
+                    enteredAt=NOW+2*MINUTE,entrySourceAt=NOW+2*MINUTE,
+                    entrySpot=3600.,allocatedEur=100.,risk=4.0,
+                    stop=3596.,target=3607.2,realOrders=False)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            state["accounts"][name]["position"]=copy.deepcopy(opened)
+            state["accounts"][name]["entries"]=1
+        cmp=paper.ema_distance_comparison(state)
+        self.assertTrue(cmp["currentOpenEntryMatched"])
+        self.assertTrue(cmp["currentOpenEntryApplicable"])
+        self.assertFalse(cmp["historicalTradePairingVerified"])
+        self.assertFalse(cmp["strategyWinnerConfirmed"])
+        self.assertEqual(cmp["status"],"collecting")
+        state["accounts"]["ema_adaptiveatr1000"]["position"]["stop"]=3595.
+        cmp=paper.ema_distance_comparison(state)
+        self.assertFalse(cmp["currentOpenEntryMatched"])
+        self.assertTrue(cmp["currentOpenEntryApplicable"])
+
+    def test_ema_comparison_fails_closed_on_gaps_epoch_reset_and_missing_arm(self):
+        state=paper.seed(NOW)
+        for name in paper.NEW_EMA_COMPARISON_PROFILES:
+            a=state["accounts"][name]
+            a["entries"]=30
+            a["exits"]=30
+            a["wins"]=15
+            a["losses"]=15
+            a["opportunities"]=30
+        clean=paper.ema_distance_comparison(state)
+        self.assertEqual(clean["status"],"descriptive-review-required")
+        self.assertTrue(clean["descriptiveReviewReady"])
+        broken_counts=copy.deepcopy(state)
+        broken_counts["accounts"]["ema_fixedpct1000"]["entries"]=29
+        self.assertIn("inconsistent-paper-trade-counts",
+                      paper.ema_distance_comparison(broken_counts)["reasonCodes"])
+        self.assertFalse(paper.ema_distance_comparison(
+            broken_counts)["descriptiveReviewReady"])
+        self.assertFalse(clean["strategyWinnerConfirmed"])
+        bad=copy.deepcopy(state)
+        bad["accounts"]["ema_adaptiveatr1000"]["inconclusive"]=1
+        bad["accounts"]["ema_adaptiveatr1000"]["priorEpochs"]=1
+        bad["accounts"]["ema_adaptiveatr1000"]["epoch"]=2
+        contrast=paper.ema_distance_comparison(bad)
+        self.assertEqual(contrast["status"],"collecting")
+        self.assertFalse(contrast["continuousForwardEpochs"])
+        self.assertFalse(contrast["descriptiveReviewReady"])
+        self.assertIn("unpaired-epochs-after-observation-gap",
+                      contrast["reasonCodes"])
+        self.assertIsNone(next(a for a in contrast["accounts"]
+                               if a["profile"]=="ema_adaptiveatr1000")[
+                               "closedModelNetEur"])
+        del bad["accounts"]["ema_fixedatr1000"]
+        missing=paper.ema_distance_comparison(bad)
+        self.assertEqual(missing["status"],"awaiting-all-prospective-arms")
+        self.assertIn("ema_fixedatr1000",missing["missingProfiles"])
+
+    def test_ema_comparison_exposed_by_paper_report_without_mutation(self):
+        state=paper.seed(NOW)
+        class Conn:
+            def execute(self,*args):return self
+            def fetchone(self):return (state,)
+        report=paper.report(Conn())
+        self.assertEqual(report["accountCount"],5)
+        contrast=report["emaDistanceComparison"]
+        self.assertEqual(contrast["requiredCompletedCasesPerArm"],30)
+        self.assertEqual(contrast["status"],"collecting")
+        self.assertFalse(contrast["realOrders"])
+        self.assertNotIn("isin",json.dumps(contrast).lower())
+
+
+    def test_last_spot_proxy_exit_explains_loss_without_broker_claims(self):
+        account=paper.seed(NOW)["accounts"]["ema_fixedpct1000"]
+        self.assertIsNone(paper.last_completed_spot_proxy_exit(account))
+        account["recent"]=[dict(
+            direction="LONG",signalKind="original-1m-follow-through",
+            entryAt=NOW,exitAt=NOW+120000,entrySourceAt=NOW,
+            exitSourceAt=NOW+119000,exitReason="no-progress-observed",
+            modelNetEur=-9.07,spotProxyOnly=True,
+            productProfitVerified=False,brokerFillVerified=False)]
+        result=paper.last_completed_spot_proxy_exit(account)
+        self.assertEqual(result["exitReason"],"no-progress-observed")
+        self.assertEqual(result["modelNetAfterAssumedCostsEur"],-9.07)
+        self.assertFalse(result["productProfitVerified"])
+        self.assertFalse(result["brokerFillVerified"])
+        state=paper.seed(NOW)
+        state["accounts"]["ema_fixedpct1000"]=account
+        contrast=paper.ema_distance_comparison(state)
+        row=next(x for x in contrast["accounts"]
+                 if x["profile"]=="ema_fixedpct1000")
+        self.assertEqual(row["lastCompletedSpotProxyExit"]["exitReason"],
+                         "no-progress-observed")
+        bad=copy.deepcopy(account)
+        bad["recent"][-1]["exitReason"]="unknown"
+        self.assertIsNone(paper.last_completed_spot_proxy_exit(bad))
+        bad["recent"][-1]["exitReason"]="stop-observed"
+        bad["recent"][-1]["modelNetEur"]=float("nan")
+        self.assertIsNone(paper.last_completed_spot_proxy_exit(bad))
+
+
 if __name__=="__main__":
     unittest.main()
