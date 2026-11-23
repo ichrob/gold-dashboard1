@@ -440,4 +440,12 @@ def report(conn):
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
         accountCount=2,accounts=out,productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
-        missingProductQuoteAndKoProofNotWaived=True,note=NOTE)
+        missingProductQuoteAndKoProofNotWaived=True,
+        safetyPolicy=dict(originalSpotRequired=True,
+            quotedIssuerProductVerified=False, actualKoGapVerified=False,
+            paperStopRiskBudgetPct=100*RISK_BUDGET,
+            paperDayLossLimitPct=100*DAILY_LOSS_CAP,
+            modelRoundTripVariableCostPct=100*VARIABLE_ROUND_TRIP_COST,
+            modelRoundTripFixedCostEur=FIXED_ROUND_TRIP_COST_EUR,
+            maxHoldMinutes=MAX_HOLD_MINUTES, modelOnly=True,
+            noOrders=True, unknownGapNotSettled=True),note=NOTE)
