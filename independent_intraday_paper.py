@@ -24,6 +24,7 @@ DAILY_LOSS_CAP = .03
 MAX_HOLD_MINUTES = 300
 MAX_EPOCH_RESTARTS_PER_DAY = 3
 MAX_ARCHIVED_EPOCH_SUMMARIES = 8
+EMA_PAIRED_SAMPLE_LIMIT = 8
 PROFILES = {
     "early800": dict(initialEur=800.0, exposureCap=.35,
         title="800 EUR · 5m-Ausbruch / 15m-Bestaetigung · 1h neutral erlaubt",
@@ -393,7 +394,12 @@ def advance(old, bundle, market, now):
                     signalKind=p["signalKind"],entryAt=p["enteredAt"],
                     exitAt=now,entrySourceAt=p["entrySourceAt"],
                     exitSourceAt=price["at"],exitReason=exit_reason,
-                    modelNetEur=round(net,4),spotProxyOnly=True,
+                    modelNetEur=round(net,4),
+                    signalKey=p.get("signalKey"),
+                    assumedRoundtripCostEur=round(
+                        p["allocatedEur"]*VARIABLE_ROUND_TRIP_COST+
+                        FIXED_ROUND_TRIP_COST_EUR,4),
+                    spotProxyOnly=True,
                     productProfitVerified=False,brokerFillVerified=False)])[-8:]
                 a["position"]=None
                 a["lastWait"]="model-exit-recorded"
@@ -480,6 +486,9 @@ def advance(old, bundle, market, now):
             lastObservedAt=now,entrySpot=price["price"],allocatedEur=allocation,
             risk=stop_risk,stop=price["price"]-sign*stop_risk,
             target=price["price"]+sign*(2 if name=="early800" else 1.8)*stop_risk,
+            signalKey=key, signalClosedAt=sig["closedAt"],
+            entryEmaGapAtr=(sig.get("emaGate") or {}).get("gapAtr"),
+            entryEmaLimitAtr=(sig.get("emaGate") or {}).get("limitAtr"),
             realOrders=False,brokerFillVerified=False,productProfitVerified=False)
         a["entries"]+=1
         a["markedEquityEur"]=round(max(0,a["balanceEur"]+_model_net(
@@ -500,6 +509,76 @@ def tick(conn,bundle,market,now):
     conn.execute("""INSERT INTO bob_independent_intraday_paper(id,payload)
         VALUES(%s,%s::jsonb) ON CONFLICT(id) DO UPDATE
         SET payload=EXCLUDED.payload""",(VERSION,json.dumps(state,allow_nan=False)))
+
+
+
+def _ema_paired_model_outcomes(state):
+    """Strict read-only EMA A/B/C paired sample. Unknown old IDs stay unknown."""
+    accounts=(state or {}).get("accounts") or {}
+    names=NEW_EMA_COMPARISON_PROFILES
+    indexed={}
+    rows=[]
+    for name in names:
+        a=accounts.get(name)
+        if not isinstance(a,dict):
+            return dict(status="awaiting-all-ema-accounts",readOnly=True,
+                        modelOnly=True,realOrders=False,
+                        strategyWinnerConfirmed=False,productNetVerified=False,
+                        pairedClosedCases=0)
+        matched={}
+        ignored=0
+        for event in (a.get("recent") or [])[-EMA_PAIRED_SAMPLE_LIMIT:]:
+            if not isinstance(event,dict):
+                ignored+=1
+                continue
+            key=event.get("signalKey")
+            entry=event.get("entrySourceAt")
+            exit_at=event.get("exitSourceAt")
+            net=event.get("modelNetEur")
+            if (not isinstance(key,str) or not key or not finite(entry)
+                    or not finite(exit_at) or exit_at<=entry or not finite(net)
+                    or event.get("spotProxyOnly") is not True
+                    or event.get("productProfitVerified") is not False
+                    or event.get("brokerFillVerified") is not False):
+                ignored+=1
+                continue
+            matched[(key,entry,exit_at)]=net
+        indexed[name]=matched
+        rows.append(dict(profile=name,emaPolicy=PROFILES[name]["emaPolicy"],
+            accountStartedAt=a.get("startedAt"),
+            completedAcrossEpochs=a.get("archivedExits",0)+a.get("exits",0),
+            eligibleRecentClosedCases=len(matched),
+            legacyOrUnverifiedRecentCases=ignored,
+            emaRejectedChecks=a.get("emaRejectedChecks",0),
+            emaRejectionUnit="checks-not-distinct-trades",
+            inconclusiveAcrossEpochs=(a.get("archivedInconclusive",0)
+                                      +a.get("inconclusive",0))))
+    common=set.intersection(*(set(indexed[n]) for n in names))
+    common=sorted(common,key=lambda k:(k[2],k[1],k[0]))[-EMA_PAIRED_SAMPLE_LIMIT:]
+    paired=[dict(signalKey=k[0],entrySourceAt=k[1],exitSourceAt=k[2],
+                 costAssumedNetModelEur={n:round(indexed[n][k],4) for n in names})
+            for k in common]
+    net={n:round(sum(row["costAssumedNetModelEur"][n] for row in paired),4)
+         for n in names}
+    starts=[accounts[n].get("startedAt") for n in names]
+    common_clock=len(set(starts))==1 and all(finite(x) for x in starts)
+    return dict(status=("paired-observations-limited" if paired
+                        else "awaiting-identical-original-closed-cases"),
+        readOnly=True,modelOnly=True,realOrders=False,productNetVerified=False,
+        brokerFillVerified=False,strategyWinnerConfirmed=False,
+        commonStartTimeVerified=common_clock,
+        commonStartAt=starts[0] if common_clock else None,
+        profiles=rows,pairedClosedCases=len(paired),pairedCases=paired,
+        pairedSampleLimit=EMA_PAIRED_SAMPLE_LIMIT,
+        pairedCostAssumedNetEur=net,
+        differenceVsFixed1p5AtrEur={
+            n:round(net[n]-net["ema_fixedatr1000"],4) for n in names},
+        retainedRecentCasesOnly=True,completeHistoricCoverage=False,
+        note=("Gleiche prospektive Original-Signal-ID, Entry- und Exit-Quellzeit "
+              "für alle drei EMA-Varianten erforderlich. Nur letzte acht "
+              "beobachtete, kostengewichtete Modellschlüsse; ältere Fälle ohne "
+              "Signal-ID und alle Datenlücken bleiben ungeklärt. Keine "
+              "Emittenten-Nettoerträge oder handelbaren DEGIRO-Orders."))
 
 
 def report(conn):
@@ -555,7 +634,9 @@ def report(conn):
             brokerFillVerified=False))
     return dict(status="observed",version=VERSION,checkedAt=s["checkedAt"],
         startedAt=s["startedAt"],readOnly=True,realOrders=False,
-        accountCount=len(out),accounts=out,productProfitVerified=False,
+        accountCount=len(out),accounts=out,
+        emaPairedComparison=_ema_paired_model_outcomes(s),
+        productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
         missingProductQuoteAndKoProofNotWaived=True,
         safetyPolicy=dict(originalSpotRequired=True,
