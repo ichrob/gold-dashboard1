@@ -102,9 +102,11 @@ internal object StopLossPrefillPolicy {
             else Regex("(stop|stopp|stop[- ]?kurs|stopp[- ]?kurs|stop "+Regex.escape("(€)")+"|stopp "+Regex.escape("(€)")+"|stop[- ]?preis "+Regex.escape("(€)")+")")
         if(stage==Stage.OPEN_FORM) {
             if(!base(f,draft)) return block("PRODUKT_ISIN_NICHT_ERKANNT")
-            if(has(f,"Order platzieren")) {
-                return if(correctSide && has(f,"Ordertyp"))
-                    Decision(Kind.ADVANCE,next=Stage.ORDER_TYPE) else block("VERKAUF_NICHT_BESTAETIGT")
+            if(has(f,"Order platzieren") && has(f,"Ordertyp")) {
+                if(correctSide) return Decision(Kind.ADVANCE,next=Stage.ORDER_TYPE)
+                return exact(f,side,clickable=true)?.let {
+                    Decision(Kind.CLICK,it,next=Stage.VERIFY_FORM)
+                } ?: block("${side}_BUTTON_NICHT_EINDEUTIG")
             }
             // The verified DEGIRO product detail shown by the owner has a
             // distinct SELL entry button. This can only OPEN an order form;
@@ -113,7 +115,7 @@ internal object StopLossPrefillPolicy {
                 !has(f,"KAUF") || !has(f,"VERKAUF")) return block("PRODUKT_DETAIL_NICHT_ERKANNT")
             return exact(f,side,clickable=true)?.let {
                 Decision(Kind.CLICK,it,next=Stage.VERIFY_FORM)
-            } ?: block("VERKAUF_BUTTON_NICHT_EINDEUTIG")
+            } ?: block("${side}_BUTTON_NICHT_EINDEUTIG")
         }
         if(stage==Stage.CHOOSE_STOP) {
             // Android dialogs can expose only the four options, not the
@@ -127,7 +129,7 @@ internal object StopLossPrefillPolicy {
             } ?: block("STOP_LOSS_OPTION_FEHLT")
         }
         if (!base(f,draft)) return block("ISIN_ODER_ANSICHT_NICHT_EINDEUTIG")
-        if (!correctSide) return block("VERKAUF_NICHT_BESTAETIGT")
+        if (!correctSide) return block("${side}_NICHT_BESTAETIGT")
         if (!has(f,"Order platzieren")) return block("ORDERMASKE_NICHT_ERKANNT")
         return when(stage) {
             Stage.OPEN_FORM -> block("PRODUKT_DETAIL_NICHT_ERKANNT")
