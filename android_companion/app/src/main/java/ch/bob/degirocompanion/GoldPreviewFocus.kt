@@ -115,8 +115,13 @@ internal object GoldPreviewFocus {
                         if(kotlin.math.abs(previous.x-candidate.x)>3 || kotlin.math.abs(previous.y-candidate.y)>3 ||
                             SystemClock.elapsedRealtime()-at>2500L) { finish(false);return@callback }
                         val path=Path().apply { moveTo((frame.left+candidate.x).toFloat(),(frame.top+cropTop+candidate.y).toFloat()) }
-                        finish(service.dispatchGesture(GestureDescription.Builder()
-                            .addStroke(GestureDescription.StrokeDescription(path,0,60)).build(),null,null))
+                        val gesture=GestureDescription.Builder()
+                            .addStroke(GestureDescription.StrokeDescription(path,0,60)).build()
+                        val accepted=service.dispatchGesture(gesture,object:AccessibilityService.GestureResultCallback() {
+                            override fun onCompleted(gestureDescription:GestureDescription?) { finish(true) }
+                            override fun onCancelled(gestureDescription:GestureDescription?) { finish(false) }
+                        },handler)
+                        if(!accepted)finish(false)
                     }
                 }
             })
