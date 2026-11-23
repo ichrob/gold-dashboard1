@@ -706,6 +706,7 @@ function renderFrom(snapshot){
  const market=root.productMarketPlan?.(side,now);
  const planByIsin=new Map();
  const handsetComparisons=[];
+ let testStart="";
  const offers=selected.map((candidate,i)=>{
   const product=(products||[]).find(p=>p.isin===candidate.isin);
   const currency=product?.quote?.metadata?.currency||product?.quote?.currency;
@@ -728,6 +729,16 @@ function renderFrom(snapshot){
   const entry=plan.entry!==null?fmt(plan.entry,4)+' '+plan.currency+'/Stück':'—';
   const stop=plan.stop!==null?'≈ '+fmt(plan.stop,4)+' '+plan.currency+'/Stück':'—';
   const orderCopy=plan.available&&plan.copyAllowed;
+  if(!testStart && orderCopy && plan.currency==='EUR' && plan.quantity<=1000000 &&
+     Math.abs(plan.entry*100-Math.round(plan.entry*100))<1e-7 && plan.stop>=.01){
+   const button=(label,kind,price)=>{
+    const raw=[kind,candidate.isin,'EUR',plan.quantity,price,stamp(plan.quoteAt)].join('|');
+    return '<a href="bobhandy://form-test?draft='+encodeURIComponent(raw)+'">'+label+'</a>';
+   };
+   testStart='<p>'+button('Kauf-Eingabe testen','BOB-BUY-TEST/1',plan.entry.toFixed(2))+' · '+
+    button('Verkauf-Stop testen','BOB-STOP/1',(Math.floor(plan.stop*100+1e-8)/100).toFixed(2))+
+    ' · '+escape(candidate.isin)+'</p>';
+  }
   const sourceLine=selectedQuote?.label||'Keine aktuelle belegte Quelle';
   const calculationNote=selectedQuote?.calculated?
    '<div class="small" style="color:#92400e"><b>Berechnet – NICHT als DEGIRO-Kaufpreis übernehmen.</b> Stückzahl und Stopp sind nur ein rechnerisches Szenario; keine Kopierfreigabe.</div>':'';
@@ -756,7 +767,7 @@ function renderFrom(snapshot){
  status.textContent=selected.length?
   'Richtung '+side+' · '+selected.length+' Ranking-Produkte · geprüft '+new Date(now).toLocaleTimeString('de-CH',{timeZone:'Europe/Zurich'})+' · keine DEGIRO-Ausführungszusage':
   'ABWARTEN · keine aktuellen freigegebenen Ranking-Produkte, daher keine Kauf-/Stop-/Stückzahlwerte.';
- const output=offers.length?offers.join(''):'<p class="small">Keine drei Kandidaten erzwingen. Erst bestätigtes Markt- und Produktsignal abwarten.</p>';
+ const output=offers.length?testStart+offers.join(''):'<p class="small">Keine drei Kandidaten erzwingen. Erst bestätigtes Markt- und Produktsignal abwarten.</p>';
  if(rows._html!==output){rows.innerHTML=output;rows._html=output;}
  panel.querySelector('[data-handset-run-summary]').textContent=handsetRunSummary(root.BobProductAuditReport,handsetComparisons,now);
  renderBrokerComparison(panel,selected,planByIsin,now);

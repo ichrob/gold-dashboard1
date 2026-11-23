@@ -372,6 +372,7 @@ class ProductReadService : AccessibilityService() {
                     detailRefresh.batch,detailRefresh.entries.associate { it.isin to it.missingFields },detailRefresh.listAt)
                 else if(searchQuery != null) GoldSearchRun.startSearch(searchQuery)
                 else if(freshGold || !MorningReadRun.resumeRecent(this)) GoldSearchRun.start()
+                detailRefresh?.formDraft?.let { StopLossPrefillSession.bindRead(it) }
                 startBoundedGoldOrProductRead()
             }
             PhoneDiagnostics.queue(this)
@@ -707,7 +708,10 @@ class ProductReadService : AccessibilityService() {
                 val decision=StopLossPrefillPolicy.decide(StopLossPrefillSession.stage,frame,draft)
                 when(decision.kind) {
                     StopLossPrefillPolicy.Kind.BLOCK -> StopLossPrefillSession.finish(decision.code)
-                    StopLossPrefillPolicy.Kind.DONE -> StopLossPrefillSession.finish("VORBEREITET")
+                    StopLossPrefillPolicy.Kind.DONE -> {
+                        StopLossPrefillSession.finish("VORBEREITET")
+                        Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
+                    }
                     StopLossPrefillPolicy.Kind.ADVANCE -> {
                         StopLossPrefillSession.move(decision.next);queueStopLossPrefill(450)
                     }
@@ -1170,6 +1174,7 @@ class ProductReadService : AccessibilityService() {
         if (!MorningReadRun.running) return
         runCatching {
             val priorTarget=MorningReadRun.target
+            val formDraft=StopLossPrefillSession.takeRead(MorningReadRun.currentSnapshot()?.let { org.json.JSONObject(it).optString("batchId") },priorTarget.orEmpty())
             val priorWindow=batchReadWindow
             val more=MorningReadRun.outcome(this,code,draft)
             var returnAcknowledged=false
@@ -1210,6 +1215,14 @@ class ProductReadService : AccessibilityService() {
                 Toast.makeText(this,MorningReadRun.summary(),Toast.LENGTH_SHORT).show()
                 ProductReadRequest.start(SystemClock.elapsedRealtime())
             } else {
+                if(formDraft!=null && code=="READ" && draft.isNotBlank() && PhoneRemote.active()) {
+                    productReturnTransition.clear()
+                    PhoneRemote.stop(this,"COMPLETED")
+                    MorningReadTransfer.automaticResults(this)
+                    StopLossPrefillSession.arm(formDraft,SystemClock.elapsedRealtime())
+                    PhoneDiagnostics.queue(this)
+                    return
+                }
                 // Final item: the original result is already durable. Previous
                 // versions merely requested a background launch of Bob Handy;
                 // Android can decline that request and strand the user on the
