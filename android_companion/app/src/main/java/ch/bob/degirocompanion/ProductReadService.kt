@@ -672,7 +672,7 @@ class ProductReadService : AccessibilityService() {
                 StopLossPrefillSession.finish("PARALLELER_AUFTRAG"); return
             }
             val root=rootInActiveWindow ?: run {
-                if(StopLossPrefillSession.waitingForBrokerLaunch(now)) queueStopLossPrefill(450)
+                if(StopLossPrefillSession.waitingForBrokerLaunch(now) || StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(450)
                 else StopLossPrefillSession.finish("FENSTER_FEHLT")
                 return
             }
@@ -683,9 +683,19 @@ class ProductReadService : AccessibilityService() {
                     return
                 }
                 val tree=WorkflowTree.read(root,{ it.childCount },{ node,index -> node.getChild(index) })
-                if(!tree.complete) { StopLossPrefillSession.finish("ANSICHT_UNVOLLSTAENDIG"); return }
+                if(!tree.complete) {
+                    StopLossPrefillSession.checkpoint("TREE_"+tree.error)
+                    if(StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(350)
+                    else StopLossPrefillSession.finish("ANSICHT_UNVOLLSTAENDIG")
+                    return
+                }
                 val refs=tree.nodes.filter {
                     it.isVisibleToUser && it.packageName?.toString()==ProductScreenEvidence.PACKAGE
+                }
+                if(refs.size<4 && StopLossPrefillSession.waitingForForm(now)) {
+                    StopLossPrefillSession.checkpoint("TREE_LOADING")
+                    queueStopLossPrefill(350)
+                    return
                 }
                 if(refs.size !in 4..1200 || refs.any {
                     it.isPassword || (android.os.Build.VERSION.SDK_INT>=34 && it.isAccessibilityDataSensitive)
@@ -713,7 +723,9 @@ class ProductReadService : AccessibilityService() {
                 val preliminary=StopLossPrefillPolicy.decide(stage,frame,draft)
                 val proof=buyColourProof
                 buyColourProof=null
-                val tabs=if(preliminary.code=="KAUF_NICHT_BESTAETIGT") buyFormTabs(frame) else null
+                val checkingBuyForm=draft.buyLimit && (stage==StopLossPrefillPolicy.Stage.VERIFY_FORM ||
+                    preliminary.code=="KAUF_NICHT_BESTAETIGT")
+                val tabs=if(checkingBuyForm) buyFormTabs(frame) else null
                 val proven=proof!=null && proof.draft===draft && proof.stage==stage &&
                     proof.window==root.windowId && proof.tabs==tabs && now-proof.at in 0..750
                 if(proof!=null && !proven) StopLossPrefillSession.checkpoint("PROOF_STALE_OR_CHANGED")
@@ -754,7 +766,7 @@ class ProductReadService : AccessibilityService() {
                         val sideClick=StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.OPEN_FORM
                         if(sideClick) StopLossPrefillSession.sideClick("ATTEMPTED")
                         val buyDetail=sideClick && draft.buyLimit && frame.nodes.any { it.label.trim()=="Übersicht" } &&
-                            frame.nodes.none { it.editable || it.label.trim() in setOf("Ordertyp","Order platzieren") }
+                            frame.nodes.none { it.editable || it.label.trim().equals("Ordertyp",true) }
                         val success=if(buyDetail) tapVerifiedBuyDetail(root,target,frame,draft)
                         else StopLossPrefillExecutor.execute(
                             target,frame.nodes[decision.index].label,decision,
@@ -780,8 +792,12 @@ class ProductReadService : AccessibilityService() {
             StopLossPrefillSession.checkpoint(code)
             return null
         }
-        if(!listOf("Ordertyp","Order platzieren","Anzahl").all { label->nodes.any { it.label.trim().equals(label,true) } })
+        val missing=listOf("Ordertyp" to "TYPE_LABEL_MISSING","Order platzieren" to "PLACE_LABEL_MISSING",
+            "Anzahl" to "QUANTITY_LABEL_MISSING").filter { (label,_)->nodes.none { it.label.trim().equals(label,true) } }
+        if(missing.isNotEmpty()) {
+            missing.forEach { StopLossPrefillSession.checkpoint(it.second) }
             return stop("FORM_LABELS_MISSING")
+        }
         fun boxes(label:String)=nodes.filter { it.label.trim().equals(label,true) }
             .map { Rect(it.left,it.top,it.right,it.bottom) }.distinct()
         // Nested caption and button can both name the same tab. Use the
@@ -877,7 +893,8 @@ class ProductReadService : AccessibilityService() {
             y<screen.top+screen.height()*2/3 || magnificationController.scale!=1f) return false
         val manager=getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
         if(manager.isTouchExplorationEnabled || frame.nodes.any {
-            it.label.trim().equals("VERKAUF",true) && Rect(it.left,it.top,it.right,it.bottom).contains(x,y)
+            it.label.trim().lowercase() in setOf("verkauf","order platzieren","order bestätigen") &&
+                Rect(it.left,it.top,it.right,it.bottom).contains(x,y)
         }) return false
         val layers=windows
         try {
@@ -898,7 +915,16 @@ class ProductReadService : AccessibilityService() {
         val path=android.graphics.Path().apply { moveTo(x.toFloat(),y.toFloat()) }
         val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
             android.accessibilityservice.GestureDescription.StrokeDescription(path,0,60)).build()
-        return sendVerifiedTap(gesture,null)
+        return sendVerifiedTap(gesture,object:GestureResultCallback() {
+            override fun onCompleted(gestureDescription:android.accessibilityservice.GestureDescription?) {
+                if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
+                    StopLossPrefillSession.checkpoint("BUY_TOUCH_COMPLETED")
+            }
+            override fun onCancelled(gestureDescription:android.accessibilityservice.GestureDescription?) {
+                if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
+                    StopLossPrefillSession.checkpoint("BUY_TOUCH_CANCELLED")
+            }
+        })
     }
 
     private fun sendVerifiedTap(gesture:android.accessibilityservice.GestureDescription,callback:GestureResultCallback?):Boolean =

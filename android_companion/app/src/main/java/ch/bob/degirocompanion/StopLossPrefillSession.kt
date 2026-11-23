@@ -76,7 +76,7 @@ internal object StopLossPrefillSession {
         nowElapsed >= armedAt && nowElapsed - armedAt < 4_000L
     fun move(to: StopLossPrefillPolicy.Stage) {
         stage = to
-        if(to==StopLossPrefillPolicy.Stage.VERIFY_FORM) verifyUntil=android.os.SystemClock.elapsedRealtime()+4000L
+        if(to==StopLossPrefillPolicy.Stage.VERIFY_FORM) verifyUntil=android.os.SystemClock.elapsedRealtime()+8000L
         report(stage.name,"ENTERED")
     }
     fun finish(code: String) {
