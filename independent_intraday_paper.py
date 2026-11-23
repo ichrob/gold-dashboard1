@@ -1,0 +1,352 @@
+"""Two independent, forward-only intraday spot-proxy paper accounts.
+
+Started only at first live tick after release; no backfill, issuer prices,
+DEGIRO orders, trading permissions or changes to the existing 15 accounts.
+A confirmed closed 5m breakout with a 15m trend is compared against a
+faster original 1m/5m continuation model. A model entry is NOT a product fill.
+"""
+import copy
+import json
+import math
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import intraday_timing_study as timing
+import rapid_leverage_study as rapid
+
+VERSION = "independent-intraday-paper-20261123-v1"
+MINUTE = 60000
+LEVERAGE_PROXY = 5.0
+VARIABLE_ROUND_TRIP_COST = .006
+FIXED_ROUND_TRIP_COST_EUR = 2.0
+RISK_BUDGET = .01
+DAILY_LOSS_CAP = .03
+MAX_HOLD_MINUTES = 300
+PROFILES = {
+    "early800": dict(initialEur=800.0, exposureCap=.35,
+        title="800 EUR · 5m-Ausbruch / 15m-Bestaetigung · 1h neutral erlaubt",
+        reference="trend800nov"),
+    "flex1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · 1m/5m-Folgebewegung · EMA bis 2,5 ATR",
+        reference="normal1000nov"),
+}
+NOTE = ("Zwei getrennte prospektive Schattenkonten auf originalen XAU/USD-Spotkursen. "
+        "Nur mathematische 5x-Spot-Proxys mit angenommenen 0,6 Prozent variablen "
+        "Roundtrip-Kosten und 2 EUR je Abschluss; keine Emittenten-Geld/Briefkurse, "
+        "keine KO-Produktgewinne, keine Ausfuehrungen, keine Echtgeldorders. "
+        "Stops und Exits nur beim naechsten tatsaechlich beobachteten Kurs. "
+        "Datenluecken bleiben unbewertet; kein rueckwirkendes Auffuellen.")
+
+
+def finite(v):
+    return type(v) in (float, int) and math.isfinite(v)
+
+
+def positive(v):
+    return finite(v) and v > 0
+
+
+def session(now):
+    local = datetime.fromtimestamp(now / 1000, ZoneInfo("Europe/Zurich"))
+    return (local.weekday() < 5 and (8 <= local.hour < 21 or
+            (local.hour == 21 and local.minute < 45)))
+
+
+def seed(now):
+    return dict(version=VERSION, startedAt=now, checkedAt=None,
+        accounts={name:dict(initialEur=policy["initialEur"],
+            balanceEur=policy["initialEur"], markedEquityEur=policy["initialEur"],
+            peakEur=policy["initialEur"], day=None, dayOpeningEur=policy["initialEur"],
+            dayRealizedEur=0.0, position=None, entries=0, exits=0, wins=0,
+            losses=0, inconclusive=0, opportunities=0, lastSignal=None,
+            lastExitAt=None, lastWait="awaiting-new-original-signal",
+            lastObservedAt=None, lastModelNetEur=0.0, recent=[])
+            for name,policy in PROFILES.items()}, realOrders=False)
+
+
+def original_15m_direction(bundle, now):
+    """Strict recent closed 15m context, independent of the hourly main gate."""
+    raw = (((bundle or {}).get("history") or {}).get("bars_by_tf") or {}).get("15m")
+    if not isinstance(raw, list):
+        return None
+    step = 15 * MINUTE
+    valid = [b for b in raw if isinstance(b, dict)
+             and type(b.get("openTime")) is int
+             and b["openTime"] + step <= now]
+    last = valid[-5:]
+    if len(last) != 5:
+        return None
+    sources = {x.get("source") for x in last}
+    if (len(sources) != 1 or not next(iter(sources)) or
+            any(x.get("instrument") != "XAU/USD" or
+                x.get("isOpen") is not False or x.get("providerIsOpen") is True
+                or x.get("estimated") is True or x["openTime"] % step
+                or not all(positive(x.get(k)) for k in
+                           ("open", "high", "low", "close"))
+                or not x["low"] <= min(x["open"],x["close"]) <=
+                    max(x["open"],x["close"]) <= x["high"]
+                for x in last)
+            or any(b["openTime"]-a["openTime"] != step
+                   for a,b in zip(last,last[1:]))
+            or not 0 <= now-(last[-1]["openTime"]+step) <= step+MINUTE):
+        return None
+    closes = [x["close"] for x in last]
+    average = sum(closes)/len(closes)
+    return ("LONG" if closes[-1] > average and closes[-1] > closes[-2]
+            else "SHORT" if closes[-1] < average and closes[-1] < closes[-2]
+            else None)
+
+
+def _signals(bundle, now, name):
+    five, error = rapid.original_five_minute_bars(bundle, now)
+    if not five:
+        return None, error or "no-original-5m"
+    atr = rapid.atr5(five)
+    if not positive(atr):
+        return None, "atr-unavailable"
+    if name == "early800":
+        breakout = rapid.candidate_signals([], now, original_bars=five)["breakout"]
+        side = breakout.get("direction")
+        if side not in ("LONG", "SHORT"):
+            return None, "no-5m-breakout"
+        if original_15m_direction(bundle, now) != side:
+            return None, "no-15m-alignment"
+        return dict(direction=side, closedAt=breakout["closedAt"],
+                    signalKind="5m-breakout-15m-confirmed", atr=atr,
+                    referenceClose=five[-1]["close"]), None
+    minute, error = timing.minute_history(bundle, now, modeled=False)
+    if not minute:
+        return None, error or "no-original-1m"
+    latest = minute[-1]
+    recent_side = ("LONG" if latest["close"] > latest["open"] else
+                   "SHORT" if latest["close"] < latest["open"] else None)
+    # Closed 1m impulse or a newly closed 5m continuation, never the
+    # stale main 15m decision, provides the experimental signal clock.
+    fast = rapid.fast_signals(minute, now)["fast1m-impulse"]
+    five_signal = rapid.candidate_signals([],now,original_bars=five)
+    follow = next((x for x in ("breakout", "impulse")
+                   if five_signal[x].get("direction") == recent_side
+                   and recent_side in ("LONG", "SHORT")
+                   and recent_side == ("LONG" if five[-1]["close"] > five[-2]["close"]
+                                       else "SHORT")), None)
+    if fast.get("direction") in ("LONG", "SHORT"):
+        side=fast["direction"]
+        clock=fast["closedAt"]
+        kind="original-1m-follow-through"
+        reference=fast["signalClose"]
+    elif follow:
+        side=recent_side
+        clock=five_signal[follow]["closedAt"]
+        kind="original-5m-follow-through"
+        reference=five[-1]["close"]
+    else:
+        return None, "no-1m-5m-continuation"
+    # Experimental alternative to the main 1.5 ATR EMA stretch filter,
+    # preserving an independent, bounded 2.5 ATR stop-chasing test.
+    closes = [b["close"] for b in five]
+    ema = timing.ema(closes, 20)[-1]
+    if abs(reference-ema)>2.5*atr:
+        return None, "ema-over-2p5-atr"
+    return dict(direction=side, closedAt=clock,signalKind=kind,atr=atr,
+                referenceClose=reference), None
+
+
+def _model_net(p, spot):
+    sign = 1 if p["direction"] == "LONG" else -1
+    gross = p["allocatedEur"] * LEVERAGE_PROXY * sign * (
+        spot/p["entrySpot"] - 1)
+    costs = p["allocatedEur"]*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+    # An independent spot-proxy assumption, never a broker KO bound.
+    return max(-p["allocatedEur"], gross-costs)
+
+
+def advance(old, bundle, market, now):
+    """Pure testable transition. Never rewrites existing paper control tables."""
+    state=copy.deepcopy(old)
+    if not finite(now) or now <= 0 or (
+            finite(state.get("checkedAt")) and now <= state["checkedAt"]):
+        return state
+    state["checkedAt"]=now
+    price=timing.source(bundle, now, modeled=False)
+    valid=price["available"] and not price["estimated"]
+    for name,policy in PROFILES.items():
+        a=state["accounts"][name]
+        a["lastObservedAt"]=now
+        dt=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich"))
+        day=dt.date().isoformat()
+        if a["day"] != day:
+            a["day"]=day
+            a["dayOpeningEur"]=a["balanceEur"]
+            a["dayRealizedEur"]=0.0
+        p=a["position"]
+        if p is not None:
+            if p.get("unresolved") is True:
+                a["lastWait"]="unresolved-observation-gap"
+                a["markedEquityEur"]=None
+                continue
+            if (not valid and now-p["lastObservedAt"]>90000 or
+                    valid and (now-p["lastObservedAt"]>90000 or
+                    price["at"]-p["lastSourceAt"]>90000)):
+                p["unresolved"]=True
+                a["inconclusive"]+=1
+                a["markedEquityEur"]=None
+                a["lastWait"]="unresolved-observation-gap"
+                continue
+            if not valid or price["at"]<=p["lastSourceAt"]:
+                a["lastWait"]="awaiting-new-original-spot"
+                continue
+            sign=1 if p["direction"]=="LONG" else -1
+            spot=price["price"]
+            net=_model_net(p,spot)
+            a["markedEquityEur"]=round(max(0,a["balanceEur"]+net),4)
+            held=price["at"]-p["entrySourceAt"]
+            movement=sign*(spot-p["entrySpot"])
+            exit_reason=("stop-observed" if sign*(spot-p["stop"])<=0 else
+                         "target-observed" if sign*(spot-p["target"])>=0 else
+                         "session-end-observed" if not session(now) else
+                         "time-limit-observed" if held>=MAX_HOLD_MINUTES*MINUTE else
+                         "no-progress-observed" if held >= (45 if name=="early800"
+                             else 20)*MINUTE and movement<.25*p["risk"] else None)
+            if exit_reason:
+                a["balanceEur"]=round(max(0,a["balanceEur"]+net),4)
+                a["markedEquityEur"]=a["balanceEur"]
+                a["lastModelNetEur"]=round(a["balanceEur"]-a["initialEur"],4)
+                a["dayRealizedEur"]+=net
+                a["exits"]+=1
+                a["wins"]+=int(net>0)
+                a["losses"]+=int(net<=0)
+                a["lastExitAt"]=now
+                a["peakEur"]=max(a["peakEur"],a["balanceEur"])
+                a["recent"]=(a["recent"]+[dict(direction=p["direction"],
+                    signalKind=p["signalKind"],entryAt=p["enteredAt"],
+                    exitAt=now,entrySourceAt=p["entrySourceAt"],
+                    exitSourceAt=price["at"],exitReason=exit_reason,
+                    modelNetEur=round(net,4),spotProxyOnly=True,
+                    productProfitVerified=False,brokerFillVerified=False)])[-8:]
+                a["position"]=None
+                a["lastWait"]="model-exit-recorded"
+            else:
+                if movement>=p["risk"]:
+                    proposed=p["entrySpot"]
+                    if sign*(proposed-p["stop"])>0:p["stop"]=proposed
+                if movement>=1.5*p["risk"]:
+                    proposed=spot-sign*.85*p["risk"]
+                    if sign*(proposed-p["stop"])>0:p["stop"]=proposed
+                p["lastSourceAt"]=price["at"]
+                p["lastObservedAt"]=now
+                a["lastWait"]="model-position-open"
+            continue
+        if not valid:
+            a["lastWait"]="original-spot-not-fresh"
+            continue
+        if not session(now):
+            a["lastWait"]="session-paused"
+            continue
+        if a["dayRealizedEur"]<=-DAILY_LOSS_CAP*a["dayOpeningEur"]:
+            a["lastWait"]="daily-loss-cap"
+            continue
+        if finite(a.get("lastExitAt")) and now-a["lastExitAt"]<3*MINUTE:
+            a["lastWait"]="cooldown"
+            continue
+        sig, reason=_signals(bundle,now,name)
+        if sig is None:
+            a["lastWait"]=reason
+            continue
+        side=sig["direction"]
+        if not 0 <= now-sig["closedAt"] <= (2 if name=="early800" else 20)*MINUTE:
+            a["lastWait"]="signal-too-old"
+            continue
+        if price["at"]<sig["closedAt"]:
+            a["lastWait"]="original-spot-before-signal"
+            continue
+        # Preserve main signal as an independent opposition veto, not as the
+        # source or the mandatory permission for an experiment in NEUTRAL.
+        if (isinstance(market,dict) and market.get("ready") is True
+                and market.get("priceFresh") is True
+                and market.get("direction") in ("LONG","SHORT")
+                and market["direction"] != side and finite(market.get("dataAt"))
+                and abs(market["dataAt"]-price["at"])<=2000):
+            a["lastWait"]="confirmed-main-opposes"
+            continue
+        # The fast entry must still be close enough to an independently closed
+        # source candle. A wider main EMA/signal-age gate is not carte blanche.
+        max_chase=.9*sig["atr"] if name=="early800" else 1.2*sig["atr"]
+        if abs(price["price"]-sig["referenceClose"]) > max_chase:
+            a["lastWait"]="spot-extended-from-closed-signal"
+            continue
+        key=str((sig["closedAt"],side,sig["signalKind"]))
+        if key==a["lastSignal"]:
+            a["lastWait"]="signal-already-used"
+            continue
+        a["lastSignal"]=key
+        a["opportunities"]+=1
+        stop_risk=(1.5 if name=="early800" else 1.2)*sig["atr"]
+        if not (positive(stop_risk) and stop_risk/price["price"] <= .05):
+            a["lastWait"]="stop-risk-unavailable"
+            continue
+        potential_cost=FIXED_ROUND_TRIP_COST_EUR
+        per_eur=VARIABLE_ROUND_TRIP_COST+LEVERAGE_PROXY*stop_risk/price["price"]
+        if per_eur<=0:
+            a["lastWait"]="risk-budget-unavailable"
+            continue
+        allocation=min(a["balanceEur"]*policy["exposureCap"],
+                       max(0,(a["balanceEur"]*RISK_BUDGET-potential_cost)/per_eur))
+        if allocation<10:
+            a["lastWait"]="risk-budget-unavailable"
+            continue
+        sign=1 if side=="LONG" else -1
+        a["position"]=dict(direction=side,signalKind=sig["signalKind"],
+            enteredAt=now,entrySourceAt=price["at"],lastSourceAt=price["at"],
+            lastObservedAt=now,entrySpot=price["price"],allocatedEur=allocation,
+            risk=stop_risk,stop=price["price"]-sign*stop_risk,
+            target=price["price"]+sign*(2 if name=="early800" else 1.8)*stop_risk,
+            realOrders=False,brokerFillVerified=False,productProfitVerified=False)
+        a["entries"]+=1
+        a["markedEquityEur"]=round(max(0,a["balanceEur"]+_model_net(
+            a["position"],price["price"])),4)
+        a["lastWait"]="model-position-open"
+    return state
+
+
+def init(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS bob_independent_intraday_paper
+        (id TEXT PRIMARY KEY, payload JSONB NOT NULL)""")
+
+
+def tick(conn,bundle,market,now):
+    row=conn.execute("SELECT payload FROM bob_independent_intraday_paper WHERE id=%s FOR UPDATE",
+                     (VERSION,)).fetchone()
+    state=advance(row[0] if row else seed(now),bundle,market,now)
+    conn.execute("""INSERT INTO bob_independent_intraday_paper(id,payload)
+        VALUES(%s,%s::jsonb) ON CONFLICT(id) DO UPDATE
+        SET payload=EXCLUDED.payload""",(VERSION,json.dumps(state,allow_nan=False)))
+
+
+def report(conn):
+    row=conn.execute("SELECT payload FROM bob_independent_intraday_paper WHERE id=%s",
+                     (VERSION,)).fetchone()
+    if not row:
+        return dict(status="awaiting-first-live-check",readOnly=True,
+                    realOrders=False,productProfitVerified=False,accounts=[])
+    s=row[0]
+    out=[]
+    for name,policy in PROFILES.items():
+        a=s["accounts"][name]
+        bal=a["balanceEur"]
+        out.append(dict(profile=name,referenceAccount=policy["reference"],
+            label=policy["title"],initialEur=a["initialEur"],
+            closedModelBalanceEur=round(bal,2),
+            modelProfitEur=round(bal-a["initialEur"],2),
+            markedSpotProxyEquityEur=(round(a["markedEquityEur"],2)
+                if finite(a["markedEquityEur"]) else None),
+            entries=a["entries"],exits=a["exits"],wins=a["wins"],
+            losses=a["losses"],inconclusive=a["inconclusive"],
+            opportunities=a["opportunities"],positionOpen=bool(a["position"]),
+            unresolvedPosition=bool((a["position"] or {}).get("unresolved")),
+            lastWait=a["lastWait"],lastObservedAt=a["lastObservedAt"],
+            modelOnly=True,realOrders=False,productProfitVerified=False,
+            brokerFillVerified=False))
+    return dict(status="observed",version=VERSION,checkedAt=s["checkedAt"],
+        startedAt=s["startedAt"],readOnly=True,realOrders=False,
+        accountCount=2,accounts=out,productProfitVerified=False,
+        brokerFillVerified=False,strategyWinnerConfirmed=False,note=NOTE)
