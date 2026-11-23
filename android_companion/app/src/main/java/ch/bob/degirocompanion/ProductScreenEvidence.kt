@@ -114,7 +114,7 @@ internal object ProductScreenEvidence {
             else appendLine("Produktwährung nicht nachgewiesen; nur ausdrücklich beschriftete Produktparameter, keine Kurse.")
             for ((key, value) in selected) appendLine("$key (Anzeige ungeprüft): $value")
             if (unavailable) appendLine("Kursstatus (Anzeige ungeprüft): Geld/Brief nicht angezeigt")
-            if (noDataVisible && !hasQuote)
+            if (!unavailable && noDataVisible && !hasQuote)
                 appendLine("Kursstatus (Anzeige ungeprüft): Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar")
             appendLine("Hinweis (Anzeige ungeprüft): $warning")
             append("Kein automatischer Handelsnachweis, keine Freigabe, keine Order.")
