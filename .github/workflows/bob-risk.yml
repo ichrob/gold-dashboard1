@@ -55,6 +55,8 @@ on:
       # Full-history entry/exit reports and cold reader affect risk/evidence.
       - 'paper_entry_exit_comparison.py'
       - 'paper_comparison_report.py'
+      - 'independent_intraday_paper.py'
+      - 'test_independent_intraday_paper.py'
       - 'paper_gap_analysis_archive.py'
       - 'test_paper_gap_analysis_archive.py'
       - 'cold_test_evidence.py'
