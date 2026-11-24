@@ -40,4 +40,18 @@ class WorkflowNamedActionsTest {
         assertNotNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,48))
         assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,12))
     }
+
+    @Test fun screenshotInsertionAtBeginningMiddleAndEnd() {
+        val base = "$first\nWarte auf \"Ergebnis\""
+        val original = LocalWorkflow.parse(base)!!
+        val learned = LocalWorkflow.parse(second)!!
+        for (position in 0..2) {
+            val result = WorkflowNamedActions.insert(app,app,base,learned,position,12)!!
+            assertEquals(original.take(position) + learned + original.drop(position), LocalWorkflow.parse(result))
+        }
+        assertNull(WorkflowNamedActions.insert(app,app,base,learned,3,12))
+        assertNull(WorkflowNamedActions.insert(app,app,base,learned,1,2))
+        assertNull(WorkflowNamedActions.insert(app,"com.other.reader",base,learned,1,12))
+        assertNull(WorkflowNamedActions.insert(app,app,base,emptyList(),1,12))
+    }
 }
