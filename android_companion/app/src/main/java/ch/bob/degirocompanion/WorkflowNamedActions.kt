@@ -1,0 +1,30 @@
+package ch.bob.degirocompanion
+
+/** Owner commands only; screen text and model output never enter this route. */
+internal object WorkflowNamedActions {
+    data class Request(val save: Boolean, val name: String)
+    fun request(raw: String): Request? {
+        val text = raw.trim()
+        val save = Regex("(?iu)^speichere (?:den )?letzten (?:auftrag|ablauf) als(?:\\s|$)").find(text)
+        val start = Regex("(?iu)^starte (?:den )?ablauf(?:\\s|$)").find(text)
+        val prefix = save ?: start ?: return null
+        return Request(save != null, text.substring(prefix.range.last + 1).trim().removeSurrounding("\""))
+    }
+    fun validName(name: String) = name.length in 1..60 && name.none { it.isISOControl() }
+    fun matches(names: Collection<String>, name: String) =
+        names.filter { LocalWorkflow.normalize(it) == LocalWorkflow.normalize(name) }
+    fun verifiedPlan(app: String, resultApp: String, success: Boolean, confirmed: Int, total: Int,
+                     commands: String, maxSteps: Int): List<WorkflowStep>? {
+        if (!success || app != resultApp || !LocalWorkflow.allowedApp(app)) return null
+        val plan = LocalWorkflow.parse(commands, maxSteps) ?: return null
+        return plan.takeIf { total == it.size && confirmed == total }
+    }
+    fun append(app: String, otherApp: String, first: String, second: List<WorkflowStep>,
+               maxSteps: Int): String? {
+        if (app != otherApp || !LocalWorkflow.allowedApp(app)) return null
+        val initial = LocalWorkflow.parse(first, maxSteps) ?: return null
+        val combined = initial + second
+        val commands = WorkflowAiPolicy.commands(combined)
+        return commands.takeIf { LocalWorkflow.parse(it, maxSteps) == combined }
+    }
+}
