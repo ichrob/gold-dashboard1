@@ -1,21 +1,27 @@
 name: Bob live smoke test
 
 on:
-  push:
-    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/bob-live-smoke.yml'
+  workflow_run:
+    workflows: ['Bob CI']
+    types: [completed]
   workflow_dispatch:
 
 jobs:
   live-smoke:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
       - name: Wait for exact Render build and healthy background
-        if: github.event_name == 'push'
+        if: github.event_name == 'workflow_run'
         env:
-          EXPECTED_BUILD: ${{ github.sha }}
+          EXPECTED_BUILD: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           health_url="https://bob-private-scanner.onrender.com/health"
@@ -47,7 +53,7 @@ jobs:
           exit 1
 
       - name: Check Bob health
-        if: github.event_name != 'push'
+        if: github.event_name != 'workflow_run'
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --max-time 30 https://bob-private-scanner.onrender.com/health | tee /tmp/health.json
