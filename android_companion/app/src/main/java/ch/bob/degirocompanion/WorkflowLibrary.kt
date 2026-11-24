@@ -6,6 +6,23 @@ import org.json.JSONObject
 /** Stores only locally verified success; old/manual recipes do not qualify as cache hits. */
 internal object WorkflowLibrary {
     private fun prefs(c: Context) = c.getSharedPreferences("local_workflows_v1", Context.MODE_PRIVATE)
+    /** Reconcile only obsolete success metadata, never delete or rewrite instructions. */
+    @Synchronized fun audit(c: Context): Pair<Int, Int> {
+        val p = prefs(c)
+        val entries = p.all
+        var reset = 0
+        for ((key, raw) in entries) {
+            val d = runCatching { JSONObject(raw as String) }.getOrNull() ?: continue
+            if (d.optLong("verifiedAt") <= 0) continue
+            val valid = d.optInt("version") == 1 && LocalWorkflow.allowedApp(d.optString("app")) &&
+                LocalWorkflow.parse(d.optString("commands"), WorkflowOwnerLimits.MAX_STEPS) != null
+            if (!valid && p.getString(key,null) == raw) {
+                d.put("verifiedAt",WorkflowCenterPolicy.invalidateVerification(d.optLong("verifiedAt"),false))
+                if (p.edit().putString(key,d.toString()).commit()) reset++
+            }
+        }
+        return entries.size to reset
+    }
     fun match(c: Context, app: String, goal: String): Pair<String, String>? {
         if (goal.isBlank()) return null
         return prefs(c).all.entries.sortedBy { it.key }.firstNotNullOfOrNull { (key, raw) ->
