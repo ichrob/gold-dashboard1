@@ -769,6 +769,8 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    let updated;
    try{updated=await root.BobProductAuditReadPool.read({force:true});}
    catch(_){updated=null;}
+   if(updated&&(!root.BobProductAuditReport||stamp(updated.lastCheckedAt)>=stamp(root.BobProductAuditReport.lastCheckedAt)))
+    root.BobProductAuditReport=updated;
    delete panel.dataset.previewLoading;
    refreshSubEuroTest(panel,session.last||snapshot,updated);
    if(!updated)status.textContent='Privater Produktbericht nicht erreichbar. Erneut versuchen.';
