@@ -107,6 +107,7 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertIn('ProductReadRequest.attempt(SystemClock.elapsedRealtime())', service)
         self.assertIn('flagRetrieveInteractiveWindows', config)
         self.assertIn('ProductWindowPolicy.select', service)
+        telemetry = (ROOT / "android_telemetry.py").read_text()
         # One additional semantic backward scroll seeks the Top Results heading.
         # The extra action only scrolls the verified ten-row DEGIRO result list
         # back to its search header while private OCR is pending. Count changes
@@ -135,6 +136,10 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertNotIn('tapVerifiedFormControl(', observe)
         self.assertIn('if(same && button!=null && tapVerifiedFormControl', service)
         self.assertIn('!StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)', service)
+        self.assertIn('PREVIEW_FORM_STILL_FOCUSED', service)
+        self.assertIn('PREVIEW_BUTTON_STILL_VISIBLE', service)
+        self.assertIn('PREVIEW_SCREEN_UNCLASSIFIED', service)
+        self.assertIn('PREVIEW_FORM_STILL_FOCUSED PREVIEW_BUTTON_STILL_VISIBLE PREVIEW_SCREEN_UNCLASSIFIED', telemetry)
         self.assertIn("footerFirst && listImages.length()==3 && !listGapReframeAttempted",service)
         self.assertIn("listGapReframeAttempted=true",service)
         self.assertIn("distance=minOf(210,(bottom-top)/3)",service)
