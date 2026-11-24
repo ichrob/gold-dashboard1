@@ -512,7 +512,10 @@ function ensurePanel(){
  panel.id='bobManualTop3';
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
- panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3><section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
+ panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3>'+
+  '<section><button type="button" data-long-practice>LONG-Übung mit Bob Handy starten</button>'+
+  '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
+  '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
   '<p class="small">Bob verwendet exakt die bestehende LONG-/SHORT-Auswahl. Kein GO, keine Order und kein Klick auf DEGIRO. Aktualisierung mit Bobs bestehender Marktprüfung (im Handelsfenster etwa 30 Sek.); Quellenzeiten bestimmen die Gültigkeit, nicht das Neuladen der Anzeige.</p>'+
   '<div class="grid">'+
    '<div><label for="bobManualBudget">Maximaler Einsatz (CHF)</label><input id="bobManualBudget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="selbst festlegen"></div>'+
@@ -556,6 +559,10 @@ function ensurePanel(){
   '</details>'+
   '<p class="small">Preisfolge: Originalquelle → Ersatzquelle → Berechnung. Die Berechnung ist kein verbindliches DEGIRO-Limit. Ein Schutzstopp ist eine getrennte VERKAUF-Order nach tatsächlichem Kauf; Stop- und KO-Gaps können höhere Verluste verursachen. Stückzahlen sind Planwerte, keine Brokerbestätigung.</p>';
  anchor.insertAdjacentElement('beforebegin',panel);
+ panel.querySelector('[data-long-practice]').addEventListener('click',()=>{
+  const draft=['BOB-BUY-TEST/1','DE000SJ4GZ72','EUR',1,'37.48',Date.now()];
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
+ });
  for(const [id,key] of [['bobManualBudget','budgetCHF'],['bobManualRisk','riskCHF'],['bobManualFees','feesCHF']]){
   const input=panel.querySelector('#'+id);
   input.value=session[key];
