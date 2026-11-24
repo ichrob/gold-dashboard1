@@ -181,3 +181,28 @@ Zurückkehren zum Editor nötig, damit Planung und Ausführung fortschreiten.
 Ein kurzer lokaler Hinweis zeigt das Ergebnis; der vollständige Status steht
 beim Zurückkehren in Bob. Android-Bedienungshilfe muss einmalig vom Nutzer
 aktiviert werden. Screenshots bleiben im bisherigen lokalen OCR-Werkzeug.
+
+
+## Benannte Arbeitsabläufe aus erfolgreichen Aufträgen
+
+- Unter **Meine Aufträge** auf **Gespeicherte Abläufe** tippen, um die Bibliothek
+  direkt zu öffnen. Ein vollständiger, bestätigter Auftrag im Verlauf bietet
+  **Als Ablauf speichern / ergänzen** an.
+- Alternativ schreiben oder diktieren: `Speichere letzten Auftrag als Morgenroutine`.
+  Der zuletzt angezeigte vollständig bestätigte Auftrag der ausgewählten App
+  wird als lokaler benannter Ablauf gespeichert; ein bestehender Name erfordert
+  ausdrückliches Ersetzen. Bei Fehlern wird nichts übernommen.
+- `Starte Ablauf Morgenroutine` lädt den eindeutig benannten Ablauf und startet
+  ihn über den bestehenden lokal geprüften Ausführer. Unbekannte oder
+  mehrdeutige Namen werden nicht als freie Bedienbefehle ausgeführt.
+- **An vorhandenen Ablauf anhängen** kombiniert nur Schritte derselben App
+  innerhalb der konfigurierten Schrittgrenze. Die Kombination ist ein neuer
+  Entwurf: prüfen, ausdrücklich speichern oder lokal testen. Sie gilt noch
+  nicht als erfolgreich bestätigter Gesamtlauf.
+- Automatisches Speichern und erneutes Validieren verwenden nun die tatsächlich
+  eingestellten Schritt- und Speichergrenzen. Der Verlauf bleibt auf 20 Einträge
+  begrenzt; benannte Abläufe bleiben davon unabhängig lokal gespeichert.
+
+Keine neue Cloud, keine Terminplanung, keine App-übergreifende Verkettung,
+keine Änderung an Broker-Orderfunktionen, PIN-Schutz oder STOPP.
+Vor Freigabe sind JVM-/Android-CI und ein Samsung-Gerätetest erforderlich.
