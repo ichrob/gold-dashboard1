@@ -35,7 +35,7 @@ internal object StopLossPrefillExecutor {
     }
 
     fun openPreview(target: AccessibilityNodeInfo, draft: StopLossPrefillDraft, stage: StopLossPrefillPolicy.Stage): Boolean =
-        draft.preview && draft.buyLimit && draft.quantity==1 && draft.stopCents==100L &&
+        draft.preview && draft.buyLimit && draft.quantity==1 && draft.stopCents in 1L..100L &&
             stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY && target.refresh() &&
             target.packageName?.toString()==DEGIRO && target.isEnabled && target.isVisibleToUser &&
             target.isClickable && !target.isPassword && !target.isEditable &&
