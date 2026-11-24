@@ -513,7 +513,7 @@ function ensurePanel(){
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3>'+
-   '<section><button type="button" data-preview-practice disabled>Ordervorschau mit 1 EUR testen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p></section>'+
+   '<section><button type="button" data-preview-practice disabled>Günstigstes Produkt · Ordervorschau testen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p></section>'+
   '<section><button type="button" data-long-practice>Nur Eingabe üben · ohne Vorschauklick</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
   '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
@@ -733,32 +733,33 @@ function budgetDraft(snapshot,now){
  }
  return {message:reason};
 }
-function subEuroQuote(snapshot,now){
+function lowestPreviewQuote(snapshot,now){
  const report=root.BobProductAuditReport;
  if(!fresh(report?.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)||!fresh(report?.lastCheckedAt,now,120000))return null;
  let best=null;
- for(const product of snapshot.products||[]){
-  const item=report.items?.find(row=>row.isin===product.isin);
-  if(!validSide(item?.direction)||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
-  const q=selectQuoteByPriority(product,now)?.quote;
-  if(q?.kind!=='issuer'||q.currency!=='EUR'||q.chart||!positive(q.ask)||q.ask>=1||!fresh(q.askAt,now,MAX_QUOTE_AGE))continue;
+ for(const item of report.items||[]){
+  if(!validSide(item.direction)||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
+  const product=snapshot.products?.find(p=>p.isin===item.isin);
+  const primary=selectQuoteByPriority(product,now)?.quote;
+  const comparison=item.sourceObservations?.find(q=>q.source==='comdirect · SG LiveTrading'&&q.isinBound&&
+    q.current&&q.currency==='EUR'&&positive(q.bid)&&q.ask>=q.bid&&fresh(q.bidAt,now,MAX_QUOTE_AGE)&&fresh(q.askAt,now,MAX_QUOTE_AGE));
+  const q=primary?.kind==='issuer'&&primary.currency==='EUR'&&!primary.chart&&fresh(primary.askAt,now,MAX_QUOTE_AGE)?primary:comparison;
+  if(!q||!positive(q.ask))continue;
   const limitCents=Math.ceil(Number((q.ask*100).toFixed(8)));
-  if(!best||(item.direction==='LONG'&&best.direction==='SHORT')||
-     (item.direction===best.direction&&q.ask<best.ask))best={...q,limitCents,direction:item.direction};
+  if(!best||q.ask<best.ask)best={...q,isin:item.isin,limitCents,direction:item.direction};
  }
  return best;
 }
 function refreshSubEuroTest(panel,snapshot){
  const button=panel.querySelector('[data-preview-practice]'),status=panel.querySelector('[data-sub-euro-status]');
- const quote=subEuroQuote(snapshot,Date.now());
+ const quote=lowestPreviewQuote(snapshot,Date.now());
  button.disabled=!quote;
- status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' · 1 Stück zum Kauflimit '+fmt(quote.limitCents/100)+' EUR zzgl. möglicher Gebühren.':
-  'Kein LONG- oder SHORT-Produkt aus der aktuellen DEGIRO-Liste mit frischem Emittenten-Briefkurs unter 1 EUR.';
+ status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+') · 1 Stück zum Kauflimit '+fmt(quote.limitCents/100)+' EUR zzgl. möglicher Gebühren.':
+  'Kein LONG- oder SHORT-Produkt aus der aktuellen DEGIRO-Liste mit frischem EUR-Briefkurs.';
  button.onclick=()=>{
-  const latest=subEuroQuote(session.last||snapshot,Date.now());
+  const latest=lowestPreviewQuote(session.last||snapshot,Date.now());
   if(!latest||latest.isin!==quote?.isin||latest.limitCents!==quote.limitCents){refreshSubEuroTest(panel,session.last||snapshot);return;}
-  const quantity=Math.min(1,Math.floor(1/latest.ask));
-  const draft=['BOB-PREVIEW/1',latest.isin,'EUR',quantity,(latest.limitCents/100).toFixed(2),stamp(latest.askAt)];
+  const draft=[latest.limitCents>100?'BOB-UNIT-PREVIEW/1':'BOB-PREVIEW/1',latest.isin,'EUR',1,(latest.limitCents/100).toFixed(2),stamp(latest.askAt)];
   root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
  };
 }
