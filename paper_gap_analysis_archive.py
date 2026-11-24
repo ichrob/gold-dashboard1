@@ -14,7 +14,8 @@ from paper_gap_archive import _times, WINDOW_MS, RETENTION_MS, MAX_EVENTS
 # timeframe predicate before a bound made a single 90-second lookup exceed the
 # fixed production statement timeout.
 CANDIDATES_PER_SIDE = 128
-_SQL = """WITH before_keys AS MATERIALIZED (
+PAYLOAD_BATCH_SIZE = 64
+_KEY_SQL = """WITH before_keys AS MATERIALIZED (
     SELECT id, observed_at
     FROM bob_diagnostic_history
     WHERE stage='analysis'
@@ -43,21 +44,51 @@ _SQL = """WITH before_keys AS MATERIALIZED (
     SELECT id, observed_at FROM before_rows
     UNION ALL
     SELECT id, observed_at FROM after_rows
-), matched AS MATERIALIZED (
-    SELECT c.observed_at, h.payload->'result'->>'ready' AS ready,
-        h.payload->'result'->>'priceFresh' AS price_fresh,
-        h.payload->'result'->>'dataAt' AS data_at
-    FROM candidates c
-    JOIN bob_diagnostic_history h ON h.id=c.id
-    WHERE h.payload->>'timeframe'='15m'
-    ORDER BY ABS(c.observed_at-%s), c.id
-    LIMIT 1
 )
-SELECT m.observed_at, m.ready, m.price_fresh, m.data_at,
+SELECT c.id, c.observed_at,
     (SELECT COUNT(*) > 128 FROM before_keys) AS before_limit_reached,
     (SELECT COUNT(*) > 128 FROM after_keys) AS after_limit_reached
 FROM (VALUES (1)) AS singleton(value)
-LEFT JOIN matched m ON TRUE"""
+LEFT JOIN candidates c ON TRUE
+ORDER BY ABS(c.observed_at-%s), c.id"""
+
+# Keep the payload access physically bounded as well as logically bounded.
+# A join from the candidate CTE left PostgreSQL free to choose a whole-table
+# scan of the large TOAST-backed history relation.  Small ordered batches and
+# a parameterized LATERAL primary-key lookup make every payload page an
+# explicit set of at most PAYLOAD_BATCH_SIZE point reads.
+_PAYLOAD_SQL = """SELECT h.observed_at,
+    h.payload->'result'->>'ready' AS ready,
+    h.payload->'result'->>'priceFresh' AS price_fresh,
+    h.payload->'result'->>'dataAt' AS data_at
+FROM unnest(%s::text[]) WITH ORDINALITY AS wanted(id, ord)
+CROSS JOIN LATERAL (
+    SELECT observed_at, payload
+    FROM bob_diagnostic_history
+    WHERE id=wanted.id
+    LIMIT 1
+) h
+WHERE h.payload->>'timeframe'='15m'
+ORDER BY wanted.ord
+LIMIT 1"""
+
+
+def _lookup(conn, at):
+    event_at=at/1000
+    rows=conn.execute(_KEY_SQL,((at-WINDOW_MS)/1000,event_at,
+                               event_at,(at+WINDOW_MS)/1000,
+                               event_at)).fetchall()
+    before_limit=any(row[2] is True for row in rows)
+    after_limit=any(row[3] is True for row in rows)
+    if before_limit or after_limit:
+        return (None,None,None,None,before_limit,after_limit)
+    ids=[row[0] for row in rows if row[0] is not None]
+    for offset in range(0,len(ids),PAYLOAD_BATCH_SIZE):
+        matched=conn.execute(
+            _PAYLOAD_SQL,(ids[offset:offset+PAYLOAD_BATCH_SIZE],)).fetchone()
+        if matched:
+            return (*matched,False,False)
+    return (None,None,None,None,False,False)
 
 
 def _yes_no(value):
@@ -101,10 +132,7 @@ def report(conn, accounts, now_ms=None):
         else:
             try:
                 with conn.transaction():
-                    event_at=at/1000
-                    row=conn.execute(_SQL,((at-WINDOW_MS)/1000,event_at,
-                                          event_at,(at+WINDOW_MS)/1000,
-                                          event_at)).fetchone()
+                    row=_lookup(conn,at)
                 if row and (row[4] is True or row[5] is True):
                     item['state']='analysis-history-candidate-limit-reached'
                     counts['candidateLimitReached']+=1
