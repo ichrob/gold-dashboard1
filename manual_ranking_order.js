@@ -513,7 +513,7 @@ function ensurePanel(){
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3>'+
-   '<section><button type="button" data-preview-practice disabled>Günstigstes Produkt · Ordervorschau testen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p></section>'+
+   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><button type="button" data-preview-practice disabled>Günstigstes Produkt · Ordervorschau testen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p></section>'+
   '<section><button type="button" data-long-practice>Nur Eingabe üben · ohne Vorschauklick</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
   '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
@@ -560,6 +560,13 @@ function ensurePanel(){
   '</details>'+
   '<p class="small">Preisfolge: Originalquelle → Ersatzquelle → Berechnung. Die Berechnung ist kein verbindliches DEGIRO-Limit. Ein Schutzstopp ist eine getrennte VERKAUF-Order nach tatsächlichem Kauf; Stop- und KO-Gaps können höhere Verluste verursachen. Stückzahlen sind Planwerte, keine Brokerbestätigung.</p>';
  anchor.insertAdjacentElement('beforebegin',panel);
+ const buyCap=panel.querySelector('[data-buy-cap]');
+ const capKey='bob.buyCapEUR.v1';
+ try{buyCap.value=root.localStorage.getItem(capKey)??'50,00';}catch(_){}
+ buyCap.addEventListener('input',()=>{
+  try{root.localStorage.setItem(capKey,buyCap.value);}catch(_){}
+  if(session.last)refreshSubEuroTest(panel,session.last);
+ });
  panel.querySelector('[data-long-practice]').addEventListener('click',()=>{
   const draft=['BOB-BUY-TEST/1','DE000SJ4GZ72','EUR',1,'37.48',Date.now()];
   root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
@@ -749,14 +756,40 @@ function lowestPreviewQuote(snapshot,now,report){
  }
  return best;
 }
+function buyCapCents(value){
+ const raw=String(value).trim();
+ if(!/^\d+(?:[.,]\d{1,2})?$/.test(raw))return null;
+ const [whole,part='']=raw.replace(',','.').split('.');
+ const cents=Number(whole)*100+Number(part.padEnd(2,'0'));
+ return Number.isSafeInteger(cents)&&cents>0?cents:null;
+}
+function previewCost(panel,quote,snapshot,report,now){
+ const cap=buyCapCents(panel.querySelector('[data-buy-cap]').value);
+ if(cap===null)return {blocked:'Positiven Kaufbetrag in EUR mit höchstens zwei Nachkommastellen eingeben.'};
+ if(!quote)return {};
+ if(quote.limitCents>cap)return {blocked:'Das Ein-Stück-Limit liegt über dem maximalen Kaufbetrag.'};
+ const spots=snapshot.bundle?.spots;
+ const fx=readChfFx(spots,now);
+ const fees=fx.available&&resolveFees({config:{budgetCHF:cap/100*fx.rate,feeProfile:session.feeProfile,
+  fxMode:session.fxMode,feesCHF:session.feesCHF.trim()===''?null:parseAmount(session.feesCHF)},report,isin:quote.isin,spots,now});
+ if(!fees?.available)return {note:'Gebühren in EUR noch offen. Gesamtbetrag erst in der DEGIRO-Vorschau prüfbar.'};
+ const total=quote.limitCents+Math.ceil(fees.feesCHF/fx.rate*100-1e-9);
+ if(total>cap)return {blocked:'Kauflimit plus Gebührenreserve ('+fmt(total/100)+' EUR) über dem maximalen Kaufbetrag.'};
+ return {note:'Mit Gebührenreserve '+fmt(total/100)+' EUR.'};
+}
 function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
  if(panel.dataset.previewLoading==='yes')return;
  const button=panel.querySelector('[data-preview-practice]'),status=panel.querySelector('[data-sub-euro-status]');
  const now=Date.now();
  const quote=lowestPreviewQuote(snapshot,now,report);
+ const cost=previewCost(panel,quote,snapshot,report,now);
+ if(cost.blocked){
+  button.disabled=true;button.onclick=null;button.textContent='Ordervorschau';
+  status.textContent=cost.blocked;return;
+ }
  button.disabled=!quote&&!root.BobProductAuditReadPool?.read;
  button.textContent=quote?'Günstigstes Produkt · Ordervorschau testen':'Briefkurs für Ordervorschau aktualisieren';
- status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+') · 1 Stück zum Kauflimit '+fmt(quote.limitCents/100)+' EUR zzgl. möglicher Gebühren.':
+ status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+') · 1 Stück zum Kauflimit '+fmt(quote.limitCents/100)+' EUR. '+cost.note:
   !report?'Produktbericht noch nicht geladen.':
   !fresh(report.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)?'DEGIRO-Liste fehlt oder ist älter als 14 Stunden.':
   !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
@@ -780,6 +813,9 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   const newest=current&&stamp(current.lastCheckedAt)>=stamp(report.lastCheckedAt)?current:report;
   const latest=lowestPreviewQuote(session.last||snapshot,Date.now(),newest);
   if(!latest||latest.isin!==quote?.isin||latest.limitCents!==quote.limitCents){refreshSubEuroTest(panel,session.last||snapshot,newest);return;}
+  if(previewCost(panel,latest,session.last||snapshot,newest,Date.now()).blocked){
+   refreshSubEuroTest(panel,session.last||snapshot,newest);return;
+  }
   const draft=[latest.limitCents>100?'BOB-UNIT-PREVIEW/1':'BOB-PREVIEW/1',latest.isin,'EUR',1,(latest.limitCents/100).toFixed(2),stamp(latest.askAt)];
   root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
  };
