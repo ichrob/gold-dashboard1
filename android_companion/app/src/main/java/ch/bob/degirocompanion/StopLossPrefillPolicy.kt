@@ -13,7 +13,8 @@ internal data class StopLossPrefillDraft(
     val quantity: Int,
     val stopCents: Long,
     val preparedAtMs: Long,
-    val buyLimit: Boolean = false
+    val buyLimit: Boolean = false,
+    val preview: Boolean = false
 ) {
     val stopText: String get() = "%d,%02d".format(Locale.ROOT, stopCents / 100, stopCents % 100)
 }
@@ -23,9 +24,10 @@ internal object StopLossDraftCodec {
     private val amountPattern = Regex("[0-9]{1,6}(?:\\.[0-9]{1,2})?")
     private const val MAX_AGE_MS = 5 * 60_000L
 
-    fun parse(raw: String, nowMs: Long, allowBuyTest: Boolean = false): StopLossPrefillDraft? {
+    fun parse(raw: String, nowMs: Long, allowBuyTest: Boolean = false, allowPreview: Boolean = false): StopLossPrefillDraft? {
         val parts = raw.trim().split('|')
-        if (parts.size != 6 || (parts[0] != "BOB-STOP/1" && !(allowBuyTest && parts[0]=="BOB-BUY-TEST/1")) || parts[2] != "EUR" ||
+        val preview = allowBuyTest && allowPreview && parts.firstOrNull() == "BOB-PREVIEW/1"
+        if (parts.size != 6 || (!preview && parts[0] != "BOB-STOP/1" && !(allowBuyTest && parts[0]=="BOB-BUY-TEST/1")) || parts[2] != "EUR" ||
             !isinPattern.matches(parts[1]) || !amountPattern.matches(parts[4])) return null
         val quantity = parts[3].toIntOrNull()?.takeIf { it in 1..1_000_000 } ?: return null
         val at = parts[5].toLongOrNull() ?: return null
@@ -34,7 +36,8 @@ internal object StopLossDraftCodec {
             BigDecimal(parts[4]).movePointRight(2).setScale(0, RoundingMode.UNNECESSARY).longValueExact()
         }.getOrNull() ?: return null
         if (cents !in 1..100_000_000L) return null
-        return StopLossPrefillDraft(parts[1],quantity,cents,at,parts[0]=="BOB-BUY-TEST/1")
+        if (preview && (quantity != 1 || cents != 100L)) return null
+        return StopLossPrefillDraft(parts[1],quantity,cents,at,preview || parts[0]=="BOB-BUY-TEST/1",preview)
     }
 }
 

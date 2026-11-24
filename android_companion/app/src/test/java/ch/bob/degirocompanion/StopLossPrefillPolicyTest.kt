@@ -27,6 +27,13 @@ class StopLossPrefillPolicyTest {
         }
         return StopLossPrefillPolicy.Frame("nl.degiro.trader",n)
     }
+    @Test fun previewRequiresExplicitEntryAndFixedValues() {
+        val raw="BOB-PREVIEW/1|DE000SJ4GZ72|EUR|1|1.00|1000"
+        assertNull(StopLossDraftCodec.parse(raw,1000,true))
+        assertTrue(StopLossDraftCodec.parse(raw,1000,true,true)?.preview==true)
+        for (bad in listOf(raw.replace("1.00|","1.01|"),raw.replace("|1|","|2|")))
+            assertNull(StopLossDraftCodec.parse(bad,1000,true,true))
+    }
     @Test fun payloadDoesNotAcceptStaleWrongCurrencyOrArbitraryNumbers() {
         val text="BOB-STOP/1|DE000FB0A490|EUR|3|26.90|$now"
         assertEquals(2690L,StopLossDraftCodec.parse(text,now)?.stopCents)

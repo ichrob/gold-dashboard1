@@ -419,7 +419,7 @@ class ProductReadActivity : Activity() {
         intent.removeExtra("localFormTest")
         if(savedInstanceState==null && raw!=null) scroll.post {
             runCatching {
-                val draft=StopLossDraftCodec.parse(raw,System.currentTimeMillis(),allowBuyTest=true)
+                val draft=StopLossDraftCodec.parse(raw,System.currentTimeMillis(),allowBuyTest=true,allowPreview=true)
                     ?: error("Entwurf abgelaufen.")
                 val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Bestätigte Goldliste fehlt."))
                 val ids=saved.getJSONArray("isins")
