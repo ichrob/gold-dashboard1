@@ -733,8 +733,7 @@ function budgetDraft(snapshot,now){
  }
  return {message:reason};
 }
-function lowestPreviewQuote(snapshot,now){
- const report=root.BobProductAuditReport;
+function lowestPreviewQuote(snapshot,now,report){
  if(!fresh(report?.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)||!fresh(report?.lastCheckedAt,now,120000))return null;
  let best=null;
  for(const item of report.items||[]){
@@ -750,15 +749,35 @@ function lowestPreviewQuote(snapshot,now){
  }
  return best;
 }
-function refreshSubEuroTest(panel,snapshot){
+function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
+ if(panel.dataset.previewLoading==='yes')return;
  const button=panel.querySelector('[data-preview-practice]'),status=panel.querySelector('[data-sub-euro-status]');
- const quote=lowestPreviewQuote(snapshot,Date.now());
- button.disabled=!quote;
+ const now=Date.now();
+ const quote=lowestPreviewQuote(snapshot,now,report);
+ button.disabled=!quote&&!root.BobProductAuditReadPool?.read;
+ button.textContent=quote?'Günstigstes Produkt · Ordervorschau testen':'Briefkurs für Ordervorschau aktualisieren';
  status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+') · 1 Stück zum Kauflimit '+fmt(quote.limitCents/100)+' EUR zzgl. möglicher Gebühren.':
-  'Kein LONG- oder SHORT-Produkt aus der aktuellen DEGIRO-Liste mit frischem EUR-Briefkurs.';
- button.onclick=()=>{
-  const latest=lowestPreviewQuote(session.last||snapshot,Date.now());
-  if(!latest||latest.isin!==quote?.isin||latest.limitCents!==quote.limitCents){refreshSubEuroTest(panel,session.last||snapshot);return;}
+  !report?'Produktbericht noch nicht geladen.':
+  !fresh(report.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)?'DEGIRO-Liste fehlt oder ist älter als 14 Stunden.':
+  !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
+  'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.';
+ button.onclick=async ()=>{
+  if(!quote){
+   panel.dataset.previewLoading='yes';
+   button.disabled=true;
+   status.textContent='Aktuellen Produktbericht abrufen …';
+   let updated;
+   try{updated=await root.BobProductAuditReadPool.read({force:true});}
+   catch(_){updated=null;}
+   delete panel.dataset.previewLoading;
+   refreshSubEuroTest(panel,session.last||snapshot,updated);
+   if(!updated)status.textContent='Privater Produktbericht nicht erreichbar. Erneut versuchen.';
+   return;
+  }
+  const current=root.BobProductAuditReport;
+  const newest=current&&stamp(current.lastCheckedAt)>=stamp(report.lastCheckedAt)?current:report;
+  const latest=lowestPreviewQuote(session.last||snapshot,Date.now(),newest);
+  if(!latest||latest.isin!==quote?.isin||latest.limitCents!==quote.limitCents){refreshSubEuroTest(panel,session.last||snapshot,newest);return;}
   const draft=[latest.limitCents>100?'BOB-UNIT-PREVIEW/1':'BOB-PREVIEW/1',latest.isin,'EUR',1,(latest.limitCents/100).toFixed(2),stamp(latest.askAt)];
   root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
  };
