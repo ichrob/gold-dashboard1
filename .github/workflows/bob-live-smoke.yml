@@ -99,7 +99,7 @@ jobs:
               shell_ok=1
               break
             fi
-            echo "::notice::Bob shell attempt=$n returned status=$code; expected 303 /login"
+            echo "::notice::Bob shell attempt=$n returned status=${code:-curl-error}; expected 303 /login"
             sleep 10
           done
           test "$shell_ok" = "1" || { echo "::error::Bob shell authentication redirect changed after bounded retries"; exit 1; }
