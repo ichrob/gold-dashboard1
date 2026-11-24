@@ -32,6 +32,9 @@ class StopLossPrefillPolicyTest {
         assertNull(StopLossDraftCodec.parse(raw,1000,true))
         assertTrue(StopLossDraftCodec.parse(raw,1000,true,true)?.preview==true)
         assertEquals(83L,StopLossDraftCodec.parse(raw.replace("1.00|","0.83|"),1000,true,true)?.stopCents)
+        val unit=raw.replace("BOB-PREVIEW","BOB-UNIT-PREVIEW").replace("1.00|","7.55|")
+        assertEquals(755L,StopLossDraftCodec.parse(unit,1000,true,true)?.stopCents)
+        assertNull(StopLossDraftCodec.parse(unit.replace("|1|","|2|"),1000,true,true))
         for (bad in listOf(raw.replace("1.00|","1.01|"),raw.replace("|1|","|2|")))
             assertNull(StopLossDraftCodec.parse(bad,1000,true,true))
     }
