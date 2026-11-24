@@ -77,6 +77,7 @@ class WorkflowActivity : Activity() {
         val menus = LinearLayout(this); root.addView(menus)
         weighted(menus, button(menus, "Bob etwas beibringen") { learningMenu() })
         weighted(menus, button(menus, "Einstellungen") { showPanel("Einstellungen", settingsPanel) })
+        button(root, "Gespeicherte Abläufe") { chooseSaved(false) }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
         button(root, "DEGIRO für manuelle Order öffnen") {
             ownerOverride()
@@ -356,6 +357,11 @@ class WorkflowActivity : Activity() {
                     (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(goal,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
                 }
             }
+            card.addView(Button(this).apply {
+                text = "Als Ablauf speichern / ergänzen"; isAllCaps = false
+                isEnabled = historyPlan(entry) != null
+                setOnClickListener { offerHistorySave(entry) }
+            })
             history.addView(card)
         }
     }
@@ -500,6 +506,77 @@ class WorkflowActivity : Activity() {
         if (plan == null) status.text = "Auftrag noch nicht ausführbar. Bitte jede Zeile nach dem Beispiel formulieren; keine Teil-Ausführung."
         return plan
     }
+    private fun historyPlan(entry: JSONObject): List<WorkflowStep>? =
+        WorkflowNamedActions.verifiedPlan(selectedApp, entry.optString("app"), entry.optBoolean("success"),
+            entry.optInt("confirmed"), entry.optInt("total"), entry.optString("commands"),
+            WorkflowOwnerSettings.load(this).maxSteps)
+
+    private fun offerHistorySave(entry: JSONObject) {
+        val steps = historyPlan(entry) ?: run { status.text = "Nur vollständig bestätigte Aufträge übernehmen"; return }
+        val app = selectedApp
+        AlertDialog.Builder(this).setTitle("Erfolgreichen Auftrag übernehmen")
+            .setItems(arrayOf("Als neuen Ablauf speichern", "An vorhandenen Ablauf anhängen")) { _, choice ->
+                if (selectedApp != app) return@setItems
+                if (choice == 0) {
+                    ownerOverride(); clearAttachment(); revisionBase = null
+                    commands.setText(WorkflowAiPolicy.commands(steps))
+                    name.setText(""); goal.setText("")
+                    showPanel("Neuen Ablauf benennen und speichern", detailsPanel)
+                } else {
+                    val keys = saved.all.keys.sorted().filter { key ->
+                        runCatching {
+                            val d = JSONObject(saved.getString(key, "")!!)
+                            d.optInt("version") == 1 && d.optString("app") == app &&
+                                WorkflowNamedActions.append(app, d.optString("app"), d.optString("commands"), steps,
+                                    WorkflowOwnerSettings.load(this).maxSteps) != null
+                        }.getOrDefault(false)
+                    }
+                    if (keys.isEmpty()) { status.text = "Kein passender Ablauf derselben App innerhalb der Schrittgrenze"; return@setItems }
+                    AlertDialog.Builder(this).setTitle("Ablauf zum Ergänzen wählen")
+                        .setItems(keys.toTypedArray()) { _, i ->
+                            if (selectedApp != app) return@setItems
+                            val combined = runCatching {
+                                val d = JSONObject(saved.getString(keys[i], "")!!)
+                                if (d.optInt("version") != 1) null else
+                                    WorkflowNamedActions.append(app, d.optString("app"), d.optString("commands"), steps,
+                                        WorkflowOwnerSettings.load(this).maxSteps)
+                            }.getOrNull()
+                            if (combined == null) status.text = "Ablauf inzwischen ungültig; nichts geändert"
+                            else {
+                                ownerOverride()
+                                if (loadSaved(keys[i])) {
+                                    commands.setText(combined)
+                                    status.text = "Zusammengefügter Entwurf · prüfen und ausdrücklich speichern oder testen"
+                                }
+                            }
+                        }.setNegativeButton("Abbrechen", null).show()
+                }
+            }.setNegativeButton("Abbrechen", null).show()
+    }
+
+    private fun handleLibraryRequest(text: String): Boolean {
+        val request = WorkflowNamedActions.request(text) ?: return false
+        if (!WorkflowNamedActions.validName(request.name)) {
+            status.text = "Bitte einen eindeutigen Ablaufnamen mit 1–60 Zeichen nennen"; return true
+        }
+        val matches = WorkflowNamedActions.matches(saved.all.keys, request.name)
+        if (matches.size > 1) { status.text = "Ablaufname mehrdeutig · gespeicherte Abläufe öffnen"; return true }
+        if (request.save) {
+            val entry = WorkflowResultStore.history(this, selectedApp).lastOrNull()
+            val steps = entry?.let { historyPlan(it) }
+            if (steps == null) { status.text = "Letzter Auftrag dieser App nicht vollständig bestätigt · nichts gespeichert"; return true }
+            clearAttachment(); revisionBase = null
+            commands.setText(WorkflowAiPolicy.commands(steps))
+            name.setText(matches.singleOrNull() ?: request.name)
+            save()
+        } else {
+            val key = matches.singleOrNull()
+            if (key == null) status.text = "Kein gespeicherter Ablauf mit diesem Namen"
+            else if (loadSaved(key)) launch(false, false, "Starte Ablauf $key", true)
+        }
+        return true
+    }
+
     private fun save() {
         if (valid() == null) return
         val key = name.text.toString().trim()
@@ -1016,6 +1093,7 @@ class WorkflowActivity : Activity() {
         ownerOverride()
         if (PhoneTaskPlanParser.isStop(text)) { refresh(); return }
         if (text.isBlank()) { status.text = "Was soll Bob mit dem Screenshot tun? Bitte einen Auftrag eingeben."; return }
+        if (handleLibraryRequest(text)) return
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             DegiroGoal.productIsin(text)?.let { isin ->
                 startActivity(Intent(this, ProductReadActivity::class.java)
