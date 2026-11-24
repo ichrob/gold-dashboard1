@@ -794,7 +794,7 @@ class ProductReadService : AccessibilityService() {
                             foreground?.recycle()
                             previewAttempt=draft
                             previewDeadline=now+6000L
-                            if(same && button!=null && StopLossPrefillExecutor.openPreview(button,draft,stage)) {
+                            if(same && button!=null && tapVerifiedFormControl(root,button,frame,draft,preview=true)) {
                                 StopLossPrefillSession.checkpoint("VORSCHAU_KLICK")
                                 queueStopLossPrefill(300)
                                 return
@@ -822,7 +822,7 @@ class ProductReadService : AccessibilityService() {
                         if(sideClick) StopLossPrefillSession.sideClick("ATTEMPTED")
                         val buyDetail=sideClick && draft.buyLimit && frame.nodes.any { it.label.trim()=="Übersicht" } &&
                             frame.nodes.none { it.editable || it.label.trim().equals("Ordertyp",true) }
-                        val success=if(buyDetail) tapVerifiedBuyDetail(root,target,frame,draft)
+                        val success=if(buyDetail) tapVerifiedFormControl(root,target,frame,draft,preview=false)
                         else StopLossPrefillExecutor.execute(
                             target,frame.nodes[decision.index].label,decision,
                             StopLossPrefillSession.stage
@@ -950,19 +950,23 @@ class ProductReadService : AccessibilityService() {
         }) } catch(_:Exception) { finish("IMAGE_REQUEST_FAILED") }
     }
 
-    private fun tapVerifiedBuyDetail(root:AccessibilityNodeInfo,target:AccessibilityNodeInfo,
-                                     frame:StopLossPrefillPolicy.Frame,draft:StopLossPrefillDraft):Boolean {
+    private fun tapVerifiedFormControl(root:AccessibilityNodeInfo,target:AccessibilityNodeInfo,
+                                     frame:StopLossPrefillPolicy.Frame,draft:StopLossPrefillDraft,preview:Boolean):Boolean {
         val rect=Rect()
         val screen=Rect()
         root.getBoundsInScreen(screen)
         target.getBoundsInScreen(rect)
         val x=rect.centerX()
         val y=rect.centerY()
-        if(rect.isEmpty || !screen.contains(rect) || x>=screen.centerX() ||
-            y<screen.top+screen.height()*2/3 || magnificationController.scale!=1f) return false
+        if(rect.isEmpty || !screen.contains(rect) || magnificationController.scale!=1f) return false
+        if(preview) {
+            if(frame.nodes.any { it.label.trim().equals("Order bestätigen",true) } ||
+                !StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)) return false
+        } else if(x>=screen.centerX() || y<screen.top+screen.height()*2/3) return false
         val manager=getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
         if(manager.isTouchExplorationEnabled || frame.nodes.any {
-            it.label.trim().lowercase() in setOf("verkauf","order platzieren","order bestätigen") &&
+            (it.label.trim().lowercase() in setOf("verkauf","order bestätigen") ||
+                (!preview && it.label.trim().equals("Order platzieren",true)) || (preview && it.editable)) &&
                 Rect(it.left,it.top,it.right,it.bottom).contains(x,y)
         }) return false
         val layers=windows
@@ -975,7 +979,8 @@ class ProductReadService : AccessibilityService() {
         } finally { layers.forEach { it.recycle() } }
         if(!target.refresh() || !target.isEnabled || !target.isVisibleToUser || target.isPassword ||
             target.packageName?.toString()!=ProductScreenEvidence.PACKAGE ||
-            !(target.text ?: target.contentDescription).toString().trim().equals("KAUF",true) ||
+            (if(preview) !StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)
+             else !(target.text ?: target.contentDescription).toString().trim().equals("KAUF",true)) ||
             Rect().also { target.getBoundsInScreen(it) }!=rect ||
             StopLossPrefillSession.current(SystemClock.elapsedRealtime())!==draft) return false
         val foreground=rootInActiveWindow ?: return false
@@ -987,11 +992,11 @@ class ProductReadService : AccessibilityService() {
         return sendVerifiedTap(gesture,object:GestureResultCallback() {
             override fun onCompleted(gestureDescription:android.accessibilityservice.GestureDescription?) {
                 if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
-                    StopLossPrefillSession.checkpoint("BUY_TOUCH_COMPLETED")
+                    StopLossPrefillSession.checkpoint(if(preview) "PREVIEW_TOUCH_COMPLETED" else "BUY_TOUCH_COMPLETED")
             }
             override fun onCancelled(gestureDescription:android.accessibilityservice.GestureDescription?) {
                 if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
-                    StopLossPrefillSession.checkpoint("BUY_TOUCH_CANCELLED")
+                    StopLossPrefillSession.checkpoint(if(preview) "PREVIEW_TOUCH_CANCELLED" else "BUY_TOUCH_CANCELLED")
             }
         })
     }
