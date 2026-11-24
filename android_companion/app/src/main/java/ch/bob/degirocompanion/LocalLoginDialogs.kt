@@ -24,7 +24,7 @@ internal class LocalLoginDialogs {
     // Exact, predetermined labels only. Never inspect balances, usernames,
     // account numbers, PIN values, arbitrary node text or screenshot pixels.
     private val marketsMarkers = listOf("Märkte", "Indizes", "News", "Terminkalender",
-        "Favoriten", "Portfolio", "Mit Namen, ISIN oder Symbol suchen")
+        "Favoriten", "Portfolio", "Nach Produkttyp durchsuchen", "Alle löschen", "Mit Namen, ISIN oder Symbol suchen")
     private val blockers = listOf("Haben Sie Ihren Code vergessen?",
         "Forgot your passcode?", "Forgot your code?", "PassCode",
         LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER,
