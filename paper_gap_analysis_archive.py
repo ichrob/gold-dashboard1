@@ -9,14 +9,37 @@ import time
 from decimal import Decimal
 from paper_gap_archive import _times, WINDOW_MS, RETENTION_MS, MAX_EVENTS
 
-# Fixed, indexed, allowlisted stage and timeframe. Read the status only.
-_SQL = """SELECT observed_at, payload->'result'->>'ready',
-    payload->'result'->>'priceFresh', payload->'result'->>'dataAt'
-FROM bob_diagnostic_history
-WHERE stage='analysis'
-AND payload->>'timeframe'='15m'
-AND observed_at BETWEEN %s AND %s
-ORDER BY ABS(observed_at-%s)
+# Bound the indexed key scan before reading or filtering the JSONB payload.  The
+# history table can contain large TOASTed analysis payloads, and applying the
+# timeframe predicate before a bound made a single 90-second lookup exceed the
+# fixed production statement timeout.
+CANDIDATES_PER_SIDE = 128
+_SQL = """WITH before_rows AS MATERIALIZED (
+    SELECT id, observed_at
+    FROM bob_diagnostic_history
+    WHERE stage='analysis'
+      AND observed_at BETWEEN %s AND %s
+    ORDER BY observed_at DESC, id DESC
+    LIMIT 128
+), after_rows AS MATERIALIZED (
+    SELECT id, observed_at
+    FROM bob_diagnostic_history
+    WHERE stage='analysis'
+      AND observed_at > %s
+      AND observed_at <= %s
+    ORDER BY observed_at ASC, id ASC
+    LIMIT 128
+), candidates AS MATERIALIZED (
+    SELECT id, observed_at FROM before_rows
+    UNION ALL
+    SELECT id, observed_at FROM after_rows
+)
+SELECT c.observed_at, h.payload->'result'->>'ready',
+    h.payload->'result'->>'priceFresh', h.payload->'result'->>'dataAt'
+FROM candidates c
+JOIN bob_diagnostic_history h ON h.id=c.id
+WHERE h.payload->>'timeframe'='15m'
+ORDER BY ABS(c.observed_at-%s), c.id
 LIMIT 1"""
 
 
@@ -61,8 +84,10 @@ def report(conn, accounts, now_ms=None):
         else:
             try:
                 with conn.transaction():
-                    row=conn.execute(_SQL,((at-WINDOW_MS)/1000,
-                                          (at+WINDOW_MS)/1000,at/1000)).fetchone()
+                    event_at=at/1000
+                    row=conn.execute(_SQL,((at-WINDOW_MS)/1000,event_at,
+                                          event_at,(at+WINDOW_MS)/1000,
+                                          event_at)).fetchone()
                 if row and type(row[0]) in (int,float,Decimal) and math.isfinite(float(row[0])):
                     observed_at=float(row[0])
                     ready=_yes_no(row[1])
