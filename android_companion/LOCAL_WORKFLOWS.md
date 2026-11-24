@@ -206,3 +206,34 @@ aktiviert werden. Screenshots bleiben im bisherigen lokalen OCR-Werkzeug.
 Keine neue Cloud, keine Terminplanung, keine App-übergreifende Verkettung,
 keine Änderung an Broker-Orderfunktionen, PIN-Schutz oder STOPP.
 Vor Freigabe sind JVM-/Android-CI und ein Samsung-Gerätetest erforderlich.
+
+
+## Bob Arbeitszentrale
+
+Die bestehende Aktivität „Meine Aufträge“ erhält die Arbeitszentrale. Keine
+zweite Installation, keine neue Cloud, vorhandene Geräte-Einrichtung bleibt.
+- **Arbeitsabläufe**: Suche nach Namen/App, Anzeige von geprüftem Ablauf oder
+  Entwurf; Start, Bearbeitung und einmaliger Eingabewertwechsel. Der ursprüngliche
+  Ablauf wird beim einmaligen Wechsel nicht überschrieben.
+- **Routinen / Zeitplan**: Geordnete Auswahl von 2–12 gespeicherten Abläufen,
+  auch verschiedener Apps. Die Referenzen sind an den exakten App-/Plan-Hash
+  gebunden. Abschnitte werden einzeln durch einen lokalen Tipp gestartet;
+  nur ein passender, vollständig bestätigter Lauf schaltet den nächsten frei.
+  Fehlender Nachweis, geänderter Ablauf, STOPP oder Prozessneustart bedeuten
+  keine automatische Fortsetzung. Routinen bleiben gespeichert, laufender
+  Fortschritt ist bewusst nur im Speicher.
+- **Täglich erinnern**: Persistierter Android-Job, Prüfung frühestens im
+  15-Minuten-Raster, unter Doze ggf. später. Benachrichtigung öffnet den Zeitplan,
+  startet aber keine Bedienung. Benachrichtigungsfreigabe ist nötig. Keine
+  exakten Alarme oder automatisch gestarteten fremden Apps.
+- **Fehler**: Lokale Diagnose und passende feste Verbesserungsvorschläge.
+  Bestehende technische, datensparsame Handy-Telemetrie bleibt erhalten; die
+  Höchstzahl 48 Schritte wird jetzt auf Handy und Server einheitlich geprüft.
+  Keine automatische ungetestete Reparatur und keine Übertragung privater
+  Arbeitsabläufe. Die tatsächliche Verarbeitung durch die zentrale
+  Fehlerverwaltung ist separat nach Server-Rollout zu prüfen.
+
+Abnahme: Suchliste, Speichern/Laden, unverändertes Original bei Parameterwechsel,
+zwei unterschiedliche Apps, Fehler/STOPP/Prozessneustart, fehlender oder
+fremder Nachweis, geänderte Routine, Notification-Permission und Zustellung
+nach Neustart; vollständige Android- und Server-CI, signierte APK, Samsung.
