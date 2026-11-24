@@ -263,3 +263,29 @@ Der komplette Screenshot wird nicht Bestandteil der gespeicherten Arbeitsfolge.
 Gespeichert werden nur die explizit gewählten Schritte; gelernte Symbole
 verwenden weiterhin das separate lokale Bildmuster. Keine beliebige
 visuelle KI oder Freigabe für Broker-Orders. Geräte-/CI-Abnahme steht aus.
+
+
+## Weitere Automatisierung: Beobachtungsroutine und lokale Wartung
+
+Eine Routine, die ausschließlich Warte-/Beobachtungsschritte in Nicht-DEGIRO-
+Apps enthält, kann nach bewusstem lokalem Start automatisch von Abschnitt zu
+Abschnitt wechseln. Alle Referenzen werden vor dem Start gegen ihren
+Fingerabdruck geprüft; insgesamt gelten die eingestellten Schritt- und
+Sitzungsgrenzen. Jeder nächste Abschnitt setzt einen bestätigten vorherigen
+Abschnitt, eine entsperrte Ansicht und unveränderte Sitzung voraus. STOPP,
+App-Wechsel durch den Besitzer, fehlender Nachweis oder Fehler beenden den
+Lauf. Keine selbstständigen Klick-/Schreibaktionen über App-Grenzen, kein
+automatischer Brokerstart und keine Fortsetzung nach Prozessneustart.
+
+Der bestehende persistierte lokale Android-Job überprüft regelmäßig die
+Arbeitsbibliothek (mindestens 15 Minuten Abstand, Android kann verzögern).
+Ungültige Erfolgsauszeichnungen werden zurückgesetzt; keine gespeicherten
+Anweisungen werden gelöscht oder geändert. Die Fehleransicht zeigt das
+Prüfergebnis. Zeitgesteuerte Fremd-App-Ausführung bleibt eine Erinnerung
+mit bewusstem Start, nicht ein Hintergrund-Bedienauftrag.
+
+Die vorhandene technische Workflow-Telemetrie wird weiterhin verwendet.
+Ende-zu-Ende-Übernahme in Bobs zentraler Fehlerverwaltung muss nach CI,
+Server-Rollout und Geräteprüfung nachgewiesen werden. Vollautomatische
+Reparatur beliebiger Bedienabläufe ohne nachgewiesenen Ersatz ist nicht
+implementiert.
