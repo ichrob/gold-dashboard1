@@ -602,7 +602,15 @@ def report(conn):
     with _report_lock:
         if _report_cache is not None and time.monotonic()-_report_at < REPORT_CACHE_SECONDS:
             return copy.deepcopy(_report_cache)
-        result = _build_report(conn)
+        build_started = time.perf_counter()
+        build_outcome = 'error'
+        try:
+            result = _build_report(conn)
+            build_outcome = 'completed'
+        finally:
+            build_ms = max(0, int((time.perf_counter()-build_started)*1000))
+            print('BOB_AUDIT report_build_timing outcome=' + build_outcome
+                  + ' duration_ms=' + str(build_ms), flush=True)
         result['generatedAt'] = int(time.time()*1000)
         _report_cache = copy.deepcopy(result)
         _report_at = time.monotonic()
@@ -644,6 +652,7 @@ _REPORT_READ_PHASES = frozenset((
     'decision-window', 'reduced-decision-window', 'rule-learning',
     'metric-quality', 'product-precision', 'precision-learning',
     'ranking-learning', 'four-day-comparison', 'decision-count'))
+_REPORT_PHASE_LOG_MS = 1000
 
 
 def _report_read_phase(phase, read, *args):
@@ -653,13 +662,25 @@ def _report_read_phase(phase, read, *args):
     QueryCanceled can mean cancellation as well as a statement timeout.
     """
     import psycopg
+    started = time.perf_counter()
+    outcome = 'error'
     try:
-        return read(*args)
+        result = read(*args)
+        outcome = 'completed'
+        return result
     except psycopg.errors.QueryCanceled:
+        outcome = 'query-timeout'
         safe_phase = phase if phase in _REPORT_READ_PHASES else 'unknown'
         print('BOB_AUDIT report_read_canceled phase=' + safe_phase
               + ' error=QueryCanceled', flush=True)
         raise
+    finally:
+        duration_ms = max(0, int((time.perf_counter()-started)*1000))
+        if outcome != 'completed' or duration_ms >= _REPORT_PHASE_LOG_MS:
+            safe_phase = phase if phase in _REPORT_READ_PHASES else 'unknown'
+            print('BOB_AUDIT report_phase_timing phase=' + safe_phase
+                  + ' outcome=' + outcome + ' duration_ms=' + str(duration_ms),
+                  flush=True)
 
 
 def _build_report(conn):
