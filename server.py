@@ -630,6 +630,27 @@ def technical_history_fresh(bars, minutes, now=None):
     return bool(latest and 0 <= now*1000-latest <= minutes*120000)
 
 
+def prefer_native_history(native, derived, minutes, now=None):
+    """Prefer native history unless a complete, newer spot aggregate is proven.
+
+    Never splice sources, fill a missing candle, or treat an open provider bar
+    as closed. Existing downstream freshness and indicator gates still apply.
+    """
+    now = time.time() if now is None else now
+    if not native or not technical_history_fresh(native, minutes, now):
+        return derived
+    sources = {b.get('source') for b in derived}
+    if (len(sources) == 1 and None not in sources and '' not in sources
+            and 'aggregate · mixed sources' not in sources
+            and all(b.get('instrument') == 'XAU/USD' and not b.get('estimated')
+                    and (not b.get('providerIsOpen') or b.get('isOpen')) for b in derived)
+            and _ema_history_sufficient(derived, minutes, now=now, minimum=100)
+            and technical_history_latest(derived, minutes, now) >
+                technical_history_latest(native, minutes, now)):
+        return derived
+    return native
+
+
 def retained_history_outpaces_bundle_frame(interval, cached_frame, now):
     """Read published source history in place during a cache-freshness check.
 
@@ -1094,11 +1115,11 @@ def build_live_bundle():
             native = results.get(tf)
             if not isinstance(native, list):
                 native = retain_technical_history(tf, [])
-            if native and technical_history_fresh(native, minutes):
+            if native:
                 mark_bar_state(native, minutes)
-                if tf == '15m': bars_15m = native
-                elif tf == '30m': bars_30m = native
-                else: bars_4h = native
+                if tf == '15m': bars_15m = prefer_native_history(native, bars_15m, minutes)
+                elif tf == '30m': bars_30m = prefer_native_history(native, bars_30m, minutes)
+                else: bars_4h = prefer_native_history(native, bars_4h, minutes)
         bars_1m = results.get("1m")
         if not isinstance(bars_1m, list):
             bars_1m = retain_technical_history("1m", [])
