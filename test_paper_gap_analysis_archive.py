@@ -35,11 +35,26 @@ class PaperAnalysisArchiveTests(unittest.TestCase):
         self.assertIn('another worker',out['note'])
         self.assertEqual(conn.execute.call_count,1)
         sql=conn.execute.call_args.args[0].upper()
-        self.assertTrue(sql.lstrip().startswith('SELECT'))
+        self.assertTrue(sql.lstrip().startswith('WITH'))
+        self.assertIn('SELECT ',sql)
         self.assertNotIn('INSERT ',sql)
         self.assertNotIn('UPDATE ',sql)
         self.assertNotIn('DELETE ',sql)
         self.assertNotIn('Do not show any raw reason',json.dumps(out))
+        self.assertIn('WITH BEFORE_ROWS AS MATERIALIZED',sql)
+        self.assertEqual(sql.count('LIMIT 128'),2)
+        self.assertEqual(conn.execute.call_args.args[1],
+                         ((at-archive.WINDOW_MS)/1000,at/1000,at/1000,
+                          (at+archive.WINDOW_MS)/1000,at/1000))
+
+    def test_json_payload_work_is_bounded_after_indexed_key_pages(self):
+        sql=' '.join(archive._SQL.upper().split())
+        before_json=sql.index("H.PAYLOAD->>'TIMEFRAME'")
+        candidate_join=sql.index('JOIN BOB_DIAGNOSTIC_HISTORY H')
+        self.assertGreater(before_json,candidate_join)
+        self.assertEqual(sql.count('LIMIT 128'),2)
+        self.assertEqual(archive.CANDIDATES_PER_SIDE,128)
+        self.assertNotIn("PAYLOAD->>'TIMEFRAME'='15M' AND OBSERVED_AT",sql)
 
     def test_unready_analysis_and_no_match_cannot_validate_exit(self):
         at=1000000
