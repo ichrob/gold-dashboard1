@@ -23,7 +23,14 @@ internal object WorkflowNamedActions {
                maxSteps: Int): String? {
         if (app != otherApp || !LocalWorkflow.allowedApp(app)) return null
         val initial = LocalWorkflow.parse(first, maxSteps) ?: return null
-        val combined = initial + second
+        return insert(app, otherApp, first, second, initial.size, maxSteps)
+    }
+    fun insert(app: String, otherApp: String, first: String, addition: List<WorkflowStep>,
+               position: Int, maxSteps: Int): String? {
+        if (app != otherApp || !LocalWorkflow.allowedApp(app) || addition.isEmpty()) return null
+        val initial = LocalWorkflow.parse(first, maxSteps) ?: return null
+        if (position !in 0..initial.size) return null
+        val combined = initial.take(position) + addition + initial.drop(position)
         val commands = WorkflowAiPolicy.commands(combined)
         return commands.takeIf { LocalWorkflow.parse(it, maxSteps) == combined }
     }
