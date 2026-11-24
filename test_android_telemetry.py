@@ -55,10 +55,12 @@ class Boundary(unittest.TestCase):
         self.assertEqual(a.validate_report(p)['workflow'],valid)
         for bad in [dict(valid,goal='private goal'),dict(valid,app='private.app'),
                     dict(valid,state='raw error'),dict(valid,source='provider key'),
-                    dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=13),
+                    dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=49,confirmed=49),
                     dict(valid,confirmed=0,total=0),dict(valid,at=(NOW+timedelta(minutes=5)).isoformat())]:
             p['workflow']=bad
             with self.subTest(bad=bad),self.assertRaises(ValueError):a.validate_report(p)
+        p['workflow']=dict(valid,confirmed=48,total=48)
+        self.assertEqual(a.validate_report(p)['workflow']['total'],48)
         # Old last-event timestamps are retained, while observedAt records report freshness.
         p['workflow']=dict(valid,at=(NOW-timedelta(days=3)).isoformat())
         a.validate_report(p)
