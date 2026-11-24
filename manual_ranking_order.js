@@ -763,6 +763,11 @@ function buyCapCents(value){
  const cents=Number(whole)*100+Number(part.padEnd(2,'0'));
  return Number.isSafeInteger(cents)&&cents>0?cents:null;
 }
+function budgetQuantity(cap,limit,reserve){
+ if(!Number.isSafeInteger(cap)||cap<=0||!Number.isSafeInteger(limit)||limit<=0||
+    !Number.isSafeInteger(reserve)||reserve<0||reserve>cap)return 0;
+ return Math.floor((cap-reserve)/limit);
+}
 function previewCost(panel,quote,snapshot,report,now){
  const cap=buyCapCents(panel.querySelector('[data-buy-cap]').value);
  if(cap===null)return {blocked:'Positiven Kaufbetrag in EUR mit höchstens zwei Nachkommastellen eingeben.'};
@@ -772,10 +777,13 @@ function previewCost(panel,quote,snapshot,report,now){
  const fx=readChfFx(spots,now);
  const fees=fx.available&&resolveFees({config:{budgetCHF:cap/100*fx.rate,feeProfile:session.feeProfile,
   fxMode:session.fxMode,feesCHF:session.feesCHF.trim()===''?null:parseAmount(session.feesCHF)},report,isin:quote.isin,spots,now});
- if(!fees?.available)return {note:'Gebühren in EUR noch offen. Gesamtbetrag erst in der DEGIRO-Vorschau prüfbar.'};
- const total=quote.limitCents+Math.ceil(fees.feesCHF/fx.rate*100-1e-9);
- if(total>cap)return {blocked:'Kauflimit plus Gebührenreserve ('+fmt(total/100)+' EUR) über dem maximalen Kaufbetrag.'};
- return {note:'Mit Gebührenreserve '+fmt(total/100)+' EUR.'};
+ const reserve=fees?.available?Math.ceil(fees.feesCHF/fx.rate*100-1e-9):0;
+ const quantity=budgetQuantity(cap,quote.limitCents,reserve);
+ if(!quantity)return {blocked:'Der Kaufbetrag reicht einschließlich Gebührenreserve für kein ganzes Stück.'};
+ const value=quantity*quote.limitCents;
+ const units=quantity+' Stück × '+fmt(quote.limitCents/100)+' EUR = '+fmt(value/100)+' EUR.';
+ if(!fees?.available)return {note:'Vor Gebühren maximal '+units+' Gebühren offen. Verbleibend für Gebühren: '+fmt((cap-value)/100)+' EUR.'};
+ return {note:'Budget-Stückzahl: '+units+' Mit Gebührenreserve '+fmt((value+reserve)/100)+' EUR.'};
 }
 function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
  if(panel.dataset.previewLoading==='yes')return;
@@ -788,8 +796,8 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   status.textContent=cost.blocked;return;
  }
  button.disabled=!quote&&!root.BobProductAuditReadPool?.read;
- button.textContent=quote?'Günstigstes Produkt · Ordervorschau testen':'Briefkurs für Ordervorschau aktualisieren';
- status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+') · 1 Stück zum Kauflimit '+fmt(quote.limitCents/100)+' EUR. '+cost.note:
+ button.textContent=quote?'Ordervorschau mit 1 Stück testen':'Briefkurs für Ordervorschau aktualisieren';
+ status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+'). '+cost.note:
   !report?'Produktbericht noch nicht geladen.':
   !fresh(report.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)?'DEGIRO-Liste fehlt oder ist älter als 14 Stunden.':
   !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
@@ -944,7 +952,7 @@ function render(flow,products,bundle){
  session.last={flow,products,bundle};
  renderFrom(session.last);
 }
-const api={automaticFeeScenarios,resolveFees,handsetRunSummary,compareHandsetModel,evaluate,reconcileBrokerDisplay,importAndroidScreenDraft,importHandsetReport,refreshHandset,readChfFx,selectQuoteByPriority,render};
+const api={budgetQuantity,automaticFeeScenarios,resolveFees,handsetRunSummary,compareHandsetModel,evaluate,reconcileBrokerDisplay,importAndroidScreenDraft,importHandsetReport,refreshHandset,readChfFx,selectQuoteByPriority,render};
 root.BobManualTop3=api;
 if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);
