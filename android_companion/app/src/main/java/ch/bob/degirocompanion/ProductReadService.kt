@@ -746,7 +746,28 @@ class ProductReadService : AccessibilityService() {
                         else StopLossPrefillSession.finish(decision.code)
                     }
                     StopLossPrefillPolicy.Kind.DONE -> {
-                        StopLossPrefillSession.finish("VORBEREITET")
+                        if(draft.preview && stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY) {
+                            if(keyboardVisible()) {
+                                if(StopLossPrefillSession.previewKeyboardDismissed) {
+                                    StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                    return
+                                }
+                                StopLossPrefillSession.markPreviewKeyboardDismissed()
+                                if(performGlobalAction(GLOBAL_ACTION_BACK)) queueStopLossPrefill(750)
+                                else StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                return
+                            }
+                            val button=refs.singleOrNull { node ->
+                                node.isVisibleToUser && node.isEnabled && node.isClickable &&
+                                    node.text?.toString()?.trim()=="Order platzieren"
+                            }
+                            val foreground=rootInActiveWindow
+                            val same=foreground?.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+                                foreground.windowId==root.windowId
+                            foreground?.recycle()
+                            val accepted=same && button!=null && StopLossPrefillExecutor.openPreview(button,draft,stage)
+                            StopLossPrefillSession.finish(if(accepted) "VORSCHAU_KLICK" else "VORSCHAU_NICHT_ERREICHT")
+                        } else StopLossPrefillSession.finish("VORBEREITET")
                         Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
                     }
                     StopLossPrefillPolicy.Kind.ADVANCE -> {

@@ -513,6 +513,7 @@ function ensurePanel(){
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3>'+
+   '<section><button type="button" data-preview-practice>Ordervorschau mit 1 EUR testen</button><p>1 Stück · Kauf-Limit 1,00 EUR · bis zur Vorschau.</p></section>'+
   '<section><button type="button" data-long-practice>LONG-Übung mit Bob Handy starten</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
   '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
@@ -559,6 +560,10 @@ function ensurePanel(){
   '</details>'+
   '<p class="small">Preisfolge: Originalquelle → Ersatzquelle → Berechnung. Die Berechnung ist kein verbindliches DEGIRO-Limit. Ein Schutzstopp ist eine getrennte VERKAUF-Order nach tatsächlichem Kauf; Stop- und KO-Gaps können höhere Verluste verursachen. Stückzahlen sind Planwerte, keine Brokerbestätigung.</p>';
  anchor.insertAdjacentElement('beforebegin',panel);
+ panel.querySelector('[data-preview-practice]').addEventListener('click',()=>{
+  const draft=['BOB-PREVIEW/1','DE000SJ4GZ72','EUR',1,'1.00',Date.now()];
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
+ });
  panel.querySelector('[data-long-practice]').addEventListener('click',()=>{
   const draft=['BOB-BUY-TEST/1','DE000SJ4GZ72','EUR',1,'37.48',Date.now()];
   root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));

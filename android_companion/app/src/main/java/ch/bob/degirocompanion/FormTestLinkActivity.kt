@@ -11,15 +11,16 @@ class FormTestLinkActivity : Activity() {
         val uri=intent.data
         val raw=if(uri?.scheme=="bobhandy" && uri.host=="form-test")
             uri.getQueryParameter("draft").orEmpty() else ""
-        val draft=StopLossDraftCodec.parse(raw,System.currentTimeMillis(),allowBuyTest=true)
+        val draft=StopLossDraftCodec.parse(raw,System.currentTimeMillis(),allowBuyTest=true,allowPreview=true)
         if(draft==null || !SeriesEvidence.validIsin(draft.isin)) {
             AlertDialog.Builder(this).setMessage("Testentwurf ungültig oder abgelaufen. Rangliste aktualisieren.")
                 .setPositiveButton("Schließen"){_,_->finish()}.setOnCancelListener{finish()}.show()
             return
         }
+        val ending=if(draft.preview) "Bob tippt einmal auf Order platzieren und endet vor der Bestätigung." else "Der Test endet im Formular."
         val side=if(draft.buyLimit) "Kauf-Limit" else "Verkauf-Stop"
         AlertDialog.Builder(this).setTitle("Fiktiven Eingabetest starten?")
-            .setMessage("${draft.isin} · ${draft.quantity} Stück · $side ${draft.stopText} EUR. Bob sucht das Produkt und prüft die Eingaben. Der Test endet im Formular.")
+            .setMessage("${draft.isin} · ${draft.quantity} Stück · $side ${draft.stopText} EUR. Bob sucht das Produkt und prüft die Eingaben. $ending")
             .setPositiveButton("Test starten"){_,_->
                 startActivity(Intent(this,ProductReadActivity::class.java).putExtra("localFormTest",raw));finish()
             }.setNegativeButton("Abbrechen"){_,_->finish()}.setOnCancelListener{finish()}.show()

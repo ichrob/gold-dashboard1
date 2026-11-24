@@ -18,9 +18,13 @@ internal object StopLossPrefillSession {
     fun checkpoint(code:String) {
         if(id.isNotEmpty())append(stage.name,code)
     }
+    var previewKeyboardDismissed=false
+        private set
+    fun markPreviewKeyboardDismissed() { previewKeyboardDismissed=true }
     private var verifyUntil=0L
     private fun begin(value:StopLossPrefillDraft) {
         trace.clear()
+        previewKeyboardDismissed=false
         id=java.util.UUID.randomUUID().toString()
         buy=value.buyLimit
         click="NONE"
@@ -89,6 +93,7 @@ internal object StopLossPrefillSession {
         armedAt = 0L
         stage = StopLossPrefillPolicy.Stage.DONE
         status = when(code) {
+            "VORSCHAU_KLICK" -> "Klick auf Order platzieren angenommen. Test beendet. Vorschau prüfen und schließen."
             "VORBEREITET" -> "Geprüft: ${completed?.isin} · ${completed?.quantity} Stück · ${completed?.stopText} EUR. Preis und Stückzahl stimmen mit dem Entwurf überein."
             "USER_STOP" -> "Stop-Loss-Vorbereitung durch Bedienung beendet; bisherige Felder manuell prüfen."
             else -> "Vorbereitung gestoppt: $code. Keine Order ausgelöst; eventuell schon ausgefüllte Felder selbst prüfen."
