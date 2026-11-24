@@ -13,7 +13,7 @@ internal object WorkflowLibrary {
                 val d = JSONObject(raw as String)
                 if (d.optInt("version") == 1 && d.optLong("verifiedAt") > 0 && d.optString("app") == app &&
                     WorkflowAiPolicy.sameGoal(d.optString("goal"), goal) &&
-                    LocalWorkflow.parse(d.getString("commands")) != null)
+                    LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(c).maxSteps) != null)
                     key to d.getString("commands") else null
             }.getOrNull()
         }
@@ -22,7 +22,7 @@ internal object WorkflowLibrary {
         runCatching {
             val d = JSONObject(raw as String)
             if (d.optInt("version") == 1 && d.optLong("verifiedAt") > 0 && d.optString("app") == app)
-                LocalWorkflow.parse(d.getString("commands")) else null
+                LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(c).maxSteps) else null
         }.getOrNull()
     }
     fun failed(c: Context, app: String, goal: String) {
@@ -39,9 +39,10 @@ internal object WorkflowLibrary {
         val existing = match(c, run.app, goal)
         val base = title.trim().take(60).ifBlank { goal.take(60) }
         var key = existing?.first ?: base
-        if (existing == null && p.contains(key)) key = (1..20).map { base.take(55) + " ($it)" }.firstOrNull { !p.contains(it) }
+        if (existing == null && p.contains(key)) key = (1..WorkflowOwnerLimits.MAX_SAVED_WORKFLOWS).map { base.take(55) + " ($it)" }.firstOrNull { !p.contains(it) }
             ?: return " · Speicher voll"
-        if (!p.contains(key) && p.all.size >= 20) return " · erfolgreich, aber 20 Speicherplätze belegt"
+        val limit = WorkflowOwnerSettings.load(c).maxSavedWorkflows
+        if (!p.contains(key) && p.all.size >= limit) return " · erfolgreich, aber $limit Speicherplätze belegt"
         val d = JSONObject().put("version", 1).put("app", run.app).put("goal", goal)
             .put("commands", WorkflowAiPolicy.commands(run.steps)).put("verifiedAt", System.currentTimeMillis())
         return if (p.edit().putString(key, d.toString()).commit()) " · erfolgreich lokal gespeichert: $key" else " · lokales Speichern fehlgeschlagen"
