@@ -183,7 +183,7 @@ def validate_workflow(value, now):
         raise ValueError('Invalid workflow reason')
     if value['state'] not in ('STARTED', 'SUCCEEDED', 'STOPPED') or value['source'] not in ('NONE', 'LOCAL', 'CACHE', 'AI'):
         raise ValueError('Invalid workflow state')
-    if type(value['confirmed']) is not int or type(value['total']) is not int or not 0 <= value['confirmed'] <= value['total'] <= 12:
+    if type(value['confirmed']) is not int or type(value['total']) is not int or not 0 <= value['confirmed'] <= value['total'] <= 48:
         raise ValueError('Invalid workflow counts')
     if value['state'] == 'SUCCEEDED' and (value['total'] == 0 or value['confirmed'] != value['total']):
         raise ValueError('Unconfirmed workflow success')
