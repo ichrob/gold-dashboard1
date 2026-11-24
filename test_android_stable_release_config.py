@@ -120,7 +120,18 @@ class AndroidStableReleaseTests(unittest.TestCase):
         # The full-page Android BACKWARD performAction at the Gold footer
         # is replaced by one short, bounded gesture in the observed list.
         # No additional form, order or product-tap action is permitted.
-        self.assertEqual(service.count('performAction('), 13)
+        # One bounded focus release commits the verified numeric field. The
+        # subsequent observation branch can only read the confirmation label.
+        self.assertEqual(service.count('performAction('), 14)
+        self.assertEqual(service.count('performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)'), 1)
+        self.assertIn('if(previewFocusChecked!==draft)', service)
+        observe = service.split('if(previewAttempt===draft)', 1)[1].split('val frame=', 1)[0]
+        self.assertIn('"Order bestätigen"', observe)
+        self.assertIn('now>=previewDeadline', observe)
+        self.assertNotIn('performAction(', observe)
+        self.assertNotIn('openPreview(', observe)
+        self.assertIn('previewAttempt=draft', service)
+        self.assertEqual(service.count('StopLossPrefillExecutor.openPreview('), 1)
         self.assertIn("footerFirst && listImages.length()==3 && !listGapReframeAttempted",service)
         self.assertIn("listGapReframeAttempted=true",service)
         self.assertIn("distance=minOf(210,(bottom-top)/3)",service)

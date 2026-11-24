@@ -93,7 +93,8 @@ internal object StopLossPrefillSession {
         armedAt = 0L
         stage = StopLossPrefillPolicy.Stage.DONE
         status = when(code) {
-            "VORSCHAU_KLICK" -> "Klick auf Order platzieren angenommen. Test beendet. Vorschau prüfen und schließen."
+            "VORSCHAU_SICHTBAR" -> "DEGIRO zeigt die Orderbestätigung. Vorschautest abgeschlossen."
+            "VORSCHAU_NICHT_ERREICHT" -> "DEGIRO-Ordervorschau nicht nachgewiesen. Bitte den Bildschirm prüfen."
             "VORBEREITET" -> "Geprüft: ${completed?.isin} · ${completed?.quantity} Stück · ${completed?.stopText} EUR. Preis und Stückzahl stimmen mit dem Entwurf überein."
             "USER_STOP" -> "Stop-Loss-Vorbereitung durch Bedienung beendet; bisherige Felder manuell prüfen."
             else -> "Vorbereitung gestoppt: $code. Keine Order ausgelöst; eventuell schon ausgefüllte Felder selbst prüfen."

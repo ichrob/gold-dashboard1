@@ -657,6 +657,10 @@ class ProductReadService : AccessibilityService() {
     }
     // Only package/type metadata is used. Never read or retain event text.
     private var stopLossPrefillQueued = false
+    // After a single preview request observe the resulting screen without issuing any further action.
+    private var previewAttempt: StopLossPrefillDraft? = null
+    private var previewDeadline = 0L
+    private var previewFocusChecked: StopLossPrefillDraft? = null
     private val stopLossPrefillTick = object : Runnable {
         override fun run() {
             stopLossPrefillQueued=false
@@ -700,6 +704,19 @@ class ProductReadService : AccessibilityService() {
                 if(refs.size !in 4..1200 || refs.any {
                     it.isPassword || (android.os.Build.VERSION.SDK_INT>=34 && it.isAccessibilityDataSensitive)
                 }) { StopLossPrefillSession.finish("ANSICHT_GESCHUETZT"); return }
+                if(previewAttempt===draft) {
+                    val confirmation=refs.any { node ->
+                        !node.isEditable && listOf(node.text,node.contentDescription).any {
+                            it?.toString()?.trim()?.equals("Order bestätigen",ignoreCase=true)==true
+                        }
+                    }
+                    if(confirmation || now>=previewDeadline) {
+                        StopLossPrefillSession.finish(if(confirmation) "VORSCHAU_SICHTBAR" else "VORSCHAU_NICHT_ERREICHT")
+                        previewAttempt=null
+                        Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
+                    } else queueStopLossPrefill(300)
+                    return
+                }
                 val frame=StopLossPrefillPolicy.Frame(ProductScreenEvidence.PACKAGE,refs.map { node ->
                     val rect=android.graphics.Rect();node.getBoundsInScreen(rect)
                     val label=node.text?.toString()?.takeIf { it.isNotBlank() }
@@ -757,6 +774,16 @@ class ProductReadService : AccessibilityService() {
                                 else StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
                                 return
                             }
+                            // Leave the verified numeric editor before activating the WebView button.
+                            // Re-read price, side and quantity on the next tick after the blur event.
+                            if(previewFocusChecked!==draft) {
+                                previewFocusChecked=draft
+                                val editor=refs.singleOrNull { it.isEditable && it.isFocused && it.isEnabled }
+                                if(editor!=null && editor.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)) {
+                                    queueStopLossPrefill(400)
+                                    return
+                                }
+                            }
                             val button=refs.singleOrNull { node ->
                                 node.isVisibleToUser && node.isEnabled && node.isClickable &&
                                     node.text?.toString()?.trim()=="Order platzieren"
@@ -765,8 +792,15 @@ class ProductReadService : AccessibilityService() {
                             val same=foreground?.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
                                 foreground.windowId==root.windowId
                             foreground?.recycle()
-                            val accepted=same && button!=null && StopLossPrefillExecutor.openPreview(button,draft,stage)
-                            StopLossPrefillSession.finish(if(accepted) "VORSCHAU_KLICK" else "VORSCHAU_NICHT_ERREICHT")
+                            previewAttempt=draft
+                            previewDeadline=now+6000L
+                            if(same && button!=null && StopLossPrefillExecutor.openPreview(button,draft,stage)) {
+                                StopLossPrefillSession.checkpoint("VORSCHAU_KLICK")
+                                queueStopLossPrefill(300)
+                                return
+                            }
+                            previewAttempt=null
+                            StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
                         } else StopLossPrefillSession.finish("VORBEREITET")
                         Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
                     }
