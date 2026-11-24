@@ -705,11 +705,9 @@ class ProductReadService : AccessibilityService() {
                     it.isPassword || (android.os.Build.VERSION.SDK_INT>=34 && it.isAccessibilityDataSensitive)
                 }) { StopLossPrefillSession.finish("ANSICHT_GESCHUETZT"); return }
                 if(previewAttempt===draft) {
-                    val confirmation=refs.any { node ->
-                        !node.isEditable && listOf(node.text,node.contentDescription).any {
-                            it?.toString()?.trim()?.equals("Order bestätigen",ignoreCase=true)==true
-                        }
-                    }
+                    val confirmation=refs.none { it.isEditable } && OrderSummaryEvidence.visible(
+                        refs.flatMap { listOf(it.text,it.contentDescription) }
+                    )
                     if(confirmation || now>=previewDeadline) {
                         StopLossPrefillSession.finish(if(confirmation) "VORSCHAU_SICHTBAR" else "VORSCHAU_NICHT_ERREICHT")
                         previewAttempt=null
