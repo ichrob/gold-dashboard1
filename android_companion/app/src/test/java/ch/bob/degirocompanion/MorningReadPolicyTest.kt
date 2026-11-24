@@ -433,6 +433,15 @@ class MorningReadPolicyTest {
         assertEquals(4,MorningReadPolicy.detailDecision(landing,
             "DE000FG77MY4",true).index)
     }
+    @Test fun recentSearchLabelCanActivateItsSinglePurposeParent() {
+        val base=recentProductsMarketHome()
+        val wrapper=MorningReadPolicy.Node("",clickable=true,row=base[4].text)
+        val page=base.mapIndexed { i,n -> if(i==4)n.copy(clickable=false,parent=base.size) else n }+wrapper
+        val target="DE000FE6B3G9"
+        assertEquals(base.size,MorningReadPolicy.detailDecision(page,target,true).index)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.detailDecision(
+            page+MorningReadPolicy.Node("K",clickable=true,parent=base.size),target,true).kind)
+    }
     @Test fun recentMarketsSearchSurvivesVirtualizedListLabels() {
         val original=recentProductsMarketHome()
         val target="DE000FE6B3G9"

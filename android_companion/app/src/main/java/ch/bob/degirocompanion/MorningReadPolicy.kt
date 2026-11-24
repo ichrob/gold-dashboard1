@@ -182,15 +182,26 @@ internal object MorningReadPolicy {
             cursor=ancestor.parent
         }
         val prompt="Mit Namen, ISIN oder Symbol suchen"
-        val search=innermost(nodes,nodes.indices.filter { i ->
+        fun isolated(i:Int):Boolean {
             val n=nodes[i]
-            i!=launcherIndex && canClick(n) && !n.editable && !n.containsInput &&
+            return i!=launcherIndex && n.enabled && !n.editable && !n.containsInput &&
                 !n.password && !n.sensitive && !descends(i,launcherIndex) &&
                 !descends(launcherIndex,i) &&
-                values(n).filter(String::isNotBlank).let { it.isNotEmpty() &&
-                    it.all { value -> normalized(value).equals(prompt,true) } } &&
                 n.row.lines().filter(String::isNotBlank).all { normalized(it).equals(prompt,true) }
-        }).singleOrNull()
+        }
+        val targets=nodes.indices.mapNotNull { i ->
+            val n=nodes[i]
+            val labels=values(n).filter(String::isNotBlank)
+            if(!isolated(i) || labels.isEmpty() || !labels.all { normalized(it).equals(prompt,true) }) return@mapNotNull null
+            if(canClick(n)) return@mapNotNull i
+            // Samsung may put the label in a child and ACTION_CLICK on its wrapper.
+            val parent=n.parent
+            if(parent !in nodes.indices || !isolated(parent) || !canClick(nodes[parent])) return@mapNotNull null
+            if(!values(nodes[parent]).all { it.isBlank() || normalized(it).equals(prompt,true) }) return@mapNotNull null
+            if(nodes.indices.any { it!=i && descends(it,parent) }) return@mapNotNull null
+            parent
+        }.distinct()
+        val search=innermost(nodes,targets).singleOrNull()
         return search
     }
 
