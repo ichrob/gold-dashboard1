@@ -208,6 +208,7 @@ class WorkflowActivity : Activity() {
         revisionBase = state?.getString("draftRevision")?.let { LocalWorkflow.parse(it, WorkflowOwnerSettings.load(this).maxSteps) }
         state?.getString("draftImage")?.let { readImage(Uri.parse(it), true) }
         renderHistory()
+        if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
     }
 
     private fun showSecurityRules() {
@@ -575,7 +576,7 @@ class WorkflowActivity : Activity() {
             clearAttachment(); revisionBase = null
             commands.setText(WorkflowAiPolicy.commands(steps))
             name.setText(matches.singleOrNull() ?: request.name)
-            save()
+            save(entry)
         } else {
             val key = matches.singleOrNull()
             if (key == null) status.text = "Kein gespeicherter Ablauf mit diesem Namen"
@@ -584,8 +585,8 @@ class WorkflowActivity : Activity() {
         return true
     }
 
-    private fun save() {
-        if (valid() == null) return
+    private fun save(evidence: JSONObject? = null) {
+        val plan = valid() ?: return
         val key = name.text.toString().trim()
         if (key.length !in 1..60 || key.any { it.isISOControl() }) { status.text = "Bitte einen kurzen Auftragsnamen angeben"; return }
         if (saved.all.size >= WorkflowOwnerSettings.load(this).maxSavedWorkflows && !saved.contains(key)) {
@@ -593,6 +594,9 @@ class WorkflowActivity : Activity() {
         }
         fun write() {
             val data = JSONObject().put("version", 1).put("app", selectedApp).put("commands", commands.text.toString())
+            if (evidence != null && historyPlan(evidence) == plan && LocalWorkflow.parse(commands.text.toString(), WorkflowOwnerSettings.load(this).maxSteps) == plan) {
+                data.put("verifiedAt",evidence.optLong("at")).put("goal",evidence.optString("request"))
+            }
             if (saved.edit().putString(key, data.toString()).commit()) status.text = "Auftrag lokal gespeichert: $key" else status.text = "Speichern fehlgeschlagen"
         }
         if (saved.contains(key)) AlertDialog.Builder(this).setTitle("Auftrag ersetzen?").setMessage(key)
@@ -688,7 +692,7 @@ class WorkflowActivity : Activity() {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 708)
             status.text = "Benachrichtigungen erlauben und Zeitplan erneut wählen"; return
         }
-        if (!getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()) {
+        if (getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() != true) {
             status.text = "Benachrichtigungen in Android erlauben"; return
         }
         val old = WorkflowReminders.time(this,key)?.split(':')
