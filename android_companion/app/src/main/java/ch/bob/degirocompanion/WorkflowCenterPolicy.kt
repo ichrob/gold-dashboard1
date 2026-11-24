@@ -26,6 +26,15 @@ internal object WorkflowCenterPolicy {
         "USER_STOP" -> "Vom Besitzer beendet. Kein Reparaturversuch."
         else -> "Letzten bestätigten Schritt prüfen und bei Bedarf neu vormachen."
     }
+    /** Automatic app transitions are limited to observation-only, non-broker stages. */
+    fun automaticStage(app: String, steps: List<WorkflowStep>): Boolean =
+        app != WorkflowAppRoute.DEGIRO && LocalWorkflow.allowedApp(app) &&
+            steps.isNotEmpty() && steps.all { it.action == WorkflowAction.WAIT && LocalWorkflow.safeText(it.target) }
+
+    /** A failed observation never grants authority for a new click or write. */
+    fun invalidateVerification(verifiedAt: Long, stillValid: Boolean) =
+        if (stillValid) verifiedAt else 0L
+
     fun complete(expected: String, actual: String, success: Boolean, confirmed: Int, total: Int) =
         expected.isNotBlank() && expected == actual && success && total > 0 && confirmed == total
 }
