@@ -514,7 +514,7 @@ function ensurePanel(){
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3>'+
    '<section><button type="button" data-preview-practice disabled>Ordervorschau mit 1 EUR testen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p></section>'+
-  '<section><button type="button" data-long-practice>LONG-Übung mit Bob Handy starten</button>'+
+  '<section><button type="button" data-long-practice>Nur Eingabe üben · ohne Vorschauklick</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
   '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
   '<p class="small">Bob verwendet exakt die bestehende LONG-/SHORT-Auswahl. Kein GO, keine Order und kein Klick auf DEGIRO. Aktualisierung mit Bobs bestehender Marktprüfung (im Handelsfenster etwa 30 Sek.); Quellenzeiten bestimmen die Gültigkeit, nicht das Neuladen der Anzeige.</p>'+
@@ -742,8 +742,9 @@ function subEuroQuote(snapshot,now){
   if(!validSide(item?.direction)||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
   const q=selectQuoteByPriority(product,now)?.quote;
   if(q?.kind!=='issuer'||q.currency!=='EUR'||q.chart||!positive(q.ask)||q.ask>=1||!fresh(q.askAt,now,MAX_QUOTE_AGE))continue;
+  const limitCents=Math.ceil(Number((q.ask*100).toFixed(8)));
   if(!best||(item.direction==='LONG'&&best.direction==='SHORT')||
-     (item.direction===best.direction&&q.ask<best.ask))best={...q,direction:item.direction};
+     (item.direction===best.direction&&q.ask<best.ask))best={...q,limitCents,direction:item.direction};
  }
  return best;
 }
@@ -751,13 +752,13 @@ function refreshSubEuroTest(panel,snapshot){
  const button=panel.querySelector('[data-preview-practice]'),status=panel.querySelector('[data-sub-euro-status]');
  const quote=subEuroQuote(snapshot,Date.now());
  button.disabled=!quote;
- status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' · 1 Stück zum Kauflimit 1,00 EUR zzgl. möglicher Gebühren.':
+ status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' · 1 Stück zum Kauflimit '+fmt(quote.limitCents/100)+' EUR zzgl. möglicher Gebühren.':
   'Kein LONG- oder SHORT-Produkt aus der aktuellen DEGIRO-Liste mit frischem Emittenten-Briefkurs unter 1 EUR.';
  button.onclick=()=>{
   const latest=subEuroQuote(session.last||snapshot,Date.now());
-  if(!latest||latest.isin!==quote?.isin){refreshSubEuroTest(panel,session.last||snapshot);return;}
+  if(!latest||latest.isin!==quote?.isin||latest.limitCents!==quote.limitCents){refreshSubEuroTest(panel,session.last||snapshot);return;}
   const quantity=Math.min(1,Math.floor(1/latest.ask));
-  const draft=['BOB-PREVIEW/1',latest.isin,'EUR',quantity,'1.00',stamp(latest.askAt)];
+  const draft=['BOB-PREVIEW/1',latest.isin,'EUR',quantity,(latest.limitCents/100).toFixed(2),stamp(latest.askAt)];
   root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
  };
 }

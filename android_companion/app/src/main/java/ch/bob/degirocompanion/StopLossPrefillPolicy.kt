@@ -36,7 +36,7 @@ internal object StopLossDraftCodec {
             BigDecimal(parts[4]).movePointRight(2).setScale(0, RoundingMode.UNNECESSARY).longValueExact()
         }.getOrNull() ?: return null
         if (cents !in 1..100_000_000L) return null
-        if (preview && (quantity != 1 || cents != 100L)) return null
+        if (preview && (quantity != 1 || cents !in 1L..100L)) return null
         return StopLossPrefillDraft(parts[1],quantity,cents,at,preview || parts[0]=="BOB-BUY-TEST/1",preview)
     }
 }
