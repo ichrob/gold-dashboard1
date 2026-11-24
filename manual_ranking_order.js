@@ -739,10 +739,11 @@ function subEuroQuote(snapshot,now){
  let best=null;
  for(const product of snapshot.products||[]){
   const item=report.items?.find(row=>row.isin===product.isin);
-  if(item?.direction!=='LONG'||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
+  if(!validSide(item?.direction)||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
   const q=selectQuoteByPriority(product,now)?.quote;
   if(q?.kind!=='issuer'||q.currency!=='EUR'||q.chart||!positive(q.ask)||q.ask>=1||!fresh(q.askAt,now,MAX_QUOTE_AGE))continue;
-  if(!best||q.ask<best.ask)best=q;
+  if(!best||(item.direction==='LONG'&&best.direction==='SHORT')||
+     (item.direction===best.direction&&q.ask<best.ask))best={...q,direction:item.direction};
  }
  return best;
 }
@@ -750,8 +751,8 @@ function refreshSubEuroTest(panel,snapshot){
  const button=panel.querySelector('[data-preview-practice]'),status=panel.querySelector('[data-sub-euro-status]');
  const quote=subEuroQuote(snapshot,Date.now());
  button.disabled=!quote;
- status.textContent=quote?quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' · 1 Stück zum Kauflimit 1,00 EUR zzgl. möglicher Gebühren.':
-  'Kein LONG-Produkt aus der aktuellen DEGIRO-Liste mit frischem Emittenten-Briefkurs unter 1 EUR.';
+ status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' · 1 Stück zum Kauflimit 1,00 EUR zzgl. möglicher Gebühren.':
+  'Kein LONG- oder SHORT-Produkt aus der aktuellen DEGIRO-Liste mit frischem Emittenten-Briefkurs unter 1 EUR.';
  button.onclick=()=>{
   const latest=subEuroQuote(session.last||snapshot,Date.now());
   if(!latest||latest.isin!==quote?.isin){refreshSubEuroTest(panel,session.last||snapshot);return;}
