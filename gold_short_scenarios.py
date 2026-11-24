@@ -61,7 +61,18 @@ for _side in ("LONG", "SHORT"):
         "option": _option,
         "studySide": _side,
     }
-NOTE=("Nur 24 prospektive Original-Gold-Spot-Schattenkonten zu je 1.000 EUR "
+# New matched, forward-only pair; identical settings except drift tolerance.
+# Separate ledgers avoid comparing a fresh study with accumulated old P/L.
+MATCHED_DRIFT_ARMS = ("trend-reentry:matched-drift08",
+                      "trend-reentry:matched-drift11")
+for _key, _drift in zip(MATCHED_DRIFT_ARMS, (.8, 1.1)):
+    ARM_CONFIG[_key] = {
+        **ARM_CONFIG["trend-reentry:closed5m-independent"],
+        "option": _key.split(":")[1],
+        "driftAtr": _drift,
+        "freshCohort": True,
+    }
+NOTE=("Nur 26 prospektive Original-Gold-Spot-Schattenkonten zu je 1.000 EUR "
       "Modellreferenzkapital und drei rechnerischen Hebelszenarien; kein Echtgeld "
       "oder KO-/DEGIRO-Nettoertrag. Keine rückwirkenden Fills, unbekannte "
       "Quellenlücken bleiben unbepreist. Beispielkosten: 0,6 % auf "
@@ -269,7 +280,7 @@ def _arm():
 def seed(now):
     return dict(version=VERSION,startedAt=now,checkedAt=None,arms={
         key:{**_arm(),**({"studyStartedAt":now}
-                          if cfg.get("studySide") in ("LONG","SHORT") else {})}
+                          if cfg.get("studySide") in ("LONG","SHORT") or cfg.get("freshCohort") else {})}
         for key,cfg in ARM_CONFIG.items()},lastInput=None,realOrders=False)
 
 
@@ -317,7 +328,7 @@ def advance(old,bundle,market,now):
             # Existing saved reports are extended with NEW, empty ledgers,
             # never cloned or backfilled from either older study account.
             fresh_arm=_arm()
-            if cfg.get("studySide") in ("LONG", "SHORT"):
+            if cfg.get("studySide") in ("LONG", "SHORT") or cfg.get("freshCohort"):
                 fresh_arm["studyStartedAt"]=now
             state["arms"][key]=fresh_arm
         arm=state["arms"][key]
@@ -354,6 +365,12 @@ def advance(old,bundle,market,now):
             continue
         sig=sigs.get(cfg["family"])
         blocked=source_error or signal_error or gate(sig,market,price,now,cfg)
+        # The new pair cannot use a signal closed before its common start.
+        # Old arms keep their original admission and saved state.
+        if not blocked and cfg.get("freshCohort"):
+            started_at = arm.get("studyStartedAt")
+            if not num(started_at) or sig["closedAt"] <= started_at:
+                blocked = "awaiting-new-cohort-signal"
         plan=None
         if not blocked:
             plan,blocked=candidate(sig,price,cfg)
@@ -414,7 +431,7 @@ def report(conn):
         a=state["arms"].get(name) or _arm()
         out.append(dict(name=name,family=cfg["family"],option=cfg["option"],
             studySide=cfg.get("studySide"),
-            studyStartedAt=a.get("studyStartedAt") if cfg.get("studySide") else None,
+            studyStartedAt=a.get("studyStartedAt") if cfg.get("studySide") or cfg.get("freshCohort") else None,
             adx=cfg["adx"],ageMinutes=cfg["ageMinutes"],
             driftAtr=cfg["driftAtr"],minRR=cfg["minRR"],
             noProgressMinutes=cfg["noProgressMinutes"],

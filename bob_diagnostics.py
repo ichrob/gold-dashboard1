@@ -730,14 +730,15 @@ def short_regime_brief(control):
       'mtf-adx-not-confirmed','ema-20-50-not-confirmed','main-opposes-study',
       'stop-distance-invalid','target-room-insufficient',
       'case-cap-or-cooldown','daily-loss-limit','invalid-stop',
-      'study-side-mismatch',
+      'study-side-mismatch','awaiting-new-cohort-signal',
       'unobserved-exit-gap'}
     exits={'stop','target','session-exit','time-limit','no-progress','main-opposite'}
     directional={'trend-reentry:closed5m-long':'LONG',
                  'trend-reentry:closed5m-short':'SHORT'}
-    names={f+':'+opt for f in families for opt in options}|set(directional)
+    matched={'trend-reentry:matched-drift08','trend-reentry:matched-drift11'}
+    names={f+':'+opt for f in families for opt in options}|set(directional)|matched
     arms=[]
-    for row in (control.get('variants') or [])[:24]:
+    for row in (control.get('variants') or [])[:26]:
         if not isinstance(row,dict) or row.get('name') not in names:
             continue
         ls=row.get('leverageScenarios')
@@ -752,8 +753,8 @@ def short_regime_brief(control):
             math.isfinite(started_at) and started_at>0 else None)
         arms.append(dict(name=row['name'],family=row.get('family') if row.get('family') in families else None,
             studySide=directional.get(row['name']),
-            studyStartedAt=started_at if row['name'] in directional else None,
-            option=row.get('option') if row.get('option') in options else None,
+            studyStartedAt=started_at if row['name'] in directional or row['name'] in matched else None,
+            option=row.get('option') if row.get('option') in options|{'matched-drift08','matched-drift11'} else None,
             started=count('started'),closed=count('closed'),inconclusive=count('inconclusive'),
             open=row.get('open') is True,
             lastBlock=row.get('lastBlock') if row.get('lastBlock') in blockers else None,
@@ -768,7 +769,7 @@ def short_regime_brief(control):
     at=control.get('checkedAt')
     return dict(status=control['status'],readOnly=True,realOrders=False,
         checkedAt=at if type(at) in (int,float) and math.isfinite(at) else None,
-        configurationsReported=72 if len(arms)==24 else
+        configurationsReported=78 if len(arms)==26 else 72 if len(arms)==24 else
         66 if len(arms)==22 else 63 if len(arms)==21 else None,
         variants=arms,productReturnVerified=False,
         strategyWinnerConfirmed=False,modelCostsOnly=True,
