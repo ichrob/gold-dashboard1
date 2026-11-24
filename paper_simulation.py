@@ -2004,6 +2004,15 @@ def _worker(db):
                         except Exception as independent_exc:
                             print('BOB_INDEPENDENT_INTRADAY error='+
                                   type(independent_exc).__name__,flush=True)
+                        # Separate direction-confirmed counterfactual study. Never
+                        # changes any account, product approval or real trade.
+                        try:
+                            with conn.transaction():
+                                __import__('confirmed_scenario_shadow').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as scenario_exc:
+                            print('BOB_CONFIRMED_SCENARIO_SHADOW error='+
+                                  type(scenario_exc).__name__,flush=True)
                         # Independent bounded, original-minute Gold regime paper models.
                         # A study error never changes already committed EUR ledgers.
                         try:
