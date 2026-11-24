@@ -34,14 +34,13 @@ internal object StopLossPrefillExecutor {
             }
     }
 
-    fun openPreview(target: AccessibilityNodeInfo, draft: StopLossPrefillDraft, stage: StopLossPrefillPolicy.Stage): Boolean =
+    fun validPreviewButton(target: AccessibilityNodeInfo, draft: StopLossPrefillDraft, stage: StopLossPrefillPolicy.Stage): Boolean =
         draft.preview && draft.buyLimit && draft.quantity==1 && (draft.unitPreview || draft.stopCents in 1L..100L) &&
             stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY && target.refresh() &&
             target.packageName?.toString()==DEGIRO && target.isEnabled && target.isVisibleToUser &&
             target.isClickable && !target.isPassword && !target.isEditable &&
             target.text?.toString()?.trim()=="Order platzieren" &&
-            target.contentDescription.let { it.isNullOrBlank() || it.toString().trim()=="Order platzieren" } &&
-            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            target.contentDescription.let { it.isNullOrBlank() || it.toString().trim()=="Order platzieren" }
 
     fun execute(
         target: AccessibilityNodeInfo,

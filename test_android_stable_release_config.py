@@ -131,7 +131,10 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertNotIn('performAction(', observe)
         self.assertNotIn('openPreview(', observe)
         self.assertIn('previewAttempt=draft', service)
-        self.assertEqual(service.count('StopLossPrefillExecutor.openPreview('), 1)
+        self.assertEqual(service.count('tapVerifiedFormControl(root,button,frame,draft,preview=true)'), 1)
+        self.assertNotIn('tapVerifiedFormControl(', observe)
+        self.assertIn('if(same && button!=null && tapVerifiedFormControl', service)
+        self.assertIn('!StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)', service)
         self.assertIn("footerFirst && listImages.length()==3 && !listGapReframeAttempted",service)
         self.assertIn("listGapReframeAttempted=true",service)
         self.assertIn("distance=minOf(210,(bottom-top)/3)",service)
@@ -319,7 +322,7 @@ class AndroidStableReleaseTests(unittest.TestCase):
         # Reject any extra gesture or a footer swipe lacking source guards.
         self.assertEqual(service.count('dispatchGesture('), 2)
         self.assertEqual(service.count('sendVerifiedTap('), 3)
-        buy=service.split('private fun tapVerifiedBuyDetail(',1)[1].split('private fun queueStopLossPrefill',1)[0]
+        buy=service.split('private fun tapVerifiedFormControl(',1)[1].split('private fun queueStopLossPrefill',1)[0]
         for check in ('target.refresh()', 'equals("KAUF",true)', 'windowId!=root.windowId', 'screen.contains(rect)', 'it.layer>=app.layer'):
             self.assertIn(check,buy)
         footer = service.split('private fun captureMorningList(',1)[1].split(
