@@ -62,10 +62,20 @@ class ReportPhaseTests(unittest.TestCase):
         with patch('builtins.print') as logs:
             with self.assertRaises(psycopg.errors.QueryCanceled):
                 audit._report_read_phase('private\nsecret', Mock(side_effect=psycopg.errors.QueryCanceled('secret')))
-        self.assertEqual(logs.call_args.args[0], 'BOB_AUDIT report_read_canceled phase=unknown error=QueryCanceled')
+        lines = [call.args[0] for call in logs.call_args_list]
+        self.assertEqual(lines, [
+            'BOB_AUDIT report_read_canceled phase=unknown error=QueryCanceled',
+            'BOB_AUDIT report_phase_timing phase=unknown '
+            'outcome=query-timeout duration_ms=0',
+        ])
+        self.assertNotIn('private', str(lines))
+        self.assertNotIn('secret', str(lines))
 
     def test_unrelated_error_is_not_mislabeled_as_cancellation(self):
         with patch('builtins.print') as logs:
             with self.assertRaises(ValueError):
                 audit._report_read_phase('metric-quality', Mock(side_effect=ValueError('invalid')))
-        logs.assert_not_called()
+        self.assertEqual(
+            [call.args[0] for call in logs.call_args_list],
+            ['BOB_AUDIT report_phase_timing phase=metric-quality '
+             'outcome=error duration_ms=0'])
