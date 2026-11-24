@@ -1042,10 +1042,10 @@ class IndependentPaperTests(unittest.TestCase):
         entered=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
         a=entered["accounts"]["ema_fixedpct1000"]
         self.assertIsNotNone(a["position"])
-        # A synthetic intermediate heartbeat: worker is on time but the
-        # original source observation itself has a 99-second hole.
-        a["position"]["lastObservedAt"]=NOW+60000
-        changed=paper.advance(entered,next_spot(bundle,NOW+99000,
+        # A real intermediate worker tick: the worker is on time while the
+        # original source clock has not advanced.
+        heartbeat=paper.advance(entered,bundle,market,NOW+60000)
+        changed=paper.advance(heartbeat,next_spot(bundle,NOW+99000,
                    bundle["spots"]["xaus"]+.1),market,NOW+100000)
         arm=changed["accounts"]["ema_fixedpct1000"]
         evidence=arm["position"]["gapObservation"]
@@ -1055,6 +1055,17 @@ class IndependentPaperTests(unittest.TestCase):
                          ["original-spot-clock-gap-over-90s"])
         self.assertEqual(arm["exits"],0)
         self.assertTrue(arm["position"]["unresolved"])
+
+    def test_exact_90s_source_gap_with_live_worker_is_not_worker_outage(self):
+        bundle,market=fixture("LONG")
+        entered=paper.advance(paper.seed(NOW-2*MINUTE),bundle,market,NOW)
+        heartbeat=paper.advance(entered,bundle,market,NOW+60000)
+        changed=paper.advance(heartbeat,next_spot(bundle,NOW+90000,
+                    bundle["spots"]["xaus"]+.1),market,NOW+95000)
+        arm=changed["accounts"]["ema_fixedpct1000"]
+        self.assertFalse(arm["position"].get("unresolved",False))
+        self.assertEqual(arm["inconclusive"],0)
+        self.assertEqual(arm["lastWait"],"model-position-open")
 
     def test_invalid_spot_gap_records_no_fabricated_price(self):
         bundle,market=fixture("LONG")
