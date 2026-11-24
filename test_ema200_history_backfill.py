@@ -30,6 +30,32 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         server._ema_backfill_series.clear()
         server._technical_history.clear()
 
+    def test_newer_confirmed_aggregate_is_not_replaced_by_older_native(self):
+        now = 1800000000
+        step = 1800000
+        last = int(now * 1000) // step * step - step
+        derived = [dict(openTime=last - (120 - i - 1) * step,
+                        open=4300, high=4301, low=4299, close=4300,
+                        isOpen=False, providerIsOpen=False, instrument='XAU/USD',
+                        source='single provider') for i in range(120)]
+        native = [dict(b, source='native') for b in derived[:-1]]
+        # Both are fresh under existing policy, but only the aggregate
+        # contains the latest completed half-hour.
+        self.assertTrue(server.technical_history_fresh(native, 30, now))
+        self.assertEqual(server.prefer_native_history(native, derived, 30, now), derived)
+        same_clock = [dict(b, source='native') for b in derived]
+        self.assertEqual(server.prefer_native_history(same_clock, derived, 30, now), same_clock)
+        for invalid in (
+                derived[-99:],
+                [*derived[:-1], dict(derived[-1], source='another provider')],
+                [dict(b, source='aggregate · mixed sources') for b in derived],
+                [*derived[:-1], dict(derived[-1], estimated=True)],
+                [*derived[:-1], dict(derived[-1], providerIsOpen=True)],
+                [*derived[:-1], dict(derived[-1], isOpen=True)],
+                [*derived[:-1], dict(derived[-1], instrument='GC=F')],
+                derived[:-2] + derived[-1:]):
+            self.assertEqual(server.prefer_native_history(native, invalid, 30, now), native)
+
     def test_stalled_five_minute_feed_recovers_from_confirmed_minutes(self):
         minutes = candle_series(1000, step=60000)
         stale = candle_series(220, step=300000)
