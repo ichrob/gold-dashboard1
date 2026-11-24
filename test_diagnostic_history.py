@@ -159,8 +159,7 @@ class HistoryTests(unittest.TestCase):
              patch.object(h, 'original_spot',
                           return_value=('2026-11-24T11:05:00+00:00', 4000.0)), \
              patch.object(h, 'prune', side_effect=due_prune), \
-             patch.object(h.time, 'monotonic', return_value=1801), \
-             patch.object(h, '_LAST_PRUNE', 0):
+             patch.object(h, '_LAST_PRUNE', time.monotonic()-1801):
             h.write(Conn(), event)
 
         self.assertEqual(order, ['prune', 'spot'])
