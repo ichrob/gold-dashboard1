@@ -113,9 +113,9 @@ class WorkflowActivity : Activity() {
             composer.addView(this)
         }
         val actions = LinearLayout(this); composer.addView(actions)
-        button(actions, "+") { pickAttachment() }.apply {
-            contentDescription = "Screenshot anhängen"; layoutParams = LinearLayout.LayoutParams(dp(56), -2)
-        }
+        weighted(actions, button(actions, "Bild +") { pickAttachment() }.apply {
+            contentDescription = "Screenshot anhängen"
+        })
         weighted(actions, button(actions, "Sprechen") { speakGoal() })
         weighted(actions, button(actions, "Senden") { sendMessage() })
 
@@ -1109,7 +1109,7 @@ class WorkflowActivity : Activity() {
                         .filter { label -> WorkflowComposer.validText(label) }.distinct().take(80)
                     attachmentBusy = false
                     attachmentStatus.text = if (attachmentLabels.isEmpty()) "Keine Beschriftungen erkannt · anderes Bild anhängen oder entfernen"
-                        else "Screenshot angehängt · ${attachmentLabels.size} Beschriftungen lokal erkannt · Text ergänzen und senden"
+                        else "Screenshot gelesen · Bedienung beschreiben und Senden: starten, speichern oder integrieren"
                     return@addOnSuccessListener
                 }
                 output.text = "Screenshot-Text (OCR, ungeprüft):\n${it.text.take(20_000)}"
@@ -1329,6 +1329,7 @@ class WorkflowActivity : Activity() {
         ownerOverride()
         if (PhoneTaskPlanParser.isStop(text)) { refresh(); return }
         if (text.isBlank()) { status.text = "Was soll Bob mit dem Screenshot tun? Bitte einen Auftrag eingeben."; return }
+        if (attachmentUri != null) { prepareScreenshotInstruction(text); return }
         if (handleLibraryRequest(text)) return
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             DegiroGoal.productIsin(text)?.let { isin ->
@@ -1376,10 +1377,16 @@ class WorkflowActivity : Activity() {
         WorkflowSymbols.plan(this, selectedApp, text)?.let {
             commands.setText(WorkflowAiPolicy.commands(it)); launch(false, false, text); return
         }
-        if (attachmentUri == null) { startAutomatic(); return }
+        startAutomatic()
+    }
+
+    private fun prepareScreenshotInstruction(text: String) {
         if (attachmentBusy) { status.text = "Screenshot wird noch gelesen. Danach erneut senden."; return }
-        if (attachmentLabels.isEmpty()) { status.text = "Screenshot nicht lesbar. Bitte ersetzen oder entfernen."; return }
         if (!LocalWorkflow.allowedApp(selectedApp)) { status.text = "Bitte zuerst eine App auswählen"; return }
+        WorkflowSymbols.plan(this, selectedApp, text)?.let {
+            offerScreenshotPlan(WorkflowAiPolicy.commands(it), selectedApp, text); return
+        }
+        if (attachmentLabels.isEmpty()) { status.text = "Keine lesbare Beschriftung. Symbol unter Bob etwas beibringen lernen oder anderes Bild wählen."; return }
         val labels = attachmentLabels.toList()
         val app = selectedApp
         val token = imageGeneration
@@ -1394,20 +1401,89 @@ class WorkflowActivity : Activity() {
                     expectedPrompt = WorkflowExpectedResultDialog(this, clickTarget, labels,
                         current = { token == imageGeneration && attachmentToken == attachmentGeneration && app == selectedApp && text == goal.text.toString().trim() && !isDestroyed },
                         pickImage = { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 107) },
-                        submit = { command -> commands.setText(command); launch(false, false, text) })
+                        submit = { command -> if (token == imageGeneration && attachmentToken == attachmentGeneration && app == selectedApp) offerScreenshotPlan(command, app, text) })
                     expectedPrompt!!.show(); return
                 }
                 status.text = "Bitte Ziel und Aktion beschreiben, z. B. Schreibe Silber in Suchfeld. Beim Tippen auch den erwarteten Ergebnistext angeben."
                 return
             }
-            commands.setText(resolved)
-            launch(false, false, text)
+            offerScreenshotPlan(resolved, app, text)
         }
         val resolved = WorkflowMessage.resolve(text, labels)
         if (resolved != null) submit(null)
         else if (WorkflowMessage.needsTarget(text)) askScreenshotTarget(labels) { submit(it) }
         else submit(null)
     }
+    /** Screenshot content supplies labels only; saving never starts an action. */
+    private fun offerScreenshotPlan(raw: String, app: String, request: String) {
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val plan = LocalWorkflow.parse(raw,limit)
+        if (app != selectedApp || plan == null) { status.text = "Schritt nicht eindeutig oder nicht zulässig"; return }
+        val canonical = WorkflowAiPolicy.commands(plan)
+        val token = attachmentGeneration
+        fun current() = !isDestroyed && selectedApp == app && attachmentGeneration == token &&
+            goal.text.toString().trim() == request
+        val actions = arrayOf("Jetzt ausführen", "Als neuen Ablauf speichern", "In bestehenden Ablauf einfügen")
+        AlertDialog.Builder(this).setTitle("Aus Screenshot gelernt · noch nicht getestet")
+            .setMessage(canonical + "\n\n" + actions.joinToString("\n"))
+            .setPositiveButton("Jetzt ausführen") { _, _ ->
+                if (current()) { commands.setText(canonical); launch(false,false,request,true) }
+            }.setNeutralButton("Neu speichern") { _, _ ->
+                if (current()) {
+                    commands.setText(canonical); name.setText(""); clearAttachment(); revisionBase = null
+                    showPanel("Screenshot-Ablauf benennen und speichern",detailsPanel)
+                }
+            }.setNegativeButton("Einfügen") { _, _ ->
+                if (current()) chooseScreenshotInsertion(app,plan,token,request)
+            }.show()
+    }
+
+    private fun chooseScreenshotInsertion(app: String, addition: List<WorkflowStep>, token: Int, request: String) {
+        fun current() = !isDestroyed && app == selectedApp && token == attachmentGeneration &&
+            goal.text.toString().trim() == request
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val keys = saved.all.keys.sorted().filter { key ->
+            val d = savedRecord(key)
+            d != null && WorkflowNamedActions.insert(app,d.optString("app"),d.optString("commands"),addition,0,limit) != null
+        }
+        if (keys.isEmpty()) {
+            status.text = "Kein passender Ablauf derselben App mit freien Schritten"; return
+        }
+        AlertDialog.Builder(this).setTitle("Vorhandenen Ablauf auswählen").setItems(keys.toTypedArray()) { _, i ->
+            if (!current()) return@setItems
+            val key = keys[i]
+            val snapshot = saved.getString(key,null) ?: return@setItems
+            val d = savedRecord(key) ?: return@setItems
+            val original = LocalWorkflow.parse(d.optString("commands"),limit) ?: return@setItems
+            val positions = listOf("Ganz am Anfang") + original.mapIndexed { n, step ->
+                "Nach Schritt " + (n + 1) + " · " + step.target
+            }
+            AlertDialog.Builder(this).setTitle("An welcher Stelle einfügen?").setItems(positions.toTypedArray()) { _, at ->
+                if (!current() || saved.getString(key,null) != snapshot) {
+                    status.text = "Ablauf oder Screenshot geändert · nichts gespeichert"; return@setItems
+                }
+                val combined = WorkflowNamedActions.insert(app,d.optString("app"),d.optString("commands"),addition,at,
+                    WorkflowOwnerSettings.load(this).maxSteps)
+                if (combined == null) { status.text = "Schrittgrenze oder Prüfung fehlgeschlagen"; return@setItems }
+                val review = AlertDialog.Builder(this).setTitle("Erweiterten Ablauf prüfen")
+                    .setMessage(combined + "\n\nSpeichern ersetzt die Vorlage als ungetesteten Entwurf. Es wird nichts ausgeführt.")
+                    .setPositiveButton("Speichern") { _, _ ->
+                        if (!current() || saved.getString(key,null) != snapshot ||
+                            LocalWorkflow.parse(combined,WorkflowOwnerSettings.load(this).maxSteps) == null) {
+                            status.text = "Ablauf inzwischen verändert · nichts gespeichert"; return@setPositiveButton
+                        }
+                        val data = JSONObject().put("version",1).put("app",app).put("commands",combined)
+                        if (saved.edit().putString(key,data.toString()).commit()) {
+                            clearAttachment(); revisionBase = null; goal.setText("")
+                            commands.setText(combined); name.setText(key)
+                            status.text = "Ablauf erweitert · als Entwurf gespeichert · vor Nutzung testen"
+                        } else status.text = "Speichern fehlgeschlagen"
+                    }.setNegativeButton("Abbrechen",null).create()
+                review.show()
+            }.setNegativeButton("Abbrechen",null).show()
+        }.setNegativeButton("Abbrechen",null).show()
+    }
+
     override fun onSaveInstanceState(out: Bundle) {
         out.putString("draftGoal", goal.text.toString())
         out.putString("draftCommands", commands.text.toString())
