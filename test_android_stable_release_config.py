@@ -126,7 +126,7 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertEqual(service.count('performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)'), 1)
         self.assertIn('if(previewFocusChecked!==draft)', service)
         observe = service.split('if(previewAttempt===draft)', 1)[1].split('val frame=', 1)[0]
-        self.assertIn('"Order bestätigen"', observe)
+        self.assertIn('OrderSummaryEvidence.visible(', observe)
         self.assertIn('now>=previewDeadline', observe)
         self.assertNotIn('performAction(', observe)
         self.assertNotIn('openPreview(', observe)

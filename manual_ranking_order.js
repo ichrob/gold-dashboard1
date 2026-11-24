@@ -513,7 +513,7 @@ function ensurePanel(){
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Stückzahl für dein EUR-Budget</h3>'+
-   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><p data-sub-euro-status>Bob prüft die Briefkurse.</p><button type="button" data-copy-quantity hidden>Stückzahl kopieren</button><button type="button" data-preview-refresh>Briefkurs aktualisieren</button><p data-copy-feedback role="status"></p></section><details><summary>Separater Formulartest mit 1 Stück</summary><button type="button" data-preview-practice disabled>Ordervorschau mit 1 Stück testen</button></details>'+
+   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><button type="button" data-preview-refresh>Go · Budgetlauf starten</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p><button type="button" data-copy-quantity hidden>Stückzahl kopieren</button><p data-copy-feedback role="status"></p></section><details><summary>Separater Formulartest mit 1 Stück</summary><button type="button" data-preview-practice disabled>Ordervorschau mit 1 Stück testen</button></details>'+
   '<section><button type="button" data-long-practice>Nur Eingabe üben · ohne Vorschauklick</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
   '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
@@ -811,9 +811,25 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    feedback.textContent=checked.quantity+' kopiert. In DEGIRO im Feld „Anzahl“ einfügen.';
   }catch(_){feedback.textContent='Manuell in „Anzahl“ eintragen: '+checked.quantity;}
  };
- refresh.hidden=!!quote;
- refresh.disabled=!root.BobProductAuditReadPool?.read||!!cost.blocked;
- refresh.onclick=()=>button.click();
+ refresh.disabled=!root.BobProductAuditReadPool?.read||buyCapCents(panel.querySelector('[data-buy-cap]').value)===null;
+ refresh.onclick=async ()=>{
+  if(panel.dataset.previewLoading==='yes')return;
+  panel.dataset.previewLoading='yes';
+  refresh.disabled=true;button.disabled=true;copy.hidden=true;
+  feedback.textContent='';
+  status.textContent='Budgetlauf läuft. Aktuellen Produktbericht abrufen …';
+  let updated=null;
+  try{updated=await root.BobProductAuditReadPool.read({force:true});}
+  catch(_){/* The result below reports the failed read. */}
+  finally{delete panel.dataset.previewLoading;}
+  if(updated){
+   const current=root.BobProductAuditReport;
+   if(current&&stamp(current.lastCheckedAt)>stamp(updated.lastCheckedAt))updated=current;
+   root.BobProductAuditReport=updated;
+  }
+  refreshSubEuroTest(panel,session.last||snapshot,updated);
+  if(!updated)status.textContent='Budgetlauf gestoppt. Produktbericht nicht erreichbar. Go erneut starten.';
+ };
 
  if(cost.blocked){
   button.disabled=true;button.onclick=null;button.textContent='Ordervorschau';
@@ -827,20 +843,7 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
   'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.';
  button.onclick=async ()=>{
-  if(!quote){
-   panel.dataset.previewLoading='yes';
-   button.disabled=true;refresh.disabled=true;
-   status.textContent='Aktuellen Produktbericht abrufen …';
-   let updated;
-   try{updated=await root.BobProductAuditReadPool.read({force:true});}
-   catch(_){updated=null;}
-   if(updated&&(!root.BobProductAuditReport||stamp(updated.lastCheckedAt)>=stamp(root.BobProductAuditReport.lastCheckedAt)))
-    root.BobProductAuditReport=updated;
-   delete panel.dataset.previewLoading;
-   refreshSubEuroTest(panel,session.last||snapshot,updated);
-   if(!updated)status.textContent='Privater Produktbericht nicht erreichbar. Erneut versuchen.';
-   return;
-  }
+  if(!quote){await refresh.onclick();return;}
   const current=root.BobProductAuditReport;
   const newest=current&&stamp(current.lastCheckedAt)>=stamp(report.lastCheckedAt)?current:report;
   const latest=lowestPreviewQuote(session.last||snapshot,Date.now(),newest);
