@@ -20,14 +20,14 @@ internal object WorkflowResultStore {
     private fun read(c: Context, key: String): JSONObject? { return runCatching { JSONObject(prefs(c).getString(key,null) ?: return null) }.getOrNull() }
     fun previous(c: Context, app: String): List<WorkflowStep>? {
         val result = read(c,"verified") ?: return null
-        return if (result.optString("app") == app && result.optBoolean("success")) LocalWorkflow.parse(result.optString("commands")) else null
+        return if (result.optString("app") == app && result.optBoolean("success")) LocalWorkflow.parse(result.optString("commands"), WorkflowOwnerSettings.load(c).maxSteps) else null
     }
     fun history(c: Context, app: String): List<JSONObject> {
         val items = runCatching {
             val array = JSONArray(prefs(c).getString("history","[]"))
             (0 until array.length()).mapNotNull { array.optJSONObject(it) }
         }.getOrDefault(emptyList()).ifEmpty { listOfNotNull(read(c,"last")) }
-        return items.filter { (app.isBlank() || it.optString("app") == app) && LocalWorkflow.parse(it.optString("commands")) != null }.takeLast(20)
+        return items.filter { (app.isBlank() || it.optString("app") == app) && LocalWorkflow.parse(it.optString("commands"), WorkflowOwnerLimits.MAX_STEPS) != null }.takeLast(20)
     }
     fun summary(c: Context): String = read(c,"last")?.let { summary(it) } ?: "Noch kein Auftragsergebnis"
     fun summary(j: JSONObject): String {
@@ -36,7 +36,7 @@ internal object WorkflowResultStore {
     }
     fun detail(c: Context): String = read(c,"last")?.let { detail(it) } ?: summary(c)
     fun detail(j: JSONObject): String {
-        val steps = LocalWorkflow.parse(j.optString("commands")) ?: return summary(j)
+        val steps = LocalWorkflow.parse(j.optString("commands"), WorkflowOwnerLimits.MAX_STEPS) ?: return summary(j)
         return summary(j) + "\n\n" + steps.mapIndexed { i, step ->
             (if (i < j.optInt("confirmed")) "✓ " else "Offen: ") + when(step.action) {
                 WorkflowAction.CLICK -> "${step.target} antippen → ${step.expected}"
