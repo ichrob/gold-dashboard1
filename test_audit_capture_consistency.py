@@ -24,14 +24,18 @@ class CaptureTests(unittest.TestCase):
   conn=Mock()
   conn.execute.side_effect=[
       Mock(fetchone=lambda:(None,None)),
-      Mock(fetchall=lambda:[('one',stamp),('two',stamp)]),
-      Mock(),Mock()]
+      Mock(fetchall=lambda:[('one',stamp,True,False),('two',stamp,True,False)]),
+      Mock(fetchall=lambda:[]),Mock(),Mock()]
   self.assertEqual(a._harvest_horizon(conn,15),2)
   selection,selection_params=conn.execute.call_args_list[1].args
-  insert,insert_params=conn.execute.call_args_list[2].args
-  update,update_params=conn.execute.call_args_list[3].args
+  existing,existing_params=conn.execute.call_args_list[2].args
+  insert,insert_params=conn.execute.call_args_list[3].args
+  update,update_params=conn.execute.call_args_list[4].args
   self.assertIn('ORDER BY a.recorded_at,a.id LIMIT %s',selection)
-  self.assertEqual(selection_params,(15,15,15,a.HARVEST_HORIZON_BATCH))
+  self.assertNotIn('NOT EXISTS',selection)
+  self.assertEqual(selection_params,(15,a.HARVEST_CANDIDATE_PAGE))
+  self.assertIn('decision_id=ANY(%s::text[])',existing)
+  self.assertEqual(existing_params,(15,['one','two']))
   self.assertIn('WHERE a.id=ANY(%s::text[])',insert)
   self.assertEqual(insert_params[-1],['one','two'])
   self.assertIn('SET recorded_at=%s,decision_id=%s',update)
@@ -45,8 +49,36 @@ class CaptureTests(unittest.TestCase):
   self.assertEqual(a._harvest_horizon(conn,60),0)
   selection,params=conn.execute.call_args_list[1].args
   self.assertIn('(a.recorded_at,a.id)>(%s,%s)',selection)
-  self.assertEqual(params,(60,60,60,stamp,'last',a.HARVEST_HORIZON_BATCH))
+  self.assertEqual(params,(60,stamp,'last',a.HARVEST_CANDIDATE_PAGE))
   self.assertEqual(conn.execute.call_count,3)
+
+ def test_archive_batch_validation_runs_before_database_reads(self):
+  from unittest.mock import Mock
+  for value in (0,65,-1,True,1.5,'8'):
+   conn=Mock()
+   with self.assertRaises(ValueError):a._harvest_horizon(conn,60,batch_size=value)
+   conn.execute.assert_not_called()
+
+ def test_completed_page_advances_without_repeating_archive_anti_join(self):
+  from unittest.mock import Mock
+  stamp=datetime.now(timezone.utc)
+  page=[('done-'+str(n),stamp,True,False) for n in range(3)]
+  conn=Mock()
+  conn.execute.side_effect=[Mock(fetchone=lambda:(None,None)),Mock(fetchall=lambda:page),
+                            Mock(fetchall=lambda:[(row[0],) for row in page]),Mock()]
+  self.assertEqual(a._harvest_horizon(conn,15),0)
+  self.assertIn('SET recorded_at=%s,decision_id=%s',conn.execute.call_args_list[-1].args[0])
+  self.assertEqual(conn.execute.call_args_list[-1].args[1],(stamp,'done-2',15))
+
+ def test_full_write_batch_keeps_later_missing_rows_for_next_page(self):
+  from unittest.mock import Mock
+  stamp=datetime.now(timezone.utc)
+  page=[('missing-'+str(n),stamp,True,False) for n in range(10)]
+  conn=Mock()
+  conn.execute.side_effect=[Mock(fetchone=lambda:(None,None)),Mock(fetchall=lambda:page),
+                            Mock(fetchall=lambda:[]),Mock(),Mock()]
+  self.assertEqual(a._harvest_horizon(conn,15,batch_size=8),8)
+  self.assertEqual(conn.execute.call_args_list[-1].args[1],(stamp,'missing-7',15))
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'CI PostgreSQL integration')
 class HarvestTests(unittest.TestCase):

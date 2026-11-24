@@ -45,6 +45,9 @@ on:
       - "cold_analysis.py"
       - "cold_metrics.py"
       - "cold_observations.py"
+      # Outcome harvesting changes historical evidence selection and cursor safety.
+      - "decision_audit.py"
+      - "test_audit_capture_consistency.py"
       # Full-history entry/exit reports and cold reader affect risk/evidence.
       - 'paper_entry_exit_comparison.py'
       - 'paper_comparison_report.py'
@@ -173,3 +176,4 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
+

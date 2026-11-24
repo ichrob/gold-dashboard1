@@ -32,6 +32,7 @@ REPORT_ROW_BATCH = 500
 REPORT_CACHE_SECONDS = 300
 HARVEST_HORIZONS = (1, 5, 15, 30, 60, 240)
 HARVEST_HORIZON_BATCH = 64
+HARVEST_CANDIDATE_PAGE = 512
 PROSPECTIVE_INDEX = 'bob_audit_prospective_cursor'
 PROSPECTIVE_INDEX_PREDICATE = """payload->'reviewVariants'->>'version'='signal-review-v1'
     AND payload->>'origin'='background'
@@ -498,36 +499,51 @@ def _harvest_recent(conn, horizon, *, batch_size=128):
 
 def _harvest_horizon(conn, horizon, batch_size=None):
     """Advance one durable, bounded evidence cursor without synthesizing gaps."""
+    limit = HARVEST_HORIZON_BATCH if batch_size is None else batch_size
+    if type(limit) is not int or not 1 <= limit <= HARVEST_HORIZON_BATCH:
+        raise ValueError('Invalid bounded archive outcome batch')
     cursor=conn.execute('''SELECT recorded_at,decision_id
         FROM bob_decision_harvest_cursor WHERE horizon=%s FOR UPDATE''',(horizon,)).fetchone()
     recorded_at,decision_id=cursor or (None,None)
     cursor_filter=''
-    params=[horizon,horizon,horizon]
+    params=[horizon]
     if recorded_at is not None:
         cursor_filter='AND (a.recorded_at,a.id)>(%s,%s)'
         params.extend((recorded_at,decision_id))
-    params.append(HARVEST_HORIZON_BATCH if batch_size is None else batch_size)
-    batch=conn.execute("""SELECT a.id,a.recorded_at
+    params.append(HARVEST_CANDIDATE_PAGE)
+    page=conn.execute("""SELECT a.id,a.recorded_at,
+        to_timestamp((a.payload->>'recordedAt')::double precision/1000.0)
+            + %s*interval '1 minute'<=now() AS matured,
+        a.payload->'marketOptimization'->>'version'='market-review-v1' AS market_review
       FROM bob_decision_audit a
       WHERE a.recorded_at>=now()-interval '7 days'
       AND a.payload->>'marketEvaluable'='true'
       AND jsonb_typeof(a.payload->'recordedAt')='number'
-      AND to_timestamp((a.payload->>'recordedAt')::double precision/1000.0)
-          + %s*interval '1 minute'<=now()
-      AND (%s IN (15,60,240) OR a.payload->'marketOptimization'->>'version'='market-review-v1')
-      AND NOT EXISTS (SELECT 1 FROM bob_decision_outcomes o
-          WHERE o.decision_id=a.id AND o.horizon=%s)
       """+cursor_filter+"""
       ORDER BY a.recorded_at,a.id LIMIT %s""",tuple(params)).fetchall()
-    if not batch:
+    if not page:
         conn.execute('''UPDATE bob_decision_harvest_cursor
             SET recorded_at=NULL,decision_id=NULL WHERE horizon=%s''',(horizon,))
         return 0
+    ids=[row[0] for row in page]
+    existing={row[0] for row in conn.execute('''SELECT decision_id
+        FROM bob_decision_outcomes WHERE horizon=%s
+        AND decision_id=ANY(%s::text[])''',(horizon,ids)).fetchall()}
+    eligible=[row for row in page if row[2]
+              and (horizon in (15,60,240) or row[3])
+              and row[0] not in existing]
+    batch=eligible[:limit]
     ids=[row[0] for row in batch]
-    _store_horizon_outcomes(conn,horizon,ids)
+    if ids:
+        _store_horizon_outcomes(conn,horizon,ids)
+    # Do not skip eligible rows when this page contains more work than the
+    # bounded write batch. Otherwise advance past already-complete or
+    # ineligible rows so a full archive does not restart the same NOT EXISTS
+    # scan on every worker pass.
+    cursor_row=batch[-1] if len(eligible)>limit else page[-1]
     conn.execute('''UPDATE bob_decision_harvest_cursor
         SET recorded_at=%s,decision_id=%s WHERE horizon=%s''',
-        (batch[-1][1],batch[-1][0],horizon))
+        (cursor_row[1],cursor_row[0],horizon))
     return len(batch)
 
 

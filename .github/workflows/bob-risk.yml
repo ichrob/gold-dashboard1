@@ -48,6 +48,9 @@ on:
       - 'cold_analysis.py'
       - 'cold_metrics.py'
       - 'cold_observations.py'
+      # Outcome harvesting changes historical evidence selection and cursor safety.
+      - 'decision_audit.py'
+      - 'test_audit_capture_consistency.py'
       - '.github/workflows/bob-risk.yml'
       # Full-history entry/exit reports and cold reader affect risk/evidence.
       - 'paper_entry_exit_comparison.py'
@@ -217,3 +220,4 @@ jobs:
             /tmp/bob-simple-home-active.png
             /tmp/bob-simple-trade.png
           if-no-files-found: ignore
+
