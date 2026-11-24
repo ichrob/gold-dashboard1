@@ -2631,9 +2631,12 @@ def fibonacci_monitor_loop():
     base = PUSH_SERVICE_URL.rstrip("/")
     if not base.startswith(("https://", "http://")):
         base = "http://" + base
+    night_retry_used = False
     while True:
+        needs_history_recheck = False
         remaining = background_push.gold_weekend_seconds_remaining()
         if remaining:
+            night_retry_used = False
             FIB_MONITOR_HEALTH.update(status="paused", lastCheckedAt=int(time.time()))
             print("BOB_FIB weekend_paused", flush=True)
             time.sleep(remaining)
@@ -2664,6 +2667,11 @@ def fibonacci_monitor_loop():
                 except Exception:
                     bundle = {}
                     bars = {}  # Let the push monitor announce a data outage once.
+                # The secondary deadline can publish old retained bars while
+                # source jobs continue. Recheck once before the next 5m night poll.
+                if background_push.degiro_session() == 'night' and trade_state_known and not active_trades:
+                    needs_history_recheck = any(not technical_history_fresh(bars.get(tf) or [], technical_candles.MINUTES[tf])
+                                                for tf in ('1m', '5m', '15m'))
                 import diagnostic_history
                 source_trace = diagnostic_history.trace(bundle)
                 diagnostic_history.emit('input', source_trace, {**(bundle.get('spots') or {}), 'fetchedAt':bundle.get('fetched_at')})
@@ -2698,6 +2706,11 @@ def fibonacci_monitor_loop():
         except Exception as exc:
             FIB_MONITOR_HEALTH.update(status="unavailable", lastCheckedAt=int(time.time()))
             print("BOB_FIB monitor_error="+type(exc).__name__, flush=True)
+        poll_seconds, night_retry_used = background_push.night_history_retry(
+            poll_seconds, session=background_push.degiro_session(),
+            active_trade=bool(active_trades) or not trade_state_known,
+            needs_recheck=needs_history_recheck, retry_used=night_retry_used)
+        FIB_MONITOR_HEALTH['expectedCycleSeconds'] = poll_seconds
         time.sleep(background_push.study_source_edge_delay(
             poll_seconds, time.monotonic() - cycle_started, time.time(),
             session=background_push.degiro_session(),

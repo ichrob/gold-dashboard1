@@ -96,6 +96,18 @@ def degiro_poll_seconds(now_ms=None, active_trade=False):
 
 
 
+def night_history_retry(poll_seconds, *, session, active_trade, needs_recheck, retry_used):
+    """One bounded additional check after stale technical data in night mode.
+
+    Keep live-trade/regular session cadence and all source clocks unchanged.
+    The next cycle returns to the regular night cadence, even if still stale.
+    """
+    if (session == 'night' and not active_trade and needs_recheck
+            and not retry_used and poll_seconds > 60):
+        return 60, True
+    return poll_seconds, False
+
+
 def study_source_edge_delay(poll_seconds, elapsed_seconds, wall_seconds, *,
                             session, active_trade=False):
     """Bound the next scanner study fetch to the next observed 30s source edge.
@@ -453,6 +465,15 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
             if not healthy:
                 reason = ('Die Hintergrundanalyse ist fehlgeschlagen. Bob rechnet mit dem letzten verfügbaren Datenstand weiter, sofern vorhanden; keine aktuelle Marktbestätigung.'
                           if market.get('analysisError') else 'Aktualität oder zeitliche Abstimmung der vorhandenen Markt-/Analysedaten nicht bestätigt. Berechnung mit vorhandenen Werten läuft weiter; Überwachung eingeschränkt.')
+                # A fresh quote is not a fresh technical analysis. Explain the
+                # recorded evaluator cause without suppressing a real outage.
+                if (market.get('analysisError') is not True
+                        and market.get('priceFresh') is True and market.get('ready') is not True):
+                    detail = market.get('decisionReason')
+                    if isinstance(detail, str) and detail.strip():
+                        reason = ('Gold-Spot aktuell; technische Analyse eingeschränkt: '
+                                  + ' '.join(detail.split())[:240]
+                                  + '. Berechnung mit vorhandenen Werten läuft weiter.')
                 add('data-unavailable', 'DATENSTATUS · Berechnung mit veralteten Werten', reason, channel)
             else:
                 # A recovered data feed is a state transition, not an actionable push.
