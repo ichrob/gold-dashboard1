@@ -271,17 +271,16 @@ def _archived_unknown_risk(account):
     return sum(v for v in observed if finite(v) and v >= 0), complete
 
 
-def _observation_gap_evidence(position, price, now, valid):
+def _observation_gap_evidence(position, price, now, valid, previous_worker_at):
     """Bounded clocks at the *original* point a paper outcome becomes unknown.
 
     A gap can result from worker observation timing, original spot-source
     timing or both. Never infer a stop fill inside the interval.
     """
-    observed_at = position.get("lastObservedAt")
     original_at = position.get("lastSourceAt")
     source_at = price.get("at") if valid and isinstance(price, dict) else None
-    worker_gap = (now-observed_at
-                  if finite(now) and finite(observed_at) else None)
+    worker_gap = (now-previous_worker_at
+                  if finite(now) and finite(previous_worker_at) else None)
     original_gap = (source_at-original_at
                     if finite(source_at) and finite(original_at) else None)
     reasons = []
@@ -293,7 +292,7 @@ def _observation_gap_evidence(position, price, now, valid):
         reasons.append("original-spot-not-fresh-or-unverified")
     if not reasons:
         reasons.append("gap-evidence-insufficient")
-    return dict(checkedAt=now, previousWorkerAt=observed_at,
+    return dict(checkedAt=now, previousWorkerAt=previous_worker_at,
                 previousOriginalSpotAt=original_at,
                 nextOriginalSpotAt=source_at if valid else None,
                 workerObservationGapMs=worker_gap,
@@ -510,6 +509,7 @@ def _advance_core(old, bundle, market, now):
         if name not in state["accounts"]:
             state["accounts"][name] = seed(now)["accounts"][name]
         a=state["accounts"][name]
+        previous_worker_at=a.get("lastObservedAt")
         a["lastObservedAt"]=now
         dt=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich"))
         day=dt.date().isoformat()
@@ -527,12 +527,16 @@ def _advance_core(old, bundle, market, now):
                     a["lastWait"]="unresolved-observation-gap"
                     a["markedEquityEur"]=None
                 continue
-            if (not valid and now-p["lastObservedAt"]>90000 or
-                    valid and (now-p["lastObservedAt"]>90000 or
-                    price["at"]-p["lastSourceAt"]>90000)):
+            worker_gap=(finite(previous_worker_at) and
+                        now-previous_worker_at>90000)
+            source_gap=(valid and finite(p.get("lastSourceAt")) and
+                        price["at"]-p["lastSourceAt"]>90000)
+            unavailable_gap=(not valid and finite(p.get("lastObservedAt")) and
+                             now-p["lastObservedAt"]>90000)
+            if worker_gap or source_gap or unavailable_gap:
                 p["unresolved"]=True
                 p["gapObservation"]=_observation_gap_evidence(
-                    p, price, now, valid)
+                    p, price, now, valid, previous_worker_at)
                 a["inconclusive"]+=1
                 a["markedEquityEur"]=None
                 a["lastWait"]="unresolved-observation-gap"
