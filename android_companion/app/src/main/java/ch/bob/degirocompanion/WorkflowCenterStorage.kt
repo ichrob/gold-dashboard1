@@ -20,11 +20,17 @@ internal object WorkflowReminders {
     private const val JOB = 804271
     private const val CHANNEL = "bob_workflow_reminders"
     private fun prefs(c: Context) = c.getSharedPreferences("workflow_reminders_v1", Context.MODE_PRIVATE)
+    fun ensureScheduled(c: Context): Boolean {
+        val scheduler = c.getSystemService(JobScheduler::class.java) ?: return false
+        if (scheduler.getPendingJob(JOB) != null) return true
+        val job = JobInfo.Builder(JOB, ComponentName(c, WorkflowReminderJob::class.java))
+            .setPersisted(true).setPeriodic(15 * 60 * 1000L).build()
+        return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS
+    }
     fun time(c: Context, key: String) = prefs(c).getString(key, null)?.substringBefore('|')
     fun all(c: Context) = prefs(c).all.keys.sorted()
     fun remove(c: Context, key: String): Boolean {
         val ok = prefs(c).edit().remove(key).commit()
-        if (prefs(c).all.isEmpty()) c.getSystemService(JobScheduler::class.java)?.cancel(JOB)
         return ok
     }
     fun save(c: Context, key: String, hour: Int, minute: Int): Boolean {
@@ -32,9 +38,7 @@ internal object WorkflowReminders {
         val now = LocalDateTime.now()
         val time = "%02d:%02d".format(java.util.Locale.ROOT, hour, minute)
         val last = if (now.hour * 60 + now.minute >= hour * 60 + minute) now.toLocalDate().toString() else ""
-        val job = JobInfo.Builder(JOB, ComponentName(c, WorkflowReminderJob::class.java))
-            .setPersisted(true).setPeriodic(15 * 60 * 1000L).build()
-        if (c.getSystemService(JobScheduler::class.java)?.schedule(job) != JobScheduler.RESULT_SUCCESS) return false
+        if (!ensureScheduled(c)) return false
         return prefs(c).edit().putString(key, "$time|$last").commit()
     }
     fun deliver(c: Context) {
@@ -65,6 +69,7 @@ internal object WorkflowReminders {
 }
 class WorkflowReminderJob : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
+        runCatching { WorkflowLibrary.audit(this) }
         runCatching { WorkflowReminders.deliver(this) }
         return false
     }
