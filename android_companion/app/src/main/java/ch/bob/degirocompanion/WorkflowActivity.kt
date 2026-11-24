@@ -760,10 +760,31 @@ class WorkflowActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Gespeicherte Routinen").setItems(keys.toTypedArray()) { _, i ->
             val key = keys[i]; val stages = WorkflowRoutines.load(this,key) ?: return@setItems
             AlertDialog.Builder(this).setTitle(key).setMessage(stages.mapIndexed { n,s -> "${n+1}. ${s.key}" }.joinToString("\n"))
-                .setPositiveButton("Routine starten") { _, _ -> ownerOverride(); routineRun = RoutineRun(key,stages); showRoutineProgress() }
+                .setPositiveButton("Routine starten") { _, _ -> startRoutine(key,stages) }
                 .setNeutralButton("Löschen") { _, _ -> AlertDialog.Builder(this).setTitle("Routine löschen?").setPositiveButton("Löschen") { _, _ -> WorkflowRoutines.delete(this,key) }.setNegativeButton("Abbrechen",null).show() }
                 .setNegativeButton("Zurück",null).show()
         }.setNegativeButton("Zurück",null).show()
+    }
+
+    private fun startRoutine(key: String, stages: List<WorkflowRoutines.Stage>) {
+        val resolved = stages.mapNotNull { stage ->
+            val d = savedRecord(stage.key) ?: return@mapNotNull null
+            val app = d.getString("app"); val raw = d.getString("commands")
+            if (WorkflowCenterPolicy.fingerprint(app,raw) != stage.fingerprint) return@mapNotNull null
+            val plan = LocalWorkflow.parse(raw,WorkflowOwnerSettings.load(this).maxSteps) ?: return@mapNotNull null
+            WorkflowService.ObservationStage(app,plan)
+        }
+        if (resolved.size != stages.size) { status.text = "Routine geändert · bitte neu zusammenstellen"; return }
+        ownerOverride()
+        if (resolved.all { WorkflowCenterPolicy.automaticStage(it.app,it.steps) } &&
+            resolved.sumOf { it.steps.size } <= WorkflowOwnerSettings.load(this).maxSteps) {
+            val service = WorkflowService.instance
+            status.text = if (service != null && service.beginObservationRoutine(resolved))
+                "Automatische Beobachtungsroutine gestartet" else "Routine nicht gestartet · Bedienungshilfe und Entsperrung prüfen"
+        } else {
+            routineRun = RoutineRun(key,stages)
+            showRoutineProgress()
+        }
     }
 
     private fun updateRoutineResult() {
@@ -808,17 +829,19 @@ class WorkflowActivity : Activity() {
     }
 
     private fun showWorkflowErrors() {
+        val audit = WorkflowLibrary.audit(this)
         val failures = WorkflowResultStore.history(this,"").filter { !it.optBoolean("success") }.asReversed()
         val event = WorkflowHealth.diagnostic(this)
         val headline = event?.let { e ->
             val code = e.optString("reason")
             "Letzter technischer Status: " + e.optString("state") + " · $code\n" + WorkflowCenterPolicy.suggestion(code)
         } ?: "Noch keine technische Diagnose"
+        val overview = "$headline\nBibliothek: ${audit.first} geprüft, ${audit.second} ungültige Nachweise zurückgesetzt."
         if (failures.isEmpty()) {
-            AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(headline).setPositiveButton("OK",null).show(); return
+            AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview).setPositiveButton("OK",null).show(); return
         }
         AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
-            .setItems((listOf(headline) + failures.map { appName(it.optString("app")) + " · " + WorkflowFailure.code(it.optString("reason")) }).toTypedArray()) { _, i ->
+            .setItems((listOf(overview) + failures.map { appName(it.optString("app")) + " · " + WorkflowFailure.code(it.optString("reason")) }).toTypedArray()) { _, i ->
                 if (i == 0) return@setItems
                 val e = failures[i-1]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
