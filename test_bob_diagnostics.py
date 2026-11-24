@@ -1052,8 +1052,13 @@ class FastSimulationStatusTests(unittest.TestCase):
         # Two bounded model-ledger and current-list audit scopes add five
         # small indexed/PK reads; no history/case scans or broker permissions.
         # The optional KO-leverage comparison adds one more indexed, single-row read.
-        self.assertEqual(len(selects), 19)
+        # Confirmed-scenario shadow adds one exact singleton PK lookup.
+        self.assertEqual(len(selects), 20)
         sql = [call.args[0] for call in selects]
+        self.assertEqual(sum('bob_confirmed_scenario_shadow WHERE id=%s' in q
+                             for q in sql), 1)
+        self.assertFalse(any('bob_confirmed_scenario_shadow' in q and
+                             'WHERE id=%s' not in q for q in sql))
         self.assertEqual(sum('bob_model_paper_trial WHERE profile=ANY(%s::text[])' in q
                              for q in sql),1)
         self.assertFalse(any('bob_model_paper_trial' in q and
