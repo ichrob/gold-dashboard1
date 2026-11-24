@@ -24,7 +24,7 @@ internal object WorkflowReminders {
     fun all(c: Context) = prefs(c).all.keys.sorted()
     fun remove(c: Context, key: String): Boolean {
         val ok = prefs(c).edit().remove(key).commit()
-        if (prefs(c).all.isEmpty()) c.getSystemService(JobScheduler::class.java).cancel(JOB)
+        if (prefs(c).all.isEmpty()) c.getSystemService(JobScheduler::class.java)?.cancel(JOB)
         return ok
     }
     fun save(c: Context, key: String, hour: Int, minute: Int): Boolean {
@@ -34,13 +34,13 @@ internal object WorkflowReminders {
         val last = if (now.hour * 60 + now.minute >= hour * 60 + minute) now.toLocalDate().toString() else ""
         val job = JobInfo.Builder(JOB, ComponentName(c, WorkflowReminderJob::class.java))
             .setPersisted(true).setPeriodic(15 * 60 * 1000L).build()
-        if (c.getSystemService(JobScheduler::class.java).schedule(job) != JobScheduler.RESULT_SUCCESS) return false
+        if (c.getSystemService(JobScheduler::class.java)?.schedule(job) != JobScheduler.RESULT_SUCCESS) return false
         return prefs(c).edit().putString(key, "$time|$last").commit()
     }
     fun deliver(c: Context) {
-        val manager = c.getSystemService(NotificationManager::class.java)
+        val manager = c.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Bob Arbeitsabläufe", NotificationManager.IMPORTANCE_DEFAULT))
-        if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(CHANNEL).importance == NotificationManager.IMPORTANCE_NONE) return
+        if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return
         val now = LocalDateTime.now()
         val day = now.toLocalDate().toString()
         val library = c.getSharedPreferences("local_workflows_v1", Context.MODE_PRIVATE)
@@ -52,7 +52,7 @@ internal object WorkflowReminders {
         }
         if (due.isEmpty()) return
         // Generic lock-screen notification: never expose workflow names or values.
-        val launch = PendingIntent.getActivity(c, JOB, Intent(c, WorkflowActivity::class.java),
+        val launch = PendingIntent.getActivity(c, JOB, Intent(c, WorkflowActivity::class.java).putExtra("showWorkflowSchedules",true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val note = Notification.Builder(c, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Bob Arbeitszentrale").setContentText("Geplanter Ablauf ist fällig. Zum Öffnen tippen.")
