@@ -27,4 +27,17 @@ class WorkflowCenterPolicyTest {
         assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",true,1,2))
         assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",true,0,0))
     }
+    @Test fun automaticOnlyForObservationOutsideBroker() {
+        val wait = WorkflowStep(WorkflowAction.WAIT,"Suche")
+        val write = WorkflowStep(WorkflowAction.WRITE,"Suchfeld","Gold")
+        val click = WorkflowStep(WorkflowAction.CLICK,"Suche",expected="Suchfeld")
+        assertTrue(WorkflowCenterPolicy.automaticStage("com.example.reader",listOf(wait)))
+        assertFalse(WorkflowCenterPolicy.automaticStage(WorkflowAppRoute.DEGIRO,listOf(wait)))
+        assertFalse(WorkflowCenterPolicy.automaticStage("com.example.reader",listOf(wait,write)))
+        assertFalse(WorkflowCenterPolicy.automaticStage("com.example.reader",listOf(click)))
+        assertFalse(WorkflowCenterPolicy.automaticStage("com.example.reader",emptyList()))
+        assertFalse(WorkflowCenterPolicy.automaticStage("com.example.reader",listOf(WorkflowStep(WorkflowAction.WAIT,"Passwort"))))
+        assertEquals(25L,WorkflowCenterPolicy.invalidateVerification(25L,true))
+        assertEquals(0L,WorkflowCenterPolicy.invalidateVerification(25L,false))
+    }
 }
