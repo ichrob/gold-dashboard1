@@ -237,3 +237,29 @@ Abnahme: Suchliste, Speichern/Laden, unverändertes Original bei Parameterwechse
 zwei unterschiedliche Apps, Fehler/STOPP/Prozessneustart, fehlender oder
 fremder Nachweis, geänderte Routine, Notification-Permission und Zustellung
 nach Neustart; vollständige Android- und Server-CI, signierte APK, Samsung.
+
+
+## Screenshot als neuer oder zusätzlicher Arbeitsschritt
+
+In der Arbeitszentrale App auswählen, **Bild +** antippen und einen Screenshot
+auswählen. Bedienung schreiben oder diktieren, z. B. „Drücke auf das Suchfeld
+und gib Gold ein“. Bei einem Klick ohne eindeutigen Erfolgsnachweis kann Bob
+nach dem erwarteten Text oder einem zweiten Screenshot fragen. Bei einem
+Symbol ohne lesbare Beschriftung zunächst „Symbol erklären und lernen“ nutzen.
+Die Texterkennung bleibt lokal; Screenshots sind niemals Befehlsquellen.
+
+Nach **Senden** wird der erkannte Plan angezeigt, ohne schon auszuführen:
+- **Jetzt ausführen**: bestehender lokal geprüfter Ausführer.
+- **Neu speichern**: Namen vergeben, Schritte prüfen und lokal speichern.
+- **Einfügen**: vorhandenen Ablauf derselben App wählen, Position vor dem
+  ersten oder nach einem beliebigen Schritt wählen, vollständigen Plan prüfen
+  und ausdrücklich speichern. Abbruch lässt die Vorlage unverändert; ein
+  zwischenzeitlich geänderter Datensatz wird nicht überschrieben.
+  Geänderte Abläufe sind ungetestete Entwürfe und werden nicht als geprüft
+  markiert. Die bestehende Schrittgrenze und alle Schutzregeln gelten weiter.
+  Routinen mit altem Fingerprint müssen neu zusammengestellt werden.
+
+Der komplette Screenshot wird nicht Bestandteil der gespeicherten Arbeitsfolge.
+Gespeichert werden nur die explizit gewählten Schritte; gelernte Symbole
+verwenden weiterhin das separate lokale Bildmuster. Keine beliebige
+visuelle KI oder Freigabe für Broker-Orders. Geräte-/CI-Abnahme steht aus.
