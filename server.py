@@ -631,7 +631,7 @@ def technical_history_fresh(bars, minutes, now=None):
 
 
 def prefer_native_history(native, derived, minutes, now=None):
-    """Prefer native history unless a complete, newer spot aggregate is proven.
+    """Prefer native history unless the aggregate improves freshness or 4h EMA coverage.
 
     Never splice sources, fill a missing candle, or treat an open provider bar
     as closed. Existing downstream freshness and indicator gates still apply.
@@ -644,10 +644,15 @@ def prefer_native_history(native, derived, minutes, now=None):
             and 'aggregate · mixed sources' not in sources
             and all(b.get('instrument') == 'XAU/USD' and not b.get('estimated')
                     and (not b.get('providerIsOpen') or b.get('isOpen')) for b in derived)
-            and _ema_history_sufficient(derived, minutes, now=now, minimum=100)
-            and technical_history_latest(derived, minutes, now) >
-                technical_history_latest(native, minutes, now)):
-        return derived
+            and _ema_history_sufficient(derived, minutes, now=now, minimum=100)):
+        derived_at = technical_history_latest(derived, minutes, now)
+        native_at = technical_history_latest(native, minutes, now)
+        if derived_at > native_at:
+            return derived
+        if (minutes == 240 and derived_at == native_at
+                and _ema_history_sufficient(derived, minutes, now=now)
+                and not _ema_history_sufficient(native, minutes, now=now)):
+            return derived
     return native
 
 

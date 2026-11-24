@@ -56,6 +56,17 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
                 derived[:-2] + derived[-1:]):
             self.assertEqual(server.prefer_native_history(native, invalid, 30, now), native)
 
+    def test_aligned_four_hour_aggregate_supplies_missing_ema_context(self):
+        dated = candle_series(201, step=4 * HOUR_MS)
+        native = [dict(row, source='native') for row in dated[-180:]]
+        self.assertIs(server.prefer_native_history(native, dated, 240), dated)
+        self.assertIs(server.prefer_native_history(native, dated[:-1], 240), native)
+        self.assertIs(server.prefer_native_history(native, dated[-199:], 240), native)
+        mixed = [dict(dated[0], source='different'), *dated[1:]]
+        self.assertIs(server.prefer_native_history(native, mixed, 240), native)
+        complete = [dict(row, source='native') for row in dated]
+        self.assertIs(server.prefer_native_history(complete, dated, 240), complete)
+
     def test_stalled_five_minute_feed_recovers_from_confirmed_minutes(self):
         minutes = candle_series(1000, step=60000)
         stale = candle_series(220, step=300000)
