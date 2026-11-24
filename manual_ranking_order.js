@@ -513,7 +513,7 @@ function ensurePanel(){
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Fiktiver Eingabetest in DEGIRO</h3>'+
-   '<section><button type="button" data-preview-practice>Ordervorschau mit 1 EUR testen</button><p>1 Stück · Kauf-Limit 1,00 EUR · bis zur Vorschau.</p></section>'+
+   '<section><button type="button" data-preview-practice disabled>Ordervorschau mit 1 EUR testen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p></section>'+
   '<section><button type="button" data-long-practice>LONG-Übung mit Bob Handy starten</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
   '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
@@ -560,10 +560,6 @@ function ensurePanel(){
   '</details>'+
   '<p class="small">Preisfolge: Originalquelle → Ersatzquelle → Berechnung. Die Berechnung ist kein verbindliches DEGIRO-Limit. Ein Schutzstopp ist eine getrennte VERKAUF-Order nach tatsächlichem Kauf; Stop- und KO-Gaps können höhere Verluste verursachen. Stückzahlen sind Planwerte, keine Brokerbestätigung.</p>';
  anchor.insertAdjacentElement('beforebegin',panel);
- panel.querySelector('[data-preview-practice]').addEventListener('click',()=>{
-  const draft=['BOB-PREVIEW/1','DE000SJ4GZ72','EUR',1,'1.00',Date.now()];
-  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
- });
  panel.querySelector('[data-long-practice]').addEventListener('click',()=>{
   const draft=['BOB-BUY-TEST/1','DE000SJ4GZ72','EUR',1,'37.48',Date.now()];
   root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
@@ -737,6 +733,33 @@ function budgetDraft(snapshot,now){
  }
  return {message:reason};
 }
+function subEuroQuote(snapshot,now){
+ const report=root.BobProductAuditReport;
+ if(!fresh(report?.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)||!fresh(report?.lastCheckedAt,now,120000))return null;
+ let best=null;
+ for(const product of snapshot.products||[]){
+  const item=report.items?.find(row=>row.isin===product.isin);
+  if(item?.direction!=='LONG'||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
+  const q=selectQuoteByPriority(product,now)?.quote;
+  if(q?.kind!=='issuer'||q.currency!=='EUR'||q.chart||!positive(q.ask)||q.ask>=1||!fresh(q.askAt,now,MAX_QUOTE_AGE))continue;
+  if(!best||q.ask<best.ask)best=q;
+ }
+ return best;
+}
+function refreshSubEuroTest(panel,snapshot){
+ const button=panel.querySelector('[data-preview-practice]'),status=panel.querySelector('[data-sub-euro-status]');
+ const quote=subEuroQuote(snapshot,Date.now());
+ button.disabled=!quote;
+ status.textContent=quote?quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' · 1 Stück zum Kauflimit 1,00 EUR zzgl. möglicher Gebühren.':
+  'Kein LONG-Produkt aus der aktuellen DEGIRO-Liste mit frischem Emittenten-Briefkurs unter 1 EUR.';
+ button.onclick=()=>{
+  const latest=subEuroQuote(session.last||snapshot,Date.now());
+  if(!latest||latest.isin!==quote?.isin){refreshSubEuroTest(panel,session.last||snapshot);return;}
+  const quantity=Math.min(1,Math.floor(1/latest.ask));
+  const draft=['BOB-PREVIEW/1',latest.isin,'EUR',quantity,'1.00',stamp(latest.askAt)];
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
+ };
+}
 function refreshBudgetTest(panel,snapshot){
  const view=panel.querySelector('[data-budget-preview]'),button=panel.querySelector('[data-budget-start]');
  if(!view||!button)return;
@@ -753,6 +776,7 @@ function renderFrom(snapshot){
  const panel=ensurePanel();if(!panel)return;
  void loadPlanning(panel);
  refreshBudgetTest(panel,snapshot);
+ refreshSubEuroTest(panel,snapshot);
  const now=Date.now(),{flow,products,bundle}=snapshot,side=flow?.direction;
  const rows=panel.querySelector('[data-manual-top3-rows]');
  const status=panel.querySelector('[data-manual-top3-status]');
