@@ -948,6 +948,10 @@ def collect(readers):
         experiment = paper_for_experiments.get('independentIntradayPaper')
         if isinstance(experiment, dict):
             areas['independentIntradayPaper'] = experiment
+    if isinstance(paper_for_experiments, dict):
+        comparison = paper_for_experiments.get('confirmedScenarioShadow')
+        if isinstance(comparison, dict):
+            areas['confirmedScenarioShadow'] = comparison
     # New studies must remain inspectable even when their detailed 18-arm
     # report exceeds the private response cap.
     studies = new_studies_brief(areas.get('simulationAndPush'))
@@ -1581,6 +1585,13 @@ def simulation_status(conn, evaluator, paper_health, portfolios):
             'productProfitVerified':False,'reason':'independent-paper-report-unavailable'}
     try:
         with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['confirmedScenarioShadow'] = __import__('confirmed_scenario_shadow').report(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['confirmedScenarioShadow'] = {'status':'unavailable','realOrders':False}
+    try:
+        with conn.transaction():
             conn.execute("SET LOCAL statement_timeout='700ms'")
             result['entryOpportunityStudy'] = __import__('entry_opportunity_study').report(conn)
     except Exception:
@@ -2171,7 +2182,7 @@ DIAGNOSTIC_FOCUS = ('overview', 'simulation', 'trades', 'signals',
                     'storage')
 _FOCUS_AREAS = {
     'storage': ('storageBrief',),
-    'simulation': ('independentIntradayPaper', 'modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
+    'simulation': ('confirmedScenarioShadow', 'independentIntradayPaper', 'modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
                    'comparisonHealth', 'entryBlockEvidence', 'background', 'collection',
                    'gapEvidence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'sources': ('signalFreshness', 'market', 'sourceReliability', 'collection', 'background', 'analysis'),
