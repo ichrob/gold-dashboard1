@@ -30,6 +30,17 @@ internal object WorkflowMessage {
             return label(raw, safeLabels, selected)
         }
         val normalizedText = text.trim().lines().joinToString("\n", transform=::ownerLine)
+        // Common spoken search instruction; only known search controls may use this shortcut.
+        val searchWrite = Regex("(?iu)^(?:tippe|klicke) auf (?:das |die )?(suche|suchfeld|suchbegriff|search) und (?:gib|gebe|trage) (.+?) ein$").matchEntire(normalizedText)
+        if (searchWrite != null) {
+            val control = target(searchWrite.groupValues[1]) ?: return null
+            val value = searchWrite.groupValues[2].trim().removeSurrounding("\"")
+            if (!WorkflowAiPolicy.safe(value) || Regex("(?iu)\\b(?:und|danach|anschließend)\\b").containsMatchIn(value)) return null
+            val field = WorkflowStep(WorkflowAction.WRITE, WorkflowSearch.FIELD, value)
+            val steps = if (WorkflowSearch.safeButton(control))
+                listOf(WorkflowStep(WorkflowAction.CLICK, control, opensSearch=true),field) else listOf(field)
+            return WorkflowAiPolicy.commands(steps).takeIf { LocalWorkflow.parse(it) == steps }
+        }
         val explicit = LocalWorkflow.parse(normalizedText)
         if (explicit != null) {
             // Later sequence targets may only appear after an earlier navigation step.
