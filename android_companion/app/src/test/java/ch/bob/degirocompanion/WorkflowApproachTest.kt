@@ -39,6 +39,15 @@ class WorkflowApproachTest {
         assertEquals(listOf(wait,open,target),run.steps)
         run.recoverMissing(frame, 3000) { error("second recovery") }
     }
+    @Test fun productDetailsReturnToVisibleNavigationBeforeFavorites() {
+        val fav = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
+        val back = WorkflowNode("Zurück","back",false,true)
+        val page = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(back,
+            WorkflowNode("ISIN","",false,false),WorkflowNode("Produktdetails","",false,false)))
+        assertEquals(listOf(WorkflowStep(WorkflowAction.CLICK,"Zurück",expected="Favoriten"),fav),
+            WorkflowApproach.prepare(listOf(fav),page,emptyList()))
+        assertNull(DegiroGuide.approach(listOf(fav),page.copy(nodes=page.nodes+back)))
+    }
     @Test fun unchangedMarketAllowsOneCorrectiveTabClick() {
         val tab = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
         val market = WorkflowNode("Märkte","market",false,true,selected=true)
