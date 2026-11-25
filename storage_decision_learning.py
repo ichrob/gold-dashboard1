@@ -64,6 +64,21 @@ def _label(score, direction):
     return "favorable" if score > 0 else "unfavorable" if score < 0 else "flat"
 
 
+def suggestions(groups, comparable_hours):
+    """Review prompts only, never automatically change a rule or delete data."""
+    if comparable_hours == 0:
+        return ["collect-current-rule-evidence"]
+    item = groups["60"]
+    flags = []
+    if item["active"]["missing"] or item["shadow"]["missing"]:
+        flags.append("investigate-missing-followup-evidence")
+    if item["neutralShadowFavorable"] or item["neutralShadowUnfavorable"]:
+        flags.append("compare-neutral-filter-with-shadow-on-independent-holdout")
+    if item["activeBetter"] != item["shadowBetter"]:
+        flags.append("repeat-paired-direction-comparison-across-days-and-costs")
+    return flags or ["continue-collecting-independent-comparisons"]
+
+
 def summarize(rows, slot):
     from decision_audit import outcome, milliseconds
     day, start, end = _window(slot)
@@ -71,7 +86,8 @@ def summarize(rows, slot):
         raise ValueError("Unbounded daily decision sample")
     groups = {str(h): {"active": _empty(), "shadow": _empty(),
                        "paired": 0, "shadowBetter": 0, "activeBetter": 0,
-                       "equal": 0} for h in HORIZONS}
+                       "equal": 0, "neutralShadowFavorable": 0,
+                       "neutralShadowUnfavorable": 0} for h in HORIZONS}
     seen = set()
     other_rule = 0
     for row in rows:
@@ -108,8 +124,12 @@ def summarize(rows, slot):
             group["shadow"][_label(b, shadow)] += 1
             if a is not None and b is not None:
                 group["paired"] += 1
+                if direction == "NEUTRAL" and shadow in ("LONG", "SHORT"):
+                    if b > 0: group["neutralShadowFavorable"] += 1
+                    elif b < 0: group["neutralShadowUnfavorable"] += 1
                 group["shadowBetter" if b > a else "activeBetter" if a > b else "equal"] += 1
     return {"status": "observed" if rows else "not-observed",
+            "reviewSuggestions": suggestions(groups, len(seen)-other_rule),
             "day": day.isoformat(), "ruleVersion": RULE, "scope": SCOPE,
             "expectedHours": MAX_HOURS, "observedHours": len(seen),
             "otherRuleHours": other_rule, "horizons": groups,
@@ -155,18 +175,23 @@ def project(value):
                         or sum(counts.values()) != observed-other):
                     return unavailable
                 group[side] = {k: counts[k] for k in LABELS}
-            for label in ("paired", "shadowBetter", "activeBetter", "equal"):
+            for label in ("paired", "shadowBetter", "activeBetter", "equal",
+                          "neutralShadowFavorable", "neutralShadowUnfavorable"):
                 n = item[label]
                 if type(n) is not int or not 0 <= n <= observed-other:
                     return unavailable
                 group[label] = n
             if (group["paired"] != group["shadowBetter"] + group["activeBetter"] + group["equal"]
-                    or group["paired"] > observed-other-max(group["active"]["missing"],group["shadow"]["missing"])):
+                    or group["paired"] > observed-other-max(group["active"]["missing"],group["shadow"]["missing"])
+                    or group["neutralShadowFavorable"] > min(group["active"]["neutral"], group["shadow"]["favorable"], group["shadowBetter"])
+                    or group["neutralShadowUnfavorable"] > min(group["active"]["neutral"], group["shadow"]["unfavorable"], group["activeBetter"])
+                    or group["neutralShadowFavorable"]+group["neutralShadowUnfavorable"] > group["active"]["neutral"]):
                 return unavailable
             groups[str(horizon)] = group
         return {"status": "observed", "day": day, "ruleVersion": RULE,
                 "scope": SCOPE, "expectedHours": MAX_HOURS, "observedHours": observed,
                 "otherRuleHours": other, "horizons": groups,
+                "reviewSuggestions": suggestions(groups, observed-other),
                 "independentReplayVerified": False, "netProfitVerified": False,
                 "deletionAuthorized": False}
     except (KeyError, TypeError, ValueError, OverflowError):
