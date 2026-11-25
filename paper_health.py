@@ -15,6 +15,8 @@ def snapshot(conn, now_ms=None):
     phase = background_push.degiro_session(now_ms)
     checked = 0
     ages = []
+    terminal = 0
+    import paper_research_transition as transition
     # A future-dated relaunch does not count as missing before its declared
     # first trading session. After the start, every new account is required.
     # SQL identifiers remain code-owned allowlisted profile names.
@@ -24,6 +26,12 @@ def snapshot(conn, now_ms=None):
         table = paper_portfolios.names(profile)["bob_paper_control"]
         row = conn.execute(f"SELECT payload FROM {table} WHERE id=1").fetchone()
         payload = row[0] if row and isinstance(row[0], dict) else {}
+        policy=paper_portfolios.POLICIES[profile]
+        if transition.completed_candidate(payload,policy,now_ms):
+            cases=paper_portfolios.names(profile)["bob_paper_cases"]
+            if transition.no_unsettled_case(conn,cases):
+                terminal+=1
+                continue
         value = payload.get("checkedAt")
         if type(value) in (int, float) and math.isfinite(value) and 0 < value <= now_ms:
             checked += 1
@@ -32,7 +40,7 @@ def snapshot(conn, now_ms=None):
     # At other times, a status of "ok" requires ALL active durable ledgers to advance.
     if phase != "trading":
         state = "paused"
-    elif checked == len(active_profiles) and max(ages) <= 300:
+    elif checked == len(active_profiles)-terminal and (not ages or max(ages) <= 300):
         state = "ok"
     else:
         from datetime import datetime
@@ -42,7 +50,9 @@ def snapshot(conn, now_ms=None):
         state = "warming" if minutes < 8*60+10 else "degraded"
     return {"state": state, "sessionMode": phase,
             "pauseReason": "outside-user-trading-window-not-broker-market-closed" if state == "paused" else None,
-            "accountsTotal": len(active_profiles),
+            "accountsTotal": len(active_profiles)-terminal,
+            "accountsCompletedPreserved":terminal,
+            "accountsConfiguredDue":len(active_profiles),
             "accountsChecked": checked,
             "maxCheckAgeSeconds": round(max(ages)) if ages else None,
             "realOrders": False,
