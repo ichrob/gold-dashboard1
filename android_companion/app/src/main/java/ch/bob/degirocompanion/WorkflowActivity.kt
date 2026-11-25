@@ -878,7 +878,16 @@ class WorkflowActivity : Activity() {
     private fun updateRoutineResult() {
         val run = routineRun ?: return
         if (run.pending.isBlank()) return
-        val result = WorkflowResultStore.history(this,"").lastOrNull { it.optString("request") == run.pending } ?: return
+        val result = WorkflowResultStore.history(this,"").lastOrNull { it.optString("request") == run.pending }
+        if (result == null) {
+            val loginPending = WorkflowLoginHandoff.pending(android.os.SystemClock.elapsedRealtime())
+            if (!loginPending && WorkflowService.instance?.awaitingReplayResult(run.pending) != true) {
+                run.pending = ""
+                run.error = "Abschnitt ohne bestätigtes Ergebnis beendet. Routine angehalten."
+                status.text = run.error
+            }
+            return
+        }
         val stage = run.stages.getOrNull(run.index) ?: return
         val record = savedRecord(stage.key)
         val app = record?.optString("app")
