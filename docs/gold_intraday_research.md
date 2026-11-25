@@ -98,3 +98,26 @@ wins/losses, KO touches, worst net and unknown coverage. The sums are additive
 fixed-budget comparisons, not compounded accounts. Window provenance is the
 caller's responsibility. Two additional regression methods test shared
 coverage and overlap rejection. No claim that an optimal leverage is known.
+
+## Paired opportunity and context extensions
+`gold_opportunity_research.audit` uses predeclared, nonoverlapping windows
+on the final chronological third. The raw strategy opportunity is held
+constant and four policies compare EMA stretch (2.5 ATR), EMA trend
+confirmation, both or neither. Both cost scenarios report accepted/rejected
+known and unknown cases, missed positive net cases and avoided negative net
+cases. Sums are additive proxy returns, not a portfolio. The random direction
+control shares candidate windows but is not matched on realized exposure or
+direction mix. This is not a replay of production rejection logs.
+`gold_context_research.study` accepts original DXY, US10Y, US10Y_REAL,
+XAG/USD observations with availability timestamps and original CPI, NFP,
+FOMC, PCE and GDP release timestamps. No future or revised information,
+stale inputs are unknown. It compares aligned/opposed/flat/unknown context
+and observed post-release cohorts, without interpreting absent release
+evidence as a complete event calendar. The directional relations are
+predeclared hypotheses; results are descriptive and do not establish causal
+or predictive advantage. No external feeds are wired, no real events
+invented, no actual indicator or news performance results. Seven synthetic
+test methods cover accounting, publication-time boundaries, gaps and missing
+or invalid evidence. Remaining: prospective paired decision log adapter,
+complete calendar and cross-asset sources, multi-timeframe indicator
+ablation, integration, bounded persistence, UI and full CI.
