@@ -70,6 +70,23 @@ class ProductResearchTest(unittest.TestCase):
         self.assertEqual(p.quote_replay(raw,quotes,side=1,isin=ISIN,barrier=barrier,
                                         capital=100)["status"],"insufficient_budget")
 
+    def test_paired_window_coverage(self):
+        raw=bars(9)
+        raw[1]["low"]=1900
+        windows=[dict(start=0,end=120000,side=1),
+                 dict(start=180000,end=300000,side=-1),
+                 dict(start=360000,end=600000,side=1)]
+        result=p.compare_fixed_windows(raw,windows)
+        self.assertEqual(result["unknownWindows"],1)
+        self.assertTrue(all(a["trades"]==2 for a in result["arms"]))
+        self.assertEqual(result["arms"][-1]["knockouts"],1)
+        self.assertFalse(result["productNetValidated"])
+
+    def test_overlapping_windows_rejected(self):
+        with self.assertRaises(ValueError):
+            p.compare_fixed_windows(bars(9),[
+                dict(start=0,end=120000,side=1),
+                dict(start=120000,end=240000,side=-1)])
 
 if __name__=="__main__":
     unittest.main()
