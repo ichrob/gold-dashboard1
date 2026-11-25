@@ -48,3 +48,21 @@ No-trade control returns zero. Closed-equity drawdown excludes open risk.
 
 Current implementation is a stand-alone spot-model prototype with synthetic unit
 fixtures; it is not the complete research platform or a product simulator.
+
+## Validation extension
+`gold_research_validation.validate(raw)` is now implemented separately from
+the exploratory matrix. Up to six disjoint 1,200-minute-bar test slices follow
+2,400-minute-bar rolling training slices, with a 60-bar separation. Only
+predeclared six strategies are eligible; a candidate must have at least 20
+training trades and positive assumed-cost returns under both standard and
+stress costs. Otherwise no-trade is selected. The selected strategy is compared
+with a fixed trend reference. These thresholds are initial research assumptions,
+not evidence of profitability. No selection uses the corresponding test slice.
+UTC-day block bootstrap resamples three consecutive observed days, including
+zero-trade days, for 500 seeded paths. At least 20 days and 30 trades are needed;
+otherwise bootstrap reports insufficient evidence. It estimates descriptive
+closed-equity sensitivity, not a guaranteed loss bound. The current bounded
+minute input may be too short for these minimums. Prospective persistence,
+multiple-testing-aware inference, matched controls, marked drawdown and
+observed-product validation are still open. Synthetic regression tests were
+added; CI must be checked on the final head before publication.
