@@ -32,8 +32,12 @@ internal object WorkflowResultStore {
     }
     fun summary(c: Context): String = read(c,"last")?.let { summary(it) } ?: "Noch kein Auftragsergebnis"
     fun summary(j: JSONObject): String {
+        val reason = j.optString("reason")
+        val plan = if (!j.optBoolean("success") && WorkflowFailure.code(reason) == "SCREEN_UNSTABLE" &&
+            WorkflowRepair.applies(j.optString("app"), LocalWorkflow.parse(j.optString("commands"))))
+            "\n\nBeim nächsten Korrekturtest sucht Bob den Favoriten-Reiter. Bleibt er eine Sekunde eindeutig erkennbar, tippt Bob einmal und prüft die Auswahl." else ""
         return if (j.optBoolean("success")) "Erledigt · ${j.optInt("confirmed")} Schritte am Bildschirm bestätigt"
-            else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt. ${j.optString("reason")}"
+            else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt. $reason$plan"
     }
     fun detail(c: Context): String = read(c,"last")?.let { detail(it) } ?: summary(c)
     fun detail(j: JSONObject): String {

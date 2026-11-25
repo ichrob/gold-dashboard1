@@ -231,7 +231,7 @@ class WorkflowService : AccessibilityService() {
         healthActive = true
         WorkflowHealth.record(this,"STARTED","NONE",0,0)
         until = SystemClock.elapsedRealtime() + ownerLimits.sessionMs
-        autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime())
+        autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime(), LocalWorkflow.parse(goal, ownerLimits.maxSteps)?.singleOrNull())
         message = "Automatisch: öffne App und lese den Bildschirm"
         return true
     }
