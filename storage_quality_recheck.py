@@ -17,13 +17,14 @@ SCOPE = "bounded-historical-stored-metric-label-consistency-not-formula-replay"
 
 # Each exact version/scope/bar interval uses the existing primary key.
 # Choose rows by bar time before examining their labels or payload sizes.
-_SQL = """SELECT scope,payload->>'status',payload->'metrics',
-    payload->>'classificationVersion',
-    (payload ? '_bobColdMetricV1' OR payload ? '_bobColdMetricV2'),
-    checked_at
-    FROM (
+_SQL = """SELECT selected.scope,selected.payload->>'status',selected.payload->'metrics',
+    selected.payload->>'classificationVersion',
+    (selected.payload ? '_bobColdMetricV1' OR selected.payload ? '_bobColdMetricV2'),
+    selected.checked_at
+    FROM unnest(%s::text[]) AS requested(scope)
+    CROSS JOIN LATERAL (
         SELECT scope,payload,checked_at FROM bob_metric_checks
-        WHERE version=%s AND scope=%s AND bar_at >= %s AND bar_at < %s
+        WHERE version=%s AND scope=requested.scope AND bar_at >= %s AND bar_at < %s
         ORDER BY bar_at DESC LIMIT %s
     ) selected"""
 
@@ -103,12 +104,10 @@ def summarize(rows, slot):
 def capture(conn, slot):
     try:
         _, _, low, high = _bounds(slot)
-        rows = []
         with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL statement_timeout='500ms'")
             conn.execute("SET LOCAL lock_timeout='200ms'")
-            for scope in SCOPES:
-                rows.extend(conn.execute(_SQL, (VERSION, scope, low, high, PER_SCOPE)).fetchall())
+            rows = conn.execute(_SQL, (list(SCOPES), VERSION, low, high, PER_SCOPE)).fetchall()
         return summarize(rows, slot)
     except Exception:
         return {"status": "not-observed"}
