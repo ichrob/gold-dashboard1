@@ -107,6 +107,37 @@ class WorkflowDeviceTest {
         assertEquals(2,WorkflowService.run!!.index)
         assertEquals(1,automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId(app + ":id/search_src_text").size)
     }
+    @Test fun localWorkflowRevisionAndReminderUpgrade() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val key = "Testablauf"
+        fun record(label: String) = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", "Warte auf \"$label\"")
+        val proven = record("Suche").put("verifiedAt", 1234L)
+        assertTrue(WorkflowLibrary.save(context, key, proven))
+        assertTrue(WorkflowLibrary.save(context, key, record("Filter")))
+        val draft = store.getString(key, null)!!
+        assertEquals(0L, org.json.JSONObject(draft).optLong("verifiedAt"))
+        assertFalse(WorkflowLibrary.restore(context, key, proven.toString()))
+        assertTrue(WorkflowLibrary.restore(context, key, draft))
+        assertEquals(proven.toString(), store.getString(key, null))
+        val broken = record("Filter").put("commands", "")
+        assertTrue(WorkflowLibrary.save(context, key, broken))
+        assertEquals(1, WorkflowLibrary.audit(context).second)
+        assertEquals(proven.toString(), store.getString(key, null))
+
+        val reminders = context.getSharedPreferences("workflow_reminders_v1", 0)
+        try {
+            reminders.edit().putString(key, "08:00|").commit()
+            assertEquals("1234567", WorkflowReminders.days(context, key))
+            assertTrue(WorkflowReminders.save(context, key, 9, 30, "135"))
+            assertEquals("135", WorkflowReminders.days(context, key))
+            assertFalse(WorkflowReminders.save(context, key, 9, 30, ""))
+            assertEquals("09:30", WorkflowReminders.time(context, key))
+        } finally {
+            WorkflowReminders.remove(context, key)
+        }
+    }
+
     @Test fun screenshotAndTextMessageRunsThroughComposer() = screenshotMessage(
         "Suche", "Tippe auf Suche und warte auf Suchfeld\nSchreibe Silber 123,45 in Suchfeld", false)
     @Test fun screenshotPressFavoritesSendsWithoutExpectedTextDialog() = screenshotMessage(
@@ -159,6 +190,12 @@ class WorkflowDeviceTest {
                     dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
                 }
             }
+            fun executeButton() = automation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByViewId("android:id/button1")
+                ?.singleOrNull { it.isClickable && it.isEnabled &&
+                    it.text?.toString().equals("Jetzt ausführen", ignoreCase = true) }
+            await("Screenshot preview did not offer explicit execution") { executeButton() != null }
+            assertTrue(executeButton()?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
             await("Screenshot/text request did not complete") { WorkflowService.run?.let { WorkflowAiPolicy.verified(it) } == true }
             if (selectTab) {
                 assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByText("Favoriten").single().isSelected)

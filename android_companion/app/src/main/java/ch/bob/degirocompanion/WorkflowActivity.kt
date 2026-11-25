@@ -18,6 +18,8 @@ import java.util.Locale
 
 /** Private editor: an external intent cannot populate or execute a plan. */
 class WorkflowActivity : Activity() {
+    private data class RoutineRun(val name: String, val stages: List<WorkflowRoutines.Stage>, var index: Int = 0, var pending: String = "", var error: String = "")
+    private var routineRun: RoutineRun? = null
     private lateinit var name: EditText
     private lateinit var commands: EditText
     private lateinit var goal: EditText
@@ -54,6 +56,7 @@ class WorkflowActivity : Activity() {
     private val saved by lazy { getSharedPreferences("local_workflows_v1", MODE_PRIVATE) }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        runCatching { WorkflowReminders.ensureScheduled(this) }
         fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
         fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun label(parent: LinearLayout, text: String) = TextView(this).also {
@@ -67,7 +70,7 @@ class WorkflowActivity : Activity() {
         }
         val root = column().apply { setPadding(dp(12), dp(4), dp(12), dp(4)) }
         val header = LinearLayout(this); root.addView(header)
-        weighted(header, label(header, "Bob · Meine Aufträge").apply { textSize = 20f })
+        weighted(header, label(header, "Bob · Arbeitszentrale").apply { textSize = 20f })
         button(header, "STOPP") { ownerOverride(); refresh() }.apply {
             contentDescription = "STOPP · Auftrag und Lesesitzung beenden"
             setTextColor(android.graphics.Color.WHITE)
@@ -77,6 +80,10 @@ class WorkflowActivity : Activity() {
         val menus = LinearLayout(this); root.addView(menus)
         weighted(menus, button(menus, "Bob etwas beibringen") { learningMenu() })
         weighted(menus, button(menus, "Einstellungen") { showPanel("Einstellungen", settingsPanel) })
+        val center = LinearLayout(this); root.addView(center)
+        weighted(center, button(center, "Arbeitsabläufe") { showLibrary() })
+        weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
+        weighted(center, button(center, "Übersicht") { showDirectory() })
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
         button(root, "DEGIRO für manuelle Order öffnen") {
             ownerOverride()
@@ -107,9 +114,9 @@ class WorkflowActivity : Activity() {
             composer.addView(this)
         }
         val actions = LinearLayout(this); composer.addView(actions)
-        button(actions, "+") { pickAttachment() }.apply {
-            contentDescription = "Screenshot anhängen"; layoutParams = LinearLayout.LayoutParams(dp(56), -2)
-        }
+        weighted(actions, button(actions, "Bild +") { pickAttachment() }.apply {
+            contentDescription = "Screenshot anhängen"
+        })
         weighted(actions, button(actions, "Sprechen") { speakGoal() })
         weighted(actions, button(actions, "Senden") { sendMessage() })
 
@@ -202,6 +209,7 @@ class WorkflowActivity : Activity() {
         revisionBase = state?.getString("draftRevision")?.let { LocalWorkflow.parse(it, WorkflowOwnerSettings.load(this).maxSteps) }
         state?.getString("draftImage")?.let { readImage(Uri.parse(it), true) }
         renderHistory()
+        if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
     }
 
     private fun showSecurityRules() {
@@ -281,6 +289,42 @@ class WorkflowActivity : Activity() {
             .setNegativeButton("Zurück", null).setNeutralButton("STOPP") { _, _ -> ownerOverride(); refresh() }.create()
         panelDialog?.show()
     }
+    private fun showDirectory() {
+        val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
+            "Routinen", "Zeitplanung", "Einstellungen", "Verlauf", "Fehlerzentrale")
+        AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
+            when (areas[index]) {
+                "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .showSoftInput(goal, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
+                "Arbeitsabläufe" -> showLibrary()
+                "Arbeitsgedächtnis" -> {
+                    val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
+                    AlertDialog.Builder(this).setTitle("Erfolgreiche Aufträge")
+                        .setSingleChoiceItems(arrayOf("Automatisch als Ablauf speichern", "Nur im Verlauf behalten"),
+                            if (memory.getBoolean("remember", true)) 0 else 1) { dialog, choice ->
+                            memory.edit().putBoolean("remember", choice == 0).apply()
+                            dialog.dismiss()
+                        }.setPositiveButton("Bibliothek öffnen") { _, _ -> showLibrary() }.show()
+                }
+                "Lernen" -> learningMenu()
+                "Screenshot-Anweisungen" -> pickAttachment()
+                "Routinen", "Zeitplanung" -> showCenter()
+                "Einstellungen" -> showPanel("Einstellungen", settingsPanel)
+                "Verlauf" -> {
+                    val entries = WorkflowResultStore.history(this, "").asReversed()
+                    val list = AlertDialog.Builder(this).setTitle("Auftragsverlauf")
+                    if (entries.isEmpty()) list.setMessage("Noch keine Aufträge ausgeführt")
+                    else list.setItems(entries.map { it.optString("request") }.toTypedArray()) { _, i ->
+                        AlertDialog.Builder(this).setTitle("Auftragsergebnis")
+                            .setMessage(WorkflowResultStore.detail(entries[i])).setPositiveButton("Schließen", null).show()
+                    }
+                    list.setNegativeButton("Zurück", null).show()
+                }
+                "Fehlerzentrale" -> showWorkflowErrors()
+            }
+        }.setNegativeButton("Zurück", null).show()
+    }
+
     private fun learningMenu() {
         val options = arrayOf("Symbol erklären und lernen", "Ablauf vormachen und lernen", "Gelernte Symbole", "Gespeicherten Ablauf laden", "Gespeicherten Ablauf löschen", "Gespeicherten Ablauf per Sprache starten", "Schritte prüfen / ergänzen", "Bekannte DEGIRO-Funktionen", "DEGIRO-Anleitung und letzte Ansicht")
         AlertDialog.Builder(this).setTitle("Bob etwas beibringen").setItems(options) { _, which ->
@@ -356,6 +400,11 @@ class WorkflowActivity : Activity() {
                     (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(goal,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
                 }
             }
+            card.addView(Button(this).apply {
+                text = "Als Ablauf speichern / ergänzen"; isAllCaps = false
+                isEnabled = historyPlan(entry) != null
+                setOnClickListener { offerHistorySave(entry) }
+            })
             history.addView(card)
         }
     }
@@ -363,6 +412,7 @@ class WorkflowActivity : Activity() {
         super.onResume()
         if (::output.isInitialized) {
             WorkflowService.endDemonstration(); refresh()
+            updateRoutineResult()
             showRecordedDemonstration(false)
         }
     }
@@ -474,7 +524,8 @@ class WorkflowActivity : Activity() {
         val cloud = autoPrefs.getBoolean("cloud:" + WorkflowAiPolicy.CONSENT + ":" + app, false)
         beginAfterDegiroLogin(intent) { service.beginAutomatic(app, task, cloud) }
     }
-    private fun ownerOverride() {
+    private fun ownerOverride(preserveRoutine: Boolean = false) {
+        if (!preserveRoutine) routineRun = null
         expectedPrompt?.dismiss(); expectedPrompt = null
         aiGeneration++; imageGeneration++; aiBusy = false
         cancelFiles()
@@ -500,8 +551,100 @@ class WorkflowActivity : Activity() {
         if (plan == null) status.text = "Auftrag noch nicht ausführbar. Bitte jede Zeile nach dem Beispiel formulieren; keine Teil-Ausführung."
         return plan
     }
-    private fun save() {
-        if (valid() == null) return
+    private fun historyPlan(entry: JSONObject): List<WorkflowStep>? =
+        WorkflowNamedActions.verifiedPlan(selectedApp, entry.optString("app"), entry.optBoolean("success"),
+            entry.optInt("confirmed"), entry.optInt("total"), entry.optString("commands"),
+            WorkflowOwnerSettings.load(this).maxSteps)
+
+    private fun offerHistorySave(entry: JSONObject) {
+        val steps = historyPlan(entry) ?: run { status.text = "Nur vollständig bestätigte Aufträge übernehmen"; return }
+        val app = selectedApp
+        AlertDialog.Builder(this).setTitle("Erfolgreichen Auftrag übernehmen")
+            .setItems(arrayOf("Als neuen Ablauf speichern", "An vorhandenen Ablauf anhängen")) { _, choice ->
+                if (selectedApp != app) return@setItems
+                if (choice == 0) {
+                    ownerOverride(); clearAttachment(); revisionBase = null
+                    commands.setText(WorkflowAiPolicy.commands(steps))
+                    name.setText(""); goal.setText("")
+                    showPanel("Neuen Ablauf benennen und speichern", detailsPanel)
+                } else {
+                    val keys = saved.all.keys.sorted().filter { key ->
+                        runCatching {
+                            val d = JSONObject(saved.getString(key, "")!!)
+                            d.optInt("version") == 1 && d.optString("app") == app &&
+                                WorkflowNamedActions.append(app, d.optString("app"), d.optString("commands"), steps,
+                                    WorkflowOwnerSettings.load(this).maxSteps) != null
+                        }.getOrDefault(false)
+                    }
+                    if (keys.isEmpty()) { status.text = "Kein passender Ablauf derselben App innerhalb der Schrittgrenze"; return@setItems }
+                    AlertDialog.Builder(this).setTitle("Ablauf zum Ergänzen wählen")
+                        .setItems(keys.toTypedArray()) { _, i ->
+                            if (selectedApp != app) return@setItems
+                            val combined = runCatching {
+                                val d = JSONObject(saved.getString(keys[i], "")!!)
+                                if (d.optInt("version") != 1) null else
+                                    WorkflowNamedActions.append(app, d.optString("app"), d.optString("commands"), steps,
+                                        WorkflowOwnerSettings.load(this).maxSteps)
+                            }.getOrNull()
+                            if (combined == null) status.text = "Ablauf inzwischen ungültig; nichts geändert"
+                            else {
+                                ownerOverride()
+                                if (loadSaved(keys[i])) {
+                                    commands.setText(combined)
+                                    status.text = "Zusammengefügter Entwurf · prüfen und ausdrücklich speichern oder testen"
+                                }
+                            }
+                        }.setNegativeButton("Abbrechen", null).show()
+                }
+            }.setNegativeButton("Abbrechen", null).show()
+    }
+
+    private fun handleLibraryRequest(text: String): Boolean {
+        WorkflowNamedActions.insertionName(text)?.let { target ->
+            val key = WorkflowNamedActions.matches(saved.all.keys, target).singleOrNull()
+            val entry = WorkflowResultStore.history(this, selectedApp).lastOrNull()
+            val steps = entry?.let(::historyPlan)
+            if (key == null || steps == null || steps.size != 1) {
+                status.text = "Eindeutigen Ablaufnamen und einen zuletzt bestätigten Einzelschritt wählen"
+            } else chooseScreenshotInsertion(selectedApp, steps, attachmentGeneration, text, key)
+            return true
+        }
+        val request = WorkflowNamedActions.request(text) ?: run {
+            val simple = Regex("(?iu)^starte (?:die |den |das )?(.+)$").matchEntire(text.trim()) ?: return false
+            val candidate = simple.groupValues[1]
+            if (WorkflowNamedActions.matches(saved.all.keys + WorkflowRoutines.keys(this), candidate).isEmpty()) return false
+            WorkflowNamedActions.Request(false, candidate)
+        }
+        if (!WorkflowNamedActions.validName(request.name)) {
+            status.text = "Bitte einen eindeutigen Ablaufnamen mit 1–60 Zeichen nennen"; return true
+        }
+        val matches = WorkflowNamedActions.matches(saved.all.keys, request.name)
+        val routines = if (request.save) emptyList() else WorkflowNamedActions.matches(WorkflowRoutines.keys(this), request.name)
+        if (matches.size + routines.size > 1) { status.text = "Ablaufname mehrdeutig · gespeicherte Abläufe öffnen"; return true }
+        if (routines.size == 1) {
+            val key = routines.single()
+            val stages = WorkflowRoutines.load(this, key)
+            if (stages != null) startRoutine(key, stages) else status.text = "Gespeicherte Routine ungültig"
+            return true
+        }
+        if (request.save) {
+            val entry = WorkflowResultStore.history(this, selectedApp).lastOrNull()
+            val steps = entry?.let { historyPlan(it) }
+            if (steps == null) { status.text = "Letzter Auftrag dieser App nicht vollständig bestätigt · nichts gespeichert"; return true }
+            clearAttachment(); revisionBase = null
+            commands.setText(WorkflowAiPolicy.commands(steps))
+            name.setText(matches.singleOrNull() ?: request.name)
+            save(entry)
+        } else {
+            val key = matches.singleOrNull()
+            if (key == null) status.text = "Kein gespeicherter Ablauf mit diesem Namen"
+            else if (loadSaved(key)) launch(false, false, "Starte Ablauf $key", true)
+        }
+        return true
+    }
+
+    private fun save(evidence: JSONObject? = null) {
+        val plan = valid() ?: return
         val key = name.text.toString().trim()
         if (key.length !in 1..60 || key.any { it.isISOControl() }) { status.text = "Bitte einen kurzen Auftragsnamen angeben"; return }
         if (saved.all.size >= WorkflowOwnerSettings.load(this).maxSavedWorkflows && !saved.contains(key)) {
@@ -509,18 +652,299 @@ class WorkflowActivity : Activity() {
         }
         fun write() {
             val data = JSONObject().put("version", 1).put("app", selectedApp).put("commands", commands.text.toString())
-            if (saved.edit().putString(key, data.toString()).commit()) status.text = "Auftrag lokal gespeichert: $key" else status.text = "Speichern fehlgeschlagen"
+            if (evidence != null && historyPlan(evidence) == plan && LocalWorkflow.parse(commands.text.toString(), WorkflowOwnerSettings.load(this).maxSteps) == plan) {
+                data.put("verifiedAt",evidence.optLong("at")).put("goal",evidence.optString("request"))
+            }
+            if (WorkflowLibrary.save(this, key, data)) status.text = "Auftrag lokal gespeichert: $key" else status.text = "Speichern fehlgeschlagen"
         }
         if (saved.contains(key)) AlertDialog.Builder(this).setTitle("Auftrag ersetzen?").setMessage(key)
             .setPositiveButton("Ersetzen") { _, _ -> write() }.setNegativeButton("Abbrechen", null).show() else write()
     }
+    private fun savedRecord(key: String): JSONObject? = runCatching {
+        val d = JSONObject(saved.getString(key, null) ?: return null)
+        require(d.optInt("version") == 1 && LocalWorkflow.allowedApp(d.getString("app")))
+        require(LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(this).maxSteps) != null)
+        d
+    }.getOrNull()
+
+    private fun showLibrary() {
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20,8,20,8) }
+        val query = EditText(this).apply { hint = "Name oder App suchen"; setSingleLine() }
+        layout.addView(query)
+        val count = TextView(this).apply { textSize = 16f }
+        layout.addView(count)
+        val list = ListView(this)
+        layout.addView(list)
+        val labels = mutableMapOf<String,String>()
+        val rows = saved.all.keys.sorted().map { key ->
+            val record = savedRecord(key)
+            val app = record?.optString("app").orEmpty()
+            val label = labels.getOrPut(app) { if (app.isEmpty()) "" else appName(app) }
+            val state = when {
+                record == null -> "Ungültig / über Schrittgrenze"
+                record.optLong("verifiedAt") > 0 -> "Erfolgreich geprüft"
+                else -> "Entwurf / erneut prüfen"
+            }
+            Triple(key, label, state)
+        }
+        var dialog: AlertDialog? = null
+        fun render() {
+            val filter = query.text.toString().trim()
+            val visible = rows.filter { it.first.contains(filter, true) || it.second.contains(filter, true) }
+            count.text = "${visible.size} von ${rows.size} Abläufen"
+            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                visible.map { (key, label, state) -> "$key\n$label · $state" })
+            list.setOnItemClickListener { _, _, position, _ ->
+                val key = visible[position].first
+                if (savedRecord(key) != null) { dialog?.dismiss(); showLibraryItem(key) }
+                else count.text = "Ablauf ungültig oder über der eingestellten Schrittgrenze"
+            }
+        }
+        query.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        render()
+        dialog = AlertDialog.Builder(this).setTitle("Arbeitsabläufe").setView(layout)
+            .setNegativeButton("Zurück",null).setNeutralButton("Verwalten / löschen") { _, _ -> chooseSaved(true) }.create()
+        dialog?.show()
+    }
+
+    private fun showLibraryItem(key: String) {
+        val d = savedRecord(key) ?: return
+        val plan = LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(this).maxSteps) ?: return
+        val options = mutableListOf("Starten", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
+        if (d.has("lastVerified")) options.add("Geprüfte Version wiederherstellen")
+        AlertDialog.Builder(this).setTitle(key).setItems(options.toTypedArray()) { _, i ->
+            when (i) {
+                0 -> if (loadSaved(key)) launch(false,false,"Starte Ablauf $key",true)
+                1 -> {
+                    val fields = plan.indices.filter { plan[it].action == WorkflowAction.WRITE }
+                    if (fields.isEmpty()) { status.text = "Dieser Ablauf hat keine variablen Eingabefelder"; return@setItems }
+                    val fingerprint = WorkflowCenterPolicy.fingerprint(d.getString("app"),d.getString("commands"))
+                    AlertDialog.Builder(this).setTitle("Eingabefeld auswählen")
+                        .setItems(fields.map { plan[it].target }.toTypedArray()) { _, field ->
+                            val index = fields[field]
+                            val value = EditText(this).apply { setSingleLine(); setText(plan[index].value); selectAll() }
+                            val edit = AlertDialog.Builder(this).setTitle("Neuer Eingabewert").setView(value)
+                                .setPositiveButton("Starten",null).setNegativeButton("Abbrechen",null).create()
+                            edit.setOnShowListener {
+                                edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                                    val current = savedRecord(key)
+                                    val changed = WorkflowCenterPolicy.replaceValue(plan,index,value.text.toString(),WorkflowOwnerSettings.load(this).maxSteps)
+                                    if (changed == null || current == null ||
+                                        WorkflowCenterPolicy.fingerprint(current.getString("app"),current.getString("commands")) != fingerprint) {
+                                        value.error = "Wert oder gespeicherter Ablauf ungültig"; return@setOnClickListener
+                                    }
+                                    edit.dismiss()
+                                    if (loadSaved(key)) {
+                                        commands.setText(WorkflowAiPolicy.commands(changed))
+                                        launch(false,false,"Ablauf $key mit neuem Eingabewert",true)
+                                    }
+                                }
+                            }
+                            edit.show()
+                        }.setNegativeButton("Abbrechen",null).show()
+                }
+                2 -> { loadSaved(key) }
+                3 -> remindWorkflow(key)
+                4 -> status.text = if (WorkflowReminders.remove(this,key)) "Erinnerung entfernt" else "Entfernen fehlgeschlagen"
+                5 -> AlertDialog.Builder(this).setTitle("Geprüfte Version wiederherstellen?")
+                    .setMessage(d.getJSONObject("lastVerified").getString("commands"))
+                    .setPositiveButton("Wiederherstellen") { _, _ ->
+                        status.text = if (WorkflowLibrary.restore(this, key, d.toString())) "Geprüfte Version wiederhergestellt"
+                            else "Ablauf geändert oder inzwischen ungültig"
+                    }.setNegativeButton("Zurück", null).show()
+            }
+        }.setNegativeButton("Zurück",null).show()
+    }
+
+    private fun remindWorkflow(key: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 708)
+            status.text = "Benachrichtigungen erlauben und Zeitplan erneut wählen"; return
+        }
+        if (getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() != true) {
+            status.text = "Benachrichtigungen in Android erlauben"; return
+        }
+        val old = WorkflowReminders.time(this,key)?.split(':')
+        android.app.TimePickerDialog(this,{ _, h, m ->
+            val days = java.time.DayOfWeek.values()
+            val selected = BooleanArray(days.size) { WorkflowReminders.days(this, key).contains(days[it].value.toString()) }
+            val dialog = AlertDialog.Builder(this).setTitle("An welchen Tagen erinnern?")
+                .setMultiChoiceItems(days.map { it.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.GERMAN) }
+                    .toTypedArray(), selected) { _, index, checked -> selected[index] = checked }
+                .setPositiveButton("Speichern", null).setNegativeButton("Zurück", null).create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val mask = days.filter { selected[it.ordinal] }.joinToString("") { it.value.toString() }
+                    if (mask.isEmpty()) { dialog.setTitle("Mindestens einen Tag auswählen"); return@setOnClickListener }
+                    status.text = if (savedRecord(key) != null && WorkflowReminders.save(this,key,h,m,mask))
+                        "Erinnerung gespeichert · Android kann sie verzögern" else "Erinnerung nicht gespeichert"
+                    dialog.dismiss()
+                }
+            }
+            dialog.show()
+        },old?.getOrNull(0)?.toIntOrNull() ?: 8,old?.getOrNull(1)?.toIntOrNull() ?: 0,true).show()
+    }
+
+    private fun showCenter() {
+        updateRoutineResult()
+        val active = routineRun
+        val choices = mutableListOf("Neue Routine erstellen", "Gespeicherte Routinen", "Zeitplan anzeigen", "Zeitplan hinzufügen")
+        if (active != null) choices.add(0,"Aktive Routine · ${active.name} · ${active.index}/${active.stages.size}")
+        AlertDialog.Builder(this).setTitle("Routinen und Zeitplan").setItems(choices.toTypedArray()) { _, i ->
+            when (choices[i]) {
+                "Neue Routine erstellen" -> buildRoutine(mutableListOf())
+                "Gespeicherte Routinen" -> chooseRoutine()
+                "Zeitplan anzeigen" -> showSchedules()
+                "Zeitplan hinzufügen" -> {
+                    val keys = saved.all.keys.sorted().filter { savedRecord(it) != null }
+                    if (keys.isEmpty()) status.text = "Zuerst einen Ablauf speichern"
+                    else AlertDialog.Builder(this).setTitle("Ablauf für Erinnerung").setItems(keys.toTypedArray()) { _, k -> remindWorkflow(keys[k]) }.setNegativeButton("Zurück",null).show()
+                }
+                else -> showRoutineProgress()
+            }
+        }.setNegativeButton("Zurück",null).show()
+    }
+
+    private fun showSchedules() {
+        val keys = WorkflowReminders.all(this)
+        if (keys.isEmpty()) { status.text = "Keine Erinnerungen eingerichtet"; return }
+        AlertDialog.Builder(this).setTitle("Geplante Erinnerungen")
+            .setItems(keys.map { "${WorkflowReminders.time(this,it)} · ${WorkflowReminders.dayLabel(this,it)} · $it" }.toTypedArray()) { _, i ->
+                AlertDialog.Builder(this).setTitle(keys[i]).setItems(arrayOf("Uhrzeit ändern","Entfernen","Ablauf öffnen")) { _, a ->
+                    when(a) { 0 -> remindWorkflow(keys[i]); 1 -> { WorkflowReminders.remove(this,keys[i]); showSchedules() }; 2 -> showLibraryItem(keys[i]) }
+                }.setNegativeButton("Zurück",null).show()
+            }.setNegativeButton("Zurück",null).show()
+    }
+
+    private fun buildRoutine(stages: MutableList<WorkflowRoutines.Stage>) {
+        val keys = saved.all.keys.sorted().filter { savedRecord(it) != null }
+        if (keys.isEmpty()) { status.text = "Zuerst Abläufe speichern"; return }
+        val options = if (stages.size < 12) keys else emptyList()
+        val builder = AlertDialog.Builder(this).setTitle("Routine · ${stages.size} Abschnitte")
+            .setItems(options.map { "$it · " + appName(savedRecord(it)?.optString("app").orEmpty()) }.toTypedArray()) { _, i ->
+                val d = savedRecord(options[i]) ?: return@setItems
+                stages.add(WorkflowRoutines.Stage(options[i],WorkflowCenterPolicy.fingerprint(d.getString("app"),d.getString("commands"))))
+                buildRoutine(stages)
+            }.setNegativeButton("Abbrechen",null)
+        if (stages.isNotEmpty()) builder.setNeutralButton("Letzten entfernen") { _, _ -> stages.removeAt(stages.lastIndex); buildRoutine(stages) }
+        if (stages.size >= 2) builder.setPositiveButton("Routine speichern") { _, _ ->
+            val title = EditText(this).apply { hint = "Name der Routine"; setSingleLine() }
+            AlertDialog.Builder(this).setTitle(stages.joinToString(" → ") { it.key }).setView(title)
+                .setPositiveButton("Speichern") { _, _ ->
+                    status.text = if (WorkflowRoutines.save(this,title.text.toString().trim(),stages)) "Routine lokal gespeichert" else "Routine nicht gespeichert · Name oder Speichergrenze prüfen"
+                }.setNegativeButton("Abbrechen",null).show()
+        }
+        builder.show()
+    }
+
+    private fun chooseRoutine() {
+        val keys = WorkflowRoutines.keys(this)
+        if (keys.isEmpty()) { status.text = "Noch keine Routinen"; return }
+        AlertDialog.Builder(this).setTitle("Gespeicherte Routinen").setItems(keys.toTypedArray()) { _, i ->
+            val key = keys[i]; val stages = WorkflowRoutines.load(this,key) ?: return@setItems
+            AlertDialog.Builder(this).setTitle(key).setMessage(stages.mapIndexed { n,s -> "${n+1}. ${s.key}" }.joinToString("\n"))
+                .setPositiveButton("Routine starten") { _, _ -> startRoutine(key,stages) }
+                .setNeutralButton("Löschen") { _, _ -> AlertDialog.Builder(this).setTitle("Routine löschen?").setPositiveButton("Löschen") { _, _ -> WorkflowRoutines.delete(this,key) }.setNegativeButton("Abbrechen",null).show() }
+                .setNegativeButton("Zurück",null).show()
+        }.setNegativeButton("Zurück",null).show()
+    }
+
+    private fun startRoutine(key: String, stages: List<WorkflowRoutines.Stage>) {
+        val resolved = stages.mapNotNull { stage ->
+            val d = savedRecord(stage.key) ?: return@mapNotNull null
+            val app = d.getString("app"); val raw = d.getString("commands")
+            if (WorkflowCenterPolicy.fingerprint(app,raw) != stage.fingerprint) return@mapNotNull null
+            val plan = LocalWorkflow.parse(raw,WorkflowOwnerSettings.load(this).maxSteps) ?: return@mapNotNull null
+            WorkflowService.ObservationStage(app,plan)
+        }
+        if (resolved.size != stages.size) { status.text = "Routine geändert · bitte neu zusammenstellen"; return }
+        ownerOverride()
+        if (resolved.all { WorkflowCenterPolicy.automaticStage(it.app,it.steps) } &&
+            resolved.sumOf { it.steps.size } <= WorkflowOwnerSettings.load(this).maxSteps) {
+            val service = WorkflowService.instance
+            status.text = if (service != null && service.beginObservationRoutine(resolved))
+                "Automatische Beobachtungsroutine gestartet" else "Routine nicht gestartet · Bedienungshilfe und Entsperrung prüfen"
+        } else {
+            routineRun = RoutineRun(key,stages)
+            showRoutineProgress()
+        }
+    }
+
+    private fun updateRoutineResult() {
+        val run = routineRun ?: return
+        if (run.pending.isBlank()) return
+        val result = WorkflowResultStore.history(this,"").lastOrNull { it.optString("request") == run.pending } ?: return
+        val stage = run.stages.getOrNull(run.index) ?: return
+        val app = savedRecord(stage.key)?.optString("app")
+        if (app == result.optString("app") && WorkflowCenterPolicy.complete(run.pending,result.optString("request"),
+                result.optBoolean("success"),result.optInt("confirmed"),result.optInt("total"))) {
+            run.index++; run.pending = ""
+            status.text = if (run.index == run.stages.size) "Routine abgeschlossen" else "Abschnitt bestätigt · nächsten Abschnitt in Routinen starten"
+        } else {
+            run.pending = ""; run.error = "Abschnitt nicht bestätigt. Routine angehalten."
+            status.text = run.error
+        }
+    }
+
+    private fun showRoutineProgress() {
+        updateRoutineResult()
+        val run = routineRun ?: return
+        val stage = run.stages.getOrNull(run.index)
+        val text = run.stages.mapIndexed { i,s -> (if (i < run.index) "✓ " else if (i == run.index) "→ " else "○ ") + s.key }.joinToString("\n")
+        val dialog = AlertDialog.Builder(this).setTitle(run.name)
+            .setMessage(text + "\n\n" + when {
+                run.error.isNotBlank() -> run.error
+                stage == null -> "Routine abgeschlossen"
+                run.pending.isNotBlank() -> "Abschnitt läuft oder Ergebnis fehlt. Kein automatischer Wiederholungsstart."
+                else -> "Nächster Abschnitt: ${stage.key}. Jeder Abschnitt startet nur auf deinen Tipp."
+            }).setNegativeButton("Zurück",null).setNeutralButton("STOPP") { _, _ -> ownerOverride(); refresh() }
+        if (stage != null && run.pending.isBlank() && run.error.isBlank()) dialog.setPositiveButton("Abschnitt starten") { _, _ ->
+            val d = savedRecord(stage.key)
+            if (d == null || WorkflowCenterPolicy.fingerprint(d.getString("app"),d.getString("commands")) != stage.fingerprint) {
+                run.error = "Ablauf geändert oder gelöscht. Routine neu zusammenstellen."; status.text = run.error; return@setPositiveButton
+            }
+            if (loadSaved(stage.key)) {
+                run.pending = "Routine " + java.util.UUID.randomUUID().toString()
+                launch(false,false,run.pending,true,true)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showWorkflowErrors() {
+        val audit = WorkflowLibrary.audit(this)
+        val failures = WorkflowResultStore.history(this,"").filter { !it.optBoolean("success") }.asReversed()
+        val event = WorkflowHealth.diagnostic(this)
+        val headline = event?.let { e ->
+            val code = e.optString("reason")
+            "Letzter technischer Status: " + e.optString("state") + " · $code\n" + WorkflowCenterPolicy.suggestion(code)
+        } ?: "Noch keine technische Diagnose"
+        val overview = "$headline\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
+        if (failures.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview).setPositiveButton("OK",null).show(); return
+        }
+        AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
+            .setItems((listOf(overview) + failures.map { appName(it.optString("app")) + " · " + WorkflowFailure.code(it.optString("reason")) }).toTypedArray()) { _, i ->
+                if (i == 0) return@setItems
+                val e = failures[i-1]
+                AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
+                    .setMessage(WorkflowResultStore.detail(e) + "\n\n" + WorkflowCenterPolicy.suggestion(WorkflowFailure.code(e.optString("reason"))))
+                    .setPositiveButton("Schließen",null).show()
+            }.setNegativeButton("Zurück",null).show()
+    }
+
     private fun chooseSaved(delete: Boolean) {
         val keys = saved.all.keys.sorted()
         if (keys.isEmpty()) { status.text = "Noch keine gespeicherten Aufträge"; return }
         AlertDialog.Builder(this).setTitle(if (delete) "Auftrag löschen" else "Auftrag laden").setItems(keys.toTypedArray()) { _, i ->
             val key = keys[i]
             if (delete) AlertDialog.Builder(this).setTitle("Diesen Auftrag löschen?").setMessage(key)
-                .setPositiveButton("Löschen") { _, _ -> saved.edit().remove(key).apply(); status.text = "Auftrag gelöscht" }.setNegativeButton("Abbrechen", null).show()
+                .setPositiveButton("Löschen") { _, _ -> saved.edit().remove(key).apply(); WorkflowReminders.remove(this,key); status.text = "Auftrag gelöscht" }.setNegativeButton("Abbrechen", null).show()
             else loadSaved(key)
         }.setNegativeButton("Abbrechen", null).show()
     }
@@ -533,9 +957,9 @@ class WorkflowActivity : Activity() {
         commands.setText(data.getString("commands")); goal.setText(data.optString("goal")); name.setText(key); status.text = "Geladen · noch nicht gestartet"; showPanel("Gespeicherten Ablauf prüfen",detailsPanel)
         true
     }.getOrElse { status.text = "Gespeicherter Auftrag ungültig; keine Ausführung"; false }
-    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false) {
+    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false) {
         panelDialog?.dismiss()
-        ownerOverride()
+        ownerOverride(preserveRoutine)
         if (!observe && PhoneTaskPlanParser.isStop(commands.text.toString())) { refresh(); return }
         val plan = if (observe) null else valid() ?: return
         if (!LocalWorkflow.allowedApp(selectedApp)) { status.text = "Bitte zuerst eine App wählen"; return }
@@ -544,7 +968,7 @@ class WorkflowActivity : Activity() {
         stopProductReader()
         val app = selectedApp; val title = name.text.toString()
         beginAfterDegiroLogin(intent) {
-            if (plan != null) service.beginReplay(app,plan,displayRequest)
+            if (plan != null) service.beginReplay(app,plan,displayRequest,title)
             else service.begin(app, plan, screenshot, plan?.let { WorkflowAiPolicy.commands(it) }.orEmpty(), title, displayRequest)
         }
     }
@@ -796,7 +1220,7 @@ class WorkflowActivity : Activity() {
                         .filter { label -> WorkflowComposer.validText(label) }.distinct().take(80)
                     attachmentBusy = false
                     attachmentStatus.text = if (attachmentLabels.isEmpty()) "Keine Beschriftungen erkannt · anderes Bild anhängen oder entfernen"
-                        else "Screenshot angehängt · ${attachmentLabels.size} Beschriftungen lokal erkannt · Text ergänzen und senden"
+                        else "Screenshot gelesen · Bedienung beschreiben und Senden: starten, speichern oder integrieren"
                     return@addOnSuccessListener
                 }
                 output.text = "Screenshot-Text (OCR, ungeprüft):\n${it.text.take(20_000)}"
@@ -859,7 +1283,7 @@ class WorkflowActivity : Activity() {
                     }
                     if (valid() == null) return
                     val data = JSONObject().put("version",1).put("app",app).put("commands",commands.text.toString())
-                    if (!saved.edit().putString(key,data.toString()).commit()) { title.error = "Speichern fehlgeschlagen"; return }
+                    if (!WorkflowLibrary.save(this, key, data)) { title.error = "Speichern fehlgeschlagen"; return }
                     name.setText(key); WorkflowDraftStore.clear(this); shownDemonstration = null; dialog.dismiss()
                     status.text = "Gespeichert: $key · noch nicht erfolgreich getestet"
                     if (start) launch(false,false,key,true)
@@ -1016,6 +1440,8 @@ class WorkflowActivity : Activity() {
         ownerOverride()
         if (PhoneTaskPlanParser.isStop(text)) { refresh(); return }
         if (text.isBlank()) { status.text = "Was soll Bob mit dem Screenshot tun? Bitte einen Auftrag eingeben."; return }
+        if (attachmentUri != null) { prepareScreenshotInstruction(text); return }
+        if (handleLibraryRequest(text)) return
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             DegiroGoal.productIsin(text)?.let { isin ->
                 startActivity(Intent(this, ProductReadActivity::class.java)
@@ -1062,10 +1488,16 @@ class WorkflowActivity : Activity() {
         WorkflowSymbols.plan(this, selectedApp, text)?.let {
             commands.setText(WorkflowAiPolicy.commands(it)); launch(false, false, text); return
         }
-        if (attachmentUri == null) { startAutomatic(); return }
+        startAutomatic()
+    }
+
+    private fun prepareScreenshotInstruction(text: String) {
         if (attachmentBusy) { status.text = "Screenshot wird noch gelesen. Danach erneut senden."; return }
-        if (attachmentLabels.isEmpty()) { status.text = "Screenshot nicht lesbar. Bitte ersetzen oder entfernen."; return }
         if (!LocalWorkflow.allowedApp(selectedApp)) { status.text = "Bitte zuerst eine App auswählen"; return }
+        WorkflowSymbols.plan(this, selectedApp, text)?.let {
+            offerScreenshotPlan(WorkflowAiPolicy.commands(it), selectedApp, text); return
+        }
+        if (attachmentLabels.isEmpty()) { status.text = "Keine lesbare Beschriftung. Symbol unter Bob etwas beibringen lernen oder anderes Bild wählen."; return }
         val labels = attachmentLabels.toList()
         val app = selectedApp
         val token = imageGeneration
@@ -1080,20 +1512,95 @@ class WorkflowActivity : Activity() {
                     expectedPrompt = WorkflowExpectedResultDialog(this, clickTarget, labels,
                         current = { token == imageGeneration && attachmentToken == attachmentGeneration && app == selectedApp && text == goal.text.toString().trim() && !isDestroyed },
                         pickImage = { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 107) },
-                        submit = { command -> commands.setText(command); launch(false, false, text) })
+                        submit = { command -> if (token == imageGeneration && attachmentToken == attachmentGeneration && app == selectedApp) offerScreenshotPlan(command, app, text) })
                     expectedPrompt!!.show(); return
                 }
                 status.text = "Bitte Ziel und Aktion beschreiben, z. B. Schreibe Silber in Suchfeld. Beim Tippen auch den erwarteten Ergebnistext angeben."
                 return
             }
-            commands.setText(resolved)
-            launch(false, false, text)
+            offerScreenshotPlan(resolved, app, text)
         }
         val resolved = WorkflowMessage.resolve(text, labels)
         if (resolved != null) submit(null)
         else if (WorkflowMessage.needsTarget(text)) askScreenshotTarget(labels) { submit(it) }
         else submit(null)
     }
+    /** Screenshot content supplies labels only; saving never starts an action. */
+    private fun offerScreenshotPlan(raw: String, app: String, request: String) {
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val plan = LocalWorkflow.parse(raw,limit)
+        if (app != selectedApp || plan == null) { status.text = "Schritt nicht eindeutig oder nicht zulässig"; return }
+        val canonical = WorkflowAiPolicy.commands(plan)
+        val token = attachmentGeneration
+        fun current() = !isDestroyed && selectedApp == app && attachmentGeneration == token &&
+            goal.text.toString().trim() == request
+        val dialog = AlertDialog.Builder(this).setTitle("Aus Screenshot gelernt · noch nicht getestet")
+            .setMessage(canonical)
+            .setPositiveButton("Jetzt ausführen") { _, _ ->
+                if (current()) { commands.setText(canonical); launch(false,false,request,true) }
+            }.setNeutralButton("Neu speichern") { _, _ ->
+                if (current()) {
+                    commands.setText(canonical); name.setText(""); clearAttachment(); revisionBase = null
+                    showPanel("Screenshot-Ablauf benennen und speichern",detailsPanel)
+                }
+            }.setNegativeButton("Einfügen") { _, _ ->
+                if (current()) chooseScreenshotInsertion(app,plan,token,request)
+            }.show()
+        for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE)) {
+            dialog.getButton(which).isAllCaps = false
+        }
+    }
+
+    private fun chooseScreenshotInsertion(app: String, addition: List<WorkflowStep>, token: Int, request: String, namedKey: String? = null) {
+        fun current() = !isDestroyed && app == selectedApp && token == attachmentGeneration &&
+            goal.text.toString().trim() == request
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val keys = saved.all.keys.sorted().filter { key ->
+            val d = savedRecord(key)
+            d != null && WorkflowNamedActions.insert(app,d.optString("app"),d.optString("commands"),addition,0,limit) != null
+        }
+        if (keys.isEmpty()) {
+            status.text = "Kein passender Ablauf derselben App mit freien Schritten"; return
+        }
+        fun choosePosition(key: String) {
+            if (!current()) return
+            val snapshot = saved.getString(key,null) ?: return
+            val d = savedRecord(key) ?: return
+            val original = LocalWorkflow.parse(d.optString("commands"),limit) ?: return
+            val positions = listOf("Ganz am Anfang") + original.mapIndexed { n, step ->
+                "Nach Schritt " + (n + 1) + " · " + step.target
+            }
+            AlertDialog.Builder(this).setTitle("An welcher Stelle einfügen?").setItems(positions.toTypedArray()) { _, at ->
+                if (!current() || saved.getString(key,null) != snapshot) {
+                    status.text = "Ablauf oder Screenshot geändert · nichts gespeichert"; return@setItems
+                }
+                val combined = WorkflowNamedActions.insert(app,d.optString("app"),d.optString("commands"),addition,at,
+                    WorkflowOwnerSettings.load(this).maxSteps)
+                if (combined == null) { status.text = "Schrittgrenze oder Prüfung fehlgeschlagen"; return@setItems }
+                val review = AlertDialog.Builder(this).setTitle("Erweiterten Ablauf prüfen")
+                    .setMessage(combined + "\n\nSpeichern ersetzt die Vorlage als ungetesteten Entwurf. Es wird nichts ausgeführt.")
+                    .setPositiveButton("Speichern") { _, _ ->
+                        if (!current() || saved.getString(key,null) != snapshot ||
+                            LocalWorkflow.parse(combined,WorkflowOwnerSettings.load(this).maxSteps) == null) {
+                            status.text = "Ablauf inzwischen verändert · nichts gespeichert"; return@setPositiveButton
+                        }
+                        val data = JSONObject().put("version",1).put("app",app).put("commands",combined)
+                        if (WorkflowLibrary.save(this, key, data)) {
+                            clearAttachment(); revisionBase = null; goal.setText("")
+                            commands.setText(combined); name.setText(key)
+                            status.text = "Ablauf erweitert · als Entwurf gespeichert · vor Nutzung testen"
+                        } else status.text = "Speichern fehlgeschlagen"
+                    }.setNegativeButton("Abbrechen",null).create()
+                review.show()
+            }.setNegativeButton("Abbrechen",null).show()
+        }
+        if (namedKey != null) {
+            if (namedKey in keys) choosePosition(namedKey) else status.text = "App oder Schrittgrenze passt nicht"
+        } else AlertDialog.Builder(this).setTitle("Vorhandenen Ablauf auswählen").setItems(keys.toTypedArray()) { _, i ->
+            choosePosition(keys[i])
+        }.setNegativeButton("Abbrechen",null).show()
+    }
+
     override fun onSaveInstanceState(out: Bundle) {
         out.putString("draftGoal", goal.text.toString())
         out.putString("draftCommands", commands.text.toString())

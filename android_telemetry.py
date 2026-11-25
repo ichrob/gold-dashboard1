@@ -183,7 +183,7 @@ def validate_workflow(value, now):
         raise ValueError('Invalid workflow reason')
     if value['state'] not in ('STARTED', 'SUCCEEDED', 'STOPPED') or value['source'] not in ('NONE', 'LOCAL', 'CACHE', 'AI'):
         raise ValueError('Invalid workflow state')
-    if type(value['confirmed']) is not int or type(value['total']) is not int or not 0 <= value['confirmed'] <= value['total'] <= 12:
+    if type(value['confirmed']) is not int or type(value['total']) is not int or not 0 <= value['confirmed'] <= value['total'] <= 48:
         raise ValueError('Invalid workflow counts')
     if value['state'] == 'SUCCEEDED' and (value['total'] == 0 or value['confirmed'] != value['total']):
         raise ValueError('Unconfirmed workflow success')
@@ -260,7 +260,7 @@ def validate_report(value, now=None):
             raise ValueError('Invalid form test observation')
         if 'trace' in event:
             trace=event['trace']
-            allowed=codes+'TREE_NODE_LIMIT TREE_DEPTH_LIMIT TREE_CHILD_LIMIT TREE_CHANGED TREE_LOADING BUY_TOUCH_COMPLETED BUY_TOUCH_CANCELLED PREVIEW_TOUCH_COMPLETED PREVIEW_TOUCH_CANCELLED TYPE_LABEL_MISSING PLACE_LABEL_MISSING QUANTITY_LABEL_MISSING TABS_FOUND FORM_LABELS_MISSING BUY_TAB_MISSING BUY_TAB_AMBIGUOUS SELL_TAB_MISSING SELL_TAB_AMBIGUOUS TAB_GEOMETRY_INVALID SELL_SELECTED PROOF_STALE_OR_CHANGED IMAGE_API_UNAVAILABLE IMAGE_RATE_LIMIT IMAGE_SECURE_WINDOW IMAGE_INVALID_WINDOW IMAGE_REQUEST_FAILED IMAGE_BUFFER_FAILED IMAGE_SIZE_MISMATCH TABS_OUTSIDE_IMAGE SELL_RED_VISIBLE BUY_GREEN_MISSING BUY_GREEN_CONFIRMED IMAGE_READ_FAILED'.split()
+            allowed=codes+'TREE_NODE_LIMIT TREE_DEPTH_LIMIT TREE_CHILD_LIMIT TREE_CHANGED TREE_LOADING BUY_TOUCH_COMPLETED BUY_TOUCH_CANCELLED PREVIEW_TOUCH_COMPLETED PREVIEW_TOUCH_CANCELLED PREVIEW_FORM_STILL_FOCUSED PREVIEW_BUTTON_STILL_VISIBLE PREVIEW_SCREEN_UNCLASSIFIED TYPE_LABEL_MISSING PLACE_LABEL_MISSING QUANTITY_LABEL_MISSING TABS_FOUND FORM_LABELS_MISSING BUY_TAB_MISSING BUY_TAB_AMBIGUOUS SELL_TAB_MISSING SELL_TAB_AMBIGUOUS TAB_GEOMETRY_INVALID SELL_SELECTED PROOF_STALE_OR_CHANGED IMAGE_API_UNAVAILABLE IMAGE_RATE_LIMIT IMAGE_SECURE_WINDOW IMAGE_INVALID_WINDOW IMAGE_REQUEST_FAILED IMAGE_BUFFER_FAILED IMAGE_SIZE_MISMATCH TABS_OUTSIDE_IMAGE SELL_RED_VISIBLE BUY_GREEN_MISSING BUY_GREEN_CONFIRMED IMAGE_READ_FAILED'.split()
             if not isinstance(trace,list) or not 1<=len(trace)<=40:
                 raise ValueError('Invalid form test trace length')
             for step in trace:
@@ -328,10 +328,22 @@ def handle(conn, payload):
     if not device:raise PermissionError('Device not paired or revoked')
     report=validate_report(payload['report'])
     # Keep the latest observation; delayed retries cannot replace newer snapshots.
-    conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
+    updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
         WHERE token_hash=%s AND NOT revoked AND expires_at>now()
         AND (payload IS NULL OR (payload->>'observedAt')::timestamptz<=%s::timestamptz)''',
         (json.dumps(report),digest,report['observedAt']))
+    workflow = report.get('workflow') or {}
+    if (updated.rowcount and workflow.get('state') == 'STOPPED' and
+            workflow.get('reason') in {'TIMEOUT', 'AMBIGUOUS_TARGET', 'ACTION_REJECTED',
+                                       'SERVICE_INTERRUPTED', 'SCREEN_UNSTABLE', 'CONNECTION_ERROR'}):
+        # A phone may re-send the same workflow event in subsequent reports.
+        # The private store deduplicates retries in the same database transaction.
+        import bob_repair_store
+        event_key = '|'.join(('workflow', digest, workflow['at'], workflow['reason']))
+        bob_repair_store.handle(conn, 'write', {
+            'id': hashlib.sha256(event_key.encode()).hexdigest()[:32],
+            'kind': 'detected', 'code': 'handset-workflow-failed', 'at': workflow['at'],
+        })
     return {'ok':True,'saved':True,'reportId':report['reportId']}
 
 def status(conn):

@@ -34,11 +34,15 @@ class WorkflowService : AccessibilityService() {
         internal fun endDemonstration() { instance?.let { if (it.demonstration != null) it.finish("Vormachen beendet · Entwurf prüfen") } }
         internal fun stop() { WorkflowLoginHandoff.clear(); epoch++; instance?.finish("Gestoppt"); run?.stop("Gestoppt"); run = null; observation = null; screenshotText = "" }
     }
+    internal data class ObservationStage(val app: String, val steps: List<WorkflowStep>)
+    private data class ObservationChain(val stages: List<ObservationStage>, val index: Int, val deadline: Long)
+    private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
     private var selected = ""
     private var ownerLimits = WorkflowOwnerLimits()
     private var ownerSecurity = WorkflowSecurityPreferences()
     private var until = 0L
+    private var rememberRun = true
     private var recipeGoal = ""
     private var displayRequest = ""
     private var recipeTitle = ""
@@ -182,6 +186,7 @@ class WorkflowService : AccessibilityService() {
         }
         if (steps != null && steps.size > ownerLimits.maxSteps) { message = "Auftrag über eingestellter Schrittgrenze"; return false }
         run = null
+        rememberRun = getSharedPreferences("workflow_memory", MODE_PRIVATE).getBoolean("remember", true)
         recipeGoal = goal; recipeTitle = title; displayRequest = request.ifBlank { goal }; recorded = false
         selected = app; until = SystemClock.elapsedRealtime() + if (steps == null) 45_000L else ownerLimits.sessionMs
         capture = screenshot; captureObservation = if (screenshot) WorkflowAutoObservation(app, SystemClock.elapsedRealtime()) else null
@@ -221,9 +226,35 @@ class WorkflowService : AccessibilityService() {
         message = "Automatisch: öffne App und lese den Bildschirm"
         return true
     }
-    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String): Boolean {
+    internal fun beginObservationRoutine(stages: List<ObservationStage>): Boolean {
+        val limits = WorkflowOwnerSettings.load(this)
+        if (stages.size !in 2..12 || stages.sumOf { it.steps.size } > limits.maxSteps ||
+            stages.any { !WorkflowCenterPolicy.automaticStage(it.app,it.steps) ||
+                LocalWorkflow.parse(WorkflowAiPolicy.commands(it.steps),limits.maxSteps) != it.steps ||
+                packageManager.getLaunchIntentForPackage(it.app) == null }) return false
+        return startObservationStage(ObservationChain(stages.toList(),0,SystemClock.elapsedRealtime()+limits.sessionMs))
+    }
+
+    private fun startObservationStage(chain: ObservationChain): Boolean {
+        val stage = chain.stages.getOrNull(chain.index) ?: return false
+        val locked = (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+        if (locked || SystemClock.elapsedRealtime() >= chain.deadline ||
+            !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) return false
+        val intent = packageManager.getLaunchIntentForPackage(stage.app) ?: return false
+        if (!begin(stage.app,stage.steps,request="Automatische Beobachtungsroutine")) return false
+        observationChain = chain
+        until = minOf(until,chain.deadline)
+        message = "Beobachtungsroutine · Abschnitt " + (chain.index+1) + "/" + chain.stages.size
+        return runCatching {
+            startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrElse { observationChain = null; finish("App konnte nicht geöffnet werden"); false }
+    }
+
+    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = ""): Boolean {
         val text = WorkflowAiPolicy.commands(steps)
         if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false
+        if (title.isNotBlank()) recipeTitle = title
         replaySteps = steps; displayRequest = request.ifBlank { text }
         return true
     }
@@ -289,6 +320,9 @@ class WorkflowService : AccessibilityService() {
         }.start()
     }
     private fun finish(reason: String) {
+        val chain = observationChain
+        observationChain = null
+        val chainSuccess = chain != null && reason.startsWith("Erfolgreich:") && run?.let(WorkflowAiPolicy::verified) == true
         demonstration?.let {
             demonstrationDraft = it.app to it.draft(); demonstrationChoices = it.choices.toMap()
             demonstrationError = it.error.ifBlank {
@@ -307,8 +341,8 @@ class WorkflowService : AccessibilityService() {
                 recorded = true
                 WorkflowResultStore.record(this, it, reason, displayRequest)
                 if (WorkflowAiPolicy.verified(it)) it.steps.filter { step -> step.target.startsWith("Symbol: ") }.forEach { step -> WorkflowSymbols.verified(this, it.app, step.target) }
-                if (!WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it.app, recipeGoal)
-                message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
+                if (healthSource == "CACHE" && !WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it, recipeGoal)
+                if (rememberRun) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
                     .getOrDefault(" · Speichern fehlgeschlagen")
             }
         }
@@ -321,6 +355,22 @@ class WorkflowService : AccessibilityService() {
         }
         if (notify) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         serviceInfo?.let { serviceInfo = it.apply { packageNames = arrayOf(packageName); notificationTimeout = 150 } }
+        if (chainSuccess && chain != null) {
+            val next = chain.index + 1
+            if (next == chain.stages.size) {
+                message = "Beobachtungsroutine vollständig bestätigt"
+                android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
+            } else {
+                val ticket = epoch
+                val transitionGeneration = generation
+                handler.postDelayed({
+                    if (epoch == ticket && generation == transitionGeneration && instance === this &&
+                        rootInActiveWindow?.packageName?.toString() == chain.stages[chain.index].app) {
+                        if (!startObservationStage(chain.copy(index=next))) message = "Routine angehalten · nächster Abschnitt nicht startbar"
+                    }
+                }, 250)
+            }
+        }
     }
     override fun onServiceConnected() { instance = this; finish("Bereit · lokal starten") }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

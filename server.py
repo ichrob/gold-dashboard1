@@ -649,6 +649,8 @@ def prefer_native_history(native, derived, minutes, now=None):
         native_at = technical_history_latest(native, minutes, now)
         if derived_at > native_at:
             return derived
+        if derived_at == native_at and not _ema_history_sufficient(native, minutes, now=now, minimum=100):
+            return derived
         if (minutes == 240 and derived_at == native_at
                 and _ema_history_sufficient(derived, minutes, now=now)
                 and not _ema_history_sufficient(native, minutes, now=now)):
@@ -723,13 +725,13 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     """
     minutes = technical_candles.MINUTES[interval]
     now = time.time()
-    fallback_minimum = (EMA200_WARMUP_BARS
-                        if technical_history_fresh(observed, minutes, now) else 100)
+    baseline_ready = _ema_history_sufficient(observed, minutes, now=now, minimum=100)
+    fallback_minimum = EMA200_WARMUP_BARS if baseline_ready else 100
     with _ema_backfill_lock:
         # Warmup can wait five minutes; recovery of a stale live series cannot.
         # Keep source clocks and freshness gates unchanged.
         retry_seconds = ((30 if interval in ('1m','5m') else 60) if standby else
-                         _EMA_BACKFILL_INTERVAL_SECONDS if technical_history_fresh(observed, minutes, now) else 30)
+                         _EMA_BACKFILL_INTERVAL_SECONDS if baseline_ready else 30)
         retry = now - _ema_backfill_attempted.get(interval, -1e12) >= retry_seconds
         if retry:
             _ema_backfill_attempted[interval] = now
@@ -2675,7 +2677,7 @@ def fibonacci_monitor_loop():
                 # The secondary deadline can publish old retained bars while
                 # source jobs continue. Recheck once before the next 5m night poll.
                 if background_push.degiro_session() == 'night' and trade_state_known and not active_trades:
-                    needs_history_recheck = any(not technical_history_fresh(bars.get(tf) or [], technical_candles.MINUTES[tf])
+                    needs_history_recheck = any(not _ema_history_sufficient(bars.get(tf) or [], technical_candles.MINUTES[tf], minimum=100)
                                                 for tf in ('1m', '5m', '15m'))
                 import diagnostic_history
                 source_trace = diagnostic_history.trace(bundle)

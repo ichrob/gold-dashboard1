@@ -18,13 +18,16 @@ class OrderReviewGateTest {
     private var now = 100_000L
     private val gate = OrderReviewGate(ledger, { now }, { 1_800_000_000_000L + now })
     private val values = OrderReviewValues("DE000FB1KRE4","BUY",3,"LIMIT",1300,1300,
-        "EUR","DAY","SG OTC",100,4000,10000,0)
+        "EUR","DAY","XSTU",100,4000,10000,0)
     private val request = OrderReviewRequest("order-1",values,50,100,5000,10000)
     private fun screen(v: OrderReviewValues? = values, window: String = "verified-window",
                        complete: Boolean = true, warning: Boolean = false) =
         OrderReviewObservation(v,window,complete,warning,now)
     private fun prepare(dry: Boolean = true) = requireNotNull(gate.prepare(request,screen(),dry).snapshot)
-    private fun go(s: OrderReviewGate.Snapshot) = assertTrue(gate.approve(s.id,s.hash))
+    private fun go(s: OrderReviewGate.Snapshot) {
+        assertTrue(gate.approve(s.id,s.hash))
+        now++
+    }
 
     @Test fun dryRunNeverReservesOrExecutes() {
         val s=prepare()
@@ -48,6 +51,25 @@ class OrderReviewGateTest {
         }
         assertNull(gate.prepare(request,screen(complete=false)).snapshot)
         assertNull(gate.prepare(request,screen(warning=true)).snapshot)
+    }
+
+    @Test fun matchingInvalidIdentityOrExcludedVenueStillBlocks() {
+        listOf(values.copy(isin="DE000FB1KRE5"),values.copy(venue="SG OTC"),
+            values.copy(venue="Swiss DOTS"),values.copy(venue="Over-The-Counter")).forEach {
+            assertEquals("INVALID_FIELDS_OR_LIMITS",gate.prepare(request.copy(expected=it),screen(it)).code)
+        }
+    }
+
+    @Test fun screenCapturedBeforeOrAtGoCannotBeReplayed() {
+        val before=screen()
+        val first=prepare()
+        now+=150
+        go(first)
+        assertEquals("STALE_SCREEN",gate.consume(before).code)
+        val second=prepare()
+        assertTrue(gate.approve(second.id,second.hash))
+        assertEquals("STALE_SCREEN",gate.consume(screen()).code)
+        assertTrue(ledger.reserved.isEmpty())
     }
 
     @Test fun capsAndStaleReadBlock() {
@@ -83,6 +105,7 @@ class OrderReviewGateTest {
         val restarted=OrderReviewGate(ledger,{now},{now})
         val second=requireNotNull(restarted.prepare(request,screen(),false).snapshot)
         assertTrue(restarted.approve(second.id,second.hash))
+        now++
         assertEquals("DUPLICATE_OR_LEDGER_ERROR",restarted.consume(screen()).code)
         assertEquals(1,ledger.reserved.size)
     }

@@ -70,14 +70,17 @@ internal class OrderReviewGate(
     )
     data class Result(val code: String, val snapshot: Snapshot? = null)
     private var pending: Snapshot? = null
-    private var approved: String? = null
+    private var approvedAt: Long? = null
+
+    private val excludedVenue = Regex("""(?i)OTC|over[ ._-]*the[ ._-]*counter|swiss[ ._-]*dots""")
 
     private fun valid(v: OrderReviewValues): Boolean =
-        Regex("[A-Z]{2}[A-Z0-9]{9}[0-9]").matches(v.isin) &&
+        SeriesEvidence.validIsin(v.isin) &&
         v.side in setOf("BUY", "SELL") && v.type == "LIMIT" &&
         v.quantity > 0 && v.limitMinor > 0 && v.quoteMinor > 0 &&
         Regex("[A-Z]{3}").matches(v.currency) &&
         v.validity.isNotBlank() && v.venue.isNotBlank() &&
+        !excludedVenue.containsMatchIn(v.venue) &&
         v.feeMinor >= 0 && v.totalMinor > 0 && v.availableMinor >= 0 && v.dayUsedMinor >= 0
 
     private fun check(r: OrderReviewRequest, o: OrderReviewObservation, now: Long): String? {
@@ -143,27 +146,28 @@ internal class OrderReviewGate(
     /** Invoke only from the owner's explicit local Go control, never from a remote intent or draft. */
     @Synchronized fun approve(snapshotId: String, snapshotHash: String): Boolean {
         val s=pending ?: return false
-        if(approved!=null || elapsed() !in s.observation.readAtElapsedMs until s.expiresAtElapsedMs ||
+        val now=elapsed()
+        if(approvedAt!=null || now !in s.observation.readAtElapsedMs until s.expiresAtElapsedMs ||
             s.id!=snapshotId || s.hash!=snapshotHash) {
             log(s.request,s.observation,s.id,"BLOCKED","INVALID_GO"); cancel(); return false
         }
         if(!log(s.request,s.observation,s.id,"PASSED","OWNER_GO")) { cancel(); return false }
-        approved=s.hash
+        approvedAt=now
         return true
     }
 
     /** A fresh identical screen is mandatory. Consume even on failure; never automatically retry. */
     @Synchronized fun consume(fresh: OrderReviewObservation): Result {
         val s=pending ?: return Result("NO_SNAPSHOT")
-        val go=approved
+        val go=approvedAt
         cancel()
         val now=elapsed()
         val error=when {
-            go!=s.hash -> "NO_OWNER_GO"
+            go==null -> "NO_OWNER_GO"
             now !in s.observation.readAtElapsedMs until s.expiresAtElapsedMs -> "SNAPSHOT_EXPIRED"
             check(s.request,fresh,now)!=null -> check(s.request,fresh,now)
             fresh.windowIdentity!=s.observation.windowIdentity || fresh.values!=s.observation.values -> "SNAPSHOT_CHANGED"
-            fresh.readAtElapsedMs<s.observation.readAtElapsedMs -> "STALE_SCREEN"
+            fresh.readAtElapsedMs<=go -> "STALE_SCREEN"
             else -> null
         }
         if(error!=null) { log(s.request,fresh,s.id,"BLOCKED",error); return Result(error) }
@@ -174,5 +178,5 @@ internal class OrderReviewGate(
         return Result(if(log(s.request,fresh,s.id,"PASSED","OWNER_HANDOFF_ONLY")) "OWNER_HANDOFF_ONLY" else "AUDIT_FAILED")
     }
 
-    @Synchronized fun cancel() { pending=null; approved=null }
+    @Synchronized fun cancel() { pending=null; approvedAt=null }
 }
