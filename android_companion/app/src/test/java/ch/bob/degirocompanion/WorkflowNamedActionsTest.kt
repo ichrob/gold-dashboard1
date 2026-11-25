@@ -10,6 +10,9 @@ class WorkflowNamedActionsTest {
 
     @Test fun localGoalRequests() {
         assertTrue(WorkflowNamedActions.portfolioRequest("Prüfe mein Depot."))
+        assertTrue(WorkflowNamedActions.portfolioRequest("Zeige mir mein Portfolio"))
+        assertTrue(WorkflowNamedActions.matchesGoal("Morgenliste", "Öffne Favoriten", "Gehe zu Favoriten"))
+        assertFalse(WorkflowNamedActions.matchesGoal("Gold", "Suche Gold", "Suche Silber"))
         assertFalse(WorkflowNamedActions.portfolioRequest("Öffne Orders und verkaufe"))
         assertEquals(listOf("Gold suchen", "Favoriten prüfen"),
             WorkflowNamedActions.planGoals("Plane Gold suchen, und dann Favoriten prüfen."))
