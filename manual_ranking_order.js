@@ -811,7 +811,9 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    feedback.textContent=checked.quantity+' kopiert. In DEGIRO im Feld „Anzahl“ einfügen.';
   }catch(_){feedback.textContent='Manuell in „Anzahl“ eintragen: '+checked.quantity;}
  };
- refresh.disabled=(!quote&&!root.BobProductAuditReadPool?.read)||buyCapCents(panel.querySelector('[data-buy-cap]').value)===null;
+ const canRefresh=!!root.BobProductAuditReadPool?.read;
+ refresh.disabled=!!cost.blocked||(!quote&&!canRefresh);
+ refresh.textContent=quote?'Go · Budget testen und DEGIRO öffnen':'Briefkurs aktualisieren';
  function openBudgetTest(input,current){
   const time=Date.now(),latest=lowestPreviewQuote(input,time,current);
   const check=previewCost(panel,latest,input,current,time);
@@ -827,12 +829,12 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    },()=>{feedback.textContent=message+' Anzahl manuell eintragen.';});
   }
   root.location.href=/Android/i.test(navigator.userAgent||'')?
-   'intent://trader.degiro.nl/#Intent;scheme=https;package=nl.degiro.trader;S.browser_fallback_url='+encodeURIComponent(trader)+';end':trader;
+   'bobhandy://open-degiro':trader;
   return true;
  }
- async function startBudget(openBroker){
+ async function refreshReport(){
   if(panel.dataset.previewLoading==='yes')return;
-  if(openBroker&&openBudgetTest(session.last||snapshot,root.BobProductAuditReport||report))return;
+  panel.dataset.budgetReadAt=String(Date.now());
   panel.dataset.previewLoading='yes';
   refresh.disabled=true;button.disabled=true;copy.hidden=true;
   feedback.textContent='';
@@ -847,10 +849,16 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    root.BobProductAuditReport=updated;
   }
   refreshSubEuroTest(panel,session.last||snapshot,updated);
-  if(!updated)status.textContent='Budgetlauf gestoppt. Produktbericht nicht erreichbar. Go erneut starten.';
-  else if(openBroker)openBudgetTest(session.last||snapshot,updated);
+  if(!updated)status.textContent='Budgetlauf gestoppt. Produktbericht nicht erreichbar. Briefkurs erneut aktualisieren.';
+
  }
- refresh.onclick=()=>startBudget(true);
+ refresh.onclick=()=>{
+  if(!openBudgetTest(session.last||snapshot,root.BobProductAuditReport||report))void refreshReport();
+ };
+ if(!quote&&canRefresh&&!cost.blocked&&now-Number(panel.dataset.budgetReadAt||0)>60000){
+  void refreshReport();
+  return;
+ }
 
  if(cost.blocked){
   button.disabled=true;button.onclick=null;button.textContent='Ordervorschau';
@@ -864,7 +872,7 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
   'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.';
  button.onclick=async ()=>{
-  if(!quote){await startBudget(false);return;}
+  if(!quote){await refreshReport();return;}
   const current=root.BobProductAuditReport;
   const newest=current&&stamp(current.lastCheckedAt)>=stamp(report.lastCheckedAt)?current:report;
   const latest=lowestPreviewQuote(session.last||snapshot,Date.now(),newest);
