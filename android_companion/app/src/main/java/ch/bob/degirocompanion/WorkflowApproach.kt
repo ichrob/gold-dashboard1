@@ -2,6 +2,14 @@ package ch.bob.degirocompanion
 
 /** Reuse only verified navigation prefixes in this app. Never replay old input values to reach a new target. */
 internal object WorkflowApproach {
+    fun menuStep(target: WorkflowStep, frame: WorkflowFrame): WorkflowStep? {
+        if (frame.app != WorkflowAppRoute.DEGIRO || !target.selectsTab || !WorkflowNavigation.isTab(target.target) ||
+            LocalWorkflow.protected(frame) || frame.contains(target.target) ||
+            !frame.contains("Märkte") || !frame.contains("Portfolio")) return null
+        val menu = frame.nodes.singleOrNull { it.clickable && !it.editable && !it.password &&
+            LocalWorkflow.normalize(it.label) in setOf("menü", "menü öffnen", "hauptmenü", "navigation öffnen") } ?: return null
+        return WorkflowStep(WorkflowAction.CLICK, menu.label, expected=target.target)
+    }
     fun prepare(steps: List<WorkflowStep>, frame: WorkflowFrame, routes: List<List<WorkflowStep>>): List<WorkflowStep>? {
         if (steps.isEmpty() || LocalWorkflow.protected(frame)) return null
         val target = steps.first()
@@ -19,6 +27,7 @@ internal object WorkflowApproach {
         // Multiple learned ways may mean different screens/accounts: do not choose by chance.
         if (candidates.isNotEmpty()) return candidates.singleOrNull()
         DegiroGuide.approach(steps, frame)?.let { return it }
+        if (steps.size == 1) menuStep(target, frame)?.let { return listOf(it, target) }
         // A complete loading screen can precede DEGIRO's navigation bar. WorkflowRun
         // observes until the normal step deadline and issues at most one verified click.
         return steps.takeIf {
