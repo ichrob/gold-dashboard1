@@ -81,6 +81,52 @@ def review(areas, *, observed_at):
                 note="Review suggestions only. No stop, deletion, broker action or automatic rule change.")
 
 
+def risk_study_projection(independent):
+    """Small forward-only risk report from the existing stored projection."""
+    risk=independent.get("riskBudgetStudy") or {}
+    sizing=risk.get("positionSizing") or {}
+    daily=risk.get("dailyEvidence") or {}
+    def status(v):
+        value=v.get("status")
+        return value if value in ("collecting","descriptive-review-required",
+            "awaiting-first-live-check","awaiting-first-eligible-entry",
+            "awaiting-first-instrumented-check","observed") else "unavailable"
+    def rows(source, names, fields):
+        raw=source.get("arms")
+        if not isinstance(raw,list):
+            return []
+        out=[]
+        for name in names:
+            matches=[x for x in raw if isinstance(x,dict) and x.get("arm")==name]
+            if len(matches)==1:
+                out.append(dict(arm=name,**{k:_number(matches[0].get(k)) for k in fields}))
+        return out
+    risk_rows=rows(risk,("control3","extended5","researchOnly"),
+        ("closed","wins","losses","unknown","knownNetAcrossIsolatedEpochsEur",
+         "uniqueDailyCapBlocked","maxKnownClosedDrawdownWithinEpochEur"))
+    size_rows=rows(sizing,("half","threeQuarter","control"),
+        ("plannedStopRiskPct","netEur","costEur","averageAllocationEur",
+         "wins","losses","maxClosedDrawdownEur"))
+    current=daily.get("current")
+    day=None
+    if isinstance(current,dict) and isinstance(current.get("day"),str):
+        day=dict(day=current["day"],firstObservedAt=_number(current.get("firstObservedAt")),
+            lastObservedAt=_number(current.get("lastObservedAt")),
+            gapsOver90s=_number(current.get("gapsOver90s")),arms=[])
+        arms=current.get("arms") or {}
+        for name in ("control3","extended5","researchOnly"):
+            a=arms.get(name)
+            if isinstance(a,dict):
+                day["arms"].append(dict(arm=name,**{k:_number(a.get(k)) for k in
+                    ("closed","unknown","netEur","assumedCostsEur","capBlocked")}))
+    return dict(status=status(risk),checkedAt=_number(risk.get("checkedAt")),
+        arms=risk_rows,positionSizing=dict(status=status(sizing),
+            pairedClosed=_number(sizing.get("pairedClosed")),unknown=_number(sizing.get("unknown")),
+            arms=size_rows),daily=dict(status=status(daily),current=day),
+        modelOnly=True,realOrders=False,productNetVerified=False,
+        continuousFundedAccount=False,strategyWinnerConfirmed=False)
+
+
 def read_controls(conn, *, observed_at):
     """One bounded SELECT of fixed regular controls plus indexed open existence.
 
@@ -122,11 +168,13 @@ def read_controls(conn, *, observed_at):
     result["independentStatus"]=independent.get("status","unavailable")
     result["scope"]="bounded_stored_controls_and_open_case_existence"
     # Unique prospective cohorts must not be treated as duplicate accounts.
+    result["riskStudy"]=risk_study_projection(independent)
     result["studyCatalog"]=[dict(id="ema_paired_forward",status=(independent.get("emaPairedForwardCohort") or {}).get("status","unavailable"),
         recommendation="retain_unique_prospective_cohort"),
         dict(id="risk_budget",status=(independent.get("riskBudgetStudy") or {}).get("status","unavailable"),
         recommendation="retain_unique_prospective_cohort"),
-        dict(id="position_size",status="not_integrated",recommendation="retain_unique_prospective_cohort"),
+        dict(id="position_size",status=result["riskStudy"]["positionSizing"]["status"],
+             recommendation="retain_unique_prospective_cohort"),
         dict(id="confirmed_scenarios",status="not_integrated",recommendation="review_for_transition"),
         dict(id="reaction_and_timing",status="not_integrated",recommendation="review_for_transition"),
         dict(id="source_quality_and_push",status="separate_operational_tests",recommendation="retain_operational_monitoring")]
