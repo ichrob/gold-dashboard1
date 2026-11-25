@@ -600,17 +600,33 @@ class WorkflowActivity : Activity() {
     }
 
     private fun handleLibraryRequest(text: String): Boolean {
+        WorkflowNamedActions.insertionName(text)?.let { target ->
+            val key = WorkflowNamedActions.matches(saved.all.keys, target).singleOrNull()
+            val entry = WorkflowResultStore.history(this, selectedApp).lastOrNull()
+            val steps = entry?.let(::historyPlan)
+            if (key == null || steps == null || steps.size != 1) {
+                status.text = "Eindeutigen Ablaufnamen und einen zuletzt bestätigten Einzelschritt wählen"
+            } else chooseScreenshotInsertion(selectedApp, steps, attachmentGeneration, text, key)
+            return true
+        }
         val request = WorkflowNamedActions.request(text) ?: run {
             val simple = Regex("(?iu)^starte (?:die |den |das )?(.+)$").matchEntire(text.trim()) ?: return false
             val candidate = simple.groupValues[1]
-            if (WorkflowNamedActions.matches(saved.all.keys, candidate).isEmpty()) return false
+            if (WorkflowNamedActions.matches(saved.all.keys + WorkflowRoutines.keys(this), candidate).isEmpty()) return false
             WorkflowNamedActions.Request(false, candidate)
         }
         if (!WorkflowNamedActions.validName(request.name)) {
             status.text = "Bitte einen eindeutigen Ablaufnamen mit 1–60 Zeichen nennen"; return true
         }
         val matches = WorkflowNamedActions.matches(saved.all.keys, request.name)
-        if (matches.size > 1) { status.text = "Ablaufname mehrdeutig · gespeicherte Abläufe öffnen"; return true }
+        val routines = if (request.save) emptyList() else WorkflowNamedActions.matches(WorkflowRoutines.keys(this), request.name)
+        if (matches.size + routines.size > 1) { status.text = "Ablaufname mehrdeutig · gespeicherte Abläufe öffnen"; return true }
+        if (routines.size == 1) {
+            val key = routines.single()
+            val stages = WorkflowRoutines.load(this, key)
+            if (stages != null) startRoutine(key, stages) else status.text = "Gespeicherte Routine ungültig"
+            return true
+        }
         if (request.save) {
             val entry = WorkflowResultStore.history(this, selectedApp).lastOrNull()
             val steps = entry?.let { historyPlan(it) }
@@ -655,24 +671,33 @@ class WorkflowActivity : Activity() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20,8,20,8) }
         val query = EditText(this).apply { hint = "Name oder App suchen"; setSingleLine() }
         layout.addView(query)
-        val entries = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        layout.addView(entries)
+        val count = TextView(this).apply { textSize = 16f }
+        layout.addView(count)
+        val list = ListView(this)
+        layout.addView(list)
+        val labels = mutableMapOf<String,String>()
+        val rows = saved.all.keys.sorted().map { key ->
+            val record = savedRecord(key)
+            val app = record?.optString("app").orEmpty()
+            val label = labels.getOrPut(app) { if (app.isEmpty()) "" else appName(app) }
+            val state = when {
+                record == null -> "Ungültig / über Schrittgrenze"
+                record.optLong("verifiedAt") > 0 -> "Erfolgreich geprüft"
+                else -> "Entwurf / erneut prüfen"
+            }
+            Triple(key, label, state)
+        }
         var dialog: AlertDialog? = null
         fun render() {
-            entries.removeAllViews()
             val filter = query.text.toString().trim()
-            val keys = saved.all.keys.sorted().filter { k ->
-                k.contains(filter,true) || savedRecord(k)?.let { appName(it.optString("app")).contains(filter,true) } == true
-            }
-            entries.addView(TextView(this).apply { text = "${keys.size} von ${saved.all.size} Abläufen"; textSize = 16f })
-            keys.forEach { key ->
-                val d = savedRecord(key)
-                val info = if (d == null) "Ungültig / über Schrittgrenze" else
-                    appName(d.optString("app")) + " · " + (if (d.optLong("verifiedAt") > 0) "Erfolgreich geprüft" else "Entwurf / erneut prüfen")
-                entries.addView(Button(this).apply {
-                    isAllCaps = false; text = "$key\n$info"; isEnabled = d != null
-                    setOnClickListener { dialog?.dismiss(); showLibraryItem(key) }
-                })
+            val visible = rows.filter { it.first.contains(filter, true) || it.second.contains(filter, true) }
+            count.text = "${visible.size} von ${rows.size} Abläufen"
+            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                visible.map { (key, label, state) -> "$key\n$label · $state" })
+            list.setOnItemClickListener { _, _, position, _ ->
+                val key = visible[position].first
+                if (savedRecord(key) != null) { dialog?.dismiss(); showLibraryItem(key) }
+                else count.text = "Ablauf ungültig oder über der eingestellten Schrittgrenze"
             }
         }
         query.addTextChangedListener(object : android.text.TextWatcher {
@@ -681,8 +706,7 @@ class WorkflowActivity : Activity() {
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
         render()
-        val view = ScrollView(this).apply { addView(layout) }
-        dialog = AlertDialog.Builder(this).setTitle("Arbeitsabläufe").setView(view)
+        dialog = AlertDialog.Builder(this).setTitle("Arbeitsabläufe").setView(layout)
             .setNegativeButton("Zurück",null).setNeutralButton("Verwalten / löschen") { _, _ -> chooseSaved(true) }.create()
         dialog?.show()
     }
@@ -1527,7 +1551,7 @@ class WorkflowActivity : Activity() {
         }
     }
 
-    private fun chooseScreenshotInsertion(app: String, addition: List<WorkflowStep>, token: Int, request: String) {
+    private fun chooseScreenshotInsertion(app: String, addition: List<WorkflowStep>, token: Int, request: String, namedKey: String? = null) {
         fun current() = !isDestroyed && app == selectedApp && token == attachmentGeneration &&
             goal.text.toString().trim() == request
         val limit = WorkflowOwnerSettings.load(this).maxSteps
@@ -1538,12 +1562,11 @@ class WorkflowActivity : Activity() {
         if (keys.isEmpty()) {
             status.text = "Kein passender Ablauf derselben App mit freien Schritten"; return
         }
-        AlertDialog.Builder(this).setTitle("Vorhandenen Ablauf auswählen").setItems(keys.toTypedArray()) { _, i ->
-            if (!current()) return@setItems
-            val key = keys[i]
-            val snapshot = saved.getString(key,null) ?: return@setItems
-            val d = savedRecord(key) ?: return@setItems
-            val original = LocalWorkflow.parse(d.optString("commands"),limit) ?: return@setItems
+        fun choosePosition(key: String) {
+            if (!current()) return
+            val snapshot = saved.getString(key,null) ?: return
+            val d = savedRecord(key) ?: return
+            val original = LocalWorkflow.parse(d.optString("commands"),limit) ?: return
             val positions = listOf("Ganz am Anfang") + original.mapIndexed { n, step ->
                 "Nach Schritt " + (n + 1) + " · " + step.target
             }
@@ -1570,6 +1593,11 @@ class WorkflowActivity : Activity() {
                     }.setNegativeButton("Abbrechen",null).create()
                 review.show()
             }.setNegativeButton("Abbrechen",null).show()
+        }
+        if (namedKey != null) {
+            if (namedKey in keys) choosePosition(namedKey) else status.text = "App oder Schrittgrenze passt nicht"
+        } else AlertDialog.Builder(this).setTitle("Vorhandenen Ablauf auswählen").setItems(keys.toTypedArray()) { _, i ->
+            choosePosition(keys[i])
         }.setNegativeButton("Abbrechen",null).show()
     }
 

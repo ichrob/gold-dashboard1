@@ -9,6 +9,8 @@ class WorkflowNamedActionsTest {
     private val second = "Schreibe \"Gold\" in \"Suchfeld\""
 
     @Test fun explicitOwnerCommands() {
+        assertEquals("Morgenroutine", WorkflowNamedActions.insertionName("Füge diesen neuen Schritt in meine Morgenroutine ein"))
+        assertNull(WorkflowNamedActions.insertionName("Tippe auf Morgenroutine"))
         assertEquals(WorkflowNamedActions.Request(true, "Morgenroutine"),
             WorkflowNamedActions.request("Speichere den letzten Auftrag als Morgenroutine"))
         assertEquals(WorkflowNamedActions.Request(false, "Morgenroutine"),

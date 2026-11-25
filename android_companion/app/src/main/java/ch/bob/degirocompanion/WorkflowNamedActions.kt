@@ -10,6 +10,10 @@ internal object WorkflowNamedActions {
         val prefix = save ?: start ?: return null
         return Request(save != null, text.substring(prefix.range.last + 1).trim().removeSurrounding("\""))
     }
+    fun insertionName(raw: String): String? =
+        Regex("(?iu)^füge (?:diesen |den )?(?:neuen |letzten )?schritt in (?:meine[n]? |den ablauf )?(.+) ein$")
+            .matchEntire(raw.trim())?.groupValues?.get(1)?.trim()?.removeSurrounding("\"")?.takeIf(::validName)
+
     fun validName(name: String) = name.length in 1..60 && name.none { it.isISOControl() }
     fun matches(names: Collection<String>, name: String) =
         names.filter { LocalWorkflow.normalize(it) == LocalWorkflow.normalize(name) }
