@@ -38,7 +38,7 @@ function verifyPlan(plan,state){
   return Boolean(shape&&src&&nic&&opts&&Number(shape.ocpus)===1&&Number(shape.memory_in_gbs)===4&&
     src.source_type==='image'&&src.source_id===REVIEWED_IMAGE&&
     Number(src.boot_volume_size_in_gbs)===50&&Number(src.boot_volume_vpus_per_gb)===10&&
-    nic.subnet_id===subnet.id&&nic.assign_public_ip===false&&
+    nic.subnet_id===subnet.id&&(nic.assign_public_ip===false||nic.assign_public_ip==='false')&&
     opts.are_legacy_imds_endpoints_disabled===true);
 }
 
@@ -82,8 +82,18 @@ async function request(env,method,path,obj,extra={},host=HOST){
   const id=[env.OCI_TENANCY_OCID,env.OCI_USER_OCID,env.OCI_API_FINGERPRINT].map(trim).join('/');
   headers.authorization='Signature version="1",keyId="'+id+'",algorithm="rsa-sha256",headers="'+signed.join(' ')+'",signature="'+sig+'"';
   Object.assign(headers,extra);
-  const r=await fetch('https://'+host+path,{method,headers,body,redirect:'error'});
-  if(!r.ok)return {ok:false,status:r.status};
+  const r=await fetch('https://'+host+path,{method,headers,body,redirect:'manual'});
+  if(!r.ok){
+    const failure={ok:false,status:r.status};
+    if(method==='POST'){
+      const id=r.headers.get('opc-request-id')||'';
+      if(/^[A-Za-z0-9_./:-]{1,256}$/.test(id))failure.requestId=id;
+      const body=await r.json().catch(()=>null);
+      const known=['NotAuthorizedOrNotFound','NotAuthenticated','InvalidParameter','NotAuthorized','LimitExceeded','IncorrectState'];
+      failure.oracleCode=known.includes(body?.code)?body.code:'unknown';
+    }
+    return failure;
+  }
   const type=r.headers.get('content-type')||'';
   return {ok:true,status:r.status,data:type.includes('json')?await r.json():await r.text(),next:r.headers.get('opc-next-page')};
 }
@@ -163,6 +173,17 @@ async function run(env){
   if(!plan.ok||plan.data?.operation!=='PLAN'||plan.data?.lifecycleState!=='SUCCEEDED'||plan.data?.stackId!==trim(env.OCI_STACK_OCID))return {status:'plan_not_valid'};
   // Oracle returns a downloadable Terraform JSON plan stream. Never trust a
   // completed PLAN status alone, especially if it predates network creation.
+  // A reviewed plan is a finite campaign. Count manual and automatic Applies
+  // from the complete stack job history, even after a Worker restart.
+  const planFinished=Date.parse(plan.data.timeFinished);
+  const insideWindow=()=>{
+    const age=Date.now()-planFinished;
+    return Number.isFinite(age)&&age>=0&&age<24*60*60*1000;
+  };
+  if(!insideWindow())return {status:'plan_retry_window_closed'};
+  const applyTimes=applies.map(job=>Date.parse(job.timeCreated));
+  if(applyTimes.some(time=>!Number.isFinite(time)))return {status:'apply_history_uncertain'};
+  if(applyTimes.filter(time=>time>=planFinished).length>=3)return {status:'apply_budget_exhausted'};
   const planFile=await request(env,'GET','/20180917/jobs/'+encodeURIComponent(trim(env.OCI_PLAN_JOB_OCID))+'/tfPlan?tfPlanFormat=JSON');
   if(!planFile.ok)return {status:'plan_content_unavailable',http:planFile.status};
   let content=planFile.data;
@@ -170,8 +191,9 @@ async function run(env){
   catch{return {status:'plan_content_invalid'};}
   if(!verifyPlan(content,tfState))return {status:'plan_not_allowlisted'};
   const details={stackId:trim(env.OCI_STACK_OCID),displayName:'Bob A1 capacity retry',jobOperationDetails:{operation:'APPLY',executionPlanStrategy:'FROM_PLAN_JOB_ID',executionPlanJobId:trim(env.OCI_PLAN_JOB_OCID)}};
+  if(!insideWindow())return {status:'plan_retry_window_closed'};
   const created=await request(env,'POST','/20180917/jobs',details,{'opc-retry-token':await retryToken(last.id,trim(env.OCI_PLAN_JOB_OCID))});
-  if(!created.ok)return {status:'apply_rejected',http:created.status};
+  if(!created.ok)return {status:'apply_rejected',http:created.status,oracleCode:created.oracleCode,requestId:created.requestId};
   return {status:'apply_submitted',jobId:created.data?.id||null};
 }
 export default {

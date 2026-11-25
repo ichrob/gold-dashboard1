@@ -8,10 +8,8 @@ internal object EntryLockResumePolicy {
         userOptedIn: Boolean,
         entryReadOnly: Boolean,
         sessionActive: Boolean,
-        readingInProgress: Boolean,
-        productReadOnly: Boolean = false
-    ): Boolean = userOptedIn && (entryReadOnly || productReadOnly) &&
-        sessionActive && !readingInProgress
+        readingInProgress: Boolean
+    ): Boolean = userOptedIn && entryReadOnly && sessionActive && !readingInProgress
 
     fun mayResume(
         wasWaiting: Boolean,

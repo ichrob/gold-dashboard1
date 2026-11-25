@@ -56,6 +56,61 @@ class DetailsTest(unittest.TestCase):
         self.assertEqual(a.reader_terminal_isins(db,[dict(isin=active)],NOW),set())
         self.assertNotIn('quote',products[0])
 
+    def test_exact_dated_bnp_knockouts_skip_futile_sunday_detail_reads(self):
+        from public_product_terms import TERMINAL
+        now = datetime(2026,11,22,6,0,tzinfo=timezone.utc).timestamp()
+        ended = ['DE000PJ74D83','DE000PJ77NE7']
+        active = 'DE000SX7PE74'
+        proofs=[]
+        for isin in ended:
+            official=TERMINAL[isin]
+            proofs.append(dict(isin=isin,state='terminated',sourceStatusEvidence=dict(
+                issuerVerified=True,issuerTerminal=True,issuerStatus=2,
+                issuerRawStatus=None,terminalKind='knocked_out',
+                terminalDate=official['confirmedOn'],
+                terminalSourceUrl=official['sourceUrl'])))
+        audit=dict(lastCheckedAt=datetime.fromtimestamp(now-60,timezone.utc).isoformat(),
+            items=proofs)
+        products=[dict(isin=isin) for isin in ended+[active]]
+        class Db:
+            def execute(self,sql,params=()):
+                self.sql=sql
+                return self
+            def fetchone(self):
+                return ('bob_degiro_product_audit',) if self.sql.startswith('SELECT to_regclass(') else (audit,)
+        db=Db()
+        self.assertEqual(a.reader_terminal_isins(db,products,now),set(ended))
+        list_rows=[dict(isin=x) for x in ended+[active]]
+        self.assertEqual([x['isin'] for x in a.detail_plan(list_rows,products,now,set(ended))],[active])
+        self.assertEqual(a.refresh_plan(list_rows,products,ended,set(ended)),[])
+        # The irreversible official record also prevents futile reads if an
+        # older audit was rotated out before the next morning's import.
+        self.assertEqual([x['isin'] for x in a.detail_plan(list_rows,products,now)],[active])
+        self.assertEqual(a.refresh_plan(list_rows,products,ended),[])
+        # Reject a spoofed terminal reason, wrong event date or unrelated URL.
+        original=copy.deepcopy(audit['items'][0]['sourceStatusEvidence'])
+        for change in ({'terminalKind':None},{'terminalDate':'2026-11-20'},
+                       {'terminalSourceUrl':'https://example.invalid/'},
+                       {'issuerVerified':False},{'issuerStatus':1}):
+            audit['items'][0]['sourceStatusEvidence']={**original,**change}
+            self.assertEqual(a.reader_terminal_isins(db,products,now),{ended[1]})
+        audit['items'][0]['sourceStatusEvidence']=original
+        # A newer contradictory exactly-identified issuer observation requires
+        # review; it cannot be silently hidden as a terminated read.
+        products[0]['quote']=dict(isin=ended[0],productVerified=True,
+                                  metadata={'status':1})
+        self.assertEqual(a.reader_terminal_isins(db,products,now),{ended[1]})
+        self.assertIn(ended[0],[x['isin'] for x in a.detail_plan(list_rows,products,now)])
+        products[0]['quote']=dict(isin=active,productVerified=True,
+                                  metadata={'status':2})
+        self.assertIn(ended[0],[x['isin'] for x in a.detail_plan(list_rows,products,now)])
+        del products[0]['quote']
+        audit['items'].append(dict(isin=active,state='terminated',sourceStatusEvidence=dict(
+            original,terminalKind='knocked_out')))
+        self.assertEqual(a.reader_terminal_isins(db,products,now),set(ended))
+        audit['lastCheckedAt']=datetime.fromtimestamp(now-14*3600-1,timezone.utc).isoformat()
+        self.assertEqual(a.reader_terminal_isins(db,products,now),set())
+
     def test_list_status_uses_server_audit_not_screenshot_quote_metadata(self):
         active='DE000FE2JJ20'
         audit=dict(lastCheckedAt=datetime.fromtimestamp(NOW-60,timezone.utc).isoformat(),
@@ -160,7 +215,7 @@ class DetailsTest(unittest.TestCase):
         db=Db()
         original=__import__('android_observations').prepare
         with patch('android_observations.prepare',
-                   side_effect=lambda r,f:original(r,f,datetime.fromtimestamp(NOW,timezone.utc))):
+                   side_effect=lambda r,f,**kw:original(r,f,datetime.fromtimestamp(NOW,timezone.utc),**kw)):
             saved=a.handle(db,{'action':'list-details','token':'a'*64,
                                'value':{'batchId':'b'*32,'run':payload}},NOW)
         self.assertTrue(saved['saved'])
@@ -189,7 +244,7 @@ class DetailsTest(unittest.TestCase):
         # The Android result-tap event used to reject the whole saved run with HTTP 400.
         payload['value']['run']['events'].insert(0,dict(isin=ISIN,attempt=1,code='RESULT_TAP_SENT',at=datetime.fromtimestamp(NOW,timezone.utc).isoformat()))
         original=__import__('android_observations').prepare
-        with patch('android_observations.prepare',side_effect=lambda r,f:original(r,f,datetime.fromtimestamp(NOW,timezone.utc))):
+        with patch('android_observations.prepare',side_effect=lambda r,f,**kw:original(r,f,datetime.fromtimestamp(NOW,timezone.utc),**kw)):
             answer=a.handle(db,payload,NOW)
             self.assertTrue(answer['saved']);self.assertFalse(answer['verified'])
             self.assertTrue(a.handle(db,payload,NOW)['duplicate'])

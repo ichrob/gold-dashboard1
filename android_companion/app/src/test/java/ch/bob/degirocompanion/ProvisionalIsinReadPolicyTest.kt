@@ -23,6 +23,14 @@ class ProvisionalIsinReadPolicyTest {
     )=ProvisionalIsinReadPolicy.candidates(
         ids,same,stage,error,enhanced,recognized,expected,images,conflicts)
 
+    @Test fun freshIncompletePhoneListCanContinueWithObservedIsins() {
+        fun phone(ids:List<String>,conflicts:Int)=ProvisionalIsinReadPolicy.candidates(
+            ids,true,"read-failed","ListVerificationError",false,8,10,4,conflicts,true)
+        assertEquals(local,phone(local,0))
+        assertNull(phone(local.take(9),0))
+        assertNull(phone(local,1))
+    }
+
     @Test fun nineOfTenSupportsOnlyLocalResearchNotListValidation() {
         assertEquals(local,decision())
         assertEquals(local.take(9),decision(ids=local.take(9)))
@@ -51,6 +59,47 @@ class ProvisionalIsinReadPolicyTest {
         assertNull(decision(images=2))
         assertNull(decision(images=5))
         assertNull(decision(conflicts=1))
+    }
+
+    @Test fun knownFactorIsExcludedOnlyFromLocalResearchNotOriginalTenRowEvidence() {
+        // Screenshot-original row remains part of the unmodified ten-row
+        // DEGIRO source series. The locally researched, non-tradable ISINs
+        // must omit the separately established BNP Faktor 15.
+        val factor="DE000PU0D101"
+        assertTrue(SeriesEvidence.validIsin(factor))
+        val source=listOf(factor)+local.take(9)
+        assertEquals(10,source.size)
+        assertEquals(local.take(9),decision(ids=source,images=4))
+        assertEquals(local.take(9),decision(ids=source,images=3))
+        assertNull(decision(ids=listOf(factor)))
+        assertNull(decision(ids=source.dropLast(1)+factor))
+        assertEquals(local,decision(ids=local))
+        val batch="b".repeat(32)
+        assertEquals(local.take(9),ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,batch,"read-failed","MemoryError",4,false))
+        assertNull(ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,"a".repeat(32),"read-failed","MemoryError",4,false))
+    }
+
+    @Test fun twoScreenshotFactorTypesRemainOriginalButAreNotLocallyResearched() {
+        // Two Nov 21 screenshot identities are real list rows, not KO products.
+        // Never tamper with the original ten-row server evidence gate.
+        val faktor="DE000PU0D101"
+        val constant="DE000PK778A1"
+        assertTrue(SeriesEvidence.validIsin(faktor))
+        assertTrue(SeriesEvidence.validIsin(constant))
+        val source=listOf(local[0],faktor,local[1],local[2],constant)+local.drop(3).take(5)
+        assertEquals(10,source.size)
+        assertEquals(local.take(8),decision(ids=source,images=4))
+        assertEquals(local.take(8),decision(ids=source,images=3))
+        assertNull(decision(ids=listOf(faktor,constant)))
+        assertNull(decision(ids=listOf(constant)))
+        assertNull(decision(ids=source.dropLast(1)+faktor))
+        val batch="b".repeat(32)
+        assertEquals(local.take(8),ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,batch,"read-failed","MemoryError",4,false))
+        assertNull(ProvisionalIsinReadPolicy.memoryCandidates(
+            source,batch,"c".repeat(32),"read-failed","MemoryError",4,false))
     }
 
     @Test fun memoryExhaustionAllowsOnlyFreshBatchTenLocallyObservedIdentityReads() {

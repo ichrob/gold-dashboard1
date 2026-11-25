@@ -377,6 +377,7 @@ def process(payload,at,*,progress=None,save_progress=None):
 def _process(payload,at,*,progress=None,save_progress=None):
     # An internal, bounded second pass only for a verification failure.
     # Original screenshot bytes are never changed or persisted in this mode.
+    phone_only = os.environ.get('RENDER') == 'true'
     enhanced=payload.get('_ocr_mode')=='enhanced'
     env={k:v for k,v in os.environ.items() if k in ('PATH','LANG','LD_LIBRARY_PATH')}
     env.update(OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1')
@@ -409,7 +410,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
     # screenshot contributes zero rows, is never treated as verified, and
     # remains retained in its original authenticated batch. The image index
     # is preserved for every accepted row's source reference.
-    if any(p is not None for p in prepared) and any(p is None for p in prepared):
+    if not phone_only and any(p is not None for p in prepared) and any(p is None for p in prepared):
         preview=[p if p is not None else ['',''] for p in prepared]
         try:
             preview_result=evaluator_runtime.run(
@@ -432,8 +433,10 @@ def _process(payload,at,*,progress=None,save_progress=None):
             return parsed
     # Share subprocess admission with Node analyses, releasing it after each
     # image. Never overlap a native OCR model with a heavy JS evaluator.
+    skipped = ({i for i, reading in enumerate(prepared) if reading is None}
+               if phone_only else repeated_footer)
     for index,image in enumerate(payload['images']):
-        if index in repeated_footer:
+        if index in skipped:
             # Leave the original index in the parser but contribute ZERO
             # optically recognized rows. Do not run costly native OCR again.
             images.append(['',''])
@@ -473,7 +476,12 @@ def _process(payload,at,*,progress=None,save_progress=None):
     def node_parse(mode=None):
         data={'images':images,'appSources':app_sources,'localSources':local_sources}
         if mode:data['mode']=mode
-        else:data['at']=at
+        else:
+            data['at']=at
+            if phone_only and payload.get('_issuerExclusions'):
+                data['issuerExclusions']=payload['_issuerExclusions']
+                data['phoneRows']=[{k:image[k] for k in ('localOcr','appText') if k in image}
+                    if index not in repeated_footer else {} for index,image in enumerate(payload['images'])]
         return evaluator_runtime.run(
             ['node',str(Path(__file__).with_name('handset_list_parse.js'))],
             input=json.dumps(data),text=True,capture_output=True,timeout=20,check=True)
@@ -492,7 +500,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
         # original ML Kit images after an incomplete, conflict-free ten-row
         # assessment, then merge each strictly double-confirmed row. Never
         # infer missing ISINs or accept a conflicting contractual term.
-        if details is not None and details['reason']=='incomplete' and details['uniqueRows']<10:
+        if not phone_only and details is not None and details['reason']=='incomplete' and details['uniqueRows']<10:
             for index,item in enumerate(payload['images']):
                 if not local_sources[index] or 'png' not in item:continue
                 # Contradictory phone optical values are a hard stop, not an
@@ -545,7 +553,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
     # The persisted counts describe recognition routes, never product text.
     # Complementary OCR does not create an independent source or authorization.
     parsed['recognitionRoute']=recognition_route(payload['images'],prepared,
-                                                skipped=repeated_footer,
+                                                skipped=skipped,
                                                 complemented=complemented)
     return parsed
 
@@ -628,6 +636,9 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
                 if not result.get('ok') or (not result.get('preserved') and result.get('products')!=10):raise ValueError('Persistence not confirmed')
                 stage='superseded' if result.get('preserved') else 'synced'
                 receipt={'batchId':batch,'stage':stage,'count':10,'at':__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}
+                excluded=[{'isin':item['isin'],**item['listRow']['issuerProof']}
+                          for item in parsed['items'] if item.get('listRow',{}).get('issuerProof')]
+                if excluded:receipt['issuerExclusions']=excluded
                 route=bounded_recognition_route(parsed.get('recognitionRoute'))
                 if route is not None: receipt['recognitionRoute']=route
                 conn.execute('UPDATE bob_android_list_images SET parsed_items=%s::jsonb,import_receipt=%s::jsonb,ocr_progress=NULL WHERE batch_id=%s',(json.dumps(parsed['items']),json.dumps(receipt),batch))
@@ -638,6 +649,58 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
                 raise
             # The failed connection/transaction has exited before waiting.
             sleep(.25*(2**attempt))
+
+
+def save_phone_product_coverage(conn):
+    """Annotate an incomplete private receipt from its own handset text only."""
+    row=conn.execute("""SELECT i.batch_id,
+            (SELECT jsonb_agg(jsonb_build_object(
+                 'appText',img->'appText','localOcr',img->'localOcr',
+                 'duplicate', n=4 AND img->>'png'=(i.payload->'images'->2->>'png'))
+                 ORDER BY n) FROM jsonb_array_elements(i.payload->'images')
+                 WITH ORDINALITY AS source(img,n))
+            FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
+            WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
+            AND i.import_receipt->>'reason'='PHONE_LIST_RECAPTURE_REQUIRED'
+            AND i.import_receipt->'verificationCounts'->>'reason'='incomplete'
+            AND NOT (i.import_receipt ? 'productCoverage')
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
+    if not row:return
+    batch,images=row
+    import evaluator_runtime
+    result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+        input=json.dumps({'mode':'product-coverage','images':images}),text=True,
+        capture_output=True,timeout=20,check=True)
+    coverage=json.loads(result.stdout)
+    conn.execute("""UPDATE bob_android_list_images SET import_receipt=
+        jsonb_set(import_receipt,'{productCoverage}',%s::jsonb)
+        WHERE batch_id=%s""",(json.dumps(coverage),batch))
+    conn.commit()
+
+
+def issuer_list_exclusions(conn, captured_at):
+    """Read exact issuer exclusions already known to the private product audit."""
+    from datetime import datetime
+    from public_product_terms import TERMINAL
+    import degiro_product_audit
+    audit=degiro_product_audit.read(conn)
+    exclusions={}
+    day=datetime.fromisoformat(captured_at.replace('Z','+00:00')).date().isoformat()
+    for item in audit.get('items',[]):
+        isin=item.get('isin')
+        proof=item.get('sourceStatusEvidence') or {}
+        if not isinstance(isin,str):continue
+        url='https://derivate.bnpparibas.com/product-details/'+isin+'/'
+        if (item.get('excluded') is True and item.get('state')=='excluded-factor'
+                and proof.get('issuerProductType')=='FACTOR' and proof.get('officialReference')==url):
+            exclusions[isin]={'reason':'factor','source':url}
+        terms=TERMINAL.get(isin,{})
+        if (terms.get('status')=='knocked_out' and terms.get('sourceUrl')==url
+                and terms.get('confirmedOn','9999')<day and android_list.confirmed_terminal(item,isin)
+                and not (proof.get('issuerVerified') is True and
+                         (proof.get('issuerStatus')==1 or proof.get('issuerTerminal') is False))):
+            exclusions[isin]={'reason':'knocked_out','source':url,'date':terms['confirmedOn']}
+    return exclusions
 
 
 def tick(connect,runner=process):
@@ -659,8 +722,16 @@ def tick(connect,runner=process):
             JOIN bob_android_diagnostic_devices d USING(token_hash)
             WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
             AND COALESCE(i.import_receipt->>'stage','') NOT IN ('synced','superseded')
+            AND (COALESCE(i.import_receipt->>'reason','') <> 'PHONE_LIST_RECAPTURE_REQUIRED'
+                OR (%s AND i.processing_attempts<=2 AND i.created_at>now()-interval '3 hours'
+                    AND i.import_receipt->>'stage'='read-failed'
+                    AND i.import_receipt->>'error'='ListVerificationError'
+                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'4'
+                    AND NOT EXISTS (SELECT 1 FROM bob_android_list_images newer
+                        WHERE newer.token_hash=i.token_hash AND newer.created_at>i.created_at)))
             AND NOT (COALESCE(i.import_receipt->>'error','')='ListVerificationError'
                 AND COALESCE(i.import_receipt->>'enhancedVerification','false')='true'
+                AND COALESCE(i.import_receipt->>'reason','')<>'PHONE_LIST_RECAPTURE_REQUIRED'
                 AND (COALESCE(i.import_receipt->>'complementRecovery','')='phone-native-v1'
                     OR i.created_at<=now()-interval '3 hours'))
             AND (i.import_receipt->>'stage'='waiting-memory' OR i.processing_attempts<3 OR (i.processing_attempts=3 AND (i.import_receipt IS NULL OR i.import_receipt->>'error' IN ('MemoryError','ListVerificationError')))
@@ -682,8 +753,10 @@ def tick(connect,runner=process):
                 OR (i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
                     AND i.processing_at<now()-interval '30 seconds'))
-            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""",(os.environ.get('RENDER')=='true',)).fetchone()
         if not row:
+            if os.environ.get("RENDER")=="true" and runner is process:
+                save_phone_product_coverage(conn)
             observe("idle")
             return False
         batch,payload,created,attempts,previous,*extra=row
@@ -725,6 +798,9 @@ def tick(connect,runner=process):
                 payload=android_image_readthrough.materialize(
                     evidence_conn,batch,payload)
         request=dict(payload)
+        if runner is process and os.environ.get("RENDER")=="true":
+            with connect() as conn:
+                request["_issuerExclusions"]=issuer_list_exclusions(conn,payload["images"][-1]["at"])
         if alternate:request['_ocr_mode']='enhanced'
         if runner is process:
             parsed=runner(request,payload['images'][-1]['at'],progress=progress,
@@ -762,6 +838,9 @@ def tick(connect,runner=process):
                      'memoryDeferrals':memory_deferrals(previous),
                      'enhancedVerification':bool(alternate and isinstance(exc,ListVerificationError)),
                      'complementRecovery':'phone-native-v1'}
+            if os.environ.get('RENDER') == 'true' and isinstance(exc, ListVerificationError):
+                receipt['reason'] = 'PHONE_LIST_RECAPTURE_REQUIRED'
+                receipt['phoneParserRevision'] = '4'
             if details is not None:
                 receipt['verificationCounts']=details
             conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",
@@ -776,27 +855,36 @@ def loop(connect):
     # One OCR process at a time on the small server. Keep the existing video
     # reader's two-minute cadence, with handset work first in each cycle.
     import video_ocr
+    import android_image_retention
+    image_cursor = android_image_retention.SweepCursor()
     last_video=0.0
-    last_image_gc=0.0
+    image_gc_interval = 600
+    next_image_gc = time.monotonic() + image_gc_interval
     while True:
         try:tick(connect)
         except Exception as exc:
             observe("queue-error", type(exc).__name__)
             print("BOB_HANDSET_LIST error="+type(exc).__name__,flush=True)
-        # One small cleanup only every ten minutes. No raw image IDs, PNGs,
-        # source values or product identifiers are ever logged. This does not
-        # delay a new authenticated handset import and never scans all images.
-        if time.monotonic()-last_image_gc>=600:
+        # Give imports priority after startup and back off under database pressure.
+        if time.monotonic() >= next_image_gc:
             try:
-                from android_image_retention import sweep_once
-                freed=sweep_once(connect)
+                freed=android_image_retention.sweep_once(connect, image_cursor)
+                if 'checkedPairs' in freed:
+                    print('BOB_ANDROID_IMAGE_EXPIRY status=checked pairs='+str(freed['checkedPairs']),flush=True)
                 if freed['removed']:
                     print('BOB_ANDROID_IMAGE_EXPIRY rows='+str(freed['removed'])+
                           ' logicalPayloadBytes='+str(freed['logicalPayloadBytes'])+
                           ' physicalBytesFreed=unknown',flush=True)
             except Exception as exc:
-                print('BOB_ANDROID_IMAGE_EXPIRY status=blocked error='+type(exc).__name__,flush=True)
-            last_image_gc=time.monotonic()
+                if getattr(exc, 'sqlstate', None) in ('57014', '55P03'):
+                    image_gc_interval = min(3600, image_gc_interval * 2)
+                else:
+                    image_gc_interval = 600
+                print('BOB_ANDROID_IMAGE_EXPIRY status=blocked error='+type(exc).__name__+
+                      ' retrySeconds='+str(image_gc_interval),flush=True)
+            else:
+                image_gc_interval = 600
+            next_image_gc = time.monotonic() + image_gc_interval
         if time.monotonic()-last_video>=120:
             try:print('BOB_VIDEO_OCR status='+video_ocr.tick(connect),flush=True)
             except Exception as exc:print('BOB_VIDEO_OCR error='+type(exc).__name__,flush=True)

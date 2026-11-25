@@ -17,14 +17,14 @@ internal class LocalLoginDialogs {
     private val budget = LoginDialogBudget()
     private val marketsReadiness = LoginMarketsReadiness()
     enum class MarketStatus { NOT_OBSERVED, NOT_DEGIRO, UNFOCUSED,
-        MARKER_COUNT_EXCEEDED, INCOMPLETE_TREE, PROTECTED_INPUT, BLOCKED_DIALOG,
+        MARKER_COUNT_EXCEEDED, INCOMPLETE_TREE, PROTECTED_INPUT, PASSWORD_FIELD, SENSITIVE_EDITOR, SENSITIVE_CONTAINER, UNKNOWN_EDITOR, BLOCKED_DIALOG,
         SEARCH_PROMPT_MISSING, MARKET_CONTEXT_MISSING, SETTLING, VERIFIED }
     var marketStatus = MarketStatus.NOT_OBSERVED
         private set
     // Exact, predetermined labels only. Never inspect balances, usernames,
     // account numbers, PIN values, arbitrary node text or screenshot pixels.
     private val marketsMarkers = listOf("Märkte", "Indizes", "News", "Terminkalender",
-        "Favoriten", "Portfolio", "Mit Namen, ISIN oder Symbol suchen")
+        "Favoriten", "Portfolio", "Nach Produkttyp durchsuchen", "Alle löschen", "Mit Namen, ISIN oder Symbol suchen")
     private val blockers = listOf("Haben Sie Ihren Code vergessen?",
         "Forgot your passcode?", "Forgot your code?", "PassCode",
         LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER,
@@ -83,12 +83,12 @@ internal class LocalLoginDialogs {
      * node.text; text-search does not cover those hints. Read only exact fixed
      * hints of visible editable inputs, never entered values or descendants. */
     private data class MarketScan(val hintFound: Boolean, val complete: Boolean,
-        val protectedInput: Boolean, val markers: Set<String>)
+        val blockedBy: MarketStatus?, val markers: Set<String>)
     private fun marketInputHints(root: AccessibilityNodeInfo): MarketScan {
         var seen = 0
         var complete = true
         var found = false
-        var protectedInput = false
+        var blockedBy: MarketStatus? = null
         val collected = mutableSetOf<String>()
         val fixed = (marketsMarkers + blockers).toSet()
         fun visit(n: AccessibilityNodeInfo, depth: Int) {
@@ -96,13 +96,24 @@ internal class LocalLoginDialogs {
             if (!n.isVisibleToUser || n.packageName?.toString() != ProductScreenEvidence.PACKAGE) return
             val sensitive = n.isPassword ||
                 (Build.VERSION.SDK_INT >= 34 && n.isAccessibilityDataSensitive)
-            if (sensitive) { protectedInput = true; return }
+            if (sensitive) {
+                // Android may mark ordinary non-editable leaf controls sensitive.
+                // Skip their contents. An opaque subtree can still contain an editor.
+                val reason = when {
+                    n.isPassword -> MarketStatus.PASSWORD_FIELD
+                    n.isEditable || n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } -> MarketStatus.SENSITIVE_EDITOR
+                    n.childCount > 0 -> MarketStatus.SENSITIVE_CONTAINER
+                    else -> null
+                }
+                if (blockedBy == null) blockedBy = reason
+                return
+            }
             if (n.isEditable) {
                 val matched = LoginMarketPromptPolicy.isExactPrompt(
                     n.hintText, n.contentDescription,
                     if (n.isShowingHintText) n.text else null,
                     true, n.isPassword, sensitive)
-                if (matched) found = true else protectedInput = true
+                if (matched) found = true else if (blockedBy == null) blockedBy = MarketStatus.UNKNOWN_EDITOR
                 return
             }
             // WebViews sometimes expose market captions as contentDescription
@@ -118,8 +129,8 @@ internal class LocalLoginDialogs {
         }
         visit(root, 0)
         return MarketScan(
-            LoginMarketPromptPolicy.usable(found, complete, protectedInput),
-            complete, protectedInput, collected)
+            LoginMarketPromptPolicy.usable(found, complete, blockedBy != null),
+            complete, blockedBy, collected)
     }
 
     /** Fast bounded witness for complex WebViews with more than 300 nodes.
@@ -158,12 +169,12 @@ internal class LocalLoginDialogs {
         observed += scan.markers
         if (scan.hintFound) observed += "Mit Namen, ISIN oder Symbol suchen"
         val clearOfDialogs = blockers.none { it in observed }
-        val valid = foreground && bounded && clearOfDialogs && scan.complete && !scan.protectedInput
+        val valid = foreground && bounded && clearOfDialogs && scan.complete && scan.blockedBy == null
         val state = marketsReadiness.observe(now, root.windowId, valid, observed)
         marketStatus = when {
             !bounded -> MarketStatus.MARKER_COUNT_EXCEEDED
             !scan.complete -> MarketStatus.INCOMPLETE_TREE
-            scan.protectedInput -> MarketStatus.PROTECTED_INPUT
+            scan.blockedBy != null -> scan.blockedBy
             !clearOfDialogs -> MarketStatus.BLOCKED_DIALOG
             "Mit Namen, ISIN oder Symbol suchen" !in observed -> MarketStatus.SEARCH_PROMPT_MISSING
             !LoginDialogPolicy.verifiedMarkets(observed, false) -> MarketStatus.MARKET_CONTEXT_MISSING

@@ -32,6 +32,7 @@ REPORT_ROW_BATCH = 500
 REPORT_CACHE_SECONDS = 300
 HARVEST_HORIZONS = (1, 5, 15, 30, 60, 240)
 HARVEST_HORIZON_BATCH = 64
+HARVEST_CANDIDATE_PAGE = 512
 PROSPECTIVE_INDEX = 'bob_audit_prospective_cursor'
 PROSPECTIVE_INDEX_PREDICATE = """payload->'reviewVariants'->>'version'='signal-review-v1'
     AND payload->>'origin'='background'
@@ -498,36 +499,51 @@ def _harvest_recent(conn, horizon, *, batch_size=128):
 
 def _harvest_horizon(conn, horizon, batch_size=None):
     """Advance one durable, bounded evidence cursor without synthesizing gaps."""
+    limit = HARVEST_HORIZON_BATCH if batch_size is None else batch_size
+    if type(limit) is not int or not 1 <= limit <= HARVEST_HORIZON_BATCH:
+        raise ValueError('Invalid bounded archive outcome batch')
     cursor=conn.execute('''SELECT recorded_at,decision_id
         FROM bob_decision_harvest_cursor WHERE horizon=%s FOR UPDATE''',(horizon,)).fetchone()
     recorded_at,decision_id=cursor or (None,None)
     cursor_filter=''
-    params=[horizon,horizon,horizon]
+    params=[horizon]
     if recorded_at is not None:
         cursor_filter='AND (a.recorded_at,a.id)>(%s,%s)'
         params.extend((recorded_at,decision_id))
-    params.append(HARVEST_HORIZON_BATCH if batch_size is None else batch_size)
-    batch=conn.execute("""SELECT a.id,a.recorded_at
+    params.append(HARVEST_CANDIDATE_PAGE)
+    page=conn.execute("""SELECT a.id,a.recorded_at,
+        to_timestamp((a.payload->>'recordedAt')::double precision/1000.0)
+            + %s*interval '1 minute'<=now() AS matured,
+        a.payload->'marketOptimization'->>'version'='market-review-v1' AS market_review
       FROM bob_decision_audit a
       WHERE a.recorded_at>=now()-interval '7 days'
       AND a.payload->>'marketEvaluable'='true'
       AND jsonb_typeof(a.payload->'recordedAt')='number'
-      AND to_timestamp((a.payload->>'recordedAt')::double precision/1000.0)
-          + %s*interval '1 minute'<=now()
-      AND (%s IN (15,60,240) OR a.payload->'marketOptimization'->>'version'='market-review-v1')
-      AND NOT EXISTS (SELECT 1 FROM bob_decision_outcomes o
-          WHERE o.decision_id=a.id AND o.horizon=%s)
       """+cursor_filter+"""
       ORDER BY a.recorded_at,a.id LIMIT %s""",tuple(params)).fetchall()
-    if not batch:
+    if not page:
         conn.execute('''UPDATE bob_decision_harvest_cursor
             SET recorded_at=NULL,decision_id=NULL WHERE horizon=%s''',(horizon,))
         return 0
+    ids=[row[0] for row in page]
+    existing={row[0] for row in conn.execute('''SELECT decision_id
+        FROM bob_decision_outcomes WHERE horizon=%s
+        AND decision_id=ANY(%s::text[])''',(horizon,ids)).fetchall()}
+    eligible=[row for row in page if row[2]
+              and (horizon in (15,60,240) or row[3])
+              and row[0] not in existing]
+    batch=eligible[:limit]
     ids=[row[0] for row in batch]
-    _store_horizon_outcomes(conn,horizon,ids)
+    if ids:
+        _store_horizon_outcomes(conn,horizon,ids)
+    # Do not skip eligible rows when this page contains more work than the
+    # bounded write batch. Otherwise advance past already-complete or
+    # ineligible rows so a full archive does not restart the same NOT EXISTS
+    # scan on every worker pass.
+    cursor_row=batch[-1] if len(eligible)>limit else page[-1]
     conn.execute('''UPDATE bob_decision_harvest_cursor
         SET recorded_at=%s,decision_id=%s WHERE horizon=%s''',
-        (batch[-1][1],batch[-1][0],horizon))
+        (cursor_row[1],cursor_row[0],horizon))
     return len(batch)
 
 
@@ -586,7 +602,15 @@ def report(conn):
     with _report_lock:
         if _report_cache is not None and time.monotonic()-_report_at < REPORT_CACHE_SECONDS:
             return copy.deepcopy(_report_cache)
-        result = _build_report(conn)
+        build_started = time.perf_counter()
+        build_outcome = 'error'
+        try:
+            result = _build_report(conn)
+            build_outcome = 'completed'
+        finally:
+            build_ms = max(0, int((time.perf_counter()-build_started)*1000))
+            print('BOB_AUDIT report_build_timing outcome=' + build_outcome
+                  + ' duration_ms=' + str(build_ms), flush=True)
         result['generatedAt'] = int(time.time()*1000)
         _report_cache = copy.deepcopy(result)
         _report_at = time.monotonic()
@@ -628,6 +652,7 @@ _REPORT_READ_PHASES = frozenset((
     'decision-window', 'reduced-decision-window', 'rule-learning',
     'metric-quality', 'product-precision', 'precision-learning',
     'ranking-learning', 'four-day-comparison', 'decision-count'))
+_REPORT_PHASE_LOG_MS = 1000
 
 
 def _report_read_phase(phase, read, *args):
@@ -637,13 +662,25 @@ def _report_read_phase(phase, read, *args):
     QueryCanceled can mean cancellation as well as a statement timeout.
     """
     import psycopg
+    started = time.perf_counter()
+    outcome = 'error'
     try:
-        return read(*args)
+        result = read(*args)
+        outcome = 'completed'
+        return result
     except psycopg.errors.QueryCanceled:
+        outcome = 'query-timeout'
         safe_phase = phase if phase in _REPORT_READ_PHASES else 'unknown'
         print('BOB_AUDIT report_read_canceled phase=' + safe_phase
               + ' error=QueryCanceled', flush=True)
         raise
+    finally:
+        duration_ms = max(0, int((time.perf_counter()-started)*1000))
+        if outcome != 'completed' or duration_ms >= _REPORT_PHASE_LOG_MS:
+            safe_phase = phase if phase in _REPORT_READ_PHASES else 'unknown'
+            print('BOB_AUDIT report_phase_timing phase=' + safe_phase
+                  + ' outcome=' + outcome + ' duration_ms=' + str(duration_ms),
+                  flush=True)
 
 
 def _build_report(conn):
