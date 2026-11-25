@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 import gold_intraday_research as lab
 import gold_research_validation as validation
 
-VERSION="gold-frozen-forward-v1"
+VERSION="gold-frozen-forward-v2-session-warmup"
 ZONE=ZoneInfo("Europe/Zurich")
 MIN_SESSIONS=20
 MIN_TRADES=30
@@ -18,7 +18,7 @@ def _empty():
 
 def protocol():
     return dict(version=VERSION,engine=lab.VERSION,hold=60,
-                costs=[8,24],baseline="trend",session="08:00-19:00 Europe/Zurich")
+                costs=[8,24],baseline="trend",session="08:00-19:00 Europe/Zurich; first 200 bars warmup")
 
 
 def _candidate(report):
@@ -46,6 +46,7 @@ def advance(raw, report, previous, *, now):
             return dict(common,status="awaiting_candidate")
         return dict(common,status="collecting",candidate=candidate,
             frozenAt=int(now.timestamp()*1000),lastDay=day,attempts=0,
+            source=(report.get("evidence") or {}).get("source"),
             unknownSessions=0,skippedWeekdays=0,arms={str(c):{k:_empty() for k in ("candidate","baseline")}
                                     for c in (8,24)})
     if old.get("status")!="collecting" or old.get("lastDay","")>=day:
@@ -66,9 +67,10 @@ def advance(raw, report, previous, *, now):
     stop=int(end.timestamp()*1000)
     rows=lab.normalize(raw)
     by_time={b["openTime"]:b for b in rows}
-    required=range(first-lab.WARMUP*lab.MINUTE,stop,lab.MINUTE)
+    required=range(first,stop,lab.MINUTE)
     if (local.weekday()>=5 or first<=old["frozenAt"] or now<end
-            or not all(t in by_time for t in required)):
+            or not all(t in by_time for t in required)
+            or not raw or raw[0].get("source")!=old.get("source")):
         state["unknownSessions"]+=1
         state["lastObservation"]="unknown_session"
     else:
