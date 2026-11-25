@@ -300,7 +300,7 @@ def frames_saved(identity, spec, moments, reader=None):
             url = plan['url']
             if url not in sheets:
                 raw = reader(urllib.request.Request(url, headers={'User-Agent': 'Bob-GoldResearch/1.0'}), timeout=8)
-                with Image.open(io.BytesIO(raw)) as im:
+                with Image.open(io.BytesIO(raw), formats=('JPEG',)) as im:
                     if im.format != 'JPEG' or im.width * im.height > 8000000:
                         continue
                     sheets[url] = im.convert('RGB')
@@ -394,7 +394,7 @@ def public_cover(identity, reader=read):
         raise ValueError('Invalid video identity')
     url = 'https://i.ytimg.com/vi/' + identity + '/hqdefault.jpg'
     raw = reader(urllib.request.Request(url, headers={'User-Agent': 'Bob-GoldResearch/1.0'}), timeout=8)
-    with Image.open(io.BytesIO(raw)) as image:
+    with Image.open(io.BytesIO(raw), formats=('JPEG',)) as image:
         if image.format != 'JPEG' or not 200 <= image.width <= 1280 or not 100 <= image.height <= 720:
             raise ValueError('Invalid public thumbnail')
         cover = image.convert('RGB')
