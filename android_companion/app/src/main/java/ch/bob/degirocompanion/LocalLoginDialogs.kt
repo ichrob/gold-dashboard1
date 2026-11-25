@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 /** Local-only exact dialog matching. No input traversal, screenshots or generic back. */
 internal class LocalLoginDialogs {
     private val budget = LoginDialogBudget()
+    private var workflowRefreshAttempted = false
     private val marketsReadiness = LoginMarketsReadiness()
     enum class MarketStatus { NOT_OBSERVED, NOT_DEGIRO, UNFOCUSED,
         MARKER_COUNT_EXCEEDED, INCOMPLETE_TREE, PROTECTED_INPUT, PASSWORD_FIELD, SENSITIVE_EDITOR, SENSITIVE_CONTAINER, UNKNOWN_EDITOR, BLOCKED_DIALOG,
@@ -247,6 +248,16 @@ internal class LocalLoginDialogs {
                 // whole accessibility tree. Large legitimate market pages can
                 // exceed the bounded 300-node dialog scanner.
                 if (degiro && marketsVisible(service, root, now)) return true
+                // A WebView can expose a stale editor or a partial tree during a page change.
+                // Refresh once, then let the next tick run the full Markets verification.
+                if (degiro && !workflowRefreshAttempted && WorkflowLoginHandoff.pending(now) &&
+                    (marketStatus == MarketStatus.UNKNOWN_EDITOR || marketStatus == MarketStatus.INCOMPLETE_TREE)) {
+                    workflowRefreshAttempted = true
+                    marketsReadiness.clear()
+                    if (Build.VERSION.SDK_INT >= 33) service.clearCache() else root.refresh()
+                    WorkflowService.message = "Bob liest die DEGIRO-Ansicht erneut und setzt den Auftrag nach erkannter Anmeldung fort."
+                    return true
+                }
                 // A successful local PIN entry must not be declared verified
                 // until a real market-search view is seen. Allow the WebView
                 // extra bounded time to load, without ever repeating the PIN.
