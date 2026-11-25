@@ -12,6 +12,7 @@ import gold_research_validation as validation
 import gold_product_research as product
 import gold_opportunity_research as opportunity
 import gold_context_research as context
+import gold_indicator_research as indicator
 
 VERSION = "gold-research-center-v2-biquote"
 MAX_REPORT_BYTES = 65536
@@ -101,10 +102,10 @@ def run(raw, *, series=None, events=None):
             selected=metrics(walk["selected"]),baseline=metrics(walk["baseline"]),
             stress=metrics(walk["stress"]),bootstrap=walk["bootstrap"],
             stressBootstrap=walk["stressBootstrap"],baselineBootstrap=walk["baselineBootstrap"]),
-        opportunities=audit,leverageProxy=leverage,marketContext=external,
+        opportunities=audit,leverageProxy=leverage,marketContext=external,indicatorStudy=indicator.study(raw),
         findings=_review(walk,audit),unavailable=["recorded_product_quote_adapter",
-            "independent_forward_persistence","complete_macro_sources","marked_drawdown",
-            "multi_timeframe_ablation","mobile_view"],
+            "complete_macro_sources","marked_drawdown",
+            "native_android_verification","independent_forward_results"],
         note="Research hypotheses only. No ranking from optimized holdout; no product or live approval.")
     if len(canonical(report))>MAX_REPORT_BYTES:
         raise ValueError("compact research report exceeds bound")
