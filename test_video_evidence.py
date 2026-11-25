@@ -18,6 +18,20 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):e.checked_frames(frames)
         import research_enhancements as r
         self.assertEqual(r.validated_frames([clean]),[])
+    def test_submitted_frames_explicitly_select_jpeg_decoder(self):
+        from PIL import Image
+        frame=self.frame()
+        with patch.object(Image,'open',wraps=Image.open) as opened:
+            e.checked_frames([frame])
+        self.assertEqual(opened.call_args.kwargs['formats'],('JPEG',))
+
+        raw=b'%!PS-Adobe-3.0 EPSF-3.0\n'+b' '*100
+        wrong=dict(frame,dataUrl='data:image/jpeg;base64,'+base64.b64encode(raw).decode())
+        with patch.object(Image,'open',wraps=Image.open) as opened:
+            with self.assertRaises(OSError):
+                e.checked_frames([wrong])
+        self.assertEqual(opened.call_args.kwargs['formats'],('JPEG',))
+
     def test_screenshot_merge_preserves_other_sections(self):
         frame=self.frame();frame.update(sourceKind='screenshot',sectionAt=20)
         clean=e.checked_frames([frame])[0]

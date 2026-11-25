@@ -48,7 +48,7 @@ def capture(token, identity, moments, profile=None):
         frames=checked_frames(raw)
         for frame in frames:
             if not any(abs(frame['at']-m['at'])<=1 for m in moments):return 'wrong-position', []
-            with Image.open(io.BytesIO(base64.b64decode(frame['dataUrl'].split(',')[1]))) as im:
+            with Image.open(io.BytesIO(base64.b64decode(frame['dataUrl'].split(',')[1])), formats=('JPEG',)) as im:
                 if max(ImageStat.Stat(im).stddev)<8:return 'blank-frame', []
             frame.update(userProvided=False,sourceKind='browserless',
                          source='YouTube-Videobild · Browserless-Test',
