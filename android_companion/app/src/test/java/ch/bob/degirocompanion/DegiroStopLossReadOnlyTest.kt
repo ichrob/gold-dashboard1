@@ -40,6 +40,14 @@ class DegiroStopLossReadOnlyTest {
         assertEquals(DegiroStopLossReadOnly.Code.SELL_FORM_UNCLEAR,
             DegiroStopLossReadOnly.inspect(view.copy(nodes=view.nodes+node("Stop (€)"))).code)
     }
+    @Test fun recognisesSwissBuyAndSellLayouts() {
+        val buy=frame(node(isin),node("Order platzieren"),node("Kauf",selected=true),
+            node("Verkauf"),node("Ordertyp"),node("Limit"),node("Limit (€)"),node("Anzahl"),node("Betrag (CHF)"))
+        assertEquals(DegiroStopLossReadOnly.Code.BUY_LIMIT_FORM,DegiroStopLossReadOnly.inspect(buy).code)
+        val sell=frame(node(isin),node("Order platzieren"),node("Kauf"),node("Verkauf",selected=true),
+            node("Ordertyp"),node("Stop Loss"),node("Stop-Preis (€)"),node("Anzahl"),node("Betrag (CHF)"))
+        assertEquals(DegiroStopLossReadOnly.Code.SELL_FORM,DegiroStopLossReadOnly.inspect(sell).code)
+    }
     @Test fun buyAndMultipleIsinsAreBlocked() {
         val view=frame(node(isin),node("Order platzieren"),node("Kauf",selected=true),
             node("Verkauf"),node("Ordertyp"),node("Stop Loss"),node("Stop (€)"),node("Anzahl"))

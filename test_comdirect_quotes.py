@@ -174,12 +174,13 @@ class ComdirectQuoteTests(unittest.TestCase):
         self.assertFalse(projected['eligible'])
         self.assertEqual(accepted['quoteAt'], self.quote['quoteAt'])
         self.assertEqual(raw, before)
-        # The ledger uses the observed ask, with no invented fill or midpoint.
+        # This original observation is timestamped 21:59 Zurich. It remains
+        # valid quote evidence but must NOT create a new PAPER position after
+        # the 21:45 virtual exit-monitor cutoff. Do not redate the source.
         from test_paper_simulation import market
-        case = sim.new_case(market(), dict(isin=ISIN), projected, now)
-        self.assertEqual(case['entryAsk'], 5.44)
-        self.assertEqual(case['quantity'], 18)
-        self.assertIn('Simulationskurs', case['entryQuote']['paperQuoteLabel'])
+        self.assertFalse(sim.paper_entry_window(now))
+        with self.assertRaisesRegex(ValueError, 'Monitorfensters'):
+            sim.new_case(market(), dict(isin=ISIN), projected, now)
 
     def test_paper_rejects_bad_secondary_evidence(self):
         import paper_simulation as sim

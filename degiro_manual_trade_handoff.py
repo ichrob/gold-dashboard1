@@ -90,7 +90,20 @@ def buy_handoff(review, now=None):
         reasons.append("Quellenzeit veraltet: Order neu prüfen")
     if not review.get("reviewFingerprint"):
         reasons.append("Unveränderlicher Prüfbezug fehlt")
+    # Optional rule observations are not generated or inferred by this handoff.
+    # An actual observed contradiction blocks a proposed manual worksheet.
+    rule_check = None
+    if isinstance(review.get("brokerOrderRules"), dict):
+        from degiro_execution_research import order_rule_review
+        rule_check = order_rule_review(
+            price=review.get("limitPriceEUR"), quantity=review.get("quantity"),
+            side="BUY", rules=review["brokerOrderRules"],
+            available_cash=review.get("availableCashEUR"))
+        if rule_check["state"] == "INVALID":
+            reasons.append("Beobachtete DEGIRO-Preis-/Stückzahlregeln widersprechen dem Entwurf")
     result = _base("BLOCKED" if reasons else "MANUAL_BUY_REVIEW", {}, reasons)
+    if rule_check is not None:
+        result["orderRuleReview"] = rule_check
     if reasons:
         return result
     result.update(

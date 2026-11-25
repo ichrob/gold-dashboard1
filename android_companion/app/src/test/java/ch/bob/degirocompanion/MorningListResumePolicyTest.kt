@@ -7,12 +7,38 @@ class MorningListResumePolicyTest {
     private val policy=MorningListResumePolicy
     private val minute=60_000L
 
+    @Test fun phoneOnlyRecaptureIsTerminalForTheFailedListReceipt() {
+        val reason="PHONE_LIST_RECAPTURE_REQUIRED"
+        assertTrue(policy.terminalVerificationFailed("read-failed","ListVerificationError",false,reason))
+        assertFalse(policy.terminalVerificationFailed("processing","ListVerificationError",false,reason))
+        assertFalse(policy.terminalVerificationFailed("read-failed","ListVerificationError",false,"other"))
+    }
+
     @Test fun rejectedListDoesNotMonopolizeAnotherExplicitStart() {
         assertTrue(policy.verificationFailed("read-failed","ListVerificationError"))
         for(age in listOf(0L, 3*minute, 60*minute))
             for(resumes in 0..3)
                 assertEquals(MorningListResumePolicy.Mode.NEW_LIST,
                     policy.mode(age,resumes,verificationFailed=true))
+    }
+
+    @Test fun missingSavedReceiptCannotHoldFreshOwnerStartIndefinitely() {
+        assertFalse(policy.receiptUnavailableForFreshCapture(2,true,false,null))
+        assertTrue(policy.receiptUnavailableForFreshCapture(3,true,false,null))
+        assertTrue(policy.receiptUnavailableForFreshCapture(3,true,true,""))
+        assertTrue(policy.receiptUnavailableForFreshCapture(3,true,true,"missing"))
+        assertTrue(policy.receiptUnavailableForFreshCapture(4,true,true,"not-found"))
+        assertFalse(policy.receiptUnavailableForFreshCapture(100,false,false,null))
+        for(stage in listOf("reading","waiting-memory","read-failed",
+            "synced","superseded"))
+            assertFalse(policy.receiptUnavailableForFreshCapture(100,true,true,stage))
+        assertEquals(MorningListResumePolicy.Mode.NEW_LIST,
+            policy.mode(15*minute,1,receiptUnconfirmed=true))
+        assertEquals(MorningListResumePolicy.Mode.NEW_LIST,
+            policy.mode(120*minute,0,receiptUnconfirmed=true))
+        // Valid previous receipts are never treated as missing, regardless
+        // of how many HTTP status checks have elapsed.
+        assertFalse(policy.receiptUnavailableForFreshCapture(100,true,true,"reading"))
     }
 
     @Test fun unknownTransportAndMemoryStatesAreNotRejectedLists() {

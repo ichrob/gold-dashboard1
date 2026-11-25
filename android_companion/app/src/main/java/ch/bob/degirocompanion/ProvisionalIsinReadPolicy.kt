@@ -7,6 +7,15 @@ package ch.bob.degirocompanion
  * This does not validate a list, price, venue, KO threshold or trade; it never
  * uploads this unconfirmed list as a signed broker source. */
 internal object ProvisionalIsinReadPolicy {
+    // The Nov 21 DEGIRO screenshots show TWO non-KO Gold factors:
+    // BNP Faktor 15 and BNP Constant Leverage short. Preserve both
+    // among the TEN original source rows for server verification.
+    // Exclude them only from owner-started, research-only ISIN follow-up.
+    private val excludedFactorIsins = setOf("DE000PU0D101", "DE000PK778A1")
+
+    private fun activeLocalResearch(local: List<String>): List<String>? =
+        local.filterNot { it in excludedFactorIsins }.takeIf { it.isNotEmpty() }
+
     fun candidates(
         local: List<String>,
         serverBatchMatches: Boolean,
@@ -16,13 +25,15 @@ internal object ProvisionalIsinReadPolicy {
         recognized: Int,
         expected: Int,
         images: Int,
-        conflicts: Int
+        conflicts: Int,
+        phoneRecapture: Boolean = false
     ): List<String>? {
+        val freshPhoneList=phoneRecapture && images==4 && local.size==10 && recognized in 1..9
         if(!serverBatchMatches || stage!="read-failed" || error!="ListVerificationError" ||
-            !enhanced || recognized!=9 || expected!=10 || images !in 3..4 ||
+            (!(enhanced && recognized==9) && !freshPhoneList) || expected!=10 || images !in 3..4 ||
             conflicts!=0 || local.size !in 1..10 || local.distinct()!=local ||
             local.any { !SeriesEvidence.validIsin(it) }) return null
-        return local.toList()
+        return activeLocalResearch(local)
     }
 
     /** Memory exhaustion is not a validated broker list. After bounded server
@@ -44,6 +55,6 @@ internal object ProvisionalIsinReadPolicy {
             images !in 3..4 ||
             local.size != 10 || local.distinct().size != local.size ||
             local.any { !SeriesEvidence.validIsin(it) }) return null
-        return local.toList()
+        return activeLocalResearch(local)
     }
 }

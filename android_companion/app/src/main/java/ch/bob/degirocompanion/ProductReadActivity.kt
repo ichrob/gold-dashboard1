@@ -260,6 +260,7 @@ class ProductReadActivity : Activity() {
             // ProductReadService or access an actual DEGIRO order.
             startActivity(Intent(this,StopLossSimulationActivity::class.java))
         }
+        button("Fiktiver Eingabetest in DEGIRO") { startActivity(Intent(this,StopLossPrefillActivity::class.java)) }
         button("Einstiegskurs-Navigation sofort testen · ohne Signal") {
             chooseEntryNavigationTest()
         }
@@ -414,6 +415,19 @@ class ProductReadActivity : Activity() {
         readerScroll = scroll
         setContentView(scroll)
         scroll.requestApplyInsets()
+        val raw=intent.getStringExtra("localFormTest")
+        intent.removeExtra("localFormTest")
+        if(savedInstanceState==null && raw!=null) scroll.post {
+            runCatching {
+                val draft=StopLossDraftCodec.parse(raw,System.currentTimeMillis(),allowBuyTest=true,allowPreview=true)
+                    ?: error("Entwurf abgelaufen.")
+                val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Bestätigte Goldliste fehlt."))
+                val ids=saved.getJSONArray("isins")
+                check((0 until ids.length()).any { ids.getString(it)==draft.isin }) { "ISIN fehlt in der Handy-Liste." }
+                check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Goldliste abgelaufen." }
+                requestQuoteRefresh(saved,listOf(draft.isin),testOnly=true,formDraft=draft)
+            }.onFailure { result.text=it.message }
+        }
     }
     override fun onResume() {
         super.onResume()
@@ -669,7 +683,7 @@ class ProductReadActivity : Activity() {
         }.onFailure { result.text=it.message ?: "Kursauffrischung nicht verfügbar." }
     }
     private fun requestQuoteRefresh(saved:org.json.JSONObject, selected:List<String>,
-                                    testOnly:Boolean=false) {
+                                    testOnly:Boolean=false, formDraft:StopLossPrefillDraft?=null) {
         runCatching {
             check(if(testOnly) selected.size==1 else selected.size in 1..3) {
                 if(testOnly) "Navigationstest: genau eine ISIN erforderlich."
@@ -702,7 +716,7 @@ class ProductReadActivity : Activity() {
                             !ProductReadRequest.active(SystemClock.elapsedRealtime()) && !LoginToReadHandoff.pending(SystemClock.elapsedRealtime())) { "Anderer Lauf aktiv; keine zweite Bedienung gestartet." }
                         val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
                         MorningReadRun.rememberRefreshSource(this,saved.toString())
-                        val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan)
+                        val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan,formDraft)
                         // A previous idle entry-read or settings session must
                         // not be re-used as an unrelated product-read session.
                         // Owner explicitly chose this refresh/test now; any
@@ -717,6 +731,7 @@ class ProductReadActivity : Activity() {
                             if(!PhoneRemote.active()) PhoneRemote.start(this)
                             started=true;check(PhoneRemote.active())
                             MorningReadRun.beginDiscovered(this,ordered,intent.batch,plan.associate { it.isin to it.missingFields },intent.listAt)
+                            if(formDraft!=null) StopLossPrefillSession.bindRead(formDraft)
                             ProductReadRequest.start(SystemClock.elapsedRealtime())
                         }
                         result.text=(if(testOnly) "NAVIGATIONSTEST · " else "") +

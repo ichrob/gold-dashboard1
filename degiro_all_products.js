@@ -5,6 +5,17 @@
 'use strict';
 const SCANNER_KEY='bobDegiroProductsV2';
 const MAX_ITEMS=10000;
+/** Hide issuer-confirmed factor instruments from Bob's ACTIVE Gold KO views.
+ * Preserve a real held depot position for the owner's portfolio visibility.
+ * Never delete original DEGIRO screenshot evidence or change 10-row validation. */
+function factorExcluded(item){
+ return item?.isin==='DE000PU0D101' ||
+  item?.state==='excluded-factor' || item?.sourceStatus==='excluded-factor' ||
+  item?.type==='factor' || item?.productKind==='factor' ||
+  (Array.isArray(item?.missing)&&item.missing.includes('factor')) ||
+  /\b(faktor(?:produkt)?|factor(?:product)?|constant leverage|konstant.?hebel)\b/i
+   .test(String(item?.name||item?.product||''));
+}
 function validIsin(isin){
  if(typeof isin!=='string'||!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin))return false;
  const digits=isin.replace(/[A-Z]/g,c=>String(c.charCodeAt(0)-55));
@@ -67,12 +78,18 @@ function quoteObservation(item,now){
  const q=item?.quote;
  if(!q||q.isin!==item.isin)return null;
  const bid=numericPrice(q.bid),ask=numericPrice(q.ask);
- const bidAt=safeTime(q.bidAt)||safeTime(q.quoteAt);
- const askAt=safeTime(q.askAt)||safeTime(q.quoteAt);
- if(bid===null||ask===null||bid>ask||!bidAt||!askAt)return null;
- // The older original component time governs freshness; never invent an ask clock.
- const at=new Date(Math.min(Date.parse(bidAt),Date.parse(askAt))).toISOString();
+ // A received quoteAt may be a request or aggregate timestamp. It is not
+ // proof of the missing ORIGINAL bidAt or askAt component clock.
+ // Require both observed sides rather than manufacturing a valid-looking pair.
+ const bidAt=safeTime(q.bidAt),askAt=safeTime(q.askAt);
+ if(!(bid>0&&ask>=bid)||!bidAt||!askAt)return null;
+ const bidMs=Date.parse(bidAt),askMs=Date.parse(askAt);
+ // Both clocks must be in the past; checking only the older age would let
+ // a future-dated second side masquerade as a verified historical pair.
+ if(!Number.isFinite(now)||bidMs>now||askMs>now)return null;
+ const at=new Date(Math.min(bidMs,askMs)).toISOString();
  const age=(now-Date.parse(at))/1000;
+ if(!Number.isFinite(age)||age<0)return null;
  return {bid,ask,currency:typeof q.currency==='string'?q.currency.slice(0,3):'',
    at,source:typeof q.source==='string'?q.source.slice(0,120):'Emittentenvergleich',
    fresh:age>=0&&age<=90,ageSeconds:age,researchOnly:true,degiroExecutable:false};
@@ -98,6 +115,42 @@ function safeAudit(report){
  const status=['ok','partial','stale'].includes(report.status)?report.status:'unavailable';
  const checkedAt=safeTime(report.lastCheckedAt)||safeTime(report.checkedAt)||safeTime(report.observedAt);
  return {items:report.items.slice(0,MAX_ITEMS),status,checkedAt};
+}
+/** Pure evidence projection for the research shortlist. Never approves an
+ * order, upgrades an issuer observation to DEGIRO, or affects the list reader.
+ * Display conditions may be stale while the original archived audit is intact. */
+const RANKING_PROOF_NAMES=Object.freeze({
+ identity:'Emittentenidentität',direction:'Richtung',underlying:'Gold-Spot-Basiswert',
+ currency:'Währung',quote:'Geld-/Briefpaar','quote-time':'Originalkurszeit',
+ leverage:'Hebel','leverage-time':'Hebelzeit',ko:'KO-Schwelle',
+ 'ko-time':'KO-Gültigkeitszeit',strike:'Basispreis',ratio:'Bezugsverhältnis',
+ maturity:'Laufzeit','market-status':'Emittenten-Handelsstatus',
+ 'list-identity':'Listenzuordnung'
+});
+function rankingProof(info,reportStatus,now=Date.now()){
+ const base={state:'unknown',reason:'Noch kein aktueller Produktnachweis',
+  missing:[],brokerExecutionConfirmed:false,tradeApproved:false};
+ if(!info||!validIsin(info.isin))return base;
+ if(info.state==='excluded-factor'||info.state==='terminated')
+  return {...base,state:'excluded',reason:info.state==='excluded-factor'
+   ?'Faktorprodukt – ausgeschlossen':'Emittent beendet – ausgeschlossen'};
+ // Never ignore an unknown missing-code or inherit Object.prototype as a
+ // supposed evidence label. Unknown obligations remain visibly unresolved.
+ const missing=Array.isArray(info.missing)?
+  [...new Set(info.missing.slice(0,40).map(x=>
+   typeof x==='string'&&Object.prototype.hasOwnProperty.call(RANKING_PROOF_NAMES,x)
+    ?RANKING_PROOF_NAMES[x]:'Weiterer Pflichtnachweis'))].slice(0,15):[];
+ if(reportStatus!=='ok')return {...base,state:'stale',reason:'Prüfbericht nicht aktuell – keine Ranglistenfreigabe',missing};
+ if(missing.length)return {...base,state:'incomplete',
+  reason:'Ranglistenvergleich: verpflichtende Produktwerte noch nicht belegt',missing};
+ const at=safeTime(info.quoteSourceAt),age=at?now-Date.parse(at):NaN;
+ if(!['issuer-evidence-complete','analysis-evidence-complete'].includes(info.state)
+  ||!Number.isFinite(age)||age<0||age>90000)
+  return {...base,state:'unverified',
+   reason:'Quellenzeit oder vollständig geprüfter Emittentenstatus fehlt',missing};
+ return {...base,state:'issuer-observed',
+  reason:'Emittentendaten datiert geprüft; separater DEGIRO-Ausführungsnachweis fehlt',
+  missing};
 }
 function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
  const indexed=new Map();
@@ -136,7 +189,9 @@ function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
   x.inAudit=true;
   x.auditStatus=a.status;
   x.sourceStatus=typeof info.state==='string'?info.state.slice(0,80):'';
+  if(factorExcluded(info))x.productKind='factor';
   x.quoteSourceAt=safeTime(info.quoteSourceAt);
+  x.rankingProof=rankingProof(info,a.status,now);
   if(!x.direction&&['LONG','SHORT'].includes(info.direction))x.direction=info.direction;
   if(!x.inDepot&&!x.inWatchlist&&typeof info.name==='string')x.name=info.name.slice(0,180);
   const observation=auditQuote(info,now,a.status);
@@ -155,7 +210,9 @@ function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
    ?require('./product_evidence_contract.js'):null);
   if(contract?.fromCombined)x.evidence=contract.fromCombined(x,now);
  }
- return Array.from(indexed.values()).sort((a,b)=>
+ return Array.from(indexed.values())
+  .filter(x=>x.inDepot || !factorExcluded(x))
+  .sort((a,b)=>
   Number(b.inWatchlist)-Number(a.inWatchlist)||
   Number(b.inDepot)-Number(a.inDepot)||a.isin.localeCompare(b.isin));
 }
@@ -307,6 +364,13 @@ function mount(){
   }else card.append(el(doc,'p','dg-unified-subtle','Keine aktuelle, datierte Vergleichsquote verfügbar.'));
   if(x.inAudit&&x.auditStatus!=='ok')card.append(el(doc,'p','dg-unified-subtle',
    'Bob-Prüfbericht '+(x.auditStatus==='stale'?'veraltet':x.auditStatus==='partial'?'nur teilweise geprüft':'momentan nicht erreichbar')+'.'));
+  if(x.rankingProof){
+   const proof=x.rankingProof;
+   card.append(el(doc,'p','dg-unified-subtle',
+    'Ranglisten-Datenlage: '+proof.reason+
+    (proof.missing.length?' · offen: '+proof.missing.join(', '):'')+
+    '. Keine automatische Handelsfreigabe.'));
+  }
   if(x.evidence){
    card.append(el(doc,'p','dg-unified-subtle',
     'Getrennte Identitätsquellen: '+x.evidence.identity.text+
@@ -373,7 +437,7 @@ function mount(){
  });
  setTimeout(()=>paint(),2000);
 }
-const api={validIsin,readWatchlist,updateEvidenceHistory,safeTime,numericPrice,quoteObservation,auditQuote,safeAudit,combine,summary,zurichQuotePhase,quotePhaseMessage,mount};
+const api={validIsin,factorExcluded,readWatchlist,updateEvidenceHistory,safeTime,numericPrice,quoteObservation,auditQuote,safeAudit,rankingProof,combine,summary,zurichQuotePhase,quotePhaseMessage,mount};
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.BobDegiroAllProducts=api;
 if(!root.document)return;

@@ -17,6 +17,24 @@ DETAIL_FIELDS = ('Geld', 'Brief', 'Anzeigezeit', 'Hebel', 'KO-Schwelle',
 
 def confirmed_terminal(product, isin):
     q = product.get('quote') if isinstance(product, dict) else None
+    if isinstance(product, dict) and product.get('isin') not in (None, isin):
+        return False
+    from public_product_terms import TERMINAL
+    official = TERMINAL.get(isin, {})
+    if (official.get('status') == 'knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and official.get('confirmedOn')
+            and official.get('sourceUrl') ==
+                'https://derivate.bnpparibas.com/product-details/'+isin+'/'):
+        # A contradictory exact verified active issuer report must be reviewed,
+        # not silently hidden by a stale local selection. No order is allowed.
+        if isinstance(q,dict) and q.get('productVerified') is True:
+            if q.get('isin') != isin:
+                return False
+            meta = q.get('metadata')
+            if isinstance(meta,dict) and meta.get('status') == 1:
+                return False
+        return True
     if not isinstance(q, dict) or q.get('isin') != isin or q.get('productVerified') is not True:
         return False
     meta = q.get('metadata')
@@ -50,9 +68,21 @@ def reader_terminal_isins(conn, products, now):
         isin=item['isin']; proof=item.get('sourceStatusEvidence')
         if not isinstance(proof,dict):continue
         raw=proof.get('issuerRawStatus')
+        from public_product_terms import TERMINAL
+        official=TERMINAL.get(isin, {})
+        # SG's original raw terminal bitmask remains supported. BNP's two
+        # explicitly verified, dated issuer KO records have no SG raw field.
+        # An arbitrary closed market, old bid/ask or uploaded screenshot
+        # must never suppress a live product read.
+        raw_terminal=(type(raw) is int and bool(raw & (2|8|16|32)))
+        exact_issuer_knockout=(official.get('status')=='knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and proof.get('terminalKind')=='knocked_out'
+            and proof.get('terminalDate')==official.get('confirmedOn')
+            and proof.get('terminalSourceUrl')==official.get('sourceUrl'))
         if (item.get('state')!='terminated' or proof.get('issuerVerified') is not True
                 or proof.get('issuerTerminal') is not True or type(proof.get('issuerStatus')) is not int
-                or proof['issuerStatus']!=2 or type(raw) is not int or not raw & (2|8|16|32)):
+                or proof['issuerStatus']!=2 or not (raw_terminal or exact_issuer_knockout)):
             continue
         q=by_id[isin].get('quote')
         if isinstance(q,dict) and q.get('productVerified') is True:
@@ -315,17 +345,42 @@ def receipt(value, now):
 
 def status(conn):
     if not conn.execute("SELECT to_regclass('bob_android_list_images')").fetchone()[0]:return []
-    rows=conn.execute("""SELECT i.batch_id, i.created_at, jsonb_array_length(i.payload->'images'), i.import_receipt, i.processing_attempts, i.processing_at,
-        (SELECT count(*) FROM jsonb_array_elements(i.payload->'images') image WHERE image ? 'appText'),
-        (SELECT count(*) FROM jsonb_array_elements(i.payload->'images') image WHERE image ? 'localOcr')
+    rows=conn.execute("""SELECT i.batch_id, i.created_at, i.import_receipt, i.processing_attempts, i.processing_at
         FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
         WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
         ORDER BY i.created_at DESC LIMIT 5""").fetchall()
+    counts={}
+    fallback=[]
+    for row in rows:
+        route=(row[2] or {}).get('recognitionRoute')
+        fields=('appTextImages','phoneMlKitImages','serverOcrFallbackImages')
+        optional=route.get('skippedUnneededImages',0) if isinstance(route,dict) else None
+        if (isinstance(route,dict) and all(type(route.get(k)) is int and 0<=route[k]<=4 for k in fields)
+                and type(optional) is int and 0<=optional<=4
+                and 1<=sum(route[k] for k in fields)+optional<=4):
+            app=route['appTextImages']; local=route['phoneMlKitImages']
+            total=app+local+route['serverOcrFallbackImages']+optional
+            counts[row[0]]=(total,app,local)
+        else:fallback.append(row[0])
+    if fallback:
+        # Only legacy or incomplete receipts need their original image JSON.
+        # Expand each selected payload once; never detoast all five recent PNG
+        # documents repeatedly when the persisted bounded route already proves
+        # the exact attachment counts.
+        fallback_rows=conn.execute("""SELECT i.batch_id, count(*)::int,
+            count(*) FILTER (WHERE image ? 'appText')::int,
+            count(*) FILTER (WHERE image ? 'localOcr')::int
+            FROM bob_android_list_images i
+            JOIN bob_android_diagnostic_devices d USING(token_hash)
+            CROSS JOIN LATERAL jsonb_array_elements(i.payload->'images') image
+            WHERE i.batch_id=ANY(%s) AND NOT d.revoked AND d.expires_at>now()
+            GROUP BY i.batch_id""",(fallback,)).fetchall()
+        counts.update({row[0]:(row[1],row[2],row[3]) for row in fallback_rows})
     # Counts only: no PNG, OCR strings, coordinates or product/account values.
     # Presence is not parser acceptance or proof of a successful import.
-    return [{'batchId':r[0],'uploadedAt':r[1].isoformat(),'imageCount':r[2],'import':r[3],'processingAttempts':r[4],'processingAt':r[5].isoformat() if r[5] else None,
-             'recognitionAttachments':{'appTextImages':r[6],'localOcrImages':r[7],
-                 'imageOnly':r[2]-r[6]-r[7]}} for r in rows]
+    return [{'batchId':r[0],'uploadedAt':r[1].isoformat(),'imageCount':counts[r[0]][0],'import':r[2],'processingAttempts':r[3],'processingAt':r[4].isoformat() if r[4] else None,
+             'recognitionAttachments':{'appTextImages':counts[r[0]][1],'localOcrImages':counts[r[0]][2],
+                 'imageOnly':counts[r[0]][0]-counts[r[0]][1]-counts[r[0]][2]}} for r in rows if r[0] in counts]
 
 def handle(conn,payload,now):
     # Original screenshots with verified parsed fields may carry unique venue

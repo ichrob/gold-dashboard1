@@ -6,7 +6,7 @@
 
 - DEGIRO öffnen, die vom Nutzer entsperrte Sitzung benutzen, Gold-/Hebelproduktliste öffnen und vollständig lesen.
 - Produkt- und ISIN-Suche mit echten Textfeld-Klicks, Tastatureingabe, Löschen, Ergebnis öffnen, Zurücknavigation, Screenshot und Wiederholung.
-- Eine berechnete Stop-Loss-Schwelle und Stückzahl in der **eindeutig als VERKAUF identifizierten** Maske einer vorhandenen Position vorbereiten, einschließlich Ordertyp Stop Loss und anschließendem unabhängigen Auslesen/Vergleichen der Felder. Diese Fähigkeit ist aktuell lediglich Gegenstand von PR #1913, nicht veröffentlicht und nicht auf einem realen Samsung bestätigt.
+- Eine berechnete Stop-Loss-Schwelle und Stückzahl in der **eindeutig als VERKAUF identifizierten** Maske einer vorhandenen Position vorbereiten, einschließlich Ordertyp Stop Loss und anschließendem unabhängigen Auslesen/Vergleichen der Felder. Die reguläre App enthält dafür die lokale Stop-Loss-Vorbereitung. Der 45-Sekunden-Leser und die Offline-Simulation sind getrennte Prüfwege. Der korrekte Ablauf auf der aktuellen Schweizer DEGIRO-Verkaufsmaske muss durch einen eigenen Gerätelauf belegt werden.
 - Falschpositive Stopps (z. B. globale Order-Schaltfläche neben einer normalen Suchoberfläche, Portfolio-Navigation, vierte Gold-Aufnahme, Suchfeld neben isolierten Labels) durch zielgenaue Klassifikation und reproduzierbare Regressionstests beseitigen.
 
 ## Keine pauschalen Aktionsverbote – stattdessen exakte Grenzen

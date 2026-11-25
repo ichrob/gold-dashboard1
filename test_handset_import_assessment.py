@@ -88,7 +88,7 @@ class ImportAssessment(unittest.TestCase):
             def fetchall(self):return [(r,)]
         db=Db()
         out=observations.status(db)['runs'][0]
-        self.assertEqual(out['importAssessment']['version'],3)
+        self.assertEqual(out['importAssessment']['version'],4)
         self.assertFalse(out['importAssessmentPersisted'])
         item=out['importAssessment']['items'][0]
         self.assertEqual(item['displayedBid'],13.06)
@@ -97,6 +97,38 @@ class ImportAssessment(unittest.TestCase):
         self.assertEqual(out['importAssessment']['assessedAt'],r['receivedAt'])
         self.assertEqual(r,original)
         self.assertTrue(db.sql.startswith(('SELECT','WITH')))
+
+    def test_sg_original_extreme_bid_ask_is_review_only_not_a_leverage_or_ko(self):
+        r=self.prepared()
+        fields=r['results'][0]['observation']['fields']
+        fields.update(Währung='EUR',Geld='0,62',Brief='3,49',
+                      Anzeigezeit='20/11/2026 19:28',
+                      **{'KO-Schwelle':'3512,05'})
+        fields.pop('Hebel',None)
+        before=copy.deepcopy(r)
+        result=assess(r)
+        x=result['items'][0]
+        self.assertEqual(result['version'],4)
+        self.assertTrue(x['displayPairValid'])  # only syntactically valid
+        self.assertEqual(x['bid'],0.62)
+        self.assertEqual(x['ask'],3.49)
+        self.assertAlmostEqual(x['spread'],2.87)
+        self.assertEqual(x['displaySpreadPct'],462.9)
+        self.assertEqual(x['displaySpreadReview'],'extreme-historical-spread')
+        self.assertIn('DISPLAY_EXTREME_SPREAD_REVIEW',x['reasons'])
+        self.assertIsNone(x['displayedLeverage'])
+        self.assertEqual(x['displayedKo'],3512.05)
+        self.assertFalse(x['tradeApproved'])
+        self.assertFalse(x['rankingPenalty'])  # this isn't a live ranking run
+        self.assertIsNone(x['sourceTime'])
+        self.assertEqual(r,before)
+
+        # No alert for an ordinary narrow or merely one-sided display.
+        fields['Brief']='0,63'
+        self.assertIsNone(assess(r)['items'][0]['displaySpreadReview'])
+        fields.pop('Brief')
+        self.assertIsNone(assess(r)['items'][0]['displaySpreadReview'])
+        self.assertIsNone(assess(r)['items'][0]['displaySpreadPct'])
 
     def test_missing_leverage_does_not_block_valid_pair_or_penalize(self):
         x=assess(self.prepared())['items'][0]

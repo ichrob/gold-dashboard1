@@ -12,14 +12,24 @@ internal object MorningListResumePolicy {
         stage == "read-failed" && error == "ListVerificationError"
 
     /** The first optical verification failure may still be retried by the
-     * server. Only a completed, unsuccessful enhanced pass is terminal and
+     * server. A handset recapture request or a failed enhanced pass is terminal and
      * can turn one explicit handset start into a fresh Gold capture. */
     fun terminalVerificationFailed(stage: String?, error: String?,
-                                   enhancedVerification: Boolean): Boolean =
-        verificationFailed(stage,error) && enhancedVerification
+                                   enhancedVerification: Boolean, reason: String? = null): Boolean =
+        verificationFailed(stage,error) && (enhancedVerification || reason=="PHONE_LIST_RECAPTURE_REQUIRED")
 
-    fun mode(ageMillis: Long, resumeCount: Int, verificationFailed: Boolean = false): Mode {
-        if (verificationFailed) return Mode.NEW_LIST
+    /** An old receipt has no verifiable server response after bounded read-only
+     * checks. Preserve its images, but do not monopolize a new explicit Gold run.
+     * This is NOT a server verdict about list completeness. */
+    fun receiptUnavailableForFreshCapture(attempt: Int, receiptOnly: Boolean,
+                                          matchingBatch: Boolean, stage: String?): Boolean =
+        receiptOnly && attempt >= 3 &&
+            (!matchingBatch || stage.isNullOrBlank() ||
+                stage in setOf("missing","not-found","unknown"))
+
+    fun mode(ageMillis: Long, resumeCount: Int, verificationFailed: Boolean = false,
+             receiptUnconfirmed: Boolean = false): Mode {
+        if (verificationFailed || receiptUnconfirmed) return Mode.NEW_LIST
         if (ageMillis !in 0..DAY_MS || resumeCount !in 0..3)
             return Mode.NEW_LIST
         if (ageMillis<=FRESH_MS && resumeCount<2)

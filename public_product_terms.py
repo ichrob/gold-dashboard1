@@ -31,6 +31,16 @@ TERMINAL={
     sourceUrl='https://www.sg-zertifikate.at/product-details/fa96fj',
     eventDateText='30.10.2026',eventTimeText='13:42',
     direction='LONG',ko=3956.0887,strike=3956.0887,ratio=.1),
+ 'DE000PJ74D83':dict(status='knocked_out',confirmedOn='2026-11-19',
+    source='BNP Paribas · offizielle Produktseite',
+    sourceUrl='https://derivate.bnpparibas.com/product-details/DE000PJ74D83/',
+    eventDateText='19.11.2026', direction='LONG',
+    ko=3692.9491,strike=3692.9491,ratio=.1),
+ 'DE000PJ77NE7':dict(status='knocked_out',confirmedOn='2026-11-19',
+    source='BNP Paribas · offizielle Produktseite',
+    sourceUrl='https://derivate.bnpparibas.com/product-details/DE000PJ77NE7/',
+    eventDateText='19.11.2026', direction='LONG',
+    ko=3717.4396,strike=3717.4396,ratio=.1),
 }
 
 def plain(html):

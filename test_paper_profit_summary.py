@@ -55,6 +55,12 @@ class PaperProfitSummaryTests(unittest.TestCase):
         json.dumps(out, allow_nan=False)
 
     def test_november_blockers_are_classified_without_leaking_private_reasons(self):
+        self.assertEqual(profit.entry_block_code(
+            'Außerhalb von Bobs Einstiegszeit'), 'session-paused')
+        self.assertEqual(profit.entry_block_code(
+            'Paper-Einstieg ausserhalb des 08:00-21:45 Monitorfensters; '
+            'keine Position ohne anschliessenden Ausstiegsmonitor'),
+            'session-paused')
         self.assertEqual(profit.entry_block_code('Goldkurs nicht aktuell bestätigt; Quellenzeit prüfen'),
                          'source-not-fresh')
         self.assertEqual(profit.entry_block_code('KO-Schutz: Barriere fehlt'),
@@ -63,6 +69,20 @@ class PaperProfitSummaryTests(unittest.TestCase):
                          'no-direction')
         self.assertEqual(profit.entry_block_code('Zwei-5m-Test: Kerzen nicht bestätigt'),
                          'two-candle-wait')
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Keine aktuelle gültige Frühwarnung'),
+            'no-early-warning')
+        self.assertIn('no-early-warning', profit.ENTRY_BLOCK_CODES)
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Unterstützung vor dem Ziel: 3619.89 USD/oz · bis dorthin 0.81R vor Kosten. Mindest-CRV bis zur Hürde nicht erfüllt; neuen Einstieg abwarten.'),
+            'crv-obstacle')
+        self.assertIn('crv-obstacle', profit.ENTRY_BLOCK_CODES)
+        self.assertEqual(profit.entry_block_code(
+            'Goldkurs nicht aktuell bestätigt; Quellenzeit prüfen · Mindest-CRV bis zur Hürde nicht erfüllt'),
+            'source-not-fresh')
+        # No inferred main trend or approval is made from early-test absence.
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Preis nicht aktuell bestätigt'), 'other-or-unclassified')
         self.assertIn('early5m1000nov',profit.PROFILES)
         self.assertEqual(profit.entry_block_code('ABWARTEN: kein bestätigter gültiger Goldplan'),
                          'no-direction')

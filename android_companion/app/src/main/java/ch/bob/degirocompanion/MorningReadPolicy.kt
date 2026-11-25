@@ -10,7 +10,8 @@ internal object MorningReadPolicy {
                     val enabled: Boolean = true, val parent: Int = -1, val imeEnter: Boolean = false,
                     val writtenQueryExpected: Boolean = false, val writtenQueryPresent: Boolean = false,
                     val writtenNodeIdentity: Boolean = false, val focused: Boolean = true, val focusAction: Boolean = false,
-                    val selected: Boolean = false, val scrollRight: Boolean = false, val captureComplete: Boolean = true)
+                    val selected: Boolean = false, val scrollRight: Boolean = false, val captureComplete: Boolean = true,
+                    val bounds: SearchInputCluster.Box? = null)
     enum class Kind { WAIT, SEARCH, FOCUS, QUERY, SUBMIT, CATEGORY, CATEGORY_SCROLL, RESULT, READ, BACK, BLOCK, COLLECT }
     data class Action(val kind: Kind, val index: Int = -1, val code: String = "", val isins: List<String> = emptyList())
     private val ids = Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b")
@@ -181,15 +182,26 @@ internal object MorningReadPolicy {
             cursor=ancestor.parent
         }
         val prompt="Mit Namen, ISIN oder Symbol suchen"
-        val search=innermost(nodes,nodes.indices.filter { i ->
+        fun isolated(i:Int):Boolean {
             val n=nodes[i]
-            i!=launcherIndex && canClick(n) && !n.editable && !n.containsInput &&
+            return i!=launcherIndex && n.enabled && !n.editable && !n.containsInput &&
                 !n.password && !n.sensitive && !descends(i,launcherIndex) &&
                 !descends(launcherIndex,i) &&
-                values(n).filter(String::isNotBlank).let { it.isNotEmpty() &&
-                    it.all { value -> normalized(value).equals(prompt,true) } } &&
                 n.row.lines().filter(String::isNotBlank).all { normalized(it).equals(prompt,true) }
-        }).singleOrNull()
+        }
+        val targets=nodes.indices.mapNotNull { i ->
+            val n=nodes[i]
+            val labels=values(n).filter(String::isNotBlank)
+            if(!isolated(i) || labels.isEmpty() || !labels.all { normalized(it).equals(prompt,true) }) return@mapNotNull null
+            if(canClick(n)) return@mapNotNull i
+            // Samsung may put the label in a child and ACTION_CLICK on its wrapper.
+            val parent=n.parent
+            if(parent !in nodes.indices || !isolated(parent) || !canClick(nodes[parent])) return@mapNotNull null
+            if(!values(nodes[parent]).all { it.isBlank() || normalized(it).equals(prompt,true) }) return@mapNotNull null
+            if(nodes.indices.any { it!=i && descends(it,parent) }) return@mapNotNull null
+            parent
+        }.distinct()
+        val search=innermost(nodes,targets).singleOrNull()
         return search
     }
 
@@ -201,26 +213,32 @@ internal object MorningReadPolicy {
     }
     enum class DetailIssue { INPUT_OR_TARGET, MARKER_COUNT, LAUNCHER_LABEL, LAUNCHER_CHILD,
         PROTECTED_CONTENT, ORDER_FIELD, SECTION_MISSING, IDENTITY_CONTEXT }
+    private val detailActionLabel = Regex("(?iu)^(order platzieren|place order|order abschließen)$")
     fun detailLauncherIndex(nodes: List<Node>, target: String, anchored: Boolean = false, symbolProbe: Boolean = false, rejected: (DetailIssue) -> Unit = {}, explicitOwnerTarget: Boolean = false): Int? {
         fun reject(issue: DetailIssue): Int? { rejected(issue); return null }
         if(nodes.size>500 || !SeriesEvidence.validIsin(target) ||
             nodes.any { it.editable || it.containsInput || it.password || it.sensitive }) return reject(DetailIssue.INPUT_OR_TARGET)
         val values: (Node) -> List<String> = { listOf(it.text,it.description,it.hint) }
-        val marked=nodes.indices.filter { i -> values(nodes[i]).any(orderMarkers.first().second::containsMatchIn) }
-        val index=marked.singleOrNull() ?: return reject(DetailIssue.MARKER_COUNT)
-        val launcher=nodes[index]
-        val exact=Regex("(?iu)^(order platzieren|place order)$")
-        if(!canClick(launcher) || values(launcher).filter(String::isNotBlank).any { !exact.matches(normalized(it)) } ||
-            launcher.row.lines().filter(String::isNotBlank).any { !exact.matches(normalized(it)) }) return reject(DetailIssue.LAUNCHER_LABEL)
-        // No descendant may hide other controls or product content in the launcher.
+        val marked=nodes.indices.filter { i -> values(nodes[i]).any {
+            orderMarkers.first().second.containsMatchIn(it) || normalized(it).equals("Order abschließen",true)
+        } }
+        val index=marked.firstOrNull() ?: return reject(DetailIssue.MARKER_COUNT)
+        val labels=mutableSetOf<String>()
+        for (i in marked) {
+            val action=nodes[i]
+            val parts=(values(action) + action.row.lines()).filter(String::isNotBlank).map(::normalized)
+            val label=parts.map { it.lowercase() }.distinct().singleOrNull()
+            if(label==null || !detailActionLabel.matches(label) || !canClick(action)) return reject(DetailIssue.LAUNCHER_LABEL)
+            if(!labels.add(label)) return reject(DetailIssue.MARKER_COUNT)
+        }
         for(i in nodes.indices) {
             var cursor=nodes[i].parent;var steps=0
             while(cursor in nodes.indices && steps++<nodes.size) {
-                if(cursor==index) return reject(DetailIssue.LAUNCHER_CHILD)
+                if(cursor in marked) return reject(DetailIssue.LAUNCHER_CHILD)
                 cursor=nodes[cursor].parent
             }
         }
-        val cleaned=nodes.mapIndexed { i,n -> if(i==index) Node("") else n }
+        val cleaned=nodes.mapIndexed { i,n -> if(i in marked) Node("") else n }
         if(protection(cleaned)!=null) return reject(DetailIssue.PROTECTED_CONTENT)
         if(cleaned.any { n -> values(n).any { Regex("(?iu)order type|limit price|quantity").containsMatchIn(it) } }) return reject(DetailIssue.ORDER_FIELD)
         val seen=cleaned.flatMap { n -> values(n).flatMap { ids.findAll(it.uppercase()).map { m -> m.value }.toList() } }.toSet()
@@ -315,8 +333,7 @@ internal object MorningReadPolicy {
         if(detailLauncherIndex(nodes,target,anchored,symbolProbe)==null) return lines
         // A second traversal must not smuggle a compound order label past the
         // strict parser. Remove only the exact isolated launcher label.
-        val exact=Regex("(?iu)^(order platzieren|place order)$")
-        return lines.filterNot { exact.matches(normalized(it.text)) }
+        return lines.filterNot { detailActionLabel.matches(normalized(it.text)) }
     }
     /** A market navigation launcher is not an open order form. This exception
      * permits only opening an isolated, explicit product search on Markets;
@@ -746,14 +763,24 @@ internal object MorningReadPolicy {
             listOf(nodes[i].text,nodes[i].description,nodes[i].hint)
                 .any(orderMarkers.first().second::containsMatchIn)
         }
-        val index=markers.singleOrNull() ?: return false
+        // DEGIRO WebView can expose one actual global launcher and up to
+        // three *passive* accessibility copies. A second actionable order
+        // button is never an inert duplicate. This grants only a brief WAIT,
+        // not a click, text entry, quote read or order operation.
+        if(markers.size !in 1..4)return false
+        val actionable=markers.filter { canClick(nodes[it]) }
+        val index=actionable.singleOrNull() ?: return false
         val launcher=nodes[index]
         val exactOrder=Regex("(?iu)^(order platzieren|place order)$")
-        if(!canClick(launcher) || launcher.editable || launcher.containsInput ||
-            listOf(launcher.text,launcher.description,launcher.hint,launcher.row)
-                .filter(String::isNotBlank)
-                .let { it.isEmpty() || it.any { v -> !exactOrder.matches(normalized(v)) } })
-            return false
+        for(marker in markers) {
+            val n=nodes[marker]
+            val values=listOf(n.text,n.description,n.hint,n.row)
+                .flatMap { it.lines() }.filter(String::isNotBlank)
+            if(!n.enabled || n.editable || n.containsInput ||
+                n.password || n.sensitive || values.isEmpty() ||
+                values.any { !exactOrder.matches(normalized(it)) } ||
+                (marker!=index && canClick(n)))return false
+        }
         fun below(child:Int,ancestor:Int):Boolean {
             var at=nodes[child].parent;var count=0
             while(at in nodes.indices && count++<nodes.size) {
@@ -763,6 +790,13 @@ internal object MorningReadPolicy {
             return false
         }
         if(nodes.indices.any { it!=index && below(it,index) }) return false
+        // A passive duplicate may be an ancestor of the launcher, but not
+        // a parent of another product, control or input (order form wrapper).
+        for(passive in markers.filter { it!=index }) {
+            if(nodes.indices.any { other -> other!=passive &&
+                below(other,passive) && other!=index &&
+                !below(index,other) }) return false
+        }
         val id=Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b")
         var at=launcher.parent;var hops=0
         while(at in nodes.indices && hops++<nodes.size) {
@@ -853,7 +887,6 @@ internal object MorningReadPolicy {
         if(inputs.isEmpty() && nodes.any { n ->
             canClick(n) && (search(n) || rowSearch(n))
         })return null
-        if(inputs.size>1)return null
         fun below(child:Int,ancestor:Int):Boolean {
             var at=nodes[child].parent;var hops=0
             while(at in nodes.indices && hops++<nodes.size) {
@@ -862,12 +895,25 @@ internal object MorningReadPolicy {
             }
             return false
         }
-        if(inputs.size==1) {
-            val index=inputs.single()
+        if(inputs.isNotEmpty()) {
+            // Samsung may expose the SAME Gold search field as two nested,
+            // equally labelled editable WebView nodes. Only the unique
+            // deepest descendant can be acted on. Two unrelated search fields
+            // are ambiguous: WAIT without touching either; any other editable
+            // field (price, amount, unknown input) remains a hard BLOCK.
+            if(inputs.any { i ->
+                val n=nodes[i]
+                !n.enabled || n.password || n.sensitive ||
+                !isSearchInput(n.id,n.description,n.hint) ||
+                n.text !in setOf("Gold","",target)
+            })return null
+            val unique=innermost(nodes,inputs).singleOrNull()
+                ?: return Action(Kind.WAIT,code="GOLD_SEARCH_REBUILDING")
+            val index=unique
             val input=nodes[index]
-            if(!input.enabled || input.password || input.sensitive ||
-                !isSearchInput(input.id,input.description,input.hint) ||
-                input.text !in setOf("Gold","",target))return null
+            if(inputs.any { i -> i!=index &&
+                (!below(index,i) || nodes[i].text!=input.text) })
+                return Action(Kind.WAIT,code="GOLD_SEARCH_REBUILDING")
             // Never focus a search field nested in an order launcher, nor
             // treat an order node nested in this input as a search target.
             val markers=nodes.indices.filter { i ->
@@ -884,7 +930,13 @@ internal object MorningReadPolicy {
                 // Search already contains this exact ISIN. Never retype it
                 // or trust an aggregate K/V row as a product click. Open
                 // only the title independently accepted by resultTapIndex.
-                val title=resultTapIndex(nodes,target)
+                // Duplicate ancestor inputs are proven identical and can
+                // be neutralized for the existing title-only verification.
+                // Indices remain unchanged; no synthetic click target.
+                val clean=nodes.mapIndexed { i,n ->
+                    if(i in inputs && i!=index) Node("") else n
+                }
+                val title=resultTapIndex(clean,target)
                 return if(title!=null)
                     Action(Kind.RESULT,title,code="GOLD_READONLY_RESULT_RECOVERED")
                 else Action(Kind.WAIT,code="RESULT_MISSING")
@@ -898,9 +950,127 @@ internal object MorningReadPolicy {
         return Action(Kind.WAIT,code="GOLD_SEARCH_REBUILDING")
     }
 
+
+    /** Owner-started Gold research ONLY: the user's screenshot proves that
+     * Samsung can show the already entered "Gold" above the leverage
+     * preview even when Accessibility temporarily exposes no EditText.
+     * Reopen only that one exact noneditable search label. Never type here;
+     * the next cycle must recover a genuine searchable EditText first.
+     * Keep the regular detail/product ancestry guard fully unchanged.
+     */
+    private fun visibleGoldSearchTextAfterLauncher(nodes:List<Node>): Action? {
+        if(nodes.isEmpty() || nodes.size>500 || genericTurboDirectory(nodes) ||
+            protection(nodes) !in setOf(null,"PROTECTED_ORDER_CONFIRM") ||
+            nodes.any { it.editable || it.containsInput || it.password || it.sensitive })
+            return null
+        if(nodes.any { n -> listOf(n.text,n.description,n.hint,n.row)
+                .any { hasActualOrderOrPrivateMarker(it,goldResearchProtectedForm) } })
+            return null
+        fun exact(value:String,label:String)=normalized(value).equals(label,true)
+        if(listOf("Märkte","Hebelprodukte","Top Ergebnisse",
+                "Alle Ergebnisse in Hebelprodukte")
+                .any { label -> nodes.count { exact(it.text,label) }!=1 })
+            return null
+        val marked=nodes.indices.filter { i ->
+            listOf(nodes[i].text,nodes[i].description,nodes[i].hint)
+                .any(orderMarkers.first().second::containsMatchIn)
+        }
+        if(marked.size>1)return null
+        val launcher=marked.singleOrNull()
+        if(launcher!=null) {
+            val order=nodes[launcher]
+            val exactOrder=Regex("(?iu)^(order platzieren|place order)$")
+            if(!canClick(order) || order.editable || order.containsInput ||
+                order.password || order.sensitive ||
+                listOf(order.text,order.description,order.hint,order.row)
+                    .filter(String::isNotBlank).flatMap { it.lines() }
+                    .filter(String::isNotBlank)
+                    .let { it.isEmpty() || it.any { label ->
+                        !exactOrder.matches(normalized(label))
+                    } })return null
+        }
+        fun below(child:Int,ancestor:Int):Boolean {
+            var p=nodes[child].parent;var steps=0
+            while(p in nodes.indices && steps++<nodes.size) {
+                if(p==ancestor)return true
+                p=nodes[p].parent
+            }
+            return false
+        }
+        if(launcher!=null && nodes.indices.any { it!=launcher && below(it,launcher) })return null
+        // Do not treat a button embedded in a product card as the global
+        // Markets launcher. Ignore the root's aggregate row ONLY here.
+        fun inProductCard(index:Int):Boolean {
+            var p=nodes[index].parent;var steps=0
+            while(p in nodes.indices && steps++<nodes.size) {
+                if(nodes[p].parent !in nodes.indices)break
+                val ancestor=nodes[p]
+                if(ids.containsMatchIn(ancestor.text.uppercase()) ||
+                    ids.containsMatchIn(ancestor.row.uppercase()))
+                    return true
+                p=ancestor.parent
+            }
+            return false
+        }
+        if(launcher!=null && inProductCard(launcher))return null
+        // A separately actionable search exists but failed verification;
+        // do not bypass that failure by clicking a bare Gold label instead.
+        if(nodes.indices.any { i -> canClick(nodes[i]) &&
+            (search(nodes[i]) || rowSearch(nodes[i])) })return null
+        val leverageIndex=nodes.indexOfFirst { exact(it.text,"Hebelprodukte") }
+        val target=nodes.indices.filter { i ->
+            val n=nodes[i]
+            i<leverageIndex && n.parent in nodes.indices &&
+                n.enabled && !n.editable && !n.containsInput &&
+                !n.password && !n.sensitive &&
+                exact(n.text,"Gold") &&
+                n.row.lines().filter(String::isNotBlank)
+                    .all { exact(it,"Gold") } &&
+                (launcher==null || (!below(i,launcher) && !below(launcher,i))) &&
+                !inProductCard(i) &&
+                nodes.indices.none { j -> j!=i && below(j,i) }
+        }.singleOrNull() ?: return null
+        return Action(Kind.SEARCH,target,code="GOLD_GLOBAL_LAUNCHER_SEARCH")
+    }
+
+    /** Samsung can expose a focused search query as text while its IME is hidden.
+     * Tree order can put the tabs first and the toolbar can have a second loupe.
+     * Resolve the word by its displayed bounds, above the verified results tab.
+     */
+    private fun goldHeaderWithHiddenKeyboard(nodes:List<Node>):Int? {
+        if(nodes.size !in 1..500 || nodes.any { it.editable || it.password || it.sensitive } ||
+            protection(nodes) !in setOf(null,"PROTECTED_ORDER_CONFIRM") ||
+            genericTurboDirectory(nodes)) return null
+        fun boundsFor(label:String)=nodes.filter { normalized(it.text).equals(label,true) }
+            .mapNotNull { it.bounds }.filter { it.valid() }.distinct()
+        val tabs=boundsFor("Hebelprodukte")
+        val links=boundsFor("Alle Ergebnisse in Hebelprodukte")
+        val headings=boundsFor("Top Ergebnisse")
+        if(tabs.isEmpty() || links.isEmpty() || headings.isEmpty())return null
+        val tabTop=tabs.minOf { it.top }
+        if(links.minOf { it.top } < tabs.maxOf { it.bottom } ||
+            headings.minOf { it.top } < links.maxOf { it.bottom })return null
+        val candidates=nodes.indices.filter { i ->
+            val n=nodes[i]
+            val box=n.bounds
+            n.enabled && box!=null && box.valid() && box.bottom<=tabTop &&
+                normalized(n.text).equals("Gold",true) &&
+                n.row.lines().filter(String::isNotBlank).all { normalized(it).equals("Gold",true) } &&
+                nodes.none { it.parent==i }
+        }
+        return candidates.singleOrNull()
+    }
+
+    fun opticalFocusAllowed(nodes:List<Node>):Boolean =
+        nodes.isNotEmpty() && nodes.size<=500 && protection(nodes) in setOf(null,"PROTECTED_ORDER_CONFIRM") &&
+            nodes.none { n -> n.editable || n.sensitive || n.password ||
+                listOf(n.text,n.description,n.hint,n.row).any {
+                    hasActualOrderOrPrivateMarker(it,goldResearchProtectedForm)
+                } }
+
     fun localResearchDecision(nodes: List<Node>, target: String,
                               keyboardReady: Boolean = true,
-                              resultOpened: Boolean = true): Action {
+                              resultOpened: Boolean = true, seekOpenedSymbol:Boolean = false): Action {
         // The older generic productSearchWithoutLauncher() may find a valid
         // search control even when an account/order summary is elsewhere in
         // the same WebView. Refuse such surfaces BEFORE any ordinary
@@ -910,13 +1080,48 @@ internal object MorningReadPolicy {
                     listOf(n.text,n.description,n.hint,n.row)
                         .any { hasActualOrderOrPrivateMarker(it,goldResearchProtectedForm) }
             })return Action(Kind.BLOCK,code="PROTECTED_PRIVATE_OR_ORDER")
+        // Clearing Gold can replace the preview with recent searches immediately.
+        // An explicit, focused broker search prompt still identifies the destination.
+        if(keyboardReady && !resultOpened && SeriesEvidence.validIsin(target)) {
+            val field=nodes.indices.singleOrNull { nodes[it].editable }
+            if(field!=null) {
+                val input=nodes[field]
+                if(input.enabled && input.focused && input.text.isBlank() &&
+                    listOf(input.hint,input.description).any(SearchInputCluster::explicitPrompt) &&
+                    !ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text,it.description) }) &&
+                    (protection(nodes)==null || (protection(nodes)=="PROTECTED_ORDER_CONFIRM" &&
+                        productSearchWithoutLauncher(nodes)?.let { protection(it)==null }==true)))
+                    return Action(Kind.QUERY,field)
+            }
+        }
+        if(!keyboardReady && !resultOpened && SeriesEvidence.validIsin(target)) {
+            goldHeaderWithHiddenKeyboard(nodes)?.let { index ->
+                return Action(Kind.SEARCH,index,code="GOLD_GLOBAL_LAUNCHER_SEARCH")
+            }
+        }
+        // After the exact result tap, the overview can show only the numeric
+        // broker symbol. READ enters the existing bounded identity search.
+        if(resultOpened && seekOpenedSymbol && detailLauncherIndex(nodes,target,symbolProbe=true)!=null)
+            return Action(Kind.READ)
         val ordinary=detailDecision(nodes,target,false,keyboardReady,resultOpened)
+        if(!resultOpened && protection(nodes)==null) {
+            visibleGoldSearchTextAfterLauncher(nodes)?.let { return it }
+        }
         if(ordinary.kind==Kind.BLOCK && ordinary.code=="PROTECTED_ORDER_CONFIRM") {
             // Only an original, owner-started quarantined Gold research run
             // can use this narrow extra classification. Genuine order views
             // stay BLOCK: the actual search must be separately labelled.
+            visibleGoldSearchTextAfterLauncher(nodes)?.let { return it }
             isolatedGoldSearchAfterLauncher(nodes)?.let { return it }
             readOnlyGoldResearchWithOrderLabel(nodes,target,keyboardReady)?.let { return it }
+            // After an exact ISIN was typed, Samsung sometimes drops the
+            // "Hebelprodukte" header while retaining the isolated global
+            // order launcher AND the real search-result title. Reuse the
+            // independently validated product title ONLY. No K/V or order
+            // button can be selected by resultTapIndex.
+            if(!resultOpened) resultTapIndex(nodes,target)?.let { title ->
+                return Action(Kind.RESULT,title,code="GOLD_READONLY_RESULT_RECOVERED")
+            }
             // CRITICAL: do not fall through to importedListSearch(), which
             // may create a synthetic Gold input for SCROLL classification.
             // That older helper must never downgrade a protected form or
@@ -1042,7 +1247,7 @@ internal object MorningReadPolicy {
             // This is only a semantic BACKWARD scroll on a pre-existing,
             // observed Gold product row; never a launcher or order click.
             val marked=nodes.indices.filter { i ->
-                listOf(nodes[i].text,nodes[i].description,nodes[i].hint,nodes[i].row)
+                listOf(nodes[i].text,nodes[i].description,nodes[i].hint)
                     .any(orderMarkers.first().second::containsMatchIn)
             }
             if(marked.size !in 1..4)return null
@@ -1079,7 +1284,8 @@ internal object MorningReadPolicy {
                 var p=nodes[marker].parent;var hops=0;var productAncestor=false
                 while(p in nodes.indices && hops++<nodes.size) {
                     if(ids.containsMatchIn(nodes[p].text.uppercase()) ||
-                        ids.containsMatchIn(nodes[p].row.uppercase()))
+                        (!(p==0 && nodes[p].parent==-1 && nodes[p].text.isBlank()) &&
+                         ids.containsMatchIn(nodes[p].row.uppercase())))
                         productAncestor=true
                     p=nodes[p].parent
                 }

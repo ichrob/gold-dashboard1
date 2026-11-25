@@ -30,6 +30,43 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         server._ema_backfill_series.clear()
         server._technical_history.clear()
 
+    def test_newer_confirmed_aggregate_is_not_replaced_by_older_native(self):
+        now = 1800000000
+        step = 1800000
+        last = int(now * 1000) // step * step - step
+        derived = [dict(openTime=last - (120 - i - 1) * step,
+                        open=4300, high=4301, low=4299, close=4300,
+                        isOpen=False, providerIsOpen=False, instrument='XAU/USD',
+                        source='single provider') for i in range(120)]
+        native = [dict(b, source='native') for b in derived[:-1]]
+        # Both are fresh under existing policy, but only the aggregate
+        # contains the latest completed half-hour.
+        self.assertTrue(server.technical_history_fresh(native, 30, now))
+        self.assertEqual(server.prefer_native_history(native, derived, 30, now), derived)
+        same_clock = [dict(b, source='native') for b in derived]
+        self.assertEqual(server.prefer_native_history(same_clock, derived, 30, now), same_clock)
+        for invalid in (
+                derived[-99:],
+                [*derived[:-1], dict(derived[-1], source='another provider')],
+                [dict(b, source='aggregate · mixed sources') for b in derived],
+                [*derived[:-1], dict(derived[-1], estimated=True)],
+                [*derived[:-1], dict(derived[-1], providerIsOpen=True)],
+                [*derived[:-1], dict(derived[-1], isOpen=True)],
+                [*derived[:-1], dict(derived[-1], instrument='GC=F')],
+                derived[:-2] + derived[-1:]):
+            self.assertEqual(server.prefer_native_history(native, invalid, 30, now), native)
+
+    def test_aligned_four_hour_aggregate_supplies_missing_ema_context(self):
+        dated = candle_series(201, step=4 * HOUR_MS)
+        native = [dict(row, source='native') for row in dated[-180:]]
+        self.assertIs(server.prefer_native_history(native, dated, 240), dated)
+        self.assertIs(server.prefer_native_history(native, dated[:-1], 240), native)
+        self.assertIs(server.prefer_native_history(native, dated[-199:], 240), native)
+        mixed = [dict(dated[0], source='different'), *dated[1:]]
+        self.assertIs(server.prefer_native_history(native, mixed, 240), native)
+        complete = [dict(row, source='native') for row in dated]
+        self.assertIs(server.prefer_native_history(complete, dated, 240), complete)
+
     def test_stalled_five_minute_feed_recovers_from_confirmed_minutes(self):
         minutes = candle_series(1000, step=60000)
         stale = candle_series(220, step=300000)
@@ -79,6 +116,40 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
                          server._ema([b['close'] for b in second], 200))
         self.assertEqual(provider.call_count, 1, 'The alternate must be rate-limited')
         self.assertEqual(len(second), 240)
+
+    def test_fresh_97_bar_history_recovers_with_150_real_bars(self):
+        short = candle_series(97, step=900000)
+        full = candle_series(150, step=900000, value=4270)
+        with patch.object(server.technical_candles, 'fetch', return_value=short), \
+             patch.object(server, 'fetch_json', return_value={'points': xaus_points(full)}) as provider:
+            result = server.fetch_technical_history('15m', '5d')
+        self.assertEqual(len(result), 150)
+        self.assertTrue(server._ema_history_sufficient(result, 15, minimum=100))
+        self.assertFalse(server._ema_history_sufficient(result, 15))
+        self.assertEqual({b['source'] for b in result}, {'XAUS · datierte XAU/USD-Historie'})
+        provider.assert_called_once()
+
+    def test_incomplete_fresh_history_retries_after_30_seconds(self):
+        now = time.time()
+        short = candle_series(97, step=900000)
+        with patch.object(server.time, 'time', return_value=now), \
+             patch.object(server, 'fetch_json', return_value={'points': []}) as fetch:
+            self.assertEqual(server._ema200_history_backfill('15m', '5d', short), short)
+            with patch.object(server.time, 'time', return_value=now + 29):
+                server._ema200_history_backfill('15m', '5d', short)
+            self.assertEqual(fetch.call_count, 1)
+            with patch.object(server.time, 'time', return_value=now + 30):
+                server._ema200_history_backfill('15m', '5d', short)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_same_clock_complete_aggregate_recovers_97_bar_native(self):
+        full = candle_series(120, step=900000)
+        short = [dict(b, source='native') for b in full[-97:]]
+        self.assertIs(server.prefer_native_history(short, full, 15), full)
+        self.assertIs(server.prefer_native_history(short, full[-99:], 15), short)
+        mixed = [dict(full[0], source='other'), *full[1:]]
+        self.assertIs(server.prefer_native_history(short, mixed, 15), short)
+        self.assertIs(server.prefer_native_history(short, full[:-1], 15), short)
 
     def test_fresh_195_fifteen_minute_bars_backfill_without_mixing_sources(self):
         step = 900000

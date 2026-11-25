@@ -184,3 +184,9 @@ const html=b.renderDegiroListEvidence({isin:a},now,archive);assert(html.includes
  await assert.rejects(()=>b.readListBatch([{name:'DEGIRO-TOP10-catalog.png',rows:ten}],readTop),/genau zehn/);
  console.log('DEGIRO list grammar, independent votes, changed daily values, boundaries, duplicates, evidence and expiry passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+for(const [shown,expected] of [['+1,25',1.25],['−2,50',-2.5],['0,00',0]]){
+ const line=row()+' '+shown+' %';
+ assert.equal(b.agreedDegiroListRow([line,line]).listRow.dailyPercent,expected);
+ assert.equal(b.agreedDegiroListRow([line,row()]).listRow.dailyPercent,null);
+}

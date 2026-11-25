@@ -6,7 +6,7 @@ Only validated observations from android_observations.prepare enter this module.
 """
 from decimal import Decimal, InvalidOperation
 
-VERSION = 3
+VERSION = 4
 
 
 def positive(value):
@@ -17,6 +17,23 @@ def positive(value):
         return number if number.is_finite() and number > 0 else None
     except InvalidOperation:
         return None
+
+
+def extreme_display_spread_pct(fields):
+    """Very wide, *unverified screen-only* bid/ask; never a KO verdict.
+
+    An observed two-sided quote may be structurally parseable but unusable
+    for financial research because the price sides are far apart. A >=200%
+    uplift of ask over bid is an alert threshold, not a broker market rule.
+    Neither a normal value nor this warning establishes a fresh executable
+    quote, issuer status, gearing or permission to trade.
+    """
+    if not isinstance(fields, dict):
+        return None
+    bid, ask = positive(fields.get('Geld')), positive(fields.get('Brief'))
+    if bid is None or ask is None or ask < bid or ask < bid * 3:
+        return None
+    return round(float((ask - bid) * 100 / bid), 1)
 
 
 def assess(run):
@@ -36,8 +53,13 @@ def assess(run):
         if row.get('matchedCurrentList') is not True:
             reasons.append('CURRENT_LIST_MATCH_MISSING')
         pair = bid is not None and ask is not None and ask >= bid and currency in ('EUR', 'CHF')
+        extreme_spread_pct = extreme_display_spread_pct(fields) if pair else None
         if not pair:
             reasons.append('DISPLAY_PAIR_INVALID_OR_MISSING')
+        if extreme_spread_pct is not None:
+            # Keep the original historical numbers visible. This flag never
+            # turns a chart high, last price or old bid/ask into a valid quote.
+            reasons.append('DISPLAY_EXTREME_SPREAD_REVIEW')
         if fields.get('Hinweis') != 'Keine Aussage zur Handelbarkeit':
             reasons.append('DISPLAY_RESTRICTED_OR_UNCONFIRMED')
         # A displayed minute has no verified timezone. Never substitute capture
@@ -56,6 +78,8 @@ def assess(run):
             displayedBid=float(bid) if bid is not None else None,
             displayedAsk=float(ask) if ask is not None else None,
             displayPairValid=pair,
+            displaySpreadReview='extreme-historical-spread' if extreme_spread_pct is not None else None,
+            displaySpreadPct=extreme_spread_pct,
             displayedLeverage=float(positive(fields.get('Hebel'))) if positive(fields.get('Hebel')) else None,
             displayedKo=float(positive(fields.get('KO-Schwelle'))) if positive(fields.get('KO-Schwelle')) else None,
             unitPurchaseCHF=float(ask) if pair and currency == 'CHF' else None,
