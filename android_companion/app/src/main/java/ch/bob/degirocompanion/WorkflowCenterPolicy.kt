@@ -31,6 +31,14 @@ internal object WorkflowCenterPolicy {
         app != WorkflowAppRoute.DEGIRO && LocalWorkflow.allowedApp(app) &&
             steps.isNotEmpty() && steps.all { it.action == WorkflowAction.WAIT && LocalWorkflow.safeText(it.target) }
 
+    /** Invalidate only evidence for the exact failed route, not another recipe for the same goal. */
+    fun failedRouteMatches(version: Int, verifiedAt: Long, savedApp: String, savedGoal: String,
+                           savedCommands: String, failedApp: String, failedGoal: String,
+                           failedSteps: List<WorkflowStep>): Boolean =
+        version == 1 && verifiedAt > 0 && savedApp == failedApp && failedGoal.isNotBlank() &&
+            WorkflowAiPolicy.sameGoal(savedGoal, failedGoal) && failedSteps.isNotEmpty() &&
+            LocalWorkflow.parse(savedCommands, WorkflowOwnerLimits.MAX_STEPS) == failedSteps
+
     /** A failed observation never grants authority for a new click or write. */
     fun invalidateVerification(verifiedAt: Long, stillValid: Boolean) =
         if (stillValid) verifiedAt else 0L
