@@ -73,5 +73,60 @@ class DrainTest(unittest.TestCase):
         self.assertNotIn("researchTransitionProgress",conn.control)
 
 
+class CompletedOptimizationTest(unittest.TestCase):
+    def fixture(self):
+        return dict(portfolio="conservative",status="completed",enabled=True,
+                    startAt=NOW-1000000,endAt=NOW-500000,retiredAt=NOW-500000,
+                    checkedAt=NOW-400000,cash=80,equity=80,realizedProfit=-20)
+
+    def test_preserves_final_ledger_without_update(self):
+        conn=Connection()
+        conn.control=self.fixture()
+        before=dict(conn.control)
+        result=paper_simulation.run_once(conn,{}, {}, {}, {},NOW,
+                                          profile_policy={"id":"conservative"})
+        self.assertEqual(result,"terminal-preserved")
+        self.assertEqual(before,conn.control)
+        self.assertEqual(len(conn.calls),2)
+        self.assertIn("closed_at IS NULL",conn.calls[1][0])
+        self.assertFalse(any("UPDATE " in sql and not sql.endswith("FOR UPDATE") for sql,_ in conn.calls))
+
+    def test_extension_or_pending_case_is_not_terminal(self):
+        c=self.fixture()
+        p={"id":"conservative"}
+        self.assertTrue(transition.completed_candidate(c,p,NOW))
+        self.assertFalse(transition.completed_candidate(dict(c,retiredAt=NOW+1),p,NOW))
+        self.assertFalse(transition.completed_candidate(dict(c,activeCase="pending"),p,NOW))
+        self.assertFalse(transition.completed_candidate(dict(c,checkedAt=NOW+1),p,NOW))
+        self.assertFalse(transition.completed_candidate(dict(c,status="running"),p,NOW))
+        self.assertFalse(transition.completed_candidate(c,{"id":"normal1000nov"},NOW))
+        conn=Connection(("pending",))
+        self.assertFalse(transition.no_unsettled_case(conn))
+
+    def test_health_excludes_only_verified_terminal(self):
+        import paper_health
+        import paper_portfolios
+        c=self.fixture()
+        class Conn:
+            def __init__(self, pending):
+                self.pending=pending
+            def execute(self,sql,params=None):
+                if "closed_at IS NULL" in sql:
+                    value=(1,) if self.pending else None
+                elif "bob_paper_conservative_control" in sql:
+                    value=(c,)
+                else:
+                    value=({"checkedAt":NOW-1000},)
+                return SimpleNamespace(fetchone=lambda:value)
+        with patch.object(paper_health.background_push,"degiro_session",return_value="trading"):
+            good=paper_health.snapshot(Conn(False),NOW)
+            bad=paper_health.snapshot(Conn(True),NOW)
+        self.assertEqual(good["accountsCompletedPreserved"],1)
+        self.assertEqual(good["accountsTotal"],len(paper_portfolios.POLICIES)-1)
+        self.assertEqual(good["state"],"ok")
+        self.assertEqual(bad["accountsCompletedPreserved"],0)
+        self.assertEqual(bad["state"],"degraded")
+
+
 if __name__=="__main__":
     unittest.main()
