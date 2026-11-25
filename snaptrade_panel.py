@@ -56,8 +56,33 @@ function mount(){
  function controls(){check.disabled=busy||!lastData?.configured||lastData.nextCheckSeconds>0;remove.disabled=busy||!lastData?.configured;catalogButton.disabled=busy||!lastData?.configured;}
  const messages={INVALID_CSV_LINK:'CSV-Zuordnung nicht gespeichert: Depot, Währung, stabile Anbieterkennung und Bestätigungen prüfen.',CSV_CONNECTION_REQUIRED:'Für die CSV-Zuordnung zuerst einen erfolgreichen Depotabruf abwarten.',CSV_RETRY_REQUIRED:'Depotabruf läuft oder wurde erneuert. CSV-Vergleich erneut öffnen.',HISTORY_STORE_UNAVAILABLE:'Verschlüsselte CSV-Speicherung nicht bestätigt.',SETUP_REQUIRED:'Noch nicht verbunden. Einmalige Einrichtung oben durchführen.',READY:'Schlüssel gespeichert. Lesetest wird gestartet.',CHECKING:'Depot-Lesetest läuft …',READ_OK:'✓ Depotdaten empfangen. Goldprodukt-Abdeckung noch nicht bestätigt.',CONNECT_DEGIRO:'Personal-Zugang erreichbar. DEGIRO im SnapTrade-Dashboard verbinden.',READ_CONNECTION_REQUIRED:'DEGIRO-Verbindung bei SnapTrade muss auf Lesen stehen.',AUTH_REQUIRED:'Anmeldung nicht bestätigt oder Verbindung abgelaufen. Im SnapTrade-Dashboard prüfen.',ACCESS_DENIED:'Anbieter verweigert den Zugriff. Personal-Zugang und Berechtigungen prüfen.',PLAN_REQUIRED:'Anbieter verlangt einen anderen Tarif. Kein kostenpflichtiger Abruf wird ausgelöst.',RATE_LIMITED:'Anbieter begrenzt die Abrufe. Nächster Versuch frühestens nach zehn Minuten.',PROVIDER_UNAVAILABLE:'Anbieter momentan nicht erreichbar. Letzter Stand ist nicht als aktuell bestätigt.',INVALID_RESPONSE:'Datenformat nicht vollständig erkannt. Kein vollständiger Abgleich bestätigt.',STORE_UNAVAILABLE:'Geschützter Schlüsselspeicher momentan nicht erreichbar.',SETTINGS_UNREADABLE:'Gespeicherter Schlüssel kann nicht gelesen werden. Personal-Schlüssel erneut speichern.',NO_ACCOUNTS:'Noch kein lesbares DEGIRO-Depot gefunden.',TOO_MANY_ACCOUNTS:'Mehr als drei DEGIRO-Depots/Verbindungen. Abgleich zur Prüfung angehalten.'};
  function stamp(value){const d=new Date(value);return value&&Number.isFinite(d.getTime())?d.toLocaleString('de-CH'):'nicht geliefert';}
+ // Compare successive provider snapshots only within this open browser session.
+ const observations=new Map();
+ function changesFor(account,category,at,rows,keyOf,valueOf,labelOf){
+  const id=account.accountKey+'|'+category;
+  const time=Date.parse(at);
+  if(!account.accountKey||!Number.isFinite(time)||!Array.isArray(rows))return [];
+  const previous=observations.get(id);
+  if(previous&&time<previous.time)return [];
+  if(previous&&time===previous.time)return previous.changes;
+  const current=new Map(),duplicates=new Set(),changes=[];
+  for(const row of rows){
+   const key=keyOf(row),value=valueOf(row);
+   if(!key||value==null||value==='')continue;
+   if(current.has(key))duplicates.add(key);
+   current.set(key,{value:String(value),label:labelOf(row)||category});
+  }
+  for(const key of duplicates)current.delete(key);
+  if(previous)for(const [key,item] of current){
+   const old=previous.current.get(key);
+   if(old&&old.value!==item.value)changes.push(item.label+' · '+old.value+' → '+item.value);
+  }
+  observations.set(id,{time,current,changes});
+  return changes;
+ }
  function render(data){
   lastData=data;
+  if(!data.configured||!data.snapshot)observations.clear();
   status.textContent=messages[data.code]||'Verbindung nicht bestätigt.';
   controls();
   const probe=data.catalogProbe||{},pcode=probe.code||'NOT_TESTED';
@@ -75,7 +100,7 @@ function mount(){
   clock.textContent=(data.checkedAt?'Letzte Prüfung: '+stamp(data.checkedAt)+'. ':'')+(data.configured?'Nächster möglicher Abruf in '+data.nextCheckSeconds+' Sekunden. ':'')+(data.snapshot?(data.fresh?'Quellenstand innerhalb des Depotintervalls.':'Quellenstand nicht als aktuell bestätigt. '):'');
   const flags=[...new Set(data.connectionWatch?.codes||[])];
   if(flags.length)clock.textContent+=' Quellenstatus: '+flags.join(', ')+'.';
-  const fingerprint=JSON.stringify([data.snapshot,data.fresh]);
+  const fingerprint=JSON.stringify([data.snapshot,data.fresh,data.code,data.configured]);
   if(fingerprint===lastHoldings)return;lastHoldings=fingerprint;
   const opened=new Set(Array.from(list.querySelectorAll('details[open]')).map(e=>e.id));
   list.replaceChildren();
@@ -242,6 +267,14 @@ function mount(){
    meta.textContent='Bestandsquelle: '+stamp(account.positionsSourceAt)+' · Bargeldquelle: '+stamp(account.cashSourceAt)+' · '+(account.freshnessMode==='realtime'?'Anbieter meldet aktuellen Abruf':'verzögert oder unbekannt');box.append(meta);
    line(box,'Gesamter Depotwert: ',amount(account.netValue?.amount,account.netValue?.currency));
    for(const cash of account.cash){const p=document.createElement('p');p.textContent='Bargeld: '+(cash.amount??'unbekannt')+' '+cash.currency;box.append(p);}
+   if(data.code==='READ_OK'&&data.fresh){
+    const labels=changesFor(account,'Stückzahl',account.positionsSourceAt,account.positions,
+     row=>row.positionKey,row=>row.units,row=>(row.name||row.symbol||'Position')+' · Stückzahl');
+    const orders=account.journal?.orders;
+    const orderChanges=orders?.code==='READ_OK'?changesFor(account,'Orderstatus',orders.checkedAt,orders.rows,
+     row=>row.key,row=>row.status,row=>(row.name||row.symbol||'Order')+' · Anbieterstatus'):[];
+    for(const change of [...labels,...orderChanges])line(box,'Änderung seit dem vorherigen Quellenstand: ',change);
+   }
    for(const item of account.positions){
     const card=document.createElement('section');card.style.cssText='border-top:1px solid #ddd;padding:8px 0';
     line(card,'',(item.name||item.symbol||'Unbenannte Position')+' · Menge '+(item.units??'unbekannt')+' · '+(item.isin?(item.isinSource==='user-confirmed'?'ISIN aus bestätigter CSV-Zuordnung: ':['figi-verified','provider-wkn'].includes(item.isinSource)?'ISIN automatisch zugeordnet: ':'ISIN: ')+item.isin:'ISIN nicht nachgewiesen'));
