@@ -30,6 +30,28 @@ class WorkflowApproachTest {
         assertEquals(1, run.index)
         assertNull(WorkflowApproach.prepare(listOf(tab), frame, emptyList()))
     }
+    @Test fun discoversMenuRouteAndVerifiesEachActionBeforeReuse() {
+        val tab = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
+        val start = frame.copy(app=WorkflowAppRoute.DEGIRO,nodes=frame.nodes +
+            listOf("Märkte","Portfolio").map { WorkflowNode(it,"",false,false) })
+        val path = requireNotNull(WorkflowApproach.prepare(listOf(tab),start,emptyList()))
+        assertEquals(listOf(open.copy(expected="Favoriten"),tab),path)
+        val run = WorkflowRun(start.app,path,0,requireTabClick=true)
+        val menu = start.copy(nodes=listOf(WorkflowNode("Favoriten","fav",false,true)))
+        val clicks = mutableListOf<String>()
+        fun tick(view: WorkflowFrame, now: Long) = run.tick(view,now,true) { step,_ -> clicks.add(step.target) }
+        tick(start,1)
+        assertFalse(run.awaitingFirstAction)
+        tick(menu,2)
+        tick(menu,3)
+        assertFalse(WorkflowAiPolicy.verified(run))
+        tick(menu.copy(nodes=menu.nodes.map { it.copy(selected=true) }),4)
+        assertEquals(listOf("Menü","Favoriten"),clicks)
+        assertTrue(run.confirmedTabClick && WorkflowAiPolicy.verified(run))
+        assertEquals(path, WorkflowApproach.prepare(listOf(tab),start,listOf(path)))
+        assertNull(WorkflowApproach.menuStep(tab,start.copy(nodes=start.nodes+frame.nodes)))
+        assertNull(WorkflowApproach.menuStep(tab,start.copy(nodes=start.nodes+WorkflowNode("PIN","",true,false,true))))
+    }
     @Test fun verifiedTabNavigationCanPrecedeTheRequestedTarget() {
         val tab = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
         val page = frame.copy(nodes=listOf(WorkflowNode("Favoriten","tab",false,true)))

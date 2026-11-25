@@ -82,7 +82,7 @@ internal class WorkflowAutoObservation(val app: String, val started: Long, priva
         // Compare its identity in the same window, then return the complete current frame for execution.
         val target = tab?.takeIf { frame.app == WorkflowAppRoute.DEGIRO && it.selectsTab &&
             it.action == WorkflowAction.CLICK && WorkflowNavigation.isTab(it.target) }
-        val index = target?.let { LocalWorkflow.target(it, frame) }
+        val index = target?.let { LocalWorkflow.target(it, frame) ?: WorkflowApproach.menuStep(it, frame)?.let { menu -> LocalWorkflow.target(menu, frame) } }
         val observed = if (index == null) frame else frame.copy(nodes = listOf(frame.nodes[index]))
         if (previous != observed) { previous = observed; since = now; return null }
         if (now - since < 1_000) return null

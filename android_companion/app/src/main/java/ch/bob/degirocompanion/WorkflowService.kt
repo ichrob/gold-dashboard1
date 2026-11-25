@@ -111,7 +111,7 @@ class WorkflowService : AccessibilityService() {
                     val indices = refs.withIndex().associate { it.value to it.index }
                     WorkflowNavigation.resolveContainers(rawFrame) { index ->
                         val parent = refs[index]
-                        if (parent.childCount > 3) null else (0 until parent.childCount).map { child ->
+                        if (parent.childCount > 4) null else (0 until parent.childCount).map { child ->
                             indices[parent.getChild(child)] ?: return@resolveContainers null
                         }
                     }
@@ -145,6 +145,14 @@ class WorkflowService : AccessibilityService() {
                     finish("Ansicht während KI-Anfrage geändert; nichts ausgeführt"); return
                 }
                 var actionFrame = frame
+                val waiting = run
+                if (resolveFavoritesTab && waiting?.awaitingFirstAction == true) {
+                    val target = waiting.steps.singleOrNull()
+                    val menu = target?.let { WorkflowApproach.menuStep(it, frame) }
+                    if (menu != null && target != null && ownerLimits.maxSteps >= 2) {
+                        run = WorkflowRun(selected, listOf(menu, target), waiting.started, ownerLimits, requireTabClick=true)
+                    }
+                }
                 val active = run
                 val step = active?.steps?.getOrNull(active.index)
                 if (step?.target?.startsWith("Symbol: ") == true && symbolIssuedStep != active?.index) {
@@ -291,8 +299,8 @@ class WorkflowService : AccessibilityService() {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = repairId != null); healthSource = "LOCAL"
-            message = if (approached.size > steps.size) "Geprüften Weg zur Zielansicht ausführen · danach deinen Auftrag" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = repairId != null || (resolveFavoritesTab && approached.size > steps.size)); healthSource = "LOCAL"
+            message = if (approached.size > steps.size) "Bob prüft den Navigationsweg und anschließend die Zielansicht" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
         WorkflowSymbols.plan(this, selected, recipeGoal)?.let {
@@ -302,8 +310,8 @@ class WorkflowService : AccessibilityService() {
         LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps)?.let { requested ->
             val approached = WorkflowApproach.prepare(requested, frame, WorkflowLibrary.verifiedRoutes(this, selected))
             if (approached != null && approached.size > requested.size) {
-                run = WorkflowRun(selected, approached, SystemClock.elapsedRealtime(), ownerLimits); healthSource = "LOCAL"
-                message = "Geprüften Weg zur Zielansicht ausführen · danach deinen Auftrag"
+                run = WorkflowRun(selected, approached, SystemClock.elapsedRealtime(), ownerLimits, requireTabClick=resolveFavoritesTab); healthSource = "LOCAL"
+                message = "Bob prüft den Navigationsweg und anschließend die Zielansicht"
                 return
             }
         }
@@ -369,6 +377,7 @@ class WorkflowService : AccessibilityService() {
                 }
             }
         }
+        val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
         repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
@@ -379,7 +388,7 @@ class WorkflowService : AccessibilityService() {
         run?.let {
             if (!recorded) {
                 recorded = true
-                WorkflowResultStore.record(this, it, reason, displayRequest)
+                WorkflowResultStore.record(this, it, reason, displayRequest, retryPlan)
                 if (WorkflowAiPolicy.verified(it)) it.steps.filter { step -> step.target.startsWith("Symbol: ") }.forEach { step -> WorkflowSymbols.verified(this, it.app, step.target) }
                 if (healthSource == "CACHE" && !WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it, recipeGoal)
                 if (rememberRun) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }

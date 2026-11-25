@@ -381,26 +381,35 @@ class WorkflowActivity : Activity() {
         entries.takeLast(10).forEach { entry ->
             val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16,16,16,24) }
             card.addView(TextView(this).apply { text = "Du · ${entry.optString("request",entry.optString("commands"))}"; textSize = 17f; setTextIsSelectable(true) })
-            card.addView(TextView(this).apply {
+            val resultView = TextView(this).apply {
                 text = "Bob · " + WorkflowResultStore.summary(entry); textSize = 16f; setPadding(0,12,0,8)
-                setOnClickListener { AlertDialog.Builder(this@WorkflowActivity).setTitle("Auftragsergebnis").setMessage(WorkflowResultStore.detail(entry)).setPositiveButton("Schließen",null).show() }
-            })
+                fun details() = AlertDialog.Builder(this@WorkflowActivity).setTitle("Auftragsergebnis").setMessage(WorkflowResultStore.detail(entry)).setPositiveButton("Schließen",null).show()
+                setOnClickListener { details() }
+                setOnLongClickListener { details(); true }
+            }
+            card.addView(resultView)
             val row = LinearLayout(this); card.addView(row)
             fun action(title: String, block: () -> Unit) = Button(this).also { it.text = title; it.isAllCaps = false; it.setOnClickListener { block() }; row.addView(it,LinearLayout.LayoutParams(0,-2,1f)) }
-            val failedPlan = LocalWorkflow.parse(entry.optString("commands"), WorkflowOwnerSettings.load(this).maxSteps)
+            val retryCommands = entry.optString("retryCommands",entry.optString("commands"))
+            val failedPlan = LocalWorkflow.parse(retryCommands, WorkflowOwnerSettings.load(this).maxSteps)
             val safeTest = failedPlan?.singleOrNull()?.let {
                 it.action == WorkflowAction.WAIT || (it.selectsTab && WorkflowNavigation.isTab(it.target))
             } == true
             val repairable = !entry.optBoolean("success") && WorkflowRepair.applies(selectedApp, failedPlan)
-            action(if (repairable) "Korrektur testen" else if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
+            val retry = action(if (repairable) "Neuen Weg suchen" else if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
                 if (entry.optString("app") == selectedApp) {
                     if (repairable && WorkflowRepair.report(this)?.optString("state") != "OPEN")
                         WorkflowRepair.failed(this, entry.optString("reason"), entry.optInt("version", 0))
                     val caseId = if (repairable) WorkflowRepair.report(this)?.optString("id") else null
-                    commands.setText(entry.optString("commands")); clearAttachment(); revisionBase = null
+                    commands.setText(retryCommands); clearAttachment(); revisionBase = null
                     launch(false,false,entry.optString("request",entry.optString("commands")),true, repairId = caseId)
                 }
-            }.isEnabled = entry.optBoolean("success") || safeTest
+            }
+            retry.isEnabled = entry.optBoolean("success") || safeTest
+            if (repairable && retry.isEnabled) {
+                resultView.append("\nAntippen, damit Bob einen Weg sucht und das Ergebnis prüft.")
+                resultView.setOnClickListener { retry.performClick() }
+            }
             action("Ändern") {
                 if (entry.optString("app") == selectedApp) {
                     clearAttachment(); revisionBase = LocalWorkflow.parse(entry.optString("commands"), WorkflowOwnerSettings.load(this).maxSteps)

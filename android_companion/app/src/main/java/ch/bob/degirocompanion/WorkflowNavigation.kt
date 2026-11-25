@@ -12,12 +12,29 @@ internal object WorkflowNavigation {
         val nodes = frame.nodes.toMutableList()
         for ((index, control) in frame.nodes.withIndex()) {
             if (!control.clickable || control.label.isNotBlank() || control.editable || control.password) continue
-            val group = children(index) ?: continue
-            if (group.size !in 1..3 || group.any { child ->
-                val node = frame.nodes[child]
-                node.clickable || node.editable || node.password || children(child)?.isEmpty() != true
-            }) continue
-            val caption = group.singleOrNull { frame.nodes[it].label.isNotBlank() } ?: continue
+            // Discover the actual nesting at runtime. Reject the whole branch if any
+            // descendant is hidden, interactive, ambiguous or outside the search budget.
+            val pending = java.util.ArrayDeque<Pair<Int,Int>>()
+            pending.add(index to 0)
+            val seen = mutableSetOf(index)
+            var caption: Int? = null
+            var valid = true
+            while (pending.isNotEmpty() && valid) {
+                val (parent, depth) = pending.removeFirst()
+                val group = children(parent)
+                if (group == null || group.size > 4) { valid = false; break }
+                for (child in group) {
+                    val node = frame.nodes.getOrNull(child)
+                    if (node == null || !seen.add(child) || seen.size > 32 || depth >= 5 ||
+                        node.clickable || node.editable || node.password) { valid = false; break }
+                    if (node.label.isNotBlank()) {
+                        if (caption != null || !isTab(node.label)) { valid = false; break }
+                        caption = child
+                    }
+                    pending.add(child to depth + 1)
+                }
+            }
+            if (!valid || caption == null) continue
             val label = frame.nodes[caption]
             if (!isTab(label.label)) continue
             nodes[index] = control.copy(label=label.label, selected=control.selected || label.selected)

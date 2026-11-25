@@ -7,12 +7,13 @@ import org.json.JSONArray
 /** Last result and repeat context stay on the phone; no contents enter diagnostics. */
 internal object WorkflowResultStore {
     private fun prefs(c: Context) = c.getSharedPreferences("workflow_result_v1", Context.MODE_PRIVATE)
-    fun record(c: Context, run: WorkflowRun, reason: String, request: String = "") {
+    fun record(c: Context, run: WorkflowRun, reason: String, request: String = "", retryPlan: List<WorkflowStep>? = null) {
         val verified = WorkflowAiPolicy.verified(run)
         val json = JSONObject().put("app", run.app).put("confirmed",run.index).put("total",run.steps.size)
             .put("commands", WorkflowAiPolicy.commands(run.steps)).put("success",verified).put("reason",reason.take(500))
             .put("version", c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("at",System.currentTimeMillis()).put("request",request.ifBlank { WorkflowAiPolicy.commands(run.steps) }.take(5000))
+        if (!verified && retryPlan != null) json.put("retryCommands", WorkflowAiPolicy.commands(retryPlan))
         val items = history(c, "").takeLast(19) + json
         val edit = prefs(c).edit().putString("last",json.toString()).putString("history",JSONArray(items).toString())
         if (verified) edit.putString("verified",json.toString())

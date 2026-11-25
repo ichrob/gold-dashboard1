@@ -77,6 +77,7 @@ internal class WorkflowRun(val app: String, val steps: List<WorkflowStep>, val s
     var finished = false; private set
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
+    val awaitingFirstAction get() = !finished && index == 0 && issuedAt == null
     private var baseline: WorkflowFrame? = null
     private var lastProgress = started
     private var seenTarget = false
