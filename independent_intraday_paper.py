@@ -490,6 +490,100 @@ def _audit_entry_gate(previous, current, now):
     return current
 
 
+SIZING_STUDY_VERSION = "paired-fixed-reference-sizing-v1"
+SIZING_STUDY_RISKS = {"half": .005, "threeQuarter": .0075, "control": .01}
+SIZING_STUDY_MIN_PAIRED = 30
+
+
+def _sizing_allocations(entry, stop_risk):
+    """Same assumed costs and exposure ceiling, only planned risk varies."""
+    if not positive(entry) or not positive(stop_risk):
+        return None
+    per_eur=VARIABLE_ROUND_TRIP_COST+LEVERAGE_PROXY*stop_risk/entry
+    cap=1000.*PROFILES["flex1000"]["exposureCap"]
+    amounts={name:min(cap,max(0.,(1000.*risk-FIXED_ROUND_TRIP_COST_EUR)/per_eur))
+             for name,risk in SIZING_STUDY_RISKS.items()}
+    return amounts
+
+
+def _sizing_seed(now):
+    return dict(version=SIZING_STUDY_VERSION,startedAt=now,observedEntries=0,
+        pairedEntries=0,pairedClosed=0,unknown=0,excludedMinimumAllocation=0,
+        identicalAllocationPairs=0,arms={name:dict(netEur=0.,wins=0,losses=0,
+            flat=0,costEur=0.,sumAllocatedEur=0.,peakNetEur=0.,
+            maxClosedDrawdownEur=0.,stopRiskOvershoots=0)
+            for name in SIZING_STUDY_RISKS})
+
+
+def _sizing_entry(state,p,now):
+    study=state.setdefault("pairedSizing",_sizing_seed(now))
+    study["observedEntries"]+=1
+    amounts=_sizing_allocations(p["entrySpot"],p["risk"])
+    if amounts is None or any(v<10. for v in amounts.values()):
+        study["excludedMinimumAllocation"]+=1
+        return
+    # Store only admission-time quantities. All variants follow this one
+    # original position's exact observed entry/exit path; no new feed calls.
+    p["pairedSizingAllocations"]=amounts
+    study["pairedEntries"]+=1
+    study["identicalAllocationPairs"]+=int(len(set(amounts.values()))==1)
+
+
+def _sizing_unknown(state,p):
+    if "pairedSizingAllocations" in p:
+        state["pairedSizing"]["unknown"]+=1
+
+
+def _sizing_close(state,p,spot):
+    amounts=p.get("pairedSizingAllocations")
+    if amounts is None:
+        return
+    study=state["pairedSizing"]
+    study["pairedClosed"]+=1
+    for name,allocation in amounts.items():
+        arm=study["arms"][name]
+        net=_model_net(dict(p,allocatedEur=allocation),spot)
+        cost=allocation*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+        arm["netEur"]=round(arm["netEur"]+net,4)
+        arm["costEur"]=round(arm["costEur"]+cost,4)
+        arm["sumAllocatedEur"]=round(arm["sumAllocatedEur"]+allocation,4)
+        arm["wins"]+=int(net>0)
+        arm["losses"]+=int(net<0)
+        arm["flat"]+=int(net==0)
+        arm["peakNetEur"]=max(arm["peakNetEur"],arm["netEur"])
+        arm["maxClosedDrawdownEur"]=max(arm["maxClosedDrawdownEur"],
+            round(arm["peakNetEur"]-arm["netEur"],4))
+        planned=cost+allocation*LEVERAGE_PROXY*p["risk"]/p["entrySpot"]
+        arm["stopRiskOvershoots"]+=int(net < -planned-0.0001)
+
+
+def _sizing_report(study):
+    base=dict(version=SIZING_STUDY_VERSION,referenceCapitalEur=1000,
+        modelOnly=True,realOrders=False,brokerFillVerified=False,
+        productProfitVerified=False,strategyWinnerConfirmed=False,
+        automaticPolicyChanges=False,continuousFundedAccount=False,
+        pairedSameEntryExit=True,minimumPairedClosures=SIZING_STUDY_MIN_PAIRED,
+        note=("Matched sizing on research-only original spot path; costs assumed. "
+              "No capital compounding or policy changes; unknown/excluded cases "
+              "not priced; smaller sizing cannot change the modeled exit path."))
+    if not isinstance(study,dict) or study.get("version")!=SIZING_STUDY_VERSION:
+        return dict(base,status="awaiting-first-eligible-entry",pairedClosed=0,arms=[])
+    paired=study["pairedClosed"]
+    rows=[]
+    for name,risk in SIZING_STUDY_RISKS.items():
+        a=study["arms"][name]
+        rows.append(dict(a,arm=name,plannedStopRiskPct=round(risk*100,4),
+            plannedStopRiskEur=1000*risk,
+            averageAllocationEur=round(a["sumAllocatedEur"]/paired,2) if paired else None,
+            differenceVsControlEur=round(a["netEur"]-study["arms"]["control"]["netEur"],4)))
+    return dict(base,status="descriptive-review-required" if paired>=SIZING_STUDY_MIN_PAIRED else "collecting",
+        startedAt=study["startedAt"],observedEntries=study["observedEntries"],
+        pairedEntries=study["pairedEntries"],pairedClosed=paired,
+        unknown=study["unknown"],excludedMinimumAllocation=study["excludedMinimumAllocation"],
+        identicalAllocationPairs=study["identicalAllocationPairs"],
+        pending=study["pairedEntries"]-paired-study["unknown"],arms=rows)
+
+
 LOSS_EVIDENCE_VERSION = "risk-loss-evidence-v1"
 LOSS_EXIT_CODES = ("stop-observed","target-observed","session-end-observed",
                    "time-limit-observed","no-progress-observed")
@@ -608,6 +702,7 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                 p["unresolved"]=True
                 if research:
                     p["researchGapDay"]=day
+                    _sizing_unknown(state,p)
                 p["gapObservation"]=_observation_gap_evidence(
                     p, price, now, valid, previous_worker_at)
                 a["inconclusive"]+=1
@@ -646,6 +741,7 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                 a["peakEur"]=max(a["peakEur"],a["balanceEur"])
                 if research:
                     _record_risk_loss_evidence(state,p,net,spot,exit_reason,now)
+                    _sizing_close(state,p,spot)
                     state["maxKnownClosedDrawdownEur"]=max(
                         state.get("maxKnownClosedDrawdownEur",0),
                         a["peakEur"]-a["balanceEur"])
@@ -782,6 +878,8 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
         if research:
             a["position"].update(excursionVersion=LOSS_EVIDENCE_VERSION,
                 observedFavorableR=0.,observedAdverseR=0.)
+            if research_cap is None:
+                _sizing_entry(state,a["position"],now)
         a["entries"]+=1
         marked=a["balanceEur"]+_model_net(a["position"],price["price"])
         a["markedEquityEur"]=round(marked if research else max(0,marked),4)
@@ -987,6 +1085,7 @@ def _risk_study_report(study):
     return dict(base,status="descriptive-review-required" if enough else "collecting",
         startedAt=study["startedAt"],checkedAt=study["checkedAt"],arms=rows,
         researchAfterCapMatchedClosures=study["arms"]["researchOnly"].get("afterCapOutcomes",{}),
+        positionSizing=_sizing_report(study["arms"]["researchOnly"].get("pairedSizing")),
         note=("Same forward flex signals, stop/target, assumed costs and fixed EUR "
               "1000 sizing reference. A/B stop admitting at realized daily "
               "loss 30/50 EUR, C observes without daily cap. Arms are sequential "
