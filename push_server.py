@@ -279,6 +279,9 @@ def _init_db_once():
         bob_market_store.init(conn)
         candle_reliability.init(conn)
         strategy_lab_store.init(conn)
+        import gold_research_daily
+        if gold_research_daily.enabled():
+            gold_research_daily.init(conn)
         weekend_archive.init(conn)
         youtube_feed_archive.init(conn)
         research_transcript_provider.init(conn)
@@ -744,6 +747,9 @@ def audit_outcome_loop():
             # Lock admission/connectivity failure is visible but cannot stop the
             # daemon thread or trigger an unsafe immediate retry loop.
             print('BOB_AUDIT_CYCLE error='+type(exc).__name__, flush=True)
+        # Research runs after the existing audit, never in the price path.
+        import gold_research_daily
+        gold_research_daily.tick(db)
         time.sleep(120)
 
 
