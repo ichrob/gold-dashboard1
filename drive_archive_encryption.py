@@ -131,7 +131,7 @@ def unseal(source, destination, expected_sha256, *, recovery=False):
             "plaintextSha256": expected_sha256}
 
 
-def verify_recovery(source, expected_sha256):
+def authenticated_recovery_digest(source):
     """Verify an independently supplied recovery root against original ciphertext.
 
     Processes downloaded AES-GCM bytes in 1-MiB chunks; never creates a
@@ -145,8 +145,6 @@ def verify_recovery(source, expected_sha256):
     size = src.stat().st_size
     if not OVERHEAD < size <= MAX_PLAINTEXT_BYTES + OVERHEAD:
         raise ValueError("Encrypted archive outside recovery byte budget")
-    if type(expected_sha256) is not str or len(expected_sha256) != 64:
-        raise ValueError("Original archive digest unavailable")
     original_hash = hashlib.sha256()
     with open(src, "rb") as ciphertext:
         header = ciphertext.read(len(MAGIC) + NONCE_SIZE)
@@ -171,6 +169,12 @@ def verify_recovery(source, expected_sha256):
             original_hash.update(decryptor.finalize())
         except InvalidTag as error:
             raise ValueError("Recovery archive authentication failed") from error
-    if original_hash.hexdigest() != expected_sha256:
+    return original_hash.hexdigest()
+
+
+def verify_recovery(source, expected_sha256):
+    if type(expected_sha256) is not str or len(expected_sha256) != 64:
+        raise ValueError("Original archive digest unavailable")
+    if authenticated_recovery_digest(source) != expected_sha256:
         raise ValueError("Recovered archive digest mismatch")
     return {"recoveryKeyVerified": True, "encryptionVersion": FORMAT}

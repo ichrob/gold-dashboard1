@@ -91,6 +91,12 @@ def cycle(db, runner=None):
             if hasattr(coordination, 'commit'):
                 coordination.commit()
             day = datetime.now(timezone.utc).date()
+            from archive_upload_recovery import requested, verify_claim
+            request = requested(os.environ.get('BOB_VERIFY_EXISTING_ARCHIVE', ''), day)
+            if request is not None:
+                _STATE = verify_claim(db, day, attempt, request,
+                                      progress=lambda phase: _STATE.update(status='running', phase=phase))
+                return _STATE
             with db() as conn:
                 claimed = conn.execute('''INSERT INTO bob_archive_attempts(day,attempt,status)
                     VALUES(%s,%s,'running') ON CONFLICT DO NOTHING RETURNING day''', (day,attempt)).fetchone()

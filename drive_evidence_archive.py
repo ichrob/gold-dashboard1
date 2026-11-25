@@ -74,17 +74,21 @@ class GoogleDrive:
         return dict(availableBytes=available, reserveBytes=RESERVE_BYTES,
                     quotaOutlook=quota_outlook(available, required_bytes))
 
-    def upload(self, path, checksum):
+    def upload(self, path, checksum, *, reserved_id=None):
         from googleapiclient.http import MediaFileUpload
         self.preflight(Path(path).stat().st_size)
-        request = self.api.files().create(body=dict(name=Path(path).name, parents=[self.folder_id],
-            appProperties={'bobArchiveSha256': checksum}),
+        metadata = dict(name=Path(path).name, parents=[self.folder_id],
+                        appProperties={'bobArchiveSha256': checksum})
+        if reserved_id is not None:
+            metadata['id'] = reserved_id
+        request = self.api.files().create(body=metadata,
             media_body=MediaFileUpload(str(path), chunksize=4*1024*1024, resumable=True),
             fields='id,size,parents,shared,sha256Checksum')
         result = None
         while result is None:
             _, result = request.next_chunk(num_retries=2)
-        if (result.get('shared') is not False or result.get('parents') != [self.folder_id] or
+        if ((reserved_id is not None and result.get('id') != reserved_id) or
+            result.get('shared') is not False or result.get('parents') != [self.folder_id] or
             int(result.get('size', -1)) != Path(path).stat().st_size or
             result.get('sha256Checksum') != checksum):
             raise ValueError('Uploaded metadata mismatch; no verification receipt')

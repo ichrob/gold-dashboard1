@@ -174,6 +174,8 @@ def _sanitized_archive_attempt(row):
                                     ('aiven-uri-validated', 'other-or-unverified') else None),
             'restoreVerified': proof.get('restoreVerified') is True,
             'remoteDownloadVerified': proof.get('remoteDownloadVerified') is True,
+            'originalSnapshotAt': proof.get('originalSnapshotAt')
+                if row[0] == 'verified-existing-upload' else None,
             'recoveryKeyVerified': proof.get('recoveryKeyVerified') is True,
             # Only a numeric quota snapshot from the *verified* archive receipt.
             # This is historical Google Drive availability, never current quota.
