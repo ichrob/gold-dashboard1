@@ -3,6 +3,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowAutoTest {
+    @Test fun favoritesObservationUsesStableTabAndReturnsFreshFrame() {
+        val app = WorkflowAppRoute.DEGIRO
+        val step = WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true)
+        val tab = WorkflowNode("Favoriten", "tab", false, true)
+        fun page(quote: String, window: Int = 1) = WorkflowFrame(app, window, listOf(tab, WorkflowNode(quote, "", false, false)))
+        val observer = WorkflowAutoObservation(app, 0, step)
+        assertNull(observer.next(page("101"), 0, true))
+        assertNull(observer.next(page("102", 2), 700, true))
+        assertNull(observer.next(page("103", 2), 1400, true))
+        assertEquals(page("104", 2), observer.next(page("104", 2), 1800, true))
+        val guarded = WorkflowAutoObservation(app, 0, step)
+        assertNull(guarded.next(page("101"), 0, true))
+        assertNull(guarded.next(page("Passwort"), 1100, true))
+        assertTrue(guarded.reason.isNotEmpty())
+    }
+
     private val app = "org.example.notes"
     private fun frame(vararg nodes: WorkflowNode) = WorkflowFrame(app, 1, nodes.toList())
     private fun field(id: String = "org.example.notes:id/search_src_text", value: String = "") =
