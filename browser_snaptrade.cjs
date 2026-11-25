@@ -24,7 +24,7 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
     return{ok:true,json:async()=>state};
    };
   });
-  await page.addScriptTag({content:panel.match(/<script>([\s\S]*?)<\/script>/)[1]});
+  await page.addScriptTag({content:panel.match(/<script>([\s\S]*?)<\/script>/i)[1]});
   assert(await page.locator('#bobSnapTrade').isVisible(), 'Depot link must open the DEGIRO tab');
   await page.locator('#snapStatus').filter({hasText:'Noch nicht verbunden.'}).waitFor();
   await page.locator('#snapClient').fill('test-client');await page.locator('#snapKey').fill('test-consumer-key');await page.locator('#snapFree').check();
