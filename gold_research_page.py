@@ -31,6 +31,42 @@ def pct(v):
     return ("%+.2f %%"%v).replace(".",",") if type(v) in (int,float) and math.isfinite(v) else "—"
 
 
+LEGACY_ACTIONS={
+    "archive_summary_candidate":"Abschluss sichern",
+    "review_for_transition":"Übernahme prüfen",
+    "position_evidence_required":"Positionsstatus prüfen",
+    "retain_prospective_evidence":"Vergleichsdaten weiter sammeln",
+    "keep_monitoring_open_virtual_position":"Offene Modellposition weiter überwachen"}
+
+
+def euro(v):
+    return ("%+.2f €"%v).replace(".",",") if type(v) in (int,float) and math.isfinite(v) else "—"
+
+
+def legacy_section(snapshot):
+    current=snapshot.get("legacyReview") or {}
+    saved=((snapshot.get("latestReport") or {}).get("report") or {}).get("legacyReview") or {}
+    rows=current.get("rows")
+    if not isinstance(rows,list):
+        current=saved
+        rows=current.get("rows")
+    out=["<h2>Bestehende Simulationen – Übergang</h2>"]
+    if not isinstance(rows,list):
+        return "".join(out+["<p>Bestandsaufnahme nicht verfügbar.</p>"])
+    out.append("<p>Stand: "+esc(current.get("observedAt","—"))+
+               " · Modellwerte; vollständiger Originalnachweis ausstehend. Keine Stilllegung freigegeben.</p>")
+    out.append("<table><thead><tr><th>Simulation / Empfehlung</th><th>Abgeschlossen*</th><th>Offen</th></tr></thead><tbody>")
+    for item in rows[:100]:
+        pos=item.get("openVirtualPosition")
+        position="Ja" if pos is True else "Nein" if pos is False else "Unbekannt"
+        out.append("<tr><td>"+esc(item.get("profile","—"))+
+                   " ("+esc({"regular":"Regulär","independent":"Intraday"}.get(item.get("family"),"Unbekannt"))+
+                   ")<br>"+esc(LEGACY_ACTIONS.get(item.get("recommendation"),"Prüfung erforderlich"))+
+                   "</td><td>"+euro(item.get("closedModelNetEur"))+"</td><td>"+esc(position)+"</td></tr>")
+    out.append("</tbody></table><p>* Bekannte abgeschlossene Modellwerte. Intraday-Werte über getrennte Perioden, keine durchgehende Kontorendite. Unbekannte Ergebnisse bleiben ungeklärt.</p>")
+    return "".join(out)
+
+
 def fetch(base,token):
     if not base or not token:
         raise ValueError("research unavailable")
@@ -97,6 +133,7 @@ def render(snapshot):
             parts.append("<tr><td>"+esc(a.get("leverage"))+"</td><td>"+esc(a.get("trades"))+
                          "</td><td>"+esc(a.get("knockouts"))+"</td><td>"+esc(a.get("net"))+"</td></tr>")
         parts.append("</tbody></table><p>* Fiktives gleiches Verlustbudget, keine echten Produktgewinne.</p>")
+    parts.append(legacy_section(snapshot))
     parts.append('<p><a href="/">Zurück zu Bob</a></p>')
     return ('<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" '
             'content="width=device-width,initial-scale=1"><title>Bob Gold-Forschung</title>'
