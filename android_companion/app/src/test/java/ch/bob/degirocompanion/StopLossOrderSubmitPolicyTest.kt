@@ -76,10 +76,24 @@ class StopLossOrderSubmitPolicyTest {
                 StopLossOrderSubmitPolicy.decide(f,draft).kind)
     }
 
+    @Test fun regularFormAndRearmingCannotReuseHeldSaleConsent() {
+        val session = StopLossPrefillSession
+        session.finish("TEST_RESET")
+        session.armHeldSale(draft, 1000L)
+        session.move(StopLossPrefillPolicy.Stage.VERIFY_QUANTITY)
+        assertTrue(session.readyForOwner(1100L))
+        session.arm(draft, 1200L)
+        session.move(StopLossPrefillPolicy.Stage.VERIFY_QUANTITY)
+        assertFalse(session.readyForOwner(1300L))
+        assertFalse(session.authorizeSubmission(draft, 1400L))
+        assertFalse(session.takeSubmissionAttempt(1500L))
+        session.finish("TEST_RESET")
+    }
+
     @Test fun approvalIsSeparateEphemeralAndConsumedBeforeClick() {
         val s=StopLossPrefillSession
         s.finish("TEST_RESET")
-        s.arm(draft,1000L)
+        s.armHeldSale(draft,1000L)
         assertFalse(s.canAuthorize(draft,1100L))
         s.move(StopLossPrefillPolicy.Stage.VERIFY_QUANTITY)
         assertTrue(s.readyForOwner(1200L))
@@ -98,12 +112,12 @@ class StopLossOrderSubmitPolicyTest {
     @Test fun expiryPreventsApprovalOrSubmission() {
         val s=StopLossPrefillSession
         s.finish("TEST_RESET")
-        s.arm(draft,1000L)
+        s.armHeldSale(draft,1000L)
         s.move(StopLossPrefillPolicy.Stage.VERIFY_QUANTITY)
         assertTrue(s.readyForOwner(1100L))
         assertFalse(s.canAuthorize(draft,121_001L))
         s.finish("TEST_RESET")
-        s.arm(draft,1000L)
+        s.armHeldSale(draft,1000L)
         s.move(StopLossPrefillPolicy.Stage.VERIFY_QUANTITY)
         assertTrue(s.readyForOwner(1100L))
         assertTrue(s.authorizeSubmission(draft,1110L))
