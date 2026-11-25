@@ -1545,6 +1545,22 @@ class Handler(BaseHTTPRequestHandler):
                     conn.commit()
                 send_json(self,200,result)
                 return
+            if path == "/intraday-research/read":
+                supplied=self.headers.get("X-Bob-Push-Token","")
+                if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
+                    send_json(self,401,{"error":"Unauthorized"});return
+                payload=json_body(self)
+                if payload!={}:
+                    raise ValueError("Invalid intraday research read")
+                import gold_research_daily
+                if not gold_research_daily.enabled():
+                    send_json(self,200,{"mode":"RESEARCH_ONLY","enabled":False,
+                        "latestReport":None,"automaticOrder":False,"liveRuleChanged":False})
+                    return
+                with db() as conn:
+                    result=gold_research_daily.read(conn)
+                send_json(self,200,result)
+                return
             if path in ("/strategy-lab/read", "/strategy-lab/write"):
                 supplied=self.headers.get("X-Bob-Push-Token","")
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
