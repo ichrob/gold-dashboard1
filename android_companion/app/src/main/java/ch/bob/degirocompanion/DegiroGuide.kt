@@ -29,7 +29,7 @@ internal object DegiroGuide {
         return if (selectedSections.size == 1) "Register ${selectedSections.single()} · Auswahl erkannt" else "Ansicht noch nicht eindeutig erkannt"
     }
     private val sections = mapOf("favoriten" to "Favoriten", "favorites" to "Favoriten", "watchlist" to "Favoriten",
-        "portfolio" to "Portfolio", "inbox" to "Inbox", "markt" to "Markt", "markets" to "Markt")
+        "portfolio" to "Portfolio", "inbox" to "Inbox", "markt" to "Markt", "märkte" to "Markt", "markets" to "Markt")
 
     fun observation(frame: WorkflowFrame?, age: Long): String =
         if (frame == null || frame.app != WorkflowAppRoute.DEGIRO || age !in 0..60_000)
