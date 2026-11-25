@@ -96,7 +96,8 @@ _ARCHIVE_PHASES = frozenset((
     "download", "remote-restore", "receipt-upload",
 ))
 _ARCHIVE_ATTEMPT_STATES = frozenset((
-    "verified", "failed", "running", "already-attempted-today", "claim-without-final-receipt",
+    "verified", "verified-existing-upload", "failed", "running",
+    "already-attempted-today", "claim-without-final-receipt",
     "blocked", "ready", "disabled",
 ))
 _ARCHIVE_ERROR_TYPES = frozenset((
@@ -406,6 +407,20 @@ def project(storage):
     # when the last durable restore receipt remains verified.  Surface the
     # same redacted process status in the focused storage view so operators
     # can distinguish a current worker failure from an old persisted attempt.
+    recovered = worker.get("latestPersistedAttempt")
+    if isinstance(recovered, dict) and recovered.get("status") == "verified-existing-upload":
+        result["archive"]["existingUploadRecovery"] = {
+            "status": "verified-existing-upload",
+            "originalSnapshotAt": _clock(recovered.get("originalSnapshotAt")),
+            "receiptRecordedAt": _clock(recovered.get("updatedAt")),
+            "restoreTargetPolicy": _choice(recovered.get("restoreTargetPolicy"),
+                                          frozenset(("aiven-uri-validated",)), None),
+            "restoreVerified": recovered.get("restoreVerified") is True,
+            "remoteDownloadVerified": recovered.get("remoteDownloadVerified") is True,
+            "recoveryKeyVerified": recovered.get("recoveryKeyVerified") is True,
+            "sourceScopeVerified": recovered.get("scope") == "reviewed-evidence-tables-not-full-database-backup",
+            "deletionPermitted": False,
+        }
     result["archive"]["currentWorker"] = _current_archive_worker_brief(worker)
     health = worker.get('aivenHealth')
     health = health if isinstance(health, dict) else {}
