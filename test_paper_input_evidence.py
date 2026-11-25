@@ -22,6 +22,49 @@ def _case(at=1000000):
 
 
 class PaperInputEvidenceTests(unittest.TestCase):
+    def test_newer_shared_analysis_is_clock_only_and_strictly_verified(self):
+        now = 1795609492000
+        local = {"ready":True, "priceFresh":False,
+                 "dataAt":now-96000, "price":4100}
+        valid = {"timeframe":"15m", "purpose":"market-analysis", "result":{
+            "ready":True, "priceFresh":True, "dataAt":now-6000,
+            "analysisCompletedAt":now-1000, "price":9999,
+            "secret":"never"}}
+        conn = Mock()
+        conn.execute.return_value.fetchall.return_value = [((now-500)/1000, valid)]
+        result = ev.newer_verified_analysis(conn, local, now)
+        self.assertEqual(result, {"dataAt":now-6000,
+            "analysisCompletedAt":now-1000, "observedAt":now-500})
+        self.assertNotIn("price", result)
+        self.assertNotIn("secret", json.dumps(result))
+        sql = conn.execute.call_args.args[0].upper()
+        self.assertIn("LIMIT 64", sql)
+        self.assertNotIn("INSERT ", sql)
+        self.assertNotIn("UPDATE ", sql)
+        self.assertNotIn("DELETE ", sql)
+
+    def test_shared_analysis_guard_fails_closed(self):
+        now = 1795609492000
+        local = {"ready":True, "priceFresh":False, "dataAt":now-96000}
+        base = {"timeframe":"15m", "purpose":"market-analysis", "result":{
+            "ready":True, "priceFresh":True, "dataAt":now-6000,
+            "analysisCompletedAt":now-1000}}
+        variants = [
+            {**base, "timeframe":"5m"},
+            {**base, "result":{**base["result"], "ready":False}},
+            {**base, "result":{**base["result"], "priceFresh":False}},
+            {**base, "result":{**base["result"], "dataAt":now+1}},
+            {**base, "result":{**base["result"], "dataAt":local["dataAt"]}},
+            {**base, "result":{**base["result"], "analysisCompletedAt":None}},
+        ]
+        for payload in variants:
+            with self.subTest(payload=payload):
+                conn = Mock()
+                conn.execute.return_value.fetchall.return_value = [((now-500)/1000,payload)]
+                self.assertIsNone(ev.newer_verified_analysis(conn,local,now))
+        conn = Mock(); conn.execute.side_effect = TimeoutError("private")
+        self.assertIsNone(ev.newer_verified_analysis(conn,local,now))
+
     def test_profile_sanitization_is_allowlist_only(self):
         value = ev.sanitized_profile("conservative",{
             "ready":True,"priceFresh":False,"dataAt":45000,"analysisBarAt":42000,
@@ -122,6 +165,28 @@ class PaperInputEvidenceTests(unittest.TestCase):
         self.assertEqual(outcomes, {profile:"checked" for profile in paper_portfolios.POLICIES})
         self.assertEqual(run.call_count,len(paper_portfolios.POLICIES))
         self.assertEqual(inputs,[])
+
+    def test_active_profile_marks_only_shared_clock_handoff_for_ledger(self):
+        from contextlib import nullcontext
+        import paper_portfolios
+        class FakeConn:
+            def transaction(self):
+                return nullcontext()
+        stale={"ready":True,"priceFresh":False,"dataAt":900000,
+               "analysisBarAt":800000,"direction":"NEUTRAL"}
+        shared={"dataAt":995000,"analysisCompletedAt":999000,
+                "observedAt":999500}
+        active={"conservative":{"status":"open",
+                "engine":{"trade":{"tradeId":"paper-only"}}}}
+        with patch("paper_simulation.run_once") as run, \
+             patch("background_push.analyze",return_value=stale), \
+             patch.object(ev,"newer_verified_analysis",return_value=shared):
+            paper_portfolios.run_all(FakeConn(),{},stale,{"choices":[]},{},
+                1000000,{},active=active)
+        guarded=run.call_args_list[0].args[2]
+        self.assertTrue(guarded["paperSharedFreshAnalysisPending"])
+        self.assertEqual(guarded["paperSharedFreshDataAt"],995000)
+        self.assertNotIn("price",shared)
 
     def test_monday_readiness_observes_all_five_without_inferring_trades(self):
         from datetime import datetime
