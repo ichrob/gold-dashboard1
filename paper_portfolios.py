@@ -426,6 +426,30 @@ def run_all(conn, bundle, market, selection, quotes, now, settings, active=None,
                     monitoring = background_push.analyze(bundle, scoped, priority=2)
                     # Entry-only impulse does not overwrite ongoing position/KO protection.
                     m = monitoring
+                    # During a zero-downtime deploy the draining instance can
+                    # retain the shared paper lock after the replacement has
+                    # already completed a newer fresh analysis.  Never copy a
+                    # price across instances.  Mark only the bounded shared
+                    # clock evidence so advance_case can defer an irreversible
+                    # stale-local gap until the replacement gets the lock.
+                    try:
+                        from paper_input_evidence import newer_verified_analysis
+                        handoff = newer_verified_analysis(conn, m, time.time()*1000)
+                        if handoff is not None:
+                            m = {**m,
+                                 'paperSharedFreshAnalysisPending': True,
+                                 'paperSharedFreshDataAt': handoff['dataAt'],
+                                 'paperSharedFreshAnalysisCompletedAt':
+                                     handoff['analysisCompletedAt']}
+                            print('BOB_PAPER deferred_stale_local_analysis=1'+
+                                  ' profile='+profile+
+                                  ' local_data_at_ms='+str(monitoring.get('dataAt'))+
+                                  ' shared_data_at_ms='+str(handoff['dataAt']),
+                                  flush=True)
+                    except Exception:
+                        # Missing shared evidence must preserve the normal
+                        # fail-closed gap classification.
+                        pass
                 paper_simulation.run_once(Ledger(conn, profile), bundle, m, chosen,
                                           quotes, now, profile_policy=policy)
             outcomes[profile] = 'checked'
