@@ -38,6 +38,9 @@ class WorkflowService : AccessibilityService() {
     private data class ObservationChain(val stages: List<ObservationStage>, val index: Int, val deadline: Long)
     private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var learnedRoutes: List<List<WorkflowStep>>? = null
+    private var announcedCorrection = ""
+    private var announcedStep = -1
     private var selected = ""
     private var ownerLimits = WorkflowOwnerLimits()
     private var ownerSecurity = WorkflowSecurityPreferences()
@@ -144,6 +147,9 @@ class WorkflowService : AccessibilityService() {
                 if (planning && proposalContext != WorkflowAuto.context(frame)) {
                     finish("Ansicht während KI-Anfrage geändert; nichts ausgeführt"); return
                 }
+                run?.recoverMissing(frame, SystemClock.elapsedRealtime()) {
+                    learnedRoutes ?: WorkflowLibrary.verifiedRoutes(this@WorkflowService, selected).also { learnedRoutes = it }
+                }
                 var actionFrame = frame
                 val active = run
                 val step = active?.steps?.getOrNull(active.index)
@@ -177,7 +183,22 @@ class WorkflowService : AccessibilityService() {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.value)
                     })
                 }
-                run?.let { message = it.status; if (it.finished) { finish(it.status); return } }
+                run?.let {
+                    if (it.finished) { finish(it.status); return }
+                    val next = it.steps.getOrNull(it.index)?.target.orEmpty()
+                    val view = if (frame.app == WorkflowAppRoute.DEGIRO) DegiroGuide.screen(frame) else "gewählte App"
+                    message = "Ziel: " + it.steps.last().target + " · Ansicht: " + view +
+                        " · Schritt " + (it.index + 1) + "/" + it.steps.size + " · " + next + " · " + it.status
+                    if (it.correction.isNotBlank()) {
+                        message += " · " + it.correction
+                    }
+                    if (frame.app == WorkflowAppRoute.DEGIRO && it.steps[it.index].selectsTab &&
+                        (announcedStep != it.index || announcedCorrection != it.correction)) {
+                        announcedStep = it.index
+                        announcedCorrection = it.correction
+                        android.widget.Toast.makeText(this@WorkflowService, message, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
                 if (frame.app == selected && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Lesen und Bedienung gestoppt"); return }
             }
             handler.postDelayed(this, 500)
@@ -369,6 +390,7 @@ class WorkflowService : AccessibilityService() {
                 }
             }
         }
+        learnedRoutes = null; announcedCorrection = ""; announcedStep = -1
         repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
