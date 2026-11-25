@@ -6,6 +6,7 @@ internal object WorkflowReplay {
         val oneSearch = WorkflowSearch.fields(frame).size == 1
         val remaining = steps.dropWhile { step ->
             step.action == WorkflowAction.CLICK && (
+                (step.selectsTab && WorkflowNavigation.selected(step, frame)) ||
                 (oneSearch && (step.opensSearch || LocalWorkflow.normalize(step.expected) in WorkflowAuto.labels)) ||
                 (!step.opensSearch && step.expected.isNotBlank() && frame.contains(step.expected) && LocalWorkflow.candidates(step,frame).isEmpty()))
         }
