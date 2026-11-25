@@ -145,3 +145,57 @@ def quote_replay(raw, quotes, *, side, isin, barrier, capital=1000.,
     return dict(common,status="quote_based_paper_only",exitBid=last["bid"],
                 proceeds=proceeds,fees=fees,net=proceeds-stake-fees,
                 quoteFillVerified=False,barrierMonitoringComplete=False)
+
+
+def compare_fixed_windows(raw, windows, *, capital=1000., risk_fraction=.01,
+                          variable_cost=.006, fixed_fees=2.):
+    """Compare every leverage on identical predeclared nonoverlapping windows.
+
+    Windows: ordered dictionaries with inclusive start/end bar open timestamps
+    and direction. Windows must be defined without observing their future
+    outcomes. This helper cannot establish that provenance; the caller must.
+    All returns are fixed-start-capital, additive stress-model outcomes, not
+    account equity or a compound return. Missing windows remain unscored.
+    """
+    rows=lab.normalize(raw)
+    if not isinstance(windows,list) or len(windows)>1000:
+        raise ValueError("bounded windows required")
+    ix={b["openTime"]:i for i,b in enumerate(rows)}
+    totals={l:dict(leverage=l,trades=0,wins=0,losses=0,knockouts=0,net=0.,
+                   worstNet=None) for l in LEVERS}
+    unknown=0
+    previous_end=-1
+    for w in windows:
+        if not isinstance(w,dict):
+            raise ValueError("invalid window")
+        start,end,side=w.get("start"),w.get("end"),w.get("side")
+        if (type(start) is not int or type(end) is not int or start<=previous_end
+                or start>end or (end-start)%lab.MINUTE or
+                (end-start)//lab.MINUTE>=MAX_HOLD or type(side) is not int
+                or side not in (-1,1)):
+            raise ValueError("invalid or overlapping window")
+        previous_end=end
+        if start not in ix or end not in ix:
+            unknown+=1
+            continue
+        result=proxy_grid(raw[ix[start]:ix[end]+1],side,capital=capital,
+                          risk_fraction=risk_fraction,variable_cost=variable_cost,
+                          fixed_fees=fixed_fees)
+        if result["status"]!="model_only":
+            unknown+=1
+            continue
+        for a in result["arms"]:
+            t=totals[a["leverage"]]
+            n=a["net"]
+            t["trades"]+=1
+            t["wins"]+=n>0
+            t["losses"]+=n<0
+            t["knockouts"]+=a["knockedOut"]
+            t["net"]+=n
+            t["worstNet"]=n if t["worstNet"] is None else min(t["worstNet"],n)
+    for t in totals.values():
+        t["meanNet"]=t["net"]/t["trades"] if t["trades"] else None
+    return dict(version=VERSION,kind="fixed_budget_paired_proxy",windows=len(windows),
+                unknownWindows=unknown,arms=list(totals.values()),
+                status="descriptive_only" if len(windows)>unknown else "insufficient_evidence",
+                productNetValidated=False,automaticOrder=False)
