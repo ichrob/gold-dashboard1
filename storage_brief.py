@@ -538,6 +538,12 @@ def project(storage):
         "deletionAuthorized": False,
         "physicalBytesFreed": None
     }
+    knowledge = storage.get("knowledgeSummaries")
+    knowledge = knowledge.get("areas") if isinstance(knowledge, dict) else None
+    decisions = knowledge.get("decisions") if isinstance(knowledge, dict) else None
+    if isinstance(decisions, dict) and isinstance(decisions.get("decisionOutcomeSample"), dict):
+        from storage_decision_learning import project as decision_learning
+        result["decisionOutcomeSample"] = decision_learning(decisions["decisionOutcomeSample"])
     # Compact gross-model-only paper evaluation state. Never equate signs
     # of model arithmetic to actual realised DEGIRO returns or safe deletion.
     paper_eval = storage.get("paperDailyEvaluations")
@@ -567,6 +573,10 @@ def project(storage):
         "deletionAuthorized": False,
         "physicalBytesFreed": None
     }
+    if type(quality_eval.get("dailyLabels")) is dict:
+        from storage_quality_evaluation import project_daily_labels
+        result["qualityEvaluations"]["dailyLabels"] = project_daily_labels(
+            quality_eval["dailyLabels"])
     # Forward-only improvement labels are not verified strategy learning.
     improvement_eval = storage.get("improvementEvaluations")
     improvement_eval = improvement_eval if type(improvement_eval) is dict else {}

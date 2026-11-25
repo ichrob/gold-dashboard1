@@ -182,6 +182,23 @@ def capture(conn, now):
                 else:
                     rows = conn.execute(QUERIES[area], (SAMPLE_CAP,)).fetchall()
                 summary = fold(area, rows)
+                if area == "decisions":
+                    # Preserve a completed daily result; no new worker and no
+                    # repeated raw source read on every half-hour observation.
+                    try:
+                        from storage_decision_learning import capture as decision_capture, project
+                        # Discard SELECT-local settings even inside a caller-owned transaction.
+                        with conn.transaction(force_rollback=True):
+                            conn.execute("SET LOCAL statement_timeout='500ms'")
+                            old = conn.execute("""SELECT summary->'decisionOutcomeSample'
+                                FROM bob_knowledge_snapshots WHERE area=%s AND slot=%s""",
+                                (area, slot)).fetchone()
+                        previous = project(old[0]) if old else {"status": "not-observed"}
+                        evaluated = previous if previous["status"] == "observed" else decision_capture(conn, slot)
+                        if evaluated["status"] == "observed":
+                            summary["decisionOutcomeSample"] = evaluated
+                    except Exception:
+                        pass
                 if area == "simulations":
                     summary["simulationCoverage"] = coverage
                     summary["moreSourceRowsMayExist"] = (
@@ -189,9 +206,17 @@ def capture(conn, now):
                 conn.execute("""INSERT INTO bob_knowledge_snapshots(area,slot,summary)
                     VALUES(%s,%s,%s::jsonb)
                     ON CONFLICT(area,slot) DO UPDATE SET
-                        captured_at=now(),summary=excluded.summary
+                        captured_at=now(),summary=excluded.summary || CASE
+                            WHEN excluded.summary ? 'decisionOutcomeSample' THEN '{}'::jsonb
+                            ELSE jsonb_strip_nulls(jsonb_build_object('decisionOutcomeSample',
+                                bob_knowledge_snapshots.summary->'decisionOutcomeSample'))
+                        END
                     WHERE bob_knowledge_snapshots.summary IS DISTINCT
-                        FROM excluded.summary""",
+                        FROM (excluded.summary || CASE
+                            WHEN excluded.summary ? 'decisionOutcomeSample' THEN '{}'::jsonb
+                            ELSE jsonb_strip_nulls(jsonb_build_object('decisionOutcomeSample',
+                                bob_knowledge_snapshots.summary->'decisionOutcomeSample'))
+                        END)""",
                     (area, slot, json.dumps(summary, sort_keys=True)))
                 statuses[area] = summary["status"]
         except Exception:
