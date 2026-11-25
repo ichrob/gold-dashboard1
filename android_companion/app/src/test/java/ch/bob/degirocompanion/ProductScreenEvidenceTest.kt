@@ -8,6 +8,16 @@ class ProductScreenEvidenceTest {
     private fun lines(vararg text: String) = text.mapIndexed { i, value -> QuoteLayout.Line(value, 0, i * 50, 500, i * 50 + 30) }
     private val product get() = lines("ISIN DE000FD0S0G4", "EUR", "Geld 10,20", "Brief 10,30", "27/10/2026 14:59")
     private fun read(items: List<QuoteLayout.Line> = product, pkg: String = ProductScreenEvidence.PACKAGE, sensitive: Boolean = false) = ProductScreenEvidence.read(pkg, items, at, sensitive)
+    @Test fun detailActionsPreserveLabelledQuotesAndDailyChange() {
+        val isin="DE000FD0S0G4"
+        val labels=listOf("Übersicht","SG Gold Turbo",isin,"Kursdaten","Kauf","Verkauf","Order platzieren","Order abschließen","Brief CHF 10,30","Tagesänderung: −1,24 %")
+        val nodes=labels.map { MorningReadPolicy.Node(it,clickable=it.startsWith("Order")) }
+        val page=lines(*labels.toTypedArray())
+        val observed=read(MorningReadPolicy.detailReadLines(nodes,page,isin))
+        assertTrue(observed.draft.contains("Brief (Anzeige ungeprüft): 10,30"))
+        assertTrue(observed.draft.contains("Tagesänderung (%) (Anzeige ungeprüft): -1,24"))
+        assertNull(MorningReadPolicy.detailLauncherIndex(nodes + MorningReadPolicy.Node("Stückzahl"),isin))
+    }
     @Test fun exactDegiroTwoColumnQuoteKeepsDisplayClockAndAccountSeparate() {
         // Redacted geometric reconstruction of the 06 Nov SG quote view.
         // No screenshot bytes, customer balance or broker credentials stored.
@@ -176,5 +186,55 @@ class ProductScreenEvidenceTest {
         ProductReadSession.put(read(pkg = "other"), 400001)
         assertEquals("", ProductReadSession.get(400002).draft)
         ProductReadSession.clear()
+    }
+
+    @Test fun bnpNoDataScreensExplainAbsentQuotesWithoutReinterpretingHeaderPrice() {
+        // Reconstructed from 21 Nov 2026 DEGIRO screenshots. The €0,001
+        // header value is NOT labelled Geld, Brief or Zuletzt. A chart saying
+        // "No data available" is not itself evidence of knock-out or no trading.
+        for ((isin, barrier) in listOf(
+            "DE000PJ74D83" to "3692.9491",
+            "DE000PJ77NE7" to "3717.4396"
+        )) {
+            val screen = lines(
+                "CHF 503,79", "$isin • BNP OTC",
+                "BNP GOLD Unlimited Long SL $barrier",
+                "STR $barrier R 10", "€0,001", "No data available",
+                "KAUF", "VERKAUF"
+            )
+            val normal = ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE, screen, at)
+            assertEquals(ProductScreenEvidence.Reason.QUOTES_MISSING, normal.reason)
+            assertTrue(normal.message.contains("No data available"))
+            assertFalse(normal.message.contains("ausgeknockt", ignoreCase = true))
+            val terms = ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE, screen, at,
+                allowTermsOnly = true)
+            assertEquals(ProductScreenEvidence.Reason.NONE, terms.reason)
+            assertTrue(terms.draft.contains("KO-Schwelle (Anzeige ungeprüft): ${barrier.replace('.', ',')}"))
+            assertTrue(terms.draft.contains("Basispreis (Anzeige ungeprüft): ${barrier.replace('.', ',')}"))
+            assertTrue(terms.draft.contains("Ansicht zeigt 'No data available'"))
+            assertFalse(terms.draft.contains("Geld (Anzeige ungeprüft):"))
+            assertFalse(terms.draft.contains("Brief (Anzeige ungeprüft):"))
+            assertFalse(terms.draft.contains("Hebel (Anzeige ungeprüft):"))
+            assertFalse(terms.draft.contains("0,001"))
+        }
+    }
+
+    @Test fun sgChartExtremumIsNotAnExplicitLeverageOrQuote() {
+        // 21 Nov Samsung screenshot: SG DE000SX7PE74 has an unlabelled
+        // 0,62 EUR header price and chart extremum 7.75. Neither is "LV".
+        val screen = lines(
+            "CHF 503,79",
+            "DE000SX7PE74 • Societe Generale OTC",
+            "SG Gold Turbo BEST Open-End Call",
+            "BAR 3512.05 BP 3512.05 Bv 10",
+            "€0,62", "7.75", "0.62", "KAUF", "VERKAUF"
+        )
+        val result = ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE, screen, at,
+            allowTermsOnly = true)
+        assertEquals(ProductScreenEvidence.Reason.NONE, result.reason)
+        assertTrue(result.draft.contains("KO-Schwelle (Anzeige ungeprüft): 3512,05"))
+        assertFalse(result.draft.contains("Hebel (Anzeige ungeprüft):"))
+        assertFalse(result.draft.contains("Geld (Anzeige ungeprüft):"))
+        assertFalse(result.draft.contains("Brief (Anzeige ungeprüft):"))
     }
 }

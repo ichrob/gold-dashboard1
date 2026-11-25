@@ -8,6 +8,36 @@ from test_android_observations import MemoryDb, run, NOW, ISIN
 
 
 class ImportAssessment(unittest.TestCase):
+    def test_saved_budget_is_not_misreported_as_missing_or_used_as_historical_input(self):
+        from contextlib import nullcontext
+        r=self.prepared()
+        r['importAssessment']=dict(version=2, items=[dict(reasons=['CHF_CAPITAL_MISSING'])])
+        original=copy.deepcopy(r)
+        planning=dict(config=dict(budgetCHF=100, riskCHF=30), revision=3,
+                      resultFresh=False, realOrders=False)
+        class Db:
+            def execute(self, sql):
+                assert sql.startswith(('SELECT','WITH'))
+                return self
+            def fetchall(self):return [(r,)]
+            def transaction(self):return nullcontext()
+        with patch('handset_planning.read', return_value=planning):
+            result=observations.status(Db())
+        assessment=result['runs'][0]['importAssessment']
+        item=assessment['items'][0]
+        self.assertEqual(result['planning']['config']['budgetCHF'],100)
+        self.assertEqual(result['planning']['config']['riskCHF'],30)
+        self.assertFalse(assessment['planningSettingsChecked'])
+        self.assertNotIn('CHF_CAPITAL_MISSING',item['reasons'])
+        self.assertNotIn('CHF_RISK_BUDGET_MISSING',item['reasons'])
+        self.assertIn('CHF_CAPITAL_NOT_IN_IMPORT',item['reasons'])
+        self.assertIn('SOURCE_CLOCK_UNCONFIRMED',item['reasons'])
+        self.assertIsNone(item['quantity'])
+        self.assertIsNone(item['sourceTime'])
+        self.assertFalse(item['tradeApproved'])
+        self.assertFalse(result['runs'][0]['importAssessmentPersisted'])
+        self.assertEqual(r,original)
+
     def prepared(self):
         return observations.prepare(run(), {'products': [{'isin': ISIN}]}, NOW)
 
@@ -58,7 +88,7 @@ class ImportAssessment(unittest.TestCase):
             def fetchall(self):return [(r,)]
         db=Db()
         out=observations.status(db)['runs'][0]
-        self.assertEqual(out['importAssessment']['version'],2)
+        self.assertEqual(out['importAssessment']['version'],4)
         self.assertFalse(out['importAssessmentPersisted'])
         item=out['importAssessment']['items'][0]
         self.assertEqual(item['displayedBid'],13.06)
@@ -66,14 +96,46 @@ class ImportAssessment(unittest.TestCase):
         self.assertEqual(item['observedAt'],r['results'][0]['observation']['observedAt'])
         self.assertEqual(out['importAssessment']['assessedAt'],r['receivedAt'])
         self.assertEqual(r,original)
-        self.assertTrue(db.sql.startswith('SELECT'))
+        self.assertTrue(db.sql.startswith(('SELECT','WITH')))
+
+    def test_sg_original_extreme_bid_ask_is_review_only_not_a_leverage_or_ko(self):
+        r=self.prepared()
+        fields=r['results'][0]['observation']['fields']
+        fields.update(Währung='EUR',Geld='0,62',Brief='3,49',
+                      Anzeigezeit='20/11/2026 19:28',
+                      **{'KO-Schwelle':'3512,05'})
+        fields.pop('Hebel',None)
+        before=copy.deepcopy(r)
+        result=assess(r)
+        x=result['items'][0]
+        self.assertEqual(result['version'],4)
+        self.assertTrue(x['displayPairValid'])  # only syntactically valid
+        self.assertEqual(x['bid'],0.62)
+        self.assertEqual(x['ask'],3.49)
+        self.assertAlmostEqual(x['spread'],2.87)
+        self.assertEqual(x['displaySpreadPct'],462.9)
+        self.assertEqual(x['displaySpreadReview'],'extreme-historical-spread')
+        self.assertIn('DISPLAY_EXTREME_SPREAD_REVIEW',x['reasons'])
+        self.assertIsNone(x['displayedLeverage'])
+        self.assertEqual(x['displayedKo'],3512.05)
+        self.assertFalse(x['tradeApproved'])
+        self.assertFalse(x['rankingPenalty'])  # this isn't a live ranking run
+        self.assertIsNone(x['sourceTime'])
+        self.assertEqual(r,before)
+
+        # No alert for an ordinary narrow or merely one-sided display.
+        fields['Brief']='0,63'
+        self.assertIsNone(assess(r)['items'][0]['displaySpreadReview'])
+        fields.pop('Brief')
+        self.assertIsNone(assess(r)['items'][0]['displaySpreadReview'])
+        self.assertIsNone(assess(r)['items'][0]['displaySpreadPct'])
 
     def test_missing_leverage_does_not_block_valid_pair_or_penalize(self):
         x=assess(self.prepared())['items'][0]
         self.assertEqual(x['ask'], 13.07)
         self.assertIsNone(x['displayedLeverage'])
         self.assertIsNone(x['unitPurchaseCHF'])
-        self.assertIn('DATED_EUR_CHF_REFERENCE_MISSING', x['reasons'])
+        self.assertIn('DATED_EUR_CHF_REFERENCE_NOT_IN_IMPORT', x['reasons'])
         self.assertNotIn('LEVERAGE_MISSING', x['reasons'])
 
     def test_each_requested_isin_gets_pending_or_failed_result(self):
@@ -119,7 +181,7 @@ class ImportAssessment(unittest.TestCase):
         self.assertFalse(x['importAssessmentPersisted'])
         self.assertEqual(x['importAssessment']['items'][0]['ask'], 13.07)
         self.assertNotIn('importAssessment', r)
-        self.assertTrue(db.sql.startswith('SELECT'))
+        self.assertTrue(db.sql.startswith(('SELECT','WITH')))
 
 
 if __name__ == '__main__':

@@ -461,7 +461,7 @@ function renderScreenshotCurrentState(p,bundle,now=Date.now()){
 }
 function conditionalCandidate(p,context={},now=Date.now()){
  if(knockoutStatus(p))return {ok:false,isin:p.isin,reason:"Ausgeknockt – Produkt ausgeschlossen"};
- if(/FAKTOR|FACTOR/i.test(p.name||''))return {ok:false,isin:p.isin,reason:"Faktorprodukt benötigt eigenes tägliches Anpassungsmodell",scope:"FACTOR",direction:p.productDirection};
+ if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test(p.name||''))return {ok:false,isin:p.isin,reason:"Faktorprodukt benötigt eigenes tägliches Anpassungsmodell",scope:"FACTOR",direction:p.productDirection};
  const q=p.quote,fail=reason=>({ok:false,isin:p.isin,reason,scope:isFutureProduct(p)?q?.futureResearch?.contract||q?.metadata?.contract||"FUTURE":"XAU/USD",direction:isFutureProduct(p)?q?.futureResearch?.direction:q?.productModel?.direction||q?.direction||p.productDirection});
  if(!q||q.isin!==p.isin||!validIsin(p.isin)||p.isinConfirmed!==true)return fail("ISIN oder Produktidentität nicht bestätigt");
  let basis,ask,bid,ko,strike,ratio,fx,errorPrice=0,errorBasis=0,scope,ctx,quality,priceKind,at,rankingQuoteAt,analysisGearing,gearingAt;
@@ -582,7 +582,7 @@ function terminalProductCard(p,label,kind='ended'){
 function knockoutCard(p){
  return knockoutStatus(p)?terminalProductCard(p,'Produkt ausgeknockt','knocked-out'):'';
 }
-function evaluateProduct(p){if(knockoutStatus(p))return{ok:false,fit:false,score:0,reasons:["Ausgeknockt – Produkt ausgeschlossen. Keine weiteren Daten erforderlich."],warnings:[]};if(p.quote?.isin===p.isin&&p.quote?.productVerified&&p.quote?.metadata?.status!==undefined&&p.quote.metadata.status!==1)return{ok:false,fit:false,score:0,reasons:["Produkt laut Quelle ausgeknockt oder beendet – ausgeschlossen."],warnings:[]};if(/FAKTOR|FACTOR/i.test([p.name,p.quote?.name,p.snapshot?.terms?.type?.value].join(" ")))return{ok:false,fit:false,score:0,reasons:["Faktorprodukt ausgeschlossen – keine Produktfreigabe."],warnings:[]};if(isFutureProduct(p))return{ok:false,fit:false,score:0,reasons:["Gold-Future benötigt eigene Basiswertdaten und Trendprüfung; keine XAU/USD-Spot-Freigabe."],warnings:[]};return evaluateProductCore(p);}
+function evaluateProduct(p){if(knockoutStatus(p))return{ok:false,fit:false,score:0,reasons:["Ausgeknockt – Produkt ausgeschlossen. Keine weiteren Daten erforderlich."],warnings:[]};if(p.quote?.isin===p.isin&&p.quote?.productVerified&&p.quote?.metadata?.status!==undefined&&p.quote.metadata.status!==1)return{ok:false,fit:false,score:0,reasons:["Produkt laut Quelle ausgeknockt oder beendet – ausgeschlossen."],warnings:[]};if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,p.quote?.name,p.snapshot?.terms?.type?.value].join(" ")))return{ok:false,fit:false,score:0,reasons:["Faktorprodukt ausgeschlossen – keine Produktfreigabe."],warnings:[]};if(isFutureProduct(p))return{ok:false,fit:false,score:0,reasons:["Gold-Future benötigt eigene Basiswertdaten und Trendprüfung; keine XAU/USD-Spot-Freigabe."],warnings:[]};return evaluateProductCore(p);}
 // Bob ranking policy v2: continuous KO-buffer comparison, never a profit probability.
 // Shared KO early-warning levels for every Bob product decision. Advisory only:
 // the protective Gold reference is not an executable EUR-product stop/order.
@@ -1657,7 +1657,7 @@ function selectionWorkflow(products,context={},bundle,references=[]){
   if(knockoutStatus(p)){result.waiting.push({isin:p.isin,reason:"Ausgeknockt – Produkt ausgeschlossen"});continue;}
   if(conflicting.has(p.isin)){result.waiting.push({isin:p.isin,reason:'Widersprüchliche doppelte ISIN: Listen und Detailbilder am Original prüfen'});continue;}
   if(p.productDirection!==direction){result.waiting.push({isin:p.isin,reason:'Produktrichtung '+(p.productDirection||'unbekannt')+' passt nicht zu '+direction});continue;}
-  if(/FAKTOR|FACTOR/i.test(p.name||'')){result.waiting.push({isin:p.isin,reason:'Faktorprodukt: eigenes tägliches Anpassungsmodell fehlt'});continue;}
+  if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test(p.name||'')){result.waiting.push({isin:p.isin,reason:'Faktorprodukt: eigenes tägliches Anpassungsmodell fehlt'});continue;}
   const terms=finalProductStatus(p,now,references[p.index-1]);
   if(!terms.complete){result.requests.push({isin:p.isin,name:p.name,index:p.index,reasons:terms.reasons,scope:isFutureProduct(p)?'FUTURE':'XAU/USD'});continue;}
   const cond=conditionalCandidate(p,context,now);if(cond.ok){if(cond.direction===direction)add({...cond,score:cond.scoreLow});else result.waiting.push({isin:p.isin,reason:"Eigene Future-Analyse passt nicht zur aktuellen Vorauswahl-Richtung"});continue;}
@@ -1802,6 +1802,8 @@ function productProblemLabels(p){
  const leveragePresent=!!fields&&n(fields.leverage?.value)>=1;
  for(const reason of result.reasons){
   const r=String(reason),found=[];
+  // Legacy broker-venue messages are no longer product-analysis gaps.
+  if(/^(?:DEGIRO[- ]?)?Handelsplatznachweis(?:\b|:)/i.test(r))continue;
   if(paused&&/^(?:BNP-Kursabruf: Markt geschlossen oder Produkt derzeit nicht handelbar|Kurszeit mit Datum: höchstens 14 Stunden alt; keine ergänzten Sekunden|Geld-\/Briefkurs veraltet|Kurs veraltet)$/.test(r))continue;
   // These are fallback screenshot requirements, not absent issuer analysis data.
   // Keep contradictory evidence and all contract/KO failures visible.
@@ -2213,7 +2215,7 @@ function serverIssuerTerminated(p,now=Date.now()){
 }
 function compactProductExclusion(p){
  const direct=p.quote?.isin===p.isin&&p.quote?.productVerified?p.quote:null;
- return direct?.metadata?.status===2||(typeof serverIssuerTerminated==='function'&&serverIssuerTerminated(p))?'Produkt beendet – ausgeschlossen':/FAKTOR|FACTOR/i.test([p.name,direct?.metadata?.name,p.snapshot?.terms?.type?.value].join(' '))?'Faktorprodukt ausgeschlossen':null;
+ return direct?.metadata?.status===2||(typeof serverIssuerTerminated==='function'&&serverIssuerTerminated(p))?'Produkt beendet – ausgeschlossen':/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,direct?.metadata?.name,p.snapshot?.terms?.type?.value].join(' '))?'Faktorprodukt ausgeschlossen':null;
 }
 function additionalProductsComplete(products,now=Date.now()){
  const remaining=products.filter(p=>!knockoutStatus(p)&&!compactProductExclusion(p));
@@ -2765,7 +2767,9 @@ function productDailyChangeView(p,now=Date.now()){
   zurichListDay(d.at).day===zurichListDay(now).day&&
   zurichListDay(d.referenceAt).day===previousZurichTradingDay(now)&&
   Math.abs(d.percent-(d.bid/d.previousClose-1)*100)<0.000001;
- const percent=valid?d.percent:screenValid?screen.displayedDayChangePct:null;
+ const list=observedDegiroListRow(p.isin,listArchive,now);
+ const listPercent=list?.currentDay && Number.isFinite(list.dailyPercent)?list.dailyPercent:null;
+ const percent=valid?d.percent:screenValid?screen.displayedDayChangePct:listPercent;
  const stale=valid&&now-at>90000;
  const value=percent!==null?(percent>0?'+':'')+percent.toLocaleString('de-CH',{minimumFractionDigits:2,maximumFractionDigits:2})+' %':'—';
  const color=percent!==null?(percent>0?'#166534':percent<0?'#b91c1c':'#475569'):'#475569';
@@ -2776,6 +2780,7 @@ function productDailyChangeView(p,now=Date.now()){
   screenValid?'DEGIRO-Bildstand · letzter angezeigter Kurs '+screen.lastPrice.toLocaleString('de-CH',{minimumFractionDigits:2})+
   ' EUR gegenüber angezeigtem Schluss '+screen.previousClose.toLocaleString('de-CH',{minimumFractionDigits:2})+
   ' EUR · Bildzeit '+screen.sourceTime+' · keine Live-Kurszeit, kein DEGIRO-Ausführungskurs':
+  listPercent!==null?'DEGIRO-Goldliste · Bildstand vom '+new Date(list.uploadedAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'}):
   'Tagesvergleich nicht verfügbar · datierter Vortages-Referenzkurs oder heutiger Kurs fehlt';
  return '<div data-product-daily-change style="grid-column:1/-1;min-width:0;padding:6px;border-radius:7px;background:#f2f5f9">'+
   '<div class="small">Heute · Tagesänderung</div><strong style="color:'+color+'">'+esc(value)+'</strong>'+
@@ -2933,8 +2938,7 @@ function compactProductCard(p,reasons=[],status='Nicht freigegeben',calculationH
  const automaticRecoveryPending=!complete&&validIsin(p.isin)&&!knockoutStatus(p);
  const swissSgVenue=direct?.metadata?.issuerExchangeCode==='CBSW'&&
    (direct?.metadata?.currency==='CHF'||direct?.nativeChartEvidence?.currency==='CHF');
- const venueMissing=productProblemLabels(p).includes('DEGIRO-Handelsplatznachweis');
- const next=serverEvidence?'Serveranalyse vorhanden: keine neuen Bilder nötig. Keine bestätigte DEGIRO-Ausführung; lokale Produktfreigabe und Risikoprüfung bleiben separat.':venueMissing?productHelpState(p).action:automaticQuoteIssue?'Automatischer Kurs- und Hebelabruf wird erneut geprüft. Vorhandene Werte bleiben mit ihrem ursprünglichen Datenstand nutzbar; derzeit keine neuen Bilder erforderlich.':complete&&neutral?'Marktsignal neutral – auf eine bestätigte Richtung warten. Dafür sind keine neuen Bilder nötig.':complete?'Produktdaten vollständig – Auswahlgrund unter „Warum derzeit nicht ausgewählt?“ prüfen.':temporal&&data.complete?'Werte vorhanden – den offenen Zeitbezug unter „Werte und Aktualitätsprüfung“ prüfen.':automaticRecoveryPending?'Bob prüft die zugelassenen Emittentenquellen automatisch erneut. Fehlende oder unklare Nachweise bleiben gesperrt und werden unter „Problem“ dokumentiert. Nur wenn diese Quellen keine ausreichenden Daten liefern, können zusätzliche Originalbelege notwendig sein.':'Offene Angaben unter „Werte und Aktualitätsprüfung“ ansehen und nur diese ergänzen.';
+ const next=serverEvidence?'Serveranalyse vorhanden: keine neuen Bilder nötig. Keine bestätigte DEGIRO-Ausführung; lokale Produktfreigabe und Risikoprüfung bleiben separat.':automaticQuoteIssue?'Automatischer Kurs- und Hebelabruf wird erneut geprüft. Vorhandene Werte bleiben mit ihrem ursprünglichen Datenstand nutzbar; derzeit keine neuen Bilder erforderlich.':complete&&neutral?'Marktsignal neutral – auf eine bestätigte Richtung warten. Dafür sind keine neuen Bilder nötig.':complete?'Produktdaten vollständig – Auswahlgrund unter „Warum derzeit nicht ausgewählt?“ prüfen.':temporal&&data.complete?'Werte vorhanden – den offenen Zeitbezug unter „Werte und Aktualitätsprüfung“ prüfen.':automaticRecoveryPending?'Bob prüft die zugelassenen Emittentenquellen automatisch erneut. Fehlende oder unklare Nachweise bleiben gesperrt und werden unter „Problem“ dokumentiert. Nur wenn diese Quellen keine ausreichenden Daten liefern, können zusätzliche Originalbelege notwendig sein.':'Offene Angaben unter „Werte und Aktualitätsprüfung“ ansehen und nur diese ergänzen.';
  return '<div data-product-isin="'+esc(p.isin||'row-'+p.index)+'" '+(selected?'data-selection-approved':'data-selection-blocked')+'="'+p.index+'" style="padding:12px;margin-top:10px;border:1px solid #d1d5db;border-radius:12px;overflow-wrap:anywhere">'+
  goldProductCompactView(p)+'<details data-product-technical style="margin-top:10px"><summary>Details · Produktangaben und Aktionen</summary>'+renderProductIdentity(p)+renderProductProblemSummary(p)+productCompletionBadge(p)+renderDegiroListEvidence(p)+(typeof renderServerAnalysisEvidence==='function'?renderServerAnalysisEvidence(p):'')+renderProductHelp(p)+renderScreenshotSources(p)+'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px">'+esc(p.productDirection||'')+renderProductDirectionStatus(p)+'</div>'+
  renderServerVenueEvidence(p)+renderVenueHistory(p)+renderDegiroDisplayedQuote(p)+renderDegiroVenueInference(p)+renderDegiroTradingSession(p)+'<div class="small" data-product-status><div><b>Daten:</b> '+valuePresenceMark(!serverEvidence&&missingNumbers.length>0)+' '+esc(dataText)+'</div><div><b>Zeitbezug vorhandener Kurs-/Hebelwerte:</b> '+valuePresenceMark(!serverEvidence&&!timeEvidence.confirmed)+' '+esc(serverEvidence?'Server-Nachweis aktuell · lokaler Bildzeitbezug separat geprüft':timeEvidence.label)+'</div><div><b>Aktuelle Auswahl:</b> '+(selected?'freigegeben · ausgewählt':'nicht ausgewählt')+(neutral?' · Marktsignal neutral':'')+'</div></div>'+
@@ -3708,7 +3712,7 @@ function productTermsStatus(p,now=Date.now(),allowObserved=false){
  }
  if(!validIsin(p.isin)||p.isinConfirmed!==true)reasons.push('Eindeutige Produktzuordnung oder widerspruchsfreie Bildwerte fehlen');
  if(!['LONG','SHORT'].includes(p.productDirection))reasons.push('Long/Short fehlt');
- if(/FAKTOR|FACTOR/i.test([p.name,q?.name,meta?.name,terms.type?.value].join(' ')))reasons.push('Faktorprodukt ausgeschlossen');
+ if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,q?.name,meta?.name,terms.type?.value].join(' ')))reasons.push('Faktorprodukt ausgeschlossen');
  const api=model&&q?.productVerified&&q.source&&q.checkedAt&&now>=Date.parse(q.checkedAt)&&now-Date.parse(q.checkedAt)<=86400000?model:null;
  // Explicit issuer conditions take precedence over generic historical list labels.
  for(const key of ['ratio','underlying','contract','type','maturity','currency']){
@@ -4623,6 +4627,12 @@ function degiroListBlocks(text){
  const heads=[...raw.matchAll(/^[ \t]*(?:SG|BNP)\s+GOLD\b[^\n]*/gmi)];
  return heads.map((m,i)=>raw.slice(m.index,heads[i+1]?.index??raw.length).trim());
 }
+// DEGIRO Gold search includes both Turbo/KO and factor-like instruments.
+// Factor / Faktor and BNP "Constant Leverage" count as ORIGINAL rows for
+// the strict ten-row receipt, but can never become KO/trade candidates.
+function isExcludedGoldFactorTitle(value){
+ return /\b(?:faktor(?:produkt)?|factor(?:product)?|constant[\s-]*leverage|konstant(?:er|es)?[\s-]*hebel)\b/i.test(String(value||''));
+}
 function parseDegiroListRow(raw){
  const ids=[...String(raw).matchAll(/\bDE[0OQ]{3,4}[A-Z0-9]{7}\b/gi)];
  if(ids.length!==1)return null;
@@ -4630,6 +4640,9 @@ function parseDegiroListRow(raw){
  const title=raw.slice(0,ids[0].index).replace(/[|]\s*$/,'').replace(/\s+/g,' ').trim();
  const footer=raw.slice(ids[0].index+ids[0][0].length);
  const venues=[...footer.matchAll(/(Soci[eé]t[eé]\s+G[eé]n[eé]rale\s+OTC|BNP\s+(?:Paribas\s+)?OTC)\s+(EUR|CHF)\b/gi)];
+ const changes=[...footer.matchAll(/(?:^|[\s|(])([+−-]?\d{1,4}(?:[.,]\d{1,4})?)\s*%(?=[\s|)]|$)/g)];
+ const dailyPercent=changes.length===1 && !/(?:spread|abstand|rendite|puffer)/i.test(footer)
+  ?Number(changes[0][1].replace('−','-').replace(',','.')):null;
  const get=label=>{
   // A glyph inside a number must not be accepted as a truncated prefix
   // (BP 21O6.05 is not BP 21). Identity-only repairs never repair terms.
@@ -4638,16 +4651,25 @@ function parseDegiroListRow(raw){
   return m.length===1?Number(m[0][1].replace(',','.')):null;
  };
  const directions=[...new Set((title.match(/\b(?:Long|Short|Call|Put)\b/gi)||[]).map(x=>/long|call/i.test(x)?'LONG':'SHORT'))];
- const ratioDivisor=get('Bv|R'),ko=get('BAR|SL'),strike=get('BP|STR'),leverage=get('LV');
+ const issuer=/^SG\b/i.test(title)?'SG':'BNP';
+ // Product-title-only aliases: BP/STR denote strike; BAR/SL denote
+ // barrier. Bv/R are ratio DENOMINATORS, never measured leverage.
+ // Unknown text, duplicate labels and any conflicting original fields fail.
+ const sg=issuer==='SG';
+ const ratioDivisor=sg?get('Bv|Bezugsverh(?:ältnis|aeltnis)|Ratio'):
+                       get('R|Ratio|Bezugsverh(?:ältnis|aeltnis)');
+ const ko=sg?get('BAR|Barriere|KO[-\\s]?(?:Schwelle|Level)'):
+             get('SL|Stop[-\\s]?Loss(?:[-\\s]?(?:Level|Niveau))?|KO[-\\s]?(?:Schwelle|Level)');
+ const strike=sg?get('BP|Basispreis|Strike'):get('STR|Strike|Basispreis');
+ const leverage=get('LV|Leverage|Hebel');
  const maturity=(title.match(/\b\d{2}\/\d{2}\/\d{4}\b/)||[])[0]||(/Open[ -]?End/i.test(title)?'Open End':null);
  const venue=venues.length===1?venues[0][1].replace(/\s+/g,' '):null,currency=venues.length===1?venues[0][2].toUpperCase():null;
- const issuer=/^SG\b/i.test(title)?'SG':'BNP';
  const consistentVenue=issuer==='SG'?/^Soci[eé]t[eé]/i.test(venue||''):/^BNP/i.test(venue||'');
  return {isin:identity.isin,originalIsin:identity.originalIsin,identityCorrection:identity.identityCorrection||'',
   name:title,direction:directions.length===1?directions[0]:'',ko:ko??'',leverage:leverage??'',price:'',spread:'',
   listRow:{version:1,isin:identity.isin,issuer,venue,currency,ko,strike,ratioDivisor,
-   ratio:ratioDivisor>0?1/ratioDivisor:null,leverage,maturity,
-   complete:validIsin(identity.isin)&&directions.length===1&&ko>0&&strike>0&&ratioDivisor>0&&consistentVenue&&!/\b(?:FACTOR|FAKTOR)\b/i.test(title),
+   ratio:ratioDivisor>0?1/ratioDivisor:null,leverage,maturity,dailyPercent,
+   complete:validIsin(identity.isin)&&directions.length===1&&ko>0&&strike>0&&ratioDivisor>0&&consistentVenue&&!isExcludedGoldFactorTitle(title),
    crossChecked:false,source:'DEGIRO-Listenbild',isExecutableQuote:false,sourceTime:null}};
 }
 // Factor rows are retained only for the existing excluded-product display.
@@ -4660,7 +4682,7 @@ function agreedExcludedDegiroFactorRow(readings){
   const row=parseDegiroListRow(blocks[0]);
   if(!row||!validIsin(row.isin))continue;
   identities.add(row.isin);
-  if(!/\b(?:FACTOR|FAKTOR)\b/i.test(row.name))return null;
+  if(!isExcludedGoldFactorTitle(row.name))return null;
   const r=row.listRow;
   const venueMatches=r.issuer==='SG'?/^Soci[eé]t[eé]/i.test(r.venue||''):/^BNP/i.test(r.venue||'');
   if(!venueMatches||!r.currency||!row.direction)continue;
@@ -4680,7 +4702,7 @@ function agreedDegiroListRow(readings){
  const votes=new Map(),partial=[],observedIsins=new Set();let disallowedProduct=false;
  for(const text of readings){
   const blocks=degiroListBlocks(text);if(blocks.length!==1)continue;
-  if(/\b(?:FACTOR|FAKTOR)\b/i.test(blocks[0]))disallowedProduct=true;
+  if(isExcludedGoldFactorTitle(blocks[0]))disallowedProduct=true;
   // Preserve every valid identifier before field parsing can discard a
   // fragmented reading. A batch with different identifiers is never one row.
   for(const match of blocks[0].matchAll(/\bDE[0OQ]{3,4}[A-Z0-9]{7}\b/gi)){
@@ -4696,12 +4718,18 @@ function agreedDegiroListRow(readings){
  if(disallowedProduct||observedIsins.size!==1)return null;
  // Two different, independently confirmed complete readings remain a conflict.
  if(winners.length>1)return null;
- if(winners.length===1){const row=winners[0].row;row.listRow.crossChecked=true;return row;}
+ const percentages=partial.map(x=>x.listRow.dailyPercent).filter(Number.isFinite);
+ const dailyPercent=percentages.length>=2 && new Set(percentages).size===1?percentages[0]:null;
+ if(winners.length===1){
+  const row=winners[0].row;
+  Object.assign(row.listRow,{crossChecked:true,dailyPercent});
+  return row;
+ }
  // On mobile, no individual OCR pass may capture *all* columns. Accept only
  // per-field agreement from two readings of the SAME original image and ISIN.
  // Never infer current BAR/BP/SL/STR from an old list or an issuer quote.
  if(partial.length<2||new Set(partial.map(x=>x.isin)).size!==1
-  ||partial.some(x=>/\b(?:FACTOR|FAKTOR)\b/i.test(x.name)))return null;
+  ||partial.some(x=>isExcludedGoldFactorTitle(x.name)))return null;
  const fields=['issuer','venue','currency','ko','strike','ratioDivisor','direction'];
  const chosen={};
  for(const field of fields){
@@ -4735,7 +4763,7 @@ function agreedDegiroListRow(readings){
  return {...partial[0],isin,direction:chosen.direction,
   name:match?.name||((chosen.issuer==='SG'?'SG':'BNP')+' Gold '+chosen.direction+' · '+isin),
   leverage:optional(leverageCounts)??'',
-  listRow:{...partial[0].listRow,...chosen,isin,ratio,leverage:optional(leverageCounts),
+  listRow:{...partial[0].listRow,...chosen,isin,ratio,dailyPercent,leverage:optional(leverageCounts),
    maturity:optional(maturityCounts),complete:true,crossChecked:true}};
 }
 // Salvage the title and OTC footer from distinct regions of ONE original
@@ -4761,7 +4789,7 @@ function segmentedDegiroListReadings(headReads,footerReads){
   if(headerVenues.length>1)return [];
   const readVenue=footerVenues[0][0].replace(/\s+/g,' ').trim().toUpperCase();
   if(headerVenues.length&&headerVenues[0][0].replace(/\s+/g,' ').trim().toUpperCase()!==readVenue)return [];
-  if(/\b(?:FACTOR|FAKTOR)\b/i.test(head+' '+foot))return [];
+  if(isExcludedGoldFactorTitle(head+' '+foot))return [];
   const full=head.slice(0,lastIdentityEnd).trim()+'\n'+footerVenues[0][0];
   // Preserve the same two-pass per-field consensus and original source image.
   // Never use a second image or a guessed venue to fill a missing value.
@@ -5769,9 +5797,66 @@ function calculatedAnalysisStatus(p,context={},now=Date.now()){
  return {status:'calculated-approved',approved:true,reasons:[],source:analysis?.source||candidate.priceKind,
   at:candidate.at,priceKind:candidate.priceKind,brokerTradeable:false,executableQuote:false,automaticOrder:false};
 }
+function standbyProductCandidates(products,context={}){
+ // Pure preparation display, never an approved order or simulation entry.
+ // A neutral signal must not erase time-stamped, independently verified
+ // issuer product candidates. Every real entry repeats its own full gates.
+ const now=context?.now??Date.now(),spot=n(context?.spot),atr=n(context?.atr);
+ if(context?.spotFresh!==true||!(spot>0)||!Array.isArray(products))return [];
+ const results=[],seen=new Set();
+ for(const p of products){
+  const isin=p?.isin,q=p?.quote,meta=q?.metadata||{};
+  if(!validIsin(isin)||seen.has(isin)||p.isinConfirmed!==true||
+     q?.isin!==isin||q.productVerified!==true||meta.status!==1||
+     meta.tradingHalted===true||q.sourceDisabled===true||
+     isFutureProduct(p)||knockoutStatus(p)||
+     /FAKTOR|FACTOR/i.test([p.name,q.name,meta.name].join(' '))||
+     !['LONG','SHORT'].includes(p.productDirection)||
+     meta.direction!==p.productDirection||
+     meta.underlyingType!=='SPOT'||meta.underlying!=='XAU/USD'||
+     !productTermsStatus(p,now).complete)continue;
+  seen.add(isin);
+  const ko=n(q.conditions?.ko?.value),sign=p.productDirection==='LONG'?1:-1;
+  const distance=sign*(spot-ko);
+  const buffer=Math.max(spot*.015,atr>0?1.5*atr:0)+spot*.005;
+  if(!(ko>0&&n(p.ko)!==null&&Math.abs(n(p.ko)-ko)<1e-6&&distance>buffer))continue;
+  // Only same-row, original public two-sided issuer observations. A chart
+  // point, interpolated price or undated backup never becomes 'prepared'.
+  const pairs=[q,q.analysisQuote,q.secondaryQuote].filter(x=>{
+   if(x?.isin!==isin||x.currency!=='EUR'||x.priceKind!=='market-observation'||
+      x.isExecutableQuote!==false||x.degiroExecutable!==false||x.delayed||
+      !(n(x.bid)>0&&n(x.ask)>=n(x.bid)))return false;
+   const sg=x.source==='comdirect · SG LiveTrading'&&x.venue==='LT Societe Generale'&&meta.issuerExchangeCode==='CBDE';
+   const bnp=x.source==='comdirect · BNP LiveTrading'&&x.venue==='LT BNP Paribas'&&
+    (q.issuerModelSource?.source||q.paperIssuerSource||q.source||'').startsWith('BNP Paribas ·');
+   if(!sg&&!bnp)return false;
+   const times=[x.bidAt,x.askAt,x.quoteAt].map(v=>typeof v==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/.test(v)?Date.parse(v):NaN);
+   return times.every(t=>Number.isFinite(t)&&t<=now&&now-t<=90000)&&
+     times[0]===times[1]&&times[0]===times[2];
+  }).sort((a,b)=>Date.parse(b.quoteAt)-Date.parse(a.quoteAt));
+  if(!pairs.length)continue;
+  results.push({isin,side:p.productDirection,name:p.name||isin,ko,
+   quote:pairs[0],distancePct:100*distance/spot,readyForEntry:false,
+   reason:'Produktdaten für mögliche Richtung vorbereitet; Hauptsignal, 2R-Plan und Budget noch nicht freigegeben'});
+ }
+ return results.sort((a,b)=>b.distancePct-a.distancePct||a.isin.localeCompare(b.isin));
+}
+function renderStandbyProductRanking(products,context){
+ const neutral=!['LONG','SHORT'].includes(context?.direction),ready=standbyProductCandidates(products,context).filter(x=>neutral||x.side===context.direction);
+ return '<section data-market-waiting data-product-standby><b>ABWARTEN · '+(neutral?'kein bestätigtes LONG-/SHORT-Einstiegssignal':'aktuelle Freigabe fehlt')+'</b>'+
+  '<p class="small">Produktvorbereitung ist keine Handelsfreigabe. Nur beobachtete, höchstens 90 Sekunden alte Geld-/Briefpaare mit heutigen KO-Nachweisen werden hier angezeigt.</p>'+
+  (ready.length?ready.slice(0,3).map((x,i)=>'<div data-standby-product class="bob-compact-product"><b>Vorbereitet '+(i+1)+' · '+esc(x.isin)+'</b>'+renderIsinCopy(x.isin,true)+
+   ' · '+esc(x.side)+'<p>Brief '+esc(x.quote.ask)+' EUR · Geld '+esc(x.quote.bid)+' EUR · KO-Abstand '+x.distancePct.toFixed(2)+'%</p>'+
+   '<p class="small">Originalkurs '+esc(x.quote.source)+' · '+esc(x.quote.quoteAt)+'</p>'+
+   '<p class="small">Kein virtueller oder echter Einstieg ohne bestätigte Richtung, Stop/Ziel, Kosten- und KO-Prüfung.</p></div>').join(''):
+   '<p class="small" data-standby-empty>Kein aktuell vollständig nachgewiesener Produktkandidat. Vorhandene Nachweise weiter aktualisieren; fehlende Kurse niemals als handelbar kennzeichnen.</p>')+
+  '</section>';
+}
 function renderContinuingAnalysis(products,context){
- // Neutral or stale market conditions must not present a product ranking.
- if(!context||!['LONG','SHORT'].includes(context.direction)||context.spotFresh!==true)return '<section data-market-waiting><b>ABWARTEN · keine Rangliste</b></section>';
+ // Neutral signals retain a strict read-only product preparation watchlist;
+ // they still cannot create a trade or a directional recommendation.
+ if(!context||!['LONG','SHORT'].includes(context.direction)||context.spotFresh!==true)
+  return renderStandbyProductRanking(products,context);
  // One complete research ranking. Approval and execution gates remain separate.
  if(typeof document!=='undefined')for(const [i,p] of products.entries())for(const [field,key] of [['price','Brief'],['lev','Hebel'],['ko','KO']]){
   const input=document.querySelector('[data-dg="'+field+'"][data-i="'+(i+1)+'"]');if(!input)continue;
@@ -5837,7 +5922,8 @@ function renderContinuingAnalysis(products,context){
   explanationHtml+leverageHint+
   rankable.slice(0,3).map((r,i)=>describe(r,i)).join('')+
   (rankable.length>3||unranked.length?'<details><summary>Weitere Produkte und offene Nachweise</summary>'+rankable.slice(3).map((r,i)=>describe(r,i+3)).join('')+unranked.map(r=>describe(r,null)).join('')+'</details>':'')+
-  (!rows.length?'<p>Keine Produkte erfasst.</p>':'')+'</section>';
+  (!rows.length?'<p>Keine Produkte erfasst.</p>':'')+
+  (!rankable.length?renderStandbyProductRanking(products,context):'')+'</section>';
 }
 function listVenueForSync(isin,archive=listArchive){
  const row=archive?.items?.find(x=>x.isin===isin)?.listRow;
@@ -5944,10 +6030,35 @@ function productRiskPlan(p,market,now,preferredQuote,comparisonOnly){
  }catch(_){return {...out,reason:'Produktwerte für individuelle Umrechnung unvollständig'};}
 }
 function productRiskPreviewText(p,market,now=Date.now()){
- const r=productRiskPreview(p,market,now);
- if(!r.available)return 'Stopp/Ziel offen · '+r.reason;
+ // Display-only: every listed LONG/SHORT product receives its own scoped
+ // risk reference, even if the primary market direction is the opposite.
+ // Neither this path nor the comparison path grants an entry/quote approval.
+ const opposite=market?.direction!==p?.productDirection;
+ const reference=opposite&&typeof window.productMarketPlan==='function'?
+  window.productMarketPlan(p.productDirection,now):market;
+ const strict=productRiskPreview(p,reference,now);
+ const r=strict.available?strict:productRiskComparison(p,reference,now);
+ const gold=reference?.available&&Number.isFinite(reference.stop)&&Number.isFinite(reference.target)?
+  ' · Gold-Referenz: Stopp '+reference.stop.toFixed(2)+' / Ziel '+reference.target.toFixed(2)+' USD/oz (keine Produktfreigabe)':'';
+ if(!r.available){
+  const modeled=window.BobModelReference?.calculate?.({
+   quote:p?.quote,plan:reference,spots:reference?.spots,now});
+  if(modeled?.available){
+   const f=n=>n.toFixed(4);
+   return (modeled.mode==='anchored-estimate'?'Berechnete Produktreferenz (datiert kalibriert)':
+     'Nur rechnerischer Vertragswert ohne Anbieter-Spread')+
+    ' · Modell-Einstand '+f(modeled.modelEntry)+' '+modeled.currency+' · Stopp '+f(modeled.modelStop)+
+    ' '+modeled.currency+' · Ziel '+f(modeled.modelTarget)+' '+modeled.currency+
+    '\nGold-Stopp '+modeled.goldStop.toFixed(2)+' USD · Gold-Ziel '+modeled.goldTarget.toFixed(2)+' USD'+
+    '\n'+modeled.reason+' · Referenz '+modeled.referenceAt+
+    '\nKEIN aktueller DEGIRO-Geld-/Briefkurs und KEINE Freigabe für einen Einstieg. '+r.reason;
+  }
+  return 'Produkt-Stopp/Ziel nicht berechenbar · '+(modeled?.reason||r.reason)+gold;
+ }
  const money=v=>'≈ '+v.toFixed(4)+' '+r.currency;
- return 'Vorläufiger Produktplan · Stopp '+money(r.stop)+' · Ziel '+money(r.target)+
+ const label=strict.available&&!opposite?'Vorläufiger Produktplan':
+  'Unverbindliche Risikoreferenz – '+(opposite?'Gegenrichtung zum Hauptsignal; ':'')+'kein Einstieg freigegeben';
+ return label+' · Stopp '+money(r.stop)+' · Ziel '+money(r.target)+
   ' · Verlust am Stopp je Stück '+money(r.lossPerUnit)+' (ab beobachtetem Briefkurs)'+
   '\nGold-Stopp '+r.stopGold.toFixed(2)+' USD · Gold-Ziel '+r.targetGold.toFixed(2)+' USD · KO '+r.ko.toFixed(2)+' USD'+
   '\nReferenz: '+r.source+' · '+r.referenceAt+
@@ -6113,7 +6224,7 @@ function exitReference(isin){
  }
  return null;
 }
-window.BobDegiro={productEightClockView,productDailyChangeView,productPortalReferenceView,readServerProductList,selectedPriceSnapshot,researchPriceProduct,earlyWarningRanking,renderEarlyProductPanel,productRiskComparison,productRiskPreview,productRiskPreviewText,earlyProductRankingText,agreedExcludedDegiroFactorRow,degiroManualQuoteSummary,degiroScreenQuoteState,degiroBrokerQuotePanelState,refreshDegiroBrokerQuotePanel,goldProductBrokerListStatus,savePendingDegiroList,loadPendingDegiroList,clearPendingDegiroList,degiroFileDiagnostic,reviewedDegiroListReference,recognizeReviewedDegiroOriginal,segmentedDegiroListReadings,listAppendSourceFiles,paperProductsForSync,listVenueForSync,refreshVenueAssessment:()=>rankUI(),sharedVenueStatus,renderVenueHistory,observedDegiroListRow,degiroListBlocks,parseDegiroListRow,agreedDegiroListRow,degiroListRects,clippedDegiroListReference,recognizeDegiroList,serverVenueEvidence,degiroVenueObserved,screenshotSeriesContext,applyLearnedRanking,productHelpState,renderProductHelp,calculatedLeverageEvidence,calculatedAnalysisStatus,recoverArchivedList,productObservedTimeStatus,sharedProductFieldTime,detailScreenshotData,parseDegiroDisplayedQuote,renderDegiroDisplayedQuote,degiroListObservation,renderDegiroListEvidence,koProtection,renderProductCalculation,refreshTradeTestQuotes:()=>refreshImportedProducts(true),tradeTestProducts,koEvidenceStatus,KO_MAX_AGE_MS,currentConvertedChfEvidence,termSeriesReference,currentProductTerm,renderTermSeriesValidity,productDataStatus,productCompletionBadge,renderSecondaryValidity,analysisReleaseQuote,recognizePlainOcr,reprocessOriginals,scalarCellRect,readScalarCell,originalRetention,saveProductOriginal,loadProductOriginals,markOriginalProcessed,deleteProductOriginals,removeUnconfirmedFields,screenshotBatchSummary,renderUploadMissing,readTermDate,screenshotProductLink,knockoutStatus,explicitKnockout,knockoutCard,invalidateProductQuote,retainProductResearch,missingValueLocation,restorePdfReference,parseProductPdf,readProductPdf,sgIdentityRect,readSgIdentity,linkScreenshotSeries,ocrGlyphPair,strictOcrNumber,ocrNumericFields,unconfirmedOcrFields,preferOriginalTableRead,bnpBadgeRect,normalizeBnpQuoteColumns,imageIdentityDiagnostic,reviewedImageText,detailStateKey,updateProductHtml,preserveReadingPosition,zurichListDay,listExpired,clearDailyList,archiveTransaction,saveListArchive,saveReplacementListArchive,restoreListArchive,automaticIdentity,automaticCondition,recoverTermRows,screenshotReturnRow,renderProductDecision,readListBatch,collectiveSignal,productFieldStates,renderProductFieldStates,indicativeRecommendations,unapprovedComparisonRanking,calculationAge,continuingAnalysis,renderContinuingAnalysis,compactProductCard,screenshotSummary,retainSelectedImages,renderImageImportStatus,renderIssuerHelp,renderProductSources,applyResearchedTerms,durableCondition,maturityDeadline,writeStoredProducts,cleanStoredProduct,recoverReviewedLists,restoreProductRows,selectionUiSignals,selectionMarketGate,costRiskAssessment,finalProductStatus,parseProductTerms,productTermsStatus,selectionTimeWindow,selectionDetailStatus,selectionWorkflow,renderSelectionWorkflow,recognizeOcr,exitReference,createQuoteRefresh,screenshotCurrentState,renderScreenshotCurrentState,conditionalCandidate,rankConditional,renderConditional,qualityText,isFutureProduct,futureResearchText,productEstimateText,calculatedProductDisplay,renderPrimaryProductValues,rankManualSnapshots,productUploadCards,sourceTimestamp,screenshotTimes,evidenceTiming,manualSnapshotStatus,needsDirectionalData,loadIdentities,saveIdentities,riskModel,koDistancePct,evaluateProduct,quoteTiming,currentQuote,rankProducts,technicalQuality,ocrExtract,parseScreenshotCandidates,validIsin,normalizeOcrIsin,populateCandidateRows,recoverOcrIsins,detailScreenshotData,missingProductData,supplementaryHint,screenshotTimeLabel,mergeScreenshotEvidence,manualProductMissing,escapeHtml:esc};
+window.BobDegiro={productEightClockView,productDailyChangeView,productPortalReferenceView,readServerProductList,selectedPriceSnapshot,researchPriceProduct,earlyWarningRanking,renderEarlyProductPanel,productRiskComparison,productRiskPreview,productRiskPreviewText,earlyProductRankingText,agreedExcludedDegiroFactorRow,degiroManualQuoteSummary,degiroScreenQuoteState,degiroBrokerQuotePanelState,refreshDegiroBrokerQuotePanel,goldProductBrokerListStatus,savePendingDegiroList,loadPendingDegiroList,clearPendingDegiroList,degiroFileDiagnostic,reviewedDegiroListReference,recognizeReviewedDegiroOriginal,segmentedDegiroListReadings,listAppendSourceFiles,paperProductsForSync,listVenueForSync,refreshVenueAssessment:()=>rankUI(),sharedVenueStatus,renderVenueHistory,observedDegiroListRow,degiroListBlocks,parseDegiroListRow,agreedDegiroListRow,degiroListRects,clippedDegiroListReference,recognizeDegiroList,serverVenueEvidence,degiroVenueObserved,screenshotSeriesContext,applyLearnedRanking,standbyProductCandidates,renderStandbyProductRanking,productHelpState,renderProductHelp,calculatedLeverageEvidence,calculatedAnalysisStatus,recoverArchivedList,productObservedTimeStatus,sharedProductFieldTime,detailScreenshotData,parseDegiroDisplayedQuote,renderDegiroDisplayedQuote,degiroListObservation,renderDegiroListEvidence,koProtection,renderProductCalculation,refreshTradeTestQuotes:()=>refreshImportedProducts(true),tradeTestProducts,koEvidenceStatus,KO_MAX_AGE_MS,currentConvertedChfEvidence,termSeriesReference,currentProductTerm,renderTermSeriesValidity,productDataStatus,productCompletionBadge,renderSecondaryValidity,analysisReleaseQuote,recognizePlainOcr,reprocessOriginals,scalarCellRect,readScalarCell,originalRetention,saveProductOriginal,loadProductOriginals,markOriginalProcessed,deleteProductOriginals,removeUnconfirmedFields,screenshotBatchSummary,renderUploadMissing,readTermDate,screenshotProductLink,knockoutStatus,explicitKnockout,knockoutCard,invalidateProductQuote,retainProductResearch,missingValueLocation,restorePdfReference,parseProductPdf,readProductPdf,sgIdentityRect,readSgIdentity,linkScreenshotSeries,ocrGlyphPair,strictOcrNumber,ocrNumericFields,unconfirmedOcrFields,preferOriginalTableRead,bnpBadgeRect,normalizeBnpQuoteColumns,imageIdentityDiagnostic,reviewedImageText,detailStateKey,updateProductHtml,preserveReadingPosition,zurichListDay,listExpired,clearDailyList,archiveTransaction,saveListArchive,saveReplacementListArchive,restoreListArchive,automaticIdentity,automaticCondition,recoverTermRows,screenshotReturnRow,renderProductDecision,readListBatch,collectiveSignal,productFieldStates,renderProductFieldStates,indicativeRecommendations,unapprovedComparisonRanking,calculationAge,continuingAnalysis,renderContinuingAnalysis,compactProductCard,screenshotSummary,retainSelectedImages,renderImageImportStatus,renderIssuerHelp,renderProductSources,applyResearchedTerms,durableCondition,maturityDeadline,writeStoredProducts,cleanStoredProduct,recoverReviewedLists,restoreProductRows,selectionUiSignals,selectionMarketGate,costRiskAssessment,finalProductStatus,parseProductTerms,productTermsStatus,selectionTimeWindow,selectionDetailStatus,selectionWorkflow,renderSelectionWorkflow,recognizeOcr,exitReference,createQuoteRefresh,screenshotCurrentState,renderScreenshotCurrentState,conditionalCandidate,rankConditional,renderConditional,qualityText,isFutureProduct,futureResearchText,productEstimateText,calculatedProductDisplay,renderPrimaryProductValues,rankManualSnapshots,productUploadCards,sourceTimestamp,screenshotTimes,evidenceTiming,manualSnapshotStatus,needsDirectionalData,loadIdentities,saveIdentities,riskModel,koDistancePct,evaluateProduct,quoteTiming,currentQuote,rankProducts,technicalQuality,ocrExtract,parseScreenshotCandidates,validIsin,normalizeOcrIsin,populateCandidateRows,recoverOcrIsins,detailScreenshotData,missingProductData,supplementaryHint,screenshotTimeLabel,mergeScreenshotEvidence,manualProductMissing,escapeHtml:esc};
 })();
 
 

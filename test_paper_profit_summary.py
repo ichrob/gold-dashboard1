@@ -55,12 +55,44 @@ class PaperProfitSummaryTests(unittest.TestCase):
         json.dumps(out, allow_nan=False)
 
     def test_november_blockers_are_classified_without_leaking_private_reasons(self):
+        self.assertEqual(profit.entry_block_code(
+            'Außerhalb von Bobs Einstiegszeit'), 'session-paused')
+        self.assertEqual(profit.entry_block_code(
+            'Paper-Einstieg ausserhalb des 08:00-21:45 Monitorfensters; '
+            'keine Position ohne anschliessenden Ausstiegsmonitor'),
+            'session-paused')
         self.assertEqual(profit.entry_block_code('Goldkurs nicht aktuell bestätigt; Quellenzeit prüfen'),
                          'source-not-fresh')
         self.assertEqual(profit.entry_block_code('KO-Schutz: Barriere fehlt'),
                          'knockout-protection')
         self.assertEqual(profit.entry_block_code('ABWARTEN: keine bestätigte Richtung'),
                          'no-direction')
+        self.assertEqual(profit.entry_block_code('Zwei-5m-Test: Kerzen nicht bestätigt'),
+                         'two-candle-wait')
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Keine aktuelle gültige Frühwarnung'),
+            'no-early-warning')
+        self.assertIn('no-early-warning', profit.ENTRY_BLOCK_CODES)
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Unterstützung vor dem Ziel: 3619.89 USD/oz · bis dorthin 0.81R vor Kosten. Mindest-CRV bis zur Hürde nicht erfüllt; neuen Einstieg abwarten.'),
+            'crv-obstacle')
+        self.assertIn('crv-obstacle', profit.ENTRY_BLOCK_CODES)
+        self.assertEqual(profit.entry_block_code(
+            'Goldkurs nicht aktuell bestätigt; Quellenzeit prüfen · Mindest-CRV bis zur Hürde nicht erfüllt'),
+            'source-not-fresh')
+        # No inferred main trend or approval is made from early-test absence.
+        self.assertEqual(profit.entry_block_code(
+            'Frühwarn-Test: Preis nicht aktuell bestätigt'), 'other-or-unclassified')
+        self.assertIn('early5m1000nov',profit.PROFILES)
+        self.assertEqual(profit.entry_block_code('ABWARTEN: kein bestätigter gültiger Goldplan'),
+                         'no-direction')
+        self.assertEqual(profit.entry_block_code('Stopp-/Zielplan fehlt oder ist ungültig'),
+                         'plan-not-ready')
+        self.assertEqual(profit.entry_block_code(
+            'Einstieg wartet: Haupttrend SHORT intakt · 5m-Daten veraltet: letzter Kerzenbeginn 07:50'),
+            'source-not-fresh')
+        self.assertEqual(profit.entry_block_code('Goldkurs nicht aktuell bestätigt; Quellenzeit prüfen'),
+                         'source-not-fresh')
         self.assertEqual(profit.entry_block_code(
             'Einstieg wartet: Preis über 1,5 ATR von EMA20 in Trendrichtung entfernt'),
             'ema-stretch')
@@ -71,6 +103,29 @@ class PaperProfitSummaryTests(unittest.TestCase):
             'Einstieg wartet: Preis über 1,5 ATR von EMA20 in Trendrichtung entfernt'
             ' · Bestätigtes Einstiegssignal älter als 15 Minuten'),
             'ema-stretch-and-signal-age')
+        # A direction-shaped trend context is not an executable signal
+        # until two closed 5m bars confirm the side.  This is a known market
+        # wait, not a new system error or an approval to enter.
+        real_wait = (
+            'Einstieg wartet: Haupttrend SHORT intakt · Fortsetzung bestätigt'
+            ' · Einstieg vorbereitet · Wechsel zu SHORT: erst 1 von 2'
+            ' geschlossenen 5m-Kerzen bestätigt'
+            ' · Kleine EMA-/MACD-Distanz: zweite Schlusskerze erforderlich')
+        self.assertEqual(profit.entry_block_code(real_wait), 'no-direction')
+        self.assertEqual(profit.entry_block_code(
+            'Einstieg wartet: Wechsel zu LONG: erst 1 von 2 '
+            'geschlossenen 5m-Kerzen bestätigt'), 'no-direction')
+        self.assertEqual(profit.entry_block_code(
+            'Einstieg wartet: Kleine EMA-/MACD-Distanz: '
+            'zweite Schlusskerze erforderlich'), 'no-direction')
+        # Source/KO safety is still higher priority than signal confirmation.
+        self.assertEqual(profit.entry_block_code(
+            real_wait + ' · Goldkurs nicht aktuell bestätigt'), 'source-not-fresh')
+        self.assertEqual(profit.entry_block_code(
+            real_wait + ' · KO-Schutz: Barriere fehlt'), 'knockout-protection')
+        self.assertEqual(profit.entry_block_code(
+            'Einstieg wartet: Kein passendes belegtes Produkt, Nachweis offen'),
+            'product-not-approved')
         out = profit.snapshot([
             dict(profile='trend800nov',initialCapital=800,equity=800,
                  reason='Geld-/Briefkurs nicht freigegeben · ISIN PRIVATE-TOKEN'),

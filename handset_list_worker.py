@@ -12,6 +12,7 @@ import math
 import tempfile
 import hashlib
 import ocr_workload_priority
+import android_list
 
 _state = {"state": "not-started", "checkedAt": None, "error": None}
 _state_lock = threading.Lock()
@@ -138,12 +139,16 @@ def content_bounds(image):
 
 
 # User-approved ceiling: keep 7 MiB below the 512-MiB Render container limit.
-# Admission still reserves 200 MiB for the native OCR model and its peak work.
+# The native OCR start reserve keeps 196 MiB available. This admits the
+# measured 306-MiB idle baseline (18 Nov 2026), while observed original OCR
+# peaks of 450-457 MiB leave at least 48 MiB below the unchanged 505-MiB
+# runtime kill threshold. The child still fails closed on a memory spike.
 OCR_CONTAINER_LIMIT = 505 * 1024 * 1024
-OCR_START_RESERVE = 200 * 1024 * 1024
-# Four admission checks at the existing four-minute lease cadence. Persisted
-# in the receipt so a restart cannot reset a permanently blocked batch.
-OCR_MAX_MEMORY_DEFERRALS = 4
+OCR_START_RESERVE = 196 * 1024 * 1024
+# Twenty-four bounded four-minute memory admission checks (~96 minutes).
+# Preserve the existing 505-MiB kill threshold and 196-MiB start reserve.
+# Waiting is not an OCR attempt. Already uploaded originals remain available.
+OCR_MAX_MEMORY_DEFERRALS = 24
 
 
 def memory_deferrals(receipt):
@@ -151,13 +156,19 @@ def memory_deferrals(receipt):
     return min(value,OCR_MAX_MEMORY_DEFERRALS) if type(value) is int and value>=0 else 0
 
 
-def deferred_memory_receipt(batch,previous):
+def deferred_memory_receipt(batch,previous,enhanced=False):
     count=memory_deferrals(previous)+1
     exhausted=count>=OCR_MAX_MEMORY_DEFERRALS
     value={'batchId':batch,'stage':'read-failed' if exhausted else 'waiting-memory',
            'count':0,'memoryDeferrals':count,'retryAllowed':not exhausted,
            'reason':'OCR_MEMORY_WAIT_EXHAUSTED' if exhausted else 'OCR_MEMORY_RESERVE',
            'at':__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}
+    # Preserve the one permitted enhanced pass across memory delays. This
+    # cannot turn incomplete OCR into accepted ten-row evidence.
+    if enhanced or (previous or {}).get('enhancedPending') is True:
+        value['enhancedPending']=True
+    if (previous or {}).get('complementRecovery')=='phone-native-v1':
+        value['complementRecovery']='phone-native-v1'
     # Keep the existing, device-owned daily-list fallback available. This is
     # an honest memory failure, never a successful import or new list proof.
     if exhausted:value['error']='MemoryError'
@@ -213,6 +224,57 @@ def report_ocr_memory(measurement, outcome, started):
     except Exception:
         pass  # Diagnostics must not change OCR results or protection.
 
+def try_reclaim_ocr_file_cache(used, *, stat_text=None, reclaim_writer=None,
+                               memory_reader=None):
+    """Best-effort cgroup-v2 cache reclaim before a DEFERRED native OCR start.
+
+    Normal admission still requires 196 MiB headroom and the unchanged
+    505-MiB runtime kill threshold. Never subtract cache estimates from
+    memory.current or treat reclaimed bytes as evidence of a verified list.
+    Only request up to 32 MiB from the kernel when >=16 MiB of clean inactive
+    file cache exists; deny/unsupported mounts are harmless no-ops.
+    """
+    if type(used) is not int or used<=0:
+        return None
+    try:
+        if stat_text is None:
+            stat_text=Path('/sys/fs/cgroup/memory.stat').read_text(encoding='ascii')
+        values={}
+        for row in stat_text.splitlines():
+            fields=row.split()
+            if len(fields)==2 and fields[0] in (
+                    'inactive_file','file_dirty','file_writeback'):
+                values[fields[0]]=int(fields[1])
+        inactive=values.get('inactive_file',0)
+        dirty=values.get('file_dirty',0)+values.get('file_writeback',0)
+        clean=max(0,inactive-dirty)
+        if clean<16*1024*1024:
+            return None
+        requested=min(32*1024*1024,clean//2)
+        if requested<8*1024*1024:
+            return None
+        if reclaim_writer is not None:
+            reclaim_writer(requested)
+        else:
+            with open('/sys/fs/cgroup/memory.reclaim','w',encoding='ascii') as stream:
+                stream.write(str(requested))
+        after=(memory_reader or container_memory_bytes)()
+        if type(after) is not int or after<=0:
+            return None
+        # Observation is numbers only; no credentials, OCR text or filenames.
+        with _state_lock:
+            _state['lastOcrCacheReclaim']={
+                'requestedMiB':requested//(1024*1024),
+                'freedMiB':round(max(0,used-after)/(1024*1024),1),
+                'effective':after<used,
+            }
+        return after if after<used else None
+    except (OSError,ValueError,UnicodeError,TypeError):
+        # Render may mount memory.reclaim read-only. Never change the
+        # effective reserve or stop an existing service in that case.
+        return None
+
+
 def guarded_ocr_run(args, *, input, text, capture_output, timeout, check, env, close_fds):
     # Preserve the cgroup-wide fail-closed guard and file-backed streams.
     # Return free parent heap pages before loading the child's native models.
@@ -223,6 +285,12 @@ def guarded_ocr_run(args, *, input, text, capture_output, timeout, check, env, c
     used=container_memory_bytes()
     started=time.monotonic()
     measurement={'beforeBytes':used,'peakBytes':used,'samples':0}
+    if used is not None and used+OCR_START_RESERVE>=OCR_CONTAINER_LIMIT:
+        reclaimed=try_reclaim_ocr_file_cache(used)
+        if reclaimed is not None:
+            used=reclaimed
+            measurement['beforeBytes']=used
+            measurement['peakBytes']=used
     if used is None or used+OCR_START_RESERVE>=OCR_CONTAINER_LIMIT:
         report_ocr_memory(measurement,'deferred',started)
         raise OcrMemoryDeferred('OCR awaiting free container memory')
@@ -251,7 +319,32 @@ def guarded_ocr_run(args, *, input, text, capture_output, timeout, check, env, c
 
 
 class OcrChildError(RuntimeError):pass
-class ListVerificationError(ValueError):pass
+class ListVerificationError(ValueError):
+    def __init__(self, message, diagnostics=None):
+        super().__init__(message)
+        self.diagnostics = bounded_list_diagnostics(diagnostics)
+
+
+def bounded_list_diagnostics(value):
+    """Only integer counts/codes, never original optical strings or ISINs."""
+    if not isinstance(value, dict) or set(value) != {
+            'version', 'uniqueRows', 'expectedRows', 'imagesTotal',
+            'imagesWithRows', 'conflictingRows', 'duplicateRows', 'reason'}:
+        return None
+    for key, maximum in [('version', 1), ('uniqueRows', 10),
+                         ('expectedRows', 10), ('imagesTotal', 4),
+                         ('imagesWithRows', 4), ('conflictingRows', 10),
+                         ('duplicateRows', 10)]:
+        if type(value.get(key)) is not int or not 0 <= value[key] <= maximum:
+            return None
+    if value['version'] != 1 or value['expectedRows'] != 10 or not (
+            1 <= value['imagesTotal'] <= 4 and
+            value['imagesWithRows'] <= value['imagesTotal']):
+        return None
+    if value.get('reason') not in ('incomplete', 'conflict', 'other'):
+        return None
+    return dict(value)
+
 class OcrMemoryDeferred(ocr_workload_priority.OcrWorkloadDeferred):pass
 
 
@@ -284,11 +377,16 @@ def process(payload,at,*,progress=None,save_progress=None):
 def _process(payload,at,*,progress=None,save_progress=None):
     # An internal, bounded second pass only for a verification failure.
     # Original screenshot bytes are never changed or persisted in this mode.
+    phone_only = os.environ.get('RENDER') == 'true'
     enhanced=payload.get('_ocr_mode')=='enhanced'
     env={k:v for k,v in os.environ.items() if k in ('PATH','LANG','LD_LIBRARY_PATH')}
     env.update(OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1')
     import evaluator_runtime
     images=[]
+    # Only a real fourth photo that is byte-identical to the preceding
+    # cropped Gold footer may be accepted without additional evidentiary
+    # weight. Original encrypted-batch payload remains untouched.
+    repeated_footer=android_list.non_evidentiary_footer_indices(payload['images'])
     prepared=[None]*len(payload['images'])
     saved={} if not isinstance(progress,dict) or len(json.dumps(progress))>120000 else dict(progress)
     if any('appText' in image or 'localOcr' in image for image in payload['images']):
@@ -298,12 +396,51 @@ def _process(payload,at,*,progress=None,save_progress=None):
         result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],
             input=json.dumps({'mode':'prepare-app','images':[
                 {'appText':i.get('appText'),'localOcr':i.get('localOcr')}
-                for i in payload['images']]}),
+                if index not in repeated_footer else {'appText':None,'localOcr':None}
+                for index,i in enumerate(payload['images'])]}),
             text=True,capture_output=True,timeout=20,check=True)
         prepared=json.loads(result.stdout)
+    for index in repeated_footer:
+        # A duplicate screenshot with different Accessibility annotations
+        # cannot manufacture an independent tenth row or override a source.
+        prepared[index]=None
+    # A partially accepted phone capture may already contain a *complete*
+    # ten-ISIN list. Prove that with the same strict Node reconciliation
+    # before trying to load an expensive server OCR model. An unaccepted
+    # screenshot contributes zero rows, is never treated as verified, and
+    # remains retained in its original authenticated batch. The image index
+    # is preserved for every accepted row's source reference.
+    if not phone_only and any(p is not None for p in prepared) and any(p is None for p in prepared):
+        preview=[p if p is not None else ['',''] for p in prepared]
+        try:
+            preview_result=evaluator_runtime.run(
+                ['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+                input=json.dumps({'images':preview,'at':at,
+                    'appSources':[p is not None and 'appText' in image
+                                  for p,image in zip(prepared,payload['images'])],
+                    'localSources':[p is not None and 'localOcr' in image
+                                    for p,image in zip(prepared,payload['images'])]}),
+                text=True,capture_output=True,timeout=20,check=True)
+        except subprocess.CalledProcessError:
+            # Incomplete/conflicting phone rows still require native OCR,
+            # exactly as before. Never fabricate the missing tenth product.
+            pass
+        else:
+            parsed=json.loads(preview_result.stdout)
+            parsed['recognitionRoute']=recognition_route(
+                payload['images'],prepared,
+                skipped={i for i,p in enumerate(prepared) if p is None})
+            return parsed
     # Share subprocess admission with Node analyses, releasing it after each
     # image. Never overlap a native OCR model with a heavy JS evaluator.
+    skipped = ({i for i, reading in enumerate(prepared) if reading is None}
+               if phone_only else repeated_footer)
     for index,image in enumerate(payload['images']):
+        if index in skipped:
+            # Leave the original index in the parser but contribute ZERO
+            # optically recognized rows. Do not run costly native OCR again.
+            images.append(['',''])
+            continue
         if prepared[index] is not None:
             images.append(prepared[index]);continue
         key=image_work_key(image,enhanced)
@@ -331,16 +468,93 @@ def _process(payload,at,*,progress=None,save_progress=None):
             if clean is not None:
                 saved[str(index)]={'key':key,'passes':clean}
                 if len(saved)<=4 and len(json.dumps(saved))<=120000:save_progress(saved)
+    app_sources=[p is not None and 'appText' in item
+                 for p,item in zip(prepared,payload['images'])]
+    local_sources=[p is not None and 'localOcr' in item
+                   for p,item in zip(prepared,payload['images'])]
+    complemented=set()
+    def node_parse(mode=None):
+        data={'images':images,'appSources':app_sources,'localSources':local_sources}
+        if mode:data['mode']=mode
+        else:
+            data['at']=at
+            if phone_only and payload.get('_issuerExclusions'):
+                data['issuerExclusions']=payload['_issuerExclusions']
+                data['phoneRows']=[{k:image[k] for k in ('localOcr','appText') if k in image}
+                    if index not in repeated_footer else {} for index,image in enumerate(payload['images'])]
+        return evaluator_runtime.run(
+            ['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+            input=json.dumps(data),text=True,capture_output=True,timeout=20,check=True)
+    def redacted_counts():
+        try:return bounded_list_diagnostics(json.loads(node_parse('diagnose').stdout))
+        except (ValueError,TypeError,KeyError,subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,OSError,RuntimeError):return None
+    result=None
     try:
-        result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],input=json.dumps({'images':images,'at':at,
-            'appSources':[p is not None and 'appText' in image for p,image in zip(prepared,payload['images'])],
-            'localSources':[p is not None and 'localOcr' in image for p,image in zip(prepared,payload['images'])]}),text=True,capture_output=True,timeout=20,check=True)
-    except subprocess.CalledProcessError as exc:
-        raise ListVerificationError('Ten-row list verification failed') from exc
+        result=node_parse()
+    except subprocess.CalledProcessError as first_error:
+        details=redacted_counts()
+        # ML Kit can prove a subset of rows on a screenshot whose lower edge
+        # contains further products. An accepted subset previously prevented
+        # server OCR of this image entirely. Independently read ONLY those
+        # original ML Kit images after an incomplete, conflict-free ten-row
+        # assessment, then merge each strictly double-confirmed row. Never
+        # infer missing ISINs or accept a conflicting contractual term.
+        if not phone_only and details is not None and details['reason']=='incomplete' and details['uniqueRows']<10:
+            for index,item in enumerate(payload['images']):
+                if not local_sources[index] or 'png' not in item:continue
+                # Contradictory phone optical values are a hard stop, not an
+                # invitation to resolve two different contractual terms by OCR.
+                try:
+                    eligible=evaluator_runtime.run(
+                        ['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+                        input=json.dumps({'mode':'complement-eligible',
+                                          'phone':prepared[index]}),
+                        text=True,capture_output=True,timeout=20,check=True)
+                    if json.loads(eligible.stdout) is not True:continue
+                except (subprocess.CalledProcessError,subprocess.TimeoutExpired,
+                        ValueError,TypeError,OSError):
+                    continue
+                try:
+                    child=evaluator_runtime.run([sys.executable,__file__,'--ocr']+
+                        (['--enhanced'] if enhanced else []),
+                        priority=2,runner=guarded_ocr_run,input=json.dumps([item]),
+                        text=True,capture_output=True,timeout=35,check=True,
+                        env=env,close_fds=True)
+                    if len(child.stdout)>100000:continue
+                    native=json.loads(child.stdout)
+                    if not isinstance(native,list) or len(native)!=1:continue
+                    combined=evaluator_runtime.run(
+                        ['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+                        input=json.dumps({'mode':'complement','phone':prepared[index],
+                                          'native':native[0]}),
+                        text=True,capture_output=True,timeout=20,check=True)
+                    complement=json.loads(combined.stdout)
+                    if not (isinstance(complement,list) and len(complement)==2
+                            and all(isinstance(p,str) and len(p)<=30000 for p in complement)):
+                        continue
+                except (subprocess.CalledProcessError,subprocess.TimeoutExpired,
+                        ValueError,TypeError,KeyError,OSError):
+                    # The first strict 8/10 rejection remains authoritative
+                    # when optional optical recovery is unavailable.
+                    continue
+                images[index]=complement
+                local_sources[index]=False
+                complemented.add(index)
+            if complemented:
+                try:result=node_parse()
+                except subprocess.CalledProcessError as recovered_error:
+                    details=redacted_counts()
+                    first_error=recovered_error
+        if result is None:
+            raise ListVerificationError('Ten-row list verification failed',
+                                        diagnostics=details) from first_error
     parsed=json.loads(result.stdout)
-    # A private routing count, not a new issuer or trade approval. The original
-    # ten-row parser and retained source screenshot remain authoritative.
-    parsed['recognitionRoute']=recognition_route(payload['images'],prepared)
+    # The persisted counts describe recognition routes, never product text.
+    # Complementary OCR does not create an independent source or authorization.
+    parsed['recognitionRoute']=recognition_route(payload['images'],prepared,
+                                                skipped=skipped,
+                                                complemented=complemented)
     return parsed
 
 
@@ -351,11 +565,20 @@ _RECOGNITION_COUNTS = frozenset((
     'missingPhoneReadingImages', 'rejectedPhoneReadingImages',
 ))
 
-def recognition_route(source, prepared):
+def recognition_route(source, prepared, skipped=(), complemented=()):
     if len(source)!=len(prepared) or not 1<=len(source)<=4:
         raise ValueError('Recognition routing bounds')
+    skipped=set(skipped)
+    complemented=set(complemented)
+    if not complemented.issubset(range(len(source))) or any(
+        prepared[i] is None or 'localOcr' not in source[i] or i in skipped
+        for i in complemented
+    ):raise ValueError('Invalid optical complement provenance')
+    if not skipped.issubset(range(len(source))) or any(prepared[i] is not None for i in skipped):
+        raise ValueError('Cannot skip a verified source')
     counts=dict.fromkeys(_RECOGNITION_COUNTS,0)
-    for image, accepted in zip(source,prepared):
+    for index,(image,accepted) in enumerate(zip(source,prepared)):
+        if index in skipped:continue
         if accepted is not None:
             if 'appText' in image: counts['appTextImages']+=1
             elif 'localOcr' in image: counts['phoneMlKitImages']+=1
@@ -365,15 +588,23 @@ def recognition_route(source, prepared):
             if 'appText' in image or 'localOcr' in image:
                 counts['rejectedPhoneReadingImages']+=1
             else: counts['missingPhoneReadingImages']+=1
+    if skipped:counts['skippedUnneededImages']=len(skipped)
+    if complemented:counts['nativeComplementImages']=len(complemented)
     return counts
 
 def bounded_recognition_route(value):
     if value is None: return None  # Previously saved batches remain valid.
-    if not isinstance(value,dict) or set(value)!=_RECOGNITION_COUNTS or any(
-        type(v) is not int or not 0<=v<=4 for v in value.values()
-    ): raise ValueError('Invalid OCR route counts')
-    if (value['appTextImages']+value['phoneMlKitImages']+value['serverOcrFallbackImages']
-            not in range(1,5)
+    keys=set(value) if isinstance(value,dict) else set()
+    allowed=set(_RECOGNITION_COUNTS)
+    if not allowed.issubset(keys) or keys-allowed-{'skippedUnneededImages','nativeComplementImages'}:
+        raise ValueError('Invalid OCR route keys')
+    if any(type(v) is not int or not 0<=v<=4 for v in value.values()):
+        raise ValueError('Invalid OCR route counts')
+    if value.get('nativeComplementImages',0)>value['phoneMlKitImages']:
+        raise ValueError('Complement cannot exceed accepted phone images')
+    total=(value['appTextImages']+value['phoneMlKitImages']+
+           value['serverOcrFallbackImages']+value.get('skippedUnneededImages',0))
+    if (total not in range(1,5)
             or value['missingPhoneReadingImages']+value['rejectedPhoneReadingImages']
             !=value['serverOcrFallbackImages']):
         raise ValueError('Inconsistent OCR route counts')
@@ -405,6 +636,9 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
                 if not result.get('ok') or (not result.get('preserved') and result.get('products')!=10):raise ValueError('Persistence not confirmed')
                 stage='superseded' if result.get('preserved') else 'synced'
                 receipt={'batchId':batch,'stage':stage,'count':10,'at':__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}
+                excluded=[{'isin':item['isin'],**item['listRow']['issuerProof']}
+                          for item in parsed['items'] if item.get('listRow',{}).get('issuerProof')]
+                if excluded:receipt['issuerExclusions']=excluded
                 route=bounded_recognition_route(parsed.get('recognitionRoute'))
                 if route is not None: receipt['recognitionRoute']=route
                 conn.execute('UPDATE bob_android_list_images SET parsed_items=%s::jsonb,import_receipt=%s::jsonb,ocr_progress=NULL WHERE batch_id=%s',(json.dumps(parsed['items']),json.dumps(receipt),batch))
@@ -417,30 +651,112 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
             sleep(.25*(2**attempt))
 
 
+def save_phone_product_coverage(conn):
+    """Annotate an incomplete private receipt from its own handset text only."""
+    row=conn.execute("""SELECT i.batch_id,
+            (SELECT jsonb_agg(jsonb_build_object(
+                 'appText',img->'appText','localOcr',img->'localOcr',
+                 'duplicate', n=4 AND img->>'png'=(i.payload->'images'->2->>'png'))
+                 ORDER BY n) FROM jsonb_array_elements(i.payload->'images')
+                 WITH ORDINALITY AS source(img,n))
+            FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
+            WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
+            AND i.import_receipt->>'reason'='PHONE_LIST_RECAPTURE_REQUIRED'
+            AND i.import_receipt->'verificationCounts'->>'reason'='incomplete'
+            AND NOT (i.import_receipt ? 'productCoverage')
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
+    if not row:return
+    batch,images=row
+    import evaluator_runtime
+    result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+        input=json.dumps({'mode':'product-coverage','images':images}),text=True,
+        capture_output=True,timeout=20,check=True)
+    coverage=json.loads(result.stdout)
+    conn.execute("""UPDATE bob_android_list_images SET import_receipt=
+        jsonb_set(import_receipt,'{productCoverage}',%s::jsonb)
+        WHERE batch_id=%s""",(json.dumps(coverage),batch))
+    conn.commit()
+
+
+def issuer_list_exclusions(conn, captured_at):
+    """Read exact issuer exclusions already known to the private product audit."""
+    from datetime import datetime
+    from public_product_terms import TERMINAL
+    import degiro_product_audit
+    audit=degiro_product_audit.read(conn)
+    exclusions={}
+    day=datetime.fromisoformat(captured_at.replace('Z','+00:00')).date().isoformat()
+    for item in audit.get('items',[]):
+        isin=item.get('isin')
+        proof=item.get('sourceStatusEvidence') or {}
+        if not isinstance(isin,str):continue
+        url='https://derivate.bnpparibas.com/product-details/'+isin+'/'
+        if (item.get('excluded') is True and item.get('state')=='excluded-factor'
+                and proof.get('issuerProductType')=='FACTOR' and proof.get('officialReference')==url):
+            exclusions[isin]={'reason':'factor','source':url}
+        terms=TERMINAL.get(isin,{})
+        if (terms.get('status')=='knocked_out' and terms.get('sourceUrl')==url
+                and terms.get('confirmedOn','9999')<day and android_list.confirmed_terminal(item,isin)
+                and not (proof.get('issuerVerified') is True and
+                         (proof.get('issuerStatus')==1 or proof.get('issuerTerminal') is False))):
+            exclusions[isin]={'reason':'knocked_out','source':url,'date':terms['confirmedOn']}
+    return exclusions
+
+
 def tick(connect,runner=process):
     observe("checking")
     with connect() as conn:
         # A process killed during OCR cannot write its failure receipt. End the
-        # bounded retry series explicitly once its lease has expired.
-        conn.execute("""UPDATE bob_android_list_images SET import_receipt=jsonb_build_object(
-            'batchId',batch_id,'stage','read-failed','count',0,'error','InterruptedWorker')
-            WHERE processing_attempts>=3 AND import_receipt->>'stage'='reading'
-            AND processing_at<now()-interval '4 minutes'""")
+        # bounded retry series explicitly once its lease has expired. A rolling
+        # predecessor may still own the row, so never wait for or rewrite it.
+        conn.execute("""WITH stale AS (
+                SELECT batch_id FROM bob_android_list_images
+                WHERE processing_attempts>=3 AND import_receipt->>'stage'='reading'
+                AND processing_at<now()-interval '4 minutes'
+                ORDER BY processing_at ASC LIMIT 8 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE bob_android_list_images i SET import_receipt=jsonb_build_object(
+                'batchId',i.batch_id,'stage','read-failed','count',0,'error','InterruptedWorker')
+            FROM stale WHERE i.batch_id=stale.batch_id""")
         row=conn.execute("""SELECT i.batch_id,i.payload,i.created_at,i.processing_attempts,i.import_receipt,i.ocr_progress FROM bob_android_list_images i
             JOIN bob_android_diagnostic_devices d USING(token_hash)
             WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
             AND COALESCE(i.import_receipt->>'stage','') NOT IN ('synced','superseded')
+            AND (COALESCE(i.import_receipt->>'reason','') <> 'PHONE_LIST_RECAPTURE_REQUIRED'
+                OR (%s AND i.processing_attempts<=2 AND i.created_at>now()-interval '3 hours'
+                    AND i.import_receipt->>'stage'='read-failed'
+                    AND i.import_receipt->>'error'='ListVerificationError'
+                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'4'
+                    AND NOT EXISTS (SELECT 1 FROM bob_android_list_images newer
+                        WHERE newer.token_hash=i.token_hash AND newer.created_at>i.created_at)))
             AND NOT (COALESCE(i.import_receipt->>'error','')='ListVerificationError'
-                AND COALESCE(i.import_receipt->>'enhancedVerification','false')='true')
+                AND COALESCE(i.import_receipt->>'enhancedVerification','false')='true'
+                AND COALESCE(i.import_receipt->>'reason','')<>'PHONE_LIST_RECAPTURE_REQUIRED'
+                AND (COALESCE(i.import_receipt->>'complementRecovery','')='phone-native-v1'
+                    OR i.created_at<=now()-interval '3 hours'))
             AND (i.import_receipt->>'stage'='waiting-memory' OR i.processing_attempts<3 OR (i.processing_attempts=3 AND (i.import_receipt IS NULL OR i.import_receipt->>'error' IN ('MemoryError','ListVerificationError')))
                 OR (i.processing_attempts=4 AND i.import_receipt->>'error' IN ('InterruptedWorker','MemoryError'))
-                OR (i.processing_attempts=5 AND i.import_receipt->>'error' IN ('CalledProcessError','LockNotAvailable','DeadlockDetected','SerializationFailure')))
+                OR (i.processing_attempts=5 AND i.import_receipt->>'error' IN ('CalledProcessError','LockNotAvailable','DeadlockDetected','SerializationFailure'))
+                OR (i.import_receipt->>'reason'='OCR_MEMORY_WAIT_EXHAUSTED'
+                    AND COALESCE((i.import_receipt->>'memoryDeferrals')::int,24)<24)
+                OR (i.processing_attempts>5 AND i.import_receipt->>'stage'='read-failed'
+                    AND i.import_receipt->>'error'='ListVerificationError'
+                    AND COALESCE((i.import_receipt->>'memoryDeferrals')::int,0)>0
+                    AND COALESCE(i.import_receipt->>'enhancedVerification','false')='false')
+                OR (i.import_receipt->>'stage'='read-failed'
+                    AND i.import_receipt->>'error'='ListVerificationError'
+                    AND i.import_receipt->>'enhancedVerification'='true'
+                    AND COALESCE(i.import_receipt->>'complementRecovery','')<>'phone-native-v1'
+                    AND i.created_at>now()-interval '3 hours'
+                    AND i.processing_attempts<=8))
             AND (i.processing_at IS NULL OR i.processing_at<now()-interval '4 minutes'
                 OR (i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
                     AND i.processing_at<now()-interval '30 seconds'))
-            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""",(os.environ.get('RENDER')=='true',)).fetchone()
         if not row:
+            if os.environ.get("RENDER")=="true" and runner is process:
+                save_phone_product_coverage(conn)
             observe("idle")
             return False
         batch,payload,created,attempts,previous,*extra=row
@@ -449,10 +765,25 @@ def tick(connect,runner=process):
         # Do not repeat identical optical work three times with four-minute
         # leases between attempts. Existing legacy failures at 2/3 also recover.
         # A failed enhanced verification is terminal, even below three attempts.
-        alternate=(1<=attempts<=3 and (previous or {}).get('stage')=='read-failed'
-            and (previous or {}).get('error')=='ListVerificationError')
+        was_verification_failure=((previous or {}).get('stage')=='read-failed'
+            and (previous or {}).get('error')=='ListVerificationError'
+            and (previous or {}).get('enhancedVerification') is not True)
+        # A memory-exhausted old batch resumes with a high lifetime attempt
+        # number. It must still get exactly one enhanced OCR pass after an
+        # incomplete verified list, not silently fail at attempt seven.
+        complement_replay=((previous or {}).get('stage')=='read-failed'
+            and (previous or {}).get('error')=='ListVerificationError'
+            and (previous or {}).get('enhancedVerification') is True
+            and (previous or {}).get('complementRecovery')!='phone-native-v1'
+            and attempts<=8)
+        alternate=((was_verification_failure and
+                    (1<=attempts<=3 or (attempts>5 and memory_deferrals(previous)>0)))
+                   or (previous or {}).get('enhancedPending') is True
+                   or complement_replay)
         reading={'batchId':batch,'stage':'reading','count':0,
-                 'memoryDeferrals':memory_deferrals(previous)}
+                 'memoryDeferrals':memory_deferrals(previous),
+                 'complementRecovery':'phone-native-v1'}
+        if alternate:reading['enhancedPending']=True
         conn.execute("UPDATE bob_android_list_images SET processing_at=now(),processing_attempts=processing_attempts+1,import_receipt=%s::jsonb WHERE batch_id=%s",(json.dumps(reading),batch))
         conn.commit()
     observe("reading")
@@ -467,6 +798,9 @@ def tick(connect,runner=process):
                 payload=android_image_readthrough.materialize(
                     evidence_conn,batch,payload)
         request=dict(payload)
+        if runner is process and os.environ.get("RENDER")=="true":
+            with connect() as conn:
+                request["_issuerExclusions"]=issuer_list_exclusions(conn,payload["images"][-1]["at"])
         if alternate:request['_ocr_mode']='enhanced'
         if runner is process:
             parsed=runner(request,payload['images'][-1]['at'],progress=progress,
@@ -483,7 +817,7 @@ def tick(connect,runner=process):
             if route is not None:
                 with _state_lock: _state['lastRecognitionRoute']=route
     except OcrMemoryDeferred:
-        receipt=deferred_memory_receipt(batch,previous)
+        receipt=deferred_memory_receipt(batch,previous,enhanced=alternate)
         exhausted=not receipt['retryAllowed']
         observe(receipt['stage'],'MemoryError' if exhausted else None)
         with connect() as conn:
@@ -499,8 +833,18 @@ def tick(connect,runner=process):
             # A failed global reconciliation must permit fresh optical reads;
             # an individually agreed subset is not proof of a complete image.
             clear_progress=',ocr_progress=NULL' if isinstance(exc,ListVerificationError) else ''
-            conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",(json.dumps({'batchId':batch,'stage':'read-failed','count':0,'error':type(exc).__name__,'memoryDeferrals':memory_deferrals(previous),
-                'enhancedVerification':bool(alternate and isinstance(exc,ListVerificationError))}),batch))
+            details=bounded_list_diagnostics(getattr(exc, 'diagnostics', None)) if isinstance(exc,ListVerificationError) else None
+            receipt={'batchId':batch,'stage':'read-failed','count':0,'error':type(exc).__name__,
+                     'memoryDeferrals':memory_deferrals(previous),
+                     'enhancedVerification':bool(alternate and isinstance(exc,ListVerificationError)),
+                     'complementRecovery':'phone-native-v1'}
+            if os.environ.get('RENDER') == 'true' and isinstance(exc, ListVerificationError):
+                receipt['reason'] = 'PHONE_LIST_RECAPTURE_REQUIRED'
+                receipt['phoneParserRevision'] = '4'
+            if details is not None:
+                receipt['verificationCounts']=details
+            conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",
+                (json.dumps(receipt),batch))
             conn.commit()
     return True
 
@@ -511,27 +855,36 @@ def loop(connect):
     # One OCR process at a time on the small server. Keep the existing video
     # reader's two-minute cadence, with handset work first in each cycle.
     import video_ocr
+    import android_image_retention
+    image_cursor = android_image_retention.SweepCursor()
     last_video=0.0
-    last_image_gc=0.0
+    image_gc_interval = 600
+    next_image_gc = time.monotonic() + image_gc_interval
     while True:
         try:tick(connect)
         except Exception as exc:
             observe("queue-error", type(exc).__name__)
             print("BOB_HANDSET_LIST error="+type(exc).__name__,flush=True)
-        # One small cleanup only every ten minutes. No raw image IDs, PNGs,
-        # source values or product identifiers are ever logged. This does not
-        # delay a new authenticated handset import and never scans all images.
-        if time.monotonic()-last_image_gc>=600:
+        # Give imports priority after startup and back off under database pressure.
+        if time.monotonic() >= next_image_gc:
             try:
-                from android_image_retention import sweep_once
-                freed=sweep_once(connect)
+                freed=android_image_retention.sweep_once(connect, image_cursor)
+                if 'checkedPairs' in freed:
+                    print('BOB_ANDROID_IMAGE_EXPIRY status=checked pairs='+str(freed['checkedPairs']),flush=True)
                 if freed['removed']:
                     print('BOB_ANDROID_IMAGE_EXPIRY rows='+str(freed['removed'])+
                           ' logicalPayloadBytes='+str(freed['logicalPayloadBytes'])+
                           ' physicalBytesFreed=unknown',flush=True)
             except Exception as exc:
-                print('BOB_ANDROID_IMAGE_EXPIRY status=blocked error='+type(exc).__name__,flush=True)
-            last_image_gc=time.monotonic()
+                if getattr(exc, 'sqlstate', None) in ('57014', '55P03'):
+                    image_gc_interval = min(3600, image_gc_interval * 2)
+                else:
+                    image_gc_interval = 600
+                print('BOB_ANDROID_IMAGE_EXPIRY status=blocked error='+type(exc).__name__+
+                      ' retrySeconds='+str(image_gc_interval),flush=True)
+            else:
+                image_gc_interval = 600
+            next_image_gc = time.monotonic() + image_gc_interval
         if time.monotonic()-last_video>=120:
             try:print('BOB_VIDEO_OCR status='+video_ocr.tick(connect),flush=True)
             except Exception as exc:print('BOB_VIDEO_OCR error='+type(exc).__name__,flush=True)

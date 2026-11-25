@@ -46,6 +46,7 @@ import auto_collection
 import background_push
 import ocr_assets
 import product_quotes
+import browserless_public_research
 import product_enrich_admission
 import future_chart
 import market_cards
@@ -192,6 +193,11 @@ def read_diagnostics_for_mcp():
         'research':research,
         'problems':problems,
     })
+    sim_status = report['areas'].get('simulationAndPush') or {}
+    if isinstance(sim_status.get('modelPlanAudit'), dict):
+        report['areas']['modelPlanAudit'] = sim_status['modelPlanAudit']
+    if isinstance(sim_status.get('modelPaperTrials'), dict):
+        report['areas']['modelPaperTrials'] = sim_status['modelPaperTrials']
     comparison = report['areas'].get('comparisonEvidence') or {}
     if isinstance(comparison.get('comparisonHealth'), dict):
         report['areas']['comparisonHealth'] = comparison['comparisonHealth']
@@ -359,6 +365,7 @@ HTML = HTML.replace(b"</body>", bob_self_healing.PANEL.encode("utf-8")+b"</body>
 HTML = HTML.replace(b"</body>", bob_problems.PANEL.encode("utf-8")+b"</body>")
 HTML = HTML.replace(b"</body>", bob_area_checks.PANEL.encode("utf-8")+b"</body>")
 HTML = HTML.replace(b"</body>", degiro_product_audit_panel.PANEL.encode("utf-8")+b"</body>")
+HTML = HTML.replace(b"</body>", browserless_public_research.PANEL.encode("utf-8")+b"</body>")
 # Standalone presentation shell (separate from the legacy monolith).
 HTML = HTML.replace(b"</body>", b'<script src="/bob_unified_workspace.js"></script></body>')
 SW = SW_PATH.read_bytes() if SW_PATH.exists() else None
@@ -623,6 +630,34 @@ def technical_history_fresh(bars, minutes, now=None):
     return bool(latest and 0 <= now*1000-latest <= minutes*120000)
 
 
+def prefer_native_history(native, derived, minutes, now=None):
+    """Prefer native history unless the aggregate improves freshness or 4h EMA coverage.
+
+    Never splice sources, fill a missing candle, or treat an open provider bar
+    as closed. Existing downstream freshness and indicator gates still apply.
+    """
+    now = time.time() if now is None else now
+    if not native or not technical_history_fresh(native, minutes, now):
+        return derived
+    sources = {b.get('source') for b in derived}
+    if (len(sources) == 1 and None not in sources and '' not in sources
+            and 'aggregate · mixed sources' not in sources
+            and all(b.get('instrument') == 'XAU/USD' and not b.get('estimated')
+                    and (not b.get('providerIsOpen') or b.get('isOpen')) for b in derived)
+            and _ema_history_sufficient(derived, minutes, now=now, minimum=100)):
+        derived_at = technical_history_latest(derived, minutes, now)
+        native_at = technical_history_latest(native, minutes, now)
+        if derived_at > native_at:
+            return derived
+        if derived_at == native_at and not _ema_history_sufficient(native, minutes, now=now, minimum=100):
+            return derived
+        if (minutes == 240 and derived_at == native_at
+                and _ema_history_sufficient(derived, minutes, now=now)
+                and not _ema_history_sufficient(native, minutes, now=now)):
+            return derived
+    return native
+
+
 def retained_history_outpaces_bundle_frame(interval, cached_frame, now):
     """Read published source history in place during a cache-freshness check.
 
@@ -690,13 +725,13 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     """
     minutes = technical_candles.MINUTES[interval]
     now = time.time()
-    fallback_minimum = (EMA200_WARMUP_BARS
-                        if technical_history_fresh(observed, minutes, now) else 100)
+    baseline_ready = _ema_history_sufficient(observed, minutes, now=now, minimum=100)
+    fallback_minimum = EMA200_WARMUP_BARS if baseline_ready else 100
     with _ema_backfill_lock:
         # Warmup can wait five minutes; recovery of a stale live series cannot.
         # Keep source clocks and freshness gates unchanged.
         retry_seconds = ((30 if interval in ('1m','5m') else 60) if standby else
-                         _EMA_BACKFILL_INTERVAL_SECONDS if technical_history_fresh(observed, minutes, now) else 30)
+                         _EMA_BACKFILL_INTERVAL_SECONDS if baseline_ready else 30)
         retry = now - _ema_backfill_attempted.get(interval, -1e12) >= retry_seconds
         if retry:
             _ema_backfill_attempted[interval] = now
@@ -1087,11 +1122,11 @@ def build_live_bundle():
             native = results.get(tf)
             if not isinstance(native, list):
                 native = retain_technical_history(tf, [])
-            if native and technical_history_fresh(native, minutes):
+            if native:
                 mark_bar_state(native, minutes)
-                if tf == '15m': bars_15m = native
-                elif tf == '30m': bars_30m = native
-                else: bars_4h = native
+                if tf == '15m': bars_15m = prefer_native_history(native, bars_15m, minutes)
+                elif tf == '30m': bars_30m = prefer_native_history(native, bars_30m, minutes)
+                else: bars_4h = prefer_native_history(native, bars_4h, minutes)
         bars_1m = results.get("1m")
         if not isinstance(bars_1m, list):
             bars_1m = retain_technical_history("1m", [])
@@ -1348,6 +1383,13 @@ class Handler(BaseHTTPRequestHandler):
                 handset_batch=query.get("handset-list", [""])[0],
             )
             return
+        if path == "/handy/access":
+            # An authenticated browser prompt only, never a remote read lease.
+            if not self.authenticated():
+                bob_auth.send(self, 303, location="/login?view=overview")
+            else:
+                __import__('phone_access_page').send(self)
+            return
         if path.startswith("/handy/"):
             # Normal HTTPS link from ChatGPT. No public personal content:
             # deny unknown paths and require existing Bob web authentication.
@@ -1369,7 +1411,7 @@ class Handler(BaseHTTPRequestHandler):
         # Sensitive data APIs must be authenticated before any data generation.
         # Keep static PWA resources and /health public, but never expose live,
         # MTF, or DEGIRO enrichment data without the existing Bob credentials.
-        protected_api_path = path in ("/api/live", "/api/mtf", "/api/degiro/enrich", "/api/collection-status", "/api/market-cards", "/api/economic-calendar", "/api/gold-research") or path in ("/api/degiro/connection-status", "/api/degiro/sync") or path == "/api/degiro/sandbox" or path == "/api/vollautomatisch/demo" or path == "/api/weekend-archive" or path == "/api/zukunft/research" or path == "/api/degiro/candidates" or path == "/api/degiro/audit" or path == "/api/degiro/candidate-proofs" or path == "/api/self-healing" or path == "/api/problems" or path == "/api/repair-statistics" or path == "/api/source-reliability" or path == "/api/operations-summary"
+        protected_api_path = path in ("/api/live", "/api/mtf", "/api/degiro/enrich", "/api/collection-status", "/api/market-cards", "/api/economic-calendar", "/api/gold-research") or path in ("/api/degiro/connection-status", "/api/degiro/sync") or path == "/api/degiro/sandbox" or path == "/api/vollautomatisch/demo" or path == "/api/weekend-archive" or path == "/api/zukunft/research" or path == "/api/degiro/candidates" or path == "/api/degiro/audit" or path == "/api/degiro/candidate-proofs" or path == "/api/self-healing" or path == "/api/problems" or path == "/api/repair-statistics" or path == "/api/source-reliability" or path == "/api/operations-summary" or path == "/api/browserless/public-status"
         if protected_api_path or path == '/api/snaptrade/status':
             auth = self.headers.get("Authorization", "")
             expected = "Basic " + base64.b64encode(
@@ -1381,6 +1423,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(b"Authentication required.")
                 return
+
+        if path == "/api/browserless/public-status":
+            body=json.dumps(browserless_public_research.readiness(),allow_nan=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type","application/json; charset=utf-8")
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Content-Length",str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         if path == '/api/snaptrade/status':
             snaptrade_bridge.mark_interactive()
@@ -1475,6 +1528,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 report = dict(report)
                 report["automation"] = snapshot.get("automation") or {}
+                report["goldDailyContext"] = snapshot.get("goldDailyContext") or {"status": "unavailable"}
                 report["runtime"] = strategy_lab_background.status()
                 report["brokerReadiness"] = broker_bridge.status()
             except Exception as exc:
@@ -1700,7 +1754,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
-        if path in ("/risk_workspace.js", "/manual_ranking_order.js", "/comparison_diagrams.js", "/mco_comparison.js", "/video_ocr.js", "/video_evidence.js", "/video_brief.js"):
+        if path in ("/risk_workspace.js", "/model_product_reference.js", "/manual_ranking_order.js", "/comparison_diagrams.js", "/mco_comparison.js", "/video_ocr.js", "/video_evidence.js", "/video_brief.js"):
             try:
                 body = (BASE_DIR / path.lstrip("/")).read_bytes()
                 self.send_response(200)
@@ -2256,6 +2310,54 @@ class Handler(BaseHTTPRequestHandler):
         worker_token = self.headers.get("X-Bob-Worker-Token", "")
         worker_ok = bool(SIGNAL_WORKER_TOKEN) and hmac.compare_digest(worker_token, SIGNAL_WORKER_TOKEN)
 
+
+        if path == "/api/browserless/public-research":
+            if not self.authenticated():
+                bob_auth.send(self, 401)
+                return
+            if not bob_auth.same_origin(self.headers):
+                bob_auth.send(self, 403)
+                return
+            try:
+                if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                    raise ValueError("invalid-type")
+                length = self.headers.get("Content-Length", "")
+                if not length.isdecimal() or not 0 < int(length) <= 256:
+                    raise ValueError("invalid-size")
+                payload = json.loads(self.rfile.read(int(length)))
+                if not isinstance(payload, dict) or set(payload) != {"isin", "source"}:
+                    raise ValueError("invalid-request")
+                isin, source = payload["isin"], payload["source"]
+                if not isinstance(isin, str) or not isinstance(source, str):
+                    raise ValueError("invalid-request")
+                # No DEGIRO account, browser profile, cookie or arbitrary URL input.
+                browserless_public_research.page_url(isin, source)
+                result = product_enrich_admission.run(
+                    lambda: browserless_public_research.extract(isin, source))
+                if result.get("state") == "unverified-research":
+                    import browserless_public_compare
+                    import sg_direct
+                    # Reuse a validated in-process SG observation only. No
+                    # second provider request, no new timestamp or approval.
+                    issuer = sg_direct.cached_verified_observation(isin) if source == "sg" else None
+                    result["independentCheck"] = browserless_public_compare.compare(result, issuer)
+                status = 200
+            except (ValueError, TypeError, json.JSONDecodeError):
+                status, result = 400, {"state": "invalid-request", "researchOnly": True}
+            except product_enrich_admission.ProductEnrichBusy:
+                status, result = 503, {"state": "busy", "researchOnly": True}
+            except Exception:
+                status, result = 503, {"state": "unavailable", "researchOnly": True}
+            body = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if path == "/api/assistance":
             if not self.authenticated():
                 bob_auth.send(self, 401)
@@ -2397,13 +2499,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
-        if path in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences") and not worker_ok and (not self.authenticated()):
+        if path in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access") and not worker_ok and (not self.authenticated()):
             self.send_response(401)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(b"Authentication required.")
             return
 
+        if path == "/api/push/phone-access":
+            if not self.authenticated():
+                bob_auth.send(self, 401)
+                return
+            if not bob_auth.same_origin(self.headers):
+                bob_auth.send(self, 403)
+                return
         if path in ("/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations"):
             # Only an authenticated user in this site's own UI can submit a
             # candidate image observation. A worker token is insufficient.
@@ -2414,7 +2523,7 @@ class Handler(BaseHTTPRequestHandler):
                 bob_auth.send(self, 403)
                 return
         path = urlparse(self.path).path
-        if path not in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/device-receipt"):
+        if path not in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access", "/api/push/device-receipt"):
             self.send_response(404)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -2462,6 +2571,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/push/subscribe": "/subscribe",
                 "/api/push/unsubscribe": "/unsubscribe",
                 "/api/push/preferences": "/preferences",
+                "/api/push/phone-access": "/phone-access",
                 "/api/push/device-receipt": "/device-receipt",
             }[path]
             req = Request(
@@ -2528,9 +2638,12 @@ def fibonacci_monitor_loop():
     base = PUSH_SERVICE_URL.rstrip("/")
     if not base.startswith(("https://", "http://")):
         base = "http://" + base
+    night_retry_used = False
     while True:
+        needs_history_recheck = False
         remaining = background_push.gold_weekend_seconds_remaining()
         if remaining:
+            night_retry_used = False
             FIB_MONITOR_HEALTH.update(status="paused", lastCheckedAt=int(time.time()))
             print("BOB_FIB weekend_paused", flush=True)
             time.sleep(remaining)
@@ -2561,6 +2674,11 @@ def fibonacci_monitor_loop():
                 except Exception:
                     bundle = {}
                     bars = {}  # Let the push monitor announce a data outage once.
+                # The secondary deadline can publish old retained bars while
+                # source jobs continue. Recheck once before the next 5m night poll.
+                if background_push.degiro_session() == 'night' and trade_state_known and not active_trades:
+                    needs_history_recheck = any(not _ema_history_sufficient(bars.get(tf) or [], technical_candles.MINUTES[tf], minimum=100)
+                                                for tf in ('1m', '5m', '15m'))
                 import diagnostic_history
                 source_trace = diagnostic_history.trace(bundle)
                 diagnostic_history.emit('input', source_trace, {**(bundle.get('spots') or {}), 'fetchedAt':bundle.get('fetched_at')})
@@ -2595,6 +2713,11 @@ def fibonacci_monitor_loop():
         except Exception as exc:
             FIB_MONITOR_HEALTH.update(status="unavailable", lastCheckedAt=int(time.time()))
             print("BOB_FIB monitor_error="+type(exc).__name__, flush=True)
+        poll_seconds, night_retry_used = background_push.night_history_retry(
+            poll_seconds, session=background_push.degiro_session(),
+            active_trade=bool(active_trades) or not trade_state_known,
+            needs_recheck=needs_history_recheck, retry_used=night_retry_used)
+        FIB_MONITOR_HEALTH['expectedCycleSeconds'] = poll_seconds
         time.sleep(background_push.study_source_edge_delay(
             poll_seconds, time.monotonic() - cycle_started, time.time(),
             session=background_push.degiro_session(),

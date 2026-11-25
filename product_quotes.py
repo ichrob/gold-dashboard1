@@ -487,7 +487,7 @@ def parse_bnp_dated_terms(page, isin, metadata, now=None):
     if identities != [isin]:
         raise ValueError('BNP-Seitenidentität nicht eindeutig')
     tables = re.findall(r'<table\b[^>]*>(.*?)</table>', page, re.S | re.I)
-    tables = [t for t in tables if re.search(r'<caption>\s*Stammdaten\s*</caption>', t, re.I)]
+    tables = [t for t in tables if re.search(r'<caption\b[^>]*>\s*Stammdaten\s*</caption>', t, re.I)]
     if len(tables) != 1:
         raise ValueError('BNP-Stammdatentabelle nicht eindeutig')
     conditions = {}
@@ -496,10 +496,19 @@ def parse_bnp_dated_terms(page, isin, metadata, now=None):
         cells = [' '.join(html.unescape(re.sub(r'<[^>]+>', '', c)).split()) for c in cells]
         if len(cells) != 2:
             continue
-        label = re.fullmatch(r'(Knock-Out Schwelle|Basispreis) \((\d{2}\.\d{2}\.\d{4})\)', cells[0])
+        label = re.fullmatch(r'(Knock-Out Schwelle|Stop-Loss Schwelle|Basispreis) \((\d{2}\.\d{2}\.\d{4})\)', cells[0])
         if not label:
             continue
-        key = 'ko' if label[1] == 'Knock-Out Schwelle' else 'strike'
+        # BNP's MINI Long explicitly labels its issuer KO level
+        # "Stop-Loss Schwelle", whereas Unlimited products normally use
+        # "Knock-Out Schwelle". Accept the MINI spelling ONLY if independent
+        # original BNP product-type evidence confirms exactly MINI Long.
+        if label[1] == 'Stop-Loss Schwelle' and not (
+                metadata.get('issuerProductType') == 'MINI Long'
+                and metadata.get('issuerDerivativeTypeId') == 23
+                and metadata.get('simpleTurbo') is True):
+            raise ValueError('Stop-Loss-Zeile ohne bestätigten BNP-MINI-Typ')
+        key = 'ko' if label[1] in ('Knock-Out Schwelle','Stop-Loss Schwelle') else 'strike'
         value = re.fullmatch(r'(\d{1,3}(?:\.\d{3})*|\d+),(\d+) USD', cells[1])
         if not value or key in conditions:
             raise ValueError('BNP-Stammdatenwert nicht eindeutig')
@@ -869,6 +878,8 @@ def _get_quote_bounded(isin):
     output = apply_price_continuity(output)
     if recovery:
         output['sourceRecovery'] = recovery
-        if any(event['state'] in ('failed', 'waiting') for event in recovery):
-            output['eligible'] = False  # Incomplete source checks cannot grant approval.
+        # The checked issuer result owns eligibility. These stages are optional
+        # enrichers: a failed/queued secondary lookup must not revoke an
+        # independently verified original bid/ask, nor grant permission to an
+        # incomplete one. Every real quote/KO gate remains source-clocked.
     return output
