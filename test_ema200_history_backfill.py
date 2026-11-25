@@ -67,6 +67,23 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         complete = [dict(row, source='native') for row in dated]
         self.assertIs(server.prefer_native_history(complete, dated, 240), complete)
 
+    def test_hourly_ema_recovery_from_actual_half_hours(self):
+        native = candle_series(168)
+        half_hours = candle_series(450, step=HOUR_MS // 2)
+        recovered = server.recover_hourly_context(native, half_hours)
+        self.assertTrue(server._ema_history_sufficient(recovered, 60))
+        last = [b for b in recovered if not b['isOpen']][-1]
+        pair = [b for b in half_hours if last['openTime'] <= b['openTime'] < last['openTime'] + HOUR_MS]
+        self.assertEqual(len(pair), 2)
+        self.assertEqual(last['open'], pair[0]['open'])
+        self.assertEqual(last['close'], pair[-1]['close'])
+        for invalid in (half_hours[-399:], half_hours[:-6],
+                        [dict(b, estimated=True) for b in half_hours],
+                        [dict(b, source=str(i % 2)) for i, b in enumerate(half_hours)],
+                        [dict(b, providerIsOpen=True) for b in half_hours]):
+            self.assertIs(server.recover_hourly_context(native, invalid), native)
+        self.assertIs(server.recover_hourly_context(recovered, half_hours), recovered)
+
     def test_stalled_five_minute_feed_recovers_from_confirmed_minutes(self):
         minutes = candle_series(1000, step=60000)
         stale = candle_series(220, step=300000)
