@@ -1554,6 +1554,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid intraday research read")
                 import gold_research_daily
                 import gold_legacy_research_review
+                from datetime import datetime, timezone
                 def research_read(conn):
                     conn.execute("SET TRANSACTION READ ONLY")
                     conn.execute("SET LOCAL statement_timeout='1500ms'")
