@@ -167,6 +167,17 @@ class NewStudiesBriefTests(unittest.TestCase):
                          'completed-review-required')
         self.assertEqual(terminal['quality']['studies'][1]['complete'],8)
 
+        other_stale=campaign()
+        other_stale['intradayTimingStudy']['checkedAt']=700000
+        other_stale['shadowStudies']['entryExitComparison']['inputObservation']={
+            'checkedAt':700000,'reason':'waiting-for-direction',
+            'inputQuality':{'verified':True}}
+        other=diag.new_studies_brief(other_stale,now_ms=910000)
+        self.assertEqual(
+            [(x['code'],x['study']) for x in other['attention']],
+            [('STUDY_WORKER_OBSERVATION_STALE','intraday'),
+             ('STUDY_WORKER_OBSERVATION_STALE','entry-exit')])
+
         for original_status, modeled_status in (
                 ('collecting','completed-review-required'),
                 ('draining','completed-review-required'),
