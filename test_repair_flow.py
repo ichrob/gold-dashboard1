@@ -93,6 +93,29 @@ class RepairFlowTests(unittest.TestCase):
         self.assertIsNone(result['overdueCount'])
         self.assertEqual(result['overdueIssueNumbers'],[])
 
+    def test_actionable_summary_distinguishes_missing_claims_and_phases(self):
+        row=self.issue()
+        missing=dict(row, number=1573, body='<!-- BOB_KI_STATUS:testing -->')
+        index=bob_problems.from_issues([row,missing],now=NOW)
+        result=flow.summary(index,now=NOW.timestamp())
+        self.assertEqual(result['missingAcknowledgementIssueNumbers'],[1573])
+        self.assertEqual(result['phaseCounts']['awaiting-live'],1)
+        self.assertEqual(sum(result['phaseCounts'].values()),1)
+        stale=flow.summary(index,now=NOW.timestamp()+1201)
+        self.assertEqual(stale['missingAcknowledgementIssueNumbers'],[])
+        self.assertIsNone(stale['phaseCounts'])
+
+    def test_browser_queue_prioritizes_due_then_undocumented_only_when_fresh(self):
+        script=bob_problems.PANEL.split(' function repairQueue(',1)[1].split(' function report(item)',1)[0]
+        rows=[dict(number=3,repairFlow=dict(VALUE,nextCheckAt='2026-11-11T17:00:00Z')),dict(number=2),dict(number=1,repairFlow=VALUE)]
+        snapshot=dict(status='ok',checkedAt=NOW.isoformat(),problems=rows)
+        harness=('function repairQueue('+script+'\nconst snapshot='+json.dumps(snapshot)+';'
+                 +f'const now={int(NOW.timestamp()*1000)};'
+                 +'const fresh=repairQueue(snapshot,now);const stale=repairQueue(snapshot,now+1200001);'
+                 +'console.log(JSON.stringify([fresh.rows.map(r=>r.number),fresh.rows.filter(fresh.overdue).map(r=>r.number),stale.rows.map(r=>r.number),stale.rows.filter(stale.overdue)]));')
+        run=subprocess.run(['node','-'],input=harness,text=True,capture_output=True,check=True)
+        self.assertEqual(json.loads(run.stdout),[[1,2,3],[1],[3,2,1],[]])
+
     def test_unavailable_and_truncated_not_complete_or_zero_success(self):
         self.assertIsNone(flow.summary({},now=NOW.timestamp())['sampledCases'])
         index=bob_problems.from_issues([self.issue()],now=NOW); index['count']=1000

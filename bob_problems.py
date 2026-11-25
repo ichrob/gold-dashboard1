@@ -324,6 +324,20 @@ PANEL = r'''<section id="bobProblemPanel" class="card" style="margin:12px 0">
   const d=new Date(s);
   return Number.isFinite(d.getTime())?d.toLocaleString('de-CH',{timeZone:'Europe/Zurich'}):'Zeitpunkt unbekannt';
  }
+ // A stale index must not create a new overdue warning or change repair priority.
+ function repairQueue(snapshot, now=Date.now()){
+  const rows=Array.isArray(snapshot?.problems)?snapshot.problems.slice():[];
+  const at=Date.parse(snapshot?.checkedAt);
+  const fresh=snapshot?.status==='ok'&&Number.isFinite(at)&&now>=at&&now-at<=1200000;
+  const deadline=item=>Date.parse(item?.repairFlow?.nextCheckAt);
+  const overdue=item=>fresh&&Number.isFinite(deadline(item))&&deadline(item)<now;
+  const missing=item=>!item?.repairFlow;
+  if(fresh)rows.sort((a,b)=>{
+   const priority=item=>overdue(item)?0:missing(item)?1:2;
+   return priority(a)-priority(b)||((deadline(a)||Infinity)-(deadline(b)||Infinity)||0);
+  });
+  return {rows,fresh,overdue,missing};
+ }
  function report(item){
   return 'BOB – KI-HILFEANFRAGE #'+item.number+'\nProblem: '+item.message+
    '\nCode: '+item.code+'\nErkannt: '+readableDate(item.createdAt)+
@@ -573,7 +587,13 @@ PANEL = r'''<section id="bobProblemPanel" class="card" style="margin:12px 0">
    if(data.count===0){
     const p=document.createElement('p');p.textContent='Keine offenen technischen KI-Hilfeanfragen. Produktprobleme werden separat aufgeführt.';items.append(p);
    }
-   for(const issue of data.problems){
+   const queue=repairQueue(data);
+   if(queue.fresh){
+    const overdue=queue.rows.filter(queue.overdue).length;
+    const missing=queue.rows.filter(queue.missing).length;
+    summary.textContent+=' · '+overdue+' fällige Nachprüfungen · '+missing+' ohne dokumentierte Übernahme';
+   }else summary.textContent+=' · Prüffälligkeit nicht aktuell belegt';
+   for(const issue of queue.rows){
     const article=document.createElement('article');
     article.className='bob-problem-item';
     article.style.cssText='border:1px solid #dce3ed;border-radius:12px;padding:12px;margin:10px 0';
@@ -598,11 +618,11 @@ PANEL = r'''<section id="bobProblemPanel" class="card" style="margin:12px 0">
         ' · '+phases[flow.phase]+' · übernommen: '+readableDate(flow.acceptedAt)+
         ' · letzter Fortschritt: '+readableDate(flow.progressAt)+
         ' · nächste Prüfung: '+readableDate(flow.nextCheckAt)+
-        ' · noch kein Reparaturerfolg';
+        ' · noch kein Reparaturerfolg'+(queue.overdue(issue)?' · Nachprüfung überfällig':'');
       article.append(progress);
     }else{
       const pending=document.createElement('p');pending.className='small';
-      pending.textContent='Übernahme und nächster Prüftermin noch nicht dokumentiert.';
+      pending.textContent='Übernahme und nächster Prüftermin nicht im Index dokumentiert. Vor Übernahme bestehende Bearbeitung und PRs prüfen.';
       article.append(pending);
     }
     if(review&&Number.isInteger(review.pr)&&review.pr>0&&
