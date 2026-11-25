@@ -143,6 +143,42 @@ def init(conn):
         saved_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
 
 
+def _read_ema_prefix(conn, key, rows):
+    # biquote's H1/H4 rolling windows end at 168/180 closed bars. Only look
+    # up an older prefix when restoring a short checkpoint from those feeds.
+    if key not in ('biquote/1h', 'biquote/4h') or not 0 < len(rows) < 200:
+        return rows
+    needed = 200 - len(rows)
+    # The primary key starts with (source_key, open_time). Read one extra
+    # revision to verify uniqueness at the cut-off, without a large scan.
+    import psycopg
+    try:
+        with conn.transaction():
+            records = conn.execute("""SELECT open_time,payload FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time<%s
+                ORDER BY open_time DESC,fingerprint DESC LIMIT %s""",
+                (key, rows[0]['openTime'], needed + 1)).fetchall()
+    except psycopg.Error as exc:
+        print(f'BOB_CANDLE_PREFIX key={key} unavailable={type(exc).__name__}', flush=True)
+        return rows
+
+    prefix = []
+    for i, (clock, bar) in enumerate(records[:needed]):
+        # Stop at an ambiguous correction. Never pick a revision arbitrarily.
+        if i + 1 < len(records) and records[i + 1][0] == clock:
+            break
+        if not isinstance(bar, dict) or bar.get('openTime') != clock:
+            break
+        prefix.append(bar)
+    try:
+        original = validated(key, list(reversed(prefix)))
+    except (TypeError, ValueError, KeyError):
+        return rows
+    if original:
+        print(f'BOB_CANDLE_PREFIX key={key} restored={len(original)}', flush=True)
+    return original + rows
+
+
 def handle(conn,action,payload):
     if action=='read':
         key=payload.get('key')
@@ -151,7 +187,7 @@ def handle(conn,action,payload):
             return {'statistics':row[0] if row else {}}
         if key not in KEYS:raise ValueError('Invalid checkpoint key')
         row=conn.execute('SELECT payload FROM bob_candle_checkpoints WHERE key=%s',(key,)).fetchone()
-        return {'rows':row[0] if row else []}
+        return {'rows':_read_ema_prefix(conn, key, row[0]) if row else []}
     if action!='write':raise ValueError('Invalid checkpoint action')
     key=payload.get('key')
     if key=='statistics':

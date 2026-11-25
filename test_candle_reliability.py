@@ -76,6 +76,26 @@ class ReliabilityTests(unittest.TestCase):
                     actual[-1]['close'] += 1
                     self.assertNotEqual(actual[-1]['close'], c._ROWS[key][-1]['close'])
 
+    def test_archive_prefix_read_is_bounded_and_falls_back_on_timeout(self):
+        import psycopg
+        conn = MagicMock()
+        key = 'biquote/4h'
+        rows = candle_series(205, step=4 * 3600000)
+        for bar in rows:
+            bar['source'] = c.SOURCES['biquote']
+        current = c.validated(key, rows[-180:])
+        records = [(bar['openTime'], bar) for bar in reversed(rows[:-180])]
+        conn.execute.return_value.fetchall.return_value = records[:21]
+        restored = c._read_ema_prefix(conn, key, current)
+        self.assertEqual(restored, c.validated(key, rows[-200:]))
+        self.assertEqual(conn.execute.call_args.args[1], (key, current[0]['openTime'], 21))
+        conn.execute.side_effect = psycopg.errors.QueryCanceled('test timeout')
+        self.assertIs(c._read_ema_prefix(conn, key, current), current)
+        conn.reset_mock()
+        self.assertIs(c._read_ema_prefix(conn, key, restored), restored)
+        self.assertIs(c._read_ema_prefix(conn, 'biquote/1m', current), current)
+        conn.execute.assert_not_called()
+
     def test_standby_warms_while_primary_is_healthy(self):
         rows=self.rows()
         for b in rows:b['source']=c.SOURCES['xaus']
@@ -469,6 +489,36 @@ class ReliabilityTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class DatabaseTests(unittest.TestCase):
+    def test_short_4h_checkpoint_restores_only_unambiguous_originals(self):
+        import psycopg
+        schema = 'candle_prefix_' + str(time.time_ns())
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            conn.execute('CREATE SCHEMA ' + schema)
+            conn.execute('SET search_path TO ' + schema)
+            c.init(conn)
+            rows = candle_series(225, step=4 * 3600000)
+            for bar in rows:
+                bar['source'] = c.SOURCES['biquote']
+            key = 'biquote/4h'
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            # Reproduce an old 180-bar checkpoint with the full archive intact.
+            conn.execute('UPDATE bob_candle_checkpoints SET payload=%s::jsonb WHERE key=%s',
+                         (json.dumps(c.validated(key, rows[-180:])), key))
+            self.assertEqual(c.handle(conn, 'read', {'key': key})['rows'],
+                             c.validated(key, rows[-200:]))
+            # Two recorded revisions for the 20th preceding clock. The
+            # extra SQL row must reveal the ambiguity precisely at the limit.
+            ambiguous = rows[-200]['openTime']
+            conn.execute("""INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                SELECT source_key,open_time,'another-revision',
+                    jsonb_set(payload,'{high}',to_jsonb(9000.0))
+                FROM bob_candle_evidence WHERE source_key=%s AND open_time=%s""", (key, ambiguous))
+            self.assertEqual(c.handle(conn, 'read', {'key': key})['rows'],
+                             c.validated(key, rows[-199:]))
+            self.assertEqual(conn.execute('SELECT jsonb_array_length(payload) FROM '
+                                          'bob_candle_checkpoints WHERE key=%s',(key,)).fetchone()[0], 180)
+            conn.execute('DROP SCHEMA ' + schema + ' CASCADE')
+
     def test_repeated_checkpoint_skips_insert_attempts_but_preserves_revisions(self):
         import psycopg
         schema='candle_delta_'+str(time.time_ns())
