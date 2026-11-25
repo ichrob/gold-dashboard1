@@ -5,6 +5,13 @@ import org.junit.Test
 
 /** Tests NEVER access a broker. Real Android/DEGIRO compatibility is unverified. */
 class StopLossOrderSubmitPolicyTest {
+    @Test fun refreshedButtonMustHaveUnambiguousCurrentLabels() {
+        assertTrue(StopLossOrderSubmitExecutor.exactButtonLabels(null, "Order platzieren"))
+        assertFalse(StopLossOrderSubmitExecutor.exactButtonLabels(null, " "))
+        assertFalse(StopLossOrderSubmitExecutor.exactButtonLabels("Order platzieren", "Order bestätigen"))
+        assertFalse(StopLossOrderSubmitExecutor.exactButtonLabels("Bestätigen", null))
+    }
+
     private val draft = StopLossPrefillDraft("DE000FB0A490", 3, 2690L, 1_800_000_000_000L)
 
     private fun frame(
