@@ -179,3 +179,20 @@ actual source coverage, exact deployed builds, first naturally stored report,
 mobile presentation and frozen independent forward learning. Do not activate
 the flag until operational evidence supports it. No production settings,
 deployment or database writes were changed by this PR.
+
+## Independent forward cohort and mobile presentation
+The daily report now carries a frozen candidate, chosen from the last eligible
+walk-forward fold, without changing it based on later outcomes. Future Zurich
+08:00–19:00 sessions require all original minute clocks plus 200 warmup bars;
+missing sessions and skipped weekdays are counted and not backfilled. Candidate
+and trend control use standard and stressed assumed costs. After 20 complete
+sessions and at least 30 trades per arm, positive additive net advantage under
+both costs is a review suggestion only; after 40 attempted weekdays without
+adequate evidence, the review ends as insufficient. The initial protocol is
+a hypothesis, not a statistically calibrated approval rule; confidence
+intervals, marked drawdown and product-level validation remain open.
+A dedicated authenticated, mobile-friendly /gold-forschung page is linked
+from the learning panel. It fetches only the latest stored research report,
+escapes dynamic values, and never runs a simulation from a browser request.
+Native Android navigation and live rendering remain to be confirmed.
+No production activation was performed. The flag is still off by default.
