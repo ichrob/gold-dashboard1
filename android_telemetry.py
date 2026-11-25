@@ -176,10 +176,12 @@ def validate_detail_transfer(value, now):
         raise ValueError('Stale detail transfer status')
     return dict(value)
 
+WORKFLOW_REASONS = {'NONE','USER_STOP','SCREEN_LOCKED','USER_INTERRUPTED','APP_CHANGED','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET','ACTION_REJECTED','SERVICE_INTERRUPTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','OTHER'}
+
 def validate_workflow(value, now):
     if not isinstance(value, dict) or set(value) not in ({'state', 'source', 'confirmed', 'total', 'at'}, {'state', 'source', 'confirmed', 'total', 'at', 'reason'}):
         raise ValueError('Invalid workflow fields')
-    if not isinstance(value.get('reason', 'NONE'), str) or value.get('reason', 'NONE') not in {'NONE','USER_STOP','SCREEN_LOCKED','USER_INTERRUPTED','APP_CHANGED','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET','ACTION_REJECTED','SERVICE_INTERRUPTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','OTHER'}:
+    if not isinstance(value.get('reason', 'NONE'), str) or value.get('reason', 'NONE') not in WORKFLOW_REASONS:
         raise ValueError('Invalid workflow reason')
     if value['state'] not in ('STARTED', 'SUCCEEDED', 'STOPPED') or value['source'] not in ('NONE', 'LOCAL', 'CACHE', 'AI'):
         raise ValueError('Invalid workflow state')
@@ -234,7 +236,7 @@ def validate_degiro_ram(value, now):
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','degiroRam','runDelivery','formTest'}
+    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -281,6 +283,20 @@ def validate_report(value, now=None):
             raise ValueError('Invalid run delivery summary')
         if value['pendingRun'] != (delivery['currentPending'] or delivery['archivedPending']>0):
             raise ValueError('Inconsistent run delivery summary')
+    if 'workflowRepair' in value:
+        repair = value['workflowRepair']
+        keys = {'id', 'state', 'firstReason', 'lastReason', 'firstVersion', 'lastVersion'}
+        reasons = (WORKFLOW_REASONS - {'NONE'}) | {'UNKNOWN_EDITOR', 'LOGIN_TIMEOUT'}
+        if (not isinstance(repair, dict) or set(repair) != keys or
+                not isinstance(repair['id'], str) or not re.fullmatch(
+                    r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', repair['id']) or
+                any(type(repair[k]) is not int for k in ('firstVersion', 'lastVersion')) or
+                not 0 <= repair['firstVersion'] <= repair['lastVersion'] <= version or repair['lastVersion'] == 0 or
+                not isinstance(repair['firstReason'], str) or repair['firstReason'] not in reasons or
+                not isinstance(repair['lastReason'], str) or
+                not ((repair['state'] == 'DEVICE_CONFIRMED' and repair['lastReason'] == 'NONE') or
+                     (repair['state'] == 'OPEN' and repair['lastReason'] in reasons))):
+            raise ValueError('Invalid workflow repair evidence')
     if 'workflow' in value:
         validate_workflow(value['workflow'],now)
     if 'pinProbe' in value:

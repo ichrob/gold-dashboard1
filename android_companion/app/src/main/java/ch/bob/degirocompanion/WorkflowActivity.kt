@@ -390,10 +390,14 @@ class WorkflowActivity : Activity() {
             val safeTest = failedPlan?.singleOrNull()?.let {
                 it.action == WorkflowAction.WAIT || (it.selectsTab && WorkflowNavigation.isTab(it.target))
             } == true
-            action(if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
+            val repairable = !entry.optBoolean("success") && WorkflowRepair.applies(selectedApp, failedPlan)
+            action(if (repairable) "Korrektur testen" else if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
                 if (entry.optString("app") == selectedApp) {
+                    if (repairable && WorkflowRepair.report(this)?.optString("state") != "OPEN")
+                        WorkflowRepair.failed(this, entry.optString("reason"), entry.optInt("version", 0))
+                    val caseId = if (repairable) WorkflowRepair.report(this)?.optString("id") else null
                     commands.setText(entry.optString("commands")); clearAttachment(); revisionBase = null
-                    launch(false,false,entry.optString("request",entry.optString("commands")),true)
+                    launch(false,false,entry.optString("request",entry.optString("commands")),true, repairId = caseId)
                 }
             }.isEnabled = entry.optBoolean("success") || safeTest
             action("Ändern") {
@@ -940,18 +944,32 @@ class WorkflowActivity : Activity() {
             val code = e.optString("reason")
             "Letzter technischer Status: " + e.optString("state") + " · $code\n" + WorkflowCenterPolicy.suggestion(code)
         } ?: "Noch keine technische Diagnose"
-        val overview = "$headline\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
+        val repair = WorkflowRepair.report(this)?.let {
+            val first = it.optInt("firstVersion").takeIf { v -> v > 0 }?.toString() ?: "unbekannt"
+            val result = if (it.optString("state") == "DEVICE_CONFIRMED") "Bobs Klick am Gerät bestätigt" else "Geräteprüfung offen"
+            "\nFavoriten: ${it.optString("firstReason")} (Version $first) → $result · ${it.optString("lastReason")} (Version ${it.optInt("lastVersion")})"
+        }.orEmpty()
+        val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview).setPositiveButton("OK",null).show(); return
         }
-        AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
+        val dialog = AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
             .setItems((listOf(overview) + failures.map { appName(it.optString("app")) + " · " + WorkflowFailure.code(it.optString("reason")) }).toTypedArray()) { _, i ->
                 if (i == 0) return@setItems
                 val e = failures[i-1]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
                     .setMessage(WorkflowResultStore.detail(e) + "\n\n" + WorkflowCenterPolicy.suggestion(WorkflowFailure.code(e.optString("reason"))))
                     .setPositiveButton("Schließen",null).show()
-            }.setNegativeButton("Zurück",null).show()
+            }.setNegativeButton("Zurück",null)
+        if (WorkflowRepair.image(this).isFile) dialog.setNeutralButton("Letztes Favoriten-Lernbild") { _, _ ->
+            val preview = android.widget.ImageView(this).apply {
+                adjustViewBounds = true
+                setImageBitmap(android.graphics.BitmapFactory.decodeFile(WorkflowRepair.image(context).path))
+            }
+            AlertDialog.Builder(this).setTitle("Letztes Favoriten-Lernbild").setView(preview)
+                .setPositiveButton("Schließen",null).show()
+        }
+        dialog.show()
     }
 
     private fun chooseSaved(delete: Boolean) {
@@ -973,7 +991,7 @@ class WorkflowActivity : Activity() {
         commands.setText(data.getString("commands")); goal.setText(data.optString("goal")); name.setText(key); status.text = "Geladen · noch nicht gestartet"; showPanel("Gespeicherten Ablauf prüfen",detailsPanel)
         true
     }.getOrElse { status.text = "Gespeicherter Auftrag ungültig; keine Ausführung"; false }
-    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false) {
+    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false, repairId: String? = null) {
         panelDialog?.dismiss()
         ownerOverride(preserveRoutine)
         if (!observe && PhoneTaskPlanParser.isStop(commands.text.toString())) { refresh(); return }
@@ -983,15 +1001,22 @@ class WorkflowActivity : Activity() {
         val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { status.text = "App nicht startbar"; return }
         stopProductReader()
         val app = selectedApp; val title = name.text.toString()
+        if (WorkflowRepair.applies(app, plan) && attachmentBitmap != null) {
+            if (!WorkflowRepair.rememberImage(this, attachmentBitmap!!)) {
+                status.text = "Lernbild konnte nicht lokal gespeichert werden."
+                return
+            }
+        }
         beginAfterDegiroLogin(intent, onFailure = { reason ->
             if (plan != null) {
                 val stopped = WorkflowRun(app, plan, android.os.SystemClock.elapsedRealtime())
                 stopped.stop(reason)
+                if (WorkflowRepair.applies(app, plan)) WorkflowRepair.failed(this, reason)
                 WorkflowResultStore.record(this, stopped, reason, displayRequest)
                 renderHistory()
             }
         }) {
-            if (plan != null) service.beginReplay(app,plan,displayRequest,title)
+            if (plan != null) service.beginReplay(app,plan,displayRequest,title,repairId)
             else service.begin(app, plan, screenshot, plan?.let { WorkflowAiPolicy.commands(it) }.orEmpty(), title, displayRequest)
         }
     }

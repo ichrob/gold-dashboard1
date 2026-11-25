@@ -71,10 +71,11 @@ internal object LocalWorkflow {
 
 /** Exactly-once actions; only observation is retried. Failed/uncertain clicks are never replayed. */
 internal class WorkflowRun(val app: String, val steps: List<WorkflowStep>, val started: Long,
-    private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits()) {
+    private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits(), private val requireTabClick: Boolean = false) {
     var index = 0; private set
     var status = "Warte auf die gewählte App"; private set
     var finished = false; private set
+    var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
     private var baseline: WorkflowFrame? = null
     private var lastProgress = started
@@ -109,14 +110,21 @@ internal class WorkflowRun(val app: String, val steps: List<WorkflowStep>, val s
                 }
                 WorkflowAction.WAIT -> frame.contains(step.target)
             }
-            if (verified) advance(now)
+            if (verified) {
+                if (step.selectsTab) confirmedTabClick = true
+                advance(now)
+            }
             return
         }
         if (step.action == WorkflowAction.WAIT) {
             if (frame.contains(step.target)) advance(now)
             return
         }
-        if (step.selectsTab && WorkflowNavigation.selected(step, frame)) { advance(now); return }
+        if (step.selectsTab && WorkflowNavigation.selected(step, frame)) {
+            if (requireTabClick) stop("Favoriten bereits geöffnet. Für den Korrekturtest zuerst Märkte öffnen.")
+            else advance(now)
+            return
+        }
         val matches = LocalWorkflow.candidates(step, frame)
         if (matches.isEmpty()) { status = "Warte auf eindeutiges Ziel: ${step.target}"; return }
         val node = matches.singleOrNull() ?: return stop("Ziel ist mehrdeutig: ${step.target}")

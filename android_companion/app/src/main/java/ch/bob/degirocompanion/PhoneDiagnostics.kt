@@ -237,6 +237,7 @@ internal object PhoneDiagnostics {
                     }
                 }
                 report.put("runDelivery",MorningReadRun.deliveryDiagnostic(c))
+                WorkflowRepair.report(c)?.let { report.put("workflowRepair", it) }
                 WorkflowHealth.diagnostic(c)?.let { report.put("workflow", it) }
                 ProductDetailDelivery.diagnostic(c)?.let { report.put("detailTransfer",it) }
                 DegiroRamTelemetry.forDiagnostics(c)?.let { report.put("degiroRam", it) }

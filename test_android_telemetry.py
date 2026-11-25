@@ -16,6 +16,17 @@ def report(at=None):
         **{k:False for k in a.BOOLS})
 
 class Boundary(unittest.TestCase):
+    def test_workflow_repair_evidence(self):
+        data = report()
+        case = dict(id=str(uuid.uuid4()), state='OPEN', firstReason='UNKNOWN_EDITOR',
+                    lastReason='LOGIN_TIMEOUT', firstVersion=0, lastVersion=data['appVersionCode'])
+        self.assertEqual(a.validate_report(dict(data, workflowRepair=case))['workflowRepair'], case)
+        a.validate_report(dict(data, workflowRepair=dict(case, state='DEVICE_CONFIRMED', lastReason='NONE')))
+        for change in [dict(state='DEVICE_CONFIRMED'), dict(label='private'), dict(firstVersion=True),
+                       dict(id='private'), dict(lastVersion=0), dict(lastReason='NONE')]:
+            with self.assertRaises(ValueError):
+                a.validate_report(dict(data, workflowRepair=dict(case, **change)))
+
     def test_form_trace_distinguishes_tab_image_and_colour_failures(self):
         value=report()
         event=dict(id=str(uuid.uuid4()),at=value['observedAt'],side='BUY',click='ACCEPTED',

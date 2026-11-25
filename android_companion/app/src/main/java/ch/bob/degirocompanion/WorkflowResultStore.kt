@@ -11,6 +11,7 @@ internal object WorkflowResultStore {
         val verified = WorkflowAiPolicy.verified(run)
         val json = JSONObject().put("app", run.app).put("confirmed",run.index).put("total",run.steps.size)
             .put("commands", WorkflowAiPolicy.commands(run.steps)).put("success",verified).put("reason",reason.take(500))
+            .put("version", c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("at",System.currentTimeMillis()).put("request",request.ifBlank { WorkflowAiPolicy.commands(run.steps) }.take(5000))
         val items = history(c, "").takeLast(19) + json
         val edit = prefs(c).edit().putString("last",json.toString()).putString("history",JSONArray(items).toString())

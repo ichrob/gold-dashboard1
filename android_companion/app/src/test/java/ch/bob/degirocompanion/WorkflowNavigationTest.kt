@@ -15,12 +15,19 @@ class WorkflowNavigationTest {
         assertEquals(1,clicks)
         run.tick(frame.copy(nodes=frame.nodes.map { it.copy(selected=true) }),3,true) { _, _ -> clicks++; true }
         assertTrue(WorkflowAiPolicy.verified(run))
+        assertTrue(run.confirmedTabClick)
         assertEquals(1,clicks)
     }
     @Test fun alreadySelectedDoesNotToggleAndAmbiguousOrProtectedViewsDoNotClick() {
         val selected = WorkflowRun(frame.app,listOf(step),0)
         selected.tick(frame.copy(nodes=frame.nodes.map { it.copy(selected=true) }),1,true) { _, _ -> fail("Unnecessary click"); false }
         assertTrue(WorkflowAiPolicy.verified(selected))
+        assertFalse(selected.confirmedTabClick)
+        val repair = WorkflowRun(frame.app,listOf(step),0,requireTabClick=true)
+        repair.tick(frame.copy(nodes=frame.nodes.map { it.copy(selected=true) }),1,true) { _, _ -> fail("Unexpected click"); false }
+        assertTrue(repair.finished)
+        assertFalse(WorkflowAiPolicy.verified(repair))
+        assertFalse(repair.confirmedTabClick)
         for (view in listOf(frame.copy(nodes=frame.nodes+frame.nodes),frame.copy(nodes=frame.nodes+WorkflowNode("Passwort","",false,false)))) {
             val run = WorkflowRun(frame.app,listOf(step),0)
             run.tick(view,1,true) { _, _ -> fail("Unsafe click"); false }
