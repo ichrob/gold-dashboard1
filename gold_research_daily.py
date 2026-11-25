@@ -14,6 +14,7 @@ import gold_research_archive as archive
 import gold_research_center as center
 import gold_research_forward as forward
 import gold_research_preflight as preflight
+import gold_legacy_research_review as legacy
 
 ZONE = ZoneInfo("Europe/Zurich")
 FLAG = "BOB_INTRADAY_RESEARCH_ENABLED"
@@ -102,6 +103,17 @@ def run_once(db, *, now=None):
         if not after["allowed"] or elapsed>preflight.MAX_CALC_SECONDS:
             return dict(status="deferred_resource_after_calculation",
                         calculationSeconds=round(elapsed,3))
+        # Preserve a dated compact legacy summary in the immutable daily report.
+        # Failure is explicit and cannot grant retirement or deletion.
+        try:
+            with db() as conn:
+                with conn.transaction():
+                    conn.execute("SET TRANSACTION READ ONLY")
+                    conn.execute("SET LOCAL statement_timeout=\'1500ms\'")
+                    conn.execute("SET LOCAL lock_timeout=\'200ms\'")
+                    result["legacyReview"]=legacy.read_controls(conn,observed_at=now.isoformat())
+        except Exception:
+            result["legacyReview"]={"status":"unavailable","retirementPerformed":False}
         digest,data=validate_report(result)
         with db() as conn:
             conn.execute("SET LOCAL statement_timeout='1500ms'")
