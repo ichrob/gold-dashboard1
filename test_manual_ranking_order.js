@@ -228,3 +228,10 @@ assert.equal(failedRefresh.items[0].handsetObservation.fields.Geld,handset.field
 assert(summary.includes('1 von 1 ausgewählten Modellvergleichen berechenbar'));
 assert(m.handsetRunSummary(report,[{available:false,reason:'Kapital fehlt'}],now).includes('Kapital fehlt'));
 assert(m.handsetRunSummary({...report,status:'stale'},[sr],now).includes('Prüfbericht fehlt'));
+
+assert.equal(m.budgetQuantity(5000,1311,51),3);
+assert.equal(m.budgetQuantity(5000,1311,1068),2);
+assert.equal(m.budgetQuantity(5000,1250,0),4);
+assert.equal(m.budgetQuantity(5000,1250,1),3);
+assert.equal(m.budgetQuantity(100,110,0),0);
+assert.equal(m.budgetQuantity(5000,0,10),0);

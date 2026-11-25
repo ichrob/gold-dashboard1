@@ -9,7 +9,7 @@ internal object WorkflowHealth {
     fun record(c: Context, state: String, source: String, confirmed: Int, total: Int, reason: String = "NONE") {
         require(state in setOf("STARTED", "SUCCEEDED", "STOPPED"))
         require(source in setOf("NONE", "LOCAL", "CACHE", "AI"))
-        require(confirmed in 0..total && total in 0..12)
+        require(confirmed in 0..total && total in 0..WorkflowOwnerLimits.MAX_STEPS)
         require(state != "SUCCEEDED" || total > 0 && confirmed == total)
         val event = JSONObject().put("reason", reason).put("state", state).put("source", source)
             .put("confirmed", confirmed).put("total", total).put("at", Instant.now().toString())

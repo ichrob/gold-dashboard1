@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/workflows/bob-gemini-independent-draft.yml'
+      - 'gemini_independent_draft.py'
+      - 'gemini_mobile_developer.py'
+      - 'test_gemini_independent_draft.py'
+      - 'test_gemini_mobile_developer.py'
       # Public AI-review filters decide which code leaves GitHub for external review.
       - 'ai_peer_review.py'
       - 'test_ai_peer_review.py'
@@ -45,9 +50,16 @@ on:
       - "cold_analysis.py"
       - "cold_metrics.py"
       - "cold_observations.py"
+      # Outcome harvesting changes historical evidence selection and cursor safety.
+      - "decision_audit.py"
+      - "test_audit_capture_consistency.py"
       # Full-history entry/exit reports and cold reader affect risk/evidence.
       - 'paper_entry_exit_comparison.py'
       - 'paper_comparison_report.py'
+      - 'independent_intraday_paper.py'
+      - 'test_independent_intraday_paper.py'
+      - 'paper_gap_analysis_archive.py'
+      - 'test_paper_gap_analysis_archive.py'
       - 'cold_test_evidence.py'
       - 'test_paper_entry_exit_comparison.py'
       - 'test_cold_test_evidence.py'
@@ -173,3 +185,4 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
+

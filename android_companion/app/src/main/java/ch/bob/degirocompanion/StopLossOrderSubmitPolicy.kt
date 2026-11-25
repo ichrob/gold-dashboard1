@@ -17,6 +17,8 @@ internal object StopLossOrderSubmitPolicy {
     ): StopLossPrefillPolicy.Decision {
         fun block(code: String) = StopLossPrefillPolicy.Decision(StopLossPrefillPolicy.Kind.BLOCK, code = code)
 
+        if(draft.buyLimit || draft.preview || draft.unitPreview || !SeriesEvidence.validIsin(draft.isin))
+            return block("KEIN_GEPRUEFTER_VERKAUFSENTWURF")
         // Both fields must still match after the owner switched from Bob to
         // DEGIRO. The prefill policy also verifies SELL, ISIN, stop type,
         // field geometry, protected surfaces, and the broker package.

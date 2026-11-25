@@ -23,6 +23,13 @@ PANEL = r'''<section id="bobProductAudit" class="card">
 <p class="small">Historische App-Anzeigen, ausdrücklich ungeprüft. Keine aktuellen Handelskurse, kein DEGIRO-Ordernachweis und keine Handelsfreigabe.</p>
 <div id="bobHandyReadEvidenceItems" role="status"></div>
 </section>
+<section id="bobDegiroExecutionResearch" class="card">
+<details>
+<summary>DEGIRO · zusätzliche Handelsplatz- und Ausführungsprüfungen</summary>
+<p class="small">Nur originale Beobachtungen. Gleiche ISIN auf mehreren Handelsplätzen ist nicht automatisch ein anderes Produkt. Stop-Auslösung ist keine Ausführung. Keine neuen Datenquellen, Orders oder Handelsfreigaben.</p>
+<div id="bobDegiroExecutionResearchItems" role="status"></div>
+</details>
+</section>
 <section id="bobProductAuditProblem" class="card">
 <h3>Produktprobleme · KI-Hilfe</h3>
 <p id="bobProductAuditProblemCount"></p>
@@ -34,10 +41,16 @@ PANEL = r'''<section id="bobProductAudit" class="card">
  let latestReport=null;
  let preparedAuditText='';
  const safe=value=>String(value??'unbekannt').replace(/[\r\n\t\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').slice(0,180);
+ const factorExcluded=item=>['DE000PU0D101','DE000PK778A1'].includes(item?.isin) ||
+  item?.state==='excluded-factor' ||
+  (Array.isArray(item?.missing)&&item.missing.includes('factor')) ||
+  /\b(faktor(?:produkt)?|factor(?:product)?|constant leverage)\b/i
+   .test(String(item?.name||''));
+ const activeProducts=items=>Array.isArray(items)?items.filter(x=>!factorExcluded(x)):[];
  // Privacy boundary: user initiated only. No account, order, quote amounts,
  // raw stored screenshots, credentials or automatic outbound transmission.
  function auditTextForChatGPT(r){
-  const items=Array.isArray(r?.items)?r.items:[];
+  const items=activeProducts(r?.items);
   const time=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?safe(value):'nicht nachgewiesen';
   const lines=[
    'Bob – privater Gold-Hebelprodukt-Prüfbericht (vom Nutzer bewusst geteilt)',
@@ -91,12 +104,14 @@ PANEL = r'''<section id="bobProductAudit" class="card">
   });
  }
  function problemReport(report,local){
-  const source=Array.isArray(report?.items)?report.items:[];
+  const source=activeProducts(report?.items);
   const selected=new Map(source.filter(item=>item.state!=='terminated'&&
    (item.state==='incomplete'||item.needsKiHelp===true||(Array.isArray(item.missing)&&item.missing.length)))
    .map(item=>[item.isin,{...item}]));
   for(const card of local){
+   if(card.isin==='DE000PU0D101')continue;
    const original=selected.get(card.isin)||source.find(item=>item.isin===card.isin)||{isin:card.isin,state:'local-product-problem'};
+   if(factorExcluded(original))continue;
    const cardDiscrepancy=report?.status==='ok'&&['analysis-evidence-complete','issuer-evidence-complete'].includes(original.state)
     &&Array.isArray(original.missing)&&!original.missing.length&&original.needsKiHelp!==true;
    selected.set(card.isin,{...original,cardDiscrepancy,cardMessages:[card.labels,...card.messages]});
@@ -177,7 +192,7 @@ PANEL = r'''<section id="bobProductAudit" class="card">
  // This label never modifies stored evidence or trading gates.
  function productCardHeadline(reportStatus,item){
   const isin=typeof item?.isin==='string'?item.isin:'ISIN unbekannt';
-  if(item?.state==='terminated')return isin+' · Produkt beendet';
+  if(item?.state==='terminated')return isin+(item?.sourceStatusEvidence?.terminalKind==='knocked_out'?' – ausgenockt':' · Produkt beendet');
   if(reportStatus!=='ok')return '⚠ '+isin+' · Historische Prüfdaten · aktuelle Quellenprüfung fehlt';
   if(['issuer-evidence-complete','analysis-evidence-complete'].includes(item?.state))
    return '✓ '+isin+' · Produktnachweise im aktuellen Prüfbericht vorhanden';
@@ -190,6 +205,8 @@ PANEL = r'''<section id="bobProductAudit" class="card">
   else if(byId('bob-view-products')&&audit)byId('bob-view-products').append(audit);
   const handset=byId('bobHandyReadEvidence');
   if(audit&&handset)audit.after(handset);
+  const execution=byId('bobDegiroExecutionResearch');
+  if(handset&&execution)handset.after(execution);
   const problems=byId('bob-view-problems');
   if(problems)problems.append(byId('bobProductAuditProblem'));
   else {const main=document.querySelector('main');if(main)main.append(byId('bobProductAuditProblem'));}
@@ -203,7 +220,29 @@ PANEL = r'''<section id="bobProductAudit" class="card">
   const problem=byId('bobProductAuditProblemCount'),details=byId('bobProductAuditProblemItems');
   const opened=new Map([...out.children].map(el=>[el.dataset.isin,el.open]));
   out.replaceChildren();details.replaceChildren();
-  const good=r.status==='ok',items=Array.isArray(r.items)?r.items:[],incomplete=Number.isInteger(r.incomplete)?r.incomplete:null;
+  const good=r.status==='ok',rawItems=Array.isArray(r.items)?r.items:[],
+   items=activeProducts(rawItems),factorCount=rawItems.length-items.length,
+   incomplete=Number.isInteger(r.incomplete)?r.incomplete:null;
+  const execution=byId('bobDegiroExecutionResearchItems');
+  if(execution){
+   execution.replaceChildren();
+   if(!good){
+    const note=document.createElement('p');note.className='small';
+    note.textContent='Kein aktueller Produktbericht: Ausführungsinformationen nicht bestätigt.';
+    execution.append(note);
+   }else for(const item of items){
+    const research=item.executionResearch||{},listing=research.listing||{},
+     account=research.accountCategory||{},settlement=research.knockoutSettlement||{};
+    const row=document.createElement('p');row.className='small';
+    const venueNames=Array.isArray(listing.venues)?listing.venues.slice(0,4).map(safe):[];
+    row.textContent=safe(item.isin)+' · Handelsplätze: '+(venueNames.length?venueNames.join(' / '):'nicht bestätigt')+
+     (listing.preferredVenue?' · bevorzugt (belegt): '+safe(listing.preferredVenue):' · bevorzugter Platz nicht belegt')+
+     ' · Konto: '+safe(account.state||'unbekannt')+
+     (item.state==='terminated'?' · KO-Abrechnung: '+safe(settlement.state||'unbekannt'):'')+
+     ' · Orderregeln/Stop-Ausführung: nur mit Originalnachweisen prüfbar; keine Handelsfreigabe.';
+    execution.append(row);
+   }
+  }
   const handset=byId('bobHandyReadEvidenceItems');
   if(handset){
    const oldOpen=new Map([...handset.querySelectorAll('details[data-isin]')].map(x=>[x.dataset.isin,x.open]));
@@ -224,7 +263,7 @@ PANEL = r'''<section id="bobProductAudit" class="card">
     row.append(summary);
     const display=document.createElement('p');display.className='small';display.style.whiteSpace='pre-line';
     const vals=read.fields||{};
-    const labels={'Geld':'Geld','Brief':'Brief','Anzeigezeit':'Angezeigte Kurszeit (nicht validiert)','Hebel':'Hebel','KO-Schwelle':'KO-Schwelle','Basispreis':'Basispreis','Bv':'Bezugsverhältnis','Währung':'Währung'};
+    const labels={'Tagesänderung (%)':'Tagesänderung (%)','Zuletzt':'Zuletzt','Handelsplatz':'Handelsplatz','Geld':'Geld','Brief':'Brief','Anzeigezeit':'Angezeigte Kurszeit (nicht validiert)','Hebel':'Hebel','KO-Schwelle':'KO-Schwelle','Basispreis':'Basispreis','Bv':'Bezugsverhältnis','Währung':'Währung'};
     const fieldLines=Object.entries(labels).filter(([k])=>typeof vals[k]==='string')
      .map(([k,label])=>label+': '+safe(vals[k]));
     display.textContent=(item.state==='terminated'?'⚠ Produkt vom Emittenten als beendet gemeldet. Nachfolgende alte App-Kurse sind nicht aktuell oder handelbar.\n':'')+
@@ -232,10 +271,21 @@ PANEL = r'''<section id="bobProductAudit" class="card">
      (receipt?'\nZuletzt empfangenes Leseergebnis: '+safe(receipt.code)+' · '+fmt(receipt.receivedAt)+
       (!receipt.hasObservation&&Object.keys(vals).length?'\nAktualisierung ohne neue Werte. Die folgenden Werte stammen aus einer früheren Lesung.':''):'')+
      '\n'+(fieldLines.length?fieldLines.join('\n'):'Keine verifizierbaren App-Felder gespeichert')+
+     (read.quoteQuality?.code==='EXTREME_DISPLAY_SPREAD' &&
+      Number.isFinite(read.quoteQuality.percentOfBid)?
+      '\n⚠ Auffälliges historisches Geld-/Briefpaar: Abstand '+
+      read.quoteQuality.percentOfBid.toFixed(1)+' % des Geldkurses. Keine Kurs-, Hebel- oder KO-Bestätigung; nicht für Handel oder Ranglistenfreigabe.':'')+
      '\nFehlende angeforderte Werte: '+(Array.isArray(read.missingFields)&&read.missingFields.length?read.missingFields.join(', '):'keine')+
      (Array.isArray(read.missingFields)&&read.missingFields.length===1&&read.missingFields[0]==='Hebel'?
       '\nHinweis: DEGIRO-Hebel aus dieser Lesung nicht belegt. Separate Emittenten-Recherche: '+leverageObservationLabel(item,r.status):'')+
      '\nKeine Handelsfreigabe. Erfassungszeit ist keine Kurszeit. Emittenten-/KO-Nachweise bleiben separat.';
+    for(const [key,label] of Object.entries({ko:'KO-Schwelle',strike:'Basispreis',ratio:'Bezugsverhältnis',leverage:'Hebel'})){
+     const evidence=item.fieldRecovery?.observations?.[key];
+     if(!Number.isFinite(evidence?.value))continue;
+     const stamp=evidence.at?'Quellenzeit '+fmt(evidence.at):'Originalzeit offen';
+     display.textContent+='\n'+label+' '+evidence.value+' · '+safe(evidence.source||'Produktrecherche')+' · '+stamp+
+      (evidence.conditionVerified===true?' · bestätigt':' · Gültigkeit offen');
+    }
     row.append(display);handset.append(row);
    }
   }
@@ -251,7 +301,9 @@ PANEL = r'''<section id="bobProductAudit" class="card">
   }else if(r.status==='stale'){
    status.textContent='⚠️ Der Prüfbericht ist veraltet. Keine aktuelle Produktbestätigung.';
   }else if(good){
-   status.textContent=items.length+' Produkte geprüft · '+incomplete+' mit fehlenden oder veralteten Werten · '+(r.terminated||0)+' beendet · Hintergrundüberwachung';
+   status.textContent=items.length+' Nicht-Faktor-Produkte angezeigt · '+incomplete+
+    ' mit fehlenden oder veralteten Werten · '+(r.terminated||0)+
+    ' beendet · '+factorCount+' Faktorprodukt(e) ausgeschlossen · Hintergrundüberwachung';
   }else{
    status.textContent='Prüfung derzeit nicht erreichbar; aktuelle Produktnachweise fehlen.';
   }
@@ -268,11 +320,11 @@ PANEL = r'''<section id="bobProductAudit" class="card">
    node.dataset.isin=item.isin;node.dataset.productIsin=item.isin;node.open=opened.get(item.isin)===true;
    const ended=item.state==='terminated';
    summary.textContent=productCardHeadline(r.status,item);
-   // A source-confirmed terminal instrument has no live quote/leverage problem
-   // to repair. Show only the ISIN and issuer-ended state, no X or extra fields.
-   // "Beendet" is intentional: terminal status alone is not KO proof.
+   // A source-confirmed terminal instrument has no live quote/leverage
+   // problem to repair. Only an exact issuer knockout proof merits "ausgenockt";
+   // other terminal reasons remain generic. Show one compact line, no X.
    if(ended){
-    summary.textContent=(item.isin||'ISIN unbekannt')+' · Produkt beendet';
+    summary.textContent=productCardHeadline(r.status,item);
     node.append(summary);out.append(node);continue;
    }
    const list=document.createElement('p');list.style.whiteSpace='pre-line';

@@ -255,13 +255,16 @@ class ProductReadActivity : Activity() {
         // or persist a market-entry signal, create a trade, or grant a remote
         // broker-control session beyond the ordinary product-reading gates.
         button("Stop-Loss & Stückzahl üben · nur Offline-Simulation") {
-            // Pure local mock; no DEGIRO app accessed.
+            // Reuse PR #1790's successful non-broker mock. This launches
+            // ONLY our non-exported simulation screen and cannot arm the
+            // ProductReadService or access an actual DEGIRO order.
             startActivity(Intent(this,StopLossSimulationActivity::class.java))
         }
+        button("Fiktiver Eingabetest in DEGIRO") { startActivity(Intent(this,StopLossPrefillActivity::class.java)) }
         button("Stop-Loss vorbereiten und nach separater Freigabe Order senden") {
             // Separate local confirmations for form preparation and one real order.
             // No remote submission commands or blanket authorizations.
-            startActivity(Intent(this,StopLossPrefillActivity::class.java))
+            startActivity(Intent(this,HeldStopLossReviewActivity::class.java))
         }
         button("Einstiegskurs-Navigation sofort testen · ohne Signal") {
             chooseEntryNavigationTest()
@@ -417,6 +420,19 @@ class ProductReadActivity : Activity() {
         readerScroll = scroll
         setContentView(scroll)
         scroll.requestApplyInsets()
+        val raw=intent.getStringExtra("localFormTest")
+        intent.removeExtra("localFormTest")
+        if(savedInstanceState==null && raw!=null) scroll.post {
+            runCatching {
+                val draft=StopLossDraftCodec.parse(raw,System.currentTimeMillis(),allowBuyTest=true,allowPreview=true)
+                    ?: error("Entwurf abgelaufen.")
+                val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Bestätigte Goldliste fehlt."))
+                val ids=saved.getJSONArray("isins")
+                check((0 until ids.length()).any { ids.getString(it)==draft.isin }) { "ISIN fehlt in der Handy-Liste." }
+                check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Goldliste abgelaufen." }
+                requestQuoteRefresh(saved,listOf(draft.isin),testOnly=true,formDraft=draft)
+            }.onFailure { result.text=it.message }
+        }
     }
     override fun onResume() {
         super.onResume()
@@ -672,7 +688,7 @@ class ProductReadActivity : Activity() {
         }.onFailure { result.text=it.message ?: "Kursauffrischung nicht verfügbar." }
     }
     private fun requestQuoteRefresh(saved:org.json.JSONObject, selected:List<String>,
-                                    testOnly:Boolean=false) {
+                                    testOnly:Boolean=false, formDraft:StopLossPrefillDraft?=null) {
         runCatching {
             check(if(testOnly) selected.size==1 else selected.size in 1..3) {
                 if(testOnly) "Navigationstest: genau eine ISIN erforderlich."
@@ -705,7 +721,7 @@ class ProductReadActivity : Activity() {
                             !ProductReadRequest.active(SystemClock.elapsedRealtime()) && !LoginToReadHandoff.pending(SystemClock.elapsedRealtime())) { "Anderer Lauf aktiv; keine zweite Bedienung gestartet." }
                         val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
                         MorningReadRun.rememberRefreshSource(this,saved.toString())
-                        val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan)
+                        val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan,formDraft)
                         // A previous idle entry-read or settings session must
                         // not be re-used as an unrelated product-read session.
                         // Owner explicitly chose this refresh/test now; any
@@ -720,6 +736,7 @@ class ProductReadActivity : Activity() {
                             if(!PhoneRemote.active()) PhoneRemote.start(this)
                             started=true;check(PhoneRemote.active())
                             MorningReadRun.beginDiscovered(this,ordered,intent.batch,plan.associate { it.isin to it.missingFields },intent.listAt)
+                            if(formDraft!=null) StopLossPrefillSession.bindRead(formDraft)
                             ProductReadRequest.start(SystemClock.elapsedRealtime())
                         }
                         result.text=(if(testOnly) "NAVIGATIONSTEST · " else "") +
@@ -779,9 +796,7 @@ class ProductReadActivity : Activity() {
                 }
                 ProductReadRequest.cancel();ProductReadSession.clear()
                 if(session==GoldReadStartPolicy.Decision.START_SESSION) {
-                    // Explicit owner start; an IDLE read session may survive
-                    // SCREEN_OFF, never the active Gold scan or a keyguard.
-                    PhoneRemote.start(this,resumeAfterOwnerUnlock=true)
+                    PhoneRemote.start(this)
                     startedPhoneHere=true
                 }
                 check(PhoneRemote.active()) { "Handy-Sitzung konnte nicht gestartet werden." }
@@ -977,9 +992,8 @@ class ProductReadActivity : Activity() {
                 result.text=startFeedback.text
                 startActivity(launch)
             } else {
-                // No automatic PIN: resume only the idle, owner-opened
-                // product-read session after the owner unlocks Samsung.
-                PhoneRemote.start(this,resumeAfterOwnerUnlock=true)
+                // No locally enrolled PIN: read only the already logged-in broker.
+                PhoneRemote.start(this)
                 startedHere=true
                 if(!PhoneRemote.active()) reject("START_SESSION_FAILED","Bob-Handysitzung konnte nicht aktiviert werden: "+PhoneRemote.message)
                 val existingDetails=MorningReadRun.resumeRecent(this)

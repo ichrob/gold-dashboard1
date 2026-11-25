@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 REGION = 'eu-zurich-1'
 REVIEWED_IMAGE = 'ocid1.image.oc1.eu-zurich-1.aaaaaaaadk22jaklt42vd4entg5pfsn5jfwbakrs7nsrawqvv5ya7iefhgiq'
@@ -147,7 +148,17 @@ def valid_plan(plan):
     return True, 'CONFIGURATION_MATCHES_REVIEWED_PLAN'
 
 
-def main(stack):
+def plan_window(finished, now):
+    try:
+        end = datetime.fromisoformat(finished.replace('Z', '+00:00'))
+        if end.utcoffset() is None or end > now:
+            return 'UNKNOWN'
+        return 'OPEN' if now - end < timedelta(days=1) else 'EXPIRED'
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return 'UNKNOWN'
+
+
+def main(stack, pinned_plan=None):
     if not re.fullmatch(r'ocid1\.ormstack\.oc1\.eu-zurich-1\.[a-z0-9]+', stack):
         print('RESULT=INVALID_ZURICH_STACK_ID')
         return 2
@@ -254,12 +265,20 @@ def main(stack):
             print('LAST_APPLY_FAILURE=NONE')
         else:
             print('LAST_APPLY_FAILURE=NOT_ESTABLISHED')
+        if pinned_plan is not None:
+            plans = [job for job in plans if job.get('id') == pinned_plan]
+        print('PLAN_SELECTION=' + ('CONFIGURED_ID' if pinned_plan is not None else 'LATEST_SUCCESSFUL_CANDIDATE'))
         if not plans:
-            print('LATEST_SUCCESSFUL_PLAN=NONE')
+            print('SELECTED_SUCCESSFUL_PLAN=NONE' if pinned_plan is not None else 'LATEST_SUCCESSFUL_PLAN=NONE')
             print('PLAN_CONFIGURATION=UNVERIFIED')
-            print('RESULT=PLAN_REQUIRED')
+            print('RESULT=CONFIGURED_PLAN_UNVERIFIED' if pinned_plan is not None else 'RESULT=PLAN_REQUIRED')
             return 0
-        print('LATEST_SUCCESSFUL_PLAN=FOUND')
+        print('SELECTED_SUCCESSFUL_PLAN=FOUND' if pinned_plan is not None else 'LATEST_SUCCESSFUL_PLAN=FOUND')
+        window = plan_window(plans[0].get('time-finished'), datetime.now(timezone.utc))
+        print('BOB_PLAN_WINDOW=' + window)
+        if window != 'OPEN':
+            print('RESULT=PLAN_EXPIRED' if window == 'EXPIRED' else 'RESULT=PLAN_TIME_UNVERIFIED')
+            return 0
         # GetJobTfPlan returns a stream. Parse it locally and never disclose the raw plan.
         with tempfile.TemporaryDirectory(prefix='bob_oci_ro_') as folder:
             path = Path(folder) / 'tfplan.json'
@@ -284,7 +303,7 @@ def main(stack):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
-        print('Usage: python3 bob_oracle_cloudshell_preflight.py <existing-Zurich-stack-OCID>')
+    if len(sys.argv) not in (2, 3):
+        print('Usage: python3 bob_oracle_cloudshell_preflight.py <existing-Zurich-stack-OCID> [configured-plan-job-OCID]')
         sys.exit(2)
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))

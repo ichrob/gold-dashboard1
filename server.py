@@ -556,11 +556,15 @@ def mark_bar_state(bars, minutes):
             b["isOpen"] = True
     return bars
 
-def aggregate_bars(bars, minutes):
+def aggregate_bars(bars, minutes, *, base_minutes=None):
     """Only aggregate complete, ordered, same-instrument source candles."""
     base = {5: 1, 15: 5, 30: 5, 60: 5, 240: 60}.get(minutes)
     if base is None:
         raise ValueError('Nicht unterstützte Kerzenaggregation')
+    if base_minutes is not None:
+        if (base_minutes, minutes) != (30, 60):
+            raise ValueError('Nicht unterstütztes Quellintervall')
+        base = base_minutes
     step, source_step = minutes*60000, base*60000
     groups = {}
     for b in bars:
@@ -630,6 +634,49 @@ def technical_history_fresh(bars, minutes, now=None):
     return bool(latest and 0 <= now*1000-latest <= minutes*120000)
 
 
+def prefer_native_history(native, derived, minutes, now=None):
+    """Prefer native history unless the aggregate improves freshness or EMA coverage.
+
+    Never splice sources, fill a missing candle, or treat an open provider bar
+    as closed. Existing downstream freshness and indicator gates still apply.
+    """
+    now = time.time() if now is None else now
+    if not native or not technical_history_fresh(native, minutes, now):
+        return derived
+    sources = {b.get('source') for b in derived}
+    if (len(sources) == 1 and None not in sources and '' not in sources
+            and 'aggregate · mixed sources' not in sources
+            and all(b.get('instrument') == 'XAU/USD' and not b.get('estimated')
+                    and (not b.get('providerIsOpen') or b.get('isOpen')) for b in derived)
+            and _ema_history_sufficient(derived, minutes, now=now, minimum=100)):
+        derived_at = technical_history_latest(derived, minutes, now)
+        native_at = technical_history_latest(native, minutes, now)
+        if derived_at > native_at:
+            return derived
+        if derived_at == native_at and not _ema_history_sufficient(native, minutes, now=now, minimum=100):
+            return derived
+        if (derived_at == native_at
+                and _ema_history_sufficient(derived, minutes, now=now)
+                and not _ema_history_sufficient(native, minutes, now=now)):
+            return derived
+    return native
+
+
+def recover_hourly_context(native, half_hours):
+    """A full dated half-hour series may recover hourly context without more I/O."""
+    if len(half_hours) < 2 * EMA200_WARMUP_BARS or _ema_history_sufficient(native, 60):
+        return native
+    derived = aggregate_bars(half_hours, 60, base_minutes=30)
+    if not _ema_history_sufficient(derived, 60):
+        return native
+    sources = {bar.get('source') for bar in derived}
+    if len(sources) != 1 or sources.intersection({None, '', 'aggregate · mixed sources'}):
+        return native
+    if technical_history_latest(derived, 60) < technical_history_latest(native, 60):
+        return native
+    return derived
+
+
 def retained_history_outpaces_bundle_frame(interval, cached_frame, now):
     """Read published source history in place during a cache-freshness check.
 
@@ -697,13 +744,13 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     """
     minutes = technical_candles.MINUTES[interval]
     now = time.time()
-    fallback_minimum = (EMA200_WARMUP_BARS
-                        if technical_history_fresh(observed, minutes, now) else 100)
+    baseline_ready = _ema_history_sufficient(observed, minutes, now=now, minimum=100)
+    fallback_minimum = EMA200_WARMUP_BARS if baseline_ready else 100
     with _ema_backfill_lock:
         # Warmup can wait five minutes; recovery of a stale live series cannot.
         # Keep source clocks and freshness gates unchanged.
         retry_seconds = ((30 if interval in ('1m','5m') else 60) if standby else
-                         _EMA_BACKFILL_INTERVAL_SECONDS if technical_history_fresh(observed, minutes, now) else 30)
+                         _EMA_BACKFILL_INTERVAL_SECONDS if baseline_ready else 30)
         retry = now - _ema_backfill_attempted.get(interval, -1e12) >= retry_seconds
         if retry:
             _ema_backfill_attempted[interval] = now
@@ -1088,17 +1135,23 @@ def build_live_bundle():
 
         bars_15m = aggregate_bars(bars_5m, 15) if bars_5m else []
         bars_30m = aggregate_bars(bars_5m, 30) if bars_5m else []
-        bars_4h = aggregate_bars(bars_1h, 240) if bars_1h else []
-        # Native longer timeframes retain more history than a short 5m window.
-        for tf, minutes in (("15m", 15), ("30m", 30), ("4h", 240)):
+        for tf, minutes in (("15m", 15), ("30m", 30)):
             native = results.get(tf)
             if not isinstance(native, list):
                 native = retain_technical_history(tf, [])
-            if native and technical_history_fresh(native, minutes):
+            if native:
                 mark_bar_state(native, minutes)
-                if tf == '15m': bars_15m = native
-                elif tf == '30m': bars_30m = native
-                else: bars_4h = native
+                if tf == '15m': bars_15m = prefer_native_history(native, bars_15m, minutes)
+                else: bars_30m = prefer_native_history(native, bars_30m, minutes)
+
+        bars_1h = recover_hourly_context(bars_1h, bars_30m)
+        bars_4h = aggregate_bars(bars_1h, 240)
+        native_4h = results.get("4h")
+        if not isinstance(native_4h, list):
+            native_4h = retain_technical_history("4h", [])
+        if native_4h:
+            mark_bar_state(native_4h, 240)
+            bars_4h = prefer_native_history(native_4h, bars_4h, 240)
         bars_1m = results.get("1m")
         if not isinstance(bars_1m, list):
             bars_1m = retain_technical_history("1m", [])
@@ -2610,9 +2663,12 @@ def fibonacci_monitor_loop():
     base = PUSH_SERVICE_URL.rstrip("/")
     if not base.startswith(("https://", "http://")):
         base = "http://" + base
+    night_retry_used = False
     while True:
+        needs_history_recheck = False
         remaining = background_push.gold_weekend_seconds_remaining()
         if remaining:
+            night_retry_used = False
             FIB_MONITOR_HEALTH.update(status="paused", lastCheckedAt=int(time.time()))
             print("BOB_FIB weekend_paused", flush=True)
             time.sleep(remaining)
@@ -2643,6 +2699,11 @@ def fibonacci_monitor_loop():
                 except Exception:
                     bundle = {}
                     bars = {}  # Let the push monitor announce a data outage once.
+                # The secondary deadline can publish old retained bars while
+                # source jobs continue. Recheck once before the next 5m night poll.
+                if background_push.degiro_session() == 'night' and trade_state_known and not active_trades:
+                    needs_history_recheck = any(not _ema_history_sufficient(bars.get(tf) or [], technical_candles.MINUTES[tf], minimum=100)
+                                                for tf in ('1m', '5m', '15m'))
                 import diagnostic_history
                 source_trace = diagnostic_history.trace(bundle)
                 diagnostic_history.emit('input', source_trace, {**(bundle.get('spots') or {}), 'fetchedAt':bundle.get('fetched_at')})
@@ -2677,6 +2738,11 @@ def fibonacci_monitor_loop():
         except Exception as exc:
             FIB_MONITOR_HEALTH.update(status="unavailable", lastCheckedAt=int(time.time()))
             print("BOB_FIB monitor_error="+type(exc).__name__, flush=True)
+        poll_seconds, night_retry_used = background_push.night_history_retry(
+            poll_seconds, session=background_push.degiro_session(),
+            active_trade=bool(active_trades) or not trade_state_known,
+            needs_recheck=needs_history_recheck, retry_used=night_retry_used)
+        FIB_MONITOR_HEALTH['expectedCycleSeconds'] = poll_seconds
         time.sleep(background_push.study_source_edge_delay(
             poll_seconds, time.monotonic() - cycle_started, time.time(),
             session=background_push.degiro_session(),

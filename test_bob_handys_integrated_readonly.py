@@ -43,6 +43,20 @@ class IntegratedReadOnlySecurityTests(unittest.TestCase):
         self.assertIn('Settings.ACTION_ACCESSIBILITY_SETTINGS',activity)
         self.assertIn('Gesteuert durch eingeschränkte Einstellung',activity)
 
+    def test_only_separate_nonexported_held_sale_ui_can_arm_a_submission(self):
+        callers = {p.name for p in JAVA.glob("*.kt") if "StopLossPrefillSession.armHeldSale(" in p.read_text()}
+        self.assertEqual(callers, {"HeldStopLossReviewActivity.kt"})
+        owner = (JAVA/"HeldStopLossReviewActivity.kt").read_text()
+        self.assertIn("!confirmation.isChecked || !submissionConsent.isChecked", owner)
+        self.assertIn("StopLossPrefillSession.canAuthorize(draft,", owner)
+        manifest = (ROOT/"android_companion/app/src/main/AndroidManifest.xml").read_text()
+        self.assertIn('<activity android:name=".HeldStopLossReviewActivity" android:exported="false"', manifest)
+        session = (JAVA/"StopLossPrefillSession.kt").read_text()
+        self.assertIn("heldSale && !noPositionLab && !submitAttempted && draft == value", session)
+        executor = (JAVA/"StopLossOrderSubmitExecutor.kt").read_text()
+        self.assertIn("!BuildConfig.DEBUG", executor)
+        self.assertIn("target.refresh() && target.windowId == expectedWindowId", executor)
+
     def test_signed_main_app_has_its_own_one_tap_entry(self):
         main=(JAVA/"MainActivity.kt").read_text()
         self.assertIn("DEGIRO nur erkennen · 45 Sek.",main)

@@ -19,7 +19,7 @@ class FakeCache {
 }
 async function main() {
   const listeners = {}, cachesMap = new Map(), requests = [], notifications = [];
-  let status = 503;
+  let status = 503, beforeReceipt;
   const caches = {
     async open(name) {
       if (!cachesMap.has(name)) cachesMap.set(name, new FakeCache());
@@ -50,6 +50,7 @@ async function main() {
     assert.equal(Object.keys(body).sort().join(","),
                  "receiptExpiry,receiptId,receiptProof,receiptState");
     requests.push(body);
+    if (beforeReceipt) await beforeReceipt();
     return {status, json:async () => ({stored:status===200})};
   };
   vm.runInNewContext(fs.readFileSync("sw.js","utf8"), {
@@ -89,6 +90,19 @@ async function main() {
   assert.equal((await queue.keys()).length,2, "503 keeps actual click receipt");
   assert(requests.some(r=>r.receiptState==="clicked"));
   assert(!opened, "Acknowledgement action must not navigate");
+
+  // A slow retry must not delay a newly requested opt-out.
+  let settingsAtRetry;
+  beforeReceipt = async () => {
+    settingsAtRetry = await (await settings.match("/__bob_push_preferences__")).json();
+  };
+  let preferenceWait;
+  listeners.message({data:{type:"BOB_PUSH_PREFERENCES",general:false},
+    waitUntil(promise){preferenceWait=promise;}});
+  await preferenceWait;
+  assert.equal(settingsAtRetry.general, false);
+  beforeReceipt = null;
+  await settings.put("/__bob_push_preferences__", new FakeResponse('{"general":true,"trade":false}'));
 
   status=202;
   let activateWait;

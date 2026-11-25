@@ -461,7 +461,7 @@ function renderScreenshotCurrentState(p,bundle,now=Date.now()){
 }
 function conditionalCandidate(p,context={},now=Date.now()){
  if(knockoutStatus(p))return {ok:false,isin:p.isin,reason:"Ausgeknockt – Produkt ausgeschlossen"};
- if(/FAKTOR|FACTOR/i.test(p.name||''))return {ok:false,isin:p.isin,reason:"Faktorprodukt benötigt eigenes tägliches Anpassungsmodell",scope:"FACTOR",direction:p.productDirection};
+ if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test(p.name||''))return {ok:false,isin:p.isin,reason:"Faktorprodukt benötigt eigenes tägliches Anpassungsmodell",scope:"FACTOR",direction:p.productDirection};
  const q=p.quote,fail=reason=>({ok:false,isin:p.isin,reason,scope:isFutureProduct(p)?q?.futureResearch?.contract||q?.metadata?.contract||"FUTURE":"XAU/USD",direction:isFutureProduct(p)?q?.futureResearch?.direction:q?.productModel?.direction||q?.direction||p.productDirection});
  if(!q||q.isin!==p.isin||!validIsin(p.isin)||p.isinConfirmed!==true)return fail("ISIN oder Produktidentität nicht bestätigt");
  let basis,ask,bid,ko,strike,ratio,fx,errorPrice=0,errorBasis=0,scope,ctx,quality,priceKind,at,rankingQuoteAt,analysisGearing,gearingAt;
@@ -582,7 +582,7 @@ function terminalProductCard(p,label,kind='ended'){
 function knockoutCard(p){
  return knockoutStatus(p)?terminalProductCard(p,'Produkt ausgeknockt','knocked-out'):'';
 }
-function evaluateProduct(p){if(knockoutStatus(p))return{ok:false,fit:false,score:0,reasons:["Ausgeknockt – Produkt ausgeschlossen. Keine weiteren Daten erforderlich."],warnings:[]};if(p.quote?.isin===p.isin&&p.quote?.productVerified&&p.quote?.metadata?.status!==undefined&&p.quote.metadata.status!==1)return{ok:false,fit:false,score:0,reasons:["Produkt laut Quelle ausgeknockt oder beendet – ausgeschlossen."],warnings:[]};if(/FAKTOR|FACTOR/i.test([p.name,p.quote?.name,p.snapshot?.terms?.type?.value].join(" ")))return{ok:false,fit:false,score:0,reasons:["Faktorprodukt ausgeschlossen – keine Produktfreigabe."],warnings:[]};if(isFutureProduct(p))return{ok:false,fit:false,score:0,reasons:["Gold-Future benötigt eigene Basiswertdaten und Trendprüfung; keine XAU/USD-Spot-Freigabe."],warnings:[]};return evaluateProductCore(p);}
+function evaluateProduct(p){if(knockoutStatus(p))return{ok:false,fit:false,score:0,reasons:["Ausgeknockt – Produkt ausgeschlossen. Keine weiteren Daten erforderlich."],warnings:[]};if(p.quote?.isin===p.isin&&p.quote?.productVerified&&p.quote?.metadata?.status!==undefined&&p.quote.metadata.status!==1)return{ok:false,fit:false,score:0,reasons:["Produkt laut Quelle ausgeknockt oder beendet – ausgeschlossen."],warnings:[]};if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,p.quote?.name,p.snapshot?.terms?.type?.value].join(" ")))return{ok:false,fit:false,score:0,reasons:["Faktorprodukt ausgeschlossen – keine Produktfreigabe."],warnings:[]};if(isFutureProduct(p))return{ok:false,fit:false,score:0,reasons:["Gold-Future benötigt eigene Basiswertdaten und Trendprüfung; keine XAU/USD-Spot-Freigabe."],warnings:[]};return evaluateProductCore(p);}
 // Bob ranking policy v2: continuous KO-buffer comparison, never a profit probability.
 // Shared KO early-warning levels for every Bob product decision. Advisory only:
 // the protective Gold reference is not an executable EUR-product stop/order.
@@ -1657,7 +1657,7 @@ function selectionWorkflow(products,context={},bundle,references=[]){
   if(knockoutStatus(p)){result.waiting.push({isin:p.isin,reason:"Ausgeknockt – Produkt ausgeschlossen"});continue;}
   if(conflicting.has(p.isin)){result.waiting.push({isin:p.isin,reason:'Widersprüchliche doppelte ISIN: Listen und Detailbilder am Original prüfen'});continue;}
   if(p.productDirection!==direction){result.waiting.push({isin:p.isin,reason:'Produktrichtung '+(p.productDirection||'unbekannt')+' passt nicht zu '+direction});continue;}
-  if(/FAKTOR|FACTOR/i.test(p.name||'')){result.waiting.push({isin:p.isin,reason:'Faktorprodukt: eigenes tägliches Anpassungsmodell fehlt'});continue;}
+  if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test(p.name||'')){result.waiting.push({isin:p.isin,reason:'Faktorprodukt: eigenes tägliches Anpassungsmodell fehlt'});continue;}
   const terms=finalProductStatus(p,now,references[p.index-1]);
   if(!terms.complete){result.requests.push({isin:p.isin,name:p.name,index:p.index,reasons:terms.reasons,scope:isFutureProduct(p)?'FUTURE':'XAU/USD'});continue;}
   const cond=conditionalCandidate(p,context,now);if(cond.ok){if(cond.direction===direction)add({...cond,score:cond.scoreLow});else result.waiting.push({isin:p.isin,reason:"Eigene Future-Analyse passt nicht zur aktuellen Vorauswahl-Richtung"});continue;}
@@ -2215,7 +2215,7 @@ function serverIssuerTerminated(p,now=Date.now()){
 }
 function compactProductExclusion(p){
  const direct=p.quote?.isin===p.isin&&p.quote?.productVerified?p.quote:null;
- return direct?.metadata?.status===2||(typeof serverIssuerTerminated==='function'&&serverIssuerTerminated(p))?'Produkt beendet – ausgeschlossen':/FAKTOR|FACTOR/i.test([p.name,direct?.metadata?.name,p.snapshot?.terms?.type?.value].join(' '))?'Faktorprodukt ausgeschlossen':null;
+ return direct?.metadata?.status===2||(typeof serverIssuerTerminated==='function'&&serverIssuerTerminated(p))?'Produkt beendet – ausgeschlossen':/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,direct?.metadata?.name,p.snapshot?.terms?.type?.value].join(' '))?'Faktorprodukt ausgeschlossen':null;
 }
 function additionalProductsComplete(products,now=Date.now()){
  const remaining=products.filter(p=>!knockoutStatus(p)&&!compactProductExclusion(p));
@@ -2767,7 +2767,9 @@ function productDailyChangeView(p,now=Date.now()){
   zurichListDay(d.at).day===zurichListDay(now).day&&
   zurichListDay(d.referenceAt).day===previousZurichTradingDay(now)&&
   Math.abs(d.percent-(d.bid/d.previousClose-1)*100)<0.000001;
- const percent=valid?d.percent:screenValid?screen.displayedDayChangePct:null;
+ const list=observedDegiroListRow(p.isin,listArchive,now);
+ const listPercent=list?.currentDay && Number.isFinite(list.dailyPercent)?list.dailyPercent:null;
+ const percent=valid?d.percent:screenValid?screen.displayedDayChangePct:listPercent;
  const stale=valid&&now-at>90000;
  const value=percent!==null?(percent>0?'+':'')+percent.toLocaleString('de-CH',{minimumFractionDigits:2,maximumFractionDigits:2})+' %':'—';
  const color=percent!==null?(percent>0?'#166534':percent<0?'#b91c1c':'#475569'):'#475569';
@@ -2778,6 +2780,7 @@ function productDailyChangeView(p,now=Date.now()){
   screenValid?'DEGIRO-Bildstand · letzter angezeigter Kurs '+screen.lastPrice.toLocaleString('de-CH',{minimumFractionDigits:2})+
   ' EUR gegenüber angezeigtem Schluss '+screen.previousClose.toLocaleString('de-CH',{minimumFractionDigits:2})+
   ' EUR · Bildzeit '+screen.sourceTime+' · keine Live-Kurszeit, kein DEGIRO-Ausführungskurs':
+  listPercent!==null?'DEGIRO-Goldliste · Bildstand vom '+new Date(list.uploadedAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'}):
   'Tagesvergleich nicht verfügbar · datierter Vortages-Referenzkurs oder heutiger Kurs fehlt';
  return '<div data-product-daily-change style="grid-column:1/-1;min-width:0;padding:6px;border-radius:7px;background:#f2f5f9">'+
   '<div class="small">Heute · Tagesänderung</div><strong style="color:'+color+'">'+esc(value)+'</strong>'+
@@ -3709,7 +3712,7 @@ function productTermsStatus(p,now=Date.now(),allowObserved=false){
  }
  if(!validIsin(p.isin)||p.isinConfirmed!==true)reasons.push('Eindeutige Produktzuordnung oder widerspruchsfreie Bildwerte fehlen');
  if(!['LONG','SHORT'].includes(p.productDirection))reasons.push('Long/Short fehlt');
- if(/FAKTOR|FACTOR/i.test([p.name,q?.name,meta?.name,terms.type?.value].join(' ')))reasons.push('Faktorprodukt ausgeschlossen');
+ if(/(?:FAKTOR|FACTOR|CONSTANT\s*LEVERAGE|KONSTANT(?:ER|ES)?\s*HEBEL)/i.test([p.name,q?.name,meta?.name,terms.type?.value].join(' ')))reasons.push('Faktorprodukt ausgeschlossen');
  const api=model&&q?.productVerified&&q.source&&q.checkedAt&&now>=Date.parse(q.checkedAt)&&now-Date.parse(q.checkedAt)<=86400000?model:null;
  // Explicit issuer conditions take precedence over generic historical list labels.
  for(const key of ['ratio','underlying','contract','type','maturity','currency']){
@@ -4624,6 +4627,12 @@ function degiroListBlocks(text){
  const heads=[...raw.matchAll(/^[ \t]*(?:SG|BNP)\s+GOLD\b[^\n]*/gmi)];
  return heads.map((m,i)=>raw.slice(m.index,heads[i+1]?.index??raw.length).trim());
 }
+// DEGIRO Gold search includes both Turbo/KO and factor-like instruments.
+// Factor / Faktor and BNP "Constant Leverage" count as ORIGINAL rows for
+// the strict ten-row receipt, but can never become KO/trade candidates.
+function isExcludedGoldFactorTitle(value){
+ return /\b(?:faktor(?:produkt)?|factor(?:product)?|constant[\s-]*leverage|konstant(?:er|es)?[\s-]*hebel)\b/i.test(String(value||''));
+}
 function parseDegiroListRow(raw){
  const ids=[...String(raw).matchAll(/\bDE[0OQ]{3,4}[A-Z0-9]{7}\b/gi)];
  if(ids.length!==1)return null;
@@ -4631,6 +4640,9 @@ function parseDegiroListRow(raw){
  const title=raw.slice(0,ids[0].index).replace(/[|]\s*$/,'').replace(/\s+/g,' ').trim();
  const footer=raw.slice(ids[0].index+ids[0][0].length);
  const venues=[...footer.matchAll(/(Soci[eé]t[eé]\s+G[eé]n[eé]rale\s+OTC|BNP\s+(?:Paribas\s+)?OTC)\s+(EUR|CHF)\b/gi)];
+ const changes=[...footer.matchAll(/(?:^|[\s|(])([+−-]?\d{1,4}(?:[.,]\d{1,4})?)\s*%(?=[\s|)]|$)/g)];
+ const dailyPercent=changes.length===1 && !/(?:spread|abstand|rendite|puffer)/i.test(footer)
+  ?Number(changes[0][1].replace('−','-').replace(',','.')):null;
  const get=label=>{
   // A glyph inside a number must not be accepted as a truncated prefix
   // (BP 21O6.05 is not BP 21). Identity-only repairs never repair terms.
@@ -4639,16 +4651,25 @@ function parseDegiroListRow(raw){
   return m.length===1?Number(m[0][1].replace(',','.')):null;
  };
  const directions=[...new Set((title.match(/\b(?:Long|Short|Call|Put)\b/gi)||[]).map(x=>/long|call/i.test(x)?'LONG':'SHORT'))];
- const ratioDivisor=get('Bv|R'),ko=get('BAR|SL'),strike=get('BP|STR'),leverage=get('LV');
+ const issuer=/^SG\b/i.test(title)?'SG':'BNP';
+ // Product-title-only aliases: BP/STR denote strike; BAR/SL denote
+ // barrier. Bv/R are ratio DENOMINATORS, never measured leverage.
+ // Unknown text, duplicate labels and any conflicting original fields fail.
+ const sg=issuer==='SG';
+ const ratioDivisor=sg?get('Bv|Bezugsverh(?:ältnis|aeltnis)|Ratio'):
+                       get('R|Ratio|Bezugsverh(?:ältnis|aeltnis)');
+ const ko=sg?get('BAR|Barriere|KO[-\\s]?(?:Schwelle|Level)'):
+             get('SL|Stop[-\\s]?Loss(?:[-\\s]?(?:Level|Niveau))?|KO[-\\s]?(?:Schwelle|Level)');
+ const strike=sg?get('BP|Basispreis|Strike'):get('STR|Strike|Basispreis');
+ const leverage=get('LV|Leverage|Hebel');
  const maturity=(title.match(/\b\d{2}\/\d{2}\/\d{4}\b/)||[])[0]||(/Open[ -]?End/i.test(title)?'Open End':null);
  const venue=venues.length===1?venues[0][1].replace(/\s+/g,' '):null,currency=venues.length===1?venues[0][2].toUpperCase():null;
- const issuer=/^SG\b/i.test(title)?'SG':'BNP';
  const consistentVenue=issuer==='SG'?/^Soci[eé]t[eé]/i.test(venue||''):/^BNP/i.test(venue||'');
  return {isin:identity.isin,originalIsin:identity.originalIsin,identityCorrection:identity.identityCorrection||'',
   name:title,direction:directions.length===1?directions[0]:'',ko:ko??'',leverage:leverage??'',price:'',spread:'',
   listRow:{version:1,isin:identity.isin,issuer,venue,currency,ko,strike,ratioDivisor,
-   ratio:ratioDivisor>0?1/ratioDivisor:null,leverage,maturity,
-   complete:validIsin(identity.isin)&&directions.length===1&&ko>0&&strike>0&&ratioDivisor>0&&consistentVenue&&!/\b(?:FACTOR|FAKTOR)\b/i.test(title),
+   ratio:ratioDivisor>0?1/ratioDivisor:null,leverage,maturity,dailyPercent,
+   complete:validIsin(identity.isin)&&directions.length===1&&ko>0&&strike>0&&ratioDivisor>0&&consistentVenue&&!isExcludedGoldFactorTitle(title),
    crossChecked:false,source:'DEGIRO-Listenbild',isExecutableQuote:false,sourceTime:null}};
 }
 // Factor rows are retained only for the existing excluded-product display.
@@ -4661,7 +4682,7 @@ function agreedExcludedDegiroFactorRow(readings){
   const row=parseDegiroListRow(blocks[0]);
   if(!row||!validIsin(row.isin))continue;
   identities.add(row.isin);
-  if(!/\b(?:FACTOR|FAKTOR)\b/i.test(row.name))return null;
+  if(!isExcludedGoldFactorTitle(row.name))return null;
   const r=row.listRow;
   const venueMatches=r.issuer==='SG'?/^Soci[eé]t[eé]/i.test(r.venue||''):/^BNP/i.test(r.venue||'');
   if(!venueMatches||!r.currency||!row.direction)continue;
@@ -4681,7 +4702,7 @@ function agreedDegiroListRow(readings){
  const votes=new Map(),partial=[],observedIsins=new Set();let disallowedProduct=false;
  for(const text of readings){
   const blocks=degiroListBlocks(text);if(blocks.length!==1)continue;
-  if(/\b(?:FACTOR|FAKTOR)\b/i.test(blocks[0]))disallowedProduct=true;
+  if(isExcludedGoldFactorTitle(blocks[0]))disallowedProduct=true;
   // Preserve every valid identifier before field parsing can discard a
   // fragmented reading. A batch with different identifiers is never one row.
   for(const match of blocks[0].matchAll(/\bDE[0OQ]{3,4}[A-Z0-9]{7}\b/gi)){
@@ -4697,12 +4718,18 @@ function agreedDegiroListRow(readings){
  if(disallowedProduct||observedIsins.size!==1)return null;
  // Two different, independently confirmed complete readings remain a conflict.
  if(winners.length>1)return null;
- if(winners.length===1){const row=winners[0].row;row.listRow.crossChecked=true;return row;}
+ const percentages=partial.map(x=>x.listRow.dailyPercent).filter(Number.isFinite);
+ const dailyPercent=percentages.length>=2 && new Set(percentages).size===1?percentages[0]:null;
+ if(winners.length===1){
+  const row=winners[0].row;
+  Object.assign(row.listRow,{crossChecked:true,dailyPercent});
+  return row;
+ }
  // On mobile, no individual OCR pass may capture *all* columns. Accept only
  // per-field agreement from two readings of the SAME original image and ISIN.
  // Never infer current BAR/BP/SL/STR from an old list or an issuer quote.
  if(partial.length<2||new Set(partial.map(x=>x.isin)).size!==1
-  ||partial.some(x=>/\b(?:FACTOR|FAKTOR)\b/i.test(x.name)))return null;
+  ||partial.some(x=>isExcludedGoldFactorTitle(x.name)))return null;
  const fields=['issuer','venue','currency','ko','strike','ratioDivisor','direction'];
  const chosen={};
  for(const field of fields){
@@ -4736,7 +4763,7 @@ function agreedDegiroListRow(readings){
  return {...partial[0],isin,direction:chosen.direction,
   name:match?.name||((chosen.issuer==='SG'?'SG':'BNP')+' Gold '+chosen.direction+' · '+isin),
   leverage:optional(leverageCounts)??'',
-  listRow:{...partial[0].listRow,...chosen,isin,ratio,leverage:optional(leverageCounts),
+  listRow:{...partial[0].listRow,...chosen,isin,ratio,dailyPercent,leverage:optional(leverageCounts),
    maturity:optional(maturityCounts),complete:true,crossChecked:true}};
 }
 // Salvage the title and OTC footer from distinct regions of ONE original
@@ -4762,7 +4789,7 @@ function segmentedDegiroListReadings(headReads,footerReads){
   if(headerVenues.length>1)return [];
   const readVenue=footerVenues[0][0].replace(/\s+/g,' ').trim().toUpperCase();
   if(headerVenues.length&&headerVenues[0][0].replace(/\s+/g,' ').trim().toUpperCase()!==readVenue)return [];
-  if(/\b(?:FACTOR|FAKTOR)\b/i.test(head+' '+foot))return [];
+  if(isExcludedGoldFactorTitle(head+' '+foot))return [];
   const full=head.slice(0,lastIdentityEnd).trim()+'\n'+footerVenues[0][0];
   // Preserve the same two-pass per-field consensus and original source image.
   // Never use a second image or a guessed venue to fill a missing value.

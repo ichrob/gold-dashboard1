@@ -6,6 +6,8 @@ All per-ISIN details stay in the authenticated private database/API.
 """
 import json
 import math
+import re
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -165,14 +167,33 @@ def _market_cross_check(observations):
 
 def _research_links(isin):
     """Only identity-verified destination URLs; links never run a crawler."""
-    if isin == "DE000FG7N6Z2":
-        return [{
-            "name": "Onvista – SG OTC / Frankfurt / Stuttgart",
-            "url": "https://www.onvista.de/derivate/Knock-Outs/341942224-FG7N6Z-DE000FG7N6Z2",
-            "mode": "manual-only",
-            "note": "Geld/Brief, Originaluhrzeit, Stückzahl und Handelsplatz im Browser vergleichen. Automatische Onvista-Abfragen sind ohne Anbietergenehmigung gesperrt.",
-        }]
-    return []
+    # Exact product destinations have been matched to their ISIN/WKN on the
+    # public page. Read-only, user-opened comparisons: never scrape or copy
+    # portal quotes, gearing, issuer KO status or execution permission.
+    # Only URLs are surfaced. No automated request, quote import, calculated
+    # gearing, issuer termination or broker execution approval is authorized.
+    pages = {
+        "DE000FG7N6Z2": "https://www.onvista.de/derivate/Knock-Outs/341942224-FG7N6Z-DE000FG7N6Z2",
+        "DE000SX7PE74": "https://www.onvista.de/derivate/Knock-Outs/295895658-SX7PE7-DE000SX7PE74",
+        "DE000FB084D1": "https://www.onvista.de/derivate/Knock-Outs/346082244-FB084D-DE000FB084D1",
+        "DE000FB1FU59": "https://www.onvista.de/derivate/Knock-Outs/346690684-FB1FU5-DE000FB1FU59",
+    }
+    url = pages.get(isin)
+    if url is None:
+        return []
+    return [{
+        "name": "Onvista – SG OTC / Frankfurt / Stuttgart",
+        "url": url,
+        "mode": "manual-only",
+        "note": (
+            "Nur manueller Vergleich: exakte ISIN, Originalzeit, Status, "
+            "Geld/Brief, Hebel und Handelsplatz vor Ort prüfen. "
+            "Ein Portal-Suchindex oder ein Goldkurs unter der KO-Barriere "
+            "beweist keinen Emittenten-Knock-out. "
+            "Automatische Onvista-Abfragen sind ohne schriftliche "
+            "Anbietergenehmigung gesperrt."
+        ),
+    }]
 
 
 def _dated_barrier(quote, metadata, now_ms):
@@ -304,7 +325,20 @@ def _shared_leverage(quote, isin, now_ms):
             "kind": "shared-issuer-observation", "researchOnly": True}
 
 
-def examine(product, quote, now_ms, list_uploaded_at=None):
+def _confirmed_constant_leverage_label(product):
+    """Use only the exact current DEGIRO source-row identity and title.
+
+    Caller must independently establish a successfully synced original list;
+    this is never issuer verification or proof of a tradable KO product.
+    """
+    return (isinstance(product, dict)
+            and product.get("isin") == "DE000PK778A1"
+            and (product.get("productDirection") or product.get("direction")) == "SHORT"
+            and re.search(r"\bconstant\s+leverage\b",
+                          str(product.get("name") or ""), re.I) is not None)
+
+
+def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor=False):
     """Return diagnostic evidence, not a new eligibility verdict."""
     isin = str(product.get("isin") or "").upper()
     direction = product.get("productDirection") or product.get("direction")
@@ -336,11 +370,15 @@ def examine(product, quote, now_ms, list_uploaded_at=None):
     # BNP's official product details: derivate.bnpparibas.com/product-details/DE000PU0D101/
     # This is identity/type evidence ONLY, never a fresh bid/ask or KO record.
     official_factor = isin == 'DE000PU0D101'
-    if (verified and 'FACTOR' in (metadata.get('type'), metadata.get('productType'))) or official_factor:
+    list_factor = (confirmed_list_factor is True
+                   and _confirmed_constant_leverage_label(product))
+    issuer_factor = verified and 'FACTOR' in (metadata.get('type'), metadata.get('productType'))
+    if issuer_factor or official_factor or list_factor:
         return dict(isin=isin, direction=direction, state='excluded-factor', excluded=True,
             missing=['factor'], messages=[CODES['factor']],
             source=('BNP Paribas · offizieller Faktor-15-Produktnachweis' if official_factor
-                    else str(quote.get('source') or 'Emittent')[:80]),
+                    else 'DEGIRO-Goldliste · Constant Leverage (Originalzeile)'
+                    if list_factor else str(quote.get('source') or 'Emittent')[:80]),
             sourceStatusEvidence=dict(issuerVerified=verified, issuerProductType='FACTOR',
                 issuerStatus=metadata.get('status'),
                 officialReference=('https://derivate.bnpparibas.com/product-details/DE000PU0D101/'
@@ -350,6 +388,7 @@ def examine(product, quote, now_ms, list_uploaded_at=None):
             leverageObservation=None, sourceObservations=[],
             dataQuoteSource=None, dataQuoteKind=None,
             identityEvidence=('public-issuer-factor-exclusion' if official_factor and not verified
+                              else 'list-confirmed-factor-exclusion' if list_factor and not verified
                               else 'issuer-confirmed-excluded'),
             tradeApproved=False, degiroVerified=False,
             autoRecovery='Faktorprodukt ausgeschlossen; keine laufenden Kurs-, Hebel- oder KO-Nachweise erforderlich.')
@@ -397,6 +436,23 @@ def examine(product, quote, now_ms, list_uploaded_at=None):
         missing.append("factor")
     status = metadata.get("status")
     terminated = verified and ((type(status) is int and bool(status & (2 | 8 | 16 | 32))) or quote.get("terminated") is True)
+    # A terminal quote status alone does not establish *why* a product ended.
+    # Use only an exact, issuer-dated knockout record. This is irreversible
+    # lifecycle evidence, never a live price, issuer quote clock or order.
+    terminal_proof = quote.get("terminalEvidence")
+    terminal_proof = terminal_proof if isinstance(terminal_proof, dict) else {}
+    from public_product_terms import TERMINAL
+    immutable_issuer_record = TERMINAL.get(isin, {})
+    issuer_knockout = (terminated and terminal_proof.get("isin") == isin
+        and terminal_proof.get("status") == "knocked_out"
+        and immutable_issuer_record.get("status") == "knocked_out"
+        and terminal_proof.get("confirmedOn") == immutable_issuer_record.get("confirmedOn")
+        and terminal_proof.get("sourceUrl") == immutable_issuer_record.get("sourceUrl")
+        and metadata.get("direction") == direction
+        and metadata.get("underlyingType") == "SPOT"
+        and metadata.get("underlying") == "XAU/USD"
+        and metadata.get("currency") == "EUR"
+        and (not product.get("currency") or product["currency"] == "EUR"))
     # A portal's confirmed full product identity is useful status evidence,
     # but only the issuer can confirm the issuer's terminal status. Do not
     # confuse 'Knock Out erreicht: Ja' with an ordinary transient quote outage.
@@ -486,6 +542,11 @@ def examine(product, quote, now_ms, list_uploaded_at=None):
         missing = [code for code in missing if code not in (
             "quote", "quote-time", "leverage", "leverage-time",
             "market-status", "market-closed")]
+    if issuer_knockout:
+        # Do not create fourteen false repair incidents for a product the
+        # issuer explicitly confirms as knocked out. The original phone
+        # observation stays historical, not a tradeable quote.
+        missing = ["terminated"]
     # No independent DEGIRO feed exists: even a perfect issuer audit can NEVER
     # validate actual DEGIRO executable quotes/tradability.
     codes = list(dict.fromkeys(missing))
@@ -546,6 +607,9 @@ def examine(product, quote, now_ms, list_uploaded_at=None):
             "issuerStatus": status if type(status) is int else None,
             "issuerRawStatus": metadata.get("sgStatus") if type(metadata.get("sgStatus")) is int else None,
             "issuerTerminal": terminated,
+            "terminalKind": "knocked_out" if issuer_knockout else None,
+            "terminalDate": terminal_proof.get("confirmedOn") if issuer_knockout else None,
+            "terminalSourceUrl": terminal_proof.get("sourceUrl") if issuer_knockout else None,
             "secondaryInactive": secondary_inactive,
             "secondarySource": fallback_fields.get("source") if secondary_inactive else None,
             "secondaryCheckedAt": fallback_fields.get("checkedAt") if secondary_inactive else None,
@@ -703,7 +767,32 @@ def build(feed, quotes, now_ms=None, previous=None):
             continue
         isin = str(product.get("isin") or "").upper()
         quote = quotes.get(isin)
-        item = examine(product, quote, now_ms, generation)
+        item = examine(product, quote, now_ms, generation,
+                       confirmed_list_factor=_confirmed_constant_leverage_label(product))
+        # Optional broker-execution diagnostics. Never alters the issuer audit,
+        # rank, paper selection or any real-order permission.
+        from degiro_execution_research import (
+            listing_venues, knockout_settlement, account_product_permissions,
+        )
+        issuer = quote if isinstance(quote, dict) else {}
+        terms = issuer.get("metadata") if isinstance(issuer.get("metadata"), dict) else {}
+        item["executionResearch"] = {
+            "listing": listing_venues(feed.get("products"), isin, generation),
+            "accountCategory": account_product_permissions(
+                product_group=product.get("productType") or terms.get("type"),
+                observation=product.get("accountProductPermission")),
+            "knockoutSettlement": knockout_settlement(
+                issuer_terminated=(item.get("state") == "terminated"
+                    and (item.get("sourceStatusEvidence") or {}).get("issuerTerminal") is True),
+                knockout_at=issuer.get("knockoutAt"),
+                residual_amount=issuer.get("residualAmount"),
+                residual_currency=issuer.get("residualCurrency"),
+                cash_booking=product.get("cashBookingEvidence")),
+            "stopExecution": "REQUIRES_OBSERVED_PRODUCT_TRIGGER_AND_BROKER_RULES",
+            "orderRuleReview": "REQUIRES_BROKER_ORDER_FORM_EVIDENCE",
+            "orderLifecycle": "REQUIRES_ORIGINAL_ORDER_ID_AND_EVENTS",
+            "tradeApproved": False, "brokerOrderSubmitted": False,
+        }
         before = old.get(isin, {})
         _retain_verified_terminal(item, before, quote)
         _retain_recent_issuer_leverage(item, quote, before, now_ms)
@@ -781,53 +870,138 @@ def store(conn, feed, quotes, now_ms):
 
 
 
-def research_compatibility_view(stored, now_ms):
+def research_compatibility_view(stored, now_ms, listed_products=()):
     """View old audit rows under the current research rules, without re-dating.
 
     Source-backed bid/ask/KO timestamps, database records and the original audit
     completion timestamp are immutable. An older venue *research blocker* is
     removed from this read-only display only; this grants no broker execution.
-    The one exact BNP future-factor ISIN is excluded using official public
-    product identity, never an assumed issuer price or synthetic KO barrier.
+    The official BNP factor retains its issuer identity proof. The second
+    Constant Leverage screenshot type is projected only when the exact
+    original same-generation DEGIRO list row is present. No quote clock,
+    KO term or trade permission is invented.
     """
     if not isinstance(stored, dict) or not isinstance(stored.get("items"), list):
         return stored
     changed = False
+    # Supplied only by read() after strict listUploadedAt generation equality.
+    # An older list, a stale external title or an unmatched ISIN grants nothing.
+    list_factors = {
+        p["isin"]: p for p in listed_products
+        if _confirmed_constant_leverage_label(p)
+    }
+    # The read() caller already verified this is the exact stored generation.
+    # Require a full distinct ten-source universe before exposing original-list
+    # membership that was actually proven by the parser's synced receipt. This
+    # is *not* issuer identity, a quote, price clock, venue or trade permission.
+    list_rows = listed_products if isinstance(listed_products, (list, tuple)) else ()
+    list_ids = [p.get("isin") for p in list_rows if isinstance(p, dict)]
+    original_list_identities = (
+        set(list_ids) if len(list_rows) == 10 and len(list_ids) == 10
+        and len(set(list_ids)) == 10
+        and all(isinstance(i, str) and valid_isin(i) for i in list_ids)
+        else set())
     output = []
+    # An old weekend report may predate a later, immutable issuer KO proof.
+    # This view is already bound by read() to the exact saved list generation.
+    # Never alter the stored audit row, its completion time or quote clocks.
+    from public_product_terms import TERMINAL, get_product
+    by_list_isin = {p["isin"]: p for p in list_rows
+                    if isinstance(p, dict) and isinstance(p.get("isin"), str)
+                    and p["isin"] in original_list_identities}
     for raw in stored["items"]:
         if not isinstance(raw, dict):
             output.append(raw)
             continue
         isin = raw.get("isin")
         missing = raw.get("missing")
-        if isin == "DE000PU0D101" and raw.get("state") != "excluded-factor":
+        event = TERMINAL.get(isin, {}) if isinstance(isin, str) else {}
+        list_row = by_list_isin.get(isin) if isinstance(isin, str) else None
+        previous_status = raw.get("sourceStatusEvidence") or {}
+        exact_bnp_ko = (list_row is not None
+            and raw.get("state") not in ("terminated", "excluded-factor")
+            and raw.get("direction") == "LONG"
+            and (list_row.get("productDirection") or list_row.get("direction")) == "LONG"
+            and event.get("status") == "knocked_out"
+            and event.get("source") == "BNP Paribas · offizielle Produktseite"
+            and event.get("sourceUrl") ==
+                "https://derivate.bnpparibas.com/product-details/" + isin + "/"
+            and isinstance(event.get("confirmedOn"), str)
+            # An exactly verified contradictory active issuer source is not
+            # silently overridden by a historical research display.
+            and not (isinstance(previous_status, dict)
+                     and previous_status.get("issuerVerified") is True
+                     and previous_status.get("issuerStatus") == 1))
+        if exact_bnp_ko:
+            # Static terminal records are never fetched over the network and
+            # cannot become a live quote or a fresh source timestamp.
+            confirmed = examine(list_row, get_product(isin), now_ms)
+            if (confirmed.get("state") == "terminated"
+                    and (confirmed.get("sourceStatusEvidence") or {}).get("terminalKind")
+                        == "knocked_out"):
+                confirmed["originalAuditState"] = raw.get("state")
+                confirmed["originalAuditCheckedAt"] = stored.get("lastCheckedAt")
+                confirmed["readOnlyTerminalProjection"] = True
+                confirmed["needsKiHelp"] = False
+                confirmed["missingChecks"] = {}
+                confirmed["missingSince"] = {}
+                confirmed["tradeApproved"] = False
+                confirmed["degiroVerified"] = False
+                output.append(confirmed)
+                changed = True
+                continue
+        if (isin == "DE000PU0D101" or isin in list_factors) and raw.get("state") != "excluded-factor":
             # This is a type/exclusion projection, NOT a newly observed issuer
             # quote, original proof clock or evidence of account tradability.
-            factor = examine({"isin":isin,"productDirection":raw.get("direction")},
-                             {}, now_ms)
+            source_row = list_factors.get(isin) or {
+                "isin":isin, "productDirection":raw.get("direction")}
+            factor = examine(source_row, {}, now_ms,
+                             confirmed_list_factor=isin in list_factors)
             factor["originalAuditState"] = raw.get("state")
             factor["originalAuditCheckedAt"] = stored.get("lastCheckedAt")
             factor["needsKiHelp"] = False
             output.append(factor)
             changed = True
             continue
-        if not isinstance(missing, list) or "venue" not in missing:
+        # The stored weekend projection may predate later manual-only link
+        # additions. Restore just a user-opened URL for an exact identity on
+        # the *same* verified 10-row list generation; do not re-date or
+        # recalculate audit observations and do not invent issuer evidence.
+        list_direction = ((list_row.get("productDirection") or list_row.get("direction"))
+                          if list_row is not None else None)
+        reference = (_research_links(isin)
+                     if isinstance(isin, str) and raw.get("state") == "incomplete"
+                     and raw.get("direction") in ("LONG", "SHORT")
+                     and raw.get("direction") == list_direction else [])
+        if reference and not raw.get("researchLinks"):
+            raw = dict(raw, researchLinks=reference,
+                       manualReferenceProjection=True)
+            changed = True
+        if not isinstance(missing, list):
             output.append(raw)
             continue
-        # Existing stored row may contain old venue-specific counters. Keep
-        # independent product failures and their exact source provenance.
+        removed = {"venue"} if "venue" in missing else set()
+        if isin in original_list_identities and "list-identity" in missing:
+            removed.add("list-identity")
+        if not removed:
+            output.append(raw)
+            continue
+        # Only the *list membership* diagnostic is repaired by the exact
+        # ten-row source; every issuer/product term stays independently missing.
         row = deepcopy(raw)
-        row["missing"] = [code for code in missing if code != "venue"]
+        row["missing"] = [code for code in missing if code not in removed]
+        if "list-identity" in removed and row.get("identityEvidence") in (None,"missing"):
+            row["identityEvidence"] = "list-confirmed"
         if isinstance(row.get("messages"), list):
             if len(row["messages"]) == len(missing):
                 row["messages"] = [message for code, message in
-                                   zip(missing, row["messages"]) if code != "venue"]
+                                   zip(missing, row["messages"]) if code not in removed]
             else:
                 row["messages"] = [CODES.get(code, "Nachweis prüfen")
                                    for code in row["missing"]]
         for key in ("missingChecks","missingSince"):
             if isinstance(row.get(key), dict):
-                row[key].pop("venue", None)
+                for code in removed: row[key].pop(code, None)
         counts = row.get("missingChecks")
         if isinstance(counts, dict):
             row["consecutiveChecks"] = max(
@@ -868,7 +1042,9 @@ def research_compatibility_view(stored, now_ms):
                                  if isinstance(x,dict))
     view["excluded"] = sum(x.get("state")=="excluded-factor" for x in output
                            if isinstance(x,dict))
-    view["researchCompatibilityView"] = "venue-optional-and-factor-excluded-v1"
+    view["terminated"] = sum(x.get("state")=="terminated" for x in output
+                             if isinstance(x,dict))
+    view["researchCompatibilityView"] = "venue-optional-and-list-membership-v3"
     view["underlyingAuditUnchanged"] = True
     return view
 
@@ -886,15 +1062,19 @@ def read(conn, now_ms=None):
                 "lastCheckedAt":None,"listUploadedAt":generation,
                 "incomplete":None,"needsHelp":None, "items":[],
                 "readOnly":True,"degiroConnected":False}
-    report = research_compatibility_view(dict(row[0]), now_ms)
+    report = research_compatibility_view(
+        dict(row[0]), now_ms, listed_products=feed[0].get("products") or [])
     # Handset data is an independent, historical, non-trading display layer.
     # NEVER overwrite issuer quotes, audit missing-codes, or trade approval.
     try:
         import android_observations
         from copy import deepcopy
         seen = {p.get('isin') for p in feed[0].get('products', []) if isinstance(p, dict)}
-        handset = android_observations.research_summary(
-            conn, generation, seen, datetime.fromtimestamp(now_ms/1000, timezone.utc))
+        # PostgreSQL cancels the transaction when the optional read times out.
+        # Roll it back to a savepoint before the price study reads the same session.
+        with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
+            handset = android_observations.research_summary(
+                conn, generation, seen, datetime.fromtimestamp(now_ms/1000, timezone.utc))
         if handset:
             # The audit and the original device observation are independent.
             # A later issuer terminal status must not erase a historical, already

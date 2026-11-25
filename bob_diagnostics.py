@@ -730,14 +730,15 @@ def short_regime_brief(control):
       'mtf-adx-not-confirmed','ema-20-50-not-confirmed','main-opposes-study',
       'stop-distance-invalid','target-room-insufficient',
       'case-cap-or-cooldown','daily-loss-limit','invalid-stop',
-      'study-side-mismatch',
+      'study-side-mismatch','awaiting-new-cohort-signal',
       'unobserved-exit-gap'}
     exits={'stop','target','session-exit','time-limit','no-progress','main-opposite'}
     directional={'trend-reentry:closed5m-long':'LONG',
                  'trend-reentry:closed5m-short':'SHORT'}
-    names={f+':'+opt for f in families for opt in options}|set(directional)
+    matched={'trend-reentry:matched-drift08','trend-reentry:matched-drift11'}
+    names={f+':'+opt for f in families for opt in options}|set(directional)|matched
     arms=[]
-    for row in (control.get('variants') or [])[:24]:
+    for row in (control.get('variants') or [])[:26]:
         if not isinstance(row,dict) or row.get('name') not in names:
             continue
         ls=row.get('leverageScenarios')
@@ -752,8 +753,8 @@ def short_regime_brief(control):
             math.isfinite(started_at) and started_at>0 else None)
         arms.append(dict(name=row['name'],family=row.get('family') if row.get('family') in families else None,
             studySide=directional.get(row['name']),
-            studyStartedAt=started_at if row['name'] in directional else None,
-            option=row.get('option') if row.get('option') in options else None,
+            studyStartedAt=started_at if row['name'] in directional or row['name'] in matched else None,
+            option=row.get('option') if row.get('option') in options|{'matched-drift08','matched-drift11'} else None,
             started=count('started'),closed=count('closed'),inconclusive=count('inconclusive'),
             open=row.get('open') is True,
             lastBlock=row.get('lastBlock') if row.get('lastBlock') in blockers else None,
@@ -768,7 +769,7 @@ def short_regime_brief(control):
     at=control.get('checkedAt')
     return dict(status=control['status'],readOnly=True,realOrders=False,
         checkedAt=at if type(at) in (int,float) and math.isfinite(at) else None,
-        configurationsReported=72 if len(arms)==24 else
+        configurationsReported=78 if len(arms)==26 else 72 if len(arms)==24 else
         66 if len(arms)==22 else 63 if len(arms)==21 else None,
         variants=arms,productReturnVerified=False,
         strategyWinnerConfirmed=False,modelCostsOnly=True,
@@ -877,6 +878,31 @@ def rapid_leverage_brief(control):
         setups.append(row)
     result['setups']=setups
     result['configurationsReported']=sum(len(a['levers']) for a in setups)
+    # A technically running study may still be a losing model. Expose an
+    # explicit review flag rather than implying that "no worker alert" means
+    # profitable trading. Compare both fixed 5x and 10x paper variants, only
+    # after at least 20 paired closed cases; this is NOT a broker P/L finding.
+    negative_setups=[]
+    for row in setups:
+        by_leverage={v['leverage']:v for v in row['levers']}
+        a,b=by_leverage.get(5),by_leverage.get(10)
+        if (type(row.get('closed')) is int and row['closed']>=20
+                and a and b and type(a.get('completed')) is int
+                and type(b.get('completed')) is int
+                and a['completed']>=20 and b['completed']>=20
+                and a.get('modeledReturnPct') is not None
+                and b.get('modeledReturnPct') is not None
+                and a['modeledReturnPct']<=-10 and b['modeledReturnPct']<=-10):
+            negative_setups.append(row['setup'])
+    result['modelRiskAssessment']={
+        'status':('negative-proxy-review' if negative_setups
+                  else 'no-qualifying-negative-pair'),
+        'setupsRequiringReview':negative_setups,
+        'assessedLeverages':[5,10],
+        'minimumCompletedCases':20,'modeledLossThresholdPct':-10,
+        'actualProductLossVerified':False,'strategyWinnerConfirmed':False,
+        'changesTradeRules':False,
+        'scope':'cumulative-cost-assumed-spot-proxy-not-broker-result'}
     result['scope']='original-spot-paper-counterfactual-not-product-profit'
     return result
 
@@ -916,6 +942,17 @@ def collect(readers):
     brief = simulation_runtime_brief(areas.get('simulationAndPush'))
     if brief.get('status') != 'unavailable':
         areas['simulationRuntimeBrief'] = brief
+    # The two isolated experimental accounts have their own compact,
+    # read-only control. No new SQL is issued by this projection.
+    paper_for_experiments = areas.get('simulationAndPush')
+    if isinstance(paper_for_experiments, dict):
+        experiment = paper_for_experiments.get('independentIntradayPaper')
+        if isinstance(experiment, dict):
+            areas['independentIntradayPaper'] = experiment
+    if isinstance(paper_for_experiments, dict):
+        comparison = paper_for_experiments.get('confirmedScenarioShadow')
+        if isinstance(comparison, dict):
+            areas['confirmedScenarioShadow'] = comparison
     # New studies must remain inspectable even when their detailed 18-arm
     # report exceeds the private response cap.
     studies = new_studies_brief(areas.get('simulationAndPush'))
@@ -1539,6 +1576,23 @@ def simulation_status(conn, evaluator, paper_health, portfolios):
             'productReturnVerified':False,'strategyWinnerConfirmed':False}
     try:
         with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['independentIntradayPaper'] = (
+                __import__('independent_intraday_paper').report(conn))
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['independentIntradayPaper'] = {'status':'unavailable',
+            'readOnly':True,'realOrders':False,
+            'productProfitVerified':False,'reason':'independent-paper-report-unavailable'}
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['confirmedScenarioShadow'] = __import__('confirmed_scenario_shadow').report(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['confirmedScenarioShadow'] = {'status':'unavailable','realOrders':False}
+    try:
+        with conn.transaction():
             conn.execute("SET LOCAL statement_timeout='700ms'")
             result['entryOpportunityStudy'] = __import__('entry_opportunity_study').report(conn)
     except Exception:
@@ -1867,7 +1921,8 @@ def simulation_evidence_snapshot(simulation, comparison=None):
                     'sampledDistinctClocks','totalDistinctClocks','truncated',
                     'scope','note','reason',
                     counts=shape('nearby15mAnalysis','readyFresh15mAnalysis',
-                                 'no15mAnalysisInWindow','outsideRetention','queryUnavailable'),
+                                 'no15mAnalysisInWindow','outsideRetention','queryUnavailable',
+                                 'candidateLimitReached'),
                     items=[shape('eventAt','state','analysisAt','timeRelation',
                                  'deltaSeconds','ready','priceFresh',
                                  'sourceAgeAtAnalysisSeconds')])),
@@ -2128,7 +2183,7 @@ DIAGNOSTIC_FOCUS = ('overview', 'simulation', 'trades', 'signals',
                     'storage')
 _FOCUS_AREAS = {
     'storage': ('storageBrief',),
-    'simulation': ('modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
+    'simulation': ('confirmedScenarioShadow', 'independentIntradayPaper', 'modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
                    'comparisonHealth', 'entryBlockEvidence', 'background', 'collection',
                    'gapEvidence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'sources': ('signalFreshness', 'market', 'sourceReliability', 'collection', 'background', 'analysis'),

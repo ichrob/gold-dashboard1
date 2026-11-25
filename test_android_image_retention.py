@@ -25,8 +25,25 @@ class ImageRetentionUnitTests(unittest.TestCase):
         self.assertIn("'48 hours'",sql)
         self.assertIn("LIMIT %s",sql)
         # Check only the executable SQL, not the explanatory docstring.
-        db_sql=sql.split('rows=conn.execute(',1)[1].split(').fetchall()',1)[0]
+        db_sql=sql.split('matched = conn.execute(',1)[1].split(').fetchall()',1)[0]
         self.assertNotIn("VACUUM",db_sql.upper())
+
+    def test_empty_metadata_window_never_reads_pngs_and_restarts_scan(self):
+        from unittest.mock import MagicMock
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.execute.return_value.fetchone.return_value = ('bob_android_list_images',)
+        conn.execute.return_value.fetchall.return_value = []
+        cursor = retention.SweepCursor()
+        cursor.after = ('previous-original', 'previous-replacement')
+        result = retention.sweep_once(lambda: conn, cursor)
+        self.assertEqual(conn.execute.call_count, 2)
+        query, params = conn.execute.call_args.args
+        self.assertNotIn('payload', query.lower())
+        self.assertNotIn('delete', query.lower())
+        self.assertEqual(params, ('previous-original', 'previous-replacement', 8))
+        self.assertEqual((result['checkedPairs'], result['removed']), (0, 0))
+        self.assertIsNone(cursor.after)
 
     def test_absent_image_table_has_no_mutation(self):
         class Query:
@@ -137,6 +154,23 @@ class ImageRetentionPostgresTests(unittest.TestCase):
                     active,active_success,preserved,pointer,pointer_success,
                     unique,unique_success]:
             self.assertIn(bid,remain)
+
+    def test_cursor_passes_unmatched_pairs_before_later_duplicate(self):
+        from unittest.mock import patch
+        self.now = self.now.replace(hour=12)
+        # Deterministic primary key order: ten unmatched originals, one match.
+        with patch.object(uuid, 'uuid4', side_effect=[uuid.UUID(int=n) for n in range(1, 13)]):
+            unmatched = [self.add('a', 72, 'read-failed', image_marker='other') for _ in range(10)]
+            duplicate = self.add('a', 72, 'read-failed')
+            self.add('a', 71, 'synced', parsed=True)
+        cursor = retention.SweepCursor()
+        first = retention.sweep_once(self.connect, cursor)
+        self.assertEqual((first['checkedPairs'], first['removed']), (8, 0))
+        second = retention.sweep_once(self.connect, cursor)
+        self.assertEqual((second['checkedPairs'], second['removed']), (3, 1))
+        self.assertIsNone(cursor.after)
+        self.assertTrue(set(unmatched) <= self.remaining())
+        self.assertNotIn(duplicate, self.remaining())
 
     def test_expiry_is_bounded_to_eight_per_run(self):
         # Build a same-day original and a verified, later one (different dates

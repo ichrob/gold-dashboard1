@@ -42,6 +42,40 @@ class ReliabilityTests(unittest.TestCase):
             self.assertEqual(server.retain_technical_history('1m',[]),c.validated('biquote/1m',rows))
             self.assertEqual(c.classify(server.retain_technical_history('1m',[]),'1m',time.time()),'stale')
             self.assertEqual(technical_candles._cache['1m'][0],0)
+    def test_racing_live_window_keeps_original_prefix_and_current_corrections(self):
+        import technical_candles
+        for source in ('biquote', 'xaus'):
+            with self.subTest(source=source):
+                key = source + '/4h'
+                original = candle_series(229, step=4 * 3600000)
+                for bar in original:
+                    bar['source'] = c.SOURCES[source]
+                saved = original[:-1]
+                current = copy.deepcopy(original[-180:])
+                del current[-8]  # A missing clock inside the new response stays missing.
+                current[-2]['high'] += 7
+                def request(action, payload):
+                    return {'rows': saved if payload['key'] == key else []}
+                with patch.object(c, 'request', side_effect=request), \
+                     patch.dict(technical_candles._cache, {}, clear=True):
+                    c.observe(source, '4h', current)
+                    if source == 'biquote':
+                        technical_candles._cache['4h'] = (123, current)
+                    else:
+                        server._ema_backfill_series['4h'] = current
+                    c.restore(server)
+                    actual = (technical_candles._cache['4h'][1] if source == 'biquote'
+                              else server._ema_backfill_series['4h'])
+                    self.assertEqual(len(actual), 228)
+                    self.assertEqual(actual[-2]['high'], current[-2]['high'])
+                    self.assertEqual(actual[-1]['openTime'], current[-1]['openTime'])
+                    self.assertEqual(c._ROWS[key], c.validated(key, actual))
+                    self.assertEqual(len(server.retain_technical_history('4h', [])), 228)
+                    if source == 'biquote':
+                        self.assertEqual(technical_candles._cache['4h'][0], 123)
+                    actual[-1]['close'] += 1
+                    self.assertNotEqual(actual[-1]['close'], c._ROWS[key][-1]['close'])
+
     def test_standby_warms_while_primary_is_healthy(self):
         rows=self.rows()
         for b in rows:b['source']=c.SOURCES['xaus']
