@@ -40,6 +40,13 @@ PANEL = r'''
 function mount(){
  const panel=document.getElementById('bobSnapTrade'),target=document.getElementById('bob-view-degiro');if(!panel||!target)return;
  target.prepend(panel);
+ function openPortfolio(){
+  if(window.location.hash!=='#bob-depot-orders')return;
+  const tab=document.querySelector('#bob-view-more [data-view="degiro"]')||document.querySelector('[data-view="degiro"]');
+  if(tab){tab.click();panel.scrollIntoView({block:'start'});}
+ }
+ window.addEventListener('hashchange',openPortfolio);
+ if(document.readyState==='complete')openPortfolio();else window.addEventListener('load',openPortfolio,{once:true});
  const status=document.getElementById('snapStatus'),clock=document.getElementById('snapClock'),list=document.getElementById('snapHoldings');
  const client=document.getElementById('snapClient'),key=document.getElementById('snapKey'),free=document.getElementById('snapFree');
  const save=document.getElementById('snapSave'),check=document.getElementById('snapCheck'),remove=document.getElementById('snapRemove');
