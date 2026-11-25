@@ -1,26 +1,69 @@
 name: Bob live smoke test
 
 on:
-  push:
-    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/bob-live-smoke.yml'
+  workflow_run:
+    workflows: ['Bob CI']
+    types: [completed]
   workflow_dispatch:
 
 jobs:
   live-smoke:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
-      - name: Wait for Render auto-deploy
-        if: github.event_name == 'push'
-        run: sleep 90
+      - name: Wait for exact Render build and healthy background
+        if: github.event_name == 'workflow_run'
+        env:
+          EXPECTED_BUILD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          health_url="https://bob-private-scanner.onrender.com/health"
+          for attempt in $(seq 1 20); do
+            code="$(curl --silent --show-error --max-time 30 -o /tmp/health.json -w '%{http_code}' "$health_url" || true)"
+            if [ "$code" = "200" ]; then
+              read -r status ready build < <(
+                python - <<'PY'
+          import json
+          with open("/tmp/health.json", encoding="utf-8") as handle:
+              value = json.load(handle)
+          print(value.get("status", "-"), str(value.get("ready", False)).lower(), value.get("build", "-"))
+          PY
+              )
+              if [ "$status" = "ok" ] && [ "$ready" = "true" ] && [ "$build" = "$EXPECTED_BUILD" ]; then
+                echo "Bob exact deployed build is ready: $build"
+                exit 0
+              fi
+              echo "::notice::Bob health attempt=$attempt status=$status ready=$ready build=$build expected=$EXPECTED_BUILD"
+            else
+              echo "::notice::Bob health attempt=$attempt returned HTTP $code"
+            fi
+            if [ "$attempt" -lt 20 ]; then
+              sleep 30
+            fi
+          done
+          echo "::error::Bob exact deployed build did not become ready within the bounded rollout window"
+          test -f /tmp/health.json && cat /tmp/health.json
+          exit 1
 
       - name: Check Bob health
+        if: github.event_name != 'workflow_run'
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --max-time 30 https://bob-private-scanner.onrender.com/health | tee /tmp/health.json
-          grep -q '"status":"ok"' /tmp/health.json
+          python - <<'PY'
+          import json
+          with open("/tmp/health.json", encoding="utf-8") as handle:
+              value = json.load(handle)
+          if value.get("status") != "ok" or value.get("ready") is not True:
+              raise SystemExit("Bob health is not ready")
+          PY
 
       - name: Check protected Bob live API
         run: |
@@ -52,10 +95,20 @@ jobs:
           done
           test "$ok" = "1" || { echo "::error::Bob manual comparison module is not served as verified JavaScript"; exit 1; }
           # Bob's full HTML shell is deliberately protected. Without Bob login,
-          # a 303 redirect to /login is correct. Never bypass the guard in smoke.
-          code="$(curl --silent --show-error --max-time 25 -o /tmp/bob-shell-redirect -D /tmp/bob-shell.headers -w '%{http_code}' "$shell" || true)"
-          test "$code" = "303" || { echo "::error::Bob shell authentication redirect changed"; exit 1; }
-          grep -Eiq '^Location: /login' /tmp/bob-shell.headers
+          # a 303 redirect to /login is correct. Retry the exact protected
+          # response during bounded rollout/recovery overlap, but never accept
+          # a different status or location.
+          shell_ok=0
+          for n in 1 2 3 4; do
+            code="$(curl --silent --show-error --max-time 25 -o /tmp/bob-shell-redirect -D /tmp/bob-shell.headers -w '%{http_code}' "$shell" || true)"
+            if [ "$code" = "303" ] && grep -Eiq '^Location: /login' /tmp/bob-shell.headers; then
+              shell_ok=1
+              break
+            fi
+            echo "::notice::Bob shell attempt=$n returned status=${code:-curl-error}; expected 303 /login"
+            sleep 10
+          done
+          test "$shell_ok" = "1" || { echo "::error::Bob shell authentication redirect changed after bounded retries"; exit 1; }
           echo "Bob manual comparison JavaScript HTTP 200 and protected shell HTTP 303 verified; no broker activity"
 
       # Render/GitHub auto-deploy verification commit.

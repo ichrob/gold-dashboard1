@@ -166,6 +166,19 @@ class TwelveResearchTests(unittest.TestCase):
                 self.assertFalse(td.reserve_credit(db,NOW))
             self.assertEqual(db.execute('SELECT COUNT(*) FROM td_credit_ledger').fetchone()[0],td.MINUTE_BUDGET)
 
+    def test_both_manual_clients_share_weighted_credit_history(self):
+        import twelve_data_basic_manual_research as basic
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript(basic.SCHEMA)
+            self.assertTrue(basic.reserve(db, 'earliest', NOW // 1000))
+            with db:
+                self.assertTrue(td.reserve_credit(db, NOW))
+            self.assertFalse(basic.reserve(db, 'bars', NOW // 1000))
+            with db:
+                for _ in range(td.MINUTE_BUDGET - 3):
+                    self.assertTrue(td.reserve_credit(db, NOW))
+                self.assertFalse(td.reserve_credit(db, NOW))
+
     def test_gap_does_not_authorize_backfill(self):
         rows=[{'openTime':START,'interval':'5min'},
               {'openTime':START+3*STEP,'interval':'5min'}]

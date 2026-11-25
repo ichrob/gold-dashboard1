@@ -53,10 +53,10 @@ def private_archive(path):
         return False
 
 
-def readiness(env=None):
+def readiness(env=None, *, symbol=SYMBOL, interval=INTERVAL):
     """No API call and no database writes. Do not include key or archive path."""
     env = os.environ if env is None else env
-    p = manual_preflight(SYMBOL, INTERVAL, env)
+    p = manual_preflight(symbol, interval, env)
     blockers = [b for b in p['blockers'] if b != 'PERSISTENT_LEDGER_AND_RETENTION_UNVERIFIED']
     blockers += [name for name in RELEASE_GATES if env.get(name) != '1']
     if not private_archive(env.get('BOB_TWELVE_RESEARCH_ARCHIVE', '')):

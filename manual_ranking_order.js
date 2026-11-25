@@ -23,6 +23,76 @@ function readChfFx(spots,now=Date.now(),currency='EUR'){
  return {available:true,rate:Number(chf.rate)/Number(eur.rate),
    note:'EUR/CHF aus USD/CHF ÷ USD/EUR; FX-Quellenzeit '+seenAt(chf.fetchedAt)+' / '+seenAt(eur.fetchedAt)};
 }
+// Versioned official CH tariff, checked 2026-11-13. No account/profile inference
+// from residence, issuer, ISIN or quote provider. This is a planning reserve,
+// never an actual broker charge or execution permission.
+function resolveFees({config={},report,isin,spots,now=Date.now()}={}){
+ return feeReserve({config,report,isin,spots,now});
+}
+// Only automaticFeeScenarios supplies a hypothetical tariff route. It is
+// never written into the observation or returned as a confirmed venue.
+function feeReserve({config={},report,isin,spots,now=Date.now()}={},assumedRoute=null){
+ const source='https://www.degiro.ch/data/pdf/ch-de/DE-CH_Preis_und_Leistungsverzeichnis.pdf';
+ const base={source,tariffDate:'2026-01-01',checkedAt:'2026-11-13',estimated:true,
+  rankingPenalty:false,realOrders:false};
+ const fail=reason=>({...base,available:false,feesCHF:null,reason});
+ if(nonnegative(config.feesCHF))return {available:true,feesCHF:config.feesCHF,
+  estimated:false,source:'Nutzereingabe',reason:'Manuell angegebene Gesamtgebühren'};
+ if(config.feesCHF!==null&&config.feesCHF!==undefined)return fail('Ungültige manuelle Gebührenangabe');
+ if(config.feeProfile!=='CH_STANDARD')return fail('Gebühren: Schweizer Standardtarif (Basic/Active/Trader) noch nicht bestätigt.');
+ if(!Number.isFinite(now)||now<Date.parse('2026-11-13T00:00:00Z')||now>=Date.parse('2026-12-13T00:00:00Z'))
+  return fail('Gebührentarif muss anhand des offiziellen Preisverzeichnisses erneut geprüft werden.');
+ const imported=importHandsetReport(report,isin,now);
+ if(!imported.available)return fail('Gebühren: zugeordneter Produkt-Lesebeleg fehlt oder ist ungültig.');
+ const venue=String(imported.values?.venue||'').trim().toUpperCase().replace(/\s+/g,' ');
+ // Exact route names only; Société Générale as issuer alone proves no venue.
+ const routes={ 'SG OTC':.5,'OTC SOCIÉTÉ GÉNÉRALE':.5,'OTC SOCIETE GENERALE':.5,
+  'SOCIETE GENERALE OTC':.5,'SOCIÉTÉ GÉNÉRALE OTC':.5,
+  'OTC BNP PARIBAS':.5,'BNP PARIBAS OTC':.5,'BNP OTC':.5,'ZERTIFIKATE-BÖRSE FRANKFURT':3,
+  'EURONEXT ACCESS PARIS':3 };
+ const hypothetical=!venue&&['OTC','EXCHANGE'].includes(assumedRoute);
+ if(!hypothetical&&!Object.prototype.hasOwnProperty.call(routes,venue))return fail('Gebühren: kein eindeutig unterstützter DEGIRO-Handelsplatz ('+(venue||'fehlt')+').');
+ const fx=readChfFx(spots,now,'EUR');
+ if(!fx.available)return fail('Gebühren in EUR: '+fx.reason);
+ const currency=imported.values.currency;
+ if(!['AUTO_CHF','NO_CONVERSION'].includes(config.fxMode))return fail('Gebühren: Währungswechsel-Einstellung noch nicht bestätigt.');
+ if(!positive(config.budgetCHF))return fail('Gebühren: Einsatzvorgabe fehlt.');
+ const perSide=hypothetical?(assumedRoute==='OTC'?.5:3):routes[venue];
+ const commissionCHF=2*perSide*fx.rate;
+ // Reserve both legs at the whole capital limit. Valid for the loss-stop
+// scenario, not a promise for arbitrary profitable exits or future FX rates.
+ const fxReserveCHF=config.fxMode==='AUTO_CHF'&&currency!=='CHF'?config.budgetCHF*.005:0;
+ const feesCHF=Math.ceil((commissionCHF+fxReserveCHF)*100-1e-9)/100;
+ return {...base,available:true,feesCHF,venue:hypothetical?null:venue,
+  ...(hypothetical?{venueAssumption:assumedRoute,conditional:true,venueConfirmed:false,
+   researchOnly:true,copyAllowed:false}:{}),commissionCHF,fxReserveCHF,fxBasis:fx.note,
+  reason:'Automatische Tarifreserve für Kauf und Stopp-Verkauf; '+
+   'inkl. Bearbeitung'+(fxReserveCHF?' und AutoFX-Reserve':'')+
+   '. Keine Abrechnung; mögliche Steuern und jährliche Börsenanbindung separat. Spread nicht als Gebühr doppelt gezählt.'};
+}
+// Unknown account settings may produce transparent what-if scenarios, never
+// a confirmed setting, an execution template or an update to the user's config.
+function automaticFeeScenarios(input={}){
+ const config=input.config||{};
+ if(config.feesCHF!==null&&config.feesCHF!==undefined)return [];
+ const unknown=x=>x===undefined||x==='unknown';
+ if(!unknown(config.feeProfile)&&config.feeProfile!=='CH_STANDARD')return [];
+ if(!unknown(config.fxMode)&&!['AUTO_CHF','NO_CONVERSION'].includes(config.fxMode))return [];
+ const imported=importHandsetReport(input.report,input.isin,input.now);
+ const missingVenue=imported.available&&!String(imported.values?.venue||'').trim();
+ if(!unknown(config.feeProfile)&&!unknown(config.fxMode)&&!missingVenue)return [];
+ const modes=unknown(config.fxMode)?['NO_CONVERSION','AUTO_CHF']:[config.fxMode];
+ const routeScenarios=missingVenue?['OTC','EXCHANGE']:[null];
+ return modes.flatMap(fxMode=>routeScenarios.map(assumedRoute=>{
+  const assumptions=[unknown(config.feeProfile)&&'Schweizer Standardtarif angenommen',
+   unknown(config.fxMode)&&(fxMode==='AUTO_CHF'?'CHF-Konto mit AutoFX angenommen':'Vorhandenes Währungsguthaben ohne Wechsel angenommen'),
+   assumedRoute&&(assumedRoute==='OTC'?'SG-/BNP-OTC-Tarif angenommen; Handelsplatz unbestätigt':
+    'Tarif Frankfurt/Euronext Access Paris angenommen; Handelsplatz unbestätigt')].filter(Boolean);
+  const fee=feeReserve({...input,config:{...config,feeProfile:'CH_STANDARD',fxMode}},assumedRoute);
+  return {...fee,fxMode,assumptions,conditional:true,settingsConfirmed:false,copyAllowed:false,
+   note:'Bedingte Vergleichsrechnung; keine Bestätigung von Kontoeinstellung oder Handelsplatz. Andere Handelsplätze, manueller Währungswechsel und andere Tarife sind nicht abgedeckt.'};
+ }));
+}
 // Immutable priority: verified current native issuer -> current dated backup
 // observation -> strictly validated product model. Never prefer newer backup
 // over a still-valid original. No retrieval time can renew an old quote.
@@ -55,7 +125,7 @@ function evaluate({candidate,product,quote,stopPlan,fx,budgetCHF,riskCHF,feesCHF
  const item={isin:String(candidate?.isin||''),direction,available:false,entry:null,bid:null,stop:null,
   quantity:null,currency:null,totalCHF:null,investedCHF:null,lossCHF:null,reason:'',
   source:null,quoteAt:null,fxNote:'',priceKind:null,sourceTier:null,sourceLabel:'',copyAllowed:false,warning:'Richtwerte, keine ausführbaren DEGIRO-Kurse'};
- const block=reason=>({...item,reason});
+ const block=(reason,reasonCode=null)=>({...item,reason,reasonCode});
  if(!candidate||!validSide(direction)||candidate.direction!==direction||
     product?.isin!==item.isin||product.productDirection!==direction||
     product.isinConfirmed!==true)return block('Richtung und ISIN müssen zum geprüften Ranking passen.');
@@ -74,6 +144,8 @@ function evaluate({candidate,product,quote,stopPlan,fx,budgetCHF,riskCHF,feesCHF
   item.sourceTier===2?'2 · Ersatzquelle / Beobachtung':'3 · Berechneter Modellwert';
  // No calculated or chart-derived number may be copied as a ready order field.
  item.copyAllowed=quote.kind!=='calculated'&&quote.chart!==true;
+ if(stopPlan?.available===false&&stopPlan.reason)
+  return block(stopPlan.reason,'MODEL_STOP_UNAVAILABLE');
  if(!stopPlan?.available||stopPlan.currency!==quote.currency||
     !positive(Number(stopPlan.stop))||!(Number(stopPlan.stop)<item.entry)||
     !fresh(stopPlan.referenceAt,now,MAX_QUOTE_AGE)||
@@ -82,8 +154,9 @@ function evaluate({candidate,product,quote,stopPlan,fx,budgetCHF,riskCHF,feesCHF
  item.stop=Number(stopPlan.stop);
  if(!fx?.available||!positive(fx.rate))return block(fx?.reason||'Aktuelle Währungsumrechnung fehlt.');
  item.fxNote=fx.note||'';
- if(!positive(budgetCHF)||!positive(riskCHF)||!nonnegative(feesCHF))
-  return block('Maximales Kapital, Verlustrisiko und Gebühren (auch 0 explizit) in CHF eintragen.');
+ if(!positive(budgetCHF))return block('Maximalen Einsatz in CHF eintragen.','CHF_BUDGET_MISSING');
+ if(!positive(riskCHF))return block('Maximalen Verlust bis Stopp in CHF eintragen.','CHF_RISK_MISSING');
+ if(!nonnegative(feesCHF))return block('Gebühren in CHF fehlen; automatische Tarifprüfung oder belegte Gebühren erforderlich.','CHF_FEES_MISSING');
  const costPerUnit=item.entry*fx.rate,lossPerUnit=(item.entry-item.stop)*fx.rate;
  if(!positive(costPerUnit)||!positive(lossPerUnit)||budgetCHF<=feesCHF||riskCHF<=feesCHF)
   return block('Kapital oder Risikobudget reicht nach Gebühren nicht aus.');
@@ -275,6 +348,8 @@ function compareHandsetModel({report,candidate,product,preliminary,fx,
     product.quote?.sourceDisabled===true||product.quote?.metadata?.tradingHalted===true||
     product.quote?.metadata?.status!==undefined&&product.quote.metadata.status!==1)
   return fail('Produktidentität, Richtung oder Produktstatus nicht gültig.');
+ if(preliminary?.available===false&&preliminary.isin===candidate.isin)
+  return fail(preliminary.reason||'Aktueller unabhängiger Modellplan fehlt.');
  if(!preliminary?.available||preliminary.isin!==candidate.isin||
     !fresh(preliminary.quoteAt,now,MAX_QUOTE_AGE)||
     !positive(preliminary.entry)||!positive(preliminary.stop))
@@ -311,14 +386,16 @@ function handsetRunSummary(report,comparisons,now=Date.now()){
   return 'Handy-Abschluss: aktueller Prüfbericht fehlt.';
  const items=Array.isArray(report.items)?report.items:[];
  const active=items.filter(x=>!['terminated','excluded-factor'].includes(x.state));
- const complete=active.filter(x=>x.handsetObservation?.code==='COMPLETE').length;
- const partial=active.filter(x=>x.handsetObservation?.code==='PARTIAL').length;
+ const readCode=x=>x.handsetObservation?.latestReadReceipt?.code||x.handsetObservation?.code;
+ const complete=active.filter(x=>readCode(x)==='COMPLETE').length;
+ const partial=active.filter(x=>readCode(x)==='PARTIAL').length;
+ const unfinished=active.filter(x=>x.handsetObservation&&!['COMPLETE','PARTIAL'].includes(readCode(x))).length;
  const ended=items.filter(x=>x.state==='terminated').length;
  const excluded=items.filter(x=>x.state==='excluded-factor').length;
  const results=Array.isArray(comparisons)?comparisons:[];
  const ready=results.filter(x=>x.available).length;
  const reasons=[...new Set(results.filter(x=>!x.available).map(x=>x.reason))];
- return 'Handy-Abschluss: '+complete+' vollständig · '+partial+' teilweise · '+ended+' beendet · '+excluded+
+ return 'Handy-Abschluss: '+complete+' vollständig · '+partial+' teilweise · '+unfinished+' nicht abgeschlossen · '+ended+' beendet · '+excluded+
   ' Faktor ausgeschlossen. '+ready+' von '+results.length+' ausgewählten Modellvergleichen berechenbar.'+
   (reasons.length?' Offen: '+reasons.join(' '):'')+
   ' Gespeicherte Serverbelege; keine Ausführungsbestätigung.';
@@ -336,7 +413,95 @@ function handsetModelText(result){
 const emptyBroker=isin=>({isin:isin||'',currency:'',bid:'',ask:'',quoteAt:'',venue:'',
  buyingPowerCHF:'',fxRateCHF:'',fxAt:'',tickSize:'',lotSize:'',orderType:'',
  orderDuration:'',confirmedByUser:false,edited:false,handsetFingerprint:null});
-const session={budgetCHF:'',riskCHF:'',feesCHF:'',last:null,broker:emptyBroker('')};
+const session={budgetCHF:'',riskCHF:'',feesCHF:'',feeProfile:'unknown',fxMode:'unknown',last:null,broker:emptyBroker('')};
+const planningState={loaded:false,revision:null,lastRead:0,busy:false,editVersion:0,dirty:false};
+async function planningRequest(body){
+ const response=await fetch('/api/degiro/android-observations',{method:'POST',credentials:'same-origin',
+  headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const data=await response.json();
+ if(!response.ok||!data.ok)throw Error(data.error||'Planungsvorgaben konnten nicht verarbeitet werden');
+ return data;
+}
+function showServerPlanning(panel,data){
+ const result=data.result,box=panel.querySelector('[data-server-handset-plans]');
+ if(!result){box.textContent='Serververgleich: wartet auf den nächsten Hintergrundlauf mit Produkt- und Marktdaten.';return;}
+ const sameList=result.listUploadedAt===root.BobProductAuditReport?.listUploadedAt;
+ if(!data.resultFresh||!sameList){box.textContent='Serververgleich veraltet oder für eine andere Produktliste. Neue Berechnung wird im Hintergrund geprüft.';return;}
+ box.textContent='Serververgleich · '+result.available+' von '+result.items.length+' berechenbar · '+
+  (result.conditionalAvailable||0)+' mit bedingter Vergleichsrechnung · '+
+  result.items.filter(x=>x.planState==='model-only-reference').length+' zusätzliche Modell-Stopp-/Zielreferenzen · '+
+  new Date(result.calculatedAt).toLocaleTimeString('de-CH',{timeZone:'Europe/Zurich'})+' Zürich\n'+
+  result.items.map(x=>x.isin+' · '+(x.feeAssessment?.available?'Gebühren '+fmt(x.feeAssessment.feesCHF)+' CHF ('+(x.feeAssessment.estimated?'Tarifreserve':'manuell')+') · ':'')+(x.available?
+   x.quantity+' Stück · '+fmt(x.totalCHF)+' CHF inkl. Gebühren · Modellstopp '+fmt(x.stop,4)+' '+x.currency+
+   (Number.isFinite(x.modelTarget)&&x.modelTarget>0?' · Modellziel '+fmt(x.modelTarget,4)+' '+x.currency:'')+
+   ' · Modellrisiko '+fmt(x.lossCHF)+' CHF ('+fmt(x.riskUsagePct,1)+' %)':
+   (Number.isFinite(x.modelStop)?
+     (x.planState==='model-only-reference'?'Nur gerechnet – kein Handelskurs · ':'')+
+     (Number.isFinite(x.modelEntry)?'Modelleinstand '+fmt(x.modelEntry,4)+' · ':'')+
+     'Referenzstopp '+fmt(x.modelStop,4)+(Number.isFinite(x.modelTarget)?' · Referenzziel '+fmt(x.modelTarget,4):'')+
+     ' '+(x.modelCurrency||x.currency||'Währung offen')+' · ': 'Referenzstopp/-ziel nicht berechenbar · ')+
+     (x.modelWarning||'')+' · '+(x.reasons||[]).join(' · '))+
+   (x.goldReference?.state==='available'?
+     '\n  GOLD-Referenz (USD/oz, kein Produktkurs) · Einstieg '+
+     fmt(x.goldReference.entry,2)+' · Stopp '+fmt(x.goldReference.stop,2)+
+     ' · Ziel '+fmt(x.goldReference.target,2)+
+     (x.goldReference.entrySuitable?'':' · Zielhindernis – Einstieg gesperrt')+
+     ' · Originalzeit '+(x.goldReference.sourceAt||'unbekannt')+
+     ' · keine Kauf- oder Produktpreisfreigabe':'')+
+   (x.automaticScenarios||[]).map(s=>'\n  Bedingte Rechnung · '+s.assumptions.join('; ')+' · '+
+    (s.feeAssessment.available?'Gebührenreserve '+fmt(s.feeAssessment.feesCHF)+' CHF · ':'')+
+    (s.available?s.quantity+' Stück · '+fmt(s.totalCHF)+' CHF inkl. Gebühren · Modellstopp '+fmt(s.stop,4)+' '+s.currency+
+     (Number.isFinite(x.modelTarget)&&x.modelTarget>0?' · Modellziel '+fmt(x.modelTarget,4)+' '+s.currency:'')+
+     ' · Modellrisiko '+fmt(s.lossCHF)+' CHF'+(Number.isFinite(s.riskUsagePct)?' ('+fmt(s.riskUsagePct,1)+' % des Risikobudgets)':''):s.reason)+
+    ' · keine bestätigte Kontoeinstellung'+(s.entryWarning?' · '+s.entryWarning:'')).join('')+
+   (x.entryWarning?'\n  '+x.entryWarning:'')).join('\n')+
+  (result.accountEvidenceConditional?'\nDEGIRO-Basic/AutoFX nur als datierte Simulationsannahme; kein Beleg derselben Brokeridentität, konkreter Ordergebühren oder ausführbarer Kurse.':'')+
+  '\nGespeicherte DEGIRO-Anzeige mit aktuellem unabhängigen Modellplan; keine zeitgleiche Kurs- oder Ausführungsbestätigung.';
+}
+async function loadPlanning(panel,replace=false){
+ if(planningState.busy||(!replace&&Date.now()-planningState.lastRead<30000))return;
+ planningState.busy=true;planningState.lastRead=Date.now();
+ const version=planningState.editVersion,status=panel.querySelector('[data-planning-status]');
+ try{
+  const data=await planningRequest({action:'plan-read'});
+  if(planningState.revision===null)planningState.revision=data.revision;
+  if(version===planningState.editVersion&&(replace||!planningState.dirty)){
+   planningState.revision=data.revision;
+   if(data.config&&(!planningState.loaded||replace))for(const key of ['budgetCHF','riskCHF','feesCHF','feeProfile','fxMode']){
+    session[key]=data.config[key]==null?(['feeProfile','fxMode'].includes(key)?'unknown':''):String(data.config[key]);
+    panel.querySelector('#'+({budgetCHF:'bobManualBudget',riskCHF:'bobManualRisk',feesCHF:'bobManualFees',feeProfile:'bobFeeProfile',fxMode:'bobFeeFx'})[key]).value=session[key];
+   }
+   if(replace)planningState.dirty=false;
+  }
+  planningState.loaded=true;
+  status.textContent=(data.config?'CHF-Vorgaben serverseitig gespeichert. Änderungen erst mit „Speichern“ übernehmen.':'Noch keine CHF-Vorgaben gespeichert. Keine Beträge vorbelegt.')+
+   (data.accountEvidenceConditional?' Basic/AutoFX nur für bedingte Modellrechnungen verwendet. Eine reale Ordergebühr ist damit nicht bestätigt.':'');
+  showServerPlanning(panel,data);
+ }catch(e){status.textContent=e.message;}
+ finally{planningState.busy=false;}
+}
+async function savePlanning(panel){
+ const status=panel.querySelector('[data-planning-status]');
+ if(planningState.busy)return;
+ if(planningState.revision===null){status.textContent='Gespeicherten Stand zuerst laden; deine Eingaben bleiben erhalten.';return;}
+ const config=Object.fromEntries(['budgetCHF','riskCHF','feesCHF'].map(k=>[k,parseAmount(session[k])]));
+ if(session.feesCHF.trim()==='')config.feesCHF=null;
+ config.feeProfile=session.feeProfile;config.fxMode=session.fxMode;
+ config.trailAtr=Number(document.getElementById('trailAtr')?.value||1.5);
+ config.minRR=Number(document.getElementById('minRR')?.value||2);
+ if(!['budgetCHF','riskCHF','trailAtr','minRR'].every(k=>Number.isFinite(config[k]))||
+    (config.feesCHF!==null&&!Number.isFinite(config.feesCHF))){status.textContent='Kapital und Risiko eingeben. Gebühren leer lassen für automatische Ermittlung.';return;}
+ const version=planningState.editVersion;planningState.busy=true;
+ try{
+  const data=await planningRequest({action:'plan-save',expectedRevision:planningState.revision,config});
+  planningState.revision=data.revision;
+  if(version===planningState.editVersion)planningState.dirty=false;
+  status.textContent='CHF-Vorgaben und aktuelle Stopp-Parameter dauerhaft gespeichert. '+
+   (config.feesCHF===null?'Bob ermittelt Gebühren je Produkt; fehlende Tarifdaten werden angezeigt. ':'')+'Hintergrundberechnung folgt; keine Order.';
+  showServerPlanning(panel,data);
+ }catch(e){status.textContent=e.message;}
+ finally{planningState.busy=false;planningState.lastRead=0;}
+}
 function ensurePanel(){
  if(typeof document==='undefined')return null;
  const anchor=document.getElementById('dgTop3Out');
@@ -347,13 +512,25 @@ function ensurePanel(){
  panel.id='bobManualTop3';
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
- panel.innerHTML='<h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
+ panel.innerHTML='<h3>Stückzahl für dein EUR-Budget</h3>'+
+   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><button type="button" data-preview-refresh>Go · Budgetlauf starten</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p><button type="button" data-copy-quantity hidden>Stückzahl kopieren</button><p data-copy-feedback role="status"></p></section><details><summary>Separater Formulartest mit 1 Stück</summary><button type="button" data-preview-practice disabled>Ordervorschau mit 1 Stück testen</button></details>'+
+  '<section><button type="button" data-long-practice>Nur Eingabe üben · ohne Vorschauklick</button>'+
+  '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
+  '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
   '<p class="small">Bob verwendet exakt die bestehende LONG-/SHORT-Auswahl. Kein GO, keine Order und kein Klick auf DEGIRO. Aktualisierung mit Bobs bestehender Marktprüfung (im Handelsfenster etwa 30 Sek.); Quellenzeiten bestimmen die Gültigkeit, nicht das Neuladen der Anzeige.</p>'+
   '<div class="grid">'+
    '<div><label for="bobManualBudget">Maximaler Einsatz (CHF)</label><input id="bobManualBudget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="selbst festlegen"></div>'+
    '<div><label for="bobManualRisk">Maximaler Verlust bis Stopp (CHF)</label><input id="bobManualRisk" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="selbst festlegen"></div>'+
-   '<div><label for="bobManualFees">Kauf- und Verkaufsgebühren gesamt (CHF)</label><input id="bobManualFees" type="number" min="0" step="0.01" inputmode="decimal" placeholder="nachgewiesen; 0 ausdrücklich"></div>'+
+   '<div><label for="bobManualFees">Gebühren (CHF) · nur manuelle Korrektur</label><input id="bobManualFees" type="number" min="0" step="0.01" inputmode="decimal" placeholder="leer = automatisch je Produkt"></div>'+
+   '<div><label for="bobFeeProfile">Dein DEGIRO-Preisverzeichnis</label><select id="bobFeeProfile"><option value="unknown">Noch nicht bestätigt</option><option value="CH_STANDARD">Schweiz · Basic / Active / Trader</option></select></div>'+
+   '<div><label for="bobFeeFx">Währungswechsel für diese Planung</label><select id="bobFeeFx"><option value="unknown">Noch nicht bestätigt</option><option value="AUTO_CHF">CHF-Konto mit AutoFX</option><option value="NO_CONVERSION">Kein Wechsel: vorhandenes Währungsguthaben</option></select></div>'+
   '</div>'+
+  '<p class="small">Bob übernimmt belegte Produkt- und Marktdaten automatisch. Ohne bestätigte Tarif-/Wechseleinstellung zeigt der Hintergrundvergleich bedingte Rechnungen mit und ohne AutoFX; keine Einstellung wird dabei als bestätigt gespeichert. Andere Tarife, manuelle Wechsel und fehlende Kurs-/Stoppnachweise werden nicht erfunden. Einsatz und Verlustgrenze bleiben gespeichert.</p>'+
+  '<p class="small"><a href="https://www.degiro.ch/data/pdf/ch-de/DE-CH_Preis_und_Leistungsverzeichnis.pdf" target="_blank" rel="noopener">Offizieller CH-Tarif</a> · geprüft 13.11.2026. Reserve für Kauf und Stopp-Verkauf; mögliche Steuern und jährliche Börsenanbindung separat. Keine bestätigte Broker-Abrechnung.</p>'+
+  '<button type="button" data-planning-save>CHF-Vorgaben für Hintergrundvergleich speichern</button> '+
+  '<button type="button" data-planning-load>Gespeicherte Vorgaben laden</button>'+
+  '<p data-planning-status class="small" role="status"></p>'+
+  '<div data-server-handset-plans class="small" style="white-space:pre-line"></div>'+
   '<div data-manual-top3-status class="small" role="status"></div>'+
   '<div data-handset-run-summary class="small" role="status"></div>'+
   '<div data-manual-top3-rows></div>'+
@@ -382,11 +559,28 @@ function ensurePanel(){
   '<p class="small">Ein Nutzer-Abgleich ist keine Broker-API-Prüfung und keine Orderannahme. Der Stopp bleibt ein Gold-basiertes <b>Modell</b>, kein sichtbarer DEGIRO-Verkaufsstopp. Nach einem tatsächlichen Kauf muss die echte Ausführung separat bestätigt werden.</p>'+
   '</details>'+
   '<p class="small">Preisfolge: Originalquelle → Ersatzquelle → Berechnung. Die Berechnung ist kein verbindliches DEGIRO-Limit. Ein Schutzstopp ist eine getrennte VERKAUF-Order nach tatsächlichem Kauf; Stop- und KO-Gaps können höhere Verluste verursachen. Stückzahlen sind Planwerte, keine Brokerbestätigung.</p>';
- anchor.insertAdjacentElement('afterend',panel);
+ anchor.insertAdjacentElement('beforebegin',panel);
+ const buyCap=panel.querySelector('[data-buy-cap]');
+ const capKey='bob.buyCapEUR.v1';
+ try{buyCap.value=root.localStorage.getItem(capKey)??'50,00';}catch(_){}
+ buyCap.addEventListener('input',()=>{
+  try{root.localStorage.setItem(capKey,buyCap.value);}catch(_){}
+  if(session.last)refreshSubEuroTest(panel,session.last);
+ });
+ panel.querySelector('[data-long-practice]').addEventListener('click',()=>{
+  const draft=['BOB-BUY-TEST/1','DE000SJ4GZ72','EUR',1,'37.48',Date.now()];
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
+ });
  for(const [id,key] of [['bobManualBudget','budgetCHF'],['bobManualRisk','riskCHF'],['bobManualFees','feesCHF']]){
   const input=panel.querySelector('#'+id);
   input.value=session[key];
-  input.addEventListener('input',()=>{session[key]=input.value;if(session.last)renderFrom(session.last);});
+  input.addEventListener('input',()=>{session[key]=input.value;planningState.editVersion++;planningState.dirty=true;if(session.last)renderFrom(session.last);});
+ }
+ panel.querySelector('[data-planning-save]').addEventListener('click',()=>savePlanning(panel));
+ panel.querySelector('[data-planning-load]').addEventListener('click',()=>loadPlanning(panel,true));
+ for(const [id,key] of [['bobFeeProfile','feeProfile'],['bobFeeFx','fxMode']]){
+  const field=panel.querySelector('#'+id);field.value=session[key];
+  field.addEventListener('change',()=>{session[key]=field.value;planningState.editVersion++;planningState.dirty=true;if(session.last)renderFrom(session.last);});
  }
  for(const [id,key] of [
   ['bobManualScreenIsin','isin'],['bobManualScreenCcy','currency'],
@@ -500,7 +694,7 @@ function renderBrokerComparison(panel,selected,plans,now){
  const result=reconcileBrokerDisplay({
   ...row,preliminary:row?.preliminary,broker:session.broker,
   budgetCHF:parseAmount(session.budgetCHF),riskCHF:parseAmount(session.riskCHF),
-  feesCHF:parseAmount(session.feesCHF),now,direction:row?.candidate?.direction});
+  feesCHF:row?.feesCHF,now,direction:row?.candidate?.direction});
  if(!result.available){
   out.textContent='Noch kein gültiger erneuter Vergleich: '+result.reason;
   return;
@@ -515,17 +709,180 @@ function renderBrokerComparison(panel,selected,plans,now){
   '. Stopp-Basis: '+result.stopBasis+' · Kurszeit '+seenAt(result.sourceAt)+' Zürich · FX-Basis: '+result.fxBasis+
   '. '+result.reason+' Kein DEGIRO-Fill, keine automatische Kauf-/Verkaufsorder.';
 }
+function budgetDraft(snapshot,now){
+ const report=root.BobProductAuditReport,spots=snapshot.bundle?.spots;
+ const budget=session.budgetCHF===''?100:parseAmount(session.budgetCHF);
+ if(!positive(budget))return {message:'Bitte einen positiven Einsatz in CHF eingeben.'};
+ const fx=readChfFx(spots,now);
+ if(!fx.available)return {message:fx.reason};
+ const candidates=[];
+ for(const product of snapshot.products||[]){
+  const isin=product.isin;
+  if(!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)||!importHandsetReport(report,isin,now).available)continue;
+  const source=selectQuoteByPriority(product,now),q=source?.quote;
+  if(!q||source.calculated||q.chart||q.currency!=='EUR'||!fresh(q.askAt,now,MAX_QUOTE_AGE))continue;
+  const cents=Math.round(q.ask*100);
+  if(cents<1||cents>99999999||Math.abs(cents-q.ask*100)>0.000001)continue;
+  candidates.push({isin,q,cents});
+ }
+ candidates.sort((a,b)=>a.cents-b.cents);
+ let reason='Kein eingelesenes EUR-Produkt mit frischem Briefkurs verfügbar.';
+ for(const {isin,q,cents} of candidates){
+  const fees=resolveFees({config:{budgetCHF:budget,feeProfile:session.feeProfile,fxMode:session.fxMode,
+   feesCHF:session.feesCHF.trim()===''?null:parseAmount(session.feesCHF)},report,isin,spots,now});
+  if(!fees.available){reason=fees.reason;continue;}
+  const units=Math.min(1000000,Math.floor((Math.floor(budget*100)-Math.ceil(fees.feesCHF*100))/(cents*fx.rate)));
+  if(units<1){reason='Der Einsatz reicht einschließlich Gebührenreserve für kein ganzes Stück.';continue;}
+  const price=(cents/100).toFixed(2);
+  return {key:[isin,units,price,budget,fees.feesCHF].join('|'),
+   draft:['BOB-BUY-TEST/1',isin,'EUR',units,price,stamp(q.askAt)].join('|'),
+   message:isin+' · '+units+' Stück · Limit '+fmt(cents/100)+' EUR · Briefkurs '+seenAt(q.askAt)+' ('+q.source+') · geschätzt '+fmt(Math.ceil(units*cents*fx.rate+fees.feesCHF*100)/100)+' CHF inkl. Reserve · Testbudget '+fmt(budget)+' CHF (unten änderbar).'};
+ }
+ return {message:reason};
+}
+function lowestPreviewQuote(snapshot,now,report){
+ if(!fresh(report?.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)||!fresh(report?.lastCheckedAt,now,120000))return null;
+ let best=null;
+ for(const item of report.items||[]){
+  if(!validSide(item.direction)||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
+  const product=snapshot.products?.find(p=>p.isin===item.isin);
+  const primary=selectQuoteByPriority(product,now)?.quote;
+  const comparison=item.sourceObservations?.find(q=>q.source==='comdirect · SG LiveTrading'&&q.isinBound&&
+    q.current&&q.currency==='EUR'&&positive(q.bid)&&q.ask>=q.bid&&fresh(q.bidAt,now,MAX_QUOTE_AGE)&&fresh(q.askAt,now,MAX_QUOTE_AGE));
+  const q=primary?.kind==='issuer'&&primary.currency==='EUR'&&!primary.chart&&fresh(primary.askAt,now,MAX_QUOTE_AGE)?primary:comparison;
+  if(!q||!positive(q.ask))continue;
+  const limitCents=Math.ceil(Number((q.ask*100).toFixed(8)));
+  if(!best||q.ask<best.ask)best={...q,isin:item.isin,limitCents,direction:item.direction};
+ }
+ return best;
+}
+function buyCapCents(value){
+ const raw=String(value).trim();
+ if(!/^\d+(?:[.,]\d{1,2})?$/.test(raw))return null;
+ const [whole,part='']=raw.replace(',','.').split('.');
+ const cents=Number(whole)*100+Number(part.padEnd(2,'0'));
+ return Number.isSafeInteger(cents)&&cents>0?cents:null;
+}
+function budgetQuantity(cap,limit,reserve){
+ if(!Number.isSafeInteger(cap)||cap<=0||!Number.isSafeInteger(limit)||limit<=0||
+    !Number.isSafeInteger(reserve)||reserve<0||reserve>cap)return 0;
+ return Math.floor((cap-reserve)/limit);
+}
+function previewCost(panel,quote,snapshot,report,now){
+ const cap=buyCapCents(panel.querySelector('[data-buy-cap]').value);
+ if(cap===null)return {blocked:'Positiven Kaufbetrag in EUR mit höchstens zwei Nachkommastellen eingeben.'};
+ if(!quote)return {};
+ if(quote.limitCents>cap)return {blocked:'Das Ein-Stück-Limit liegt über dem maximalen Kaufbetrag.'};
+ const spots=snapshot.bundle?.spots;
+ const fx=readChfFx(spots,now);
+ const fees=fx.available&&resolveFees({config:{budgetCHF:cap/100*fx.rate,feeProfile:session.feeProfile,
+  fxMode:session.fxMode,feesCHF:session.feesCHF.trim()===''?null:parseAmount(session.feesCHF)},report,isin:quote.isin,spots,now});
+ const reserve=fees?.available?Math.ceil(fees.feesCHF/fx.rate*100-1e-9):0;
+ const quantity=budgetQuantity(cap,quote.limitCents,reserve);
+ if(!quantity)return {blocked:'Der Kaufbetrag reicht einschließlich Gebührenreserve für kein ganzes Stück.'};
+ const value=quantity*quote.limitCents;
+ const units=quantity+' Stück × '+fmt(quote.limitCents/100)+' EUR = '+fmt(value/100)+' EUR.';
+ if(!fees?.available)return {quantity,note:'Vor Gebühren maximal '+units+' Gebühren offen. Verbleibend für Gebühren: '+fmt((cap-value)/100)+' EUR.'};
+ return {quantity,note:'Budget-Stückzahl: '+units+' Mit Gebührenreserve '+fmt((value+reserve)/100)+' EUR.'};
+}
+function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
+ if(panel.dataset.previewLoading==='yes')return;
+ const button=panel.querySelector('[data-preview-practice]'),status=panel.querySelector('[data-sub-euro-status]');
+ const now=Date.now();
+ const quote=lowestPreviewQuote(snapshot,now,report);
+ const cost=previewCost(panel,quote,snapshot,report,now);
+ const copy=panel.querySelector('[data-copy-quantity]');
+ const feedback=panel.querySelector('[data-copy-feedback]');
+ const refresh=panel.querySelector('[data-preview-refresh]');
+ copy.hidden=!cost.quantity;
+ copy.textContent=cost.quantity?cost.quantity+' Stück kopieren':'Stückzahl kopieren';
+ copy.onclick=async ()=>{
+  const current=root.BobProductAuditReport||report;
+  const time=Date.now(),input=session.last||snapshot;
+  const latest=lowestPreviewQuote(input,time,current);
+  const checked=previewCost(panel,latest,input,current,time);
+  if(!latest||latest.isin!==quote?.isin||latest.limitCents!==quote.limitCents||!checked.quantity||checked.quantity!==cost.quantity){
+   refreshSubEuroTest(panel,input,current);
+   feedback.textContent='Berechnung aktualisiert. Bitte die angezeigten Werte prüfen.';
+   return;
+  }
+  try{
+   await navigator.clipboard.writeText(String(checked.quantity));
+   feedback.textContent=checked.quantity+' kopiert. In DEGIRO im Feld „Anzahl“ einfügen.';
+  }catch(_){feedback.textContent='Manuell in „Anzahl“ eintragen: '+checked.quantity;}
+ };
+ refresh.disabled=!root.BobProductAuditReadPool?.read||buyCapCents(panel.querySelector('[data-buy-cap]').value)===null;
+ refresh.onclick=async ()=>{
+  if(panel.dataset.previewLoading==='yes')return;
+  panel.dataset.previewLoading='yes';
+  refresh.disabled=true;button.disabled=true;copy.hidden=true;
+  feedback.textContent='';
+  status.textContent='Budgetlauf läuft. Aktuellen Produktbericht abrufen …';
+  let updated=null;
+  try{updated=await root.BobProductAuditReadPool.read({force:true});}
+  catch(_){/* The result below reports the failed read. */}
+  finally{delete panel.dataset.previewLoading;}
+  if(updated){
+   const current=root.BobProductAuditReport;
+   if(current&&stamp(current.lastCheckedAt)>stamp(updated.lastCheckedAt))updated=current;
+   root.BobProductAuditReport=updated;
+  }
+  refreshSubEuroTest(panel,session.last||snapshot,updated);
+  if(!updated)status.textContent='Budgetlauf gestoppt. Produktbericht nicht erreichbar. Go erneut starten.';
+ };
+
+ if(cost.blocked){
+  button.disabled=true;button.onclick=null;button.textContent='Ordervorschau';
+  status.textContent=cost.blocked;return;
+ }
+ button.disabled=!quote&&!root.BobProductAuditReadPool?.read;
+ button.textContent=quote?'Ordervorschau mit 1 Stück testen':'Briefkurs für Ordervorschau aktualisieren';
+ status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+'). '+cost.note:
+  !report?'Produktbericht noch nicht geladen.':
+  !fresh(report.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)?'DEGIRO-Liste fehlt oder ist älter als 14 Stunden.':
+  !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
+  'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.';
+ button.onclick=async ()=>{
+  if(!quote){await refresh.onclick();return;}
+  const current=root.BobProductAuditReport;
+  const newest=current&&stamp(current.lastCheckedAt)>=stamp(report.lastCheckedAt)?current:report;
+  const latest=lowestPreviewQuote(session.last||snapshot,Date.now(),newest);
+  if(!latest||latest.isin!==quote?.isin||latest.limitCents!==quote.limitCents){refreshSubEuroTest(panel,session.last||snapshot,newest);return;}
+  if(previewCost(panel,latest,session.last||snapshot,newest,Date.now()).blocked){
+   refreshSubEuroTest(panel,session.last||snapshot,newest);return;
+  }
+  const draft=[latest.limitCents>100?'BOB-UNIT-PREVIEW/1':'BOB-PREVIEW/1',latest.isin,'EUR',1,(latest.limitCents/100).toFixed(2),stamp(latest.askAt)];
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
+ };
+}
+function refreshBudgetTest(panel,snapshot){
+ const view=panel.querySelector('[data-budget-preview]'),button=panel.querySelector('[data-budget-start]');
+ if(!view||!button)return;
+ const preview=budgetDraft(snapshot,Date.now());
+ view.textContent=preview.message;
+ button.disabled=!preview.draft;
+ button.onclick=()=>{
+  const latest=budgetDraft(session.last||snapshot,Date.now());
+  if(!latest.draft||latest.key!==preview.key){refreshBudgetTest(panel,session.last||snapshot);return;}
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(latest.draft);
+ };
+}
 function renderFrom(snapshot){
  const panel=ensurePanel();if(!panel)return;
+ void loadPlanning(panel);
+ refreshBudgetTest(panel,snapshot);
+ refreshSubEuroTest(panel,snapshot);
  const now=Date.now(),{flow,products,bundle}=snapshot,side=flow?.direction;
  const rows=panel.querySelector('[data-manual-top3-rows]');
  const status=panel.querySelector('[data-manual-top3-status]');
  const selected=flow?.approved&&validSide(side)?
   (flow.groups||[]).flatMap(g=>g.candidates||[]).filter((c,i,all)=>all.findIndex(p=>p.isin===c.isin)===i).slice(0,3):[];
- const budgetCHF=parseAmount(session.budgetCHF),riskCHF=parseAmount(session.riskCHF),feesCHF=parseAmount(session.feesCHF);
+ const budgetCHF=parseAmount(session.budgetCHF),riskCHF=parseAmount(session.riskCHF);
  const market=root.productMarketPlan?.(side,now);
  const planByIsin=new Map();
  const handsetComparisons=[];
+ let testStart="";
+ const testReasons=[];
  const offers=selected.map((candidate,i)=>{
   const product=(products||[]).find(p=>p.isin===candidate.isin);
   const currency=product?.quote?.metadata?.currency||product?.quote?.currency;
@@ -534,16 +891,33 @@ function renderFrom(snapshot){
   const stopPlan=product&&quote&&market?.available?
    root.BobDegiro?.productRiskPreview(product,market,now,quote):null;
   const fx=readChfFx(bundle?.spots,now,quote?.currency||currency);
+  const feeAssessment=resolveFees({config:{budgetCHF,feeProfile:session.feeProfile,fxMode:session.fxMode,
+   feesCHF:session.feesCHF.trim()===''?null:parseAmount(session.feesCHF)},
+   report:root.BobProductAuditReport,isin:candidate.isin,spots:bundle?.spots,now});
+  const feesCHF=feeAssessment.available?feeAssessment.feesCHF:null;
   const plan=evaluate({candidate,product,quote,stopPlan,fx,budgetCHF,riskCHF,feesCHF,now,direction:side});
   const handsetComparison=compareHandsetModel({report:root.BobProductAuditReport,
    candidate,product,preliminary:plan,fx,budgetCHF,riskCHF,feesCHF,now,direction:side});
   handsetComparisons.push(handsetComparison);
-  planByIsin.set(candidate.isin,{candidate,product,preliminary:plan,fx,stopPlan});
+  planByIsin.set(candidate.isin,{candidate,product,preliminary:plan,fx,stopPlan,feesCHF});
   const line=(label,value,copy)=>'<div style="margin:5px 0"><b>'+label+':</b> '+escape(value)+
    (copy!==null&&copy!==undefined?'<button type="button" data-manual-copy="'+escape(copy)+'" style="width:auto;margin-left:8px;padding:5px 9px;font-size:12px;background:#334155">Kopieren</button>':'')+'</div>';
   const entry=plan.entry!==null?fmt(plan.entry,4)+' '+plan.currency+'/Stück':'—';
   const stop=plan.stop!==null?'≈ '+fmt(plan.stop,4)+' '+plan.currency+'/Stück':'—';
   const orderCopy=plan.available&&plan.copyAllowed;
+  if(!testStart && orderCopy && plan.currency==='EUR' && plan.quantity<=1000000 &&
+     Math.abs(plan.entry*100-Math.round(plan.entry*100))<1e-7 && plan.stop>=.01){
+   const button=(label,kind,price)=>{
+    const raw=[kind,candidate.isin,'EUR',plan.quantity,price,stamp(plan.quoteAt)].join('|');
+    return '<a href="bobhandy://form-test?draft='+encodeURIComponent(raw)+'">'+label+'</a>';
+   };
+   testStart='<p>'+button('Kauf-Eingabe testen','BOB-BUY-TEST/1',plan.entry.toFixed(2))+' · '+
+    button('Verkauf-Stop testen','BOB-STOP/1',(Math.floor(plan.stop*100+1e-8)/100).toFixed(2))+
+    ' · '+escape(candidate.isin)+'</p>';
+  }
+  if(!testStart) testReasons.push(candidate.isin+' · '+(plan.available?
+   (plan.currency!=='EUR'?'Der Eingabetest unterstützt EUR-Produkte.':!orderCopy?'Für diese Kursquelle ist kein Formentwurf verfügbar.':'Preis oder Stückzahl liegt außerhalb des Testformats.'):
+   plan.reason));
   const sourceLine=selectedQuote?.label||'Keine aktuelle belegte Quelle';
   const calculationNote=selectedQuote?.calculated?
    '<div class="small" style="color:#92400e"><b>Berechnet – NICHT als DEGIRO-Kaufpreis übernehmen.</b> Stückzahl und Stopp sind nur ein rechnerisches Szenario; keine Kopierfreigabe.</div>':'';
@@ -555,7 +929,14 @@ function renderFrom(snapshot){
    line('KAUF · Briefkurs als Limit-Richtwert',entry,orderCopy?String(plan.entry):null)+
    line('STOP-LOSS · Modell für späteren VERKAUF',stop,orderCopy?String(Number(plan.stop.toFixed(4))):null)+
    line('Stückzahl',plan.available?String(plan.quantity):'—',orderCopy?String(plan.quantity):null)+
+   (orderCopy&&plan.currency==='EUR'&&Number.isInteger(plan.quantity)&&plan.quantity<=1000000&&
+    Math.abs(plan.entry*100-Math.round(plan.entry*100))<1e-7&&plan.stop>=.01?
+     line('Kauf-Testentwurf für Bob Handy','Limit und Anzahl',
+      ['BOB-BUY-TEST/1',candidate.isin,'EUR',plan.quantity,plan.entry.toFixed(2),stamp(plan.quoteAt)].join('|'))+
+     line('Stop-Testentwurf für Bob Handy','Verkauf-Stop und Anzahl',
+      ['BOB-STOP/1',candidate.isin,'EUR',plan.quantity,(Math.floor(plan.stop*100+1e-8)/100).toFixed(2),stamp(plan.quoteAt)].join('|')):'')+
    line('Geschätzter Gesamtbetrag',plan.available?fmt(plan.totalCHF)+' CHF':'—',orderCopy?String(Number(plan.totalCHF.toFixed(2))):null)+
+   line('Kauf-/Verkaufsgebühren',feeAssessment.available?fmt(feesCHF)+' CHF · '+feeAssessment.reason:feeAssessment.reason,null)+
    calculationNote+
    '<div class="small" data-handset-model-result>'+escape(handsetModelText(handsetComparison))+'</div>'+
    (plan.available?'<div class="small">Modellverlust bei Stopp einschließlich eingegebener Gebühren: ≈ '+fmt(plan.lossCHF)+' CHF. Tatsächlicher Verlust kann durch Gaps, KO oder fehlende Ausführung größer sein.</div>':'')+
@@ -565,7 +946,31 @@ function renderFrom(snapshot){
  status.textContent=selected.length?
   'Richtung '+side+' · '+selected.length+' Ranking-Produkte · geprüft '+new Date(now).toLocaleTimeString('de-CH',{timeZone:'Europe/Zurich'})+' · keine DEGIRO-Ausführungszusage':
   'ABWARTEN · keine aktuellen freigegebenen Ranking-Produkte, daher keine Kauf-/Stop-/Stückzahlwerte.';
- const output=offers.length?offers.join(''):'<p class="small">Keine drei Kandidaten erzwingen. Erst bestätigtes Markt- und Produktsignal abwarten.</p>';
+ const unavailable='<button type="button" disabled>Kauf-Eingabe testen</button> <button type="button" disabled>Verkauf-Stop testen</button><p role="status">'+
+  escape(testReasons.join(' · ') || flow?.gateReasons?.join(' · ') || 'Bob wartet auf ein bestätigtes Markt- und Produktsignal.')+'</p>';
+ const testHtml=testStart||unavailable+
+  '<details><summary>Fiktiven Eingabetest ohne Marktsignal starten</summary>'+
+  '<p>ISIN von der DEGIRO-Produktseite eingeben. Testwerte: 1 Stück, Kauf-Limit 1,00 EUR oder Verkauf-Stop 0,90 EUR. Nur für EUR-Produkte.</p>'+
+  '<label>EUR-Produkt · ISIN <input data-test-isin maxlength="12"></label> '+
+  '<button type="button" data-fictional="buy">Kauf-Eingabe üben</button> '+
+  '<button type="button" data-fictional="stop">Verkauf-Stop üben</button><p data-test-message role="status"></p></details>';
+ const controls=panel.querySelector('[data-form-test-controls]');
+ if(controls.dataset.rendered!==testHtml){
+  controls.innerHTML=testHtml;
+  controls.dataset.rendered=testHtml;
+ }
+ controls.onclick=event=>{
+  const kind=event.target.dataset.fictional;
+  if(kind!=='buy' && kind!=='stop')return;
+  const isin=controls.querySelector('[data-test-isin]').value.trim().toUpperCase();
+  if(!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)){
+   controls.querySelector('[data-test-message]').textContent='Bitte die zwölfstellige ISIN prüfen.';
+   return;
+  }
+  const draft=[kind==='buy'?'BOB-BUY-TEST/1':'BOB-STOP/1',isin,'EUR',1,kind==='buy'?'1.00':'0.90',Date.now()];
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
+ };
+ const output=offers.join('');
  if(rows._html!==output){rows.innerHTML=output;rows._html=output;}
  panel.querySelector('[data-handset-run-summary]').textContent=handsetRunSummary(root.BobProductAuditReport,handsetComparisons,now);
  renderBrokerComparison(panel,selected,planByIsin,now);
@@ -574,7 +979,7 @@ function render(flow,products,bundle){
  session.last={flow,products,bundle};
  renderFrom(session.last);
 }
-const api={handsetRunSummary,compareHandsetModel,evaluate,reconcileBrokerDisplay,importAndroidScreenDraft,importHandsetReport,refreshHandset,readChfFx,selectQuoteByPriority,render};
+const api={budgetQuantity,automaticFeeScenarios,resolveFees,handsetRunSummary,compareHandsetModel,evaluate,reconcileBrokerDisplay,importAndroidScreenDraft,importHandsetReport,refreshHandset,readChfFx,selectQuoteByPriority,render};
 root.BobManualTop3=api;
 if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

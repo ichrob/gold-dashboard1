@@ -56,6 +56,32 @@ class NoisePolicyTests(unittest.TestCase):
         state, events = self.tick(state, 240, ready=False)
         self.assertIn('data-unavailable', self.kinds(events))
 
+    def test_night_history_recheck_is_bounded(self):
+        def retry(used=False, **changes):
+            return push.night_history_retry(300, **{
+                'session': 'night', 'active_trade': False,
+                'needs_recheck': True, 'retry_used': used, **changes})
+        self.assertEqual(retry(), (60, True))
+        self.assertEqual(retry(True), (300, False))
+        self.assertEqual(retry(needs_recheck=False), (300, False))
+        self.assertEqual(retry(active_trade=True), (300, False))
+        for phase in ('preparation', 'trading', 'weekend'):
+            self.assertEqual(retry(session=phase), (300, False))
+        self.assertEqual(push.night_history_retry(30, session='night',
+            active_trade=False, needs_recheck=True, retry_used=False), (30, False))
+
+    def test_fresh_spot_stale_technical_push_names_real_cause(self):
+        state, _ = self.tick()
+        reason = '15m: veraltet – Stand: 24.11.2026, 05:00:00 (Zürich)'
+        for seconds in (30, 60, 90):
+            state, events = self.tick(state, seconds, ready=False, decisionReason=reason)
+        notice = next(e for e in events if e['data']['eventKind'] == 'data-unavailable')
+        self.assertIn('Gold-Spot aktuell', notice['body'])
+        self.assertIn(reason, notice['body'])
+        self.assertFalse(state['healthy'])
+        self.assertTrue(state['continuedCalculation']['stale'])
+        self.assertEqual(notice['data']['dataAt'], self.now + 90000)
+
     def test_direction_confirmation_neutral_and_restart(self):
         state, events = self.tick()
         self.assertEqual(events, [])

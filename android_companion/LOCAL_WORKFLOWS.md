@@ -181,3 +181,143 @@ Zurückkehren zum Editor nötig, damit Planung und Ausführung fortschreiten.
 Ein kurzer lokaler Hinweis zeigt das Ergebnis; der vollständige Status steht
 beim Zurückkehren in Bob. Android-Bedienungshilfe muss einmalig vom Nutzer
 aktiviert werden. Screenshots bleiben im bisherigen lokalen OCR-Werkzeug.
+
+
+## Benannte Arbeitsabläufe aus erfolgreichen Aufträgen
+
+- Unter **Meine Aufträge** auf **Gespeicherte Abläufe** tippen, um die Bibliothek
+  direkt zu öffnen. Ein vollständiger, bestätigter Auftrag im Verlauf bietet
+  **Als Ablauf speichern / ergänzen** an.
+- Alternativ schreiben oder diktieren: `Speichere letzten Auftrag als Morgenroutine`.
+  Der zuletzt angezeigte vollständig bestätigte Auftrag der ausgewählten App
+  wird als lokaler benannter Ablauf gespeichert; ein bestehender Name erfordert
+  ausdrückliches Ersetzen. Bei Fehlern wird nichts übernommen.
+- `Starte Ablauf Morgenroutine` lädt den eindeutig benannten Ablauf und startet
+  ihn über den bestehenden lokal geprüften Ausführer. Unbekannte oder
+  mehrdeutige Namen werden nicht als freie Bedienbefehle ausgeführt.
+- **An vorhandenen Ablauf anhängen** kombiniert nur Schritte derselben App
+  innerhalb der konfigurierten Schrittgrenze. Die Kombination ist ein neuer
+  Entwurf: prüfen, ausdrücklich speichern oder lokal testen. Sie gilt noch
+  nicht als erfolgreich bestätigter Gesamtlauf.
+- Automatisches Speichern und erneutes Validieren verwenden nun die tatsächlich
+  eingestellten Schritt- und Speichergrenzen. Der Verlauf bleibt auf 20 Einträge
+  begrenzt; benannte Abläufe bleiben davon unabhängig lokal gespeichert.
+
+Keine neue Cloud, keine Terminplanung, keine App-übergreifende Verkettung,
+keine Änderung an Broker-Orderfunktionen, PIN-Schutz oder STOPP.
+Vor Freigabe sind JVM-/Android-CI und ein Samsung-Gerätetest erforderlich.
+
+
+## Bob Arbeitszentrale
+
+Die bestehende Aktivität „Meine Aufträge“ erhält die Arbeitszentrale. Keine
+zweite Installation, keine neue Cloud, vorhandene Geräte-Einrichtung bleibt.
+- **Arbeitsabläufe**: Suche nach Namen/App, Anzeige von geprüftem Ablauf oder
+  Entwurf; Start, Bearbeitung und einmaliger Eingabewertwechsel. Der ursprüngliche
+  Ablauf wird beim einmaligen Wechsel nicht überschrieben.
+- **Routinen / Zeitplan**: Geordnete Auswahl von 2–12 gespeicherten Abläufen,
+  auch verschiedener Apps. Die Referenzen sind an den exakten App-/Plan-Hash
+  gebunden. Abschnitte werden einzeln durch einen lokalen Tipp gestartet;
+  nur ein passender, vollständig bestätigter Lauf schaltet den nächsten frei.
+  Fehlender Nachweis, geänderter Ablauf, STOPP oder Prozessneustart bedeuten
+  keine automatische Fortsetzung. Routinen bleiben gespeichert, laufender
+  Fortschritt ist bewusst nur im Speicher.
+- **Täglich erinnern**: Persistierter Android-Job, Prüfung frühestens im
+  15-Minuten-Raster, unter Doze ggf. später. Benachrichtigung öffnet den Zeitplan,
+  startet aber keine Bedienung. Benachrichtigungsfreigabe ist nötig. Keine
+  exakten Alarme oder automatisch gestarteten fremden Apps.
+- **Fehler**: Lokale Diagnose und passende feste Verbesserungsvorschläge.
+  Bestehende technische, datensparsame Handy-Telemetrie bleibt erhalten; die
+  Höchstzahl 48 Schritte wird jetzt auf Handy und Server einheitlich geprüft.
+  Keine automatische ungetestete Reparatur und keine Übertragung privater
+  Arbeitsabläufe. Die tatsächliche Verarbeitung durch die zentrale
+  Fehlerverwaltung ist separat nach Server-Rollout zu prüfen.
+
+Abnahme: Suchliste, Speichern/Laden, unverändertes Original bei Parameterwechsel,
+zwei unterschiedliche Apps, Fehler/STOPP/Prozessneustart, fehlender oder
+fremder Nachweis, geänderte Routine, Notification-Permission und Zustellung
+nach Neustart; vollständige Android- und Server-CI, signierte APK, Samsung.
+
+
+## Screenshot als neuer oder zusätzlicher Arbeitsschritt
+
+In der Arbeitszentrale App auswählen, **Bild +** antippen und einen Screenshot
+auswählen. Bedienung schreiben oder diktieren, z. B. „Drücke auf das Suchfeld
+und gib Gold ein“. Bei einem Klick ohne eindeutigen Erfolgsnachweis kann Bob
+nach dem erwarteten Text oder einem zweiten Screenshot fragen. Bei einem
+Symbol ohne lesbare Beschriftung zunächst „Symbol erklären und lernen“ nutzen.
+Die Texterkennung bleibt lokal; Screenshots sind niemals Befehlsquellen.
+
+Nach **Senden** wird der erkannte Plan angezeigt, ohne schon auszuführen:
+- **Jetzt ausführen**: bestehender lokal geprüfter Ausführer.
+- **Neu speichern**: Namen vergeben, Schritte prüfen und lokal speichern.
+- **Einfügen**: vorhandenen Ablauf derselben App wählen, Position vor dem
+  ersten oder nach einem beliebigen Schritt wählen, vollständigen Plan prüfen
+  und ausdrücklich speichern. Abbruch lässt die Vorlage unverändert; ein
+  zwischenzeitlich geänderter Datensatz wird nicht überschrieben.
+  Geänderte Abläufe sind ungetestete Entwürfe und werden nicht als geprüft
+  markiert. Die bestehende Schrittgrenze und alle Schutzregeln gelten weiter.
+  Routinen mit altem Fingerprint müssen neu zusammengestellt werden.
+
+Der komplette Screenshot wird nicht Bestandteil der gespeicherten Arbeitsfolge.
+Gespeichert werden nur die explizit gewählten Schritte; gelernte Symbole
+verwenden weiterhin das separate lokale Bildmuster. Keine beliebige
+visuelle KI oder Freigabe für Broker-Orders. Geräte-/CI-Abnahme steht aus.
+
+
+## Weitere Automatisierung: Beobachtungsroutine und lokale Wartung
+
+Eine Routine, die ausschließlich Warte-/Beobachtungsschritte in Nicht-DEGIRO-
+Apps enthält, kann nach bewusstem lokalem Start automatisch von Abschnitt zu
+Abschnitt wechseln. Alle Referenzen werden vor dem Start gegen ihren
+Fingerabdruck geprüft; insgesamt gelten die eingestellten Schritt- und
+Sitzungsgrenzen. Jeder nächste Abschnitt setzt einen bestätigten vorherigen
+Abschnitt, eine entsperrte Ansicht und unveränderte Sitzung voraus. STOPP,
+App-Wechsel durch den Besitzer, fehlender Nachweis oder Fehler beenden den
+Lauf. Keine selbstständigen Klick-/Schreibaktionen über App-Grenzen, kein
+automatischer Brokerstart und keine Fortsetzung nach Prozessneustart.
+
+Der bestehende persistierte lokale Android-Job überprüft regelmäßig die
+Arbeitsbibliothek (mindestens 15 Minuten Abstand, Android kann verzögern).
+Ungültige Erfolgsauszeichnungen werden zurückgesetzt; keine gespeicherten
+Anweisungen werden gelöscht oder geändert. Die Fehleransicht zeigt das
+Prüfergebnis. Zeitgesteuerte Fremd-App-Ausführung bleibt eine Erinnerung
+mit bewusstem Start, nicht ein Hintergrund-Bedienauftrag.
+
+Die vorhandene technische Workflow-Telemetrie wird weiterhin verwendet.
+Ende-zu-Ende-Übernahme in Bobs zentraler Fehlerverwaltung muss nach CI,
+Server-Rollout und Geräteprüfung nachgewiesen werden. Vollautomatische
+Reparatur beliebiger Bedienabläufe ohne nachgewiesenen Ersatz ist nicht
+implementiert.
+
+## Arbeitszentrale auf dem Samsung prüfen
+
+Über **Übersicht** sind Aufträge, Arbeitsabläufe, Arbeitsgedächtnis, Lernen,
+Screenshot-Anweisungen, Routinen, Zeitplanung, Einstellungen, Verlauf und
+Fehlerzentrale erreichbar. Im Arbeitsgedächtnis lässt sich die automatische
+Aufnahme erfolgreicher Aufträge in die Bibliothek umschalten. Der lokale
+Verlauf steht in beiden Betriebsarten zur Verfügung.
+
+1. Eine harmlose Ziel-App auswählen. Einen Screenshot anhängen, eine
+   Schaltfläche benennen und ihr sichtbares Ergebnis angeben. Erst der Tipp
+   auf **Jetzt ausführen** startet die Prüfung.
+2. Einen bestätigten Auftrag als „Morgenroutine“ speichern. Bob schließen,
+   wieder öffnen und „Starte die Morgenroutine“ senden. Im Verlauf die
+   bestätigten Schritte ansehen.
+3. Einen Screenshot-Schritt in die Mitte einfügen. Der geänderte Plan muss
+   als Entwurf erscheinen. Über den Bibliothekseintrag die geprüfte Version
+   ansehen und wiederherstellen. Pro Ablauf bleibt die letzte geprüfte
+   Vorgängerversion lokal erhalten. Die Wartung kann sie zurückholen, wenn
+   der aktive Befehlssatz strukturell ungültig wurde.
+4. Unter Zeitplanung Wochentage und Uhrzeit wählen. Frühere tägliche
+   Erinnerungen gelten weiterhin an allen sieben Tagen. Android darf die
+   Zustellung verzögern. Ein Hinweis startet keine Bedienung.
+5. Eine Beobachtungsroutine starten und **STOPP** drücken. Im Verlauf prüfen,
+   dass danach kein weiterer Abschnitt beginnt. Anschließend eine vorhandene
+   Funktion wie den Produktleser separat öffnen und ihre Einstellungen prüfen.
+
+Bei aktivierter, gekoppelter Handy-Diagnose gehen technische Fehler über
+die bestehende Meldestrecke in den privaten zentralen Fehlerzähler. Dieser
+erhält einen festen Fehlercode und die Ereigniszeit. Wiederholte Meldungen
+des gleichen Ereignisses erhöhen den Zähler nur einmal. Bewusster STOPP
+und geschützte Ansichten zählen dort nicht als technische Fehler.
