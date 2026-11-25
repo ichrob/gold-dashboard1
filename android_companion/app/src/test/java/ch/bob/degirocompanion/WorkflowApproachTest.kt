@@ -10,6 +10,26 @@ class WorkflowApproachTest {
         assertNull(WorkflowApproach.prepare(listOf(target),frame,emptyList()))
         assertEquals(listOf(open),WorkflowApproach.prepare(listOf(open),frame,emptyList()))
     }
+    @Test fun waitsForLateDegiroTabThenClicksOnceAndChecksSelection() {
+        val tab = WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true)
+        val loading = frame.copy(app=WorkflowAppRoute.DEGIRO)
+        val steps = requireNotNull(WorkflowApproach.prepare(listOf(tab), loading, emptyList()))
+        val run = WorkflowRun(loading.app, steps, 0, requireTabClick=true)
+        val button = WorkflowNode("Favoriten", "tab", false, true)
+        val ready = loading.copy(nodes=listOf(button))
+        var clicks = 0
+        fun observe(page: WorkflowFrame, now: Long) = run.tick(page, now, true) { _, _ -> clicks++; true }
+        observe(loading, 1)
+        assertEquals(0, clicks)
+        observe(ready, 500)
+        observe(ready, 1000)
+        assertEquals(0, run.index)
+        observe(ready.copy(nodes=listOf(button.copy(selected=true))), 1500)
+        assertEquals(1, clicks)
+        assertTrue(run.confirmedTabClick)
+        assertEquals(1, run.index)
+        assertNull(WorkflowApproach.prepare(listOf(tab), frame, emptyList()))
+    }
     @Test fun verifiedTabNavigationCanPrecedeTheRequestedTarget() {
         val tab = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
         val page = frame.copy(nodes=listOf(WorkflowNode("Favoriten","tab",false,true)))
