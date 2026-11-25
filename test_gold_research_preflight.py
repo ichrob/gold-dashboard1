@@ -54,8 +54,7 @@ class PreflightTest(unittest.TestCase):
         self.assertTrue(result["readOnly"])
 
     def test_metadata_only_bounded_and_ambiguous(self):
-        raw=session(6)
-        times=[b["openTime"] for b in raw]
+        times=[i*60000 for i in range(6)]
         records=[(times[5],True),(times[4],False),(times[3],True),
                  (times[3],True),(times[2],True),(times[1],True),(times[0],True)]
         class Conn:
@@ -68,7 +67,7 @@ class PreflightTest(unittest.TestCase):
                 return SimpleNamespace(fetchall=lambda:records)
         conn=Conn()
         with patch.object(p,"MAX_CLOCK_RECORDS",6):
-            clocks,evidence=p.read_clocks(conn,as_of=datetime(2026,11,25,20,tzinfo=timezone.utc))
+            clocks,evidence=p.read_clocks(conn,as_of=datetime(2026,1,1,tzinfo=timezone.utc))
         self.assertEqual(clocks,[times[1],times[2],times[5]])
         self.assertTrue(evidence["clipped"])
         self.assertEqual(evidence["ambiguousClocks"],1)
