@@ -97,23 +97,21 @@ def get(conn, row_id, *, drive=None):
 def offload_batch(conn, drive):
     if not conn.autocommit:
         raise ValueError('Dedicated autocommit connection required')
+    # The old unbounded JSONB/TOAST filter can scan all already-archived
+    # analysis history merely to return no candidates. Keep all eligibility
+    # and CAS invariants, but evaluate at most a few indexed pages per cycle.
+    import cold_analysis_candidate_scan as candidate_scan
+    previous_cursor = candidate_scan.cursor()
     try:
-        candidates=conn.execute('''SELECT id,stage,observed_at,build,payload FROM bob_diagnostic_history
-            WHERE stage='analysis' AND recorded_at<now()-interval '6 hours' AND NOT(payload ? %s)
-            AND pg_column_size(payload)>512 AND octet_length(payload::text)<65536
-            ORDER BY recorded_at,id LIMIT %s''',(TAG,codec.MAX_ROWS)).fetchall()
+        rows, next_cursor, scan_meta = candidate_scan.scan(conn, previous_cursor)
     except Exception as exc:
-        # Preserve the source and the existing backoff. A precise *stage* is
-        # useful for distinguishing an expensive candidate search from a
-        # remote Drive roundtrip or a reference commit. Avoid leaking DB
-        # credentials, SQL parameters or exception messages to logs.
         raise CandidateSelectionFailure(type(exc).__name__) from None
-    rows=[]; size=len(codec.encoded({'format':codec.FORMAT,'rows':[]}))
-    for candidate in candidates:
-        row=list(candidate); n=len(codec.encoded(row))+(1 if rows else 0)
-        if size+n>codec.MAX_RAW:break
-        rows.append(row);size+=n
-    if not rows:return {'status':'no-eligible-rows','movedRows':0}
+    if not rows:
+        candidate_scan.commit_cursor(next_cursor)
+        return {'status':('no-eligible-rows' if scan_meta['atEndOfAvailableWindow']
+                          else 'scan-continues'), 'movedRows':0,
+                'scannedRows':scan_meta['scannedRows'],
+                'candidateScanBounded':True}
     raw=codec.encoded({'format':codec.FORMAT,'rows':rows})
     with tempfile.TemporaryDirectory(prefix='bob-analysis-cold-') as tmp:
         blob=gzip.compress(raw,mtime=0)
@@ -143,8 +141,14 @@ def offload_batch(conn, drive):
         conn.execute('''INSERT INTO bob_cold_analysis_batches
             (batch_key,file_id,sha256,moved_rows,original_json_bytes,reference_json_bytes,row_ids)
             VALUES(%s,%s,%s,%s,%s,%s,%s)''',(key,file_id,checksum,len(moved),original,references,moved))
+    # Advance only after the remote original has been downloaded, validated
+    # and the compare-and-swap transaction has committed. On exceptions the
+    # cursor is untouched; the source remains eligible on the next safe pass.
+    candidate_scan.commit_cursor(next_cursor)
     return {'status':'verified-offload','movedRows':len(moved),'originalJsonBytes':original,
-            'referenceJsonBytes':references,'readThroughVerified':True,'diskBytesFreed':None}
+            'referenceJsonBytes':references,'readThroughVerified':True,
+            'scannedRows':scan_meta['scannedRows'],
+            'candidateScanBounded':True,'diskBytesFreed':None}
 
 
 def status(conn):
@@ -163,7 +167,7 @@ def run_once(factory=codec.connect):
     with factory() as conn:
         guard=__import__('storage_pressure').verified_writer_preflight(conn)
         if guard is not None:return guard
-        if not conn.execute("SELECT pg_try_advisory_lock(hashtext('bob_cold_analysis_v1'))").fetchone()[0]:
+        if not conn.execute("SELECT pg_try_advisory_lock(hashtext('bob_storage_maintenance_v1'))").fetchone()[0]:
             return {'status':'busy'}
         init(conn);drive=codec.runtime_drive(conn);results=[];deadline=time.monotonic()+120
         for _ in range(64):

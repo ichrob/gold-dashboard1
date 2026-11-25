@@ -45,7 +45,7 @@ internal object ProductDetailDelivery {
     }
 
     private enum class Outcome { SAVED, UNAVAILABLE, NOT_READY, NOT_CONFIRMED }
-    private data class Progress(var saved:Int=0, var deferred:Int=0)
+    private data class Progress(var saved:Int=0, var deferred:Int=0, var localResearch:Int=0)
 
     /** Automatic callers must not continuously retry old batches whose
      * authenticated original receipt is unavailable. New outbox content and
@@ -74,6 +74,40 @@ internal object ProductDetailDelivery {
         next(c.applicationContext,mutableSetOf(),Progress(),completed)
     }
 
+    private var streaming=false
+    private var streamAgain=false
+    /** Immutable per-product snapshots; never acknowledge/delete an active run. */
+    fun streamCurrent(c:Context) {
+        if(!MorningReadRun.running || !PhoneDiagnostics.paired(c)) return
+        if(streaming) { streamAgain=true;return }
+        val run=runCatching { JSONObject(MorningReadRun.currentSnapshot() ?: return) }.getOrNull() ?: return
+        val batch=run.optString("listBatchId")
+        if(!batch.matches(Regex("[a-f0-9]{32}")) || run.optJSONArray("results")?.length()==0) return
+        streaming=true;streamAgain=false
+        val app=c.applicationContext
+        network.execute {
+            val confirmed=runCatching {
+                val status=PhoneDiagnostics.listStatus(app,JSONObject().put("batchId",batch))
+                check(DetailBatchReceiptPolicy.decide(batch,status.optString("batchId"),
+                    status.optJSONObject("import")?.optString("stage"))==DetailBatchReceiptPolicy.Decision.UPLOAD)
+                val response=PhoneDiagnostics.uploadDetails(app,JSONObject().put("batchId",batch).put("run",run))
+                response.optBoolean("saved") && response.optString("batchId")==run.getString("batchId") &&
+                    response.optInt("revision")==run.getInt("revision")
+            }.getOrDefault(false)
+            handler.post {
+                streaming=false
+                if(confirmed) {
+                    pref(app).edit().putString("streamBatch",run.getString("batchId"))
+                        .putInt("streamRevision",run.getInt("revision")).apply()
+                    PhoneDiagnostics.queue(app)
+                }
+                // Coalesce newer results; do not loop/retry a failed revision.
+                val again=streamAgain;streamAgain=false
+                if(again && MorningReadRun.running) streamCurrent(app)
+            }
+        }
+    }
+
     private fun finish(c:Context,p:Progress,completed:(()->Unit)?,limited:Boolean=false) {
         busy=false
         if(p.deferred>0) {
@@ -81,12 +115,13 @@ internal object ProductDetailDelivery {
             check(prefs.edit().putString("lastDeferredGeneration",MorningReadRun.outboxGeneration(c))
                 .putLong("lastDeferredAtMillis",System.currentTimeMillis()).commit())
         }
+        val localNote=if(p.localResearch>0) " ${p.localResearch} Recherchebericht(e) aus unbestätigten Listen sind auf dem Samsung gespeichert." else ""
         record(c,when {
             limited -> "Übertragungsprüfung begrenzt. ${p.saved} Bericht(e) bestätigt, ${p.deferred} ältere zurückgestellt. Alle übrigen Berichte bleiben lokal gespeichert."
             p.deferred>0 -> "${p.saved} Detailbericht(e) von Bob bestätigt; ${p.deferred} ältere ohne gültigen ursprünglichen Listen-Nachweis zurückgestellt. Originale bleiben lokal gespeichert."
             p.saved>0 -> "${p.saved} Detailbericht(e) von Bob bestätigt. Kein weiterer offener nachgewiesener Listenbericht."
             else -> "Keine neuen Detailberichte übertragen. Bestehende Originalbeobachtungen bleiben erhalten."
-        },when {
+        }+localNote,when {
             limited -> State.LIMIT
             p.deferred>0 -> State.DEFERRED
             p.saved>0 -> State.SAVED
@@ -108,6 +143,11 @@ internal object ProductDetailDelivery {
         visited.add(entry.first)
         val run=runCatching { JSONObject(entry.second) }.getOrNull()
         val batch=run?.optString("listBatchId").orEmpty()
+        if(run?.optBoolean("researchOnly")==true && batch.isEmpty()) {
+            p.localResearch++
+            next(c,visited,p,completed)
+            return
+        }
         if(run==null || !batch.matches(Regex("[a-f0-9]{32}"))) {
             // Legacy browser-saved reports are intentionally NOT reattached to
             // newer Android screenshots. They remain in the original outbox.

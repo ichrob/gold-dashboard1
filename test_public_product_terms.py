@@ -98,6 +98,38 @@ class PublicTermsTests(unittest.TestCase):
             self.assertNotIn('askAt',result)
         self.assertNotIn('DE000FE2JJ20',p.TERMINAL)
 
+    def test_official_bnp_gold_knockouts_are_terminal_without_relooking_up_quotes(self):
+        # BNP official product pages confirmed both exact ISINs as knocked out
+        # on 19 Nov 2026. Visible DEGIRO 0,001 EUR last prices and unavailable
+        # bid/ask are NOT part of this issuer lifecycle evidence.
+        expected = {
+            'DE000PJ74D83': (3692.9491, '/DE000PJ74D83/'),
+            'DE000PJ77NE7': (3717.4396, '/DE000PJ77NE7/'),
+        }
+        for isin, (barrier, path) in expected.items():
+            with self.subTest(isin=isin), patch.object(p,'open_public_page') as external, \
+                    patch.object(q,'get_issuer_quote') as issuer:
+                r=q.get_quote(isin)
+                external.assert_not_called()
+                issuer.assert_not_called()
+            self.assertTrue(r['productVerified'])
+            self.assertFalse(r['eligible'])
+            self.assertFalse(r['found'])
+            self.assertEqual(r['metadata']['status'],2)
+            self.assertTrue(r['metadata']['tradingHalted'])
+            self.assertEqual(r['metadata']['direction'],'LONG')
+            self.assertEqual(r['metadata']['underlyingType'],'SPOT')
+            self.assertEqual(r['metadata']['ko'],barrier)
+            self.assertEqual(r['terminalEvidence']['confirmedOn'],'2026-11-19')
+            self.assertEqual(r['terminalEvidence']['status'],'knocked_out')
+            self.assertTrue(r['sourceUrl'].endswith(path))
+            self.assertNotIn('bid',r)
+            self.assertNotIn('ask',r)
+            self.assertNotIn('leverage',r)
+            self.assertNotIn('bidAt',r)
+            self.assertFalse(r['terminalEvidence']['tradeApproved'])
+        self.assertNotIn('DE000SX7PE74',p.TERMINAL)  # SG not issuer-confirmed
+
     def test_no_more_stuttgart_requests(self):
         terms=p.parse_page(PAGE,ISIN,NOW)
         with patch.object(p,'get_product',return_value=terms),patch.object(q,'get_issuer_quote',return_value={'found':False}),patch('stuttgart_products.urlopen') as old,patch('onvista_backup.fetch',return_value=None):
@@ -131,5 +163,33 @@ class PublicTermsTests(unittest.TestCase):
         with patch.dict(p._CACHE,{},clear=True),patch.object(p,'open_public_page',side_effect=HTTPError('public',403,'Denied',{},None)) as net:
             a=p.get_product(ISIN);b=p.get_product(ISIN)
             self.assertEqual(a['sourceFailureCode'],'HTTP_403');self.assertEqual(net.call_count,1)
+
+
+    def test_conflicting_identity_inside_terms_is_never_approved(self):
+        # #726: Correct page heading, but a DIFFERENT ISIN in Stammdaten.
+        # The original terms must not be associated with the requested product.
+        mismatched = PAGE.replace(
+            'Symbol -- ISIN ' + ISIN + ' WKN',
+            'Symbol -- ISIN DE000FG5GUT1 WKN',
+        )
+        self.assertNotEqual(mismatched, PAGE)
+        self.assertIn('WKN: FG5GUT ISIN: ' + ISIN, mismatched)
+        with self.assertRaises(ValueError):
+            p.parse_page(mismatched, ISIN, NOW)
+        # Independent second mismatch: correct header and exact ISIN, wrong
+        # internal WKN. Neither identifier may certify the other.
+        wrong_wkn = PAGE.replace(
+            'Symbol -- ISIN ' + ISIN + ' WKN FG5GUT',
+            'Symbol -- ISIN ' + ISIN + ' WKN FG5GUA',
+        )
+        self.assertNotEqual(wrong_wkn, PAGE)
+        with self.assertRaises(ValueError):
+            p.parse_page(wrong_wkn, ISIN, NOW)
+
+    def test_wrong_exact_isin_never_confirms_public_terms(self):
+        # Regression guard for missing/incorrect public product identity evidence.
+        wrong_page = PAGE.replace(ISIN, 'DE000FG5GUT1')
+        with self.assertRaises(ValueError):
+            p.parse_page(wrong_page, ISIN, NOW)
 
 if __name__=='__main__':unittest.main()

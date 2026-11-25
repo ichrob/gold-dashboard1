@@ -179,6 +179,38 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result['push']['monitorState'],'subscriptions-observed')
         self.assertIn('nicht nachgewiesen',result['push']['deliveryNote'])
 
+    def test_december_paper_block_clocks_are_preserved_in_private_projection(self):
+        # Fresh 17.11.–15.12. accounts use the same stored enum and original
+        # timestamp as the November accounts. No sensitive raw reason is added.
+        profiles = ('trend1000dec', 'normal1000dec', 'early1000dec')
+        at = 1794985204169
+        control = {
+            'enabled': True, 'status': 'running', 'reason': 'ABWARTEN',
+            'initialCapital': 1000, 'equity': 1000,
+            'lastTradingEntryBlockCode': 'no-direction',
+            'lastTradingEntryBlockAt': at, 'secret': 'NEVER_PUBLISH',
+        }
+        conn = Mock()
+        conn.execute.return_value.fetchone.side_effect = (
+            [(dict(control),) for _ in profiles] + [(0, 0)]
+        )
+        portfolios = Mock(POLICIES={p: {} for p in profiles})
+        portfolios.names.side_effect = lambda p: {
+            'bob_paper_control': 'bob_paper_' + p + '_control'
+        }
+        evaluator = Mock()
+        evaluator.status.return_value = {'completed': 3, 'failed': 0}
+        health = Mock()
+        health.snapshot.return_value = {'state': 'ok'}
+        result = diagnostics.push_snapshot(conn, evaluator, health, portfolios)
+        self.assertEqual(len(result['accounts']), 3)
+        for row in result['accounts']:
+            self.assertEqual(row['lastTradingEntryBlockCode'], 'no-direction')
+            self.assertEqual(row['lastTradingEntryBlockAt'], at)
+        self.assertNotIn('NEVER_PUBLISH', json.dumps(result))
+        self.assertTrue(all(c.args[0].startswith('SELECT ')
+                            for c in conn.execute.call_args_list))
+
     def test_zero_push_subscriptions_are_not_declared_failed_deliveries(self):
         conn = Mock()
         conn.execute.return_value.fetchone.side_effect = [({'enabled':True},),(0, 2)]
@@ -221,7 +253,8 @@ class EntryBlockEvidenceTests(unittest.TestCase):
         cursor.fetchone.return_value = ('2026-10-27', {
             'entryBlockCounts': {'Frühwarn-Test: Mindest-CRV nicht erfüllt': 3},
             'entryBlocks': [
-                {'at': 1000, 'lastAt': 2000, 'goldAt': 900, 'checks': 2,
+                {'at': 1000, 'lastAt': 2000, 'goldAt': 900,
+                 'signalBarAt': 600, 'checks': 2,
                  'direction': 'LONG', 'signalSource': 'early-warning-v2',
                  'ruleVersion': 'intraday-responsive-v6',
                  'plan': {'kind': 'candidate', 'entry': 100, 'stop': 90,
@@ -252,6 +285,7 @@ class EntryBlockEvidenceTests(unittest.TestCase):
         self.assertTrue(account['sourceTruncated'])
         self.assertEqual(account['latest'][0]['direction'], 'LONG')
         self.assertEqual(account['latest'][0]['sourceAt'], 900)
+        self.assertEqual(account['latest'][0]['signalBarAt'], 600)
         self.assertEqual(account['latest'][0]['signalSource'], 'early-warning-v2')
         self.assertEqual(account['latest'][0]['plan']['stop'], 90)
         self.assertNotIn('must-not-pass', json.dumps(evidence))
@@ -798,6 +832,23 @@ class FocusedReadAccessTests(unittest.TestCase):
         self.assertFalse(data['realOrders'])
         self.assertEqual(diagnostics_reader.call_count,1)
 
+    def test_two_experimental_paper_accounts_survive_bounded_focus(self):
+        experimental={'status':'observed','version':'independent-intraday-paper-20261123-v1',
+            'accountCount':2,'realOrders':False,'productProfitVerified':False,
+            'accounts':[dict(profile='early800',entries=1,exits=0,
+                             modelOnly=True,brokerFillVerified=False),
+                        dict(profile='flex1000',entries=0,exits=0,
+                             modelOnly=True,brokerFillVerified=False)]}
+        raw=diagnostics.collect({'simulationAndPush':lambda:{
+            'status':'observed','accounts':[],
+            'independentIntradayPaper':experimental}})
+        result=diagnostics.focused_report(raw,'simulation')
+        view=result['areas']['independentIntradayPaper']
+        self.assertEqual(view['accountCount'],2)
+        self.assertEqual(view['accounts'][0]['entries'],1)
+        self.assertFalse(view['productProfitVerified'])
+        self.assertFalse(view['realOrders'])
+
     def test_invalid_focus_rejected_without_starting_reader(self):
         reader=Mock(side_effect=AssertionError('reader must not run'))
         for args in ({'focus':'../../secret'}, {'focus':5},
@@ -892,6 +943,93 @@ class FocusedReadAccessTests(unittest.TestCase):
                             for x in t['items']))
 
 
+class RapidStudyDiagnosticTests(unittest.TestCase):
+    def test_rapid_study_brief_is_small_and_keeps_original_clock(self):
+        report=dict(status='collecting',startedAt=1000,checkedAt=1500,
+            lastInput=dict(basis='closed-original-5m',bars=20,reason=None,
+                           originalSpotFresh=True,sourceAt=1400),
+            setups=[dict(setup='breakout',started=1,closed=0,inconclusive=0,open=True,
+                latestBlockReason='signal-already-used',
+                levers=[dict(leverage=x,modeledReturnPct=0.0,completed=0)
+                        for x in (3,5,8,10,15,20,30)],
+                debugSecret='never-forward')])
+        brief=diagnostics.rapid_leverage_brief(report)
+        self.assertEqual(brief['lastInput']['basis'],'closed-original-5m')
+        self.assertTrue(brief['lastInput']['originalSpotFresh'])
+        self.assertEqual(brief['setups'][0]['started'],1)
+        self.assertEqual(brief['configurationsReported'],7)
+        self.assertEqual([x['leverage'] for x in brief['setups'][0]['levers']], [3,5,8,10,15,20,30])
+        self.assertEqual(brief['setups'][0]['latestBlockReason'],'signal-already-used')
+        self.assertNotIn('debugSecret',json.dumps(brief))
+        self.assertFalse(brief['productReturnVerified'])
+        self.assertFalse(brief['realOrders'])
+
+    def test_all_seven_fast_setups_visible_without_private_payload(self):
+        names=('breakout','impulse','pullback','news-impulse',
+               'fast1m-impulse','fast1m-rebound','fast3m-breakout')
+        report=dict(status='collecting',checkedAt=1795012008455,
+            setups=[dict(setup=name,started=i,closed=0,inconclusive=0,
+                         open=False,latestBlockReason=(
+                             'fast-quote-chased' if name=='fast1m-impulse' else
+                             'original-1m-coverage-missing' if name=='fast1m-rebound' else
+                             'fast-cooldown' if name=='fast3m-breakout' else 'no-setup'),
+                         levers=[dict(leverage=lever,modeledReturnPct=0,completed=0)
+                                 for lever in (3,5,8,10,15,20,30)],
+                         hiddenIsin='REDACTED',token='REDACTED')
+                    for i,name in enumerate(names)])
+        result=diagnostics.rapid_leverage_brief(report)
+        self.assertEqual([x['setup'] for x in result['setups']],list(names))
+        self.assertEqual(result['configurationsReported'],49)
+        self.assertEqual(result['setups'][4]['latestBlockReason'],'fast-quote-chased')
+        self.assertEqual(result['setups'][5]['latestBlockReason'],'original-1m-coverage-missing')
+        self.assertEqual(result['setups'][6]['latestBlockReason'],'fast-cooldown')
+        self.assertNotIn('hiddenIsin',json.dumps(result))
+        self.assertNotIn('token',json.dumps(result))
+        self.assertFalse(result['productReturnVerified'])
+        self.assertFalse(result['strategyWinnerConfirmed'])
+
+    def test_losing_rapid_proxies_are_flagged_without_broker_profit_claim(self):
+        rapid=dict(status='collecting',checkedAt=1795423210000,
+            setups=[
+                dict(setup='impulse',started=25,closed=24,inconclusive=1,
+                     open=False,levers=[
+                         dict(leverage=5,completed=24,wins=2,
+                              modeledReturnPct=-16.0,maxDrawdownPct=17.0),
+                         dict(leverage=10,completed=24,wins=3,
+                              modeledReturnPct=-12.0,maxDrawdownPct=15.0)],
+                     privateIsin='DO-NOT-LEAK'),
+                dict(setup='fast1m-rebound',started=25,closed=24,
+                     inconclusive=1,open=False,levers=[
+                         dict(leverage=5,completed=24,modeledReturnPct=-16.0),
+                         dict(leverage=10,completed=23,modeledReturnPct=-8.0)]),
+            ])
+        report=diagnostics.rapid_leverage_brief(rapid)
+        risk=report['modelRiskAssessment']
+        self.assertEqual(risk['status'],'negative-proxy-review')
+        self.assertEqual(risk['setupsRequiringReview'],['impulse'])
+        self.assertFalse(risk['actualProductLossVerified'])
+        self.assertFalse(risk['strategyWinnerConfirmed'])
+        self.assertFalse(risk['changesTradeRules'])
+        self.assertNotIn('DO-NOT-LEAK',json.dumps(report))
+
+    def test_tiny_or_unpriced_rapid_samples_cannot_claim_negative_model(self):
+        rapid=dict(status='collecting',setups=[
+            dict(setup='breakout',started=5,closed=5,
+                levers=[dict(leverage=5,completed=5,modeledReturnPct=-40.0),
+                        dict(leverage=10,completed=5,modeledReturnPct=-45.0)]),
+            dict(setup='impulse',started=25,closed=25,
+                levers=[dict(leverage=5,completed=25,modeledReturnPct=None),
+                        dict(leverage=10,completed=25,modeledReturnPct=-20.0)])])
+        risk=diagnostics.rapid_leverage_brief(rapid)['modelRiskAssessment']
+        self.assertEqual(risk['status'],'no-qualifying-negative-pair')
+        self.assertEqual(risk['setupsRequiringReview'],[])
+
+    def test_missing_rapid_study_is_not_reported_as_healthy(self):
+        result=diagnostics.rapid_leverage_brief(None)
+        self.assertEqual(result['status'],'unavailable')
+        self.assertFalse(result['productReturnVerified'])
+
+
 class FastSimulationStatusTests(unittest.TestCase):
     def test_current_day_uses_indexed_scope_without_historical_reports(self):
         from unittest.mock import MagicMock
@@ -909,11 +1047,36 @@ class FastSimulationStatusTests(unittest.TestCase):
         # The three independent studies add only one PK-scoped control
         # lookup and one fixed PostgreSQL relation-size catalogue read.
         # One exact campaign lookup, bounded comparison read, and singleton input status.
-        self.assertEqual(len(selects), 7)
+        # One additional PK-indexed LIMIT 100 read for the early-warning
+        # spot-only study; still no unbounded historical reads.
+        # Two bounded model-ledger and current-list audit scopes add five
+        # small indexed/PK reads; no history/case scans or broker permissions.
+        # The optional KO-leverage comparison adds one more indexed, single-row read.
+        # Confirmed-scenario shadow adds one exact singleton PK lookup.
+        self.assertEqual(len(selects), 20)
         sql = [call.args[0] for call in selects]
+        self.assertEqual(sum('bob_confirmed_scenario_shadow WHERE id=%s' in q
+                             for q in sql), 1)
+        self.assertFalse(any('bob_confirmed_scenario_shadow' in q and
+                             'WHERE id=%s' not in q for q in sql))
+        self.assertEqual(sum('bob_model_paper_trial WHERE profile=ANY(%s::text[])' in q
+                             for q in sql),1)
+        self.assertFalse(any('bob_model_paper_trial' in q and
+                             'WHERE profile=ANY(%s::text[])' not in q for q in sql))
+        # Entry opportunities add exactly one bounded campaign-state lookup.
+        self.assertEqual(sum('bob_entry_opportunity_state WHERE id=%s' in q for q in sql),1)
+        # Fourth independent research report: one single-row PK lookup only.
+        self.assertEqual(sum('bob_rapid_leverage_state WHERE id=%s' in q for q in sql), 1)
+        self.assertEqual(sum('bob_short_regime_state WHERE id=%s' in q for q in sql), 1)
+        self.assertEqual(sum('bob_ko_distance_state WHERE id=%s' in q for q in sql), 1)
+        self.assertEqual(sum('bob_intraday_ko_leverage WHERE id=%s' in q for q in sql), 1)
+        self.assertEqual(sum('bob_independent_intraday_paper WHERE id=%s' in q
+                             for q in sql), 1)
+        self.assertFalse(any('bob_rapid_leverage_cases' in q for q in sql))
         self.assertEqual(sum('bob_intraday_timing_state WHERE id=%s' in q for q in sql),1)
         self.assertFalse(any('bob_intraday_timing_cases' in q for q in sql))
         self.assertEqual(sum('bob_entry_exit_comparison ORDER BY id DESC LIMIT 200' in q for q in sql),1)
+        self.assertEqual(sum('bob_early_warning_spot_cases ORDER BY id DESC LIMIT 100' in q for q in sql),1)
         self.assertEqual(sum('bob_entry_exit_input_status WHERE singleton=TRUE' in q for q in sql),1)
         self.assertEqual(sum("FROM bob_quality_campaign WHERE id=%s" in q for q in sql), 1)
         self.assertFalse(any("bob_quality_cases" in q or "bob_quality_legacy" in q for q in sql))

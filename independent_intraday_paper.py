@@ -1,0 +1,1376 @@
+"""Independent, forward-only intraday spot-proxy accounts; EMA A/B/C controls.
+
+Started only at first live tick after release; no backfill, issuer prices,
+DEGIRO orders, trading permissions or changes to the existing 15 accounts.
+A confirmed closed 5m breakout with a 15m trend is compared against a
+faster original 1m/5m continuation model. A model entry is NOT a product fill.
+"""
+import copy
+import json
+import math
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import intraday_timing_study as timing
+import rapid_leverage_study as rapid
+import paper_ema_paired_cohort as paired_cohort
+
+VERSION = "independent-intraday-paper-20261123-v1"
+MINUTE = 60000
+LEVERAGE_PROXY = 5.0
+VARIABLE_ROUND_TRIP_COST = .006
+FIXED_ROUND_TRIP_COST_EUR = 2.0
+RISK_BUDGET = .01
+DAILY_LOSS_CAP = .03
+MAX_HOLD_MINUTES = 300
+MAX_EPOCH_RESTARTS_PER_DAY = 3
+MAX_ARCHIVED_EPOCH_SUMMARIES = 8
+SOURCE_AUDIT_CADENCE_MS = 60000
+MAX_SOURCE_AUDIT_COUNT = 1000000
+EMA_MIN_COMPLETE_CASES_FOR_REVIEW = 30
+EMA_FORWARD_VALIDATION_VERSION = "ema-forward-review-v1"
+EMA_PAIRED_SAMPLE_LIMIT = 8
+PROFILES = {
+    "early800": dict(initialEur=800.0, exposureCap=.35,
+        title="800 EUR · 5m-Ausbruch / 15m-Bestaetigung · 1h neutral erlaubt",
+        reference="trend800nov"),
+    "flex1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · 1m/5m-Folgebewegung · EMA bis 2,5 ATR",
+        reference="normal1000nov", emaPolicy="fixed_2p5_atr"),
+    "ema_fixedpct1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · EMA-Abstand max. 0,5 % (fix)",
+        reference="normal1000nov", emaPolicy="fixed_0p5_pct"),
+    "ema_fixedatr1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · EMA-Abstand max. 1,5 ATR (Kontrolle)",
+        reference="normal1000nov", emaPolicy="fixed_1p5_atr"),
+    "ema_adaptiveatr1000": dict(initialEur=1000.0, exposureCap=.50,
+        title="1000 EUR · EMA-Abstand dynamisch 1,5–2,5 ATR",
+        reference="normal1000nov", emaPolicy="adaptive_1p5_2p5_atr"),
+}
+NEW_EMA_COMPARISON_PROFILES = (
+    "ema_fixedpct1000", "ema_fixedatr1000", "ema_adaptiveatr1000")
+NOTE = ("Fuenf getrennte prospektive Schattenkonten auf originalen XAU/USD-Spotkursen; "
+        "drei EMA-Kontrollen beginnen erst ab dem ersten neuen produktiven Tick. "
+        "Nur mathematische 5x-Spot-Proxys mit angenommenen 0,6 Prozent variablen "
+        "Roundtrip-Kosten und 2 EUR je Abschluss; keine Emittenten-Geld/Briefkurse, "
+        "keine KO-Produktgewinne, keine Ausfuehrungen, keine Echtgeldorders. "
+        "Stops und Exits nur beim naechsten tatsaechlich beobachteten Kurs. "
+        "Datenluecken bleiben unbewertet; kein rueckwirkendes Auffuellen. "
+        "Nach Beobachtungsluecken beginnt nur eine neue isolierte Paper-Epoche "
+        "mit frischem fiktivem Kapital; alte Ergebnisse bleiben ungeklärt.")
+
+
+def finite(v):
+    return type(v) in (float, int) and math.isfinite(v)
+
+
+def positive(v):
+    return finite(v) and v > 0
+
+
+def session(now):
+    local = datetime.fromtimestamp(now / 1000, ZoneInfo("Europe/Zurich"))
+    return (local.weekday() < 5 and (8 <= local.hour < 21 or
+            (local.hour == 21 and local.minute < 45)))
+
+
+def seed(now):
+    return dict(version=VERSION, startedAt=now, checkedAt=None,
+        originalMinuteSourceAudit=None,
+        accounts={name:dict(startedAt=now,emaRejectedChecks=0,
+            initialEur=policy["initialEur"],
+            balanceEur=policy["initialEur"], markedEquityEur=policy["initialEur"],
+            peakEur=policy["initialEur"], day=None, dayOpeningEur=policy["initialEur"],
+            dayRealizedEur=0.0, position=None, entries=0, exits=0, wins=0,
+            losses=0, inconclusive=0, opportunities=0, lastSignal=None,
+            lastExitAt=None, lastWait="awaiting-new-original-signal",
+            lastObservedAt=None, lastModelNetEur=0.0, recent=[], epoch=1,
+             epochStartedAt=(now if name in NEW_EMA_COMPARISON_PROFILES else None),
+             priorEpochs=0, archivedEntries=0,
+             archivedExits=0, archivedWins=0, archivedLosses=0,
+             archivedInconclusive=0, archivedOpportunities=0,
+             archivedKnownModelNetEur=0.0,
+             archivedUnknownCapitalAtRiskEur=0.0,
+             archivedRecent=[], opportunityHistoryComplete=True,
+             unknownRiskHistoryComplete=True,
+             epochRestartsDay=None, epochRestartsToday=0)
+            for name,policy in PROFILES.items()}, realOrders=False)
+
+
+def original_15m_direction(bundle, now):
+    """Strict recent closed 15m context, independent of the hourly main gate."""
+    raw = (((bundle or {}).get("history") or {}).get("bars_by_tf") or {}).get("15m")
+    if not isinstance(raw, list):
+        return None
+    step = 15 * MINUTE
+    valid = [b for b in raw if isinstance(b, dict)
+             and type(b.get("openTime")) is int
+             and b["openTime"] + step <= now]
+    last = valid[-5:]
+    if len(last) != 5:
+        return None
+    sources = {x.get("source") for x in last}
+    if (len(sources) != 1 or not next(iter(sources)) or
+            any(x.get("instrument") != "XAU/USD" or
+                x.get("isOpen") is not False or x.get("providerIsOpen") is True
+                or x.get("estimated") is True or x["openTime"] % step
+                or not all(positive(x.get(k)) for k in
+                           ("open", "high", "low", "close"))
+                or not x["low"] <= min(x["open"],x["close"]) <=
+                    max(x["open"],x["close"]) <= x["high"]
+                for x in last)
+            or any(b["openTime"]-a["openTime"] != step
+                   for a,b in zip(last,last[1:]))
+            or not 0 <= now-(last[-1]["openTime"]+step) <= step+MINUTE):
+        return None
+    closes = [x["close"] for x in last]
+    average = sum(closes)/len(closes)
+    return ("LONG" if closes[-1] > average and closes[-1] > closes[-2]
+            else "SHORT" if closes[-1] < average and closes[-1] < closes[-2]
+            else None)
+
+
+def _ema_gate(name, five, reference, side, atr):
+    """Causal, signal-close EMA admission for matched 1m/5m paper arms.
+
+    The only variable among the three NEW arms is the permitted EMA stretch.
+    The adaptive slope uses completed original 5m bars, never later prices.
+    """
+    if not (len(five) >= 20 and positive(reference) and positive(atr)
+            and side in ("LONG", "SHORT")):
+        return dict(accepted=False, reason="ema-input-unavailable")
+    closes = [b.get("close") for b in five]
+    if not all(positive(v) for v in closes):
+        return dict(accepted=False, reason="ema-input-unavailable")
+    series = timing.ema(closes, 20)
+    gap = abs(reference-series[-1])
+    policy = PROFILES[name].get("emaPolicy", "fixed_2p5_atr")
+    reason = {
+        "fixed_0p5_pct": "ema-over-0p5pct",
+        "fixed_1p5_atr": "ema-over-1p5-atr",
+        "fixed_2p5_atr": "ema-over-2p5-atr",
+        "adaptive_1p5_2p5_atr": "ema-over-adaptive-atr",
+    }[policy]
+    multiple = None
+    if policy == "fixed_0p5_pct":
+        threshold = reference * .005
+    elif policy == "fixed_1p5_atr":
+        multiple = 1.5
+        threshold = multiple * atr
+    elif policy == "fixed_2p5_atr":
+        multiple = 2.5
+        threshold = multiple * atr
+    else:
+        sign = 1 if side == "LONG" else -1
+        slope_atr = sign * (series[-1]-series[-4]) / atr
+        aligned = sign * (reference-series[-1]) > 0
+        # More room ONLY with a demonstrably stronger same-direction trend.
+        # Flat/contradictory EMA slope stays at the conservative 1.5 ATR.
+        multiple = (2.5 if aligned and slope_atr >= .5 else
+                    2.0 if aligned and slope_atr >= .25 else 1.5)
+        threshold = multiple * atr
+    return dict(accepted=gap<=threshold, reason=None if gap<=threshold else reason,
+                gapAtr=round(gap/atr, 5), limitAtr=multiple,
+                gapPct=round(100*gap/reference, 5), rule=policy)
+
+def _signals(bundle, now, name, not_before=None):
+    if name == "early800":
+        # This arm intentionally trades only immediately after an original
+        # completed 5m breakout confirmed by separately closed 15m bars.
+        five, error = rapid.original_five_minute_bars(bundle, now)
+        if not five:
+            return None, error or "no-original-5m"
+        atr = rapid.atr5(five)
+        if not positive(atr):
+            return None, "atr-unavailable"
+        breakout = rapid.candidate_signals([], now, original_bars=five)["breakout"]
+        side = breakout.get("direction")
+        if side not in ("LONG", "SHORT"):
+            return None, "no-5m-breakout"
+        if original_15m_direction(bundle, now) != side:
+            return None, "no-15m-alignment"
+        return dict(direction=side, closedAt=breakout["closedAt"],
+                    signalKind="5m-breakout-15m-confirmed", atr=atr,
+                    referenceClose=five[-1]["close"]), None
+
+    # Unlike the 800 EUR 5m-breakout arm, this 1000 EUR *1m* arm must not
+    # wait for a NEW 5m close. The old shared 90s 5m freshness gate wrongly
+    # blocked valid, newly closed 1m continuation signals for most of each
+    # 5-minute interval. Reuse 120 contiguous ORIGINAL 1m candles, and derive
+    # 5m volatility/context causally from those exact same originals.
+    minute, error = timing.minute_history(bundle, now, modeled=False)
+    if not minute:
+        return None, error or "no-original-1m"
+    sources = {b.get("source") for b in minute}
+    if len(sources) != 1 or not next(iter(sources)):
+        return None, "original-minute-source-unverified"
+    five = timing.aggregate(minute, 5, now)[-20:]
+    if len(five) != 20 or any(b.get("estimated") is True for b in five):
+        return None, "no-original-5m-context"
+    atr = rapid.atr5(five)
+    if not positive(atr):
+        return None, "atr-unavailable"
+    latest = minute[-1]
+    recent_side = ("LONG" if latest["close"] > latest["open"] else
+                   "SHORT" if latest["close"] < latest["open"] else None)
+    fast = rapid.fast_signals(minute, now)["fast1m-impulse"]
+    # The 5m *entry* alternative still requires a genuinely newly completed
+    # 5m bar; an old 5m candle is never promoted to a fresh entry signal.
+    five_signal = (rapid.candidate_signals([],now,original_bars=five)
+                   if 0 <= now-five[-1]["closeTime"] <= 90000 else {})
+    follow = next((x for x in ("breakout", "impulse")
+                   if five_signal.get(x,{}).get("direction") == recent_side
+                   and recent_side in ("LONG", "SHORT")
+                   and recent_side == ("LONG" if five[-1]["close"] > five[-2]["close"]
+                                       else "SHORT")), None)
+    if fast.get("direction") in ("LONG", "SHORT"):
+        side=fast["direction"]
+        clock=fast["closedAt"]
+        kind="original-1m-follow-through"
+        reference=fast["signalClose"]
+    elif follow:
+        side=recent_side
+        clock=five_signal[follow]["closedAt"]
+        kind="original-5m-follow-through"
+        reference=five[-1]["close"]
+    else:
+        return None, "no-1m-5m-continuation"
+    # Ignore already-closed signals at the moment a new paper arm starts.
+    if finite(not_before) and clock <= not_before:
+        return None, "awaiting-new-signal-after-gap"
+    gate = _ema_gate(name, five, reference, side, atr)
+    if not gate["accepted"]:
+        return None, gate["reason"]
+    return dict(direction=side, closedAt=clock,signalKind=kind,atr=atr,
+                referenceClose=reference, emaGate=gate), None
+
+def _model_net(p, spot):
+    sign = 1 if p["direction"] == "LONG" else -1
+    gross = p["allocatedEur"] * LEVERAGE_PROXY * sign * (
+        spot/p["entrySpot"] - 1)
+    costs = p["allocatedEur"]*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+    # An independent spot-proxy assumption, never a broker KO bound.
+    return max(-p["allocatedEur"], gross-costs)
+
+
+
+
+def _archived_unknown_risk(account):
+    """Legacy epoch-2 data had recent archived positions but no total.
+
+    Recover only the exact risk of retained original archive entries. If
+    older archives were rotated away, explicitly mark it a lower bound.
+    """
+    recorded = account.get("archivedUnknownCapitalAtRiskEur")
+    if finite(recorded) and recorded >= 0:
+        return recorded, account.get("unknownRiskHistoryComplete", True)
+    recent = account.get("archivedRecent") or []
+    observed = [r.get("unknownCapitalAtRiskEur") for r in recent]
+    complete = (len(recent) == account.get("priorEpochs", 0)
+                and all(finite(v) and v >= 0 for v in observed))
+    return sum(v for v in observed if finite(v) and v >= 0), complete
+
+
+def _observation_gap_evidence(position, price, now, valid, previous_worker_at):
+    """Bounded clocks at the *original* point a paper outcome becomes unknown.
+
+    A gap can result from worker observation timing, original spot-source
+    timing or both. Never infer a stop fill inside the interval.
+    """
+    original_at = position.get("lastSourceAt")
+    source_at = price.get("at") if valid and isinstance(price, dict) else None
+    worker_gap = (now-previous_worker_at
+                  if finite(now) and finite(previous_worker_at) else None)
+    original_gap = (source_at-original_at
+                    if finite(source_at) and finite(original_at) else None)
+    reasons = []
+    if finite(worker_gap) and worker_gap > 90000:
+        reasons.append("worker-observation-gap-over-90s")
+    if valid and finite(original_gap) and original_gap > 90000:
+        reasons.append("original-spot-clock-gap-over-90s")
+    if not valid:
+        reasons.append("original-spot-not-fresh-or-unverified")
+    if not reasons:
+        reasons.append("gap-evidence-insufficient")
+    return dict(checkedAt=now, previousWorkerAt=previous_worker_at,
+                previousOriginalSpotAt=original_at,
+                nextOriginalSpotAt=source_at if valid else None,
+                workerObservationGapMs=worker_gap,
+                originalSpotSourceGapMs=original_gap,
+                originalSpotVerified=bool(valid),
+                causeCodes=reasons, outcomeVerified=False,
+                reconstructedExit=False, brokerFillVerified=False)
+
+
+def _restart_independent_epoch(state, name, now, day):
+    """Quarantine unknown P/L; fresh capital means a NEW independent study epoch.
+
+    Never settle a price gap, invent a stop fill, or combine equity across epochs.
+    Three restarts per Zurich day prevent unbounded resets during bad feeds.
+    """
+    old = state["accounts"][name]
+    restarts = (old.get("epochRestartsToday", 0)
+                if old.get("epochRestartsDay") == day else 0)
+    if restarts >= MAX_EPOCH_RESTARTS_PER_DAY:
+        old["lastWait"] = "unresolved-epoch-restart-cap"
+        old["markedEquityEur"] = None
+        return False
+    p = old["position"]
+    closed_net = round(old["balanceEur"] - old["initialEur"], 4)
+    archive = dict(epoch=old.get("epoch", 1), endedAt=now,
+                   reason="unresolved-observation-gap",
+                   unknownPositionEnteredAt=p.get("enteredAt"),
+                   unknownCapitalAtRiskEur=round(p["allocatedEur"], 4),
+                   gapObservation=(p.get("gapObservation") if
+                                   isinstance(p.get("gapObservation"),dict) else None),
+                   knownClosedModelNetEur=closed_net, entries=old["entries"],
+                   exits=old["exits"], wins=old["wins"], losses=old["losses"],
+                   inconclusive=old["inconclusive"],
+                   outcomeVerified=False, productProfitVerified=False,
+                   brokerFillVerified=False)
+    fresh = seed(now)["accounts"][name]
+    fresh["startedAt"] = old.get("startedAt", state["startedAt"])
+    fresh["emaRejectedChecks"] = old.get("emaRejectedChecks", 0)
+    fresh["gateAudit"] = copy.deepcopy(old.get("gateAudit"))
+    fresh["epoch"] = old.get("epoch", 1) + 1
+    fresh["epochStartedAt"] = now
+    fresh["priorEpochs"] = old.get("priorEpochs", 0) + 1
+    for key, source in (("archivedEntries", "entries"),
+                        ("archivedExits", "exits"),
+                        ("archivedWins", "wins"),
+                        ("archivedLosses", "losses"),
+                        ("archivedInconclusive", "inconclusive")):
+        fresh[key] = old.get(key, 0) + old[source]
+    fresh["archivedOpportunities"] = (
+        old.get("archivedOpportunities", 0) + old["opportunities"])
+    fresh["opportunityHistoryComplete"] = old.get(
+        "opportunityHistoryComplete", old.get("priorEpochs", 0) == 0)
+    fresh["archivedKnownModelNetEur"] = round(
+        old.get("archivedKnownModelNetEur", 0.0) + closed_net, 4)
+    # Worst-case capital at risk in an unresolved *model* position; not
+    # an observed or realized loss. Preserve a bounded aggregate even after
+    # the per-epoch archive's last-eight-detail rotation.
+    prior_unknown, prior_complete = _archived_unknown_risk(old)
+    fresh["archivedUnknownCapitalAtRiskEur"] = round(
+        prior_unknown + p["allocatedEur"], 4)
+    fresh["unknownRiskHistoryComplete"] = prior_complete
+    fresh["archivedRecent"] = (
+        old.get("archivedRecent", []) + [archive])[-MAX_ARCHIVED_EPOCH_SUMMARIES:]
+    fresh["epochRestartsDay"] = day
+    fresh["epochRestartsToday"] = restarts + 1
+    fresh["lastObservedAt"] = now
+    fresh["lastWait"] = "new-independent-epoch-awaiting-future-signal"
+    # No old candle may open a trade in the new epoch, even with a fresh spot.
+    state["accounts"][name] = fresh
+    return True
+
+
+# Fixed, private-data-free audit taxonomy for observable model checks.
+# Counts are *evaluator ticks*, NEVER independent trading opportunities.
+ENTRY_GATE_CATEGORY_KEYS = (
+    "model-position", "source-or-candle", "signal-not-found",
+    "trend-confirmation", "ema-distance", "signal-timing",
+    "risk-budget", "spot-chase", "session", "source-gap",
+    "other-or-unclassified")
+ENTRY_GATE_CODES = frozenset((
+    "awaiting-new-original-signal", "awaiting-new-original-spot",
+    "original-spot-not-fresh", "original-spot-before-signal",
+    "original-minute-source-unverified", "no-original-1m",
+    "no-original-5m", "no-original-5m-context", "no-5m-breakout",
+    "no-15m-alignment", "no-1m-5m-continuation",
+    "minute-evidence-invalid", "minute-history-gap",
+    "five-minute-signal-not-fresh", "atr-unavailable",
+    "ema-input-unavailable", "ema-over-0p5pct", "ema-over-1p5-atr",
+    "ema-over-2p5-atr", "ema-over-adaptive-atr",
+    "signal-too-old", "awaiting-new-signal-after-gap",
+    "signal-already-used", "confirmed-main-opposes",
+    "spot-extended-from-closed-signal", "stop-risk-unavailable",
+    "risk-budget-unavailable", "daily-loss-cap", "cooldown",
+    "session-paused", "model-position-open", "model-exit-recorded",
+    "unresolved-observation-gap", "unresolved-epoch-restart-cap",
+    "new-independent-epoch-awaiting-future-signal",
+))
+
+
+def _gate_code(reason):
+    # Never expose an arbitrary external error, quote, user input or free text.
+    return reason if isinstance(reason, str) and reason in ENTRY_GATE_CODES else "other-or-unclassified"
+
+
+def _gate_category(code):
+    if code in ("model-position-open", "model-exit-recorded",
+                "awaiting-new-original-spot"):
+        return "model-position"
+    if code in ("unresolved-observation-gap", "unresolved-epoch-restart-cap",
+                "new-independent-epoch-awaiting-future-signal"):
+        return "source-gap"
+    if code in ("no-5m-breakout", "no-1m-5m-continuation"):
+        return "signal-not-found"
+    if code in ("no-15m-alignment", "confirmed-main-opposes"):
+        return "trend-confirmation"
+    if code.startswith("ema-over-") or code == "ema-input-unavailable":
+        return "ema-distance"
+    if code in ("signal-too-old", "awaiting-new-signal-after-gap",
+                "signal-already-used", "cooldown"):
+        return "signal-timing"
+    if code in ("risk-budget-unavailable", "daily-loss-cap", "stop-risk-unavailable"):
+        return "risk-budget"
+    if code == "spot-extended-from-closed-signal":
+        return "spot-chase"
+    if code == "session-paused":
+        return "session"
+    if code in ("original-spot-not-fresh", "original-spot-before-signal",
+                "original-minute-source-unverified", "no-original-1m",
+                "no-original-5m", "no-original-5m-context",
+                "minute-evidence-invalid", "minute-history-gap",
+                "five-minute-signal-not-fresh", "atr-unavailable",
+                "awaiting-new-original-signal"):
+        return "source-or-candle"
+    return "other-or-unclassified"
+
+
+def _total(account, k):
+    if not isinstance(account, dict):
+        return 0
+    a, b = account.get("archived" + k, 0), account.get(k.lower(), 0)
+    if type(a) is not int or a < 0 or type(b) is not int or b < 0:
+        return None
+    return a + b
+
+
+def _audit_entry_gate(previous, current, now):
+    """Attach bounded, prospective daily gate evidence to pure model output.
+
+    Does not create a signal, fill, trade, equity, stop, cost or price.
+    A tick already evaluated is not counted again.
+    """
+    previous_at = previous.get("checkedAt") if isinstance(previous, dict) else None
+    if (not finite(now) or (finite(previous_at) and now <= previous_at)
+            or current.get("checkedAt") != now):
+        return current
+    old_accounts = previous.get("accounts", {}) if isinstance(previous, dict) else {}
+    day = datetime.fromtimestamp(now / 1000, ZoneInfo("Europe/Zurich")).date().isoformat()
+    for name in PROFILES:
+        account = current.get("accounts", {}).get(name)
+        if not isinstance(account, dict):
+            continue
+        before = old_accounts.get(name) if isinstance(old_accounts, dict) else None
+        original_audit = account.get("gateAudit")
+        if not isinstance(original_audit, dict) or original_audit.get("localDay") != day:
+            audit = dict(localDay=day, checks=0, categories={}, entryEvents=0,
+                         exitEvents=0, unknownOutcomeEvents=0, epochRestartEvents=0)
+        else:
+            audit = copy.deepcopy(original_audit)
+        code = _gate_code(account.get("lastWait"))
+        category = _gate_category(code)
+        counts = audit["categories"]
+        counts[category] = counts.get(category, 0) + 1
+        audit["checks"] += 1
+        audit["lastAt"] = now
+        audit["lastCode"] = code
+        audit["lastCategory"] = category
+        entry0 = _total(before, "Entries")
+        entry1 = _total(account, "Entries")
+        exit0 = _total(before, "Exits")
+        exit1 = _total(account, "Exits")
+        gap0 = _total(before, "Inconclusive")
+        gap1 = _total(account, "Inconclusive")
+        for value, old, field in (
+            (entry1, entry0, "entryEvents"),
+            (exit1, exit0, "exitEvents"),
+            (gap1, gap0, "unknownOutcomeEvents")):
+            if value is not None and old is not None and value > old:
+                audit[field] += value - old
+        epoch0 = before.get("epoch", 1) if isinstance(before, dict) else 1
+        epoch1 = account.get("epoch", 1)
+        if type(epoch1) is int and type(epoch0) is int and epoch1 > epoch0:
+            audit["epochRestartEvents"] += epoch1 - epoch0
+        # Never imply that 10,000 checks represent 10,000 trade opportunities.
+        account["gateAudit"] = audit
+    return current
+
+
+def _advance_core(old, bundle, market, now):
+    """Pure testable transition. Never rewrites existing paper control tables."""
+    state=copy.deepcopy(old)
+    if not finite(now) or now <= 0 or (
+            finite(state.get("checkedAt")) and now <= state["checkedAt"]):
+        return state
+    state["checkedAt"]=now
+    price=timing.source(bundle, now, modeled=False)
+    valid=price["available"] and not price["estimated"]
+    # Independent, bounded evidence ONLY. Open paper positions do not hide
+    # changes in 120 consecutive original 1m candle quality.
+    _sample_minute_source_health(state,bundle,now)
+    original_minute_inspection=None
+    for name,policy in PROFILES.items():
+        # Existing accounts remain untouched; new arms are created on this
+        # first live tick, and may only trade subsequently closed signals.
+        if name not in state["accounts"]:
+            state["accounts"][name] = seed(now)["accounts"][name]
+        a=state["accounts"][name]
+        previous_worker_at=a.get("lastObservedAt")
+        a["lastObservedAt"]=now
+        dt=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich"))
+        day=dt.date().isoformat()
+        if a["day"] != day:
+            a["day"]=day
+            a["dayOpeningEur"]=a["balanceEur"]
+            a["dayRealizedEur"]=0.0
+        p=a["position"]
+        if p is not None:
+            if p.get("unresolved") is True:
+                if (valid and finite(p.get("lastSourceAt"))
+                        and price["at"] > p["lastSourceAt"]):
+                    _restart_independent_epoch(state, name, now, day)
+                else:
+                    a["lastWait"]="unresolved-observation-gap"
+                    a["markedEquityEur"]=None
+                continue
+            worker_gap=(finite(previous_worker_at) and
+                        now-previous_worker_at>90000)
+            source_gap=(valid and finite(p.get("lastSourceAt")) and
+                        price["at"]-p["lastSourceAt"]>90000)
+            unavailable_gap=(not valid and finite(p.get("lastObservedAt")) and
+                             now-p["lastObservedAt"]>90000)
+            if worker_gap or source_gap or unavailable_gap:
+                p["unresolved"]=True
+                p["gapObservation"]=_observation_gap_evidence(
+                    p, price, now, valid, previous_worker_at)
+                a["inconclusive"]+=1
+                a["markedEquityEur"]=None
+                a["lastWait"]="unresolved-observation-gap"
+                continue
+            if not valid or price["at"]<=p["lastSourceAt"]:
+                a["lastWait"]="awaiting-new-original-spot"
+                continue
+            sign=1 if p["direction"]=="LONG" else -1
+            spot=price["price"]
+            net=_model_net(p,spot)
+            a["markedEquityEur"]=round(max(0,a["balanceEur"]+net),4)
+            held=price["at"]-p["entrySourceAt"]
+            movement=sign*(spot-p["entrySpot"])
+            exit_reason=("stop-observed" if sign*(spot-p["stop"])<=0 else
+                         "target-observed" if sign*(spot-p["target"])>=0 else
+                         "session-end-observed" if not session(now) else
+                         "time-limit-observed" if held>=MAX_HOLD_MINUTES*MINUTE else
+                         "no-progress-observed" if held >= (45 if name=="early800"
+                             else 20)*MINUTE and movement<.25*p["risk"] else None)
+            if exit_reason:
+                a["balanceEur"]=round(max(0,a["balanceEur"]+net),4)
+                a["markedEquityEur"]=a["balanceEur"]
+                a["lastModelNetEur"]=round(a["balanceEur"]-a["initialEur"],4)
+                a["dayRealizedEur"]+=net
+                a["exits"]+=1
+                a["wins"]+=int(net>0)
+                a["losses"]+=int(net<=0)
+                a["lastExitAt"]=now
+                a["peakEur"]=max(a["peakEur"],a["balanceEur"])
+                a["recent"]=(a["recent"]+[dict(direction=p["direction"],
+                    signalKind=p["signalKind"],entryAt=p["enteredAt"],
+                    exitAt=now,entrySourceAt=p["entrySourceAt"],
+                    exitSourceAt=price["at"],exitReason=exit_reason,
+                    modelNetEur=round(net,4),
+                    signalKey=p.get("signalKey"),
+                    assumedRoundtripCostEur=round(
+                        p["allocatedEur"]*VARIABLE_ROUND_TRIP_COST+
+                        FIXED_ROUND_TRIP_COST_EUR,4),
+                    spotProxyOnly=True,
+                    productProfitVerified=False,brokerFillVerified=False)])[-8:]
+                a["position"]=None
+                a["lastWait"]="model-exit-recorded"
+            else:
+                if movement>=p["risk"]:
+                    proposed=p["entrySpot"]
+                    if sign*(proposed-p["stop"])>0:p["stop"]=proposed
+                if movement>=1.5*p["risk"]:
+                    proposed=spot-sign*.85*p["risk"]
+                    if sign*(proposed-p["stop"])>0:p["stop"]=proposed
+                p["lastSourceAt"]=price["at"]
+                p["lastObservedAt"]=now
+                a["lastWait"]="model-position-open"
+            continue
+        if not valid:
+            a["lastWait"]="original-spot-not-fresh"
+            continue
+        if not session(now):
+            a["lastWait"]="session-paused"
+            continue
+        if a["dayRealizedEur"]<=-DAILY_LOSS_CAP*a["dayOpeningEur"]:
+            a["lastWait"]="daily-loss-cap"
+            continue
+        if finite(a.get("lastExitAt")) and now-a["lastExitAt"]<3*MINUTE:
+            a["lastWait"]="cooldown"
+            continue
+        sig, reason=_signals(bundle,now,name,
+                             not_before=a.get("epochStartedAt"))
+        if sig is None:
+            a["lastWait"]=reason
+            if reason in ("minute-evidence-invalid", "minute-history-gap",
+                          "mixed-minute-sources"):
+                if original_minute_inspection is None:
+                    original_minute_inspection=_minute_quality_diagnostic(
+                        bundle,now)
+                a["lastMinuteEvidenceQuality"]=dict(
+                    original_minute_inspection,observedAt=now,
+                    originalGateReason=reason)
+            if reason and reason.startswith("ema-over-"):
+                # Per-tick checks, not unique trade opportunities.
+                a["emaRejectedChecks"] = a.get("emaRejectedChecks", 0) + 1
+            continue
+        side=sig["direction"]
+        if (finite(a.get("epochStartedAt"))
+                and sig["closedAt"] <= a["epochStartedAt"]):
+            a["lastWait"]="awaiting-new-signal-after-gap"
+            continue
+        if not 0 <= now-sig["closedAt"] <= (2 if name=="early800" else 20)*MINUTE:
+            a["lastWait"]="signal-too-old"
+            continue
+        if price["at"]<sig["closedAt"]:
+            a["lastWait"]="original-spot-before-signal"
+            continue
+        # Preserve main signal as an independent opposition veto, not as the
+        # source or the mandatory permission for an experiment in NEUTRAL.
+        if (isinstance(market,dict) and market.get("ready") is True
+                and market.get("priceFresh") is True
+                and market.get("direction") in ("LONG","SHORT")
+                and market["direction"] != side and finite(market.get("dataAt"))
+                and abs(market["dataAt"]-price["at"])<=2000):
+            a["lastWait"]="confirmed-main-opposes"
+            continue
+        # The fast entry must still be close enough to an independently closed
+        # source candle. A wider main EMA/signal-age gate is not carte blanche.
+        max_chase=.9*sig["atr"] if name=="early800" else 1.2*sig["atr"]
+        if abs(price["price"]-sig["referenceClose"]) > max_chase:
+            a["lastWait"]="spot-extended-from-closed-signal"
+            continue
+        key=str((sig["closedAt"],side,sig["signalKind"]))
+        if key==a["lastSignal"]:
+            a["lastWait"]="signal-already-used"
+            continue
+        a["lastSignal"]=key
+        a["opportunities"]+=1
+        stop_risk=(1.5 if name=="early800" else 1.2)*sig["atr"]
+        if not (positive(stop_risk) and stop_risk/price["price"] <= .05):
+            a["lastWait"]="stop-risk-unavailable"
+            continue
+        potential_cost=FIXED_ROUND_TRIP_COST_EUR
+        per_eur=VARIABLE_ROUND_TRIP_COST+LEVERAGE_PROXY*stop_risk/price["price"]
+        if per_eur<=0:
+            a["lastWait"]="risk-budget-unavailable"
+            continue
+        allocation=min(a["balanceEur"]*policy["exposureCap"],
+                       max(0,(a["balanceEur"]*RISK_BUDGET-potential_cost)/per_eur))
+        if allocation<10:
+            a["lastWait"]="risk-budget-unavailable"
+            continue
+        sign=1 if side=="LONG" else -1
+        a["position"]=dict(direction=side,signalKind=sig["signalKind"],
+            enteredAt=now,entrySourceAt=price["at"],lastSourceAt=price["at"],
+            lastObservedAt=now,entrySpot=price["price"],allocatedEur=allocation,
+            risk=stop_risk,stop=price["price"]-sign*stop_risk,
+            target=price["price"]+sign*(2 if name=="early800" else 1.8)*stop_risk,
+            signalKey=key, signalClosedAt=sig["closedAt"],
+            entryEmaGapAtr=(sig.get("emaGate") or {}).get("gapAtr"),
+            entryEmaLimitAtr=(sig.get("emaGate") or {}).get("limitAtr"),
+            realOrders=False,brokerFillVerified=False,productProfitVerified=False)
+        a["entries"]+=1
+        a["markedEquityEur"]=round(max(0,a["balanceEur"]+_model_net(
+            a["position"],price["price"])),4)
+        a["lastWait"]="model-position-open"
+    return state
+
+
+
+def _new_ema_forward_review(now, account, interrupted=False):
+    """Start evidence on the FIRST tick of this release, without backfilling."""
+    exits = account.get("exits", 0)
+    epoch = account.get("epoch", 1)
+    opening_balance=account.get("balanceEur")
+    return dict(version=EMA_FORWARD_VALIDATION_VERSION, startedAt=now,
+                baselineExits=exits if type(exits) is int and exits >= 0 else 0,
+                startEpoch=epoch if type(epoch) is int and epoch >= 1 else 1,
+                qualifiedClosedCases=0, excludedClosedCases=0,
+                qualifiedModelNetEur=0.0,
+                startBalanceEur=(opening_balance if positive(opening_balance)
+                                 else None),
+                interrupted=bool(interrupted), modelOnly=True,
+                realOrders=False, productProfitVerified=False)
+
+
+def _ema_forward_shape(raw):
+    return (isinstance(raw, dict) and
+            raw.get("version") == EMA_FORWARD_VALIDATION_VERSION
+            and positive(raw.get("startedAt"))
+            and all(type(raw.get(k)) is int and 0 <= raw[k] <= 1000000
+                    for k in ("baselineExits", "qualifiedClosedCases",
+                              "excludedClosedCases"))
+            and type(raw.get("startEpoch")) is int and raw["startEpoch"] >= 1
+            and positive(raw.get("startBalanceEur"))
+            and finite(raw.get("qualifiedModelNetEur"))
+            and abs(raw["qualifiedModelNetEur"]) <= 10000000
+            and type(raw.get("interrupted")) is bool
+            and raw.get("realOrders") is False
+            and raw.get("productProfitVerified") is False)
+
+
+def _ema_forward_exit_valid(event, started_at, account):
+    """Original, prospective CLOSED spot-proxy record; no guessed fills."""
+    if not isinstance(event, dict) or not isinstance(account, dict):
+        return False
+    if not (isinstance(event.get("signalKey"), str)
+            and bool(event["signalKey"])
+            and event.get("direction") in ("LONG", "SHORT")
+            and event.get("exitReason") in
+                ("stop-observed", "target-observed", "session-end-observed",
+                 "time-limit-observed", "no-progress-observed")
+            and event.get("spotProxyOnly") is True
+            and event.get("productProfitVerified") is False
+            and event.get("brokerFillVerified") is False
+            and all(positive(event.get(k))
+                    for k in ("entryAt", "exitAt", "entrySourceAt",
+                              "exitSourceAt"))
+            and event["entryAt"] > started_at
+            and event["entrySourceAt"] > started_at
+            and event["exitAt"] >= event["entryAt"]
+            and event["exitSourceAt"] > event["entrySourceAt"]
+            and event.get("exitAt") == account.get("lastExitAt")
+            and finite(event.get("modelNetEur"))
+            and finite(event.get("assumedRoundtripCostEur"))
+            and event["assumedRoundtripCostEur"] >= FIXED_ROUND_TRIP_COST_EUR):
+        return False
+    return True
+
+
+def _track_forward_ema_review(old, current, now):
+    """Only add audit metadata to a completed market transition.
+
+    No mutation of the input, strategy signals, allocation, stops or exits.
+    A legacy position closed during first activation is never counted.
+    """
+    if not isinstance(old, dict) or not isinstance(current, dict):
+        return current
+    if current.get("checkedAt") == old.get("checkedAt"):
+        return current
+    old_accounts = old.get("accounts") if isinstance(old.get("accounts"), dict) else {}
+    accounts = current.get("accounts") if isinstance(current.get("accounts"), dict) else {}
+    for name in NEW_EMA_COMPARISON_PROFILES:
+        a = accounts.get(name)
+        if not isinstance(a, dict):
+            continue
+        previous = old_accounts.get(name)
+        previous = previous if isinstance(previous, dict) else {}
+        prior = previous.get("emaForwardReview")
+        if not _ema_forward_shape(prior):
+            # Keep a corrupt formerly present tracker fail-closed.
+            a["emaForwardReview"] = _new_ema_forward_review(
+                now, a, interrupted="emaForwardReview" in previous)
+            continue
+        tracker = copy.deepcopy(prior)
+        a["emaForwardReview"] = tracker
+        if (a.get("epoch") != previous.get("epoch")
+                or type(a.get("inconclusive")) is not int
+                or type(previous.get("inconclusive")) is not int
+                or a["inconclusive"] > previous["inconclusive"]):
+            tracker["interrupted"] = True
+        before, after = previous.get("exits"), a.get("exits")
+        if type(before) is not int or type(after) is not int or after-before not in (0, 1):
+            tracker["interrupted"] = True
+            continue
+        if after == before:
+            continue
+        event = (a.get("recent") or [])[-1] if isinstance(a.get("recent"), list) and a.get("recent") else None
+        if _ema_forward_exit_valid(event, tracker["startedAt"], a):
+            tracker["qualifiedClosedCases"] += 1
+            tracker["qualifiedModelNetEur"] = round(
+                tracker["qualifiedModelNetEur"] + event["modelNetEur"], 4)
+        else:
+            tracker["excludedClosedCases"] += 1
+    return current
+
+
+def _ema_forward_report(account):
+    if not isinstance(account, dict):
+        return None
+    raw = account.get("emaForwardReview")
+    if not _ema_forward_shape(raw):
+        return None
+    completed = account.get("exits")
+    if (type(completed) is not int or completed < raw["baselineExits"]
+            or account.get("epoch") != raw["startEpoch"]
+            or raw["qualifiedClosedCases"] + raw["excludedClosedCases"] >
+               completed - raw["baselineExits"]):
+        return None
+    return dict(version=EMA_FORWARD_VALIDATION_VERSION,
+                startedAt=raw["startedAt"],
+                qualifiedClosedCases=raw["qualifiedClosedCases"],
+                excludedClosedCases=raw["excludedClosedCases"],
+                startBalanceEur=round(raw["startBalanceEur"],2),
+                qualifiedModelNetEur=round(raw["qualifiedModelNetEur"],2),
+                qualifiedModelReturnOnStartingBalancePct=round(
+                    100*raw["qualifiedModelNetEur"]/raw["startBalanceEur"],4),
+                interrupted=raw["interrupted"], readOnly=True,
+                legacyBackfilled=False, realOrders=False,
+                productProfitVerified=False)
+
+
+def advance(old, bundle, market, now):
+    """Original model transition; independent audits may never block it."""
+    modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+    try:
+        modeled = paired_cohort.advance(old, modeled, now)
+        modeled.pop("emaPairAuditError", None)
+    except Exception:
+        modeled["emaPairAuditError"] = "optional-forward-pairing-unavailable"
+    try:
+        tracked = _track_forward_ema_review(old, modeled, now)
+        tracked.pop("emaForwardAuditError", None)
+        return tracked
+    except Exception:
+        # An optional research summary cannot cancel a model entry/exit or
+        # leak a traceback, broker field, account secret or source content.
+        modeled["emaForwardAuditError"] = "optional-forward-review-unavailable"
+        return modeled
+
+
+def _gate_report(raw):
+    """Project only fixed, nonfinancial codes from a retained daily count."""
+    unavailable = dict(status="not-yet-observed", tradeApproval=False,
+                       brokerFillVerified=False)
+    if not isinstance(raw, dict):
+        return unavailable
+    checks = raw.get("checks")
+    day = raw.get("localDay")
+    if (type(checks) is not int or not 0 <= checks <= 1000000
+            or not isinstance(day, str) or len(day) != 10):
+        return unavailable
+    counts = raw.get("categories")
+    if not isinstance(counts, dict):
+        return unavailable
+    safe_counts = {code: count for code, count in counts.items()
+                   if code in ENTRY_GATE_CATEGORY_KEYS
+                   and type(count) is int and 0 <= count <= checks}
+    if sum(safe_counts.values()) != checks:
+        return unavailable
+    fields = ("entryEvents", "exitEvents", "unknownOutcomeEvents",
+              "epochRestartEvents")
+    events = {}
+    for field in fields:
+        v = raw.get(field)
+        if type(v) is not int or not 0 <= v <= checks:
+            return unavailable
+        events[field] = v
+    last = raw.get("lastAt")
+    if not finite(last) or last <= 0:
+        return unavailable
+    return dict(status="observed", localDay=day, checks=checks,
+                categories=safe_counts, **events, lastAt=last,
+                lastCode=_gate_code(raw.get("lastCode")),
+                lastCategory=_gate_category(_gate_code(raw.get("lastCode"))),
+                scope="today-evaluator-checks-not-unique-trade-opportunities",
+                tradeApproval=False, brokerFillVerified=False)
+
+
+def last_completed_spot_proxy_exit(account):
+    """Sanitize last recorded *current epoch* paper exit, not a broker fill."""
+    if not isinstance(account, dict):
+        return None
+    recent = account.get("recent")
+    if not isinstance(recent, list) or not recent:
+        return None
+    record = recent[-1]
+    if not isinstance(record, dict):
+        return None
+    reasons = ("stop-observed", "target-observed", "session-end-observed",
+               "time-limit-observed", "no-progress-observed")
+    if (record.get("direction") not in ("LONG", "SHORT")
+            or record.get("exitReason") not in reasons
+            or not isinstance(record.get("signalKind"), str)
+            or not record["signalKind"]
+            or not all(positive(record.get(k))
+                       for k in ("entryAt","exitAt","entrySourceAt","exitSourceAt"))
+            or not finite(record.get("modelNetEur"))
+            or record["exitAt"] < record["entryAt"]
+            or record["exitSourceAt"] < record["entrySourceAt"]
+            or record.get("brokerFillVerified") is not False
+            or record.get("productProfitVerified") is not False):
+        return None
+    return dict(direction=record["direction"],
+                signalKind=record["signalKind"],
+                signalKey=(record.get("signalKey") if
+                           isinstance(record.get("signalKey"), str) else None),
+                assumedRoundtripCostEur=(
+                    round(record["assumedRoundtripCostEur"], 2)
+                    if finite(record.get("assumedRoundtripCostEur")) and
+                    record["assumedRoundtripCostEur"] >= 0 else None),
+                exitReason=record["exitReason"],
+                entryAt=record["entryAt"],exitAt=record["exitAt"],
+                entrySourceAt=record["entrySourceAt"],
+                exitSourceAt=record["exitSourceAt"],
+                modelNetAfterAssumedCostsEur=round(record["modelNetEur"],2),
+                currentEpochOnly=True,spotProxyOnly=True,
+                productProfitVerified=False,brokerFillVerified=False)
+
+
+def _ema_opportunity_history_evidence(account):
+    """Handle legacy first-epoch rows without inventing missing trade history.
+
+    Early live EMA accounts were created before the explicit completion flag
+    existed. Their intact first epoch is a supported legacy basis, not a claim
+    of cross-epoch or complete issuer trade evidence.
+    """
+    flag = account.get("opportunityHistoryComplete")
+    if flag is True:
+        return dict(complete=True, basis="explicit-recorded-flag")
+    if "opportunityHistoryComplete" in account:
+        return dict(complete=False, basis="explicit-incomplete-or-invalid")
+    intact = (account.get("priorEpochs") == 0 and account.get("epoch") == 1)
+    return dict(complete=bool(intact),
+                basis=("legacy-uninterrupted-first-epoch" if intact
+                       else "legacy-epoch-not-proven"))
+
+def ema_distance_comparison(state):
+    """Read-only, bounded prospective A/B/C evidence; never select a winner.
+
+    Equal start and an identical open paper entry can be observed, but do not
+    establish paired COMPLETE trade histories, KO performance, or causality.
+    """
+    names = NEW_EMA_COMPARISON_PROFILES
+    base = dict(status="unavailable", profiles=list(names), readOnly=True,
+                realOrders=False, brokerFillsVerified=False,
+                productNetVerified=False, strategyWinnerConfirmed=False,
+                historicalTradePairingVerified=False,
+                automaticallyChangeEntryPolicy=False,
+                requiredCompletedCasesPerArm=EMA_MIN_COMPLETE_CASES_FOR_REVIEW)
+    if (isinstance(state, dict) and
+            state.get("emaForwardAuditError") == "optional-forward-review-unavailable"):
+        return dict(base, status="unavailable-forward-audit-error",
+                    reasonCodes=["optional-forward-review-unavailable"])
+    accounts = state.get("accounts") if isinstance(state, dict) else None
+    if not isinstance(accounts, dict):
+        return dict(base, reasonCodes=["paper-state-unavailable"])
+    missing = [name for name in names if not isinstance(accounts.get(name), dict)]
+    if missing:
+        return dict(base, status="awaiting-all-prospective-arms",
+                    missingProfiles=missing, reasonCodes=["new-arm-not-started"])
+    arms = [accounts[name] for name in names]
+    starts = [a.get("startedAt") for a in arms]
+    same_start = (all(positive(t) for t in starts) and len(set(starts)) == 1)
+    same_capital = all(a.get("initialEur") == 1000.0 for a in arms)
+    no_reset = all(a.get("priorEpochs") == 0 and a.get("epoch") == 1
+                   for a in arms)
+    no_gaps = all(
+        a.get("inconclusive") == 0 and
+        (not isinstance(a.get("position"), dict) or
+         a["position"].get("unresolved") is not True)
+        for a in arms)
+    history_evidence = [_ema_opportunity_history_evidence(a) for a in arms]
+    histories_complete = all(e["complete"] for e in history_evidence)
+    internally_consistent_counts = all(
+        all(type(a.get(k)) is int and a[k] >= 0
+            for k in ("entries", "exits", "wins", "losses", "opportunities"))
+        and a["entries"] >= a["exits"]
+        and a["opportunities"] >= a["entries"]
+        and a["wins"] + a["losses"] == a["exits"]
+        for a in arms)
+    minimum_exits = all(type(a.get("exits")) is int and
+                        a["exits"] >= EMA_MIN_COMPLETE_CASES_FOR_REVIEW
+                        for a in arms)
+    forward = [_ema_forward_report(a) for a in arms]
+    forward_present = all(isinstance(f, dict) for f in forward)
+    forward_starts_match = (forward_present and len({
+        f["startedAt"] for f in forward}) == 1)
+    forward_uninterrupted = (forward_present and all(
+        f["interrupted"] is False for f in forward))
+    forward_complete = (forward_present and all(
+        f["qualifiedClosedCases"] >= EMA_MIN_COMPLETE_CASES_FOR_REVIEW
+        for f in forward))
+    same_forward_capital = (forward_present and len({
+        f["startBalanceEur"] for f in forward}) == 1)
+    # Compare only the current open positions. Identical entry tuples do NOT
+    # imply historical pairing or make an unpriced product return executable.
+    positions = [a.get("position") for a in arms]
+    keys = ("direction", "signalKind", "enteredAt", "entrySourceAt",
+            "entrySpot", "allocatedEur", "risk", "stop", "target")
+    valid_open = all(
+        isinstance(p, dict) and p.get("unresolved") is not True
+        and p.get("direction") in ("LONG", "SHORT")
+        and isinstance(p.get("signalKind"), str) and bool(p["signalKind"])
+        and all(positive(p.get(k)) for k in keys[2:])
+        and positive(a.get("startedAt"))
+        and p["entrySourceAt"] > a["startedAt"]
+        for a,p in zip(arms,positions))
+    same_current_entry = (valid_open and len({
+        tuple(p[k] for k in keys) for p in positions}) == 1)
+    reasons = []
+    if not same_start: reasons.append("different-or-missing-start-times")
+    if not same_capital: reasons.append("different-initial-capital")
+    if not minimum_exits: reasons.append("insufficient-closed-paper-cases")
+    if not forward_present: reasons.append("forward-validation-not-started")
+    elif not forward_starts_match: reasons.append("different-forward-validation-starts")
+    if forward_present and not forward_uninterrupted:
+        reasons.append("forward-validation-interrupted")
+    if forward_present and not forward_complete:
+        reasons.append("insufficient-prospective-closed-cases")
+    if not internally_consistent_counts:
+        reasons.append("inconsistent-paper-trade-counts")
+    if not same_current_entry:
+        reasons.append("currently-unpaired-or-no-open-entry")
+    reason_common = ("no-verified-issuer-bid-ask-and-ko",
+                     "no-complete-paired-trade-history")
+    summaries=[]
+    for name, a, history in zip(names, arms, history_evidence):
+        capital=a.get("initialEur")
+        balance=a.get("balanceEur")
+        can_value=(positive(capital) and finite(balance) and balance>=0
+                   and a.get("priorEpochs")==0)
+        marked=a.get("markedEquityEur")
+        summaries.append(dict(
+            profile=name, startAt=a.get("startedAt"),
+            epoch=a.get("epoch"), entries=a.get("entries"),
+            closedCases=a.get("exits"), inconclusive=a.get("inconclusive"),
+            opportunityHistoryComplete=history["complete"],
+            opportunityHistoryEvidenceBasis=history["basis"],
+            emaRejectedChecks=a.get("emaRejectedChecks"),
+            emaRejectedChecksAreNotUniqueSignals=True,
+            hasOpenPosition=bool(a.get("position")),
+            forwardReview=_ema_forward_report(a),
+            lastCompletedSpotProxyExit=last_completed_spot_proxy_exit(a),
+            closedModelNetEur=(round(balance-capital, 2)
+                               if can_value else None),
+            closedModelReturnPct=(round(100*(balance-capital)/capital, 4)
+                                  if can_value else None),
+            markedSpotProxyEquityEur=(round(marked, 2)
+                                      if can_value and finite(marked)
+                                      else None),
+            continuousReturnAcrossEpochsVerified=False if not no_reset
+                                                    else can_value,
+            productProfitVerified=False, brokerFillVerified=False))
+    # Legacy opportunity counts may remain permanently incomplete after an
+    # older schema migration. They stay a visible caveat, but only NEW,
+    # original-spot closed cases can qualify this descriptive review.
+    review_ready=(same_start and same_capital
+                  and internally_consistent_counts and minimum_exits
+                  and forward_starts_match and forward_uninterrupted
+                  and forward_complete)
+    legacy_caveats = (
+        ([] if histories_complete else ["incomplete-legacy-opportunity-history"])
+        + ([] if no_reset else ["legacy-epoch-restart"])
+        + ([] if no_gaps else ["preexisting-unresolved-observations"])
+        + ([] if not forward_present or same_forward_capital else
+           ["different-forward-start-balances"]))
+    return dict(base, status=("descriptive-review-required" if review_ready
+                              else "collecting"),
+                commonStartAt=starts[0] if same_start else None,
+                sameStartVerified=bool(same_start),
+                equalInitialCapitalVerified=bool(same_capital),
+                continuousForwardEpochs=bool(no_reset),
+                allOriginalObservationOutcomesKnown=bool(no_gaps),
+                legacyOpportunityHistoryComplete=bool(histories_complete),
+                legacyHistoryCaveats=legacy_caveats,
+                sameForwardStartingBalance=bool(same_forward_capital),
+                prospectiveValidationStartAt=(forward[0]["startedAt"]
+                    if forward_starts_match else None),
+                prospectiveValidationComplete=bool(forward_complete and
+                    forward_uninterrupted and forward_starts_match),
+                currentOpenEntryMatched=bool(same_current_entry),
+                currentOpenEntryApplicable=bool(valid_open),
+                descriptiveReviewReady=bool(review_ready),
+                reasonCodes=reasons+list(reason_common), accounts=summaries,
+                note=("Only ORIGINAL new spot-proxy exits after the next "
+                      "deployment count toward descriptive review. Older "
+                      "unpriced gap epochs and unequal forward-start balances "
+                      "remain visible, not silently combined into one return. "
+                      "No verified issuer product result or causal winner; "
+                      "no automatic strategy selection."))
+
+
+def init(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS bob_independent_intraday_paper
+        (id TEXT PRIMARY KEY, payload JSONB NOT NULL)""")
+
+
+def tick(conn,bundle,market,now):
+    row=conn.execute("SELECT payload FROM bob_independent_intraday_paper WHERE id=%s FOR UPDATE",
+                     (VERSION,)).fetchone()
+    state=advance(row[0] if row else seed(now),bundle,market,now)
+    conn.execute("""INSERT INTO bob_independent_intraday_paper(id,payload)
+        VALUES(%s,%s::jsonb) ON CONFLICT(id) DO UPDATE
+        SET payload=EXCLUDED.payload""",(VERSION,json.dumps(state,allow_nan=False)))
+
+
+
+def _minute_quality_diagnostic(bundle, now):
+    """Bounded, sanitized classification of failed ORIGINAL minute validation.
+
+    Inspection only: this does not remove a candle, choose an alternate source,
+    estimate a price, or change minute_history() admission and trade guards.
+    """
+    raw=(((bundle or {}).get("history") or {}).get("bars_by_tf") or {}).get("1m")
+    codes={
+        "duplicate-original-minute":0,
+        "estimated-minute":0,
+        "instrument-not-xauusd":0,
+        "provider-not-closed":0,
+        "malformed-original-ohlc":0,
+        "misaligned-minute-clock":0,
+    }
+    if not isinstance(raw,list):
+        return dict(status="inspection-only",reasonCodes={"minute-source-missing":1},
+                    inspectedOriginalWindowMinutes=120,validDistinctMinutes=0,
+                    missingMinutes=120,tradeRulesChanged=False,
+                    originalPriceRecovered=False,sourceValuesExposed=False)
+    if not finite(now) or now<=0:
+        return dict(status="inspection-only",reasonCodes={"invalid-check-clock":1},
+                    inspectedOriginalWindowMinutes=120,validDistinctMinutes=0,
+                    missingMinutes=None,tradeRulesChanged=False,
+                    originalPriceRecovered=False,sourceValuesExposed=False)
+    end=int(now//MINUTE)*MINUTE
+    start=end-120*MINUTE
+    by_time=set()
+    sources=set()
+    for bar in raw:
+        if not isinstance(bar,dict) or not finite(bar.get("openTime")):
+            continue
+        at=bar["openTime"]
+        if not start<=at<end:
+            continue
+        if at in by_time:
+            codes["duplicate-original-minute"]+=1
+        by_time.add(at)
+        if at%MINUTE:
+            codes["misaligned-minute-clock"]+=1
+        if bar.get("estimated") is True:
+            codes["estimated-minute"]+=1
+        if bar.get("instrument")!="XAU/USD":
+            codes["instrument-not-xauusd"]+=1
+        if bar.get("isOpen") is not False or bar.get("providerIsOpen") is True:
+            codes["provider-not-closed"]+=1
+        fields=("open","high","low","close")
+        if (not all(positive(bar.get(k)) for k in fields)
+            or not (positive(bar.get("high")) and positive(bar.get("low"))
+                and bar["low"]<=min(bar.get("open",0),bar.get("close",0))
+                <=max(bar.get("open",0),bar.get("close",0))<=bar["high"])):
+            codes["malformed-original-ohlc"]+=1
+        if isinstance(bar.get("source"),str) and bar["source"]:
+            sources.add(bar["source"])
+        else:
+            codes["minute-source-identity-missing"] = (
+                codes.get("minute-source-identity-missing",0)+1)
+    valid_times=sum(int(start<=at<end and at%MINUTE==0) for at in by_time)
+    if len(sources)>1:
+        codes["mixed-original-sources"]=len(sources)
+    found={k:v for k,v in codes.items() if v}
+    missing=max(0,120-valid_times)
+    if missing:
+        found["missing-original-minutes"]=missing
+    return dict(status="inspection-only",
+                reasonCodes=found or {"reason-not-classified":1},
+                inspectedOriginalWindowMinutes=120,
+                validDistinctMinutes=valid_times,missingMinutes=missing,
+                tradeRulesChanged=False,originalPriceRecovered=False,
+                sourceValuesExposed=False)
+
+
+
+def _sample_minute_source_health(state,bundle,now):
+    """Sample strict ORIGINAL 120m input once/minute, including open positions.
+
+    This is read-only diagnostic work over ALREADY loaded candles. The real
+    validator stays the sole source of truth; its output is never replaced by
+    this classifier, and no position/trade/price is changed.
+    """
+    old=state.get("originalMinuteSourceAudit")
+    last=old.get("checkedAt") if isinstance(old,dict) else None
+    if finite(last) and now-last<SOURCE_AUDIT_CADENCE_MS:
+        return
+    bars,reason=timing.minute_history(bundle,now,modeled=False)
+    if bars:
+        providers={b.get("source") for b in bars}
+        if len(providers)!=1 or not next(iter(providers)):
+            reason="original-minute-source-unverified"
+    elif reason is None:
+        reason="no-original-1m"
+    # Never display arbitrary provider error text. Fixed codes only.
+    supported=("minute-evidence-invalid","minute-history-gap",
+               "mixed-minute-sources","original-minute-source-unverified",
+               "no-original-1m")
+    code=(reason if reason in supported else
+          "valid-120-original-minutes" if bars else "other-input-unavailable")
+    failed=code!="valid-120-original-minutes"
+    diag=(_minute_quality_diagnostic(bundle,now) if failed else None)
+    checks=min(MAX_SOURCE_AUDIT_COUNT,(old.get("checks",0) if
+                isinstance(old,dict) else 0)+1)
+    failures=min(MAX_SOURCE_AUDIT_COUNT,(old.get("failedChecks",0) if
+                  isinstance(old,dict) else 0)+int(failed))
+    state["originalMinuteSourceAudit"]=dict(
+        status=("invalid-original-1m" if failed else "valid-original-1m"),
+        checkedAt=now,validatorCode=code,
+        reasonCodes=(diag.get("reasonCodes") if diag else {}),
+        inspectedWindowMinutes=120,
+        distinctMinutes=(diag.get("validDistinctMinutes") if diag else 120),
+        missingOriginalMinutes=(diag.get("missingMinutes") if diag else 0),
+        checks=checks,failedChecks=failures,
+        lastFailureAt=(now if failed else old.get("lastFailureAt")
+                       if isinstance(old,dict) else None),
+        lastSuccessfulAt=(now if not failed else old.get("lastSuccessfulAt")
+                          if isinstance(old,dict) else None),
+        readOnly=True,tradeRulesChanged=False,
+        originalDataReconstructed=False,
+        brokerFillVerified=False,productProfitVerified=False)
+
+
+def _ema_paired_model_outcomes(state):
+    """Strict read-only EMA A/B/C paired sample. Unknown old IDs stay unknown."""
+    accounts=(state or {}).get("accounts") or {}
+    names=NEW_EMA_COMPARISON_PROFILES
+    indexed={}
+    rows=[]
+    for name in names:
+        a=accounts.get(name)
+        if not isinstance(a,dict):
+            return dict(status="awaiting-all-ema-accounts",readOnly=True,
+                        modelOnly=True,realOrders=False,
+                        strategyWinnerConfirmed=False,productNetVerified=False,
+                        pairedClosedCases=0)
+        matched={}
+        ignored=0
+        for event in (a.get("recent") or [])[-EMA_PAIRED_SAMPLE_LIMIT:]:
+            if not isinstance(event,dict):
+                ignored+=1
+                continue
+            key=event.get("signalKey")
+            entry=event.get("entrySourceAt")
+            exit_at=event.get("exitSourceAt")
+            net=event.get("modelNetEur")
+            if (not isinstance(key,str) or not key or not finite(entry)
+                    or not finite(exit_at) or exit_at<=entry or not finite(net)
+                    or event.get("spotProxyOnly") is not True
+                    or event.get("productProfitVerified") is not False
+                    or event.get("brokerFillVerified") is not False):
+                ignored+=1
+                continue
+            matched[(key,entry,exit_at)]=net
+        indexed[name]=matched
+        rows.append(dict(profile=name,emaPolicy=PROFILES[name]["emaPolicy"],
+            accountStartedAt=a.get("startedAt"),
+            completedAcrossEpochs=a.get("archivedExits",0)+a.get("exits",0),
+            eligibleRecentClosedCases=len(matched),
+            legacyOrUnverifiedRecentCases=ignored,
+            emaRejectedChecks=a.get("emaRejectedChecks",0),
+            emaRejectionUnit="checks-not-distinct-trades",
+            inconclusiveAcrossEpochs=(a.get("archivedInconclusive",0)
+                                      +a.get("inconclusive",0))))
+    common=set.intersection(*(set(indexed[n]) for n in names))
+    common=sorted(common,key=lambda k:(k[2],k[1],k[0]))[-EMA_PAIRED_SAMPLE_LIMIT:]
+    paired=[dict(signalKey=k[0],entrySourceAt=k[1],exitSourceAt=k[2],
+                 costAssumedNetModelEur={n:round(indexed[n][k],4) for n in names})
+            for k in common]
+    net={n:round(sum(row["costAssumedNetModelEur"][n] for row in paired),4)
+         for n in names}
+    starts=[accounts[n].get("startedAt") for n in names]
+    common_clock=len(set(starts))==1 and all(finite(x) for x in starts)
+    return dict(status=("paired-observations-limited" if paired
+                        else "awaiting-identical-original-closed-cases"),
+        readOnly=True,modelOnly=True,realOrders=False,productNetVerified=False,
+        brokerFillVerified=False,strategyWinnerConfirmed=False,
+        commonStartTimeVerified=common_clock,
+        commonStartAt=starts[0] if common_clock else None,
+        profiles=rows,pairedClosedCases=len(paired),pairedCases=paired,
+        pairedSampleLimit=EMA_PAIRED_SAMPLE_LIMIT,
+        pairedCostAssumedNetEur=net,
+        differenceVsFixed1p5AtrEur={
+            n:round(net[n]-net["ema_fixedatr1000"],4) for n in names},
+        retainedRecentCasesOnly=True,completeHistoricCoverage=False,
+        note=("Gleiche prospektive Original-Signal-ID, Entry- und Exit-Quellzeit "
+              "für alle drei EMA-Varianten erforderlich. Nur letzte acht "
+              "beobachtete, kostengewichtete Modellschlüsse; ältere Fälle ohne "
+              "Signal-ID und alle Datenlücken bleiben ungeklärt. Keine "
+              "Emittenten-Nettoerträge oder handelbaren DEGIRO-Orders."))
+
+
+def report(conn):
+    row=conn.execute("SELECT payload FROM bob_independent_intraday_paper WHERE id=%s",
+                     (VERSION,)).fetchone()
+    if not row:
+        return dict(status="awaiting-first-live-check",readOnly=True,
+                    realOrders=False,productProfitVerified=False,accounts=[])
+    s=row[0]
+    out=[]
+    for name,policy in PROFILES.items():
+        a=s["accounts"].get(name)
+        if not a:
+            continue  # Old v1 payload before first upgraded live tick.
+        bal=a["balanceEur"]
+        unknown_risk, unknown_complete = _archived_unknown_risk(a)
+        opportunity_complete = a.get(
+            "opportunityHistoryComplete", a.get("priorEpochs", 0) == 0)
+        out.append(dict(profile=name,referenceAccount=policy["reference"],
+            label=policy["title"],initialEur=a["initialEur"],
+            accountStartedAt=a.get("startedAt", s["startedAt"]),
+            emaPolicy=policy.get("emaPolicy"),
+            emaRejectedChecks=a.get("emaRejectedChecks", 0),
+            entryGateAudit=_gate_report(a.get("gateAudit")),
+            lastCompletedSpotProxyExit=last_completed_spot_proxy_exit(a),
+            closedModelBalanceEur=round(bal,2),
+            modelProfitEur=round(bal-a["initialEur"],2),
+            markedSpotProxyEquityEur=(round(a["markedEquityEur"],2)
+                if finite(a["markedEquityEur"]) else None),
+            entries=a.get("archivedEntries",0)+a["entries"],
+            exits=a.get("archivedExits",0)+a["exits"],
+            wins=a.get("archivedWins",0)+a["wins"],
+            losses=a.get("archivedLosses",0)+a["losses"],
+            inconclusive=a.get("archivedInconclusive",0)+a["inconclusive"],
+            opportunities=a.get("archivedOpportunities",0)+a["opportunities"],
+            opportunitiesComplete=bool(opportunity_complete),
+            opportunitiesLowerBound=not opportunity_complete,
+            positionOpen=bool(a["position"]),
+            currentEpoch=a.get("epoch",1),priorEpochs=a.get("priorEpochs",0),
+            currentEpochEntries=a["entries"],currentEpochExits=a["exits"],
+            currentEpochOpportunities=a["opportunities"],
+            archivedKnownClosedModelNetEur=round(a.get("archivedKnownModelNetEur",0),2),
+            knownClosedNetSumAcrossIndependentEpochsEur=round(
+                a.get("archivedKnownModelNetEur",0)+bal-a["initialEur"],2),
+            unknownPriorCapitalAtRiskEur=round(unknown_risk,2),
+            unknownPriorCapitalAtRiskComplete=bool(unknown_complete),
+            knownNetSumIsNotContinuousAccountReturn=True,
+            priorUnknownPositionOutcomesNotPriced=True,
+            archivedEpochsRecent=a.get("archivedRecent",[]),
+            capitalResetIsNewIndependentPaperEpoch=a.get("priorEpochs",0)>0,
+            acrossEpochReturnVerified=a.get("priorEpochs",0)==0,
+            unresolvedPosition=bool((a["position"] or {}).get("unresolved")),
+            currentUnresolvedGapObservation=(
+                (a["position"] or {}).get("gapObservation")
+                if (a["position"] or {}).get("unresolved") is True
+                else None),
+            lastWait=a["lastWait"],lastObservedAt=a["lastObservedAt"],
+            minuteQualityGateCurrentlyFailed=a["lastWait"] in
+                ("minute-evidence-invalid","minute-history-gap",
+                 "mixed-minute-sources"),
+            lastMinuteEvidenceQuality=a.get("lastMinuteEvidenceQuality"),
+            modelOnly=True,realOrders=False,productProfitVerified=False,
+            brokerFillVerified=False))
+    return dict(status="observed",version=VERSION,checkedAt=s["checkedAt"],
+        startedAt=s["startedAt"],readOnly=True,realOrders=False,
+        accountCount=len(out),accounts=out,
+        originalMinuteSourceAudit=s.get("originalMinuteSourceAudit"),
+        emaPairedComparison=_ema_paired_model_outcomes(s),
+        emaPairedForwardCohort=(dict(
+            paired_cohort.report(s),
+            status="unavailable-optional-pairing-error")
+            if s.get("emaPairAuditError") == "optional-forward-pairing-unavailable"
+            else paired_cohort.report(s)),
+        emaDistanceComparison=ema_distance_comparison(s),
+        productProfitVerified=False,
+        brokerFillVerified=False,strategyWinnerConfirmed=False,
+        missingProductQuoteAndKoProofNotWaived=True,
+        safetyPolicy=dict(originalSpotRequired=True,
+            quotedIssuerProductVerified=False, actualKoGapVerified=False,
+            paperStopRiskBudgetPct=100*RISK_BUDGET,
+            paperDayLossLimitPct=100*DAILY_LOSS_CAP,
+            modelRoundTripVariableCostPct=100*VARIABLE_ROUND_TRIP_COST,
+            modelRoundTripFixedCostEur=FIXED_ROUND_TRIP_COST_EUR,
+            maxHoldMinutes=MAX_HOLD_MINUTES, modelOnly=True,
+            noOrders=True, unknownGapNotSettled=True,
+            perEpochRiskLimitsCannotProveContinuousAccountRiskAfterReset=True),
+        note=NOTE)

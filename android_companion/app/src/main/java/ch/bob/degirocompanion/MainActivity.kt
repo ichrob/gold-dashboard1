@@ -9,6 +9,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
+import android.app.KeyguardManager
+import android.os.PowerManager
 import android.text.Editable
 import android.text.TextWatcher
 import android.provider.Settings
@@ -73,6 +78,67 @@ class MainActivity : Activity() {
     private var localEscrowOpening = false
     private var imageOutcome = DeviceDiagnosticShare.Outcome.NOT_TESTED
     private var lastDiagnosticImageCount = 0
+    private var workModeStatus: TextView? = null
+    private var tradeDimStatus: TextView? = null
+    private val demoHandler = Handler(Looper.getMainLooper())
+    private var demoActive = false
+    private var demoWakeLease: PowerManager.WakeLock? = null
+    private var demoStatus: String? = null
+    private val demoExpiry = Runnable { stopTradeScreenDemo("20-Minuten-Test abgeschlossen.") }
+
+    private fun setDemoStatus(message: String) {
+        demoStatus = message
+        tradeDimStatus?.text = message
+    }
+
+    /** Only tests the display wake behavior, not a DEGIRO trade or PIN.
+     * The app must remain foreground; never creates a fake active server trade.
+     */
+    @Suppress("DEPRECATION")
+    private fun startTradeScreenDemo() {
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        if (!power.isInteractive || keyguard.isKeyguardLocked || keyguard.isDeviceLocked) {
+            setDemoStatus("Bildschirmtest nicht gestartet: Samsung zuerst selbst entsperren.")
+            return
+        }
+        if (BobTradeDimMode.running) {
+            setDemoStatus("Bildschirmtest nicht gestartet: Laufenden echten Trade-Lesemodus zuerst stoppen.")
+            return
+        }
+        stopTradeScreenDemo("Neuer Test")
+        // Samsung may pause an activity under an overlay. The bounded SCREEN_DIM
+        // lease backs up the foreground window flag, never bypasses keyguard,
+        // and cannot override the owner's power button or device policy.
+        val newLease = runCatching {
+            power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "Bob:OwnerScreenDemo").also {
+                it.setReferenceCounted(false)
+                it.acquire(20L * 60 * 1000)
+            }
+        }.getOrNull()
+        if (newLease == null) {
+            setDemoStatus("Bildschirmtest nicht gestartet: Android hat die Wachhaltung abgelehnt.")
+            return
+        }
+        demoWakeLease = newLease
+        demoActive = true
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setDemoStatus("TEST OHNE ECHTGELD · 20 Minuten Bildschirm-Wachhaltung aktiv. " +
+            "Samsung entsperrt und Bob Handy sichtbar lassen. " +
+            "Keine DEGIRO-Bedienung, keine Orders. " +
+            "Bei App-Wechsel, Sperre oder STOPP wird der Test beendet.")
+        demoHandler.postDelayed(demoExpiry, 20L * 60 * 1000)
+    }
+
+    private fun stopTradeScreenDemo(reason: String) {
+        if (!demoActive && demoWakeLease == null) return
+        demoActive = false
+        demoHandler.removeCallbacks(demoExpiry)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        demoWakeLease?.let { lease -> runCatching { if (lease.isHeld) lease.release() } }
+        demoWakeLease = null
+        setDemoStatus("Bildschirmtest beendet · $reason")
+    }
 
     private fun clearVoicePlan() {
         voiceSteps = emptyList()
@@ -87,6 +153,9 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!localEscrowOpening) termuxCheckLabel?.text = TermuxBridge.displayStatus(this)
+        workModeStatus?.text = BobWorkMode.status(this)
+        tradeDimStatus?.text = if (BobTradeDimMode.running) BobTradeDimMode.status
+            else demoStatus ?: BobTradeDimMode.status
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -115,6 +184,68 @@ class MainActivity : Activity() {
         }
         label(appHeadline)
         button("🛑 NOT-STOPP – alle Handy- und Fernaufträge sperren") { emergencyStop() }
+        // Reuse the ALREADY INSTALLED, signed Bob-Handy accessibility
+        // service. This creates no separate sideloaded app or permissions.
+        button("🔎 DEGIRO nur erkennen · 45 Sek. · keine Order") {
+            startActivity(Intent(this,DegiroReadOnlyActivity::class.java)
+                .putExtra(DegiroReadOnlyActivity.EXTRA_START_ONCE,true))
+        }
+        label("BOB-ARBEITSMODUS · ohne Bluetooth")
+        workModeStatus = label(BobWorkMode.status(this))
+        label("4 oder 8 Stunden Bob-Arbeitsfenster: Der Server überwacht den Markt unabhängig vom Handy. " +
+            "Das Samsung-Display darf danach ausgehen. Beim Start folgt eine einzige " +
+            "explizite DEGIRO-Lesung (maximal 15 Minuten), solange das Samsung entsperrt ist. " +
+            "Weitere DEGIRO-Lesungen erfordern eine entsperrte Sitzung und einen eigenen Start. " +
+            "Kein automatisches Aufwecken oder Entsperren, keine Orders. " +
+            "Für möglichst dunkles Display Extra-Dimmung einmalig in Samsung einstellen.")
+        button("▶ Bob-Arbeitsmodus · 4 Stunden") { startWorkMode(4) }
+        button("▶ Bob-Arbeitsmodus · 8 Stunden") { startWorkMode(8) }
+        button("■ Bob-Arbeitsmodus STOPP") { stopWorkMode() }
+        label("TRADE-LESEMODUS · bei laufendem realen Trade")
+        tradeDimStatus = label(BobTradeDimMode.status)
+        label("Hält das bereits entsperrte Samsung während eines eindeutig aktiven " +
+            "Bob-Trades technisch wach. Für eine fast schwarze Anzeige Extra-Dimmung " +
+            "am Samsung aktivieren. Kein automatisches DEGIRO-Klicken, kein " +
+            "Entsperren und keine Änderung der Geräte-PIN. Nur dieser Bildschirmmodus " +
+            "bleibt bis zum serverseitig erkannten Trade-Ende aktiv (maximal 8 Stunden " +
+            "pro ausdrücklichem Start). Sichere DEGIRO-Lesesitzungen können in kurzen 15-Minuten-Abschnitten erneuert werden, sofern der Trade unverändert bestätigt und das Samsung entsperrt ist.")
+        button("▶ Trade-Lesemodus starten · Bildschirm wach halten") {
+            AlertDialog.Builder(this).setTitle("Trade-Lesemodus aktivieren?")
+                .setMessage("Nur bei einem eindeutig aktiven Trade in Bobs realem Trade-Journal. " +
+                    "Das Samsung muss entsperrt bleiben. Bob hält das Display gedimmt wach und " +
+                    "prüft etwa alle 25 Sekunden den unveränderten Trade. STOPP, die Samsung-Sperrtaste, " +
+                    "eine fehlende Serverbestätigung oder spätestens 8 Stunden beenden den Modus. " +
+                    "Ein erkannter Trade-Abschluss ist nur so zuverlässig wie die gespeicherten Ausführungsbelege. " +
+                    "Keine Orders. Die Lesebereitschaft kann im bestätigten Trade fortlaufen, aber jeder Seitenlesevorgang bleibt gesondert zeitlich begrenzt.")
+                .setNegativeButton("Abbrechen",null)
+                .setPositiveButton("Lesemodus starten") { _,_ ->
+                    BobTradeDimMode.start(this) { message ->
+                        tradeDimStatus?.text = message
+                        if(BobTradeDimMode.running) {
+                            // The owner already confirmed THIS local read-only
+                            // start. Reuse the established verified-PIN Gold
+                            // reader once; never create an order or re-arm it
+                            // silently after its short permission expires.
+                            startActivity(Intent(this, ProductReadActivity::class.java)
+                                .putExtra(ProductReadActivity.EXTRA_START_COMPLETE_FLOW, true))
+                        }
+                    }
+                }.show()
+        }
+        button("▶ Bildschirmtest · 20 Minuten · ohne echten Trade") {
+            startTradeScreenDemo()
+        }
+        button("■ Trade-Lesemodus STOPP") {
+            stopTradeScreenDemo("Vom Nutzer gestoppt.")
+            BobTradeDimMode.stop("Vom Nutzer beendet.")
+            LoginToReadHandoff.clear()
+            if(PinReadinessProbe.running) PinReadinessProbe.stop("Trade-Lesemodus gestoppt.")
+            PhoneRemote.stop(this,"USER_STOP")
+            MorningReadRun.stop(this,"USER_STOP")
+            GoldSearchRun.stop("USER_STOP",java.time.Instant.now().toString())
+            ProductReadRequest.cancel()
+            tradeDimStatus?.text = BobTradeDimMode.status
+        }
         // One explicit local tap starts the entire bounded, read-only workflow:
         // encrypted on-device PIN (when enrolled) -> verified DEGIRO Markets ->
         // Gold leveraged-product list -> authenticated missing-field detail plan.
@@ -123,6 +254,9 @@ class MainActivity : Activity() {
         button("▶ Bob starten · DEGIRO, Gold und fehlende Werte") {
             startActivity(Intent(this, ProductReadActivity::class.java)
                 .putExtra(ProductReadActivity.EXTRA_START_COMPLETE_FLOW, true))
+        }
+        button("Mit Gemini an Bob arbeiten") {
+            startActivity(Intent(this, GeminiChatActivity::class.java))
         }
         button("Meine Aufträge · Screenshots, Sprache und Abläufe") {
             startActivity(Intent(this, WorkflowActivity::class.java))
@@ -136,9 +270,9 @@ class MainActivity : Activity() {
         val termuxStatus = label(TermuxBridge.displayStatus(this))
         termuxCheckLabel = termuxStatus
         val maintenanceStatus=label(TermuxMaintenance.message)
-        button("Termux-Wartung für ChatGPT · 30 Minuten") {
+        button("Termux-Wartung für ChatGPT · 2 Stunden") {
             AlertDialog.Builder(this).setTitle("Termux-Wartung freigeben?")
-                .setMessage("Während 30 Minuten darf die separat berechtigte ChatGPT-Verbindung Linux-Befehle mit den Rechten von Termux ausführen. Diese können Termux-Dateien lesen und ändern. Bis zu 8 KiB Befehlsausgabe werden an deinen Bob-Server und ChatGPT übertragen. Das ist keine Sandbox. Keine Passwörter in Aufträge eingeben. Pro Befehl höchstens 20 Sekunden, keine dauerhaften Hintergrundprogramme. STOPP sperrt neue Aufträge; ein bereits laufender Befehl endet spätestens mit seinem Zeitlimit. Android kann Hintergrundarbeit unterbrechen. Die bisherige Produktfreigabe reicht hierfür nicht.")
+                .setMessage("Während 2 Stunden darf die separat berechtigte ChatGPT-Verbindung Linux-Befehle mit den Rechten von Termux ausführen. Diese können Termux-Dateien lesen und ändern. Bis zu 8 KiB Befehlsausgabe werden an deinen Bob-Server und ChatGPT übertragen. Das ist keine Sandbox. Keine Passwörter in Aufträge eingeben. Pro Befehl höchstens 20 Sekunden, keine dauerhaften Hintergrundprogramme. STOPP sperrt neue Aufträge; ein bereits laufender Befehl endet spätestens mit seinem Zeitlimit. Android kann Hintergrundarbeit unterbrechen. Die bisherige Produktfreigabe reicht hierfür nicht.")
                 .setNegativeButton("Abbrechen",null)
                 .setPositiveButton("Wartung starten") { _,_ ->
                     runCatching {TermuxMaintenance.start(this)}
@@ -468,6 +602,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        // A translucent overlay may pause the Activity while it stays visible.
+        // Clear remote permissions immediately; close the screen demo onStop.
         // No unfinished command survives a switch to another app or the background.
         taskApproval.clear()
         chatShareApproval.clear()
@@ -482,6 +618,11 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        stopTradeScreenDemo("Bob Handy ist nicht mehr sichtbar oder Samsung hat den Bildschirm ausgeschaltet.")
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -491,6 +632,35 @@ class MainActivity : Activity() {
     private fun processUserShare(incoming: Intent?) {
         if (incoming == null) return
         if (incoming.action == Intent.ACTION_VIEW) {
+            // An untrusted deep link may only DISPLAY a local owner consent
+            // dialog. It never grants a remote lease, enters a device PIN,
+            // bypasses the keyguard or places a broker order.
+            if (incoming.dataString == "bobhandy://access/READ_PRODUCTS") {
+                val power = getSystemService(POWER_SERVICE) as PowerManager
+                val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+                if (!power.isInteractive || keyguard.isKeyguardLocked || keyguard.isDeviceLocked) {
+                    AlertDialog.Builder(this).setTitle("Samsung ist gesperrt")
+                        .setMessage("Bitte zuerst selbst entsperren. Bob kann eine Android-Gerätesperre nicht umgehen.")
+                        .setPositiveButton("OK", null).show()
+                    return
+                }
+                AlertDialog.Builder(this).setTitle("Bob · DEGIRO-Zugriff freigeben?")
+                    .setMessage("Jetzt die bereits vorhandene, zeitlich begrenzte Gold-Produktlesung starten? " +
+                        "Bitte das Samsung kurz weglegen. Keine Handelsorders. " +
+                        "Du kannst jederzeit stoppen und dein Handy wieder benutzen.")
+                    .setNegativeButton("Später", null)
+                    .setPositiveButton("Jetzt lesen") { _, _ ->
+                        if (!PhoneDiagnostics.paired(this) || !ProductReadDiagnostics.connected) {
+                            AlertDialog.Builder(this).setTitle("Lesedienst noch nicht bereit")
+                                .setMessage("Bob-Diagnose koppeln und den vorhandenen DEGIRO-Lesedienst einschalten. Keine Lesung gestartet.")
+                                .setPositiveButton("OK", null).show()
+                        } else {
+                            startActivity(Intent(this, ProductReadActivity::class.java)
+                                .putExtra(ProductReadActivity.EXTRA_START_COMPLETE_FLOW, true))
+                        }
+                    }.show()
+                return
+            }
             // One explicitly opened HTTPS App Link can show ONLY a fixed
             // read-only page on Bob's own origin. This is not a command or
             // broker authorization. The exact-link parser rejects all other
@@ -742,7 +912,62 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Work mode never changes Samsung timeout, trusted-device state or
+     * keyguard. The first read is the same existing, owner-triggered reader.
+     * No automatic re-launch or broker operation when Android is locked.
+     */
+    private fun startWorkMode(hours: Int) {
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (!BobWorkModePolicy.mayStartRead(1L, power.isInteractive,
+                keyguard.isKeyguardLocked || keyguard.isDeviceLocked)) {
+            workModeStatus?.text = "Samsung zuerst selbst entsperren. Arbeitsmodus nicht gestartet."
+            return
+        }
+        runCatching {
+            BobWorkMode.start(this, hours)
+            workModeStatus?.text = BobWorkMode.status(this)
+            // Existing one-tap reader only: starts once and remains subject to
+            // its normal local PIN, diagnostic and bounded read permissions.
+            startActivity(Intent(this, ProductReadActivity::class.java)
+                .putExtra(ProductReadActivity.EXTRA_START_COMPLETE_FLOW, true))
+        }.onFailure { workModeStatus?.text =
+            "Arbeitsmodus konnte nicht gestartet werden. Lesedienst und Samsung prüfen." }
+    }
+
+    private fun stopWorkMode() {
+        stopTradeScreenDemo("Arbeitsmodus gestoppt.")
+        BobTradeDimMode.stop("Arbeitsmodus gestoppt.")
+        tradeDimStatus?.text = BobTradeDimMode.status
+        BobWorkMode.stop(this)
+        // Cancel all volatile local read/login authorizations but retain
+        // signed product evidence and pending upload receipts.
+        LoginToReadHandoff.clear()
+        if (PinReadinessProbe.running) PinReadinessProbe.stop("Bob-Arbeitsmodus gestoppt.")
+        PhoneRemote.stop(this, "USER_STOP")
+        MorningListDelivery.cancel()
+        GoldSearchRun.stop("USER_STOP", java.time.Instant.now().toString())
+        MorningReadRun.stop(this, "USER_STOP")
+        ProductReadRequest.cancel()
+        ProductReadSession.clear()
+        ProductReadDiagnostics.clear()
+        workModeStatus?.text = "Arbeitsmodus gestoppt. DEGIRO-Lesung beendet. " +
+            "Die unabhängige Serverüberwachung bleibt unverändert."
+    }
+
     private fun emergencyStop() {
+        stopTradeScreenDemo("NOT-STOPP")
+        BobTradeDimMode.stop("NOT-STOPP")
+        tradeDimStatus?.text = BobTradeDimMode.status
+        BobWorkMode.stop(this)
+        LoginToReadHandoff.clear()
+        if (PinReadinessProbe.running) PinReadinessProbe.stop("NOT-STOPP")
+        PhoneRemote.stop(this, "USER_STOP")
+        MorningListDelivery.cancel()
+        MorningReadRun.stop(this, "USER_STOP")
+        GoldSearchRun.stop("USER_STOP", java.time.Instant.now().toString())
+        workModeStatus?.text = BobWorkMode.status(this)
+        GeminiLocalSession.stop()
         WorkflowService.stop()
         TermuxMaintenance.stop(this)
         getSharedPreferences("product_reader", MODE_PRIVATE).edit().putBoolean("enabled", false).apply()
@@ -857,6 +1082,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopTradeScreenDemo("Bob Handy beendet.")
         speaker?.stop()
         speaker?.shutdown()
         speaker = null

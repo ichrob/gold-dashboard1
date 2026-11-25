@@ -20,7 +20,30 @@ internal object MorningReadRun {
     private var started = 0L
     val target: String get() = data?.getJSONArray("isins")?.optString(index).orEmpty()
     val count: Int get() = data?.getJSONArray("isins")?.length() ?: 0
+    fun currentSnapshot(): String? = data?.toString()
+    /** Prefer the most recent authenticated list batch, not the first locally
+     * pinned snapshot. An earlier refresh can survive an acknowledged newer
+     * product run; it must not make the no-signal test appear expired.
+     * Validation here is local preflight only. The server still rechecks
+     * handset ownership, batch provenance, expiry and per-ISIN read plan.
+     */
+    fun refreshSourceSnapshot(c: Context): String? = RefreshSourceChoice.choose(
+        prefs(c).getString("refreshSource",null), latestSnapshot(c)
+    ) { raw ->
+        runCatching {
+            val data=JSONObject(raw)
+            check(data.optString("listBatchId").matches(Regex("[a-f0-9]{32}")))
+            val ids=data.optJSONArray("isins") ?: error("No ISIN list")
+            check(ids.length() in 1..12)
+            val values=(0 until ids.length()).map { ids.getString(it) }
+            check(values.distinct().size==values.size && values.all { SeriesEvidence.validIsin(it) })
+            Instant.parse(data.getString("listUploadedAt")).toEpochMilli()
+        }.getOrNull()
+    }
+    fun rememberRefreshSource(c: Context, raw: String) { check(prefs(c).edit().putString("refreshSource",raw).commit()) }
+    fun latestSnapshot(c: Context): String? = RunOutbox.resumable(entries(c))
     fun importedListRun() = running && data?.optString("listBatchId").orEmpty().matches(Regex("[a-f0-9]{32}"))
+    fun researchOnlyActive() = running && data?.optBoolean("researchOnly",false)==true
     /** Only a server-planned, authenticated list follow-up may omit a quote pair. */
     fun requestedTermsOnly(): Set<String> {
         if(!importedListRun()) return emptySet()
@@ -35,12 +58,22 @@ internal object MorningReadRun {
         val arr=data?.optJSONObject("requestedFields")?.optJSONArray(target) ?: return false
         return (0 until arr.length()).any { arr.optString(it)=="Hebel" }
     }
-    fun summary(): String = if (running) "Produkt ${index+1} von $count · $target · Versuch $attempt/2" else "Listenlauf nicht aktiv."
+    fun summary(): String = if (running)
+        (if(data?.optBoolean("researchOnly")==true)
+            "LOKALE RECHERCHE (nicht freigegeben) · " else "") +
+            "Produkt ${index+1} von $count · $target · Versuch $attempt/2"
+        else "Listenlauf nicht aktiv."
     fun expired(now: Long = SystemClock.elapsedRealtime()) = now < started || now-started >= 15*60*1000
     private fun entries(c: Context): Map<String,String> = prefs(c).all.filterKeys {
-        it == RunOutbox.CURRENT || it.startsWith(RunOutbox.PREFIX)
+        it == RunOutbox.CURRENT || it == RunOutbox.RESUME || it.startsWith(RunOutbox.PREFIX)
     }.mapValues { it.value as String }
     fun pending(c: Context): String? = entries(c).let { it[RunOutbox.pendingKey(it)] }
+    fun deliveryDiagnostic(c: Context): JSONObject {
+        val saved=entries(c)
+        return JSONObject().put("currentPending",RunOutbox.currentPending(saved))
+            .put("currentConfirmed",RunOutbox.currentConfirmed(saved))
+            .put("archivedPending",RunOutbox.archivedPending(saved))
+    }
     fun outboxGeneration(c: Context): String = RunOutbox.generation(entries(c))
     /** An upload attempt may skip an unavailable historical batch in memory
      * without deleting or rewriting any saved original observation. */
@@ -56,15 +89,27 @@ internal object MorningReadRun {
         return edit.commit()
     }
     fun savedStatus(c: Context): String {
-        val raw=pending(c)
+        val raw=latestSnapshot(c)
         if(raw==null) return if(prefs(c).getString("lastDelivered",null)!=null) "Letztes Protokoll von Bob bestätigt. Die Diagnose ist dort abrufbar." else "Noch kein Listenprotokoll übertragen."
         return runCatching {
             val d=JSONObject(raw);val rows=d.getJSONArray("results")
-            val read=(0 until rows.length()).count { rows.getJSONObject(it).optString("draft").isNotEmpty() }
+            val codes=(0 until rows.length()).map { rows.getJSONObject(it).optString("code") }
+            val read=codes.count { it=="COMPLETE" }
+            val partial=codes.count { it=="PARTIAL" }
+            val noQuotes=codes.count { it in setOf("NO_QUOTES","QUOTES_UNAVAILABLE") }
+            val saved=entries(c)
+            val confirmed=RunOutbox.currentConfirmed(saved)
+            val receipt=if(d.optBoolean("researchOnly",false))
+                "Nur lokal gespeichert; Übertragung und Produktfreigabe bewusst gesperrt. "
+                else if(confirmed) "Übertragung dieses Laufs bestätigt. "
+                else "Endgültige Übertragung dieses Laufs noch nicht bestätigt. "
             val events=d.getJSONArray("events");val last=events.optJSONObject(events.length()-1)
-            "$read Produkte gelesen · ${rows.length()} geprüft · ${d.getJSONArray("isins").length()} angefragt.\n"+
+            (if(d.optBoolean("researchOnly",false))
+                "⚠️ NUR LOKALE RECHERCHE aus unbestätigter Goldliste. Keine Handels- oder Rankingfreigabe.\n"
+             else "") +
+            "$read vollständig · $partial teilweise · $noQuotes ohne Kurspaar · ${rows.length()} von ${d.getJSONArray("isins").length()} geprüft.\n"+
                 (if(last!=null) "Zuletzt: ${MorningReadUiPolicy.reason(last.optString("code"))}.\n" else "Noch kein Produkt gelesen.\n")+
-                "${entries(c).size} Protokoll(e) lokal gespeichert; neuer Start bleibt möglich."
+                receipt+"${RunOutbox.archivedPending(saved)} ältere Protokoll(e) separat zur Übertragung gespeichert; neuer Start bleibt möglich."
         }.getOrDefault("Lokales Protokoll vorhanden; bitte an Bob übertragen.")
     }
     fun challenge(c: Context): String {
@@ -96,18 +141,33 @@ internal object MorningReadRun {
         PhoneDiagnostics.queue(c)
     }
     fun beginDiscovered(c: Context, values: List<String>, listBatchId: String? = null,
-                        requested: Map<String, List<String>>? = null) {
+                        requested: Map<String, List<String>>? = null, originalListAt: String? = null,
+                        requestBatchId: String? = null,
+                        researchOnly: Boolean = false) {
         check(!running) { "Listenlauf läuft bereits." }
         check(values.size in 1..12 && values.distinct()==values && values.all { SeriesEvidence.validIsin(it) })
+        if(researchOnly) check(values.size in 1..10 && listBatchId==null &&
+            requested==null && originalListAt==null && requestBatchId==null) {
+            "Lokale Recherche nur aus strikt beobachteten ISINs ohne freigegebene Liste"
+        }
         check(listBatchId==null || listBatchId.matches(Regex("[a-f0-9]{32}")))
+        check(requestBatchId==null || (PhoneRemote.entryReadSession() &&
+            requestBatchId.matches(Regex("[a-f0-9]{32}")) && values.size==1 && listBatchId!=null))
         if(requested!=null) check(requested.keys==values.toSet() &&
             requested.values.all { v -> v.isNotEmpty() && v.size<=SelectiveDetailPlan.fields.size &&
                 v.distinct()==v && v.all { it in SelectiveDetailPlan.fields } })
-        data=JSONObject().put("batchId",UUID.randomUUID().toString().replace("-",""))
-            .put("listUploadedAt",Instant.now().toString()).put("listSource","degiro-gold-search")
+        if(originalListAt!=null) check(System.currentTimeMillis()-Instant.parse(originalListAt).toEpochMilli() in 0..14*60*60*1000L)
+        data=JSONObject().put("batchId",requestBatchId ?: UUID.randomUUID().toString().replace("-",""))
+            .put("listUploadedAt",originalListAt ?: Instant.now().toString())
+            .put("listSource",if(researchOnly) "unverified-local-gold-preview" else "degiro-gold-search")
+            .apply { if(researchOnly) put("researchOnly",true) }
             .put("appVersionCode",c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("revision",0).put("isins",JSONArray(values)).put("results",JSONArray()).put("events",JSONArray())
         if(listBatchId!=null)data!!.put("listBatchId",listBatchId)
+        // Unconfirmed OCR identities can never become a saved, validated
+        // list source for signal-triggered reads or the trade UI.
+        if(originalListAt==null && !researchOnly)
+            rememberRefreshSource(c,data!!.toString())
         if(requested!=null) data!!.put("requestedFields",JSONObject().apply {
             values.forEach { put(it,JSONArray(requested.getValue(it))) }
         })
@@ -121,7 +181,7 @@ internal object MorningReadRun {
         val before=entries(c)
         val after=if(newRun) RunOutbox.start(before,data.toString(),RunOutbox.PREFIX+UUID.randomUUID().toString())
             else before + (RunOutbox.CURRENT to data.toString())
-        check(saveEntries(c,before,after)) { "Lokale Speicherung fehlgeschlagen. Lesen gestoppt." }
+        check(saveEntries(c,before,RunOutbox.checkpoint(after,data.toString()))) { "Lokale Speicherung fehlgeschlagen. Lesen gestoppt." }
     }
     fun event(c: Context, code: String) {
         val d=data ?: return
@@ -161,7 +221,8 @@ internal object MorningReadRun {
             else prior.put("attempts",attempt)
         }
         event(c,finalCode)
-        if(MorningReadRetryPolicy.retry(finalCode,draft.isNotEmpty(),missing,attempt)) {
+        ProductDetailDelivery.streamCurrent(c)
+        if(!researchOnlyActive() && MorningReadRetryPolicy.retry(finalCode,draft.isNotEmpty(),missing,attempt)) {
             attempt++; reading=false;backSteps=0;return true
         }
         index++;skipCompleted();attempt=(savedResult()?.optInt("attempts") ?: 0)+1;reading=false;backSteps=0
@@ -176,15 +237,18 @@ internal object MorningReadRun {
         while(index<count) {
             val row=savedResult() ?: break
             val missing=row.optJSONArray("missingFields") ?: JSONArray()
-            if(MorningReadRetryPolicy.retry(row.optString("code"),row.optString("draft").isNotEmpty(),
+            if(data?.optBoolean("researchOnly")!=true && MorningReadRetryPolicy.retry(row.optString("code"),row.optString("draft").isNotEmpty(),
                     (0 until missing.length()).map { missing.optString(it) },row.optInt("attempts"))) break
             index++
         }
     }
     /** Called only from the locally requested Start, after the usual session/login gates. */
     fun resumeRecent(c: Context): Boolean {
-        val raw=entries(c)[RunOutbox.CURRENT] ?: return false
+        val raw=RunOutbox.resumable(entries(c)) ?: return false
         val saved=runCatching { JSONObject(raw) }.getOrNull() ?: return false
+        // Never silently restart unverified local research on the next
+        // Bob-start tap; it needs a newly owner-started verified session.
+        if(saved.optBoolean("researchOnly",false))return false
         val age=runCatching { System.currentTimeMillis()-Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() }.getOrNull() ?: return false
         val events=saved.optJSONArray("events") ?: return false
         if(!MorningResumePolicy.eligible(age,saved.optInt("resumeCount"),
@@ -200,12 +264,11 @@ internal object MorningReadRun {
     }
     fun resume(c: Context) {
         check(!running) { "Listenlauf läuft bereits." }
-        val raw=pending(c) ?: error("Kein gespeicherter Lauf.")
+        val before=entries(c)
+        val raw=RunOutbox.resumable(before)
+            ?: error("Kein fortsetzbarer aktueller Lauf. Bitte Gold-Produkte suchen und auslesen starten. Ältere Übertragungsberichte bleiben erhalten.")
         val saved=JSONObject(raw)
         check(System.currentTimeMillis()-Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..86400000) { "Liste abgelaufen. Ergebnisse zuerst übertragen und neue Liste holen." }
-        val before=entries(c)
-        val key=RunOutbox.pendingKey(before) ?: error("Kein gespeicherter Lauf.")
-        check(saveEntries(c,before,(before-key)+(RunOutbox.CURRENT to raw))) { "Lokale Speicherung fehlgeschlagen." }
         data=saved;index=0;skipCompleted()
         check(index<count) { "Keine weiteren Leseversuche offen. Gespeicherte Ergebnisse an Bob übertragen." }
         GoldSearchRun.clear()
@@ -224,13 +287,14 @@ internal object MorningReadRun {
     }
     fun acknowledge(c: Context, batchId: String, revision: Int): Boolean {
         val before=entries(c)
-        val match=before.entries.firstOrNull { (_,raw) -> runCatching {
+        val match=before.filterKeys { it in RunOutbox.candidateKeys(before) }.entries.firstOrNull { (_,raw) -> runCatching {
             val saved=JSONObject(raw)
             saved.optString("batchId")==batchId && saved.optInt("revision")==revision
         }.getOrDefault(false) } ?: return false
         val after=RunOutbox.acknowledge(before,match.key,match.value,running) ?: return false
         if(!saveEntries(c,before,after))return false
-        prefs(c).edit().putString("lastDelivered",Instant.now().toString()).commit()
+        prefs(c).edit().putString("lastDelivered",Instant.now().toString())
+            .putString("lastDeliveredBatch",batchId).putInt("lastDeliveredRevision",revision).commit()
         return true
     }
 }

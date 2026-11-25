@@ -34,11 +34,13 @@ _PRUNE_ADVISORY_LOCK = 'bob-diagnostic-history-prune-v1'
 # every delete.
 _PRUNE_CAP_BATCH_SIZE = 500
 _PRUNE_MAX_EVENTS = 60000
-# Keep every exact cap-count statement comfortably below the live query that
-# occasionally exhausted the unchanged five-second maintenance budget.  The
-# append-only journal already has a primary-key index, so bounded keyset scans
-# need no new index, OFFSET or retention-policy change.
-_PRUNE_COUNT_CHUNK_SIZE = 15000
+# The 5,000-key statement exceeded the unchanged five-second SQL budget
+# again on 13 Nov 2026 at 19:32:38 UTC under live contention. Keep the
+# unchanged exact 60,000-row ceiling and 500-row delete batch, but reduce
+# each independent indexed keyset read to 1,000 IDs. More small reads may
+# increase total runtime; this is a targeted mitigation, not an OOM/root-cause
+# finding. Never switch to approximate counts or unverified deletion.
+_PRUNE_COUNT_CHUNK_SIZE = 1000
 _STATS = {'stored':0,'dropped':0,'failures':0,'lastStoredAt':None}
 
 
@@ -68,14 +70,32 @@ SCHEMAS = {
 
 def init(conn):
     __import__("storage_budget").init(conn)
-    conn.execute('''CREATE TABLE IF NOT EXISTS bob_diagnostic_history (
-        id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, decision_id TEXT,
-        stage TEXT NOT NULL, observed_at DOUBLE PRECISION NOT NULL,
-        recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), build TEXT, payload JSONB NOT NULL)''')
-    conn.execute('CREATE INDEX IF NOT EXISTS bob_diagnostic_history_time ON bob_diagnostic_history(recorded_at DESC)')
-    conn.execute('CREATE INDEX IF NOT EXISTS bob_diagnostic_history_stage ON bob_diagnostic_history(stage,recorded_at DESC)')
-    conn.execute('CREATE INDEX IF NOT EXISTS bob_diagnostic_history_source_window ON bob_diagnostic_history(stage,observed_at)')
-    conn.execute('CREATE INDEX IF NOT EXISTS bob_diagnostic_history_trace ON bob_diagnostic_history(trace_id,recorded_at)')
+    # CREATE INDEX IF NOT EXISTS takes a SHARE lock even when the index already
+    # exists.  During a rolling start the full init transaction stays open and
+    # can therefore block the old instance's diagnostic INSERT.  Established
+    # databases only need catalog reads; first-install races retain the
+    # original IF NOT EXISTS protection.
+    table = conn.execute(
+        "SELECT to_regclass('bob_diagnostic_history')").fetchone()
+    if not table or table[0] is None:
+        conn.execute('''CREATE TABLE IF NOT EXISTS bob_diagnostic_history (
+            id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, decision_id TEXT,
+            stage TEXT NOT NULL, observed_at DOUBLE PRECISION NOT NULL,
+            recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), build TEXT, payload JSONB NOT NULL)''')
+    indexes = (
+        ('bob_diagnostic_history_time',
+         'CREATE INDEX IF NOT EXISTS bob_diagnostic_history_time ON bob_diagnostic_history(recorded_at DESC)'),
+        ('bob_diagnostic_history_stage',
+         'CREATE INDEX IF NOT EXISTS bob_diagnostic_history_stage ON bob_diagnostic_history(stage,recorded_at DESC)'),
+        ('bob_diagnostic_history_source_window',
+         'CREATE INDEX IF NOT EXISTS bob_diagnostic_history_source_window ON bob_diagnostic_history(stage,observed_at)'),
+        ('bob_diagnostic_history_trace',
+         'CREATE INDEX IF NOT EXISTS bob_diagnostic_history_trace ON bob_diagnostic_history(trace_id,recorded_at)'),
+    )
+    for name, statement in indexes:
+        present = conn.execute('SELECT to_regclass(%s)', (name,)).fetchone()
+        if not present or present[0] is None:
+            conn.execute(statement)
 
 
 def configure(database):
@@ -124,15 +144,6 @@ def write(conn,event):
         (e['id'],e['traceId'],e['decisionId'],e['stage'],e['at'],e['build'],json.dumps(e['payload'],allow_nan=False)))
     __import__("storage_budget").maybe_observe(conn)
     source=original_spot(e['payload'],e['at']) if e['stage']=='input' else None
-    if source:
-        # The journal is an independent delivery path for the SAME original
-        # source observation. A conflicting stored price is never overwritten.
-        try:
-            with conn.transaction():
-                conn.execute('''INSERT INTO bob_spot_observations(stream,quote_at,price)
-                    VALUES('gold-api-xau-usd-v1',%s,%s) ON CONFLICT DO NOTHING''',source)
-        except Exception:
-            print('BOB_DIAGNOSTIC_SPOT archive=unavailable',flush=True)
     if (time.monotonic()-_LAST_PRUNE>=_PRUNE_NEXT_INTERVAL_SECONDS
             and _PRUNE_LOCK.acquire(blocking=False)):
         # Retention maintenance is best-effort. Delivery keeps its short timeout,
@@ -163,6 +174,18 @@ def write(conn,event):
                 _LAST_PRUNE=time.monotonic()
         finally:
             _PRUNE_LOCK.release()
+    if source:
+        # The journal is an independent delivery path for the SAME original
+        # source observation. Keep this idempotent insert last: the surrounding
+        # request transaction can otherwise retain its unique-index lock while
+        # the bounded retention sweep runs, blocking the separate spot writer.
+        # A conflicting stored price is never overwritten.
+        try:
+            with conn.transaction():
+                conn.execute('''INSERT INTO bob_spot_observations(stream,quote_at,price)
+                    VALUES('gold-api-xau-usd-v1',%s,%s) ON CONFLICT DO NOTHING''',source)
+        except Exception:
+            print('BOB_DIAGNOSTIC_SPOT archive=unavailable',flush=True)
 
 
 def _bounded_cap_count(conn):
