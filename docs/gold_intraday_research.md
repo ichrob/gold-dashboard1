@@ -289,3 +289,24 @@ Transition sequence:
    archival/retention requires a separate verified preservation decision.
 No legacy profiles or settings were changed. Previous fcf75370 checks all
 passed (CI 45561273384); this new adapter and three tests require fresh CI.
+
+## Consolidation implementation
+The owner agreed to the staged transition. The preceding 6345ad53 revision
+passed all five checks (CI 45569798751). The central private research page now
+reads a bounded legacy inventory through the existing authenticated report
+admission even while the new daily lab is disabled. Fixed code-owned
+portfolio tables, one compact UNION of control projections and indexed
+open-case existence checks, and the existing independent-paper report in a
+savepoint. Missing positions and incomplete controls remain unknown. No full
+case history scan or additional background worker. The daily append-only
+report includes a dated compact legacy summary when enabled; an unavailable
+read is explicitly recorded. A snapshot is not a verified archival backup.
+The page separates regular and independent ledger values and shows retirement
+recommendations, current open virtual position evidence and study catalog.
+Unique EMA, risk-budget and position-size cohorts stay separate; other
+study adapters and historical originals remain to be integrated. No
+automatic retirement, force settlement, reset, deletion or real-order
+action is reachable. Before any individual retirement, verify preserved
+original evidence, scope equivalence, production center operation, open
+position reconciliation and rollback/receipt. The new changes require fresh
+full CI and production read-only validation. No production change performed.
