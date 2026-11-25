@@ -120,7 +120,7 @@ class CaptureTests(unittest.TestCase):
         def __init__(self, bad=None):
             self.bad = bad
             self.writes = []
-        def transaction(self):
+        def transaction(self, *, force_rollback=False):
             return nullcontext()
         def execute(self, sql, params=None):
             self.last = sql
@@ -242,7 +242,19 @@ class PostgresKnowledgeTests(unittest.TestCase):
                     for table in ("bob_diagnostic_history", "bob_decision_audit",
                                   "bob_improvement_observations", "bob_paper_cases",
                                   "bob_metric_checks")]
-                statuses = k.capture(conn, 1793645640)
+                conn.execute("""CREATE TABLE bob_decision_outcomes (
+                    decision_id TEXT, horizon INTEGER, truth JSONB,
+                    PRIMARY KEY(decision_id, horizon))""")
+                with conn.transaction():
+                    conn.execute("SET LOCAL statement_timeout='4s'")
+                    conn.execute("SET LOCAL lock_timeout='2s'")
+                    import storage_decision_learning
+                    empty = storage_decision_learning.capture(conn, 1793645640)
+                    self.assertEqual(empty["observedHours"], 0)
+                    statuses = k.capture(conn, 1793645640)
+                    self.assertEqual(conn.execute(
+                        "SELECT current_setting('statement_timeout'), "
+                        "current_setting('lock_timeout')").fetchone(), ("4s", "2s"))
                 self.assertEqual(set(statuses.values()), {"sampled"})
                 self.assertEqual(conn.execute(
                     "SELECT count(*) FROM bob_knowledge_snapshots").fetchone()[0], 5)

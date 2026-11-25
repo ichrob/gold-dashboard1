@@ -192,7 +192,8 @@ def daily_label_report(conn, now=None):
     end = now.astimezone(timezone.utc).date()
     start = end - timedelta(days=7)
     try:
-        with conn.transaction():
+        # Discard SELECT-local settings even inside a caller-owned transaction.
+        with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL statement_timeout='500ms'")
             conn.execute("SET LOCAL lock_timeout='200ms'")
             rows = conn.execute("""SELECT day,family,records,counts
@@ -241,7 +242,8 @@ def project_daily_labels(value):
 
 def report(conn):
     try:
-        with conn.transaction():
+        # Discard SELECT-local settings even inside a caller-owned transaction.
+        with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL statement_timeout='500ms'")
             row=conn.execute("SELECT processed FROM bob_quality_eval_cursor "
                              "WHERE singleton=1").fetchone()

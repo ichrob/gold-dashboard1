@@ -187,7 +187,8 @@ def capture(conn, now):
                     # repeated raw source read on every half-hour observation.
                     try:
                         from storage_decision_learning import capture as decision_capture, project
-                        with conn.transaction():
+                        # Discard SELECT-local settings even inside a caller-owned transaction.
+                        with conn.transaction(force_rollback=True):
                             conn.execute("SET LOCAL statement_timeout='500ms'")
                             old = conn.execute("""SELECT summary->'decisionOutcomeSample'
                                 FROM bob_knowledge_snapshots WHERE area=%s AND slot=%s""",

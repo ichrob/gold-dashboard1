@@ -124,11 +124,17 @@ class QualityPostgresTests(unittest.TestCase):
                     ("trade",1,{"individual-metrics-no-overall-status":1})])
                 self.assertEqual(conn.execute(
                     "SELECT count(*) FROM bob_metric_checks").fetchone()[0],5)
-                labels=quality.daily_label_report(conn, now)
+                with conn.transaction():
+                    conn.execute("SET LOCAL statement_timeout='4s'")
+                    conn.execute("SET LOCAL lock_timeout='2s'")
+                    labels=quality.daily_label_report(conn, now)
+                    progress=quality.report(conn)
+                    self.assertEqual(conn.execute(
+                        "SELECT current_setting('statement_timeout'), "
+                        "current_setting('lock_timeout')").fetchone(), ("4s", "2s"))
                 self.assertEqual(labels["families"]["dmi"]["counts"]["mismatch"],1)
                 self.assertEqual(labels["families"]["product"]["counts"]["archived-original-not-inline"],1)
                 self.assertEqual(quality.project_daily_labels(labels),labels)
-                progress=quality.report(conn)
                 self.assertEqual(progress["processedRecords"],4)
                 self.assertFalse(progress["metricPassVerified"])
                 self.assertFalse(progress["deletionAuthorized"])

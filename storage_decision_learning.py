@@ -141,7 +141,8 @@ def capture(conn, slot):
     """No additional worker; use a nested, strictly bounded savepoint."""
     _, start, end = _window(slot)
     try:
-        with conn.transaction():
+        # Discard SELECT-local settings even inside a caller-owned transaction.
+        with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL statement_timeout='800ms'")
             conn.execute("SET LOCAL lock_timeout='200ms'")
             rows = conn.execute(_SQL, (start, end-timedelta(hours=1))).fetchall()
