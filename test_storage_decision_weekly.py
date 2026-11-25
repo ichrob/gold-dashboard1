@@ -21,7 +21,7 @@ class WeeklyDecisionTests(unittest.TestCase):
 
     def test_separate_windows_and_missing_days(self):
         old = self.end-10*weekly.DAY
-        new = self.end-2*weekly.DAY
+        new = self.end-3*weekly.DAY
         # Both snapshot dates correspond to trading weekdays (two-day lag).
         rows = [(old, self.item(old, price=99)), (new, self.item(new))]
         result = weekly.summarize(rows,self.end)
@@ -35,7 +35,7 @@ class WeeklyDecisionTests(unittest.TestCase):
         self.assertFalse(safe["deletionAuthorized"])
 
     def test_neutral_and_missing_never_enter_hit_rate(self):
-        slot = self.end-2*weekly.DAY
+        slot = self.end-3*weekly.DAY
         result = weekly.summarize([(slot,self.item(slot,direction="NEUTRAL",shadow="LONG"))],self.end)
         group = weekly.project(result)["recent"]["outcome60m"]
         self.assertIsNone(group["activeHitRatePct"])
@@ -44,7 +44,7 @@ class WeeklyDecisionTests(unittest.TestCase):
 
     def test_no_evidence_or_invalid_duplicate(self):
         self.assertEqual(weekly.summarize([],self.end)["status"],"not-observed")
-        slot = self.end-2*weekly.DAY
+        slot = self.end-3*weekly.DAY
         value = self.item(slot)
         with self.assertRaises(ValueError):
             weekly.summarize([(slot,value),(slot,value)],self.end)
@@ -52,7 +52,7 @@ class WeeklyDecisionTests(unittest.TestCase):
         self.assertEqual(weekly.summarize([(slot,wrong)],self.end)["status"],"not-observed")
 
     def test_projection_recomputes_rates_and_rejects_bad_counts(self):
-        slot = self.end-2*weekly.DAY
+        slot = self.end-3*weekly.DAY
         result = weekly.summarize([(slot,self.item(slot))],self.end)
         result["deletionAuthorized"] = True
         result["recent"]["horizons"]["60"]["activeHitRatePct"] = 999
@@ -75,7 +75,7 @@ class WeeklyPostgresTests(unittest.TestCase):
                 conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
                 import storage_knowledge
                 storage_knowledge.init(conn)
-                slot = int(now.timestamp())-2*weekly.DAY
+                slot = int(now.timestamp())-3*weekly.DAY
                 _, hour, _ = daily._window(slot)
                 at = hour.timestamp()*1000+1000
                 item = daily.summarize([(hour,at,100,True,daily.RULE,"LONG","SHORT",
