@@ -133,6 +133,7 @@ class ArchivePostgres(unittest.TestCase):
                     archive.restore_check(path, proof['sha256'], dsn)
                 temporary_receipt = archive.restore_check(path, proof['sha256'], dsn, temporary_session=True)
                 self.assertTrue(temporary_receipt['restoreVerified'])
+                self.assertEqual(temporary_receipt['restoredDiagnosticHistoryRows'], 0)
                 self.assertEqual(temporary_receipt['restoreIsolation'], 'session-temporary-tables')
                 # CI itself is isolated. Change ONLY the manifest's source label
                 # to exercise the temp-table restore in this CI database.
