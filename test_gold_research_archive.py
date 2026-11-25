@@ -38,6 +38,8 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(conn.calls[0][0],"SET TRANSACTION READ ONLY")
         self.assertEqual(conn.calls[-1][1][-1],6)
         self.assertFalse(evidence["historicalAvailabilityVerified"])
+        self.assertEqual(conn.calls[-1][1][0],"biquote/1m")
+        self.assertEqual(evidence["referenceKind"],"broker_XAU_USD_not_verified_spot")
 
     def test_active_transaction_rejected(self):
         conn=FakeConnection([],TransactionStatus.INTRANS)
