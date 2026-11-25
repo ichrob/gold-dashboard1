@@ -92,7 +92,7 @@ def recognize(frames,profile="baseline"):
         if not isinstance(url,str) or not re.fullmatch(r'data:image/jpeg;base64,[A-Za-z0-9+/=]{100,140000}',url) or isinstance(at,bool) or not isinstance(at,(int,float)) or not 0<=at<=86400:continue
         try:
             raw=base64.b64decode(url.split(',',1)[1],validate=True)
-            with Image.open(io.BytesIO(raw)) as source:
+            with Image.open(io.BytesIO(raw), formats=('JPEG',)) as source:
                 if source.format!='JPEG' or source.width*source.height>500000:continue
                 width,height=source.size
                 if width<200 or height<100:
