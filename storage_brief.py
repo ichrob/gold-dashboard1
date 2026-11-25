@@ -96,7 +96,7 @@ _ARCHIVE_PHASES = frozenset((
     "download", "remote-restore", "receipt-upload",
 ))
 _ARCHIVE_ATTEMPT_STATES = frozenset((
-    "verified", "failed", "running", "already-attempted-today",
+    "verified", "failed", "running", "already-attempted-today", "claim-without-final-receipt",
     "blocked", "ready", "disabled",
 ))
 _ARCHIVE_ERROR_TYPES = frozenset((
