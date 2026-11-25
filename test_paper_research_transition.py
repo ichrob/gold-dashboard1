@@ -1,5 +1,7 @@
 import os
 import unittest
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 from unittest.mock import patch
 import paper_research_transition as transition
@@ -7,7 +9,7 @@ import paper_simulation
 
 
 PROFILE="normal1000nov"
-NOW=1795590000000
+NOW=int(datetime(2026,11,25,10,0,tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000)
 POLICY={"id":PROFILE}
 
 
