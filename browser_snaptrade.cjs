@@ -7,7 +7,9 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
  try{
   const page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.route('https://bob.test/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;padding:8px}button{max-width:100%;white-space:normal}</style><button data-view="degiro" onclick="document.getElementById(\'bob-view-degiro\').hidden=false">Depot</button><section hidden id="bob-view-degiro"></section>'+panel.replace(/<script>[\s\S]*?<\/script>/g,'')}));
+  const panelWithoutScripts=panel.replace(/<script>[\s\S]*?<\/script>/gi,'');
+  assert(!/<script\b/i.test(panelWithoutScripts),'Panel scripts must be removed independent of tag case');
+  await page.route('https://bob.test/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;padding:8px}button{max-width:100%;white-space:normal}</style><button data-view="degiro" onclick="document.getElementById(\'bob-view-degiro\').hidden=false">Depot</button><section hidden id="bob-view-degiro"></section>'+panelWithoutScripts}));
   await page.goto('https://bob.test/#bob-depot-orders');
   await page.evaluate(()=>{
    window.state={code:'SETUP_REQUIRED',configured:false,nextCheckSeconds:0};window.calls=[];window.failSave=true;
@@ -24,7 +26,7 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
     return{ok:true,json:async()=>state};
    };
   });
-  await page.addScriptTag({content:panel.match(/<script>([\s\S]*?)<\/script>/)[1]});
+  await page.addScriptTag({content:panel.match(/<script>([\s\S]*?)<\/script>/i)[1]});
   assert(await page.locator('#bobSnapTrade').isVisible(), 'Depot link must open the DEGIRO tab');
   await page.locator('#snapStatus').filter({hasText:'Noch nicht verbunden.'}).waitFor();
   await page.locator('#snapClient').fill('test-client');await page.locator('#snapKey').fill('test-consumer-key');await page.locator('#snapFree').check();
