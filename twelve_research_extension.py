@@ -175,10 +175,8 @@ def validate_rows(payload, symbol, interval, start_ms, end_ms, now_ms):
 
 def reserve_credit(db, now_ms):
     """Atomic locally durable reservation; never share across replicas without coordination."""
-    db.execute('CREATE TABLE IF NOT EXISTS td_credit_ledger (id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL)')
-    db.execute('DELETE FROM td_credit_ledger WHERE at_ms < ?', (now_ms - 86400000,))
-    per_min = db.execute('SELECT COUNT(*) FROM td_credit_ledger WHERE at_ms > ?', (now_ms - 60000,)).fetchone()[0]
-    per_day = db.execute('SELECT COUNT(*) FROM td_credit_ledger').fetchone()[0]
+    from twelve_data_basic_manual_research import shared_credit_totals
+    per_min, per_day = shared_credit_totals(db, now_ms - 60000, now_ms - 86400000)
     if per_min >= MINUTE_BUDGET or per_day >= DAY_BUDGET:
         return False
     db.execute('INSERT INTO td_credit_ledger(at_ms) VALUES (?)', (now_ms,))
@@ -543,6 +541,11 @@ def main():
         return
     if not args.archive:
         parser.error('--archive is required for manual queries')
+    from twelve_research_one_click import readiness
+    if (os.path.abspath(args.archive) != os.environ.get('BOB_TWELVE_RESEARCH_ARCHIVE')
+            or readiness(symbol=args.symbol, interval=args.interval)['code'] != 'READY_FOR_ONE_MANUAL_REQUEST'):
+        print(json.dumps({'code': 'SHARED_ARCHIVE_OR_RELEASE_UNVERIFIED'}))
+        return
     parse = lambda v: int(datetime.strptime(v,'%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).timestamp()*1000)
     if not args.earliest_only and not (args.start_utc and args.end_utc):
         parser.error('--start-utc and --end-utc are required unless --earliest-only')

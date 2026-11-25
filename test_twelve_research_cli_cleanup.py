@@ -1,4 +1,5 @@
 """The manual CLI closes its archive on success and on an interrupted query."""
+import os
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,8 @@ class ArchiveCleanupTests(unittest.TestCase):
                         '--earliest-only', '--archive', 'synthetic-unused.sqlite']
                 try:
                     with patch('sys.argv', argv), \
+                         patch.dict(os.environ, {'BOB_TWELVE_RESEARCH_ARCHIVE': os.path.abspath(argv[-1])}), \
+                         patch('twelve_research_one_click.readiness', return_value={'code': 'READY_FOR_ONE_MANUAL_REQUEST'}), \
                          patch.object(td.sqlite3, 'connect', return_value=db), \
                          patch.object(td, 'fetch_earliest_timestamp',
                                       side_effect=RuntimeError('synthetic') if fails else None,

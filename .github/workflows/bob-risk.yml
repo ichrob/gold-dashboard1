@@ -19,6 +19,13 @@ on:
       - 'risk_paper.py'
       - 'paper_selection.js'
       - 'paper_simulation.py'
+      # New SHORT original-5m-only paper variants affect risk-study admission.
+      - 'gold_short_scenarios.py'
+      - 'test_gold_short_scenarios.py'
+      - 'test_paired_independent_long_short.py'
+      # Price-source precedence directly affects the admissible PAPER universe.
+      - 'leverage_backup.py'
+      - 'test_bid_ask_chart_precedence.py'
       - 'test_risk*'
       - 'background_analysis.js'
       - 'background_push.py'
@@ -41,10 +48,17 @@ on:
       - 'cold_analysis.py'
       - 'cold_metrics.py'
       - 'cold_observations.py'
+      # Outcome harvesting changes historical evidence selection and cursor safety.
+      - 'decision_audit.py'
+      - 'test_audit_capture_consistency.py'
       - '.github/workflows/bob-risk.yml'
       # Full-history entry/exit reports and cold reader affect risk/evidence.
       - 'paper_entry_exit_comparison.py'
       - 'paper_comparison_report.py'
+      - 'independent_intraday_paper.py'
+      - 'test_independent_intraday_paper.py'
+      - 'paper_gap_analysis_archive.py'
+      - 'test_paper_gap_analysis_archive.py'
       - 'cold_test_evidence.py'
       - 'test_paper_entry_exit_comparison.py'
       - 'test_cold_test_evidence.py'
@@ -210,3 +224,4 @@ jobs:
             /tmp/bob-simple-home-active.png
             /tmp/bob-simple-trade.png
           if-no-files-found: ignore
+

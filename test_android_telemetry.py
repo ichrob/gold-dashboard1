@@ -16,6 +16,19 @@ def report(at=None):
         **{k:False for k in a.BOOLS})
 
 class Boundary(unittest.TestCase):
+    def test_form_trace_distinguishes_tab_image_and_colour_failures(self):
+        value=report()
+        event=dict(id=str(uuid.uuid4()),at=value['observedAt'],side='BUY',click='ACCEPTED',
+                   stage='VERIFY_FORM',code='KAUF_NICHT_BESTAETIGT')
+        value['formTest']=event
+        a.validate_report(value)
+        for reason in ('BUY_TAB_AMBIGUOUS','IMAGE_SECURE_WINDOW','BUY_GREEN_MISSING','TREE_CHANGED','TYPE_LABEL_MISSING','BUY_TOUCH_COMPLETED'):
+            event['trace']=['OPEN_FORM/ACCEPTED','VERIFY_FORM/'+reason,'VERIFY_FORM/'+event['code']]
+            self.assertEqual(a.validate_report(value)['formTest']['trace'],event['trace'])
+        for trace in ([],['VERIFY_FORM/private text'],['VERIFY_FORM/ENTERED']*41):
+            event['trace']=trace
+            with self.assertRaises(ValueError):a.validate_report(value)
+
     def test_current_receipt_is_independent_of_legacy_pending_archive(self):
         p=report();p['pendingRun']=True
         p['runDelivery']={'currentPending':False,'currentConfirmed':True,'archivedPending':2}
@@ -42,10 +55,12 @@ class Boundary(unittest.TestCase):
         self.assertEqual(a.validate_report(p)['workflow'],valid)
         for bad in [dict(valid,goal='private goal'),dict(valid,app='private.app'),
                     dict(valid,state='raw error'),dict(valid,source='provider key'),
-                    dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=13),
+                    dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=49,confirmed=49),
                     dict(valid,confirmed=0,total=0),dict(valid,at=(NOW+timedelta(minutes=5)).isoformat())]:
             p['workflow']=bad
             with self.subTest(bad=bad),self.assertRaises(ValueError):a.validate_report(p)
+        p['workflow']=dict(valid,confirmed=48,total=48)
+        self.assertEqual(a.validate_report(p)['workflow']['total'],48)
         # Old last-event timestamps are retained, while observedAt records report freshness.
         p['workflow']=dict(valid,at=(NOW-timedelta(days=3)).isoformat())
         a.validate_report(p)
@@ -184,11 +199,18 @@ class Database(unittest.TestCase):
             try:
                 schema='android_diag_'+uuid.uuid4().hex
                 conn.execute('CREATE SCHEMA '+schema);conn.execute('SET LOCAL search_path TO '+schema);a.init(conn)
+                import bob_repair_store
+                bob_repair_store.init(conn)
                 token='a'*64;digest=a.token_hash(token);p=report()
+                p['workflow'] = dict(state='STOPPED', source='LOCAL', total=1, confirmed=0,
+                                     reason='TIMEOUT', at=p['observedAt'])
                 with self.assertRaises(PermissionError):a.handle(conn,{'action':'report','token':token,'report':p})
                 a.handle(conn,{'action':'register','tokenHash':digest})
                 self.assertTrue(a.handle(conn,{'action':'report','token':token,'report':p})['saved'])
                 self.assertTrue(a.handle(conn,{'action':'report','token':token,'report':p})['saved'])
+                counter = bob_repair_store.handle(conn, 'read', {})
+                self.assertEqual(counter['detected'], 1)
+                self.assertEqual(counter['events'][0]['code'], 'handset-workflow-failed')
                 older=report(datetime.now(timezone.utc)-timedelta(minutes=5))
                 a.handle(conn,{'action':'report','token':token,'report':older})
                 state=a.status(conn);self.assertEqual(state['devices'][0]['report']['reportId'],p['reportId'])

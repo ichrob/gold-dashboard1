@@ -11,6 +11,7 @@ import secrets
 import threading
 import time
 import product_push
+import phone_access_handoff
 import fibonacci_monitor
 import background_push
 import background_handoff
@@ -52,6 +53,10 @@ from cryptography.hazmat.primitives import serialization
 from py_vapid import Vapid
 from pywebpush import webpush as _webpush, WebPushException
 from requests.exceptions import RequestException
+
+# Keep retry-test patching local to this module. Patching time.sleep on the
+# shared stdlib module can record unrelated daemon-thread sleeps.
+_retry_sleep = time.sleep
 
 PORT = int(os.environ.get("PORT", "10000"))
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -185,7 +190,7 @@ def webpush(**kwargs):
     # Web Push defaults to normal urgency, which the provider may defer for
     # device power saving. Prioritize only real time-sensitive alerts; never
     # change their TTL, triggers, deduplication, target devices, or permissions.
-    time_sensitive = {'early-warning', 'ko-hit', 'stop-hit', 'reversal'}
+    time_sensitive = {'early-warning', 'signal-change', 'market-scenario', 'ko-hit', 'stop-hit', 'reversal'}
     if not is_test and any(kind in time_sensitive for kind in event_kinds):
         headers = dict(kwargs.get('headers') or {})
         if not any(str(key).lower() == 'urgency' for key in headers):
@@ -248,12 +253,16 @@ def init_db():
             if attempt == 2:
                 raise
             print(f'BOB_PUSH startup=database_retry attempt={attempt + 1}', flush=True)
-            time.sleep(attempt + 1)
+            _retry_sleep(attempt + 1)
 
 
 def _init_db_once():
     with db() as conn:
         __import__("android_observations").init(conn)
+        __import__("handset_planning").init(conn)
+        # Prospective shadow controls use their own new table, never the old
+        # 800/1000 observational paper cases; initialize before worker startup.
+        __import__("model_paper_trial").init(conn)
         __import__("android_telemetry").init(conn)
         __import__("android_remote").init(conn)
         bob_session_store.init(conn)
@@ -342,6 +351,7 @@ def _init_db_once():
                 "INSERT INTO bob_settings(key, value) VALUES(%s, %s)",
                 ("vapid_private_pem", pem),
             )
+        phone_access_handoff.init(conn)
         conn.commit()
 
 def vapid():
@@ -375,7 +385,7 @@ def cors(handler):
 
 def json_body(handler):
     length = int(handler.headers.get("Content-Length", "0") or 0)
-    if length <= 0 or length > (8101000 if urlparse(handler.path).path=="/android-remote" else 1048576 if urlparse(handler.path).path in ("/market-candles/write", "/selection", "/background", "/research-enhancement/read", "/research-video/evidence", "/decision-audit/write", "/weekend-archive/write", "/strategy-lab/write", "/snaptrade-settings/state-save") else 65536):
+    if length <= 0 or length > (8101000 if urlparse(handler.path).path=="/android-remote" else 2097152 if urlparse(handler.path).path=="/weekend-archive/write" else 1048576 if urlparse(handler.path).path in ("/market-candles/write", "/selection", "/background", "/research-enhancement/read", "/research-video/evidence", "/decision-audit/write", "/weekend-archive/write", "/strategy-lab/write", "/snaptrade-settings/state-save") else 65536):
         raise ValueError("Ungültige Payload-Größe")
     return json.loads(handler.rfile.read(length).decode("utf-8"))
 
@@ -397,6 +407,37 @@ def send_json(handler, status, payload):
             # second error response to a disconnected caller.
             handler.close_connection = True
             print('BOB_PUSH_HTTP client_disconnected', flush=True)
+
+def send_phone_access_push(subscription, message, ttl):
+    """An accepted Web Push is not proof of display or owner approval."""
+    try:
+        webpush(subscription_info=subscription,
+                data=json.dumps(message, separators=(',', ':')),
+                vapid_private_key=vapid(), vapid_claims={'sub': VAPID_SUBJECT},
+                ttl=min(600, max(1, ttl)))
+        return True
+    except WebPushException:
+        return False
+
+
+def send_phone_access_completion():
+    """Notify only after a real synced-list receipt; never claim device display."""
+    try:
+        now = int(time.time())
+        notice = {'title': 'Bob Handy · DEGIRO-Lesung abgeschlossen',
+                  'body': 'Die eingelesene Goldproduktliste wurde übernommen. Du kannst dein Handy wieder benutzen.',
+                  'tag': 'bob-device-access',
+                  'data': {'kind': 'device-access', 'url': '/handy/access',
+                           'expiresAt': (now + 180) * 1000}}
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT subscription FROM subscriptions WHERE general_enabled=TRUE LIMIT 10"
+            ).fetchall()
+        for (subscription,) in rows:
+            send_phone_access_push(subscription, notice, 180)
+    except Exception as exc:
+        print('BOB_HANDY_ACCESS completion_push_error='+type(exc).__name__, flush=True)
+
 
 def deliver_product_selection(conn, row, checked):
     sid, sub, previous = row
@@ -428,7 +469,23 @@ def handle_auth_session(action, payload, attempts=3):
                 raise
             print(f'BOB_PUSH database_retry route=auth-session attempt={attempt + 1}',
                   flush=True)
-            time.sleep(0.25 * (attempt + 1))
+            _retry_sleep(0.25 * (attempt + 1))
+
+
+def handle_auth_passkey(action, payload, attempts=3):
+    """Run a passkey-store action with bounded auth-pool checkout retries."""
+    for attempt in range(attempts):
+        try:
+            with db(auth=True) as conn:
+                result = bob_passkey_store.handle(conn, action, payload)
+                conn.commit()
+            return result
+        except TooManyRequests:
+            if attempt + 1 >= attempts:
+                raise
+            print(f'BOB_PUSH database_retry route=auth-passkey attempt={attempt + 1}',
+                  flush=True)
+            _retry_sleep(0.25 * (attempt + 1))
 
 
 def write_market_spots(payload, attempts=3):
@@ -444,7 +501,7 @@ def write_market_spots(payload, attempts=3):
                 raise
             print(f'BOB_PUSH database_retry route=market-spots attempt={attempt + 1}',
                   flush=True)
-            time.sleep(0.25 * (attempt + 1))
+            _retry_sleep(0.25 * (attempt + 1))
 
 
 def store_product_selection(endpoint, payload, checked, attempts=2):
@@ -472,7 +529,7 @@ def store_product_selection(endpoint, payload, checked, attempts=2):
                 raise
             print(f'BOB_PUSH database_retry route=selection attempt={attempt + 1}',
                   flush=True)
-            time.sleep(0.25 * (attempt + 1))
+            _retry_sleep(0.25 * (attempt + 1))
 
 
 def expire_product_selections():
@@ -742,6 +799,19 @@ def run_background(bundle):
             except Exception as exc:
                 print('BOB_IMPROVEMENT capture_error='+type(exc).__name__,flush=True)
         conn.commit()  # Research writes must not hold locks through alert delivery.
+        # One quiet-hours-aware morning request, only if the imported DEGIRO
+        # list is still missing. Never interrupts an already opened phone session
+        # and never grants the browser control over Android or DEGIRO.
+        try:
+            with conn.transaction():
+                handset_now = int(time.time())
+                if phone_access_handoff.morning_list_missing(conn, handset_now):
+                    phone_access_handoff.request(conn, 'morning-list',
+                                                 send_phone_access_push, handset_now)
+                # Other reads are requested explicitly by a Bob phone agent,
+                # not inferred from paper-trading scenarios.
+        except Exception as exc:
+            print('BOB_HANDY_ACCESS request_error='+type(exc).__name__, flush=True)
         rows = conn.execute("SELECT id, subscription, general_enabled, trade_enabled, active_trade, background_config, background_state, selection_evidence, product_selection FROM subscriptions WHERE (general_enabled=TRUE OR (trade_enabled=TRUE AND active_trade=TRUE)) AND background_config IS NOT NULL FOR UPDATE SKIP LOCKED").fetchall()
         for sid, sub, general, trade, active, settings, previous, evidence, selection in rows:
             try:
@@ -1095,6 +1165,33 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         try:
+            if path == '/phone-access':
+                supplied = self.headers.get('X-Bob-Push-Token', '')
+                if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN):
+                    send_json(self, 401, {'error': 'Unauthorized'}); return
+                value = json_body(self)
+                if not isinstance(value, dict) or value.get('action') not in ('status', 'decide', 'request'):
+                    raise ValueError('Invalid access action')
+                action = value['action']
+                expected = ({'action'} if action == 'status' else
+                            {'action', 'requestId', 'choice'} if action == 'decide' else
+                            {'action', 'reason'})
+                if set(value) != expected:
+                    raise ValueError('Unexpected access fields')
+                with db() as conn:
+                    if action == 'status':
+                        result = phone_access_handoff.public_state(
+                            phone_access_handoff.read(conn), int(time.time()))
+                    elif action == 'decide':
+                        result = phone_access_handoff.decide(
+                            conn, value['requestId'], value['choice'])
+                    else:
+                        if value['reason'] != 'manual':
+                            raise ValueError('Manual request only')
+                        result = phone_access_handoff.request(
+                            conn, 'manual', send_phone_access_push)
+                send_json(self, 200, result)
+                return
             if path == '/remote-push':
                 supplied=self.headers.get('X-Bob-Push-Token','')
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
@@ -1217,7 +1314,7 @@ class Handler(BaseHTTPRequestHandler):
                             "status","reason","isin","side","quantity","priceEur","executedAt",
                             "executedLocal","timezoneConfirmed","sourceKind",
                             "orderIdDigest","costsChf","grossChf","totalChf",
-                            "fxEurPerChf","senderKind","attachmentCount")
+                            "fxEurPerChf","feeEvidence","senderKind","attachmentCount")
                               if k in record}
                         if len(json.dumps(safe))>4096:
                             raise ValueError("Zu viele Importdaten")
@@ -1251,12 +1348,43 @@ class Handler(BaseHTTPRequestHandler):
                 supplied=self.headers.get('X-Bob-Push-Token','')
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
                     send_json(self,401,{'error':'Unauthorized'});return
+                body=None
                 try:
+                    completed_access = False
                     with db() as conn:
                         conn.execute("SET LOCAL statement_timeout='3s'")
-                        result=__import__('android_remote' if path=='/android-remote' else 'android_telemetry').handle(conn,json_body(self))
+                        body = json_body(self)
+                        result = __import__('android_remote' if path=='/android-remote' else 'android_telemetry').handle(conn, body)
+                        if (path == '/android-remote' and body.get('action') == 'list-receipt'
+                                and isinstance(body.get('value'), dict)
+                                and body['value'].get('stage') == 'synced'):
+                            # A browser approval is not sufficient; require
+                            # the normal importer to have stored actual parsed
+                            # product rows under this signed handset batch.
+                            checked = conn.execute("""
+                                SELECT 1 FROM bob_android_list_images
+                                WHERE batch_id=%s AND import_receipt->>'stage'='synced'
+                                  AND parsed_items IS NOT NULL
+                                  AND jsonb_array_length(parsed_items)>0
+                                LIMIT 1
+                            """, (body['value'].get('batchId'),)).fetchone()
+                            if checked:
+                                completed_access = phone_access_handoff.completed(conn)
                     send_json(self,200,result)
+                    if completed_access:
+                        threading.Thread(target=send_phone_access_completion,
+                                         daemon=True, name='bob-handset-access-finished').start()
                 except PermissionError:send_json(self,401,{'error':'Device not paired or revoked'})
+                except ValueError as exc:
+                    if path == '/android-remote' and isinstance(body,dict) and body.get('action')=='list-upload':
+                        # Only a fixed anonymous reason reaches logs and phone.
+                        # Do not log original screenshots, ISINs, OCR text,
+                        # credentials, input exception strings or batch IDs.
+                        code=__import__('android_list').rejection_code(exc)
+                        print('BOB_ANDROID_LIST_REJECT code='+code,flush=True)
+                        send_json(self,400,{'error':'List upload rejected','errorCode':code})
+                    else:
+                        raise
                 return
             if path == '/android-observations':
                 supplied=self.headers.get('X-Bob-Push-Token','')
@@ -1489,9 +1617,7 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {'error':'Unauthorized'}); return
                 payload = json_body(self)
                 if not isinstance(payload, dict): raise ValueError('Invalid passkey payload')
-                with db(auth=True) as conn:
-                    result = bob_passkey_store.handle(conn, path.rsplit('/',1)[-1], payload)
-                    conn.commit()
+                result = handle_auth_passkey(path.rsplit('/',1)[-1], payload)
                 send_json(self, 200, result); return
             if path in ('/auth-recovery/state', '/auth-recovery/issue', '/auth-recovery/reset', '/auth-recovery/cancel'):
                 supplied = self.headers.get('X-Bob-Push-Token', '')
@@ -1901,6 +2027,7 @@ if __name__ == "__main__":
     import runtime_watchdog
     runtime_watchdog.start()
     paper_simulation.start_preflight(db)
+    __import__('gold_api_research_service').start(db)
     threading.Thread(target=product_expiry_loop, name="bob-product-expiry", daemon=True).start()
     threading.Thread(target=audit_outcome_loop, name="bob-audit-outcomes", daemon=True).start()
     import browserless_profile

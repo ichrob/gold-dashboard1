@@ -5,13 +5,17 @@ package ch.bob.degirocompanion
  * is ever authorized by this transition. */
 internal class ProductReturnTransition {
     enum class State { IDLE, WAITING, READY, FAILED }
+    enum class Failure { NONE, TIMEOUT, PROTECTED, WINDOW, INPUT, IDENTITY }
+    var failure = Failure.NONE
+        private set
+    private fun fail(reason: Failure): State { clear(); failure=reason; return State.FAILED }
     private var target: String? = null
     private var window: Int? = null
     private var started = 0L
     private var backRetried = false
 
     fun begin(previousTarget: String, previousWindow: Int, now: Long) {
-        target=previousTarget;window=previousWindow;started=now;backRetried=false
+        target=previousTarget;window=previousWindow;started=now;backRetried=false;failure=Failure.NONE
     }
 
     /** The broker may already be back at its independently verified search.
@@ -26,8 +30,20 @@ internal class ProductReturnTransition {
 
     private fun searchReady(nodes: List<MorningReadPolicy.Node>, previous: String): Boolean {
         fun has(label: String) = nodes.any { it.text.trim().equals(label, true) }
+        // Some Samsung WebViews expose the Markets navigation label only
+        // after the product BACK has completed. The exact home/search prompt,
+        // browse heading and recent-list controls form a separate recognizable
+        // read-only Markets surface. No single generic search icon suffices.
+        val prompt = nodes.count { n ->
+            listOf(n.text, n.description, n.hint).any {
+                it.trim().equals("Mit Namen, ISIN oder Symbol suchen", true)
+            }
+        } == 1
+        val explicitRecentSearch = prompt && has("Nach Produkttyp durchsuchen") &&
+            has("Zuletzt") && has("Alle löschen")
         // A detail's overview/search icon is not the Markets search page.
-        if (nodes.size > 500 || !has("Märkte") ||
+        if (nodes.size > 500 ||
+            !(has("Märkte") || explicitRecentSearch) ||
             !(has("Nach Produkttyp durchsuchen") || has("Top Ergebnisse") ||
                 (has("Zuletzt") && has("Alle löschen"))) ||
             listOf("Kursdaten", "Produktdetails", "Orderdetails", "Orderübersicht",
@@ -43,33 +59,50 @@ internal class ProductReturnTransition {
             decision.kind in setOf(MorningReadPolicy.Kind.FOCUS, MorningReadPolicy.Kind.QUERY,
                 MorningReadPolicy.Kind.SUBMIT, MorningReadPolicy.Kind.RESULT, MorningReadPolicy.Kind.WAIT) &&
                 decision.code !in setOf("SEARCH_AMBIGUOUS", "SEARCH_NOT_ACTIONABLE")
-        else decision.kind == MorningReadPolicy.Kind.SEARCH
+        else decision.kind == MorningReadPolicy.Kind.SEARCH || explicitRecentSearch
     }
 
     fun poll(nodes: List<MorningReadPolicy.Node>, currentWindow: Int, now: Long): State {
         val previous=target ?: return State.IDLE
-        if (now < started || now-started >= 5000) {
-            clear(); return State.FAILED
+        // Slow or memory-constrained DEGIRO WebViews can expose the verified
+        // search surface a few seconds after the guarded BACK. Only extend
+        // passive observation; the same identity, window and order-form
+        // rejections remain active, with no additional search or broker action.
+        if (now < started || now-started >= 9000) {
+            return fail(Failure.TIMEOUT)
         }
         // Real order forms, sensitive inputs, and credentials are never
         // mistaken for a transient WebView or a search return.
         val dangerous=Regex("(?iu)order bestätigen|confirm order|limitpreis|orderart|ordertyp|stückzahl|anzahl kaufen|passwort|password|anmelden|login|verification code")
         if (nodes.any { n -> n.password || n.sensitive ||
                 listOf(n.text,n.description,n.hint).any { dangerous.containsMatchIn(it) } }) {
-            clear(); return State.FAILED
+            return fail(Failure.PROTECTED)
         }
         if (searchReady(nodes,previous)) {
             clear(); return State.READY
         }
         // An unrecognized input, a different visible product or an unexpected
         // window switch is never interpreted as the next product's search.
-        if (currentWindow != window || nodes.any { it.editable }) {
-            clear(); return State.FAILED
+        if (currentWindow != window) return fail(Failure.WINDOW)
+        val inputs=nodes.filter { it.editable }
+        if (inputs.isNotEmpty()) {
+            // A rebuilding Markets WebView may expose its known search field
+            // before its header. WAIT performs no action and retains the original
+            // deadline; it never authorizes another ISIN or an extra BACK.
+            val partialSearch=inputs.size==1 && inputs.single().enabled &&
+                MorningReadPolicy.isSearchInput(inputs.single().id,
+                    inputs.single().description,inputs.single().hint) &&
+                nodes.none { it.password || it.sensitive ||
+                    it.text.trim().lowercase() in setOf("kursdaten","produktdetails",
+                        "orderdetails","orderübersicht","orderzusammenfassung") } &&
+                MorningReadPolicy.detailDecision(nodes,previous,true).kind != MorningReadPolicy.Kind.BLOCK
+            if(partialSearch) return State.WAITING
+            return fail(Failure.INPUT)
         }
         val visible=Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b")
             .findAll(nodes.joinToString("\n") { it.text.uppercase() }).map { it.value }.toSet()
         if (visible.isNotEmpty() && visible!=setOf(previous)) {
-            clear(); return State.FAILED
+            return fail(Failure.IDENTITY)
         }
         // Await a verified search; do not silently fall through to the next
         // product when the old detail or a partially rebuilt overview persists.

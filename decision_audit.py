@@ -32,6 +32,7 @@ REPORT_ROW_BATCH = 500
 REPORT_CACHE_SECONDS = 300
 HARVEST_HORIZONS = (1, 5, 15, 30, 60, 240)
 HARVEST_HORIZON_BATCH = 64
+HARVEST_CANDIDATE_PAGE = 512
 PROSPECTIVE_INDEX = 'bob_audit_prospective_cursor'
 PROSPECTIVE_INDEX_PREDICATE = """payload->'reviewVariants'->>'version'='signal-review-v1'
     AND payload->>'origin'='background'
@@ -498,36 +499,51 @@ def _harvest_recent(conn, horizon, *, batch_size=128):
 
 def _harvest_horizon(conn, horizon, batch_size=None):
     """Advance one durable, bounded evidence cursor without synthesizing gaps."""
+    limit = HARVEST_HORIZON_BATCH if batch_size is None else batch_size
+    if type(limit) is not int or not 1 <= limit <= HARVEST_HORIZON_BATCH:
+        raise ValueError('Invalid bounded archive outcome batch')
     cursor=conn.execute('''SELECT recorded_at,decision_id
         FROM bob_decision_harvest_cursor WHERE horizon=%s FOR UPDATE''',(horizon,)).fetchone()
     recorded_at,decision_id=cursor or (None,None)
     cursor_filter=''
-    params=[horizon,horizon,horizon]
+    params=[horizon]
     if recorded_at is not None:
         cursor_filter='AND (a.recorded_at,a.id)>(%s,%s)'
         params.extend((recorded_at,decision_id))
-    params.append(HARVEST_HORIZON_BATCH if batch_size is None else batch_size)
-    batch=conn.execute("""SELECT a.id,a.recorded_at
+    params.append(HARVEST_CANDIDATE_PAGE)
+    page=conn.execute("""SELECT a.id,a.recorded_at,
+        to_timestamp((a.payload->>'recordedAt')::double precision/1000.0)
+            + %s*interval '1 minute'<=now() AS matured,
+        a.payload->'marketOptimization'->>'version'='market-review-v1' AS market_review
       FROM bob_decision_audit a
       WHERE a.recorded_at>=now()-interval '7 days'
       AND a.payload->>'marketEvaluable'='true'
       AND jsonb_typeof(a.payload->'recordedAt')='number'
-      AND to_timestamp((a.payload->>'recordedAt')::double precision/1000.0)
-          + %s*interval '1 minute'<=now()
-      AND (%s IN (15,60,240) OR a.payload->'marketOptimization'->>'version'='market-review-v1')
-      AND NOT EXISTS (SELECT 1 FROM bob_decision_outcomes o
-          WHERE o.decision_id=a.id AND o.horizon=%s)
       """+cursor_filter+"""
       ORDER BY a.recorded_at,a.id LIMIT %s""",tuple(params)).fetchall()
-    if not batch:
+    if not page:
         conn.execute('''UPDATE bob_decision_harvest_cursor
             SET recorded_at=NULL,decision_id=NULL WHERE horizon=%s''',(horizon,))
         return 0
+    ids=[row[0] for row in page]
+    existing={row[0] for row in conn.execute('''SELECT decision_id
+        FROM bob_decision_outcomes WHERE horizon=%s
+        AND decision_id=ANY(%s::text[])''',(horizon,ids)).fetchall()}
+    eligible=[row for row in page if row[2]
+              and (horizon in (15,60,240) or row[3])
+              and row[0] not in existing]
+    batch=eligible[:limit]
     ids=[row[0] for row in batch]
-    _store_horizon_outcomes(conn,horizon,ids)
+    if ids:
+        _store_horizon_outcomes(conn,horizon,ids)
+    # Do not skip eligible rows when this page contains more work than the
+    # bounded write batch. Otherwise advance past already-complete or
+    # ineligible rows so a full archive does not restart the same NOT EXISTS
+    # scan on every worker pass.
+    cursor_row=batch[-1] if len(eligible)>limit else page[-1]
     conn.execute('''UPDATE bob_decision_harvest_cursor
         SET recorded_at=%s,decision_id=%s WHERE horizon=%s''',
-        (batch[-1][1],batch[-1][0],horizon))
+        (cursor_row[1],cursor_row[0],horizon))
     return len(batch)
 
 
@@ -586,7 +602,15 @@ def report(conn):
     with _report_lock:
         if _report_cache is not None and time.monotonic()-_report_at < REPORT_CACHE_SECONDS:
             return copy.deepcopy(_report_cache)
-        result = _build_report(conn)
+        build_started = time.perf_counter()
+        build_outcome = 'error'
+        try:
+            result = _build_report(conn)
+            build_outcome = 'completed'
+        finally:
+            build_ms = max(0, int((time.perf_counter()-build_started)*1000))
+            print('BOB_AUDIT report_build_timing outcome=' + build_outcome
+                  + ' duration_ms=' + str(build_ms), flush=True)
         result['generatedAt'] = int(time.time()*1000)
         _report_cache = copy.deepcopy(result)
         _report_at = time.monotonic()
@@ -624,6 +648,41 @@ def _load_report_rows(conn, limit=None):
              *(by_id.get(key, {}).get(h) for h in (15,60,240)))
             for key in ids if key in payloads]
 
+_REPORT_READ_PHASES = frozenset((
+    'decision-window', 'reduced-decision-window', 'rule-learning',
+    'metric-quality', 'product-precision', 'precision-learning',
+    'ranking-learning', 'four-day-comparison', 'decision-count'))
+_REPORT_PHASE_LOG_MS = 1000
+
+
+def _report_read_phase(phase, read, *args):
+    """Attribute a canceled report read without logging SQL or private content.
+
+    Preserve the original exception and existing savepoint/retry behavior.
+    QueryCanceled can mean cancellation as well as a statement timeout.
+    """
+    import psycopg
+    started = time.perf_counter()
+    outcome = 'error'
+    try:
+        result = read(*args)
+        outcome = 'completed'
+        return result
+    except psycopg.errors.QueryCanceled:
+        outcome = 'query-timeout'
+        safe_phase = phase if phase in _REPORT_READ_PHASES else 'unknown'
+        print('BOB_AUDIT report_read_canceled phase=' + safe_phase
+              + ' error=QueryCanceled', flush=True)
+        raise
+    finally:
+        duration_ms = max(0, int((time.perf_counter()-started)*1000))
+        if outcome != 'completed' or duration_ms >= _REPORT_PHASE_LOG_MS:
+            safe_phase = phase if phase in _REPORT_READ_PHASES else 'unknown'
+            print('BOB_AUDIT report_phase_timing phase=' + safe_phase
+                  + ' outcome=' + outcome + ' duration_ms=' + str(duration_ms),
+                  flush=True)
+
+
 def _build_report(conn):
     # Reading must not run the seven-day outcome backfill.
     import psycopg
@@ -632,13 +691,13 @@ def _build_report(conn):
         # Roll back a canceled statement before retrying; preserve an enclosing
         # transaction through psycopg's nested savepoint handling.
         with conn.transaction():
-            rows = _load_report_rows(conn)
+            rows = _report_read_phase('decision-window', _load_report_rows, conn)
     except psycopg.errors.QueryCanceled:
         print('BOB_AUDIT report_window_reduced reason=query-timeout limit='+str(REPORT_BUSY_LIMIT), flush=True)
         with conn.transaction():
-            rows = _load_report_rows(conn, REPORT_BUSY_LIMIT)
+            rows = _report_read_phase('reduced-decision-window', _load_report_rows, conn, REPORT_BUSY_LIMIT)
         reduced_window = True
-    learning=rule_learning.report(conn)
+    learning=_report_read_phase('rule-learning', rule_learning.report, conn)
     active=(learning.get('policy') or {}).get('variant','baseline')
     matches=lambda r:r.get('learningPolicy')==rule_learning.ID+':'+active or active=='baseline' and r.get('learningPolicy') is None
     scoped=[row for row in rows if matches(row[0])]
@@ -649,10 +708,10 @@ def _build_report(conn):
     result['signalChartEvidence']=diagram_evidence.signal_evidence(current,outcome)
     result['signalChartScope']=dict(firstAt=min(chart_times) if chart_times else None,lastAt=max(chart_times) if chart_times else None)
     result['ruleLearning']=learning
-    result['metricQuality']=metric_quality.report(conn)
-    result['productPrecision']=product_precision.report(conn)
-    result['precisionLearning']=precision_learning.report(conn,int(time.time()*1000))
-    result['rankingLearning']=ranking_learning.report(conn)
+    result['metricQuality']=_report_read_phase('metric-quality', metric_quality.report, conn)
+    result['productPrecision']=_report_read_phase('product-precision', product_precision.report, conn)
+    result['precisionLearning']=_report_read_phase('precision-learning', precision_learning.report, conn, int(time.time()*1000))
+    result['rankingLearning']=_report_read_phase('ranking-learning', ranking_learning.report, conn)
     result['otherPolicyRecords']=len(rows)-len(scoped)
     result['signalDiagnostics']=signal_review.diagnostics(current,outcome)
     result['optimizationReview']=optimization_review.report(current,outcome)
@@ -722,8 +781,8 @@ def _build_report(conn):
         'fullWindowQueryCompleted':full_state=='completed' and not prospective_partial,
     }
     _remember_prospective_query(full_state, full_ms, fallback_state, fallback_ms)
-    result['fourDayComparison']=intraday_comparison.report(conn)
-    result['total']=conn.execute('SELECT count(*) FROM bob_decision_audit').fetchone()[0]
+    result['fourDayComparison']=_report_read_phase('four-day-comparison', intraday_comparison.report, conn)
+    result['total']=_report_read_phase('decision-count', lambda: conn.execute('SELECT count(*) FROM bob_decision_audit').fetchone()[0])
     result['reportRecords']=len(rows)
     result['reportWindowReduced']=reduced_window
     result['scope']='Aktuelle Einstiegsregel '+active+' ('+str(len(scoped))+' passende, '+str(len(rows)-len(scoped))+' andere Regelstände getrennt); aktuelle Intraday-Regel; Auswertung der letzten '+str(len(rows))+' von '+str(result['total'])+' gespeicherten Entscheidungen; frühere Regeln getrennt ('+str(result['legacyCount'])+' ältere Protokolle). Einzelne Tage bleiben vollständig abrufbar. Bis 30 Tage; Gold-Richtung ohne Handelskosten, kein Gewinnnachweis'
@@ -752,39 +811,41 @@ def _prospective_query(recent=False):
     """Return the bounded hourly research query and its safe parameters."""
     horizon = "24 hours" if recent is True else "30 days"
     eligible = PROSPECTIVE_INDEX_PREDICATE + " AND payload->>'ruleVersion'=%s"
-    sql = """WITH RECURSIVE sampled(id,recorded_at) AS (
-        (SELECT id,recorded_at FROM bob_decision_audit
-         WHERE recorded_at >= now()-interval '""" + horizon + """'
-           AND recorded_at <= now()
-           AND """ + eligible + """
-         ORDER BY recorded_at,id LIMIT 1)
-        UNION ALL
-        SELECT next_hour.id,next_hour.recorded_at
-        FROM sampled previous
+    sql = """WITH hours(hour_at) AS MATERIALIZED (
+        SELECT generate_series(
+            date_trunc('hour',now()-interval '""" + horizon + """'),
+            date_trunc('hour',now()),interval '1 hour')
+    ), sampled AS MATERIALIZED (
+        SELECT candidate.id,candidate.recorded_at
+        FROM hours
         CROSS JOIN LATERAL (
             SELECT id,recorded_at FROM bob_decision_audit
-            WHERE recorded_at >= date_trunc('hour',previous.recorded_at) + interval '1 hour'
+            WHERE recorded_at >= hours.hour_at
+              AND recorded_at >= now()-interval '""" + horizon + """'
+              AND recorded_at < hours.hour_at + interval '1 hour'
               AND recorded_at <= now()
               AND """ + eligible + """
             ORDER BY recorded_at,id LIMIT 1
-        ) next_hour
+        ) candidate
     ) SELECT a.id,a.payload,o.truth FROM sampled s
       JOIN bob_decision_audit a ON a.id=s.id
       LEFT JOIN bob_decision_outcomes o ON o.decision_id=s.id AND o.horizon=60
       ORDER BY s.recorded_at"""
-    return sql, (RULE_VERSION, RULE_VERSION)
+    return sql, (RULE_VERSION,)
 
 
 def _load_prospective_rows(conn, recent=False):
     """Earliest qualifying background decision per hour, independent of outcomes.
 
     The former DISTINCT ON grouped and sorted the entire JSONB-filtered archive.
-    Traverse qualifying hourly first records via the existing recorded_at index;
-    skip empty hours without scanning/sorting the full history. Full validation
+    Probe each fixed hour through a bounded recorded_at range and retain the
+    earliest qualifying record. This avoids a recursive step scanning across
+    arbitrarily many empty hours when the optional filtered cursor index is
+    absent. Full validation
     retains its documented 30-day window; recovery is strictly last 24 hours.
-    Explicitly cap both the seed and each recursive forward step at the
-    database's current time so that a bad future-dated archive record cannot
-    extend the historical review or trigger an unbounded forward walk.
+    Explicitly clip the first and current-hour ranges to the requested horizon
+    and database current time so that a bad future-dated archive record cannot
+    enter or widen the historical review.
     A separately provisioned filtered cursor index accelerates this query when
     present. It is deliberately not built by init(): creating an index in the
     request-serving startup transaction can block writers and make a second
@@ -794,7 +855,7 @@ def _load_prospective_rows(conn, recent=False):
     """
     sql, params = _prospective_query(recent)
     # Production timing shows that PostgreSQL can still choose a sequential
-    # scan for the recursive 30-day walk even though the narrow partial cursor
+    # scan for the hourly 30-day probes even though the narrow partial cursor
     # index is available. That plan scales with the complete JSONB archive and
     # repeatedly reaches the unchanged 10-second statement limit. Constrain
     # only this research statement to an index-capable plan; the setting is
