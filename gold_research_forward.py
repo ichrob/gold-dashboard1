@@ -42,7 +42,7 @@ def advance(raw, report, previous, *, now):
         return dict(common,status="protocol_changed_review_required")
     if not old or old.get("status")=="awaiting_candidate":
         candidate=_candidate(report)
-        if not candidate:
+        if not candidate or not (report.get("evidence") or {}).get("source"):
             return dict(common,status="awaiting_candidate")
         return dict(common,status="collecting",candidate=candidate,
             frozenAt=int(now.timestamp()*1000),lastDay=day,attempts=0,
