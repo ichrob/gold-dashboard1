@@ -13,9 +13,12 @@ from zoneinfo import ZoneInfo
 import gold_research_archive as archive
 import gold_research_center as center
 import gold_research_forward as forward
+import gold_research_preflight as preflight
 
 ZONE = ZoneInfo("Europe/Zurich")
 FLAG = "BOB_INTRADAY_RESEARCH_ENABLED"
+PROBE_FLAG = "BOB_INTRADAY_RESEARCH_PROBE_ENABLED"
+_probe_day = None
 _lock = threading.Lock()
 _last_day = None
 _retry_at = 0.
@@ -74,6 +77,8 @@ def run_once(db, *, now=None):
     # A process mutex prevents duplicate work; DB unique key prevents duplicate
     # writes during overlapping instances. No old report can be overwritten.
     with _lock:
+        if not preflight.headroom()["allowed"]:
+            return dict(status="deferred_memory")
         with db() as conn:
             found=conn.execute("""SELECT 1 FROM bob_intraday_research_daily
                 WHERE run_day=%s AND version=%s""",(day,center.VERSION)).fetchone()
@@ -84,6 +89,8 @@ def run_once(db, *, now=None):
             return dict(status="already_stored",day=day.isoformat())
         with db() as conn:
             raw,provenance=archive.read_rows(conn,as_of=now)
+        if not preflight.headroom()["allowed"]:
+            return dict(status="deferred_memory")
         result=center.run(raw)
         result["archiveEvidence"]=provenance
         result["forwardReview"]=forward.advance(raw,result,previous[0] if previous else None,now=now)
@@ -101,11 +108,20 @@ def run_once(db, *, now=None):
 
 def tick(db, *, now=None):
     """Call from an existing background loop, not a price or HTTP request."""
-    global _last_day,_retry_at
-    if not enabled():
-        return
+    global _last_day,_retry_at,_probe_day
     now=now or datetime.now(timezone.utc)
     local=now.astimezone(ZONE)
+    if not enabled():
+        # Separate opt-in coverage-only observation, no new tables or worker.
+        if (os.environ.get(PROBE_FLAG)== "1" and local.weekday()<5
+                and local.hour==20 and _probe_day!=local.date()):
+            _probe_day=local.date()
+            try:
+                result=preflight.probe(db,now=now,calculate=False)
+                print("BOB_INTRADAY_RESEARCH_PREFLIGHT "+json.dumps(result,allow_nan=False),flush=True)
+            except Exception as exc:
+                print("BOB_INTRADAY_RESEARCH_PREFLIGHT error="+type(exc).__name__,flush=True)
+        return
     if local.weekday()>=5 or local.hour!=20 or _last_day==local.date():
         return
     if time.monotonic()<_retry_at:
@@ -114,6 +130,8 @@ def tick(db, *, now=None):
         result=run_once(db,now=now)
         if result["status"] in ("stored","already_stored"):
             _last_day=local.date()
+        else:
+            _retry_at=time.monotonic()+900
         print("BOB_INTRADAY_RESEARCH status="+result["status"],flush=True)
     except Exception as exc:
         _retry_at=time.monotonic()+900
