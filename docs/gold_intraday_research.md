@@ -227,3 +227,28 @@ database latency and calculation peak remain unverified. At 8400 rows,
 20-day bootstrap minimum may be unreachable; do not weaken evidence
 criteria or claim Monte Carlo results. Keep daily flag disabled pending
 measured workload and actual source coverage. No live release performed.
+
+## Operational coverage probe and RAM admission
+A separate opt-in BOB_INTRADAY_RESEARCH_PROBE_ENABLED=1 runs only when daily
+research is disabled, once per process on a weekday 20:00–20:59 Zurich,
+using the existing audit loop. It reads the bounded original biquote
+archive, releases the connection and logs aggregate coverage, longest
+contiguous history, complete 08:00–19:00 sessions, ambiguous clocks, read
+duration and sampled container RAM. It writes no reports or schema, makes
+no market-data request and performs no strategy calculation. Both flags
+remain disabled by default; the probe has not run on production.
+Before daily work and after the archive read, require known cgroup usage
+at most 65% of its limit and at least 160 MiB free. Unknown memory defers
+the research. After calculation, observe elapsed time and memory again;
+if over 30s or insufficient headroom, do not persist and retry no sooner
+than 15 minutes. This is an admission and post-calculation observation,
+NOT a hard CPU timeout or peak-memory guarantee. It does not measure
+database RAM directly. A sample is not sustained-load approval. Actual
+archive coverage, peak resource use, daily calculation duration and
+database workload remain deployment gates. Tests cover missing/high RAM,
+contiguous and incomplete sessions, no DB access under pressure, and no
+calculation during the default probe.
+Prior cd73ccfe CI and CodeQL were cancelled; risk, paper and repair checks
+passed. Wait for full checks on the final head; do not infer success from
+a cancelled or superseded workflow. No production configuration, data,
+database networking or orders have been changed.
