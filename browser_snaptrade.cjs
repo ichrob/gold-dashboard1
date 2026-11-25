@@ -46,6 +46,23 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
   await page.locator('#snapCheck').click();await page.getByText('ISIN nicht nachgewiesen',{exact:false}).waitFor();
   assert.equal(await page.locator('#snapHoldings img').count(),0);
   assert((await page.locator('#snapClock').innerText()).includes('nicht als aktuell bestätigt'));
+  // A later identified portfolio snapshot can add or remove positions. Persistence is opt-in.
+  await page.evaluate(()=>{
+   const a=state.snapshot.accounts[0];a.accountKey='delta-fixture';a.positionsSourceAt='2026-11-01T09:00:00Z';
+   a.positions[0].positionKey='first';state.fresh=true;
+  });
+  await page.evaluate(()=>poll());
+  await page.locator('#snapRememberComparison').check();
+  await page.evaluate(()=>{
+   const a=state.snapshot.accounts[0];a.positions=[{...a.positions[0],name:'Zweite Position',positionKey:'second'}];
+   a.positionsSourceAt='2026-11-01T09:10:00Z';
+  });
+  await page.evaluate(()=>poll());
+  assert((await page.locator('#snapHoldings').innerText()).includes('neu im gelieferten Bestand'));
+  assert((await page.locator('#snapHoldings').innerText()).includes('nicht mehr geliefert'));
+  assert(await page.evaluate(()=>localStorage.getItem('bob.snaptrade.comparison.v1')!==null));
+  await page.locator('#snapRememberComparison').uncheck();
+  assert(await page.evaluate(()=>localStorage.getItem('bob.snaptrade.comparison.v1')===null));
   // Provider prices, missing acquisition values, journal failures and history stay distinct.
   await page.evaluate(()=>{
    const account=state.snapshot.accounts[0];account.accountKey='test-account';account.netValue={amount:'105',currency:'CHF'};
