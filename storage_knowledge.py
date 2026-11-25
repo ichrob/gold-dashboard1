@@ -199,6 +199,20 @@ def capture(conn, now):
                             summary["decisionOutcomeSample"] = evaluated
                     except Exception:
                         pass
+                if area == "quality":
+                    try:
+                        from storage_quality_recheck import capture as quality_capture, project
+                        with conn.transaction(force_rollback=True):
+                            conn.execute("SET LOCAL statement_timeout='500ms'")
+                            old = conn.execute("""SELECT summary->'historicalQualityRecheck'
+                                FROM bob_knowledge_snapshots WHERE area=%s AND slot=%s""",
+                                (area, slot)).fetchone()
+                        previous = project(old[0]) if old else {"status": "not-observed"}
+                        evaluated = previous if previous["status"] == "observed" else quality_capture(conn, slot)
+                        if evaluated["status"] == "observed":
+                            summary["historicalQualityRecheck"] = evaluated
+                    except Exception:
+                        pass
                 if area == "simulations":
                     summary["simulationCoverage"] = coverage
                     summary["moreSourceRowsMayExist"] = (
@@ -206,17 +220,15 @@ def capture(conn, now):
                 conn.execute("""INSERT INTO bob_knowledge_snapshots(area,slot,summary)
                     VALUES(%s,%s,%s::jsonb)
                     ON CONFLICT(area,slot) DO UPDATE SET
-                        captured_at=now(),summary=excluded.summary || CASE
-                            WHEN excluded.summary ? 'decisionOutcomeSample' THEN '{}'::jsonb
-                            ELSE jsonb_strip_nulls(jsonb_build_object('decisionOutcomeSample',
-                                bob_knowledge_snapshots.summary->'decisionOutcomeSample'))
-                        END
+                        captured_at=now(),summary=jsonb_strip_nulls(jsonb_build_object(
+                            'decisionOutcomeSample', bob_knowledge_snapshots.summary->'decisionOutcomeSample',
+                            'historicalQualityRecheck', bob_knowledge_snapshots.summary->'historicalQualityRecheck'))
+                            || excluded.summary
                     WHERE bob_knowledge_snapshots.summary IS DISTINCT
-                        FROM (excluded.summary || CASE
-                            WHEN excluded.summary ? 'decisionOutcomeSample' THEN '{}'::jsonb
-                            ELSE jsonb_strip_nulls(jsonb_build_object('decisionOutcomeSample',
-                                bob_knowledge_snapshots.summary->'decisionOutcomeSample'))
-                        END)""",
+                        FROM (jsonb_strip_nulls(jsonb_build_object(
+                            'decisionOutcomeSample', bob_knowledge_snapshots.summary->'decisionOutcomeSample',
+                            'historicalQualityRecheck', bob_knowledge_snapshots.summary->'historicalQualityRecheck'))
+                            || excluded.summary)""",
                     (area, slot, json.dumps(summary, sort_keys=True)))
                 statuses[area] = summary["status"]
         except Exception:

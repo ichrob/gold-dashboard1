@@ -547,6 +547,10 @@ def project(storage):
     if isinstance(decisions, dict) and isinstance(decisions.get("decisionOutcomeSample"), dict):
         from storage_decision_learning import project as decision_learning
         result["decisionOutcomeSample"] = decision_learning(decisions["decisionOutcomeSample"])
+    quality_knowledge = knowledge.get("quality") if isinstance(knowledge, dict) else None
+    if isinstance(quality_knowledge, dict) and isinstance(quality_knowledge.get("historicalQualityRecheck"), dict):
+        from storage_quality_recheck import project as quality_recheck
+        result["historicalQualityRecheck"] = quality_recheck(quality_knowledge["historicalQualityRecheck"])
     # Compact gross-model-only paper evaluation state. Never equate signs
     # of model arithmetic to actual realised DEGIRO returns or safe deletion.
     paper_eval = storage.get("paperDailyEvaluations")
