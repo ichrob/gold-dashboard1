@@ -6,6 +6,23 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun resolvesSplitCaptionOnceAndVerifiesTheRealSelection() {
+        fun caption(text: String) = WorkflowNode(text,"",false,false)
+        val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(caption("Märkte"),caption("Portfolio"),
+            WorkflowNode("", "tab",false,true),caption("Favoriten"),caption("")))
+        fun resolve(f: WorkflowFrame) = WorkflowNavigation.resolveContainers(f) { if (it == 2) listOf(3,4) else emptyList() }
+        val source = resolve(raw)
+        assertEquals(2,LocalWorkflow.target(step,source))
+        assertFalse(WorkflowNavigation.selected(step,source.copy(nodes=source.nodes+caption("Produkt suchen"))))
+        val run = WorkflowRun(source.app,listOf(step),0,requireTabClick=true)
+        run.tick(source,1,true) { _, index -> index == 2 }
+        val changed = raw.nodes.mapIndexed { index,node -> if (index == 2) node.copy(selected=true) else node }
+        run.tick(resolve(raw.copy(nodes=changed+caption("Favoriten"))),2,true) { _, _ -> fail("Second click"); false }
+        assertTrue(run.confirmedTabClick)
+        for (other in listOf("Order bestätigen","Sonstiges")) {
+            assertNull(LocalWorkflow.target(step,resolve(raw.copy(nodes=raw.nodes.dropLast(1)+caption(other)))))
+        }
+    }
     @Test fun selectionNeedsActualStateChangeAndOnlyOneClick() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         var clicks = 0
