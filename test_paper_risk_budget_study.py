@@ -96,6 +96,49 @@ class RiskStudyTests(unittest.TestCase):
         self.assertEqual(paper.DAILY_LOSS_CAP,.03)
         self.assertEqual(len(paper.PROFILES),5)
 
+    def test_loss_learning_cost_and_profit_protection(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+30000,3605.)
+        study=advance(study,NOW+60000,3600.)
+        report=paper._risk_study_report(study)
+        for row in report["arms"]:
+            evidence=row["lossLearning"]
+            self.assertEqual(evidence["closed"],1)
+            self.assertEqual(evidence["losses"],1)
+            self.assertEqual(evidence["lossAfterFavorableMove"],1)
+            self.assertEqual(evidence["excursionCoveredClosures"],1)
+            self.assertIn("compare-cost-aware-profit-protection",evidence["researchHypotheses"])
+            self.assertFalse(evidence["causalConclusion"])
+            self.assertTrue(evidence["coverageComplete"])
+
+    def test_cost_and_stop_overshoot_classification(self):
+        state={}
+        p=dict(direction="LONG",entrySpot=3600.,allocatedEur=300.,risk=4.8)
+        paper._record_risk_loss_evidence(state,p,paper._model_net(p,3601.),
+                                       3601.,"no-progress-observed",NOW)
+        paper._record_risk_loss_evidence(state,p,paper._model_net(p,3590.),
+                                       3590.,"stop-observed",NOW+60000)
+        report=paper._risk_loss_report(state,3)
+        self.assertEqual(report["closed"],2)
+        self.assertEqual(report["costTurnedGrossGainIntoLoss"],1)
+        self.assertEqual(report["observedStopRiskExceeded"],1)
+        self.assertEqual(report["excursionCoveredClosures"],0)
+        self.assertFalse(report["coverageComplete"])
+        self.assertEqual(report["byExit"]["stop-observed"]["losses"],1)
+        self.assertIn("compare-cost-aware-entry-threshold",report["researchHypotheses"])
+        self.assertIn("review-stop-overshoot-and-position-sizing",report["researchHypotheses"])
+
+    def test_ongoing_worker_ticks_do_not_hide_stale_quote_gap(self):
+        study=advance(previous(0))
+        for seconds in (30,60,100):
+            study=advance(study,NOW+seconds*1000,valid=False)
+        for name in paper.RISK_STUDY_CAPS:
+            a=account(study,name)
+            self.assertTrue(a["position"]["unresolved"])
+            self.assertEqual(a["inconclusive"],1)
+            self.assertEqual(a["exits"],0)
+            self.assertEqual(paper._risk_study_report(study)["arms"][0]["lossLearning"]["closed"],0)
+
 
 if __name__=="__main__":
     unittest.main()

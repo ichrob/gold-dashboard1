@@ -490,6 +490,66 @@ def _audit_entry_gate(previous, current, now):
     return current
 
 
+LOSS_EVIDENCE_VERSION = "risk-loss-evidence-v1"
+LOSS_EXIT_CODES = ("stop-observed","target-observed","session-end-observed",
+                   "time-limit-observed","no-progress-observed")
+
+
+def _record_risk_loss_evidence(state, position, net, spot, reason, now):
+    """Bounded descriptive evidence; never infer a causal optimum."""
+    evidence=state.setdefault("lossEvidence",dict(version=LOSS_EVIDENCE_VERSION,
+        startedAt=now,closed=0,losses=0,flat=0,wins=0,netEur=0.,
+        assumedCostsEur=0.,costTurnedGrossGainIntoLoss=0,
+        observedStopRiskExceeded=0,lossAfterFavorableMove=0,
+        excursionCoveredClosures=0,byExit={},byDirection={}))
+    cost=position["allocatedEur"]*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+    sign=1 if position["direction"]=="LONG" else -1
+    gross=sign*(spot-position["entrySpot"])/position["entrySpot"]*LEVERAGE_PROXY*position["allocatedEur"]
+    evidence["closed"]+=1
+    evidence["losses"]+=int(net<0)
+    evidence["wins"]+=int(net>0)
+    evidence["flat"]+=int(net==0)
+    evidence["netEur"]=round(evidence["netEur"]+net,4)
+    evidence["assumedCostsEur"]=round(evidence["assumedCostsEur"]+cost,4)
+    evidence["costTurnedGrossGainIntoLoss"]+=int(gross>0 and net<0)
+    planned=cost+position["allocatedEur"]*LEVERAGE_PROXY*position["risk"]/position["entrySpot"]
+    evidence["observedStopRiskExceeded"]+=int(net<0 and -net>planned+0.0001)
+    if position.get("excursionVersion")==LOSS_EVIDENCE_VERSION:
+        evidence["excursionCoveredClosures"]+=1
+        evidence["lossAfterFavorableMove"]+=int(net<0 and position["observedFavorableR"]>=1.)
+    for field,key in (("byExit",reason if reason in LOSS_EXIT_CODES else "other"),
+                      ("byDirection",position["direction"] if position["direction"] in ("LONG","SHORT") else "other")):
+        row=evidence[field].setdefault(key,dict(closed=0,losses=0,netEur=0.))
+        row["closed"]+=1
+        row["losses"]+=int(net<0)
+        row["netEur"]=round(row["netEur"]+net,4)
+    evidence["lastClosedAt"]=now
+
+
+def _risk_loss_report(state, total_closed):
+    raw=state.get("lossEvidence")
+    if not isinstance(raw,dict) or raw.get("version")!=LOSS_EVIDENCE_VERSION:
+        return dict(status="awaiting-instrumented-closures",closed=0,
+                    totalStudyClosures=total_closed,causalConclusion=False,
+                    automaticPolicyChanges=False)
+    out=copy.deepcopy(raw)
+    out.update(status="descriptive-only",totalStudyClosures=total_closed,
+               coverageComplete=raw["closed"]==total_closed,
+               causalConclusion=False,automaticPolicyChanges=False,
+               observedPricesOnly=True)
+    hints=[]
+    if raw["costTurnedGrossGainIntoLoss"]:
+        hints.append("compare-cost-aware-entry-threshold")
+    if raw["observedStopRiskExceeded"]:
+        hints.append("review-stop-overshoot-and-position-sizing")
+    if raw["lossAfterFavorableMove"]:
+        hints.append("compare-cost-aware-profit-protection")
+    if raw["byExit"].get("no-progress-observed",{}).get("losses"):
+        hints.append("compare-entry-confirmation-and-no-progress-exit")
+    out["researchHypotheses"]=hints
+    return out
+
+
 def _advance_core(old, bundle, market, now, research=False, research_cap=None):
     # Isolated fixed-reference research opportunities; default rules unchanged.
     """Pure testable transition. Never rewrites existing paper control tables."""
@@ -539,7 +599,12 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                         price["at"]-p["lastSourceAt"]>90000)
             unavailable_gap=(not valid and finite(p.get("lastObservedAt")) and
                              now-p["lastObservedAt"]>90000)
-            if worker_gap or source_gap or unavailable_gap:
+            # During research a repeated stale/duplicate original quote is
+            # not a fresh observation, even if worker heartbeats continue.
+            research_stale_gap=(research and finite(p.get("lastSourceAt"))
+                and now-p["lastSourceAt"]>90000
+                and (not valid or price["at"]<=p["lastSourceAt"]))
+            if worker_gap or source_gap or unavailable_gap or research_stale_gap:
                 p["unresolved"]=True
                 if research:
                     p["researchGapDay"]=day
@@ -559,6 +624,9 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                                       else max(0,a["balanceEur"]+net),4)
             held=price["at"]-p["entrySourceAt"]
             movement=sign*(spot-p["entrySpot"])
+            if research and p.get("excursionVersion")==LOSS_EVIDENCE_VERSION:
+                p["observedFavorableR"]=max(p["observedFavorableR"],movement/p["risk"])
+                p["observedAdverseR"]=max(p["observedAdverseR"],-movement/p["risk"])
             exit_reason=("stop-observed" if sign*(spot-p["stop"])<=0 else
                          "target-observed" if sign*(spot-p["target"])>=0 else
                          "session-end-observed" if not session(now) else
@@ -577,6 +645,7 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                 a["lastExitAt"]=now
                 a["peakEur"]=max(a["peakEur"],a["balanceEur"])
                 if research:
+                    _record_risk_loss_evidence(state,p,net,spot,exit_reason,now)
                     state["maxKnownClosedDrawdownEur"]=max(
                         state.get("maxKnownClosedDrawdownEur",0),
                         a["peakEur"]-a["balanceEur"])
@@ -710,6 +779,9 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
             entryEmaGapAtr=(sig.get("emaGate") or {}).get("gapAtr"),
             entryEmaLimitAtr=(sig.get("emaGate") or {}).get("limitAtr"),
             realOrders=False,brokerFillVerified=False,productProfitVerified=False)
+        if research:
+            a["position"].update(excursionVersion=LOSS_EVIDENCE_VERSION,
+                observedFavorableR=0.,observedAdverseR=0.)
         a["entries"]+=1
         marked=a["balanceEur"]+_model_net(a["position"],price["price"])
         a["markedEquityEur"]=round(marked if research else max(0,marked),4)
@@ -909,7 +981,8 @@ def _risk_study_report(study):
             uniqueDailyCapBlocked=state.get("uniqueDailyCapBlocked",0),
             dayRealizedEur=round(a["dayRealizedEur"],4),
             lastWait=a["lastWait"],positionOpen=bool(a["position"]),
-            currentEpoch=a.get("epoch",1)))
+            currentEpoch=a.get("epoch",1),
+            lossLearning=_risk_loss_report(state,_total(a,"Exits"))))
     enough=all(r["closed"]>=RISK_STUDY_MIN_EXITS for r in rows)
     return dict(base,status="descriptive-review-required" if enough else "collecting",
         startedAt=study["startedAt"],checkedAt=study["checkedAt"],arms=rows,
