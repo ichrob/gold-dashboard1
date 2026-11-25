@@ -72,12 +72,18 @@ def compare(bars,actual,tf,now):
         and b['openTime']%step==0 and b['openTime']+step<=now
         and all(finite(b.get(k)) and b[k]>0 for k in ('open','high','low','close'))
         and b['low']<=min(b['open'],b['close'])<=max(b['open'],b['close'])<=b['high'] for b in bars))
-    clean=clean and all(b['openTime']-a['openTime']==step for a,b in zip(bars,bars[1:]))
-    fresh=bool(clean and 0<=now-bars[-1]['openTime']<=2*step)
+    contiguous=clean and all(b['openTime']-a['openTime']==step for a,b in zip(bars,bars[1:]))
+    fresh=bool(contiguous and 0<=now-bars[-1]['openTime']<=2*step)
+    reason_code = ('unsupported-timeframe' if not step else
+        'insufficient-closed-bars' if len(bars)<28 else
+        'invalid-original-ohlc' if not clean else
+        'noncontiguous-original-bars' if not contiguous else
+        'stale-original-bars' if not fresh else None)
     base=dict(version=VERSION,timeframe=tf,at=bars[-1].get('openTime') if bars else now,
               checkedAt=now,inputCount=len(bars),source='XAU/USD · geschlossene OHLC',
               inputHash=hashlib.sha256(json.dumps(bars,sort_keys=True).encode()).hexdigest())
-    if not fresh:return dict(base,status='unavailable',reason='Aktuelle, vollständige und passende OHLC fehlen',metrics={})
+    base['classificationVersion']='metric-status-v2'
+    if not fresh:return dict(base,status='unavailable',reason='Aktuelle, vollständige und passende OHLC fehlen',reasonCode=reason_code,metrics={})
     expected=reference(bars);metrics={}
     for k in actual.keys() & expected.keys():
         a=actual[k];e=expected[k];tolerance=max(1e-8,abs(e)*1e-9)
@@ -86,8 +92,18 @@ def compare(bars,actual,tf,now):
         metrics[k]=dict(label=LABELS[k],actual=a if finite(a) else None,reference=e,
             absoluteError=error,tolerance=tolerance,status='unavailable' if error is None else
             'matched' if error<=tolerance else 'mismatch')
-    status='mismatch' if any(m['status']=='mismatch' for m in metrics.values()) else 'matched' if metrics else 'unavailable'
-    return dict(base,status=status,metrics=metrics)
+    # A mismatch must remain visible even if another metric is missing.
+    # Otherwise an aggregate match requires at least one compared value
+    # and every supplied supported metric to be independently comparable.
+    if any(m['status']=='mismatch' for m in metrics.values()):
+        status,reason_code='mismatch','reference-disagreement'
+    elif not metrics:
+        status,reason_code='unavailable','no-supported-metric'
+    elif any(m['status']=='unavailable' for m in metrics.values()):
+        status,reason_code='unavailable','metric-values-or-warmup-missing'
+    else:
+        status,reason_code='matched',None
+    return dict(base,status=status,reasonCode=reason_code,metrics=metrics)
 
 
 def init(conn):
