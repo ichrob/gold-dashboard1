@@ -107,6 +107,37 @@ class WorkflowDeviceTest {
         assertEquals(2,WorkflowService.run!!.index)
         assertEquals(1,automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId(app + ":id/search_src_text").size)
     }
+    @Test fun localWorkflowRevisionAndReminderUpgrade() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val key = "Testablauf"
+        fun record(label: String) = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", "Warte auf \"$label\"")
+        val proven = record("Suche").put("verifiedAt", 1234L)
+        assertTrue(WorkflowLibrary.save(context, key, proven))
+        assertTrue(WorkflowLibrary.save(context, key, record("Filter")))
+        val draft = store.getString(key, null)!!
+        assertEquals(0L, org.json.JSONObject(draft).optLong("verifiedAt"))
+        assertFalse(WorkflowLibrary.restore(context, key, proven.toString()))
+        assertTrue(WorkflowLibrary.restore(context, key, draft))
+        assertEquals(proven.toString(), store.getString(key, null))
+        val broken = record("Filter").put("commands", "")
+        assertTrue(WorkflowLibrary.save(context, key, broken))
+        assertEquals(1, WorkflowLibrary.audit(context).second)
+        assertEquals(proven.toString(), store.getString(key, null))
+
+        val reminders = context.getSharedPreferences("workflow_reminders_v1", 0)
+        try {
+            reminders.edit().putString(key, "08:00|").commit()
+            assertEquals("1234567", WorkflowReminders.days(context, key))
+            assertTrue(WorkflowReminders.save(context, key, 9, 30, "135"))
+            assertEquals("135", WorkflowReminders.days(context, key))
+            assertFalse(WorkflowReminders.save(context, key, 9, 30, ""))
+            assertEquals("09:30", WorkflowReminders.time(context, key))
+        } finally {
+            WorkflowReminders.remove(context, key)
+        }
+    }
+
     @Test fun screenshotAndTextMessageRunsThroughComposer() = screenshotMessage(
         "Suche", "Tippe auf Suche und warte auf Suchfeld\nSchreibe Silber 123,45 in Suchfeld", false)
     @Test fun screenshotPressFavoritesSendsWithoutExpectedTextDialog() = screenshotMessage(
@@ -159,6 +190,12 @@ class WorkflowDeviceTest {
                     dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
                 }
             }
+            fun executeButton() = automation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByViewId("android:id/button1")
+                ?.singleOrNull { it.isClickable && it.isEnabled &&
+                    it.text?.toString().equals("Jetzt ausführen", ignoreCase = true) }
+            await("Screenshot preview did not offer explicit execution") { executeButton() != null }
+            assertTrue(executeButton()?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
             await("Screenshot/text request did not complete") { WorkflowService.run?.let { WorkflowAiPolicy.verified(it) } == true }
             if (selectTab) {
                 assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByText("Favoriten").single().isSelected)
@@ -318,6 +355,10 @@ class WorkflowDeviceTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         await("Demonstration did not observe fixture") { WorkflowService.observation?.app == app }
         assertNull(WorkflowService.run)
+        // The accessibility tree can precede the input-ready window. The API 35
+        // log showed InputDispatcher dropping our DOWN on ActivityRecordInputSink.
+        // Wait for launch/splash events to settle, then fetch fresh bounds.
+        automation.waitForIdle(1000, 10000)
         val button = automation.rootInActiveWindow.findAccessibilityNodeInfosByText("Suche").single()
         val buttonSensitive = if (android.os.Build.VERSION.SDK_INT >= 34) button.isAccessibilityDataSensitive else false
         val buttonBounds = android.graphics.Rect(); button.getBoundsInScreen(buttonBounds)
@@ -490,13 +531,36 @@ class WorkflowDeviceTest {
             putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"Gold")
         }))
         val start = automation.rootInActiveWindow.findAccessibilityNodeInfosByText("Senden").single { it.isClickable && it.text?.toString() == "Senden" }
+        val readerMonitor = instrumentation.addMonitor(ProductReadActivity::class.java.name,null,false)
         assertTrue(start.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
         await("DEGIRO reader handoff missing") {
             automation.rootInActiveWindow?.findAccessibilityNodeInfosByText("DEGIRO lesen · Produkt und Morgenliste")?.isNotEmpty() == true
         }
         assertFalse(GoldSearchRun.running) // Fixture device has no enabled product reader.
         assertNull(WorkflowService.run)
-        assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByText("Unter Einrichtung den Lesedienst einmalig einschalten.").isNotEmpty())
+        // This route sends a prepared Gold query to ProductReadActivity.
+        // With the fixture's disabled native reader, startPreparedGoal()
+        // reports its precise local preflight denial. Then test the ACTUAL
+        // Bob starten button as well: it must show a persistent, specific
+        // reason instead of silently replacing the old status on refresh.
+        val reader = instrumentation.waitForMonitorWithTimeout(readerMonitor,5000) as? ProductReadActivity
+        assertNotNull("Native DEGIRO reader did not open",reader)
+        main {
+            fun field(name:String) = ProductReadActivity::class.java.getDeclaredField(name)
+                .apply { isAccessible=true }.get(reader!!)
+            val resultView=field("result") as android.widget.TextView
+            assertTrue("Native Bob reader must display the new specific start error",
+                resultView.text.toString().startsWith(
+                    "Bob konnte nicht starten: Lesedienst nicht vollständig bereit."))
+            val button=field("primary") as android.widget.Button
+            assertEquals("Bob starten",button.text.toString())
+            assertTrue(button.performClick())
+            val startFeedback=field("startFeedback") as android.widget.TextView
+            assertTrue("Bob-start button did not retain its actual preflight failure",
+                startFeedback.text.toString().startsWith(
+                    "Bob konnte nicht starten: Lesedienst nicht vollständig bereit."))
+            assertFalse(GoldSearchRun.running)
+        }
         context.getSharedPreferences("workflow_auto_v1",0).edit().clear().commit()
     }
     @Test fun ownerLoginRequestUsesLocalPinRouteAndShowsMissingReaderInsteadOfAiRejection() {

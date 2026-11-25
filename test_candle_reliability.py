@@ -10,7 +10,7 @@ from test_ema200_history_backfill import candle_series,xaus_points
 
 class ReliabilityTests(unittest.TestCase):
     def setUp(self):
-        for name in ('_ROWS','_CHECKS','_STATS','_SAVED'):
+        for name in ('_ROWS','_CHECKS','_STATS','_SAVED','_EVIDENCE_SCAN'):
             p=patch.object(c,name,{});p.start();self.addCleanup(p.stop)
         for name in ('_technical_history','_ema_backfill_series','_ema_backfill_attempted'):
             p=patch.object(server,name,{});p.start();self.addCleanup(p.stop)
@@ -77,6 +77,70 @@ class ReliabilityTests(unittest.TestCase):
             req.assert_not_called()
         self.assertTrue(c._ROWS)
 
+    def test_identical_observations_reuse_checkpoint_but_corrected_ohlc_does_not(self):
+        rows = self.rows()
+        c.observe('biquote', '1m', rows)
+        first = c._ROWS['biquote/1m']
+        c.observe('biquote', '1m', copy.deepcopy(rows))
+        self.assertIs(c._ROWS['biquote/1m'], first)
+        correction = copy.deepcopy(rows)
+        correction[-1]['high'] += 1
+        c.observe('biquote', '1m', correction)
+        self.assertIsNot(c._ROWS['biquote/1m'], first)
+        self.assertEqual(c._ROWS['biquote/1m'][-1]['high'], correction[-1]['high'])
+        self.assertEqual(first[-1]['high'], rows[-1]['high'])
+
+    def test_cycle_does_not_deepcopy_immutable_checkpoint_rows(self):
+        class ProtectedRows(list):
+            def __deepcopy__(self, memo):
+                raise AssertionError('unnecessary candle history deep copy')
+        c._ROWS['biquote/1m'] = ProtectedRows(self.rows())
+        with patch.object(c, 'request', return_value={'ok': True}) as req:
+            c.cycle(server)
+        self.assertEqual([call.args[1]['key'] for call in req.call_args_list],
+                         ['biquote/1m', 'statistics'])
+
+    def test_cycle_keeps_original_snapshot_during_concurrent_source_revision(self):
+        rows = self.rows()
+        c.observe('biquote', '1m', rows)
+        correction = copy.deepcopy(rows)
+        correction[-1]['high'] += 1
+        delivered = []
+        def request(action, payload):
+            if payload['key'] == 'biquote/1m':
+                delivered.append(payload['rows'][-1]['high'])
+                if len(delivered) == 1:
+                    c.observe('biquote', '1m', correction)
+            return {'ok': True}
+        with patch.object(c, 'request', side_effect=request):
+            c.cycle(server)
+            c.cycle(server)
+        self.assertEqual(delivered, [rows[-1]['high'], correction[-1]['high']])
+
+    def test_restored_rows_are_detached_from_mutable_analysis_caches(self):
+        import technical_candles
+        original = self.rows()
+        xaus_rows = copy.deepcopy(original)
+        for row in xaus_rows:
+            row['source'] = c.SOURCES['xaus']
+        def request(action, payload):
+            key = payload['key']
+            if key == 'statistics':
+                return {'statistics': {}}
+            return {'rows': original if key == 'biquote/1m' else
+                    xaus_rows if key == 'xaus/1m' else []}
+        with patch.object(c, 'request', side_effect=request), \
+             patch.dict(technical_candles._cache, {}, clear=True):
+            c.restore(server)
+            biquote_archive = c._ROWS['biquote/1m']
+            xaus_archive = c._ROWS['xaus/1m']
+            source_biquote_high = biquote_archive[-1]['high']
+            source_xaus_high = xaus_archive[-1]['high']
+            technical_candles._cache['1m'][1][-1]['high'] += 2
+            server._ema_backfill_series['1m'][-1]['high'] += 3
+            self.assertEqual(biquote_archive[-1]['high'], source_biquote_high)
+            self.assertEqual(xaus_archive[-1]['high'], source_xaus_high)
+
     def test_failed_series_does_not_starve_later_series_or_statistics(self):
         first = self.rows()
         second = copy.deepcopy(first)
@@ -119,20 +183,255 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_evidence_batches_preserve_all_rows_without_partial_commit(self):
         conn = MagicMock()
+        checkpoint = MagicMock()
+        checkpoint.fetchone.return_value = None
+        def execute(sql, params=None):
+            if 'SELECT payload FROM bob_candle_checkpoints' in sql:
+                return checkpoint
+            result=MagicMock()
+            result.fetchall.return_value=[]
+            return result
+        conn.execute.side_effect = execute
         rows = self.rows(600)
         c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
         batches = [json.loads(call.args[1][1]) for call in conn.execute.call_args_list
                    if 'INSERT INTO bob_candle_evidence' in call.args[0]]
-        self.assertEqual([len(batch) for batch in batches], [256, 256, 88])
+        self.assertEqual([len(batch) for batch in batches], [32] * 18 + [24])
         self.assertEqual([row for batch in batches for row in batch], c.validated('biquote/1m', rows))
         conn.commit.assert_not_called()
         conn.reset_mock()
-        conn.execute.side_effect = [None, OSError('second batch failed')]
+        insert_count=0
+        def fail_second_insert(sql, params=None):
+            nonlocal insert_count
+            if 'SELECT payload FROM bob_candle_checkpoints' in sql:
+                return checkpoint
+            if 'INSERT INTO bob_candle_evidence' in sql:
+                insert_count+=1
+                if insert_count==2:
+                    raise OSError('second batch failed')
+            result=MagicMock()
+            result.fetchall.return_value=[]
+            return result
+        conn.execute.side_effect = fail_second_insert
         with self.assertRaises(OSError):
             c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
         self.assertFalse(any('INSERT INTO bob_candle_checkpoints' in call.args[0]
                              for call in conn.execute.call_args_list))
         conn.commit.assert_not_called()
+
+    def test_evidence_statement_work_stays_below_observed_timeout_batch(self):
+        conn = MagicMock()
+        checkpoint = MagicMock()
+        checkpoint.fetchone.return_value = None
+        recorded = MagicMock()
+        recorded.fetchall.return_value = []
+        rows = self.rows(600)
+        executed = []
+        def execute(sql, params=None):
+            if 'SELECT payload FROM bob_candle_checkpoints' in sql:
+                return checkpoint
+            if 'JOIN LATERAL' in sql:
+                return recorded
+            if 'INSERT INTO bob_candle_evidence' in sql:
+                batch = json.loads(params[1])
+                executed.append(batch)
+                if len(batch) > 32:
+                    raise TimeoutError('simulated statement timeout under natural post-rollout load')
+            return MagicMock()
+        conn.execute.side_effect = execute
+        c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
+        self.assertEqual([len(batch) for batch in executed], [32] * 18 + [24])
+        self.assertEqual([row for batch in executed for row in batch],
+                         c.validated('biquote/1m', rows))
+        conn.commit.assert_not_called()
+
+    def test_existing_evidence_prefilter_limits_advancing_series_work(self):
+        conn = MagicMock()
+        rows = c.validated('biquote/1m', self.rows(1209))
+        stored = copy.deepcopy(rows[:-1])
+        # Preserve a different revision at the same clock: it must not hide the
+        # corrected incoming candle, while unchanged rows need no SQL insert.
+        stored[-1]['high'] += 1
+        checkpoint = MagicMock()
+        checkpoint.fetchone.return_value = (stored,)
+        inserted = []
+        clock_queries = []
+        def execute(sql, params=None):
+            if 'SELECT payload FROM bob_candle_checkpoints' in sql:
+                return checkpoint
+            if 'JOIN LATERAL' in sql:
+                self.assertLessEqual(len(params[0]),32)
+                self.assertEqual(params[1],'biquote/1m')
+                clock_queries.append(list(params[0]))
+                recorded = MagicMock()
+                stored_clocks={row['openTime'] for row in stored}
+                recorded.fetchall.return_value=[(clock,) for clock in params[0]
+                                                  if clock in stored_clocks]
+                return recorded
+            if 'open_time=ANY' in sql:
+                revisions = MagicMock()
+                revisions.fetchall.return_value = [
+                    (row['openTime'], row) for row in stored
+                    if row['openTime'] in params[1]]
+                return revisions
+            if 'INSERT INTO bob_candle_evidence' in sql:
+                inserted.extend(json.loads(params[1]))
+            return MagicMock()
+        conn.execute.side_effect = execute
+        c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
+        self.assertEqual(inserted, [rows[-2], rows[-1]])
+        self.assertLessEqual(len(clock_queries), 2)
+        self.assertEqual(sum(map(len,clock_queries)), 34)
+        self.assertEqual(sum('INSERT INTO bob_candle_evidence' in call.args[0]
+                             for call in conn.execute.call_args_list), 1)
+        checkpoint = [call for call in conn.execute.call_args_list
+                      if 'INSERT INTO bob_candle_checkpoints' in call.args[0]]
+        self.assertEqual(json.loads(checkpoint[0].args[1][2]), rows)
+        conn.commit.assert_not_called()
+
+    def test_recorded_clock_probe_avoids_revision_range_aggregation(self):
+        conn = MagicMock()
+        rows = c.validated('biquote/1m', self.rows(600))
+        checkpoint = MagicMock()
+        checkpoint.fetchone.return_value = (rows,)
+        clock_queries = []
+        def execute(sql, params=None):
+            if 'SELECT payload FROM bob_candle_checkpoints' in sql:
+                return checkpoint
+            if 'JOIN LATERAL' in sql:
+                clock_queries.append((sql, params))
+                recorded = MagicMock()
+                recorded.fetchall.return_value = [(open_time,) for open_time in params[0]]
+                return recorded
+            if 'open_time=ANY' in sql:
+                revisions = MagicMock()
+                revisions.fetchall.return_value = [
+                    (row['openTime'], row) for row in rows
+                    if row['openTime'] in params[1]]
+                return revisions
+            if 'BETWEEN' in sql or 'GROUP BY open_time' in sql:
+                raise TimeoutError('production range aggregation regression')
+            return MagicMock()
+        conn.execute.side_effect = execute
+        c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
+        self.assertEqual(len(clock_queries), 1)
+        probed=[]
+        for sql, params in clock_queries:
+            self.assertIn('unnest(%s::bigint[])', sql)
+            self.assertIn('evidence.source_key=%s', sql)
+            self.assertIn('evidence.open_time=candidate.open_time', sql)
+            self.assertIn('LIMIT 1', sql)
+            self.assertNotIn('BETWEEN', sql)
+            self.assertNotIn('GROUP BY', sql)
+            self.assertLessEqual(len(params[0]),32)
+            self.assertEqual(params[1], 'biquote/1m')
+            probed.extend(params[0])
+        self.assertEqual(probed,[row['openTime'] for row in rows[:32]])
+        self.assertFalse(any('INSERT INTO bob_candle_evidence' in call.args[0]
+                             for call in conn.execute.call_args_list))
+        conn.commit.assert_not_called()
+
+    def test_scanner_series_http_failure_reports_bounded_context(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from urllib.error import HTTPError
+
+        c._ROWS['biquote/1m'] = self.rows()
+        secret_url = 'https://private-user:SECRET@example.invalid/api'
+        error = HTTPError(secret_url, 503, 'PRIVATE-TOKEN', None, None)
+        def request(action, payload):
+            if payload['key'] == 'statistics':
+                return {'ok': True, 'statistics': {}}
+            raise error
+        out = StringIO()
+        with patch.object(c, 'request', side_effect=request), redirect_stdout(out):
+            with self.assertRaises(HTTPError):
+                c.cycle(server)
+        log = out.getvalue()
+        self.assertIn('BOB_CANDLE_FAILURE stage=series key=biquote/1m', log)
+        self.assertIn('rows=220', log)
+        self.assertIn('http=503 error=HTTPError', log)
+        self.assertNotIn('SECRET', log)
+        self.assertNotIn('PRIVATE-TOKEN', log)
+        self.assertNotIn('example.invalid', log)
+        self.assertNotIn('https://', log)
+
+    def test_statistics_write_error_identified_without_payload(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        with patch.object(c, 'request',
+                          side_effect=ValueError('PRIVATE JSON payload')), \
+             redirect_stdout(StringIO()) as out:
+            with self.assertRaises(ValueError):
+                c.cycle(server)
+        self.assertIn('BOB_CANDLE_FAILURE stage=statistics key=statistics', out.getvalue())
+        self.assertIn('http=none error=ValueError', out.getvalue())
+        self.assertNotIn('PRIVATE JSON', out.getvalue())
+
+    def test_sql_evidence_and_checkpoint_failures_identify_stage(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        rows = self.rows()
+        conn = MagicMock()
+        conn.execute.side_effect = RuntimeError('PRIVATE-SQL-ERROR')
+        with redirect_stdout(StringIO()) as out, self.assertRaises(RuntimeError):
+            c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
+        log = out.getvalue()
+        self.assertIn('BOB_CANDLE_WRITE stage=evidence batch=lookup', log)
+        self.assertIn('BOB_CANDLE_FAILURE stage=evidence key=biquote/1m rows=220', log)
+        self.assertNotIn('PRIVATE-SQL-ERROR', log)
+        conn = MagicMock()
+        checkpoint = MagicMock()
+        checkpoint.fetchone.return_value = None
+        def fail_checkpoint(sql, params=None):
+            if 'SELECT payload FROM bob_candle_checkpoints' in sql:
+                return checkpoint
+            if 'INSERT INTO bob_candle_checkpoints' in sql:
+                raise RuntimeError('PRIVATE CHECKPOINT')
+            result=MagicMock()
+            result.fetchall.return_value=[]
+            return result
+        conn.execute.side_effect = fail_checkpoint
+        with redirect_stdout(StringIO()) as out, self.assertRaises(RuntimeError):
+            c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
+        self.assertIn('BOB_CANDLE_FAILURE stage=checkpoint key=biquote/1m rows=220',
+                      out.getvalue())
+        self.assertNotIn('PRIVATE CHECKPOINT', out.getvalue())
+
+    def test_lookup_failure_identifies_bounded_subphase(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        rows = self.rows()
+        checkpoint = MagicMock()
+        checkpoint.fetchone.return_value = None
+        conn = MagicMock()
+        conn.execute.side_effect = [checkpoint, RuntimeError('PRIVATE CLOCK SQL')]
+        with redirect_stdout(StringIO()) as out, self.assertRaises(RuntimeError):
+            c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
+        log = out.getvalue()
+        self.assertIn('BOB_CANDLE_WRITE stage=evidence batch=lookup phase=clocks', log)
+        self.assertIn('error=RuntimeError', log)
+        self.assertNotIn('PRIVATE CLOCK SQL', log)
+
+    def test_failure_context_rejects_unknown_keys_and_http_values(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        private = RuntimeError('CREDENTIALS NOT FOR LOG')
+        private.code = 200
+        with redirect_stdout(StringIO()) as out:
+            c._safe_failure('unexpected', 'secret/symbol', 10000, time.perf_counter(),
+                            private, batch=9999)
+        result = out.getvalue()
+        self.assertIn('stage=unknown key=unknown rows=0', result)
+        self.assertIn('http=none error=RuntimeError', result)
+        self.assertNotIn('secret/symbol', result)
+        self.assertNotIn('CREDENTIALS', result)
+        self.assertNotIn('batch=', result)
+
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class DatabaseTests(unittest.TestCase):
@@ -174,7 +473,7 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM bob_candle_evidence').fetchone()[0],601)
             # A missing evidence row must be backfilled even if the checkpoint
             # already contains the same payload (e.g. an older installation).
-            conn.execute('DELETE FROM bob_candle_evidence WHERE open_time=%s',(rows[0]['openTime'],))
+            conn.execute('DELETE FROM bob_candle_evidence WHERE open_time=%s',(rows[96]['openTime'],))
             self.assertEqual(write(rows),1)
             # Checkpoint failure must roll back new evidence with it.
             conn.execute('''CREATE FUNCTION fail_checkpoint() RETURNS trigger

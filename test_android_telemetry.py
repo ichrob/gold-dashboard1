@@ -16,16 +16,51 @@ def report(at=None):
         **{k:False for k in a.BOOLS})
 
 class Boundary(unittest.TestCase):
+    def test_form_trace_distinguishes_tab_image_and_colour_failures(self):
+        value=report()
+        event=dict(id=str(uuid.uuid4()),at=value['observedAt'],side='BUY',click='ACCEPTED',
+                   stage='VERIFY_FORM',code='KAUF_NICHT_BESTAETIGT')
+        value['formTest']=event
+        a.validate_report(value)
+        for reason in ('BUY_TAB_AMBIGUOUS','IMAGE_SECURE_WINDOW','BUY_GREEN_MISSING','TREE_CHANGED','TYPE_LABEL_MISSING','BUY_TOUCH_COMPLETED'):
+            event['trace']=['OPEN_FORM/ACCEPTED','VERIFY_FORM/'+reason,'VERIFY_FORM/'+event['code']]
+            self.assertEqual(a.validate_report(value)['formTest']['trace'],event['trace'])
+        for trace in ([],['VERIFY_FORM/private text'],['VERIFY_FORM/ENTERED']*41):
+            event['trace']=trace
+            with self.assertRaises(ValueError):a.validate_report(value)
+
+    def test_current_receipt_is_independent_of_legacy_pending_archive(self):
+        p=report();p['pendingRun']=True
+        p['runDelivery']={'currentPending':False,'currentConfirmed':True,'archivedPending':2}
+        p['detailTransfer']={'state':'DEFERRED','saved':1,'deferred':2,'at':NOW.isoformat()}
+        self.assertTrue(a.validate_report(p)['runDelivery']['currentConfirmed'])
+        valid=p['runDelivery'].copy()
+        for bad in [dict(valid,currentPending=True),dict(valid,currentConfirmed=1),
+                    dict(valid,archivedPending=True),dict(valid,archivedPending=-1),
+                    dict(valid,archivedPending=100001),dict(valid,batchId='private'),
+                    dict(valid,archivedPending=0)]:
+            p['runDelivery']=bad
+            with self.subTest(bad=bad),self.assertRaises(ValueError):a.validate_report(p)
+        p['runDelivery']=dict(valid,archivedPending=0);p['pendingRun']=False
+        self.assertTrue(a.validate_report(p)['runDelivery']['currentConfirmed'])
+        p['runDelivery']={'currentPending':True,'currentConfirmed':False,'archivedPending':0}
+        p['pendingRun']=True
+        self.assertFalse(a.validate_report(p)['runDelivery']['currentConfirmed'])
+        # Older installed clients do not need to send the new summary.
+        del p['runDelivery'];a.validate_report(p)
+
     def test_workflow_report_contains_only_bounded_technical_result(self):
         valid={'state':'SUCCEEDED','source':'LOCAL','confirmed':2,'total':2,'at':NOW.isoformat()}
         p=report();p['workflow']=valid
         self.assertEqual(a.validate_report(p)['workflow'],valid)
         for bad in [dict(valid,goal='private goal'),dict(valid,app='private.app'),
                     dict(valid,state='raw error'),dict(valid,source='provider key'),
-                    dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=13),
+                    dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=49,confirmed=49),
                     dict(valid,confirmed=0,total=0),dict(valid,at=(NOW+timedelta(minutes=5)).isoformat())]:
             p['workflow']=bad
             with self.subTest(bad=bad),self.assertRaises(ValueError):a.validate_report(p)
+        p['workflow']=dict(valid,confirmed=48,total=48)
+        self.assertEqual(a.validate_report(p)['workflow']['total'],48)
         # Old last-event timestamps are retained, while observedAt records report freshness.
         p['workflow']=dict(valid,at=(NOW-timedelta(days=3)).isoformat())
         a.validate_report(p)
@@ -81,6 +116,38 @@ class Boundary(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.validate_report(p)
 
+
+    def test_bounded_degiro_process_ram_without_phone_content(self):
+        end=datetime.now(timezone.utc)
+        good=dict(phase='GOLD_LIST',startedAt=(end-timedelta(seconds=21)).isoformat(),
+                  finishedAt=end.isoformat(),durationSec=21,endReason='STOPPED',
+                  sampleIntervalSec=3,sampleCount=8,startPssMiB=100.0,
+                  sampledPeakPssMiB=130.5,endPssMiB=110.2,
+                  sampledPeakJavaHeapMiB=49.1)
+        p=report();p['degiroRam']=good
+        self.assertEqual(a.validate_report(p)['degiroRam']['sampledPeakPssMiB'],130.5)
+        self.assertNotIn('isin',json.dumps(p).lower())
+        for bad in [
+            dict(good,screenText='account'),
+            dict(good,session='remote token'),
+            dict(good,phase='private-app'),
+            dict(good,sampleIntervalSec=0),
+            dict(good,sampleCount=True),
+            dict(good,peakPssMiB='13.5'),
+            dict(good,sampledPeakPssMiB=90.0),
+            dict(good,endPssMiB=-1),
+            dict(good,startedAt=(end+timedelta(minutes=1)).isoformat()),
+            dict(good,finishedAt=(end-timedelta(days=2)).isoformat()),
+        ]:
+            p['degiroRam']=bad
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                a.validate_report(p)
+        zero=dict(good,sampleCount=0,startPssMiB=None,
+                  sampledPeakPssMiB=None,endPssMiB=None,
+                  sampledPeakJavaHeapMiB=None)
+        p['degiroRam']=zero
+        a.validate_report(p)
+
     def test_token_must_be_high_entropy_shape(self):
         for token in ['',None,'password','a'*63,'A'*64]:
             with self.assertRaises(PermissionError):a.token_hash(token)
@@ -132,11 +199,18 @@ class Database(unittest.TestCase):
             try:
                 schema='android_diag_'+uuid.uuid4().hex
                 conn.execute('CREATE SCHEMA '+schema);conn.execute('SET LOCAL search_path TO '+schema);a.init(conn)
+                import bob_repair_store
+                bob_repair_store.init(conn)
                 token='a'*64;digest=a.token_hash(token);p=report()
+                p['workflow'] = dict(state='STOPPED', source='LOCAL', total=1, confirmed=0,
+                                     reason='TIMEOUT', at=p['observedAt'])
                 with self.assertRaises(PermissionError):a.handle(conn,{'action':'report','token':token,'report':p})
                 a.handle(conn,{'action':'register','tokenHash':digest})
                 self.assertTrue(a.handle(conn,{'action':'report','token':token,'report':p})['saved'])
                 self.assertTrue(a.handle(conn,{'action':'report','token':token,'report':p})['saved'])
+                counter = bob_repair_store.handle(conn, 'read', {})
+                self.assertEqual(counter['detected'], 1)
+                self.assertEqual(counter['events'][0]['code'], 'handset-workflow-failed')
                 older=report(datetime.now(timezone.utc)-timedelta(minutes=5))
                 a.handle(conn,{'action':'report','token':token,'report':older})
                 state=a.status(conn);self.assertEqual(state['devices'][0]['report']['reportId'],p['reportId'])

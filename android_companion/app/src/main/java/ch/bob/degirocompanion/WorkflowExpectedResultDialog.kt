@@ -72,12 +72,12 @@ internal class WorkflowExpectedResultDialog(
                 val labels = fresh.ifEmpty { all }
                 when (labels.size) {
                     0 -> info.text = "Kein lesbarer Ergebnistext gefunden. Bitte Text eingeben oder anderes Bild wählen."
-                    1 -> { expected.setText(labels.single()); info.text = "Ergebnis aus Screenshot übernommen · mit Senden starten" }
+                    1 -> { expected.setText(labels.single()); info.text = "Ergebnis aus Screenshot übernommen · mit Senden fortfahren" }
                     else -> {
                         info.text = "Wähle einen kennzeichnenden Text der Zielansicht."
                         AlertDialog.Builder(activity).setTitle("Woran soll Bob das Ergebnis erkennen?")
                             .setItems(labels.toTypedArray()) { _, index ->
-                                if (!closed && current()) { expected.setText(labels[index]); info.text = "Ergebnis aus Screenshot übernommen · mit Senden starten" }
+                                if (!closed && current()) { expected.setText(labels[index]); info.text = "Ergebnis aus Screenshot übernommen · mit Senden fortfahren" }
                             }.setNegativeButton("Zurück", null).show()
                     }
                 }

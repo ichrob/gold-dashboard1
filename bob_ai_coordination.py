@@ -39,6 +39,9 @@ HINTS = {
     "smoke-main-failed": (".github/workflows/bob-live-smoke.yml", "test_startup_health.py"),
     "collection-main-failed": (".github/workflows/bob-collection-health.yml", "test_auto_collection.py"),
     "watchdog-main-failed": (".github/workflows/bob-self-healing.yml", "test_bob_self_healing.py"),
+    # Separate Cloudflare read-only evidence, never inferred from GitHub CI.
+    "cloudflare-worker-error": ("bob_cloudflare_observability.py", "test_cloudflare_incident_routing.py"),
+    "cloudflare-observability-coverage": ("bob_cloudflare_observability.py", "test_bob_cloudflare_observability.py"),
 }
 
 
@@ -74,20 +77,30 @@ def handoff(code, number):
         "**Fehlerart:** " + CODES[code] + "\n"
         "**PR-Kennzeichnung:** Bei einem tatsächlichen Reparatur-PR die "
         "obige Fall-ID **genau einmal** in dessen Beschreibung angeben. "
-        "Nur dann kann die optional freigeschaltete unabhängige Gemini- "
-        "oder Cloudflare-Zweitprüfung den neuen Code sicher einem "
-        "bekannten Bob-Fehlerfall zuordnen. Ohne echten PR kein Review.\n"
+        "Die Fall-ID verknüpft Reparatur und Originalnachweis; eine freigeschaltete "
+        "Gemini-PR-Gegenprüfung darf auch andere sichere öffentliche PRs prüfen. "
+        "Ein ausdrückliches Besitzer-Veto verhindert eine neue Gegenprüfung. "
+        "Ohne echten PR kein Review.\n"
         "**Erster Code-Prüfpunkt:** " + source + "; möglicher Test: " + test + ".\n\n"
-        "**Verantwortung:** ChatGPT-Reparaturwächter ist der EINZIGE Code-Reparatur-Owner; "
-        "Gemini liefert optional eine unabhängige PR-Gegenprüfung, nie einen "
-        "automatischen Merge oder konkurrierende Codeänderungen. Ein GitHub-Issue "
+        "**Verantwortung:** Genau EINE KI ist pro Fehlerfall Code-Reparatur-Owner "
+        "(ChatGPT oder separat autorisiertes Gemini); die andere darf "
+        "standardmäßig unabhängig prüfen, sofern der Besitzer dies nicht "
+        "ausdrücklich untersagt. Kein paralleler Fix desselben Falls, kein "
+        "automatischer Merge. Ein GitHub-Issue "
         "startet selbst kein fremdes ChatGPT-Gespräch.\n"
+        "**Übernahme und Abschluss:** Der zuständige Reparatur-Owner bestätigt "
+        "die Übernahme im bestehenden Issue gemäß BOB_REPAIR_FLOW.md mit "
+        "Originalzeit, nächster Prüfung und einer einzigen BOB_REPAIR_FLOW_V1-Zeile. "
+        "Die Übergabe allein zählt nicht als Annahme. Tests, ausgelieferter Build "
+        "und ursprüngliche Funktion getrennt nachweisen; administrative "
+        "Abschlüsse zählen nicht als Reparaturerfolg.\n"
         "**ChatGPT-Reparaturwächter:** Originalursache anhand aktueller, berechtigter "
         "Diagnosen nachweisen; minimale Änderung als Pull Request mit Regressionstest "
         "vorschlagen. Kein PR oder Code-Fix ist hiermit bereits gestartet.\n\n"
-        "**Zweit-KI:** Nach bereitgestelltem PR den begrenzten, unabhängigen "
-        "Code-Review prüfen lassen, sofern kostenloser Anbieter verifiziert und "
-        "explizit freigeschaltet ist. **Status bis zum echten Review-Beleg: "
+        "**Gegenseitige Kontrolle:** Nach bereitgestelltem PR grundsätzlich "
+        "unabhängig prüfen lassen, außer der Besitzer untersagt diese Prüfung "
+        "ausdrücklich. Modellaufrufe nur mit separat verifizierten kostenlosen "
+        "Anbieterrechten. **Status bis zum echten Review-Beleg: "
         "nicht überprüft.** Ohne diese Voraussetzung kein KI-Aufruf.\n\n"
         "**Qualitätsschranke:** CI erfolgreich, unabhängige Prüfung, anschließend "
         "separater Live-Nachweis. Nicht automatisch als gelöst markieren. "

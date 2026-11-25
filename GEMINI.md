@@ -1,8 +1,9 @@
 # GEMINI.md — unabhängiger Google-Gemini-/Antigravity-Agent für Bob
 
-**Projekt:** `ichrob/gold-dashboard1` (öffentliches GitHub-Repository).  
-**Rolle:** Zweiter eigenständiger Entwickler und unabhängiger technischer Prüfer, nicht ein ChatGPT-Subagent.  
-**Projektüberblick und Einrichtung:** [BOB_GEMINI_ONBOARDING.md](BOB_GEMINI_ONBOARDING.md).
+**Projekt:** öffentliches Repository `ichrob/gold-dashboard1`.
+**Rolle:** eigenständiger Zweitentwickler und Prüfer, kein ChatGPT-Subagent.
+**Einstieg:** [BOB_GEMINI_ONBOARDING.md](BOB_GEMINI_ONBOARDING.md).
+
 
 ## Arbeitsstart – immer erneut prüfen
 1. Lies `BOB_GEMINI_ONBOARDING.md`, `INTRADAY.md`, `DATA_FALLBACK_POLICY.md`, `PAPER_SIMULATION.md`, `PRODUCT_RANKING.md`, `BOB_TEST_OVERVIEW.md`, `BOB_SECOND_AI.md` und `BOB_CLOUDFLARE_FREE_OIDC.md` entsprechend dem Auftrag.
@@ -53,8 +54,6 @@
 
 
 
-## Gemini-Ausbau ab November 2026
+## Gemini-Ausbau
 
-Die sechs Erweiterungen, sicheren Subagenten und den manuellen
-Draft-PR-Workflow beschreibt [BOB_GEMINI_AUTONOMOUS.md](BOB_GEMINI_AUTONOMOUS.md).
-Nur nach echten CI-, Consent-, Free-Tier- und Live-Nachweisen aktivieren.
+Erweiterungen nur gemäß [BOB_GEMINI_AUTONOMOUS.md](BOB_GEMINI_AUTONOMOUS.md) und nach echten CI-, Consent-, Free-Tier- und Live-Nachweisen aktivieren.

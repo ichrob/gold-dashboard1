@@ -15,7 +15,99 @@ MAX_BODY=8100000
 DETAIL_FIELDS = ('Geld', 'Brief', 'Anzeigezeit', 'Hebel', 'KO-Schwelle',
                  'Basispreis', 'Bv', 'Währung')
 
-def detail_plan(items, products, now):
+def confirmed_terminal(product, isin):
+    q = product.get('quote') if isinstance(product, dict) else None
+    if isinstance(product, dict) and product.get('isin') not in (None, isin):
+        return False
+    from public_product_terms import TERMINAL
+    official = TERMINAL.get(isin, {})
+    if (official.get('status') == 'knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and official.get('confirmedOn')
+            and official.get('sourceUrl') ==
+                'https://derivate.bnpparibas.com/product-details/'+isin+'/'):
+        # A contradictory exact verified active issuer report must be reviewed,
+        # not silently hidden by a stale local selection. No order is allowed.
+        if isinstance(q,dict) and q.get('productVerified') is True:
+            if q.get('isin') != isin:
+                return False
+            meta = q.get('metadata')
+            if isinstance(meta,dict) and meta.get('status') == 1:
+                return False
+        return True
+    if not isinstance(q, dict) or q.get('isin') != isin or q.get('productVerified') is not True:
+        return False
+    meta = q.get('metadata')
+    status = meta.get('status') if isinstance(meta, dict) else None
+    return type(status) is int and bool(status & (2 | 8 | 16 | 32))
+
+
+def reader_terminal_isins(conn, products, now):
+    """Use existing issuer terminal proofs only for bounded read scheduling.
+
+    A new screenshot does not revive an exact, issuer-terminated ISIN. This
+    does not copy old quotes/terms or change audit-generation/trading gates.
+    Fresh contradictory verified product evidence always wins.
+    """
+    available=conn.execute("SELECT to_regclass('bob_degiro_product_audit')").fetchone()
+    if not available or not available[0]:
+        return set()
+    row=conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
+    audit=row[0] if row and isinstance(row[0],dict) else {}
+    try:
+        checked=datetime.fromisoformat(audit.get('lastCheckedAt','').replace('Z','+00:00'))
+        if checked.tzinfo is None or not 0 <= now-checked.timestamp() <= 14*3600:
+            return set()
+    except (ValueError,TypeError,AttributeError,OverflowError):
+        return set()
+    by_id={p.get('isin'):p for p in products if isinstance(p,dict)}
+    terminal=set()
+    for item in audit.get('items',[]):
+        if not isinstance(item,dict) or item.get('isin') not in by_id:
+            continue
+        isin=item['isin']; proof=item.get('sourceStatusEvidence')
+        if not isinstance(proof,dict):continue
+        raw=proof.get('issuerRawStatus')
+        from public_product_terms import TERMINAL
+        official=TERMINAL.get(isin, {})
+        # SG's original raw terminal bitmask remains supported. BNP's two
+        # explicitly verified, dated issuer KO records have no SG raw field.
+        # An arbitrary closed market, old bid/ask or uploaded screenshot
+        # must never suppress a live product read.
+        raw_terminal=(type(raw) is int and bool(raw & (2|8|16|32)))
+        exact_issuer_knockout=(official.get('status')=='knocked_out'
+            and official.get('source','').startswith('BNP Paribas · offizielle')
+            and proof.get('terminalKind')=='knocked_out'
+            and proof.get('terminalDate')==official.get('confirmedOn')
+            and proof.get('terminalSourceUrl')==official.get('sourceUrl'))
+        if (item.get('state')!='terminated' or proof.get('issuerVerified') is not True
+                or proof.get('issuerTerminal') is not True or type(proof.get('issuerStatus')) is not int
+                or proof['issuerStatus']!=2 or not (raw_terminal or exact_issuer_knockout)):
+            continue
+        q=by_id[isin].get('quote')
+        if isinstance(q,dict) and q.get('productVerified') is True:
+            # Even an ambiguous/conflicting verified identity must not be skipped.
+            if not confirmed_terminal(by_id[isin],isin):continue
+        terminal.add(isin)
+    return terminal
+
+
+def refresh_plan(items, products, selected, terminal_isins=()):
+    from product_quotes import valid_isin
+    if (not isinstance(selected, list) or not 1 <= len(selected) <= 3 or
+            any(not isinstance(i, str) or not valid_isin(i) for i in selected) or
+            len(set(selected)) != len(selected)):
+        raise ValueError('Select one to three distinct ISINs')
+    universe = {x.get('isin') for x in items if isinstance(x, dict) and
+                not (isinstance(x.get('listRow'), dict) and x['listRow'].get('excluded'))}
+    if not set(selected) <= universe:
+        raise ValueError('Refresh outside owned list')
+    by_id = {p.get('isin'): p for p in products if isinstance(p, dict)}
+    return [{'isin': i, 'missingFields': ['Geld', 'Brief', 'Anzeigezeit', 'Hebel']}
+            for i in selected if i not in terminal_isins and not confirmed_terminal(by_id.get(i, {}), i)]
+
+
+def detail_plan(items, products, now, terminal_isins=()):
     """Request only still-missing/expired fields, preserving exact list order.
 
     This is a read-only *research* plan, never a trading approval. Original
@@ -46,6 +138,8 @@ def detail_plan(items, products, now):
             continue
         seen.add(isin)
         p = by_id.get(isin, {})
+        if isin in terminal_isins or confirmed_terminal(p, isin):
+            continue
         # Missing input values are independent; don't re-read a proven KO or
         # ratio just because the current bid/ask pair has expired.
         missing = [label for key, label in
@@ -115,6 +209,46 @@ def canonical_ocr_identity(raw):
     return candidate if valid_isin(candidate) else None
 
 
+# Only fixed anonymous machine codes leave the trusted upload boundary.
+# Never log or echo screenshot data, OCR text, product identity or credentials.
+UPLOAD_ERROR_CODES=frozenset((
+    'LIST_SCHEMA', 'CAPTURE_TIME', 'IMAGE_FORMAT', 'IMAGE_SIZE',
+    'APP_TEXT_INVALID', 'LOCAL_OCR_INVALID', 'DUPLICATE_IMAGE',
+    'BATCH_CONFLICT', 'RATE_LIMIT', 'LIST_REJECTED',
+))
+def rejection_code(error):
+    reason=str(error)
+    if reason in ('Invalid list batch','Invalid list identity','One to four images required',
+                  'Invalid image'):
+        return 'LIST_SCHEMA'
+    if reason=='Invalid capture time':return 'CAPTURE_TIME'
+    if reason in ('PNG required','Invalid dimensions'):return 'IMAGE_FORMAT'
+    if reason=='Image too large':return 'IMAGE_SIZE'
+    if reason in ('Invalid app text','Invalid app rows','Invalid app row',
+                  'App text changed during capture'):
+        return 'APP_TEXT_INVALID'
+    if reason in ('Invalid local OCR','Invalid local OCR identities',
+                  'Invalid local OCR rows','Invalid local OCR text',
+                  'OCR row outside permitted product layout','OCR product identity mismatch'):
+        return 'LOCAL_OCR_INVALID'
+    if reason=='Duplicate screenshots':return 'DUPLICATE_IMAGE'
+    if reason=='Conflicting batch':return 'BATCH_CONFLICT'
+    if reason=='Capture rate limit':return 'RATE_LIMIT'
+    return 'LIST_REJECTED'
+
+def non_evidentiary_footer_indices(images):
+    """The fourth real cropped footer photo may be byte-identical to the third.
+    It is retained for audit but NEVER counts as another image or OCR source.
+    Called only for a server-validated, owner-session-bound four-image batch.
+    """
+    if len(images)!=4:return set()
+    try:
+        third=base64.b64decode(images[2]['png'],validate=True)
+        fourth=base64.b64decode(images[3]['png'],validate=True)
+    except (TypeError,ValueError,KeyError):
+        return set()
+    return {3} if hashlib.sha256(third).digest()==hashlib.sha256(fourth).digest() else set()
+
 def validate(value, now):
     if not isinstance(value,dict) or set(value)!={'batchId','sessionId','images'}:
         raise ValueError('Invalid list batch')
@@ -122,8 +256,8 @@ def validate(value, now):
         raise ValueError('Invalid list identity')
     images=value['images']
     if not isinstance(images,list) or not 1<=len(images)<=4:raise ValueError('One to four images required')
-    seen=set();previous=0
-    for image in images:
+    seen=set();previous=0;previous_digest=None
+    for index,image in enumerate(images):
         if not isinstance(image,dict) or set(image) not in (
                 {'at','png'}, {'at','png','appText'}, {'at','png','localOcr'}):
             raise ValueError('Invalid image')
@@ -163,8 +297,11 @@ def validate(value, now):
                     found=[canonical_ocr_identity(m.group()) for m in OCR_IDENTITY_TOKEN.finditer(row)]
                     if found!=[ids[index]]:
                         raise ValueError('OCR product identity mismatch')
-        stamp=datetime.fromisoformat(image['at'].replace('Z','+00:00'))
+        try:stamp=datetime.fromisoformat(image['at'].replace('Z','+00:00'))
+        except (ValueError,TypeError,KeyError,AttributeError):
+            raise ValueError('Invalid capture time') from None
         if stamp.tzinfo is None or not now-86400<=stamp.timestamp()<=now+5 or stamp.timestamp()<previous:raise ValueError('Invalid capture time')
+        prior_stamp=previous
         previous=stamp.timestamp()
         if not isinstance(image['png'],str) or len(image['png'])>2000000:raise ValueError('Image too large')
         raw=base64.b64decode(image['png'],validate=True)
@@ -172,8 +309,16 @@ def validate(value, now):
         w,h=struct.unpack('>II',raw[16:24])
         if not 200<=w<=5000 or not 200<=h<=5000 or w*h>16000000:raise ValueError('Invalid dimensions')
         digest=hashlib.sha256(raw).hexdigest()
-        if digest in seen:raise ValueError('Duplicate screenshots')
-        seen.add(digest)
+        if digest in seen:
+            # The owner-started fourth photograph can be a literal repeat of
+            # the same verified Gold footer (no scrolling or order gesture).
+            # Accept ONLY this final adjacent repeat and only at a strictly
+            # later capture time; the recognition worker must discard every
+            # evidentiary contribution from the repeated photo.
+            if not (index==3 and digest==previous_digest and previous>prior_stamp):
+                raise ValueError('Duplicate screenshots')
+        else:seen.add(digest)
+        previous_digest=digest
     return value
 
 def init(conn):
@@ -200,17 +345,42 @@ def receipt(value, now):
 
 def status(conn):
     if not conn.execute("SELECT to_regclass('bob_android_list_images')").fetchone()[0]:return []
-    rows=conn.execute("""SELECT i.batch_id, i.created_at, jsonb_array_length(i.payload->'images'), i.import_receipt, i.processing_attempts, i.processing_at,
-        (SELECT count(*) FROM jsonb_array_elements(i.payload->'images') image WHERE image ? 'appText'),
-        (SELECT count(*) FROM jsonb_array_elements(i.payload->'images') image WHERE image ? 'localOcr')
+    rows=conn.execute("""SELECT i.batch_id, i.created_at, i.import_receipt, i.processing_attempts, i.processing_at
         FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
         WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
         ORDER BY i.created_at DESC LIMIT 5""").fetchall()
+    counts={}
+    fallback=[]
+    for row in rows:
+        route=(row[2] or {}).get('recognitionRoute')
+        fields=('appTextImages','phoneMlKitImages','serverOcrFallbackImages')
+        optional=route.get('skippedUnneededImages',0) if isinstance(route,dict) else None
+        if (isinstance(route,dict) and all(type(route.get(k)) is int and 0<=route[k]<=4 for k in fields)
+                and type(optional) is int and 0<=optional<=4
+                and 1<=sum(route[k] for k in fields)+optional<=4):
+            app=route['appTextImages']; local=route['phoneMlKitImages']
+            total=app+local+route['serverOcrFallbackImages']+optional
+            counts[row[0]]=(total,app,local)
+        else:fallback.append(row[0])
+    if fallback:
+        # Only legacy or incomplete receipts need their original image JSON.
+        # Expand each selected payload once; never detoast all five recent PNG
+        # documents repeatedly when the persisted bounded route already proves
+        # the exact attachment counts.
+        fallback_rows=conn.execute("""SELECT i.batch_id, count(*)::int,
+            count(*) FILTER (WHERE image ? 'appText')::int,
+            count(*) FILTER (WHERE image ? 'localOcr')::int
+            FROM bob_android_list_images i
+            JOIN bob_android_diagnostic_devices d USING(token_hash)
+            CROSS JOIN LATERAL jsonb_array_elements(i.payload->'images') image
+            WHERE i.batch_id=ANY(%s) AND NOT d.revoked AND d.expires_at>now()
+            GROUP BY i.batch_id""",(fallback,)).fetchall()
+        counts.update({row[0]:(row[1],row[2],row[3]) for row in fallback_rows})
     # Counts only: no PNG, OCR strings, coordinates or product/account values.
     # Presence is not parser acceptance or proof of a successful import.
-    return [{'batchId':r[0],'uploadedAt':r[1].isoformat(),'imageCount':r[2],'import':r[3],'processingAttempts':r[4],'processingAt':r[5].isoformat() if r[5] else None,
-             'recognitionAttachments':{'appTextImages':r[6],'localOcrImages':r[7],
-                 'imageOnly':r[2]-r[6]-r[7]}} for r in rows]
+    return [{'batchId':r[0],'uploadedAt':r[1].isoformat(),'imageCount':counts[r[0]][0],'import':r[2],'processingAttempts':r[3],'processingAt':r[4].isoformat() if r[4] else None,
+             'recognitionAttachments':{'appTextImages':counts[r[0]][1],'localOcrImages':counts[r[0]][2],
+                 'imageOnly':counts[r[0]][0]-counts[r[0]][1]-counts[r[0]][2]}} for r in rows if r[0] in counts]
 
 def handle(conn,payload,now):
     # Original screenshots with verified parsed fields may carry unique venue
@@ -248,24 +418,34 @@ def handle(conn,payload,now):
     if payload['action']=='list-details':
         value=payload.get('value')
         if not isinstance(value,dict) or set(value)!={'batchId','run'} or not isinstance(value['batchId'],str) or not re.fullmatch('[a-f0-9]{32}',value['batchId']):raise ValueError('Invalid detail batch')
-        row=conn.execute('SELECT import_receipt, parsed_items FROM bob_android_list_images WHERE batch_id=%s AND token_hash=%s',(value['batchId'],digest)).fetchone()
+        row=conn.execute("SELECT import_receipt, parsed_items, payload->'images'->-1->>'at' FROM bob_android_list_images WHERE batch_id=%s AND token_hash=%s",(value['batchId'],digest)).fetchone()
         if not row or not row[0] or row[0].get('stage') not in ('synced','superseded'):raise PermissionError('No owned imported list')
         run=value['run']
         candidates={x['isin'] for x in (row[1] or []) if not x.get('listRow',{}).get('excluded')}
         if not isinstance(run,dict) or not isinstance(run.get('isins'),list) or not run['isins'] or any(not isinstance(i,str) or i not in candidates for i in run['isins']):raise ValueError('Details outside imported list')
         # Store original observations, never turn receipt time into quote time.
-        return __import__('android_observations').handle(conn,{'action':'save','run':run})
+        answer=__import__('android_observations').handle(conn,{'action':'save','run':run},
+            original_list={'batchId':value['batchId'],'uploadedAt':row[2]} if len(row)>2 and row[2] else None)
+        __import__('handset_entry_request').receipt(conn,digest,value['batchId'],run,now)
+        return answer
     if payload['action']=='list-status':
         batch=payload.get('value',{}).get('batchId')
         if not isinstance(batch,str) or not re.fullmatch('[a-f0-9]{32}',batch):raise ValueError('Invalid batch')
         row=conn.execute('SELECT import_receipt, parsed_items, created_at FROM bob_android_list_images WHERE batch_id=%s AND token_hash=%s',(batch,digest)).fetchone()
         plan=[]
+        refresh=[]
         reuse_batch=None
         reuse_plan=[]
         if row and row[0] and row[0].get('stage')=='synced':
             saved=conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
             products=(saved[0] or {}).get('products',[]) if saved else []
-            plan=detail_plan(row[1] or [],products,now)
+            terminal_isins=reader_terminal_isins(conn,products,now)
+            plan=detail_plan(row[1] or [],products,now,terminal_isins)
+            selected=payload.get('value',{}).get('refreshIsins')
+            if selected is not None:
+                if row[2] is None or not 0 <= now-row[2].timestamp() <= 14*3600:
+                    raise ValueError('Owned list expired for targeted refresh')
+                refresh=refresh_plan(row[1] or [],products,selected,terminal_isins)
         # A native OCR attempt may remain waiting-memory or fail exactly
         # with MemoryError on the 512-MiB server. These states prove that
         # this NEW batch was NOT verified. Never weaken the cgroup guard.
@@ -288,11 +468,12 @@ def handle(conn,payload,now):
             if previous and reusable_daily_items(previous[1]):
                 saved=conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
                 products=(saved[0] or {}).get('products',[]) if saved else []
-                reuse_plan=detail_plan(previous[1],products,now)
+                reuse_plan=detail_plan(previous[1],products,now,reader_terminal_isins(conn,products,now))
                 if reuse_plan:
                     reuse_batch=previous[0]
         return {'ok':True,'batchId':batch,'import':row[0] if row else None,
                 'detailIsins':[x['isin'] for x in plan],'detailPlan':plan,
+                'refreshPlan':refresh,'refreshIsins':[x['isin'] for x in refresh],
                 'existingListBatchId':reuse_batch,
                 'existingDetailIsins':[x['isin'] for x in reuse_plan],
                 'existingDetailPlan':reuse_plan}

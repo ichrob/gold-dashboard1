@@ -134,6 +134,36 @@ class HistoryTests(unittest.TestCase):
         self.assertIn('INSERT INTO bob_diagnostic_history', conn.statements[0][0])
         self.assertTrue(any("SET LOCAL statement_timeout='5s'" in sql for sql,_ in conn.statements))
 
+    def test_original_spot_insert_follows_bounded_retention_work(self):
+        """Do not hold the spot unique-index lock during a due prune."""
+        from contextlib import nullcontext
+        order = []
+
+        class Conn:
+            def execute(self, sql, params=()):
+                if 'INSERT INTO bob_spot_observations' in sql:
+                    order.append('spot')
+
+            def transaction(self):
+                return nullcontext()
+
+        event = dict(
+            id='d'*32, traceId='e'*32, decisionId=None, stage='input',
+            at=time.time(), payload={})
+
+        def due_prune(_conn):
+            order.append('prune')
+            return 0
+
+        with patch('storage_budget.maybe_observe'), \
+             patch.object(h, 'original_spot',
+                          return_value=('2026-11-24T11:05:00+00:00', 4000.0)), \
+             patch.object(h, 'prune', side_effect=due_prune), \
+             patch.object(h, '_LAST_PRUNE', time.monotonic()-1801):
+            h.write(Conn(), event)
+
+        self.assertEqual(order, ['prune', 'spot'])
+
 
     def test_prune_log_identifies_sanitized_failed_stage(self):
         from contextlib import nullcontext
@@ -263,7 +293,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(h._PRUNE_CAP_BATCH_SIZE, 500)
         self.assertEqual(h._PRUNE_MAX_EVENTS, 60000)
 
-    def test_cap_count_is_exact_and_split_into_bounded_keyset_statements(self):
+    def test_cap_count_is_exact_below_reproduced_contended_statement_bound(self):
         class Result:
             def __init__(self, row):
                 self.row = row
@@ -279,6 +309,10 @@ class HistoryTests(unittest.TestCase):
             def execute(self, sql, params=()):
                 self.statements.append((sql, params))
                 limit = params[-1]
+                # Reproduce the live 11 Nov failure boundary: the former
+                # 15,000-key statement is canceled under contention.
+                if limit > 5000:
+                    raise TimeoutError('synthetic statement budget')
                 chunk = min(limit, self.remaining)
                 self.remaining -= chunk
                 cursor = format(len(self.statements), '032x') if chunk else None
@@ -286,14 +320,17 @@ class HistoryTests(unittest.TestCase):
 
         conn = Conn()
         self.assertEqual(h._bounded_cap_count(conn), 60500)
-        self.assertEqual(len(conn.statements), 5)
-        self.assertEqual(conn.statements[0][1], (15000,))
+        # All 60,500 rows are counted exactly, through 61 bounded
+        # primary-key reads, without changing the retention limit.
+        self.assertEqual(len(conn.statements), 61)
+        self.assertEqual(conn.statements[0][1], (1000,))
         self.assertEqual(conn.statements[-1][1][-1], 500)
         for index, (sql, params) in enumerate(conn.statements):
             self.assertIn('SELECT id FROM bob_diagnostic_history', sql)
             self.assertIn('ORDER BY id ASC', sql)
             self.assertIn('LIMIT %s', sql)
             self.assertNotIn('OFFSET', sql)
+            self.assertLessEqual(params[-1], 1000)
             self.assertLessEqual(params[-1], h._PRUNE_COUNT_CHUNK_SIZE)
             if index:
                 self.assertIn('WHERE id > %s', sql)

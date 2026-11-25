@@ -46,6 +46,8 @@ import auto_collection
 import background_push
 import ocr_assets
 import product_quotes
+import browserless_public_research
+import product_enrich_admission
 import future_chart
 import market_cards
 import candle_shadow
@@ -152,7 +154,8 @@ def read_diagnostics_for_mcp():
     def problems():
         value = bob_problems.snapshot()
         return {**bob_diagnostics.fields(value, ('status','count','checkedAt')),
-                'items':[bob_diagnostics.fields(item, ('code','number','state','updatedAt','title','reason','message','kiStatus','kiStatusLabel'))
+                'repairFlowSummary':__import__('repair_flow').summary(value),
+                'items':[__import__('repair_flow').diagnostic_item(item)
                          for item in value.get('problems', [])[:100]]}
     report = bob_diagnostics.collect({
         'market':lambda:bob_diagnostics.market_snapshot(_live_cache, _live_cache_at),
@@ -165,6 +168,7 @@ def read_diagnostics_for_mcp():
             'snaptradePersonal':snaptrade_bridge.diagnostics(),
             'issuerCatalog':degiro_catalog.diagnostics(),
             'diagnosticDelivery':__import__('diagnostic_history').status(),
+            'marketUi':__import__('market_ui_health').snapshot(),
             'fibonacci':bob_diagnostics.fields(FIB_MONITOR_HEALTH,('configured','status','lastCheckedAt','lastSuccessAt'))},
         'selfHealing':bob_self_healing.diagnostics_snapshot,
         'collection':collection,
@@ -189,6 +193,11 @@ def read_diagnostics_for_mcp():
         'research':research,
         'problems':problems,
     })
+    sim_status = report['areas'].get('simulationAndPush') or {}
+    if isinstance(sim_status.get('modelPlanAudit'), dict):
+        report['areas']['modelPlanAudit'] = sim_status['modelPlanAudit']
+    if isinstance(sim_status.get('modelPaperTrials'), dict):
+        report['areas']['modelPaperTrials'] = sim_status['modelPaperTrials']
     comparison = report['areas'].get('comparisonEvidence') or {}
     if isinstance(comparison.get('comparisonHealth'), dict):
         report['areas']['comparisonHealth'] = comparison['comparisonHealth']
@@ -346,7 +355,7 @@ ICON_PATH = BASE_DIR / "icon.svg"
 HTML = HTML_PATH.read_bytes() if HTML_PATH.exists() else b""
 HTML = HTML.replace(b"</body>", auto_collection.PANEL.encode('utf-8')+b"</body>")
 HTML = HTML.replace(b"</body>", candle_shadow.PANEL.encode('utf-8')+b"</body>")
-HTML = HTML.replace(b"</body>", b'<script src="/product_evidence_contract.js"></script><script src="/bob_audit_read_pool.js"></script><script src="/degiro_handoff.js"></script><script src="/degiro_portfolio_store.js"></script><script src="/degiro_report_import.js"></script><script src="/degiro_all_products.js"></script><script src="/broker_candidate_pools.js"></script><script src="/degiro_browser_bridge.js"></script><script src="/degiro_android_bridge.js"></script><script src="/degiro_morning_reader.js"></script></body>')
+HTML = HTML.replace(b"</body>", b'<script src="/product_evidence_contract.js"></script><script src="/bob_audit_read_pool.js"></script><script src="/degiro_handoff.js"></script><script src="/degiro_portfolio_store.js"></script><script src="/degiro_position_reconcile.js"></script><script src="/degiro_report_import.js"></script><script src="/degiro_all_products.js"></script><script src="/broker_candidate_pools.js"></script><script src="/degiro_browser_bridge.js"></script><script src="/degiro_android_bridge.js"></script><script src="/degiro_morning_reader.js"></script></body>')
 HTML = HTML.replace(b"</body>", degiro_sandbox_panel.PANEL.encode("utf-8")+b"</body>")
 HTML = HTML.replace(b"</body>", snaptrade_panel.PANEL.encode("utf-8")+b"</body>")
 HTML = HTML.replace(b"</body>", vollautomatisch_panel.PANEL.encode("utf-8")+b"</body>")
@@ -356,6 +365,7 @@ HTML = HTML.replace(b"</body>", bob_self_healing.PANEL.encode("utf-8")+b"</body>
 HTML = HTML.replace(b"</body>", bob_problems.PANEL.encode("utf-8")+b"</body>")
 HTML = HTML.replace(b"</body>", bob_area_checks.PANEL.encode("utf-8")+b"</body>")
 HTML = HTML.replace(b"</body>", degiro_product_audit_panel.PANEL.encode("utf-8")+b"</body>")
+HTML = HTML.replace(b"</body>", browserless_public_research.PANEL.encode("utf-8")+b"</body>")
 # Standalone presentation shell (separate from the legacy monolith).
 HTML = HTML.replace(b"</body>", b'<script src="/bob_unified_workspace.js"></script></body>')
 SW = SW_PATH.read_bytes() if SW_PATH.exists() else None
@@ -369,6 +379,7 @@ PRODUCT_EVIDENCE_CONTRACT_JS = (BASE_DIR / "product_evidence_contract.js").read_
 BOB_AUDIT_READ_POOL_JS = (BASE_DIR / "bob_audit_read_pool.js").read_text(encoding="utf-8")
 BOB_UNIFIED_WORKSPACE_JS = (BASE_DIR / "bob_unified_workspace.js").read_text(encoding="utf-8")
 DEGIRO_PORTFOLIO_STORE_JS = (BASE_DIR / "degiro_portfolio_store.js").read_text(encoding="utf-8")
+DEGIRO_POSITION_RECONCILE_JS = (BASE_DIR / "degiro_position_reconcile.js").read_text(encoding="utf-8")
 DEGIRO_BROWSER_BRIDGE_JS = (BASE_DIR / "degiro_browser_bridge.js").read_text(encoding="utf-8")
 DEGIRO_MORNING_READER_JS = (BASE_DIR / "degiro_morning_reader.js").read_text(encoding="utf-8")
 DEGIRO_ANDROID_BRIDGE_JS = (BASE_DIR / "degiro_android_bridge.js").read_text(encoding="utf-8")
@@ -428,8 +439,14 @@ def fetch_json_post(url, payload, retries=1, user_agent="Bob/1.1"):
             time.sleep(0.4 * (attempt + 1))
     raise last_error or RuntimeError(f"Upstream nicht erreichbar ({url})")
 
-def enrich_degiro_product(isin):
-    return product_quotes.get_quote(isin)
+def enrich_degiro_product(isin, terms_only=False):
+    """Admit one bounded product read before provider work occupies this thread."""
+    def read():
+        if terms_only and isin in product_quotes.SG_DIRECT_PRODUCTS:
+            from sg_direct import get_quote
+            return get_quote(isin, terms_only=True)
+        return product_quotes.get_quote(isin)
+    return product_enrich_admission.run(read)
 
 def fetch_goldprice_bars(interval, days):
     """Best-effort genuine XAU/USD spot OHLC; empty means unavailable on current API tier."""
@@ -613,6 +630,54 @@ def technical_history_fresh(bars, minutes, now=None):
     return bool(latest and 0 <= now*1000-latest <= minutes*120000)
 
 
+def prefer_native_history(native, derived, minutes, now=None):
+    """Prefer native history unless the aggregate improves freshness or 4h EMA coverage.
+
+    Never splice sources, fill a missing candle, or treat an open provider bar
+    as closed. Existing downstream freshness and indicator gates still apply.
+    """
+    now = time.time() if now is None else now
+    if not native or not technical_history_fresh(native, minutes, now):
+        return derived
+    sources = {b.get('source') for b in derived}
+    if (len(sources) == 1 and None not in sources and '' not in sources
+            and 'aggregate · mixed sources' not in sources
+            and all(b.get('instrument') == 'XAU/USD' and not b.get('estimated')
+                    and (not b.get('providerIsOpen') or b.get('isOpen')) for b in derived)
+            and _ema_history_sufficient(derived, minutes, now=now, minimum=100)):
+        derived_at = technical_history_latest(derived, minutes, now)
+        native_at = technical_history_latest(native, minutes, now)
+        if derived_at > native_at:
+            return derived
+        if derived_at == native_at and not _ema_history_sufficient(native, minutes, now=now, minimum=100):
+            return derived
+        if (minutes == 240 and derived_at == native_at
+                and _ema_history_sufficient(derived, minutes, now=now)
+                and not _ema_history_sufficient(native, minutes, now=now)):
+            return derived
+    return native
+
+
+def retained_history_outpaces_bundle_frame(interval, cached_frame, now):
+    """Read published source history in place during a cache-freshness check.
+
+    retain_technical_history() must return detached mutable candles to analysis
+    callers, but the *read-only* 30-second cache check needs only the latest
+    closed timestamp. The retained list is published under this same lock and
+    never shared as a mutable output, so don't clone up to 2,000 rows on every
+    browser/monitor cache hit. Preserve exact freshness and spot-identity gates.
+    """
+    minutes = technical_candles.MINUTES[interval]
+    with _technical_history_lock:
+        retained = _technical_history.get(interval, ())
+        return bool(
+            technical_history_fresh(retained, minutes, now)
+            and all(b.get('instrument') == 'XAU/USD' and not b.get('estimated')
+                    for b in retained)
+            and technical_history_latest(retained, minutes, now) >
+                technical_history_latest(cached_frame, minutes, now)
+        )
+
 
 # EMA200 requires 200 *completed* observations of one XAU/USD timeframe.
 # The ordinary independent candle feed may publish fewer than 200 fresh 1h
@@ -660,13 +725,13 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     """
     minutes = technical_candles.MINUTES[interval]
     now = time.time()
-    fallback_minimum = (EMA200_WARMUP_BARS
-                        if technical_history_fresh(observed, minutes, now) else 100)
+    baseline_ready = _ema_history_sufficient(observed, minutes, now=now, minimum=100)
+    fallback_minimum = EMA200_WARMUP_BARS if baseline_ready else 100
     with _ema_backfill_lock:
         # Warmup can wait five minutes; recovery of a stale live series cannot.
         # Keep source clocks and freshness gates unchanged.
         retry_seconds = ((30 if interval in ('1m','5m') else 60) if standby else
-                         _EMA_BACKFILL_INTERVAL_SECONDS if technical_history_fresh(observed, minutes, now) else 30)
+                         _EMA_BACKFILL_INTERVAL_SECONDS if baseline_ready else 30)
         retry = now - _ema_backfill_attempted.get(interval, -1e12) >= retry_seconds
         if retry:
             _ema_backfill_attempted[interval] = now
@@ -815,14 +880,10 @@ def live_cache_reusable(now=None):
         if stamp.tzinfo is None or not 0 <= now - stamp.timestamp() < 30:
             return False
         frames=(_live_cache.get('history') or {}).get('bars_by_tf') or {}
-        for tf, minutes in technical_candles.MINUTES.items():
+        for tf in technical_candles.MINUTES:
             if not isinstance(frames.get(tf), list):
                 continue
-            retained = retain_technical_history(tf, [])
-            if (technical_history_fresh(retained, minutes, now)
-                    and all(b.get('instrument') == 'XAU/USD' and not b.get('estimated') for b in retained)
-                    and technical_history_latest(retained, minutes, now) >
-                        technical_history_latest(frames[tf], minutes, now)):
+            if retained_history_outpaces_bundle_frame(tf, frames[tf], now):
                 return False
         return True
     except (ValueError, TypeError, AttributeError):
@@ -855,7 +916,17 @@ def recheck_spot_before_bundle(spot_result, now=None):
     # the newest closed minute even when the HTTP cache is only seconds old.
     if age >= 30:
         try:
-            from spot_data import current
+            from spot_data import current, final_bundle_retry_wait
+            # If bundle completion lands immediately before the next normal
+            # 30-second source attempt, bridge only that remaining interval.
+            # This is not an extra retry and never keeps an old provider clock
+            # alive: current() and the unchanged <=60s admission gate remain
+            # authoritative after the bounded wait.
+            if age >= 55:
+                wait_seconds = final_bundle_retry_wait(original_at)
+                if wait_seconds is not None:
+                    time.sleep(wait_seconds)
+                    clock = time.time() if now is None else clock + wait_seconds
             refreshed = current()
             candidate_at = datetime.fromisoformat(refreshed['at'].replace('Z', '+00:00'))
             newest_age = time.time() - candidate_at.timestamp() if now is None else clock-candidate_at.timestamp()
@@ -938,51 +1009,45 @@ def build_live_bundle():
         # The spot price is the primary heartbeat. Do NOT wait for every secondary
         # source: ThreadPoolExecutor's context manager would otherwise wait for slow
         # Yahoo/FX requests at shutdown and keep /api/live hanging.
-        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-        pool = ThreadPoolExecutor(max_workers=9, thread_name_prefix="bob-live")
+        from concurrent.futures import TimeoutError as FuturesTimeoutError
+        import live_bundle_workers
+        # A previous slow provider task may still be running after the bounded
+        # response deadline. Reuse that same-source task; never spawn another
+        # nine-thread executor on each 30-second source refresh.
         futures = {
-            pool.submit(fetch_spot): "spot",
-            pool.submit(__import__("xaus_spot").current, fetch_json): "risk_spot_backup",
-            pool.submit(fetch_technical_history, "5m", "5d"): "5m",
-            pool.submit(fetch_technical_history, "1h", "3mo"): "1h",
-            pool.submit(fetch_technical_history, "15m", "5d"): "15m",
-            pool.submit(fetch_technical_history, "4h", "3mo"): "4h",
-            pool.submit(fetch_technical_history, "30m", "1mo"): "30m",
-            pool.submit(fetch_fx): "fx",
-            pool.submit(fetch_technical_history, "1m", "1d"): "1m",
+            live_bundle_workers.submit("spot", fetch_spot): "spot",
+            live_bundle_workers.submit("risk_spot_backup", __import__("xaus_spot").current, fetch_json): "risk_spot_backup",
+            live_bundle_workers.submit("5m", fetch_technical_history, "5m", "5d"): "5m",
+            live_bundle_workers.submit("1h", fetch_technical_history, "1h", "3mo"): "1h",
+            live_bundle_workers.submit("15m", fetch_technical_history, "15m", "5d"): "15m",
+            live_bundle_workers.submit("4h", fetch_technical_history, "4h", "3mo"): "4h",
+            live_bundle_workers.submit("30m", fetch_technical_history, "30m", "1mo"): "30m",
+            live_bundle_workers.submit("fx", fetch_fx): "fx",
+            live_bundle_workers.submit("1m", fetch_technical_history, "1m", "1d"): "1m",
         }
         results = {}
+        # The heartbeat gets a generous but bounded window.
+        spot_future = next(f for f, name in futures.items() if name == "spot")
         try:
-            # The heartbeat gets a generous but bounded window.
-            spot_future = next(f for f, name in futures.items() if name == "spot")
+            results["spot"] = spot_future.result(timeout=12)
+        except Exception as exc:
+            results["spot"] = exc
+
+        # Secondary data is best-effort. Never let it block the live price.
+        secondary_deadline = time.monotonic() + 2.0
+        for future, name in futures.items():
+            if name == "spot":
+                continue
+            remaining = max(0.0, secondary_deadline - time.monotonic())
+            if remaining <= 0 and not future.done():
+                results[name] = TimeoutError("Sekundärquelle zu langsam")
+                continue
             try:
-                results["spot"] = spot_future.result(timeout=12)
+                results[name] = future.result(timeout=remaining)
+            except FuturesTimeoutError:
+                results[name] = TimeoutError("Sekundärquelle zu langsam")
             except Exception as exc:
-                results["spot"] = exc
-
-            # Secondary data is best-effort. Never let it block the live price.
-            secondary_deadline = time.monotonic() + 2.0
-            for future, name in futures.items():
-                if name == "spot":
-                    continue
-                remaining = max(0.0, secondary_deadline - time.monotonic())
-                if remaining <= 0 and not future.done():
-                    results[name] = TimeoutError("Sekundärquelle zu langsam")
-                    continue
-                try:
-                    results[name] = future.result(timeout=remaining)
-                except FuturesTimeoutError:
-                    results[name] = TimeoutError("Sekundärquelle zu langsam")
-                except Exception as exc:
-                    results[name] = exc
-        finally:
-            # Cancel unfinished secondary work and return the HTTP response without
-            # waiting for those worker threads to finish.
-            for future, name in futures.items():
-                if name != "spot" and not future.done():
-                    future.cancel()
-            pool.shutdown(wait=False, cancel_futures=True)
-
+                results[name] = exc
         spot_result = results.get("spot")
         if isinstance(spot_result, tuple):
             goldprice_price, goldprice_age, spot_error, spot_source, is_spot, spot_price_as_of = spot_result
@@ -1057,11 +1122,11 @@ def build_live_bundle():
             native = results.get(tf)
             if not isinstance(native, list):
                 native = retain_technical_history(tf, [])
-            if native and technical_history_fresh(native, minutes):
+            if native:
                 mark_bar_state(native, minutes)
-                if tf == '15m': bars_15m = native
-                elif tf == '30m': bars_30m = native
-                else: bars_4h = native
+                if tf == '15m': bars_15m = prefer_native_history(native, bars_15m, minutes)
+                elif tf == '30m': bars_30m = prefer_native_history(native, bars_30m, minutes)
+                else: bars_4h = prefer_native_history(native, bars_4h, minutes)
         bars_1m = results.get("1m")
         if not isinstance(bars_1m, list):
             bars_1m = retain_technical_history("1m", [])
@@ -1318,6 +1383,13 @@ class Handler(BaseHTTPRequestHandler):
                 handset_batch=query.get("handset-list", [""])[0],
             )
             return
+        if path == "/handy/access":
+            # An authenticated browser prompt only, never a remote read lease.
+            if not self.authenticated():
+                bob_auth.send(self, 303, location="/login?view=overview")
+            else:
+                __import__('phone_access_page').send(self)
+            return
         if path.startswith("/handy/"):
             # Normal HTTPS link from ChatGPT. No public personal content:
             # deny unknown paths and require existing Bob web authentication.
@@ -1339,7 +1411,7 @@ class Handler(BaseHTTPRequestHandler):
         # Sensitive data APIs must be authenticated before any data generation.
         # Keep static PWA resources and /health public, but never expose live,
         # MTF, or DEGIRO enrichment data without the existing Bob credentials.
-        protected_api_path = path in ("/api/live", "/api/mtf", "/api/degiro/enrich", "/api/collection-status", "/api/market-cards", "/api/economic-calendar", "/api/gold-research") or path in ("/api/degiro/connection-status", "/api/degiro/sync") or path == "/api/degiro/sandbox" or path == "/api/vollautomatisch/demo" or path == "/api/weekend-archive" or path == "/api/zukunft/research" or path == "/api/degiro/candidates" or path == "/api/degiro/audit" or path == "/api/degiro/candidate-proofs" or path == "/api/self-healing" or path == "/api/problems" or path == "/api/repair-statistics" or path == "/api/source-reliability" or path == "/api/operations-summary"
+        protected_api_path = path in ("/api/live", "/api/mtf", "/api/degiro/enrich", "/api/collection-status", "/api/market-cards", "/api/economic-calendar", "/api/gold-research") or path in ("/api/degiro/connection-status", "/api/degiro/sync") or path == "/api/degiro/sandbox" or path == "/api/vollautomatisch/demo" or path == "/api/weekend-archive" or path == "/api/zukunft/research" or path == "/api/degiro/candidates" or path == "/api/degiro/audit" or path == "/api/degiro/candidate-proofs" or path == "/api/self-healing" or path == "/api/problems" or path == "/api/repair-statistics" or path == "/api/source-reliability" or path == "/api/operations-summary" or path == "/api/browserless/public-status"
         if protected_api_path or path == '/api/snaptrade/status':
             auth = self.headers.get("Authorization", "")
             expected = "Basic " + base64.b64encode(
@@ -1351,6 +1423,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(b"Authentication required.")
                 return
+
+        if path == "/api/browserless/public-status":
+            body=json.dumps(browserless_public_research.readiness(),allow_nan=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type","application/json; charset=utf-8")
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Content-Length",str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         if path == '/api/snaptrade/status':
             snaptrade_bridge.mark_interactive()
@@ -1445,6 +1528,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 report = dict(report)
                 report["automation"] = snapshot.get("automation") or {}
+                report["goldDailyContext"] = snapshot.get("goldDailyContext") or {"status": "unavailable"}
                 report["runtime"] = strategy_lab_background.status()
                 report["brokerReadiness"] = broker_bridge.status()
             except Exception as exc:
@@ -1573,15 +1657,23 @@ class Handler(BaseHTTPRequestHandler):
                 isin = (query.get("isin") or [""])[0].strip().upper()
                 if len(isin) != 12:
                     raise ValueError("ISIN fehlt oder ist ungültig")
-                if query.get("scope") == ["terms"] and isin in product_quotes.SG_DIRECT_PRODUCTS:
-                    from sg_direct import get_quote
-                    result = get_quote(isin, terms_only=True)
-                else:
-                    result = enrich_degiro_product(isin)
+                result = enrich_degiro_product(isin, query.get("scope") == ["terms"])
                 body = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+            except product_enrich_admission.ProductEnrichBusy:
+                # Do not queue another slow request thread behind identical
+                # provider work.  Browser evidence remains unchanged and its
+                # existing minute cadence will retry this read-only request.
+                body = b'{"error":"Produktpruefung voruebergehend belegt","retryable":true}'
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Retry-After", "15")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(body)
@@ -1662,7 +1754,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
-        if path in ("/risk_workspace.js", "/comparison_diagrams.js", "/mco_comparison.js", "/video_ocr.js", "/video_evidence.js", "/video_brief.js"):
+        if path in ("/risk_workspace.js", "/model_product_reference.js", "/manual_ranking_order.js", "/comparison_diagrams.js", "/mco_comparison.js", "/video_ocr.js", "/video_evidence.js", "/video_brief.js"):
             try:
                 body = (BASE_DIR / path.lstrip("/")).read_bytes()
                 self.send_response(200)
@@ -1755,9 +1847,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
-        if path in ("/product_evidence_contract.js", "/bob_audit_read_pool.js", "/bob_unified_workspace.js", "/degiro_assistant.js", "/degiro_handoff.js", "/degiro_portfolio_store.js", "/degiro_report_import.js", "/degiro_all_products.js", "/broker_candidate_pools.js", "/degiro_browser_bridge.js", "/degiro_android_bridge.js", "/degiro_morning_reader.js", "/bob_degiro_export.user.js"):
+        if path in ("/product_evidence_contract.js", "/bob_audit_read_pool.js", "/bob_unified_workspace.js", "/degiro_assistant.js", "/degiro_handoff.js", "/degiro_portfolio_store.js", "/degiro_position_reconcile.js", "/degiro_report_import.js", "/degiro_all_products.js", "/broker_candidate_pools.js", "/degiro_browser_bridge.js", "/degiro_android_bridge.js", "/degiro_morning_reader.js", "/bob_degiro_export.user.js"):
             try:
-                body = (DEGIRO_MORNING_READER_JS if path == "/degiro_morning_reader.js" else PRODUCT_EVIDENCE_CONTRACT_JS if path == "/product_evidence_contract.js" else BOB_AUDIT_READ_POOL_JS if path == "/bob_audit_read_pool.js" else BOB_UNIFIED_WORKSPACE_JS if path == "/bob_unified_workspace.js" else DEGIRO_BROWSER_BRIDGE_JS if path == "/degiro_browser_bridge.js" else DEGIRO_BROWSER_USERSCRIPT if path == "/bob_degiro_export.user.js" else DEGIRO_HANDOFF_JS if path == "/degiro_handoff.js" else DEGIRO_PORTFOLIO_STORE_JS if path == "/degiro_portfolio_store.js" else DEGIRO_REPORT_IMPORT_JS if path == "/degiro_report_import.js" else DEGIRO_ALL_PRODUCTS_JS if path == "/degiro_all_products.js" else BROKER_CANDIDATE_POOLS_JS if path == "/broker_candidate_pools.js" else DEGIRO_ANDROID_BRIDGE_JS if path == "/degiro_android_bridge.js" else DEGIRO_ASSISTANT_JS).encode("utf-8")
+                body = (DEGIRO_MORNING_READER_JS if path == "/degiro_morning_reader.js" else PRODUCT_EVIDENCE_CONTRACT_JS if path == "/product_evidence_contract.js" else BOB_AUDIT_READ_POOL_JS if path == "/bob_audit_read_pool.js" else BOB_UNIFIED_WORKSPACE_JS if path == "/bob_unified_workspace.js" else DEGIRO_BROWSER_BRIDGE_JS if path == "/degiro_browser_bridge.js" else DEGIRO_BROWSER_USERSCRIPT if path == "/bob_degiro_export.user.js" else DEGIRO_HANDOFF_JS if path == "/degiro_handoff.js" else DEGIRO_PORTFOLIO_STORE_JS if path == "/degiro_portfolio_store.js" else DEGIRO_POSITION_RECONCILE_JS if path == "/degiro_position_reconcile.js" else DEGIRO_REPORT_IMPORT_JS if path == "/degiro_report_import.js" else DEGIRO_ALL_PRODUCTS_JS if path == "/degiro_all_products.js" else BROKER_CANDIDATE_POOLS_JS if path == "/broker_candidate_pools.js" else DEGIRO_ANDROID_BRIDGE_JS if path == "/degiro_android_bridge.js" else DEGIRO_ASSISTANT_JS).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/javascript; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -2218,6 +2310,54 @@ class Handler(BaseHTTPRequestHandler):
         worker_token = self.headers.get("X-Bob-Worker-Token", "")
         worker_ok = bool(SIGNAL_WORKER_TOKEN) and hmac.compare_digest(worker_token, SIGNAL_WORKER_TOKEN)
 
+
+        if path == "/api/browserless/public-research":
+            if not self.authenticated():
+                bob_auth.send(self, 401)
+                return
+            if not bob_auth.same_origin(self.headers):
+                bob_auth.send(self, 403)
+                return
+            try:
+                if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                    raise ValueError("invalid-type")
+                length = self.headers.get("Content-Length", "")
+                if not length.isdecimal() or not 0 < int(length) <= 256:
+                    raise ValueError("invalid-size")
+                payload = json.loads(self.rfile.read(int(length)))
+                if not isinstance(payload, dict) or set(payload) != {"isin", "source"}:
+                    raise ValueError("invalid-request")
+                isin, source = payload["isin"], payload["source"]
+                if not isinstance(isin, str) or not isinstance(source, str):
+                    raise ValueError("invalid-request")
+                # No DEGIRO account, browser profile, cookie or arbitrary URL input.
+                browserless_public_research.page_url(isin, source)
+                result = product_enrich_admission.run(
+                    lambda: browserless_public_research.extract(isin, source))
+                if result.get("state") == "unverified-research":
+                    import browserless_public_compare
+                    import sg_direct
+                    # Reuse a validated in-process SG observation only. No
+                    # second provider request, no new timestamp or approval.
+                    issuer = sg_direct.cached_verified_observation(isin) if source == "sg" else None
+                    result["independentCheck"] = browserless_public_compare.compare(result, issuer)
+                status = 200
+            except (ValueError, TypeError, json.JSONDecodeError):
+                status, result = 400, {"state": "invalid-request", "researchOnly": True}
+            except product_enrich_admission.ProductEnrichBusy:
+                status, result = 503, {"state": "busy", "researchOnly": True}
+            except Exception:
+                status, result = 503, {"state": "unavailable", "researchOnly": True}
+            body = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if path == "/api/assistance":
             if not self.authenticated():
                 bob_auth.send(self, 401)
@@ -2269,7 +2409,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        if path in ("/api/degiro/connection-test", "/api/degiro/sync/start", "/api/degiro/sync/stop", "/api/degiro/preflight"):
+        if path in ("/api/degiro/connection-test", "/api/degiro/sync/start", "/api/degiro/sync/stop", "/api/degiro/preflight", "/api/degiro/quote-test"):
             if not self.authenticated():
                 bob_auth.send(self, 401)
                 return
@@ -2278,15 +2418,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= (2048 if path.endswith("/preflight") else 128):
+                if not 0 < length <= (2048 if path.endswith(("/preflight", "/quote-test")) else 128):
                     raise ValueError("Ungültige Anfragegröße")
                 payload = json.loads(self.rfile.read(length))
-                if not isinstance(payload, dict) or (not path.endswith("/preflight") and set(payload) - {"otp"}):
+                if not isinstance(payload, dict) or (not path.endswith(("/preflight", "/quote-test")) and set(payload) - {"otp"}):
                     raise ValueError("Ungültige Anfrage")
+                if path.endswith("/quote-test"):
+                    from degiro_quote_probe import validate_request
+                    if set(payload) - {"otp", "quoteRequest"}:
+                        raise ValueError("Invalid quote test")
+                    validate_request(payload.get("quoteRequest"))
                 result = (degiro_preflight.probe(payload) if path.endswith("/preflight") else
                           degiro_sync.start(payload.get("otp", "")) if path.endswith("/start") else
                           degiro_sync.stop() if path.endswith("/stop") else
                           {"ok": False, "code": "BUSY"} if degiro_sync.status()["running"] else
+                          degiro_readonly.probe(payload.get("otp", ""), payload["quoteRequest"]) if path.endswith("/quote-test") else
                           degiro_readonly.probe(payload.get("otp", "")))
                 code = 200
             except (ValueError, TypeError):
@@ -2336,6 +2482,11 @@ class Handler(BaseHTTPRequestHandler):
                 if length <= 0 or length > 8192:
                     raise ValueError("invalid diagnostic payload size")
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if payload.get('event') == 'market-ui:observation':
+                    if not self.authenticated():
+                        bob_auth.send(self, 401)
+                        return
+                    __import__('market_ui_health').record(payload.get('details'))
                 event, safe = sanitize_client_diagnostic(payload)
                 print(f"BOB_DIAG event={event} seq={payload.get('seq')} details={json.dumps(safe, ensure_ascii=False, separators=(',',':'))}", flush=True)
                 self.send_response(204)
@@ -2348,13 +2499,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
-        if path in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences") and not worker_ok and (not self.authenticated()):
+        if path in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access") and not worker_ok and (not self.authenticated()):
             self.send_response(401)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(b"Authentication required.")
             return
 
+        if path == "/api/push/phone-access":
+            if not self.authenticated():
+                bob_auth.send(self, 401)
+                return
+            if not bob_auth.same_origin(self.headers):
+                bob_auth.send(self, 403)
+                return
         if path in ("/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations"):
             # Only an authenticated user in this site's own UI can submit a
             # candidate image observation. A worker token is insufficient.
@@ -2365,7 +2523,7 @@ class Handler(BaseHTTPRequestHandler):
                 bob_auth.send(self, 403)
                 return
         path = urlparse(self.path).path
-        if path not in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/device-receipt"):
+        if path not in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access", "/api/push/device-receipt"):
             self.send_response(404)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -2413,6 +2571,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/push/subscribe": "/subscribe",
                 "/api/push/unsubscribe": "/unsubscribe",
                 "/api/push/preferences": "/preferences",
+                "/api/push/phone-access": "/phone-access",
                 "/api/push/device-receipt": "/device-receipt",
             }[path]
             req = Request(
@@ -2479,21 +2638,27 @@ def fibonacci_monitor_loop():
     base = PUSH_SERVICE_URL.rstrip("/")
     if not base.startswith(("https://", "http://")):
         base = "http://" + base
+    night_retry_used = False
     while True:
+        needs_history_recheck = False
         remaining = background_push.gold_weekend_seconds_remaining()
         if remaining:
+            night_retry_used = False
             FIB_MONITOR_HEALTH.update(status="paused", lastCheckedAt=int(time.time()))
             print("BOB_FIB weekend_paused", flush=True)
             time.sleep(remaining)
             continue
         cycle_started = time.monotonic()
         poll_seconds = 30  # Connection failure: retry promptly to protect an unknown active trade.
+        active_trades = True  # Unknown monitor state: never change live-risk polling.
+        trade_state_known = False
         try:
             request = Request(base+"/monitor-status", headers={"X-Bob-Push-Token":PUSH_SERVICE_TOKEN})
             with urlopen(request, timeout=10) as response:
                 monitors = json.loads(response.read(4096))
                 active = monitors.get("activeMonitors", 0)
                 active_trades = monitors.get("activeTrades", 0)
+                trade_state_known = "activeTrades" in monitors
             poll_seconds = background_push.degiro_poll_seconds(active_trade=bool(active_trades))
             FIB_MONITOR_HEALTH.update(status="checking", lastCheckedAt=int(time.time()),
                                       expectedCycleSeconds=poll_seconds, session=background_push.degiro_session())
@@ -2509,6 +2674,11 @@ def fibonacci_monitor_loop():
                 except Exception:
                     bundle = {}
                     bars = {}  # Let the push monitor announce a data outage once.
+                # The secondary deadline can publish old retained bars while
+                # source jobs continue. Recheck once before the next 5m night poll.
+                if background_push.degiro_session() == 'night' and trade_state_known and not active_trades:
+                    needs_history_recheck = any(not _ema_history_sufficient(bars.get(tf) or [], technical_candles.MINUTES[tf], minimum=100)
+                                                for tf in ('1m', '5m', '15m'))
                 import diagnostic_history
                 source_trace = diagnostic_history.trace(bundle)
                 diagnostic_history.emit('input', source_trace, {**(bundle.get('spots') or {}), 'fetchedAt':bundle.get('fetched_at')})
@@ -2517,8 +2687,15 @@ def fibonacci_monitor_loop():
                 try:
                     with urlopen(request,timeout=45) as response:
                         background_result=json.loads(response.read(4096))
-                    diagnostic_history.emit('transport', source_trace, {'outcome':'background-accepted'})
-                    print("BOB_BACKGROUND checked sent="+str(background_result.get('sent',0)),flush=True)
+                    accepted=background_result.get('accepted') is True
+                    diagnostic_history.emit(
+                        'transport',source_trace,
+                        {'outcome':'background-accepted' if accepted else 'background-rejected'})
+                    print("BOB_BACKGROUND checked accepted="+
+                          str(accepted)+
+                          " trace="+source_trace+
+                          " source_at="+str((background_bundle.get('spots') or {}).get('spot_price_as_of'))+
+                          " sent="+str(background_result.get('sent',0)),flush=True)
                 except Exception as exc:
                     background_ok = False
                     diagnostic_history.emit('transport', source_trace, {'outcome':'background-failed','errorType':type(exc).__name__})
@@ -2536,7 +2713,15 @@ def fibonacci_monitor_loop():
         except Exception as exc:
             FIB_MONITOR_HEALTH.update(status="unavailable", lastCheckedAt=int(time.time()))
             print("BOB_FIB monitor_error="+type(exc).__name__, flush=True)
-        time.sleep(max(1, poll_seconds - (time.monotonic() - cycle_started)))
+        poll_seconds, night_retry_used = background_push.night_history_retry(
+            poll_seconds, session=background_push.degiro_session(),
+            active_trade=bool(active_trades) or not trade_state_known,
+            needs_recheck=needs_history_recheck, retry_used=night_retry_used)
+        FIB_MONITOR_HEALTH['expectedCycleSeconds'] = poll_seconds
+        time.sleep(background_push.study_source_edge_delay(
+            poll_seconds, time.monotonic() - cycle_started, time.time(),
+            session=background_push.degiro_session(),
+            active_trade=bool(active_trades) or not trade_state_known))
 
 _AGENTMAIL_RECOVERY_THREAD = None
 _AGENTMAIL_RECOVERY_LOCK = threading.Lock()
@@ -2544,18 +2729,25 @@ _AGENTMAIL_RECOVERY_LOCK = threading.Lock()
 def _agentmail_recovery_loop():
     """Read-only fallback for missed webhook events and original-DEGIRO receipts."""
     import agentmail_receipt_recovery
+    next_archive_check = 0.0
     while True:
         phase="agentmail-read"
+        archive_due = time.monotonic() >= next_archive_check
         try:
             records = agentmail_receipt_recovery.recover(
                 os.environ.get("BOB_AGENTMAIL_API_KEY", ""),
-                os.environ.get("BOB_EMAIL_ALLOWED_FROM", ""))
+                os.environ.get("BOB_EMAIL_ALLOWED_FROM", ""),
+                lookback_days=45 if archive_due else 7)
             phase="private-import"
             count = agentmail_receipt_recovery.submit(
                 records, PUSH_SERVICE_URL, PUSH_SERVICE_TOKEN)
+            if archive_due:
+                next_archive_check = time.monotonic() + 86400
             print("BOB_EMAIL_RECOVERY status=ok checked="+str(len(records))+
                   " transmitted="+str(count),flush=True)
         except Exception as exc:
+            if archive_due:
+                next_archive_check = time.monotonic() + 300
             # Never log URL, mailbox content, API key or bearer credentials.
             from urllib.error import HTTPError
             http_status=exc.code if isinstance(exc,HTTPError) else "n/a"

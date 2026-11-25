@@ -14,6 +14,8 @@ internal object ProductScreenEvidence {
         if (lines.size > 500 || lines.sumOf { it.text.length } > 20000)
             return Result(message = "Ansicht zu umfangreich; bitte eine einzelne Produktseite öffnen.", reason = Reason.TOO_LARGE)
         val text = lines.joinToString("\n") { it.text }
+        if (VerificationChallenge.detected(text))
+            return Result(message = "Sicherheitsabfrage erkannt: bitte selbst in DEGIRO prüfen. Nichts übernommen.", reason = Reason.PROTECTED)
         if (Regex("(?i)passwort|password|anmelden|einloggen|login|bestätigungscode|verification code|order platzieren|order bestätigen|place order|confirm order|orderart|ordertyp|order type|limitpreis|limit price|stückzahl|anzahl kaufen").containsMatchIn(text))
             return Result(message = "Login oder Orderansicht erkannt: nichts übernommen.", reason = Reason.LOGIN_OR_ORDER)
         val ids = Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(text.uppercase()).map { it.value }.distinct().toList()
@@ -23,7 +25,7 @@ internal object ProductScreenEvidence {
         val currencyPattern = Regex("\\b(EUR|CHF)\\b|€")
         fun currencies(value: String) = currencyPattern.findAll(value.uppercase())
             .map { if (it.value == "€") "EUR" else it.value }.distinct().toList()
-        val labels = lines.filter { Regex("(?i)^(Geld|Brief|Zuletzt)\\s*[:：]?$").matches(it.text.trim()) }
+        val labels = lines.filter { DegiroVocabulary.quoteLabel(it.text)!=null }
         // Currency must belong to a labelled quote, not the account balance above it.
         val quoteCurrencies = lines.flatMap { line ->
             val units = currencies(line.text)
@@ -41,11 +43,22 @@ internal object ProductScreenEvidence {
         // QuoteLayout consumes geometry, never arbitrary neighboring text or account data.
         val fields = QuoteLayout.extract(lines.map { it.copy(text = it.text.replace("CHF", "EUR")) })
         val amounts = listOf("Geld", "Brief", "Zuletzt", "Hebel", "KO-Schwelle", "Basispreis", "Bv")
-        val selected = fields.filterKeys { it in amounts || it == "Handelsplatz" || it == "Anzeigezeit" }
+        val selected = fields.filterKeys { it in amounts || it == "Handelsplatz" || it == "Anzeigezeit" || it == "Tagesänderung (%)" }.toMutableMap()
+        QuoteLayout.productHeader(lines)?.let { selected["Produktkopf"] = it }
         val hasQuote = selected.keys.any { it in setOf("Geld", "Brief", "Zuletzt") }
+        // Some real DEGIRO product pages show a bare header price alongside
+        // "No data available". That text may describe the chart, not every
+        // broker quote source. It is evidence of a missing *visible* labelled
+        // quote, never proof that the product is untradable or knocked out.
+        val noDataVisible = Regex("(?iu)(?:no\\s+data\\s+available|keine\\s+(?:kurs)?daten\\s+verfügbar|kursdaten\\s+nicht\\s+verfügbar)")
+            .containsMatchIn(text)
         if (!hasQuote && (!allowTermsOnly || selected.keys.none {
-                it in setOf("Hebel", "KO-Schwelle", "Basispreis", "Bv")
-            })) return Result(message = "ISIN sichtbar, aber keine eindeutig beschrifteten Kurse zugänglich. Screenshot-Teilen bleibt möglich.", reason = Reason.QUOTES_MISSING)
+                it in setOf("Hebel", "KO-Schwelle", "Basispreis", "Bv", "Tagesänderung (%)", "Produktkopf")
+            })) return Result(
+                message = if (noDataVisible)
+                    "DEGIRO zeigt 'No data available'. Keine beschrifteten Geld-/Briefkurse im sichtbaren Ausschnitt; unbeschrifteter Kopfpreis ist kein Kursnachweis."
+                else "ISIN sichtbar, aber keine eindeutig beschrifteten Kurse zugänglich. Screenshot-Teilen bleibt möglich.",
+                reason = Reason.QUOTES_MISSING)
         // Without quotes, never infer product currency from account balances.
         // Require its explicit identity line or a labelled product-currency row.
         val productCurrency = lines.filter { n ->
@@ -72,9 +85,14 @@ internal object ProductScreenEvidence {
         // Require both labelled cells on this exact product's Kursdaten screen.
         fun emptyCell(label: String): Boolean {
             val empty = Regex("(?iu)^(?:(?:CHF|EUR|€)\\s*)?[—–-]$")
-            val inline = Regex("(?iu)^$label\\s*[:：]?\\s*(?:(?:CHF|EUR|€)\\s*)?[—–-]$")
-            return lines.any { inline.matches(it.text.trim()) } || lines.any { key ->
-                key.text.trim() == label && lines.any { value ->
+            val inline = Regex("(?iu)^(" + DegiroVocabulary.QUOTE_TOKEN +
+                ")\\s*[:：]?\\s*(?:(?:CHF|EUR|€)\\s*)?[—–-]$")
+            return lines.any { line ->
+                inline.matchEntire(line.text.trim())?.let {
+                    DegiroVocabulary.quoteLabel(it.groupValues[1]) == label
+                } == true
+            } || lines.any { key ->
+                DegiroVocabulary.quoteLabel(key.text.trim()) == label && lines.any { value ->
                     value.left >= key.right && value.left - key.right <= 540 &&
                     kotlin.math.abs(value.centerY - key.centerY) <= kotlin.math.max(16, key.height) &&
                     empty.matches(value.text.trim())
@@ -97,6 +115,8 @@ internal object ProductScreenEvidence {
             else appendLine("Produktwährung nicht nachgewiesen; nur ausdrücklich beschriftete Produktparameter, keine Kurse.")
             for ((key, value) in selected) appendLine("$key (Anzeige ungeprüft): $value")
             if (unavailable) appendLine("Kursstatus (Anzeige ungeprüft): Geld/Brief nicht angezeigt")
+            if (!unavailable && noDataVisible && !hasQuote)
+                appendLine("Kursstatus (Anzeige ungeprüft): Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar")
             appendLine("Hinweis (Anzeige ungeprüft): $warning")
             append("Kein automatischer Handelsnachweis, keine Freigabe, keine Order.")
         }
