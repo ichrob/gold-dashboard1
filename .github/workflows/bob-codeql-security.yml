@@ -5,8 +5,10 @@ on:
   schedule:
     - cron: "17 3 * * 0"
   pull_request:
-    branches: [main]
+    branches: [main, codex/twelve-basic-research-expansion]
     paths:
+      - 'twelve*research*.py'
+      - 'test_twelve*research*.py'
       # Public AI-review filters decide which code leaves GitHub for external review.
       - 'ai_peer_review.py'
       - 'test_ai_peer_review.py'
