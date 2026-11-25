@@ -20,6 +20,7 @@ internal class WorkflowDemonstration(val app: String,
         if (inferredTarget == target && steps.any { it.action == WorkflowAction.CLICK && it.target == target && it.expected == "ERGEBNISTEXT" }) { inferredTarget = null; return }
         inferredTarget = null; previousFrame = frame
         add(WorkflowStep(WorkflowAction.CLICK, target, expected = "ERGEBNISTEXT"))
+        if (error.isNotEmpty()) return
         pending = steps.lastIndex; beforeClick = frame.nodes.map { it.label }.toSet()
     }
     fun write(target: String, value: String) {
@@ -32,7 +33,7 @@ internal class WorkflowDemonstration(val app: String,
         add(WorkflowStep(WorkflowAction.WRITE, target, value.ifEmpty { "TEXT" }))
     }
     fun observe(frame: WorkflowFrame) {
-        if (frame.app != app || LocalWorkflow.protected(frame)) return
+        if (error.isNotEmpty() || frame.app != app || LocalWorkflow.protected(frame)) return
         val previous = previousFrame
         previousFrame = frame
         if (previous != null && previous != frame && pending < 0) {

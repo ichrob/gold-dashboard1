@@ -8,6 +8,18 @@ class WorkflowNamedActionsTest {
     private val first = "Warte auf \"Suche\""
     private val second = "Schreibe \"Gold\" in \"Suchfeld\""
 
+    @Test fun localGoalRequests() {
+        assertTrue(WorkflowNamedActions.portfolioRequest("Prüfe mein Depot."))
+        assertTrue(WorkflowNamedActions.portfolioRequest("Zeige mir mein Portfolio"))
+        assertTrue(WorkflowNamedActions.matchesGoal("Morgenliste", "Öffne Favoriten", "Gehe zu Favoriten"))
+        assertFalse(WorkflowNamedActions.matchesGoal("Gold", "Suche Gold", "Suche Silber"))
+        assertFalse(WorkflowNamedActions.portfolioRequest("Öffne Orders und verkaufe"))
+        assertEquals(listOf("Gold suchen", "Favoriten prüfen"),
+            WorkflowNamedActions.planGoals("Plane Gold suchen, und dann Favoriten prüfen."))
+        assertEquals(emptyList<String>(), WorkflowNamedActions.planGoals("Plane zuerst dann"))
+        assertNull(WorkflowNamedActions.planGoals("Schreibe Plane Gold suchen"))
+    }
+
     @Test fun explicitOwnerCommands() {
         assertEquals("Morgenroutine", WorkflowNamedActions.insertionName("Füge diesen neuen Schritt in meine Morgenroutine ein"))
         assertNull(WorkflowNamedActions.insertionName("Tippe auf Morgenroutine"))

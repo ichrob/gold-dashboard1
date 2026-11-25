@@ -3,6 +3,24 @@ package ch.bob.degirocompanion
 /** Owner commands only; screen text and model output never enter this route. */
 internal object WorkflowNamedActions {
     data class Request(val save: Boolean, val name: String)
+    private val portfolio = Regex("(?iu)^(?:(?:zeige?|öffne|prüfe|überwache) (?:mir )?)?(?:(?:mein(?:e|en)?|das|die) )?(?:depot(?: und orders)?|portfolio(?: und orders)?|orderübersicht|orders)[.!?]?$")
+    fun portfolioRequest(raw: String) = portfolio.matches(raw.trim())
+
+    fun matchesGoal(savedName: String, savedGoal: String, requested: String): Boolean {
+        fun normalized(value: String) = LocalWorkflow.normalize(WorkflowLanguage.goal(value))
+        val goal = normalized(requested)
+        return goal.isNotBlank() && (goal == normalized(savedName) || goal == normalized(savedGoal))
+    }
+
+    fun planGoals(raw: String): List<String>? {
+        val prefix = Regex("(?iu)^(?:plane|erstelle einen arbeitsplan für)\\s+")
+        val match = prefix.find(raw.trim()) ?: return null
+        val parts = raw.trim().substring(match.range.last + 1).trimEnd('.', '!')
+            .split(Regex("(?iu)\\s*,?\\s*\\b(?:und dann|danach|dann|anschließend)\\b\\s*"))
+            .map { it.trim().trimEnd(',').trim() }
+        return if (parts.all(::validName)) parts else emptyList()
+    }
+
     fun request(raw: String): Request? {
         val text = raw.trim()
         val save = Regex("(?iu)^speichere (?:den )?letzten (?:auftrag|ablauf) als(?:\\s|$)").find(text)

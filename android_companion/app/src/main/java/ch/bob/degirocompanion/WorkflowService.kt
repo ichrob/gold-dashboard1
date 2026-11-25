@@ -284,7 +284,7 @@ class WorkflowService : AccessibilityService() {
     }
     private fun prepareAutomatic(frame: WorkflowFrame) {
         replaySteps?.let {
-            val steps = WorkflowReplay.prepare(it,frame)
+            val steps = WorkflowReplay.prepare(it, frame, requireTabClick = repairId != null)
             if (steps.isEmpty()) { finish("Ziel bereits erreicht · keine weitere Aktion nötig"); return }
             val approached = WorkflowApproach.prepare(steps, frame, WorkflowLibrary.verifiedRoutes(this, selected))
             if (approached == null) {
