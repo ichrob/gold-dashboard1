@@ -2,6 +2,146 @@ package ch.bob.degirocompanion
 import org.junit.Assert.*
 import org.junit.Test
 class MorningReadPolicyTest {
+    @Test fun samsungGoldCategoryScrollRequiresKeyboardDismissalBeforeAttempt() {
+        val kinds=MorningReadPolicy.Kind.values().toList()
+        for(kind in kinds) {
+            val expected=kind in setOf(MorningReadPolicy.Kind.CATEGORY,
+                MorningReadPolicy.Kind.CATEGORY_SCROLL,MorningReadPolicy.Kind.COLLECT)
+            assertEquals("Gold action $kind",expected,
+                MorningReadPolicy.goldNeedsKeyboardDismissal(kind,false))
+        }
+        assertTrue(MorningReadPolicy.goldNeedsKeyboardDismissal(
+            MorningReadPolicy.Kind.RESULT,true))
+        assertFalse(MorningReadPolicy.goldNeedsKeyboardDismissal(
+            MorningReadPolicy.Kind.READ,true))
+        val query=listOf(
+            MorningReadPolicy.Node("Gold",id="search-input",editable=true,
+                hint="Mit Namen, ISIN oder Symbol suchen"),
+            MorningReadPolicy.Node("Alle",clickable=true,selected=true,parent=2),
+            MorningReadPolicy.Node("",row="Alle\nAktien\nETFs\nAnleihen\nInvestmentfonds",
+                scrollRight=true))
+        val scroll=MorningReadPolicy.discoverGold(query)
+        assertEquals(MorningReadPolicy.Kind.CATEGORY_SCROLL,scroll.kind)
+        assertTrue(MorningReadPolicy.goldNeedsKeyboardDismissal(scroll.kind,false))
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.discoverGold(query+
+                MorningReadPolicy.Node("Order bestätigen")).kind)
+    }
+
+    @Test fun nineRowsAtVerifiedFooterGetExactlyOneFourthCapture() {
+        fun id(n:Int):String {
+            val prefix="DE000ZX"+n.toString().padStart(4,'0')
+            return ('0'..'9').map { prefix+it }.single { SeriesEvidence.validIsin(it) }
+        }
+        val expected=(1..10).map(::id)
+        val seen=expected.take(9).toSet()
+        // The real Samsung footer exposes only its final visible rows,
+        // not all ten names in the entire scrolled search list.
+        val visible=listOf(expected[7],expected[8])
+        val footer=listOf(MorningReadPolicy.Node("Datenquellen und -anbieter"))
+        val collect=MorningReadPolicy.Action(MorningReadPolicy.Kind.COLLECT,isins=visible)
+        assertTrue(MorningListEndPolicy.needsFooterRecapture(
+            footer,3,seen,visible,collect))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,2,seen,visible,collect))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,4,seen,visible,collect))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,3,seen-expected[8],visible,collect))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,3,seen,expected,
+            collect.copy(isins=expected)))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,3,seen,visible,collect.copy(isins=emptyList())))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,3,seen,emptyList(),collect.copy(isins=emptyList())))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,3,seen,visible+visible[0],
+            collect.copy(isins=visible+visible[0])))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            footer,3,seen,visible,
+            MorningReadPolicy.Action(MorningReadPolicy.Kind.SEARCH,isins=visible)))
+        assertFalse(MorningListEndPolicy.needsFooterRecapture(
+            listOf(MorningReadPolicy.Node("Produktliste")),3,seen,visible,collect))
+        for(unsafe in listOf(MorningReadPolicy.Node("Order bestätigen"),
+                MorningReadPolicy.Node("Passwort",password=true),
+                MorningReadPolicy.Node("",editable=true),
+                MorningReadPolicy.Node("",sensitive=true))) {
+            assertFalse(MorningListEndPolicy.needsFooterRecapture(
+                footer+unsafe,3,seen,visible,collect))
+        }
+    }
+
+    @Test fun visibleTenIsinsNeedExtraPhotoWhenLastRowsAreIncomplete() {
+        fun id(n:Int):String {
+            val prefix="DE000ZZ"+n.toString().padStart(4,'0')
+            return ('0'..'9').map { prefix+it }.single { SeriesEvidence.validIsin(it) }
+        }
+        val seen=(1..10).map(::id).toSet()
+        val covered=seen.take(8).toSet()
+        assertEquals(10,seen.size)
+        assertTrue(MorningListEndPolicy.needsEdgeCapture(3,seen,covered))
+        assertTrue(MorningListEndPolicy.needsEdgeCapture(2,seen,covered))
+        assertFalse(MorningListEndPolicy.needsEdgeCapture(4,seen,covered))
+        assertFalse(MorningListEndPolicy.needsEdgeCapture(3,seen,seen))
+        assertFalse(MorningListEndPolicy.needsEdgeCapture(3,seen.take(9).toSet(),covered))
+        assertFalse(MorningListEndPolicy.needsEdgeCapture(3,seen,covered+"DE000INVALID"))
+    }
+
+    @Test fun matchingIsinLabelsDoNotCountAnIncompleteAppRowAsCovered() {
+        fun id(n:Int):String {
+            val prefix="DE000ZZ"+n.toString().padStart(4,'0')
+            return ('0'..'9').map { prefix+it }.single { SeriesEvidence.validIsin(it) }
+        }
+        val ids=(1..10).map(::id)
+        val complete=ids.map { "SG Gold Turbo $it Société Générale OTC EUR" }
+        assertEquals(ids.toSet(),
+            MorningListEndPolicy.completeAppRowCoverage(complete,complete,ids))
+
+        // This was the live v10963 mismatch: ten repeated identity labels can
+        // coexist with only nine server-valid complete rows. The missing footer
+        // must keep the tenth row uncovered so a bounded fourth image is allowed.
+        val incomplete=complete.toMutableList().also {
+            it[9]="SG Gold Turbo ${ids[9]}"
+        }
+        assertTrue(MorningListEndPolicy.completeAppRowCoverage(
+            incomplete,incomplete,ids).isEmpty())
+        assertTrue(MorningListEndPolicy.completeAppRowCoverage(
+            complete,complete.reversed(),ids).isEmpty())
+        assertTrue(MorningListEndPolicy.completeAppRowCoverage(
+            complete,complete,ids.dropLast(1)).isEmpty())
+    }
+
+    @Test fun returnFromExactVisibleQuotePageSurvivesMissingLauncherButNeverWeakensProtection() {
+        val isin="DE000FE6B3G9"
+        val page=listOf(
+            MorningReadPolicy.Node("Kursdaten"),
+            MorningReadPolicy.Node("Symbol | ISIN"),
+            MorningReadPolicy.Node(isin),
+            MorningReadPolicy.Node("Geld CHF 4,84"))
+        assertTrue(MorningReadPolicy.returnAfterRead(page,isin,7,7,"RETURN_FAILED"))
+        // Invalid broker quote pairs never become accepted quotes. A recognized
+        // read-only product window may still be exited to reach the next ISIN.
+        assertTrue(MorningReadPolicy.returnAfterRead(page,isin,7,7,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page,isin,7,8,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("DE000SX7PE82"),isin,7,7,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Order bestätigen"),isin,7,7,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Passwort"),isin,7,7,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("",editable=true,id="order-quantity"),isin,7,7,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(listOf(MorningReadPolicy.Node(isin)),isin,7,7,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page,isin,7,8,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page,isin,7,7,"IDENTITY_CHANGED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page,isin,7,7,"USER_STOP"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("DE000SX7PE82"),isin,7,7,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Order bestätigen"),isin,7,7,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Limitpreis"),isin,7,7,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Passwort"),isin,7,7,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("",editable=true,id="order-quantity"),isin,7,7,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("",sensitive=true),isin,7,7,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(listOf(MorningReadPolicy.Node(isin)),isin,7,7,"RETURN_FAILED"))
+    }
+
+
     @Test fun abortedRunSurfaceRequiresReadOnlyMarketsOrMatchingProduct() {
         fun node(t:String)=MorningReadPolicy.Node(t)
         val isin="DE000FG4JXV7"
@@ -45,6 +185,53 @@ class MorningReadPolicyTest {
                 MorningReadPolicy.Node("",editable=true,id="nl.degiro.trader:id/amount")))
             assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.discoverGold(listOf(launcher,input)).kind)
     }
+    @Test fun eachLocalResearchIsinReplacesGoldOrPreviousIsinThroughSafeSearch() {
+        val first="DE000FD0S0G4"
+        val next="DE000FE6B3G9"
+        val input=MorningReadPolicy.Node("Gold",
+            id="nl.degiro.trader:id/search_src_text",editable=true,
+            focused=false,hint="Mit Namen, ISIN oder Symbol suchen")
+        val selected=MorningReadPolicy.Node("Hebelprodukte",selected=true)
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.detailDecision(listOf(input,selected),
+                first,false,keyboardReady=false,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.detailDecision(listOf(input.copy(focused=true),selected),
+                first,false,keyboardReady=true,resultOpened=false).kind)
+        val result=MorningReadPolicy.Node(
+            "SG Gold Turbo Mini Call $first",clickable=true,
+            row="SG Gold Turbo Mini Call $first")
+        assertEquals(MorningReadPolicy.Kind.RESULT,
+            MorningReadPolicy.detailDecision(listOf(input.copy(text=first,
+                focused=true),selected,result),first,false,
+                keyboardReady=true,resultOpened=false).kind)
+        // BACK must return to a verified search before replacing the
+        // previous product with the next ISIN. Reused old input is safe.
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.detailDecision(listOf(input.copy(text=first),selected),
+                next,false,keyboardReady=false,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.detailDecision(listOf(input.copy(text=first,
+                focused=true),selected),next,false,
+                keyboardReady=true,resultOpened=false).kind)
+        // The research-only route must keep the keyboard gate for EVERY
+        // following ISIN, rather than reusing a hidden Samsung IME.
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.localResearchDecision(
+                listOf(input.copy(text=first,focused=true),selected),
+                next,keyboardReady=false,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                listOf(input.copy(text=first,focused=true),selected),
+                next,keyboardReady=true,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.detailDecision(listOf(input,selected,
+                MorningReadPolicy.Node("Order bestätigen")),first,false).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.detailDecision(listOf(input,selected,
+                MorningReadPolicy.Node("Stückzahl",editable=true)),first,false).kind)
+    }
+
     @Test fun submitOnlyRecognizedSearchWithMatchingQueryAndNoResult() {
         val input=MorningReadPolicy.Node("Gold",editable=true,hint="Mit Namen, ISIN oder Symbol suchen",imeEnter=true)
         assertEquals(MorningReadPolicy.Kind.SUBMIT,MorningReadPolicy.discoverGold(listOf(input)).kind)
@@ -246,6 +433,15 @@ class MorningReadPolicyTest {
         assertEquals(4,MorningReadPolicy.detailDecision(landing,
             "DE000FG77MY4",true).index)
     }
+    @Test fun recentSearchLabelCanActivateItsSinglePurposeParent() {
+        val base=recentProductsMarketHome()
+        val wrapper=MorningReadPolicy.Node("",clickable=true,row=base[4].text)
+        val page=base.mapIndexed { i,n -> if(i==4)n.copy(clickable=false,parent=base.size) else n }+wrapper
+        val target="DE000FE6B3G9"
+        assertEquals(base.size,MorningReadPolicy.detailDecision(page,target,true).index)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.detailDecision(
+            page+MorningReadPolicy.Node("K",clickable=true,parent=base.size),target,true).kind)
+    }
     @Test fun recentMarketsSearchSurvivesVirtualizedListLabels() {
         val original=recentProductsMarketHome()
         val target="DE000FE6B3G9"
@@ -409,6 +605,333 @@ class MorningReadPolicyTest {
         assertEquals("RESULT_MISSING",MorningReadPolicy.decide(view,target).code)
         assertEquals(4,MorningReadPolicy.resultTapIndex(view,target))
     }
+    @Test fun passiveResearchHandoffOnlyWaitsOnStandaloneLauncherWithNoInput() {
+        val page=listOf(
+            MorningReadPolicy.Node("Märkte"),
+            MorningReadPolicy.Node("Hebelprodukte"),
+            MorningReadPolicy.Node("Top Ergebnisse"),
+            MorningReadPolicy.Node("Order platzieren",clickable=true,
+                row="Order platzieren"))
+        assertTrue(MorningReadPolicy.passiveGoldSearchRebuild(page))
+        // One actionable launcher plus a passive WebView duplicate remains
+        // an inert Gold-search rebuild, not a live order confirmation.
+        val duplicate=MorningReadPolicy.Node("Order platzieren",
+            row="Order platzieren")
+        assertTrue(MorningReadPolicy.passiveGoldSearchRebuild(page+duplicate))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+duplicate.copy(clickable=true)))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+duplicate.copy(row="Order platzieren\\nLimitpreis")))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+duplicate.copy(parent=3)))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+duplicate.copy(parent=0)+MorningReadPolicy.Node("Kauf",parent=4)))
+        // This classifies a transient view only; it never returns an Action
+        // containing a tap, input, order or product index.
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+MorningReadPolicy.Node("Gold",id="search-input",
+                editable=true,hint="Mit Namen, ISIN oder Symbol suchen")))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+MorningReadPolicy.Node("",containsInput=true)))
+        for(n in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Orderart"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Stückzahl"),
+            MorningReadPolicy.Node("Orderdetails"),
+            MorningReadPolicy.Node("Kursdaten"),
+            MorningReadPolicy.Node("Anmelden"),
+            MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("",sensitive=true),
+            MorningReadPolicy.Node("",row="Order bestätigen"),
+            MorningReadPolicy.Node("Order platzieren",clickable=true))) {
+            assertFalse("Protected node: $n",
+                MorningReadPolicy.passiveGoldSearchRebuild(page+n))
+        }
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page.filterNot { it.text in setOf("Märkte","Hebelprodukte","Top Ergebnisse") }))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page.mapIndexed { i,n -> if(i==3)n.copy(clickable=false) else n }))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page.mapIndexed { i,n -> if(i==3)n.copy(row="Order platzieren\\nK") else n }))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+MorningReadPolicy.Node("Suche",editable=true)))
+        val product=MorningReadPolicy.Node(
+            "Gold Turbo DE000SQ02JQ6",row="Gold Turbo DE000SQ02JQ6")
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            listOf(page[0],page[1],product,page[3].copy(parent=2))))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(
+            page+MorningReadPolicy.Node("K",parent=3)))
+        assertFalse(MorningReadPolicy.passiveGoldSearchRebuild(emptyList()))
+    }
+
+    @Test fun quarantinedGoldResearchRecoversOnlyIsolatedMarketsSearchNextToLauncher() {
+        val target="DE000SQ02JQ6"
+        val gold=MorningReadPolicy.Node("SG Gold Turbo Mini Call $target",
+            row="SG Gold Turbo Mini Call $target")
+        val launcher=MorningReadPolicy.Node("Order platzieren",clickable=true,
+            row="Order platzieren")
+        val markets=listOf(
+            MorningReadPolicy.Node("Märkte"),
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Top Ergebnisse"),gold,
+            MorningReadPolicy.Node("K",clickable=true),
+            MorningReadPolicy.Node("V",clickable=true),
+            launcher)
+        val search=MorningReadPolicy.Node("Suche",clickable=true,row="Suche")
+        val safe=markets+search
+        val action=MorningReadPolicy.localResearchDecision(
+            safe,target,keyboardReady=false,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,action.kind)
+        assertEquals("GOLD_GLOBAL_LAUNCHER_SEARCH",action.code)
+        assertEquals(safe.lastIndex,action.index)
+        assertEquals(MorningReadPolicy.Kind.WAIT,
+            MorningReadPolicy.localResearchDecision(
+                markets,target,keyboardReady=false,resultOpened=false).kind)
+        for((i,unsafe) in listOf(
+            safe+MorningReadPolicy.Node("Order bestätigen"),
+            safe+MorningReadPolicy.Node("Orderart"),
+            safe+MorningReadPolicy.Node("Limitpreis"),
+            safe+MorningReadPolicy.Node("Stückzahl"),
+            safe+MorningReadPolicy.Node("PIN",password=true),
+            safe+MorningReadPolicy.Node("",sensitive=true),
+            safe+MorningReadPolicy.Node("Kaufbetrag",editable=true),
+            safe+launcher,
+            safe.map { if(it==launcher)it.copy(clickable=false) else it },
+            safe.map { if(it==launcher)it.copy(row="Order platzieren\\nKauf") else it },
+            safe.map { if(it==launcher)it.copy(parent=3) else it },
+            safe.map { if(it==search)it.copy(parent=3) else it },
+            safe+MorningReadPolicy.Node("Suche",clickable=true),
+            safe.filterNot { it.text=="Hebelprodukte" },
+            safe.filterNot { it.text=="Top Ergebnisse" || it==gold },
+            safe.filterNot { it.text=="Märkte" || it.text=="Top Ergebnisse" },
+            safe+MorningReadPolicy.Node("Orderübersicht"),
+            safe.map { if(it==search)it.copy(row="Suche\\nKaufen") else it }
+        ).withIndex()) {
+            val decision=MorningReadPolicy.localResearchDecision(
+                unsafe,target,keyboardReady=false,resultOpened=false)
+            assertEquals("unsafe Gold launcher view $i",MorningReadPolicy.Kind.BLOCK,decision.kind)
+        }
+    }
+
+    @Test fun clearedFocusedBrokerSearchAcceptsFirstIsinAfterGoldResultsDisappear() {
+        val field=MorningReadPolicy.Node("",editable=true,focused=true,
+            hint="Mit Namen, ISIN oder Symbol suchen")
+        val recent=listOf(field,MorningReadPolicy.Node("Zuletzt"))
+        val action=MorningReadPolicy.localResearchDecision(recent,"DE000SQ02JQ6",true,false)
+        assertEquals(MorningReadPolicy.Kind.QUERY,action.kind)
+        assertEquals(0,action.index)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(recent,"DE000SQ02JQ6",false,false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(recent+MorningReadPolicy.Node("Limitpreis"),"DE000SQ02JQ6",true,false).kind)
+    }
+
+    @Test fun openedResearchOverviewWithNumericHeaderMaySeekExactIdentity() {
+        val target="DE000SQ02JQ6"
+        val view=listOf(MorningReadPolicy.Node("123456789 • Societe Generale OTC | R"),
+            MorningReadPolicy.Node("SG Gold Knock-Out Warrant Call BAR 3400 BP 3400 Bv 10"),
+            MorningReadPolicy.Node("Übersicht"), MorningReadPolicy.Node("Dokumente"),
+            MorningReadPolicy.Node("Kauf",clickable=true),MorningReadPolicy.Node("Verkauf",clickable=true),
+            MorningReadPolicy.Node("Order platzieren",clickable=true))
+        fun action(v:List<MorningReadPolicy.Node>,opened:Boolean)=
+            MorningReadPolicy.localResearchDecision(v,target,false,opened,seekOpenedSymbol=opened)
+        assertEquals(MorningReadPolicy.Kind.READ,action(view,true).kind)
+        assertNotEquals(MorningReadPolicy.Kind.READ,action(view,false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.READ,action(view+MorningReadPolicy.Node("DE000FB0CVV9"),true).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,action(view+MorningReadPolicy.Node("Order bestätigen"),true).kind)
+    }
+
+    @Test fun opticalFocusRequiresOneGoldWordAboveTheVerifiedPreview() {
+        fun label(t:String,y:Int)=GoldPreviewFocus.Label(t,24,y)
+        val gold=label("Gold",30)
+        val words=listOf(gold,label("Hebelprodukte",90),label("Gold",220))
+        val lines=listOf(label("Alle Ergebnisse in Hebelprodukte ›",130),label("Top Ergebnisse",180))
+        assertEquals(gold,GoldPreviewFocus.query(words,lines))
+        assertNull(GoldPreviewFocus.query(words.drop(1),lines))
+        assertNull(GoldPreviewFocus.query(words+label("Gold",42),lines))
+        assertNull(GoldPreviewFocus.query(words,lines.drop(1)))
+        assertFalse(MorningReadPolicy.opticalFocusAllowed(listOf(MorningReadPolicy.Node("Order bestätigen"))))
+    }
+
+    @Test fun hiddenKeyboardFindsGoldByScreenPositionDespiteToolbarLoupeAndTreeOrder() {
+        fun node(text:String,top:Int,clickable:Boolean=false)=MorningReadPolicy.Node(
+            text,clickable=clickable,bounds=SearchInputCluster.Box(10,top,160,top+18))
+        val screen=listOf(node("Suche",32,true),node("Hebelprodukte",140),
+            node("Alle Ergebnisse in Hebelprodukte",210),node("Top Ergebnisse",280),
+            node("Gold",330),node("Gold",90),node("Order platzieren",650,true))
+        fun decide(view:List<MorningReadPolicy.Node>)=
+            MorningReadPolicy.localResearchDecision(view,"DE000SQ02JQ6",false,false)
+        assertEquals(5,decide(screen).index)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,decide(screen).kind)
+        assertNotEquals(5,decide(screen+node("Gold",92)).index)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,decide(screen+node("Order bestätigen",420)).kind)
+    }
+
+    @Test fun visibleGoldSearchTextAboveLeveragePreviewMayReopenKeyboard() {
+        val target="DE000SQ02JQ6"
+        // Synthetic accessibility tree with top Gold search and four
+        // preview rows, including one excluded factor instrument.
+        val nodes=listOf(
+            MorningReadPolicy.Node("",row="Gold Hebelprodukte Top Ergebnisse DE000SQ02JQ6 DE000PU0D101"),
+            MorningReadPolicy.Node("Märkte",parent=0),
+            MorningReadPolicy.Node("",parent=0,row="Gold"),
+            MorningReadPolicy.Node("Gold",parent=2,row="Gold"),
+            MorningReadPolicy.Node("×",parent=2,clickable=true),
+            MorningReadPolicy.Node("Hebelprodukte",parent=0,selected=true),
+            MorningReadPolicy.Node("Alle Ergebnisse in Hebelprodukte",parent=0),
+            MorningReadPolicy.Node("Top Ergebnisse",parent=0),
+            MorningReadPolicy.Node("SG Gold Turbo Mini Call $target",
+                row="SG Gold Turbo Mini Call $target",parent=0),
+            MorningReadPolicy.Node(
+                "BNP GOLD (COMEX) DEC. 26 Faktor 15 Long R 1 | DE000PU0D101",
+                parent=0),
+            MorningReadPolicy.Node("Order platzieren",clickable=true,
+                row="Order platzieren",parent=0)
+        )
+        val a=MorningReadPolicy.localResearchDecision(
+            nodes,target,keyboardReady=false,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,a.kind)
+        assertEquals("GOLD_GLOBAL_LAUNCHER_SEARCH",a.code)
+        assertEquals(3,a.index)
+        assertNotEquals(9,a.index)
+        assertNotEquals(10,a.index)
+        val bareRoot = nodes.toMutableList().apply { this[0] = this[0].copy(row="") }
+        val visibleSearch = MorningReadPolicy.localResearchDecision(bareRoot,target,false,false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,visibleSearch.kind)
+        assertEquals(3,visibleSearch.index)
+        val plainPreview=nodes.dropLast(1)
+        val plainAction=MorningReadPolicy.localResearchDecision(plainPreview,target,false,false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,plainAction.kind)
+        assertEquals(3,plainAction.index)
+        val ambiguous=nodes.toMutableList().apply {
+            add(5,MorningReadPolicy.Node("Gold",parent=2,row="Gold"))
+        }
+        assertNotEquals(MorningReadPolicy.Kind.SEARCH,
+            MorningReadPolicy.localResearchDecision(ambiguous,target,false,false).kind)
+        val noGold=nodes.mapIndexed { i,n -> if(i==3)n.copy(text="",row="") else n }
+        assertNotEquals(MorningReadPolicy.Kind.SEARCH,
+            MorningReadPolicy.localResearchDecision(noGold,target,false,false).kind)
+        val noFull=nodes.filterNot { it.text=="Alle Ergebnisse in Hebelprodukte" }
+        assertNotEquals(MorningReadPolicy.Kind.SEARCH,
+            MorningReadPolicy.localResearchDecision(noFull,target,false,false).kind)
+        for(unsafe in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Orderart"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Stückzahl"),
+            MorningReadPolicy.Node("",editable=true,hint="Anzahl"),
+            MorningReadPolicy.Node("",password=true)
+        ))assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.localResearchDecision(
+                nodes+unsafe,target,keyboardReady=false,resultOpened=false).kind)
+    }
+
+    @Test fun virtualizedGoldSearchIsNeverAnOrderConfirmationJustBecauseOfLauncher() {
+        val target="DE000SQ02JQ6"
+        val gold=MorningReadPolicy.Node("SG Gold Turbo Mini Call $target",
+            row="SG Gold Turbo Mini Call $target")
+        val launcher=MorningReadPolicy.Node("Order platzieren",
+            clickable=true,row="Order platzieren")
+        val base=listOf(MorningReadPolicy.Node("Märkte"),
+            MorningReadPolicy.Node("Hebelprodukte"),
+            MorningReadPolicy.Node("Top Ergebnisse"), gold, launcher)
+        // Samsung may drop either the header, bottom Markets label, or
+        // product row while recreating the same, owner-started Gold search.
+        for(visible in listOf(base,
+                base.filterNot { it.text=="Top Ergebnisse" },
+                base.filterNot { it.text=="Märkte" },
+                base.filterNot { it==gold })) {
+            val action=MorningReadPolicy.localResearchDecision(
+                visible,target,keyboardReady=false,resultOpened=false)
+            assertEquals(MorningReadPolicy.Kind.WAIT,action.kind)
+            assertEquals("GOLD_SEARCH_REBUILDING",action.code)
+        }
+        val exact=MorningReadPolicy.Node(
+            "Mit Namen, ISIN oder Symbol suchen",clickable=false)
+        val noInput=base.filterNot { it==gold }
+        val search=MorningReadPolicy.localResearchDecision(
+            noInput+exact,target,keyboardReady=false,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,search.kind)
+        assertEquals("GOLD_GLOBAL_LAUNCHER_SEARCH",search.code)
+        assertEquals(noInput.size,search.index)
+        // Neither a launcher nor a generic Markets header authorizes
+        // treating an order screen as a search in the absence of Gold proof.
+        for(unsafe in listOf(
+            base.filterNot { it.text=="Top Ergebnisse" || it==gold },
+            base.filterNot { it.text=="Hebelprodukte" },
+            base+MorningReadPolicy.Node("Orderdetails"),
+            base+MorningReadPolicy.Node("Order bestätigen"),
+            base+MorningReadPolicy.Node("Stückzahl"),
+            base+MorningReadPolicy.Node("Limitpreis"),
+            base+MorningReadPolicy.Node("",editable=true,hint="Anzahl"),
+            base+MorningReadPolicy.Node("",password=true),
+            base+launcher)) {
+            val d=MorningReadPolicy.localResearchDecision(
+                unsafe,target,keyboardReady=false,resultOpened=false)
+            assertEquals("Unsafe research context: $unsafe",
+                MorningReadPolicy.Kind.BLOCK,d.kind)
+        }
+    }
+
+    private fun goldUnsafeDiagnosticCase(index:Int) {
+        val target="DE000SQ02JQ6"
+        val gold=MorningReadPolicy.Node("SG Gold Turbo Mini Call $target",
+            row="SG Gold Turbo Mini Call $target")
+        val launcher=MorningReadPolicy.Node("Order platzieren",clickable=true,
+            row="Order platzieren")
+        val markets=listOf(
+            MorningReadPolicy.Node("Märkte"),
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Top Ergebnisse"),gold,
+            MorningReadPolicy.Node("K",clickable=true),
+            MorningReadPolicy.Node("V",clickable=true),
+            launcher)
+        val search=MorningReadPolicy.Node("Suche",clickable=true,row="Suche")
+        val safe=markets+search
+        val unsafe=listOf(
+            safe+MorningReadPolicy.Node("Order bestätigen"),
+            safe+MorningReadPolicy.Node("Orderart"),
+            safe+MorningReadPolicy.Node("Limitpreis"),
+            safe+MorningReadPolicy.Node("Stückzahl"),
+            safe+MorningReadPolicy.Node("PIN",password=true),
+            safe+MorningReadPolicy.Node("",sensitive=true),
+            safe+MorningReadPolicy.Node("Kaufbetrag",editable=true),
+            safe+launcher,
+            safe.map { if(it==launcher)it.copy(clickable=false) else it },
+            safe.map { if(it==launcher)it.copy(row="Order platzieren\\nKauf") else it },
+            safe.map { if(it==launcher)it.copy(parent=3) else it },
+            safe.map { if(it==search)it.copy(parent=3) else it },
+            safe+MorningReadPolicy.Node("Suche",clickable=true),
+            safe.filterNot { it.text=="Hebelprodukte" },
+            safe.filterNot { it.text=="Top Ergebnisse" || it==gold },
+            safe.filterNot { it.text=="Märkte" || it.text=="Top Ergebnisse" },
+            safe+MorningReadPolicy.Node("Orderübersicht"),
+            safe.map { if(it==search)it.copy(row="Suche\\nKaufen") else it }
+        )
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.localResearchDecision(
+                unsafe[index],target,keyboardReady=false,resultOpened=false).kind)
+    }
+    @Test fun goldUnsafeDiagnosticCase00() = goldUnsafeDiagnosticCase(0)
+    @Test fun goldUnsafeDiagnosticCase01() = goldUnsafeDiagnosticCase(1)
+    @Test fun goldUnsafeDiagnosticCase02() = goldUnsafeDiagnosticCase(2)
+    @Test fun goldUnsafeDiagnosticCase03() = goldUnsafeDiagnosticCase(3)
+    @Test fun goldUnsafeDiagnosticCase04() = goldUnsafeDiagnosticCase(4)
+    @Test fun goldUnsafeDiagnosticCase05() = goldUnsafeDiagnosticCase(5)
+    @Test fun goldUnsafeDiagnosticCase06() = goldUnsafeDiagnosticCase(6)
+    @Test fun goldUnsafeDiagnosticCase07() = goldUnsafeDiagnosticCase(7)
+    @Test fun goldUnsafeDiagnosticCase08() = goldUnsafeDiagnosticCase(8)
+    @Test fun goldUnsafeDiagnosticCase09() = goldUnsafeDiagnosticCase(9)
+    @Test fun goldUnsafeDiagnosticCase10() = goldUnsafeDiagnosticCase(10)
+    @Test fun goldUnsafeDiagnosticCase11() = goldUnsafeDiagnosticCase(11)
+    @Test fun goldUnsafeDiagnosticCase12() = goldUnsafeDiagnosticCase(12)
+    @Test fun goldUnsafeDiagnosticCase13() = goldUnsafeDiagnosticCase(13)
+    @Test fun goldUnsafeDiagnosticCase14() = goldUnsafeDiagnosticCase(14)
+    @Test fun goldUnsafeDiagnosticCase15() = goldUnsafeDiagnosticCase(15)
+    @Test fun goldUnsafeDiagnosticCase16() = goldUnsafeDiagnosticCase(16)
+    @Test fun goldUnsafeDiagnosticCase17() = goldUnsafeDiagnosticCase(17)
+
     @Test fun isolatedGlobalOrderLauncherCannotBlockSafeResultTitle() {
         val target="DE000SQ02JQ6"
         val original=samsungSearchResult()
@@ -420,6 +943,38 @@ class MorningReadPolicyTest {
         // launcher or the K/V controls, may be the gesture target.
         assertEquals(4,MorningReadPolicy.resultTapIndex(view,target))
         assertEquals(4,MorningReadPolicy.resultTapIndex(original,target))
+    }
+
+    @Test fun typedIsinStillOpensOnlyProductTitleBesidePassiveOrderCopy() {
+        val target="DE000SQ02JQ6"
+        val titleScreen=samsungSearchResult()
+        val realLauncher=MorningReadPolicy.Node("Order platzieren",clickable=true)
+        val passive=MorningReadPolicy.Node("Order platzieren",clickable=false)
+        val withDuplicate=titleScreen+realLauncher+passive
+        // This ISIN is already typed. The existing strict result-title
+        // selector must still work; only index 4 (the isolated product name)
+        // may be tapped, NEVER the launcher or K/V buttons.
+        assertEquals(4,MorningReadPolicy.resultTapIndex(withDuplicate,target))
+        assertEquals(MorningReadPolicy.LauncherIssue.NONE,
+            MorningReadPolicy.launcherSearchIssue(withDuplicate))
+        // Two actionable order buttons are a different, unsafe page.
+        assertNull(MorningReadPolicy.resultTapIndex(
+            titleScreen+realLauncher+realLauncher,target))
+        assertEquals(MorningReadPolicy.LauncherIssue.MARKER_COUNT,
+            MorningReadPolicy.launcherSearchIssue(
+                titleScreen+realLauncher+realLauncher))
+        for(unsafe in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Orderart"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Stückzahl"),
+            MorningReadPolicy.Node("",password=true),
+            MorningReadPolicy.Node("",editable=true,id="order_quantity"),
+            passive.copy(row="Order platzieren\\nKauf"),
+            realLauncher.copy(parent=3))) {
+            assertNull("Must not tap title on unsafe page: $unsafe",
+                MorningReadPolicy.resultTapIndex(withDuplicate+unsafe,target))
+        }
     }
 
     @Test fun orderFormAndAmbiguousLauncherNeverAuthorizeResultTap() {
@@ -557,6 +1112,638 @@ class MorningReadPolicyTest {
         assertNull(MorningReadPolicy.listReturnScrollTarget(nodes+MorningReadPolicy.Node("Order bestätigen"),setOf(1),captured))
         assertNull(MorningReadPolicy.listReturnScrollTarget(nodes+MorningReadPolicy.Node("",password=true),setOf(1),captured))
         assertNull(MorningReadPolicy.listReturnScrollTarget(listOf(MorningReadPolicy.Node("Märkte"),nodes[1],nodes[2]),setOf(1),captured))
+    }
+
+
+    @Test fun quarantinedNineOfTenCanOnlyScrollBackwardTowardLegacyGoldSearch() {
+        val local=setOf("DE000FB0CVV9","DE000SQ02JQ6","DE000FG8NHQ3",
+            "DE000FG0SGZ2","DE000FD0S0G4","DE000FE2JJ20","DE000FG77MY4",
+            "DE000FG8K0P8","DE000PJ8APE4")
+        assertEquals(9,local.size)
+        assertTrue(local.all(SeriesEvidence::validIsin))
+        val title="SG Gold Turbo BEST Open-End Put BAR 4089.34 BP 4089.34 Bv 10 | DE000FB0CVV9"
+        val view=listOf(
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("",row=title),
+            MorningReadPolicy.Node(title,parent=1))
+        assertEquals(1,MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+            view,setOf(1),local))
+        // The real 10/10 broker list verifier remains unchanged.
+        assertNull(MorningReadPolicy.listReturnScrollTarget(view,setOf(1),local))
+        assertNull(MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+            view,setOf(0),local))
+        assertNull(MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+            view,setOf(1),local-"DE000FB0CVV9"))
+        assertNull(MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+            view+MorningReadPolicy.Node("Gold",editable=true,hint="Suche"),
+            setOf(1),local))
+        for(bad in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Orderart"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Stückzahl"),
+            MorningReadPolicy.Node("",password=true),
+            MorningReadPolicy.Node("",sensitive=true),
+            MorningReadPolicy.Node("Betrag",editable=true))) {
+            assertNull(MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+                view+bad,setOf(1),local))
+        }
+    }
+
+    @Test fun quarantinedGoldReturnScrollOnlyIgnoresOneIndependentOrderLauncher() {
+        val title="SG Gold Turbo BEST Open-End Put BAR 4089.34 BP 4089.34 Bv 10 | DE000FB0CVV9"
+        val local=setOf("DE000FB0CVV9","DE000SQ02JQ6")
+        val base=listOf(
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("",row=title),
+            MorningReadPolicy.Node(title,parent=1))
+        val launcher=MorningReadPolicy.Node("Order platzieren",clickable=true,
+            row="Order platzieren")
+        assertEquals(1,MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+            base+launcher,setOf(1),local))
+        // The one actionable Markets launcher may have a purely passive
+        // duplicate in the WebView tree. This is a SCROLL, never an order tap.
+        val realRoot=MorningReadPolicy.Node("",row="$title\nOrder platzieren")
+        val rooted=listOf(realRoot,base[0].copy(parent=0),base[1].copy(parent=0),
+            base[2].copy(parent=2),launcher.copy(parent=0))
+        assertEquals(2,MorningReadPolicy.quarantinedGoldReturnScrollTarget(rooted,setOf(2),local))
+        val passive=launcher.copy(clickable=false)
+        assertEquals(1,MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+            base+launcher+passive,setOf(1),local))
+        val normalNav=base+launcher+passive+
+            MorningReadPolicy.Node("Portfolio")+
+            MorningReadPolicy.Node("",row="Märkte\nFavoriten\nPortfolio\nInbox")
+        assertEquals(1,MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+            normalNav,setOf(1),local))
+        for(privateExtra in listOf("Mein Portfolio","Portfolio 123 CHF",
+                "Depotwert","Kontostand","Order bestätigen")) {
+            assertNull("Forbidden: $privateExtra",
+                MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+                    normalNav+MorningReadPolicy.Node(privateExtra),setOf(1),local))
+        }
+        val unsafe=listOf(
+            base+launcher+launcher,
+            base+launcher.copy(text="Order bestätigen"),
+            base+launcher.copy(row="Order platzieren\\nKauf"),
+            base+launcher.copy(clickable=false),
+            base+launcher.copy(parent=1),
+            base+launcher+passive.copy(row="Order platzieren\\nKauf"),
+            base+launcher+passive.copy(parent=1),
+            base+launcher+MorningReadPolicy.Node("Limitpreis"),
+            base+launcher+MorningReadPolicy.Node("Stückzahl",editable=true))
+        for(v in unsafe)
+            assertNull(MorningReadPolicy.quarantinedGoldReturnScrollTarget(
+                v,setOf(1),local))
+    }
+
+    private fun screenshotGoldTopResults():List<MorningReadPolicy.Node> {
+        val title="SG Gold Turbo Unlimited Mini Call BAR 2166 BP 2135.51 Bv 10 | DE000SQ02JQ6"
+        return listOf(
+            MorningReadPolicy.Node("Gold",id="search-input",editable=true),
+            MorningReadPolicy.Node("Hebelprodukte",selected=true,clickable=true),
+            MorningReadPolicy.Node("Alle Ergebnisse in Hebelprodukte",clickable=true),
+            MorningReadPolicy.Node("Top Ergebnisse"),
+            MorningReadPolicy.Node(title,row=title),
+            MorningReadPolicy.Node("K",clickable=true),
+            MorningReadPolicy.Node("V",clickable=true))
+    }
+
+    @Test fun ownerGoldListCaptureCanRefocusOnlyItsSameVerifiedSearchInput() {
+        fun valid(n:Int):String {
+            val prefix="DE000ZX"+n.toString().padStart(4,'0')
+            return ('0'..'9').map { prefix+it }
+                .single { SeriesEvidence.validIsin(it) }
+        }
+        val captured=(1..10).map(::valid).toSet()
+        val field=MorningReadPolicy.Node("Gold",id="search-input",editable=true,
+            focused=false,clickAction=true)
+        val verified=listOf(field,MorningReadPolicy.Node("Hebelprodukte",selected=true))
+        assertEquals(0,MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            verified,captured))
+        // Samsung can omit the selected attribute after scrolling to header,
+        // but the original Gold Top Results section still establishes context.
+        assertEquals(0,MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            listOf(field,MorningReadPolicy.Node("Hebelprodukte"),
+                MorningReadPolicy.Node("Top Ergebnisse")),captured))
+        // Previous failure: the device sees a nonempty valid subset while
+        // the server independently rejects the tenth row. FOCUS is allowed,
+        // but this never validates or imports any of these local candidates.
+        assertEquals(0,MorningReadPolicy.postCaptureGoldSearchFocusIndex(verified,
+            captured.take(9).toSet()))
+        assertEquals(0,MorningReadPolicy.postCaptureGoldSearchFocusIndex(verified,
+            captured.take(1).toSet()))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(verified,
+            emptySet()))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(verified,
+            captured.drop(1).toSet()+"INVALID"))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            listOf(field),captured))
+        // This is an ACTIVATE-only operation on the already captured list:
+        // Samsung may omit tab selected-state when the search header returns.
+        assertEquals(0,MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            listOf(field,MorningReadPolicy.Node("Hebelprodukte")),captured))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            verified.mapIndexed { i,n -> if(i==0)n.copy(text="DE000ZX000001") else n },captured))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            verified.mapIndexed { i,n -> if(i==0)n.copy(id="",hint="",description="") else n },captured))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            verified+field.copy(text=""),captured))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            verified+MorningReadPolicy.Node("Passwort",password=true),captured))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            verified+MorningReadPolicy.Node("Stückzahl",editable=true),captured))
+        assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
+            verified+MorningReadPolicy.Node("Order bestätigen"),captured))
+    }
+
+    @Test fun quarantinedGoldSearchIgnoresDuplicateGlobalOrderLabelButNotOrderForms() {
+        val target="DE000FD0S0G4"
+        val field=MorningReadPolicy.Node("Gold",id="search-input",
+            editable=true,focused=false,hint="Mit Namen, ISIN oder Symbol suchen")
+        val preview=listOf(
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Top Ergebnisse"))
+        val launcher=MorningReadPolicy.Node("Order platzieren",clickable=true)
+        val duplicate=MorningReadPolicy.Node("Order platzieren",clickable=false)
+        val page=listOf(field)+preview+launcher+duplicate
+        val withNav=page+MorningReadPolicy.Node("Portfolio")+
+            MorningReadPolicy.Node("",row="Märkte\nFavoriten\nPortfolio\nInbox")
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.localResearchDecision(withNav,target,
+                keyboardReady=false,resultOpened=false).kind)
+        for(privateExtra in listOf("Mein Portfolio","Portfolio 123 CHF",
+                "Depotwert","Kontostand","Order bestätigen")) {
+            assertEquals("Forbidden: $privateExtra",MorningReadPolicy.Kind.BLOCK,
+                MorningReadPolicy.localResearchDecision(
+                    withNav+MorningReadPolicy.Node(privateExtra),
+                    target,keyboardReady=false,resultOpened=false).kind)
+        }
+        val focus=MorningReadPolicy.localResearchDecision(page,target,
+            keyboardReady=false,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.FOCUS,focus.kind)
+        assertEquals(0,focus.index)
+        // Native search recovery may have already supplied the same safe FOCUS.
+        val query=MorningReadPolicy.localResearchDecision(
+            listOf(field.copy(focused=true))+preview+launcher+duplicate,
+            target,keyboardReady=true,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.QUERY,query.kind)
+        assertEquals(0,query.index)
+        // Without the real search EditText a rebuilding Gold preview can
+        // only WAIT. No launcher, result row or synthetic field is clicked.
+        val passive=MorningReadPolicy.localResearchDecision(
+            preview+launcher+duplicate,target,keyboardReady=false,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.WAIT,passive.kind)
+        assertEquals("GOLD_SEARCH_REBUILDING",passive.code)
+        // Fail closed on every real order field or ambiguous extra input.
+        for(unsafe in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Stückzahl"),
+            MorningReadPolicy.Node("Orderart"),
+            MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("Konto",sensitive=true),
+            MorningReadPolicy.Node("",editable=true,hint="Limit"))) {
+            assertEquals("Must BLOCK $unsafe",MorningReadPolicy.Kind.BLOCK,
+                MorningReadPolicy.localResearchDecision(page+unsafe,target,
+                    keyboardReady=true,resultOpened=false).kind)
+        }
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                listOf(field.copy(id="",hint=""))+preview+launcher+duplicate,
+                target,keyboardReady=true,resultOpened=false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                listOf(field)+preview.filterNot { it.text=="Hebelprodukte" }+
+                    launcher+duplicate,target,keyboardReady=true,
+                resultOpened=false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                listOf(field)+preview+
+                    launcher.copy(parent=0)+duplicate,
+                target,keyboardReady=true,resultOpened=false).kind)
+    }
+
+    @Test fun nestedDuplicateSearchEditTextsAreOneSafeGoldSearchNotAnOrder() {
+        val target="DE000FD0S0G4"
+        val outer=MorningReadPolicy.Node("Gold",id="search-input",
+            editable=true,hint="Mit Namen, ISIN oder Symbol suchen")
+        val inner=outer.copy(parent=0,focused=false)
+        val preview=listOf(
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Top Ergebnisse"),
+            MorningReadPolicy.Node("Order platzieren",clickable=true,
+                row="Order platzieren"))
+        val nested=listOf(outer,inner)+preview
+        val focus=MorningReadPolicy.localResearchDecision(
+            nested,target,keyboardReady=false,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.FOCUS,focus.kind)
+        assertEquals(1,focus.index)
+        val query=MorningReadPolicy.localResearchDecision(
+            nested.mapIndexed { i,n -> if(i==1)n.copy(focused=true) else n },
+            target,keyboardReady=true,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.QUERY,query.kind)
+        assertEquals(1,query.index)
+        // Sibling search nodes are never interchangeable or guessed.
+        val siblings=listOf(outer,inner.copy(parent=-1))+preview
+        val wait=MorningReadPolicy.localResearchDecision(
+            siblings,target,keyboardReady=false,resultOpened=false)
+        assertEquals(MorningReadPolicy.Kind.WAIT,wait.kind)
+        assertEquals("GOLD_SEARCH_REBUILDING",wait.code)
+        // Neither quantity inputs nor real confirmation pages are ignored.
+        for(unsafe in listOf(
+            MorningReadPolicy.Node("",editable=true,hint="Betrag"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("",password=true)
+        )){
+            assertEquals(MorningReadPolicy.Kind.BLOCK,
+                MorningReadPolicy.localResearchDecision(
+                    nested+unsafe,target,keyboardReady=false,resultOpened=false).kind)
+        }
+    }
+
+    @Test fun nineRowResearchOnSamsungReusesTheAlreadyWorkingGoldField() {
+        val target="DE000FD0S0G4"
+        val search=MorningReadPolicy.Node("Gold",id="bob:search_input",
+            editable=true,enabled=true,focused=false,clickAction=true)
+        val page=listOf(search,
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Top Ergebnisse"),
+            MorningReadPolicy.Node("K",clickable=true),
+            MorningReadPolicy.Node("V",clickable=true))
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.localResearchDecision(page,target,
+                keyboardReady=false,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                page.mapIndexed { i,n -> if(i==0)n.copy(focused=true) else n },
+                target,keyboardReady=true,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.localResearchDecision(page+
+                MorningReadPolicy.Node("Order bestätigen"),target,
+                keyboardReady=true,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.localResearchDecision(page+
+                MorningReadPolicy.Node("PIN",editable=true,password=true),target,
+                keyboardReady=true,resultOpened=false).kind)
+    }
+
+    @Test fun headerOnlyAfterScrollingBackAllowsOnlyExactGoldSearchField() {
+        val target="DE000FD0S0G4"
+        val field=MorningReadPolicy.Node("Gold",id="search-input",
+            editable=true,focused=false,hint="Mit Namen, ISIN oder Symbol suchen")
+        val header=listOf(field,
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Top Ergebnisse"))
+        // No currently visible product rows. They were safely captured
+        // before Bob scrolled to the search header while OCR was pending.
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.localResearchDecision(header,target,
+                keyboardReady=false,resultOpened=false).kind)
+        assertEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                header.mapIndexed { i,n -> if(i==0)n.copy(focused=true) else n },
+                target,keyboardReady=true,resultOpened=false).kind)
+        val withLauncher=header+MorningReadPolicy.Node("Order platzieren",
+            clickable=true,clickAction=true)
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.localResearchDecision(withLauncher,target,
+                keyboardReady=false,resultOpened=false).kind)
+        for(bad in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("Stückzahl",editable=true),
+            MorningReadPolicy.Node("",sensitive=true))) {
+            assertEquals(MorningReadPolicy.Kind.BLOCK,
+                MorningReadPolicy.localResearchDecision(header+bad,target).kind)
+        }
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                header.mapIndexed { i,n -> if(i==0)n.copy(id="",hint="") else n },
+                target,keyboardReady=true,resultOpened=false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(header.filterNot {
+                it.text=="Hebelprodukte"
+            },target,keyboardReady=true,resultOpened=false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(header.filterNot {
+                it.text=="Top Ergebnisse"
+            }.mapIndexed { i,n ->
+                if(i==1)n.copy(selected=false) else n
+            },target,keyboardReady=true,resultOpened=false).kind)
+    }
+
+    @Test fun quarantinedResearchCanFocusGoldOnVerifiedPreviewOnly() {
+        val preview=screenshotGoldTopResults()
+        val target="DE000FD0S0G4"
+        assertEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.localResearchDecision(preview,target,
+                keyboardReady=false,resultOpened=false).kind)
+        val focused=preview.mapIndexed { i,n ->
+            if(i==0)n.copy(focused=true) else n
+        }
+        assertEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(focused,target,
+                keyboardReady=true,resultOpened=false).kind)
+        val untrusted=preview+MorningReadPolicy.Node("Order bestätigen")
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.localResearchDecision(untrusted,target).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,
+            MorningReadPolicy.localResearchDecision(preview+
+                MorningReadPolicy.Node("Stückzahl",editable=true),target).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(
+                preview.mapIndexed { i,n ->
+                    if(i==0)n.copy(id="invalid-input",hint="") else n
+                },target).kind)
+        val generic=listOf(
+            MorningReadPolicy.Node("Strukturierte Produkte"),
+            MorningReadPolicy.Node("Hebelprodukte"),
+            MorningReadPolicy.Node("Turbos"),
+            MorningReadPolicy.Node("279.325 von 279.325 turbos verfügbar"))
+        assertNotEquals(MorningReadPolicy.Kind.FOCUS,
+            MorningReadPolicy.localResearchDecision(generic,target).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(generic,target).kind)
+    }
+
+    @Test fun goldPreviewIsReadDirectlyInsteadOfOpeningGenericTurbos() {
+        val preview=screenshotGoldTopResults()
+        // This exact Gold > Hebelprodukte > Top Ergebnisse context is
+        // sufficient to enter the existing read-only capture/scroll path.
+        // It does NOT certify ten rows or permit trading.
+        assertTrue(MorningReadPolicy.preferGoldPreviewRead(preview))
+        assertEquals(MorningReadPolicy.Kind.COLLECT,
+            MorningReadPolicy.captureGoldList(preview,false).kind)
+        val catalogue=listOf(
+            MorningReadPolicy.Node("Strukturierte Produkte"),
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Turbos"),
+            MorningReadPolicy.Node("279.325 von 279.325 turbos verfügbar"),
+            MorningReadPolicy.Node("BNP GOLD Unlimited Short DE000BY2C3U0"))
+        assertFalse(MorningReadPolicy.preferGoldPreviewRead(catalogue))
+        for(unsafe in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("",password=true),
+            MorningReadPolicy.Node("",sensitive=true),
+            MorningReadPolicy.Node("Stückzahl",editable=true))) {
+            assertFalse(MorningReadPolicy.preferGoldPreviewRead(preview+unsafe))
+        }
+        assertFalse(MorningReadPolicy.preferGoldPreviewRead(
+            preview.filterNot { it.text=="Top Ergebnisse" }))
+        assertFalse(MorningReadPolicy.preferGoldPreviewRead(
+            preview.mapIndexed { i,n ->
+                if(i==0) n.copy(text="Silber") else n
+            }))
+    }
+
+    @Test fun goldSearchOpensOnlyIsolatedFullLeverageResultsLink() {
+        val view=screenshotGoldTopResults()
+        assertEquals(2,MorningReadPolicy.fullGoldResultsLink(view))
+        assertEquals(2,MorningReadPolicy.fullGoldResultsLink(
+            view.mapIndexed { i,n -> if(i==2)n.copy(row="Alle Ergebnisse in Hebelprodukte ›") else n }))
+        val full=view.filterIndexed { index, _ -> index!=2 && index!=3 }
+        assertTrue(MorningReadPolicy.fullGoldResultsView(full))
+        assertTrue(MorningReadPolicy.fullGoldResultsView(full.filterNot { it.editable }))
+        assertFalse(MorningReadPolicy.fullGoldResultsView(view))
+        // Some Samsung WebViews replace the tab with a non-clickable
+        // full-catalog heading, after the isolated link opens.
+        val heading=full.filterNot { it.text=="Hebelprodukte" }+
+            MorningReadPolicy.Node("Alle Ergebnisse in Hebelprodukte")
+        assertTrue(MorningReadPolicy.fullGoldResultsView(heading))
+        assertEquals(MorningReadPolicy.Kind.COLLECT,
+            MorningReadPolicy.captureGoldList(heading,true,fullPage=true).kind)
+        assertEquals(MorningReadPolicy.Kind.COLLECT,
+            MorningReadPolicy.captureGoldList(full,true).kind)
+    }
+
+    @Test fun samsungTextChevronReusesSameSafeLinkTapWithoutClickFlag() {
+        val base=screenshotGoldTopResults()
+        val textOnly=base.mapIndexed { i,n ->
+            if(i==2) n.copy(clickable=false,row="Alle Ergebnisse in Hebelprodukte ›")
+            else n
+        }
+        assertTrue(MorningReadPolicy.fullGoldResultsLinkVisible(textOnly))
+        assertEquals(2,MorningReadPolicy.fullGoldResultsLink(textOnly))
+        // Existing semantic gesture also supports an exact clickable wrapper
+        // whose child owns the text and the chevron.
+        val wrapper=base.mapIndexed { i,n -> if(i==2)
+            n.copy(text="",row="Alle Ergebnisse in Hebelprodukte ›",
+                clickable=true,clickAction=true)
+            else n
+        } + MorningReadPolicy.Node("Alle Ergebnisse in Hebelprodukte",parent=2)
+        assertEquals(2,MorningReadPolicy.fullGoldResultsLink(wrapper))
+        val noGestureProof=base.mapIndexed { i,n -> if(i==2)
+            n.copy(clickable=false,clickAction=false)
+            else n
+        }
+        assertTrue(MorningReadPolicy.fullGoldResultsLinkVisible(noGestureProof))
+        // The real Samsung screen draws the arrow separately from the text.
+        // Exact standalone text is already a valid measured gesture target.
+        assertEquals(2,MorningReadPolicy.fullGoldResultsLink(noGestureProof))
+        // No click metadata alone never permits a wrapper containing K/V.
+        assertNull(MorningReadPolicy.fullGoldResultsLink(
+            noGestureProof.mapIndexed { i,n -> if(i==2)
+                n.copy(row="Alle Ergebnisse in Hebelprodukte\\nK\\nV") else n
+            }))
+        assertNull(MorningReadPolicy.fullGoldResultsLink(
+            noGestureProof.mapIndexed { i,n -> if(i==2)
+                n.copy(text="Alle Ergebnisse in Hebelprodukte Kauf") else n
+            }))
+        assertFalse(MorningReadPolicy.fullGoldResultsLinkVisible(
+            base.filterNot { it.text=="Top Ergebnisse" }))
+    }
+
+    @Test fun exactGlobalOrderLauncherNeverBlocksIsolatedReadOnlyListLink() {
+        val base=screenshotGoldTopResults()
+        val launcher=MorningReadPolicy.Node("Order platzieren",clickable=true,
+            row="Order platzieren")
+        val safe=base+launcher
+        assertEquals(2,MorningReadPolicy.fullGoldResultsLink(safe))
+        for(unsafe in listOf("Order bestätigen","Orderart","Limitpreis",
+                "Stückzahl","Passwort","Anmelden")) {
+            assertNull(MorningReadPolicy.fullGoldResultsLink(safe+
+                MorningReadPolicy.Node(unsafe)))
+        }
+        assertNull(MorningReadPolicy.fullGoldResultsLink(safe+launcher))
+        assertNull(MorningReadPolicy.fullGoldResultsLink(
+            safe.mapIndexed { i,n -> if(i==2)n.copy(parent=7) else n }))
+        assertNull(MorningReadPolicy.fullGoldResultsLink(
+            safe.mapIndexed { i,n -> if(i==7)n.copy(parent=2) else n }))
+        assertNull(MorningReadPolicy.fullGoldResultsLink(
+            safe.mapIndexed { i,n -> if(i==7)n.copy(row="Order platzieren\\nK") else n }))
+    }
+
+    @Test fun fullListLinkNeverSelectsTradingCardOrUnverifiedScreen() {
+        val base=screenshotGoldTopResults()
+        val changes=listOf(
+            base+base[2],
+            base.mapIndexed { i,n -> if(i==2)n.copy(clickable=false,
+                text="",row="Alle Ergebnisse in Hebelprodukte") else n },
+            base.mapIndexed { i,n -> if(i==2)n.copy(row="Alle Ergebnisse in Hebelprodukte\\nK\\nV") else n },
+            base.mapIndexed { i,n -> if(i==2)n.copy(text="SG Gold Turbo Unlimited Mini Call",row="Alle Ergebnisse in Hebelprodukte") else n },
+            base.mapIndexed { i,n -> if(i==0)n.copy(text="Silber") else n },
+            base.mapIndexed { i,n -> if(i==0)n.copy(hint="",id="invalid-input") else n },
+            base.mapIndexed { i,n -> if(i==1)n.copy(text="Zertifikate") else n },
+            base.mapIndexed { i,n -> if(i==3)n.copy(text="Andere Ergebnisse") else n },
+            base+MorningReadPolicy.Node("Order bestätigen"),
+            base+MorningReadPolicy.Node("",password=true),
+            base+MorningReadPolicy.Node("",sensitive=true),
+            base+MorningReadPolicy.Node("",editable=true,id="order-quantity"),
+            base.mapIndexed { i,n -> if(i==2)n.copy(text="Alle Ergebnisse in Hebelprodukte Kauf") else n }
+        )
+        for ((i,nodes) in changes.withIndex())
+            assertNull("Unsafe full-results link case $i",
+                MorningReadPolicy.fullGoldResultsLink(nodes))
+    }
+
+    @Test fun screenshot278459UnfilteredTurbosNeverBecomesGoldListOrSearchRetry() {
+        // Samsung screenshot 19.11, 20:23 CH: the large global count is
+        // NOT a Gold filter, even though visible BNP rows highlight GOLD.
+        val catalog=listOf(
+            MorningReadPolicy.Node("Strukturierte Produkte"),
+            MorningReadPolicy.Node("Hebelprodukte",selected=true),
+            MorningReadPolicy.Node("Zertifikate"),
+            MorningReadPolicy.Node("Turbos"),
+            MorningReadPolicy.Node("278.459 von 278.459 turbos verfügbar"),
+            MorningReadPolicy.Node("BNP GOLD Unlimited Short SL DE000BY2C3U0"))
+        assertTrue(MorningReadPolicy.genericTurboDirectory(catalog))
+        assertFalse(MorningReadPolicy.fullGoldResultsView(catalog))
+        assertEquals(MorningReadPolicy.GenericTurboRecovery.RETURN_ONCE,
+            MorningReadPolicy.genericTurboRecovery(catalog,true,false))
+        // If Bob starts while DEGIRO is already parked here, the same one
+        // guarded BACK is permitted. It is NOT a trade or search result.
+        assertEquals(MorningReadPolicy.GenericTurboRecovery.RETURN_FROM_START,
+            MorningReadPolicy.genericTurboRecovery(catalog,false,false))
+        assertEquals(MorningReadPolicy.GenericTurboRecovery.RETURN_STUCK,
+            MorningReadPolicy.genericTurboRecovery(catalog,true,true))
+        assertEquals(MorningReadPolicy.GenericTurboRecovery.RETURN_STUCK,
+            MorningReadPolicy.genericTurboRecovery(catalog,false,true))
+        for(protected in listOf(
+            MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Stückzahl",editable=true),
+            MorningReadPolicy.Node("",password=true),
+            MorningReadPolicy.Node("Gold",editable=true,hint="Suche"),
+            MorningReadPolicy.Node("",sensitive=true))) {
+            assertEquals(MorningReadPolicy.GenericTurboRecovery.NOT_GENERIC,
+                MorningReadPolicy.genericTurboRecovery(catalog+protected,true,false))
+        }
+        assertEquals(MorningReadPolicy.GenericTurboRecovery.NOT_GENERIC,
+            MorningReadPolicy.genericTurboRecovery(
+                catalog.filterNot { it.text=="Turbos" },true,false))
+        assertEquals(MorningReadPolicy.GenericTurboRecovery.NOT_GENERIC,
+            MorningReadPolicy.genericTurboRecovery(
+                screenshotGoldTopResults(),true,false))
+    }
+
+    @Test fun genericTurbosDirectoryIsNeverAGoldProductList() {
+        val generic=listOf(
+            MorningReadPolicy.Node("Strukturierte Produkte",selected=true),
+            MorningReadPolicy.Node("Hebelprodukte"),
+            MorningReadPolicy.Node("Zertifikate"),
+            MorningReadPolicy.Node("Turbos"),
+            MorningReadPolicy.Node("286.133 von 286.133 turbos verfügbar"),
+            MorningReadPolicy.Node("BNP GOLD Unlimited Short DE000BY2C3U0"))
+        assertTrue(MorningReadPolicy.genericTurboDirectory(generic))
+        assertFalse(MorningReadPolicy.fullGoldResultsView(generic))
+        assertTrue(MorningReadPolicy.genericTurboDirectory(
+            generic.filterNot { it.text=="Strukturierte Produkte" }))
+        assertTrue(MorningReadPolicy.genericTurboDirectory(generic.map {
+            if(it.text=="286.133 von 286.133 turbos verfügbar")
+                it.copy(text="18.541 von 18.541 turbos verfügbar") else it
+        }))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic+
+            MorningReadPolicy.Node("Top Ergebnisse")))
+        val safeLauncher=MorningReadPolicy.Node("Order platzieren",clickable=true,
+            row="Order platzieren")
+        assertTrue(MorningReadPolicy.genericTurboDirectory(generic+safeLauncher))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic+safeLauncher+safeLauncher))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic+
+            safeLauncher.copy(row="Order platzieren\\nK\\nV")))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic+
+            safeLauncher.copy(parent=5)))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic+
+            MorningReadPolicy.Node("Order bestätigen")))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic+safeLauncher+
+            MorningReadPolicy.Node("Orderart")))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic+
+            MorningReadPolicy.Node("Gold",editable=true,hint="Suche")))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(generic.filterNot { it.text=="Turbos" }))
+        assertFalse(MorningReadPolicy.genericTurboDirectory(screenshotGoldTopResults()))
+        assertFalse(MorningReadPolicy.fullGoldResultsView(screenshotGoldTopResults()))
+    }
+
+    @Test fun noFullResultsProofOnSameTopResultsPageOrProtectedCatalog() {
+        val view=screenshotGoldTopResults()
+        val full=view.filterIndexed { index, _ -> index!=2 && index!=3 }
+        assertFalse(MorningReadPolicy.fullGoldResultsView(full+
+            MorningReadPolicy.Node("Top Ergebnisse")))
+        assertFalse(MorningReadPolicy.fullGoldResultsView(full+
+            MorningReadPolicy.Node("Order bestätigen")))
+        assertFalse(MorningReadPolicy.fullGoldResultsView(full+
+            MorningReadPolicy.Node("",password=true)))
+        assertFalse(MorningReadPolicy.fullGoldResultsView(full.mapIndexed { i,n ->
+            // Removing the link and Top Results shifts the product row to 2.
+            if(i==2)n.copy(text="Unbekannt",row="Unbekannt") else n
+        }))
+    }
+
+
+
+    @Test fun turboBackRestoresOnlyVerifiedMarketsSearchOrGoldTab() {
+        val home=listOf(
+            MorningReadPolicy.Node("Märkte"),
+            MorningReadPolicy.Node("Nach Produkttyp durchsuchen"),
+            MorningReadPolicy.Node("Mit Namen, ISIN oder Symbol suchen",
+                clickable=true),
+            MorningReadPolicy.Node("ETF Kernauswahl"),
+            MorningReadPolicy.Node("ZULETZT"))
+        assertTrue(MorningReadPolicy.safeGoldSearchRecovery(home))
+        assertEquals(MorningReadPolicy.Kind.SEARCH,
+            MorningReadPolicy.discoverGold(home).kind)
+
+        val gold=listOf(
+            MorningReadPolicy.Node("Gold",id="search-input",
+                editable=true,focused=true,containsInput=false),
+            MorningReadPolicy.Node("Hebelprodukte",clickable=true),
+            MorningReadPolicy.Node("Alle",selected=true))
+        assertTrue(MorningReadPolicy.safeGoldSearchRecovery(gold))
+        assertEquals(MorningReadPolicy.Kind.CATEGORY,
+            MorningReadPolicy.discoverGold(gold).kind)
+        // Android can expose the exact standard placeholder as the editable
+        // input text while its search overlay becomes visible after BACK.
+        val prompt=listOf(MorningReadPolicy.Node(
+            "Mit Namen, ISIN oder Symbol suchen",id="search-input",
+            editable=true,focused=true))
+        assertTrue(MorningReadPolicy.safeGoldSearchRecovery(prompt))
+        assertEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.discoverGold(prompt).kind)
+
+        // The existing scroll/capture reader still accepts genuine Gold
+        // Top Ergebnisse as candidate rows, never as a 10/10 server receipt.
+        val preview=screenshotGoldTopResults()
+        assertEquals(MorningReadPolicy.Kind.COLLECT,
+            MorningReadPolicy.captureGoldList(preview,false).kind)
+        assertFalse(MorningReadPolicy.safeGoldSearchRecovery(preview))
+        assertFalse(MorningReadPolicy.safeGoldSearchRecovery(
+            home+MorningReadPolicy.Node("Top Ergebnisse")))
+        assertFalse(MorningReadPolicy.safeGoldSearchRecovery(
+            home+MorningReadPolicy.Node("Order bestätigen")))
+        assertFalse(MorningReadPolicy.safeGoldSearchRecovery(
+            home+MorningReadPolicy.Node("Stückzahl",editable=true)))
+        assertFalse(MorningReadPolicy.safeGoldSearchRecovery(
+            home+MorningReadPolicy.Node("",password=true)))
+        assertFalse(MorningReadPolicy.safeGoldSearchRecovery(
+            home.filterNot { it.text=="Mit Namen, ISIN oder Symbol suchen" }))
+        val generic=listOf(
+            MorningReadPolicy.Node("Strukturierte Produkte"),
+            MorningReadPolicy.Node("Hebelprodukte"),
+            MorningReadPolicy.Node("Turbos"),
+            MorningReadPolicy.Node("286.133 von 286.133 turbos verfügbar"),
+            MorningReadPolicy.Node("Märkte"),
+            MorningReadPolicy.Node("Nach Produkttyp durchsuchen"))
+        assertFalse(MorningReadPolicy.safeGoldSearchRecovery(generic))
     }
 
 }

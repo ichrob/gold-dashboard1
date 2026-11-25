@@ -9,6 +9,119 @@ def batch():
     def png(suffix):return base64.b64encode(b'\x89PNG\r\n\x1a\n'+b'\0\0\0\rIHDR'+struct.pack('>II',709,1200)+b'\x08\x02\0\0\0'+suffix).decode()
     return {'batchId':'a'*32,'sessionId':'b'*32,'images':[{'at':datetime.fromtimestamp(NOW-10+i,timezone.utc).isoformat(),'png':png(bytes([i])*8)} for i in range(2)]}
 class ListTests(unittest.TestCase):
+    def test_status_exposes_recognition_counts_without_image_contents(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock()
+        table=MagicMock();table.fetchone.return_value=('bob_android_list_images',)
+        recent=MagicMock();recent.fetchall.return_value=[(
+            'a'*32,datetime.fromtimestamp(NOW,timezone.utc),
+            {'stage':'waiting-memory','count':0},0,None)]
+        fallback=MagicMock();fallback.fetchall.return_value=[('a'*32,3,1,1)]
+        conn.execute.side_effect=[table,recent,fallback]
+        report=images.status(conn)[0]
+        self.assertEqual(report['recognitionAttachments'],{
+            'appTextImages':1,'localOcrImages':1,'imageOnly':1})
+        self.assertEqual(report['import']['stage'],'waiting-memory')
+        self.assertNotIn('payload',report)
+        self.assertNotIn('images',report)
+        sql=conn.execute.call_args_list[2].args[0]
+        self.assertEqual(conn.execute.call_args_list[2].args[1],(['a'*32],))
+        self.assertEqual(sql.count("jsonb_array_elements(i.payload->'images')"),1)
+
+    def test_status_uses_persisted_route_without_reading_large_image_payload(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock()
+        table=MagicMock();table.fetchone.return_value=('bob_android_list_images',)
+        receipt={'stage':'synced','count':10,'recognitionRoute':{
+            'appTextImages':3,'phoneMlKitImages':1,
+            'serverOcrFallbackImages':0,'missingPhoneReadingImages':0,
+            'rejectedPhoneReadingImages':0}}
+        recent=MagicMock();recent.fetchall.return_value=[(
+            'b'*32,datetime.fromtimestamp(NOW,timezone.utc),receipt,1,None)]
+        conn.execute.side_effect=[table,recent]
+        report=images.status(conn)[0]
+        self.assertEqual(report['imageCount'],4)
+        self.assertEqual(report['recognitionAttachments'],{
+            'appTextImages':3,'localOcrImages':1,'imageOnly':0})
+        self.assertEqual(conn.execute.call_count,2)
+        self.assertNotIn('payload',conn.execute.call_args_list[1].args[0])
+
+    def test_daily_list_reuse_requires_full_verified_evidence(self):
+        ids=['DE000SQ02JQ6','DE000FG8NHQ3','DE000FB0CVV9','DE000FG0SGZ2',
+             'DE000FG8K0P8','DE000FB0CVK2','DE000SX7PE82','DE000PJ8APE4',
+             'DE000FA94U71','DE000FG4JXV7']
+        complete=[{'isin':isin,'listRow':{}} for isin in ids]
+        self.assertTrue(images.reusable_daily_items(complete))
+        self.assertFalse(images.reusable_daily_items(complete[:9]))
+        self.assertFalse(images.reusable_daily_items(complete+[complete[0]]))
+        self.assertFalse(images.reusable_daily_items(complete[:9]+[complete[0]]))
+        self.assertFalse(images.reusable_daily_items(complete[:9]+[
+            {'isin':'not-an-isin','listRow':{}}]))
+        self.assertFalse(images.reusable_daily_items(complete[:9]+[
+            {'isin':ids[9]}]))
+
+    def test_only_memory_related_ocr_failures_allow_previous_daily_details(self):
+        self.assertTrue(images.deferred_ocr_memory_receipt(
+            {'stage':'waiting-memory','count':0}))
+        self.assertTrue(images.deferred_ocr_memory_receipt(
+            {'stage':'read-failed','error':'MemoryError','count':0}))
+        for receipt in (None, {}, {'stage':'reading'},
+                {'stage':'synced','count':10},
+                {'stage':'read-failed','error':'ListVerificationError'},
+                {'stage':'read-failed','error':'InterruptedWorker'},
+                {'stage':'read-failed','error':'OcrChildError'},
+                {'stage':'read-failed','error':'MemoryErrorX'}):
+            self.assertFalse(images.deferred_ocr_memory_receipt(receipt))
+
+    def test_pending_ocr_is_not_relabelled_as_imported(self):
+        import inspect
+        code=inspect.getsource(images.handle)
+        self.assertIn('deferred_ocr_memory_receipt(row[0])',code)
+        self.assertIn('now-row[2].timestamp() <= 3*3600',code)
+        self.assertIn("'existingListBatchId':reuse_batch",code)
+        self.assertIn("'import':row[0]",code)
+        self.assertIn("AT TIME ZONE 'Europe/Zurich'",code)
+
+    def test_local_ocr_is_strictly_bounded_to_exact_product_rows(self):
+        from product_quotes import valid_isin
+        one='DE000SQ02JQ6'
+        two='DE000FG8NHQ3'
+        self.assertTrue(valid_isin(one) and valid_isin(two))
+        rows=[
+          'SG Gold Turbo Unlimited Mini Call BAR 2166 BP 2125.38 Bv 10 | '+one+' Societe Generale OTC EUR',
+          'SG Gold Knock-Out Warrant Put BAR 4400 BP 4400 Bv 10 | '+two+' Societe Generale OTC CHF']
+        value=batch()
+        value['images'][0]['localOcr']={'expectedIsins':[one,two],'passes':[rows,rows]}
+        self.assertEqual(images.validate(value,NOW),value)
+        from copy import deepcopy
+        for mutate in [
+            lambda a:a['images'][0]['localOcr']['expectedIsins'].reverse(),
+            lambda a:a['images'][0]['localOcr']['passes'][1].pop(),
+            lambda a:a['images'][0]['localOcr']['passes'][0].__setitem__(0,rows[0]+' Kontostand'),
+            lambda a:a['images'][0]['localOcr']['passes'][0].__setitem__(0,rows[0].replace(one,two)),
+            lambda a:a['images'][0]['localOcr']['passes'][0].__setitem__(0,rows[0].replace('Societe Generale OTC EUR','')),
+            lambda a:a['images'][0].update(appText={'before':['x'],'after':['x']})
+        ]:
+            altered=deepcopy(value);mutate(altered)
+            with self.assertRaises((ValueError,TypeError)):
+                images.validate(altered,NOW)
+
+    def test_local_ocr_glyph_normalization_preserves_raw_and_valid_wrong_ids(self):
+        one='DE000SQ02JQ6'; raw='DEOOOSQO2JQ6'; other='DE000FG8NHQ3'
+        row='SG Gold Turbo Unlimited Mini Call BAR 2166 BP 2126.05 Bv 10 | '+raw+' Societe Generale OTC EUR'
+        value=batch()
+        value['images'][0]['localOcr']={'expectedIsins':[one],'passes':[[row],[row]]}
+        self.assertEqual(images.validate(value,NOW),value)
+        self.assertIn(raw,value['images'][0]['localOcr']['passes'][0][0])
+        self.assertEqual(images.canonical_ocr_identity(raw.lower()),one)
+        self.assertEqual(images.canonical_ocr_identity(other),other)
+        self.assertIsNone(images.canonical_ocr_identity('DEOOOSQO2JQ5'))
+        self.assertIsNone(images.canonical_ocr_identity('DEOOOPU8APE4'))
+        for text in (row.replace(raw,other),row.replace(raw,'DEOOOSQO2JQ5'),
+                     row.replace(raw,raw+' '+one)):
+            bad=copy.deepcopy(value);bad['images'][0]['localOcr']['passes'][0][0]=text
+            with self.assertRaises(ValueError):images.validate(bad,NOW)
+
     def test_text_capture_is_bounded_and_immutable(self):
         x=batch();x['images'][0]['appText']={'before':['product row'],'after':['product row']}
         self.assertEqual(images.validate(x,NOW),x)
@@ -28,6 +141,75 @@ class ListTests(unittest.TestCase):
         for mutate in [lambda x:x['images'].clear(),lambda x:x['images'].extend(x['images']*2),lambda x:x['images'][1].update(png=x['images'][0]['png']),lambda x:x['images'][0].update(at='2020-01-01T00:00:00Z'),lambda x:x['images'][0].update(png='bad'),lambda x:x.update(sessionId='bad')]:
             x=batch();mutate(x)
             with self.assertRaises((ValueError,TypeError)):images.validate(x,NOW)
+    def test_only_adjacent_fourth_footer_repeat_is_non_evidentiary(self):
+        value=batch()
+        third=copy.deepcopy(value['images'][1])
+        third['at']=datetime.fromtimestamp(NOW-8,timezone.utc).isoformat()
+        third['png']=base64.b64encode(base64.b64decode(third['png'])+b'3').decode()
+        fourth=copy.deepcopy(third)
+        fourth['at']=datetime.fromtimestamp(NOW-7,timezone.utc).isoformat()
+        # Even a conflicting extra appText never authorizes more evidence.
+        fourth['appText']={'before':['new tenth not proven'],
+                           'after':['new tenth not proven']}
+        value['images'] += [third,fourth]
+        self.assertIs(images.validate(value,NOW),value)
+        self.assertEqual(images.non_evidentiary_footer_indices(value['images']),{3})
+        self.assertEqual(len(value['images']),4)
+        # Earlier duplicate screenshots and final copies of a NON-adjacent
+        # image remain rejected, as do replayed/unchanged capture timestamps.
+        for mutate in (
+            lambda v:v['images'][3].update(png=v['images'][0]['png']),
+            lambda v:v['images'][2].update(png=v['images'][1]['png']),
+            lambda v:v['images'][3].update(at=v['images'][2]['at']),
+            lambda v:v['images'][3].update(at='2020-01-01T00:00:00Z')
+        ):
+            bad=copy.deepcopy(value);mutate(bad)
+            with self.assertRaises(ValueError):
+                images.validate(bad,NOW)
+        two=batch();two['images'][1]['png']=two['images'][0]['png']
+        with self.assertRaisesRegex(ValueError,'Duplicate screenshots'):
+            images.validate(two,NOW)
+
+    def test_upload_rejection_codes_are_fixed_not_raw_error_text(self):
+        self.assertEqual(images.rejection_code(ValueError('Duplicate screenshots')),
+                         'DUPLICATE_IMAGE')
+        self.assertEqual(images.rejection_code(ValueError('Invalid capture time')),
+                         'CAPTURE_TIME')
+        self.assertEqual(images.rejection_code(ValueError('Conflicting batch')),
+                         'BATCH_CONFLICT')
+        self.assertEqual(images.rejection_code(ValueError('private ISIN and password')),
+                         'LIST_REJECTED')
+        self.assertTrue(set((
+            'DUPLICATE_IMAGE','CAPTURE_TIME','BATCH_CONFLICT','LIST_REJECTED'
+        )).issubset(images.UPLOAD_ERROR_CODES))
+
+    def test_server_upload_error_passes_only_allowlisted_technical_code(self):
+        import io,json
+        from urllib.error import HTTPError
+        headers={'Authorization':'Bearer '+'a'*64}
+        def rejected(code):
+            def forward(*_args,**_kwargs):
+                body=json.dumps({'errorCode':code,'error':'private account contents'}).encode()
+                raise HTTPError('https://private.invalid/android-remote',400,
+                                'bad request',None,io.BytesIO(body))
+            return forward
+        for remote_code,expected in (
+            ('DUPLICATE_IMAGE','DUPLICATE_IMAGE'),
+            ('CAPTURE_TIME','CAPTURE_TIME'),
+            ('private account contents','LIST_REJECTED')):
+            h=Handler(batch(),headers=headers)
+            http.route(h,'POST','/api/android-list/upload',rejected(remote_code))
+            self.assertEqual(h.code,400)
+            self.assertEqual(json.loads(h.wfile.getvalue())['errorCode'],expected)
+            self.assertNotIn(b'private account contents',h.wfile.getvalue())
+        # A malformed request never leaks raw data and never reaches backend.
+        h=Handler(batch(),headers={'Authorization':'Bearer '+'a'*64,
+                                  'Content-Type':'application/octet-stream'})
+        http.route(h,'POST','/api/android-list/upload',
+                   lambda *_:self.fail('Invalid device request forwarded'))
+        self.assertEqual(h.code,400)
+        self.assertEqual(json.loads(h.wfile.getvalue())['errorCode'],'LIST_SCHEMA')
+
     def test_browser_cannot_upload_and_device_cannot_read(self):
         h=Handler(batch(),auth=True)
         http.route(h,'POST','/api/android-list/upload',lambda *_:self.fail('cookie upload'))

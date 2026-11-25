@@ -24,8 +24,16 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 import java.net.URL
 
-/** Opt-in, write-only status transport. Never sends screen text, ISINs or drafts. */
+/** Paired-device transport. Diagnostic reports exclude screen text; workflowPlan sends only explicitly reviewed context. */
 internal object PhoneDiagnostics {
+    /** Only one of the fixed public-safe server refusal codes, never any
+     * screenshot content, ISIN, credential, URL or original exception text. */
+    class ListUploadRejected(val reasonCode:String):IllegalStateException("Gold list upload rejected")
+    private val listRejectionCodes=setOf(
+        "LIST_SCHEMA","CAPTURE_TIME","IMAGE_FORMAT","IMAGE_SIZE",
+        "APP_TEXT_INVALID","LOCAL_OCR_INVALID","DUPLICATE_IMAGE",
+        "BATCH_CONFLICT","RATE_LIMIT","LIST_REJECTED"
+    )
     private const val BASE="https://bob-private-scanner.onrender.com"
     private const val ALIAS="bob_diagnostic_key_v1"
     private const val PERIODIC=8201
@@ -63,7 +71,12 @@ internal object PhoneDiagnostics {
         queue(c)
         c.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(BASE+"/handy/diagnostics#"+hash)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+    fun workflowPlan(c:Context, body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-workflow/plan",false)
+    fun termuxExchange(c:Context, body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-termux/exchange",false)
     fun remoteExchange(c:Context, body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-remote/exchange",false)
+    /** Read-only minimized server receipt; never a DEGIRO order or unlock. */
+    fun tradeMonitorStatus(c:Context):JSONObject =
+        sendDevice(c,JSONObject(),"/api/android-trade/status",false)
     fun uploadList(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/upload",true)
     fun listStatus(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/status",false)
     fun uploadDetails(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/details",false)
@@ -72,14 +85,33 @@ internal object PhoneDiagnostics {
         val credential=token(c)
         val conn=URL(BASE+path).openConnection() as HttpsURLConnection
         try {
-            conn.instanceFollowRedirects=false;conn.connectTimeout=8000;conn.readTimeout=8000
+            conn.instanceFollowRedirects=false;conn.connectTimeout=8000;conn.readTimeout=if(path=="/api/android-workflow/plan") 45000 else 8000
             conn.requestMethod="POST";conn.doOutput=true
             conn.setRequestProperty("Authorization","Bearer "+credential)
             conn.setRequestProperty("Content-Type","application/json")
-            val bytes=body.toString().toByteArray(Charsets.UTF_8);check(bytes.size<=if(list) 8100000 else if(path=="/api/android-list/details") 66000 else 24576)
+            val bytes=body.toString().toByteArray(Charsets.UTF_8);check(bytes.size<=if(list) 8100000 else if(path=="/api/android-list/details" || path=="/api/android-termux/exchange") 66000 else 24576)
             conn.setFixedLengthStreamingMode(bytes.size)
             check(paired(c) && token(c)==credential)
             conn.outputStream.use { it.write(bytes) }
+            if(list && conn.responseCode==400) {
+                // The server reason is a fixed anonymous code. Never return
+                // or store its raw response body or HTTP exception text.
+                val code=runCatching {
+                    val stream=conn.errorStream ?: error("No refusal code")
+                    val out=java.io.ByteArrayOutputStream()
+                    stream.use { input ->
+                        val buffer=ByteArray(256)
+                        while(out.size()<1024) {
+                            val n=input.read(buffer,0,minOf(buffer.size,1024-out.size()))
+                            if(n<0)break
+                            out.write(buffer,0,n)
+                        }
+                    }
+                    JSONObject(String(out.toByteArray(),Charsets.UTF_8))
+                        .optString("errorCode")
+                }.getOrNull().takeIf { it in listRejectionCodes } ?: "LIST_REJECTED"
+                throw ListUploadRejected(code)
+            }
             check(conn.responseCode==200)
             val text=conn.inputStream.use { stream ->
                 val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(1024)
@@ -90,6 +122,7 @@ internal object PhoneDiagnostics {
         } finally { conn.disconnect() }
     }
     fun disable(c:Context) = synchronized(lock) {
+        BobTradeDimMode.stop("Diagnose-Kopplung ausgeschaltet.")
         PhoneRemote.stop(c,"PAIRING_DISABLED")
         // Local opt-out takes effect before any further worker may send.
         prefs(c).edit().clear().putString("delivery","Ausgeschaltet").commit()
@@ -153,13 +186,36 @@ internal object PhoneDiagnostics {
         prefs(c).edit().putString("pinProbe", summary.toString()).commit()
         queue(c)
     }
+    /** Persist before queueing, so a rejected start survives process/network loss.
+     * Existing opt-in and pairing gates still govern all transmission.
+     */
+    fun recordEntryStartFailure(c:Context, code:EntryReadStartPolicy.Code) {
+        if(!enabled(c))return
+        prefs(c).edit().putString("lastCode",code.name)
+            .putString("lastEventAt",Instant.now().toString()).commit()
+        queue(c)
+    }
+    fun recordFormTest(c:Context,event:JSONObject) {
+        if(!enabled(c))return
+        prefs(c).edit().putString("formTest",event.toString()).apply()
+        queue(c)
+    }
     fun snapshot(c:Context):String {
         val p=prefs(c)
         val event=runCatching { JSONObject(MorningReadRun.pending(c) ?: "{}").optJSONArray("events")?.let { it.optJSONObject(it.length()-1) } }.getOrNull()
-        if(GoldSearchRun.lastCode!=null) p.edit().putString("lastCode",GoldSearchRun.lastCode)
-            .putString("lastEventAt",GoldSearchRun.lastEventAt).commit()
-        else if(event!=null) p.edit().putString("lastCode",PhoneDiagnosticPolicy.code(event.optString("code")))
-            .putString("lastEventAt",event.optString("at")).commit()
+        // The list's LIST_IMAGES_DELIVERED is not the latest error when the
+        // detail reader subsequently failed. Keep only the newest timestamped
+        // fixed-code observation, including the persisted report on restart.
+        fun seen(code:String?,at:String?) = if(code.isNullOrBlank() || at.isNullOrBlank()) null
+            else PhoneDiagnosticRecency.Event(code,at)
+        PhoneDiagnosticRecency.latest(
+            seen(GoldSearchRun.lastCode,GoldSearchRun.lastEventAt),
+            seen(event?.optString("code"),event?.optString("at")),
+            seen(p.getString("lastCode",null),p.getString("lastEventAt",null))
+        )?.let { newest ->
+            p.edit().putString("lastCode",PhoneDiagnosticPolicy.code(newest.code))
+                .putString("lastEventAt",newest.at).commit()
+        }
         val manager=c.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
         val active=manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
             it.resolveInfo.serviceInfo.packageName==c.packageName && it.resolveInfo.serviceInfo.name==ProductReadService::class.java.name
@@ -174,7 +230,16 @@ internal object PhoneDiagnostics {
             .also { report ->
                 // Strictly bounded aggregate only, sent under already opted-in
                 // technical diagnostics. Never attach screen text or product IDs.
+                p.getString("formTest",null)?.let { raw ->
+                    runCatching { JSONObject(raw) }.getOrNull()?.let { event ->
+                        if(System.currentTimeMillis()-Instant.parse(event.getString("at")).toEpochMilli() in 0..86400000)
+                            report.put("formTest",event)
+                    }
+                }
+                report.put("runDelivery",MorningReadRun.deliveryDiagnostic(c))
+                WorkflowHealth.diagnostic(c)?.let { report.put("workflow", it) }
                 ProductDetailDelivery.diagnostic(c)?.let { report.put("detailTransfer",it) }
+                DegiroRamTelemetry.forDiagnostics(c)?.let { report.put("degiroRam", it) }
                 p.getString("pinProbe", null)?.let { raw ->
                     runCatching { JSONObject(raw) }.getOrNull()?.let { probe ->
                         val recent = runCatching { System.currentTimeMillis() -

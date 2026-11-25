@@ -1,5 +1,7 @@
 """Prospective, observed-quote paper cases; never a broker/order connection."""
 import copy
+import re
+import paper_forward_validation
 import hashlib
 import json
 import adaptive_learning as rule_learning
@@ -28,7 +30,7 @@ VERSION = 'paper-lifecycle-v2'
 START = datetime(2026, 10, 8, tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000
 NOTE = ('Vorwärts-Simulation ohne Orders. Eine Position, rund 50 % Teilgewinn am ersten Ziel; '
         'Rest folgt Bobs Gewinnschutz und Zielverlängerung. Stop wird niemals gelockert. '
-        'Goldplan maximal vier Stunden, spätestens 21:45 Zürich. '
+        'Goldplan maximal vier Stunden, neue November-Konten maximal fünf Stunden; immer spätestens 21:45 Zürich. '
         'Nur beobachtete Kurse, keine Ausführung oder sichere Treffer zwischen Messungen. '
         'Produktvergleich: Einstieg Brief / Ausstieg Geld; Anbieterquotierung, kein DEGIRO-Ausführungsnachweis. '
         'Gebühren, Finanzierung, Slippage und Nettogewinn unbekannt. '
@@ -58,16 +60,12 @@ def chf_paper_quote(q, now, isin):
     clock=datetime.fromtimestamp(now/1000, timezone.utc)
     native=current_pair(q, clock)
     if native is None:
-        if q.get('marketOpen') is False:return None
-        chart=q.get('nativeChartEvidence') or q.get('chartEvidence') or {}
-        if chart.get('currency') != 'CHF' or chart.get('delayed'):
-            return None
-        native=dict(isin=isin, currency='CHF',bid=chart.get('bid'),ask=chart.get('ask'),
-                    bidAt=chart.get('pointAt'),askAt=chart.get('pointAt'),quoteAt=chart.get('pointAt'),
-                    source='SG · datierter CHF-Chartkurs',priceKind='issuer-chart')
+        return None
     times=[stamp(native.get(k)) for k in ('bidAt','askAt')]
+    quote_at=stamp(native.get('quoteAt'))
     if (not finite(native.get('bid')) or not finite(native.get('ask')) or native['ask']<native['bid']
-            or any(t is None or not 0<=now-t<=90000 for t in times)):
+            or any(t is None or not 0<=now-t<=90000 for t in times)
+            or quote_at is None or quote_at != min(times)):
         return None
     from sg_chf import convert_analysis
     converted=convert_analysis(dict(chartEvidence=dict(bid=native['bid'],ask=native['ask'],
@@ -80,7 +78,7 @@ def chf_paper_quote(q, now, isin):
         paperNativeQuote=copy.deepcopy(native),paperFxConversion=fx,currencyConversion=fx,
         paperIssuerSource=q.get('source'),paperIssuerSourceUrl=q.get('sourceUrl'),
         source=native['source'],venue='Swiss DOTS',currency='EUR',bid=chart['bid'],ask=chart['ask'],
-        price=chart['ask'],bidAt=fx['at'],askAt=fx['at'],quoteAt=fx['at'],
+        price=chart['ask'],bidAt=native['bidAt'],askAt=native['askAt'],quoteAt=native['quoteAt'],
         priceKind=native['priceKind'],isExecutableQuote=False,degiroExecutable=False,
         paperQuoteLabel='Simulationskurs · '+native['source']+' · CHF in EUR umgerechnet · keine DEGIRO-Ausführung')
     inputs=(out.get('leverageCalculation') or {}).get('inputs')
@@ -190,8 +188,19 @@ def init(conn):
         day TEXT PRIMARY KEY, payload JSONB NOT NULL)''')
     import paper_portfolios
     paper_portfolios.init(conn)
+    __import__('model_paper_trial').init(conn)
     paper_stop_study.init(conn)
     __import__('paper_shadow_studies').init(conn)
+    __import__('paper_entry_exit_comparison').init(conn)
+    __import__('early_warning_spot_study').init(conn)
+    __import__('research_restart').init(conn)
+    __import__('intraday_timing_study').init(conn)
+    __import__('rapid_leverage_study').init(conn)
+    __import__('independent_intraday_paper').init(conn)
+    __import__('entry_opportunity_study').init(conn)
+    __import__('gold_short_scenarios').init(conn)
+    __import__('gold_ko_distance_cohorts').init(conn)
+    __import__('gold_intraday_ko_leverage').init(conn)
 
 def sync(conn, payload):
     products=payload.get('products')
@@ -264,10 +273,43 @@ def sync(conn, payload):
             WHERE selection_evidence IS NOT NULL OR product_selection IS NOT NULL''')
     return dict(ok=True,products=len(safe['products']),listUploadedAt=uploaded)
 
-def new_case(market, choice, quote, now, cash=100., cost_model=None,bundle=None):
+def paper_entry_window(now):
+    """New PAPER positions must fit inside the 21:45 Zurich exit monitor.
+
+    The broader DEGIRO 22:00 listing window is not an exit-capable paper
+    session. Market signal/session evidence is checked separately.
+    """
+    if type(now) not in (int,float) or not math.isfinite(now) or now<=0:
+        return False
+    local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'))
+    return local.weekday()<5 and (8,0)<=(local.hour,local.minute)<(21,45)
+
+
+def remember_last_trading_entry_block(control, reason, now, entered=False):
+    """Keep the last in-window PAPER gate; after-hours state stays separate.
+
+    The regular entry journal may continue recording the 21:45 cutoff, but it
+    must not replace the final genuine trading-window diagnosis or its time.
+    """
+    if not paper_entry_window(now):
+        return False
+    from paper_profit_summary import entry_block_code
+    control['lastTradingEntryBlockCode'] = (
+        None if entered else entry_block_code(reason))
+    control['lastTradingEntryBlockAt'] = now
+    return True
+
+
+def new_case(market, choice, quote, now, cash=100., cost_model=None,bundle=None,max_holding_minutes=240):
     p=copy.deepcopy(market['plan']);direction=p['direction'];risk=abs(p['entry']-p['stop'])
     local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'))
-    end=min(now+4*3600000,local.replace(hour=21,minute=45,second=0,microsecond=0).timestamp()*1000)
+    if type(max_holding_minutes) is not int or not 1<=max_holding_minutes<=300:
+        raise ValueError('Ungültiges Intraday-Zeitlimit')
+    if not paper_entry_window(now):
+        raise ValueError('PAPER-Einstieg ausserhalb des 08:00-21:45 Monitorfensters')
+    end=min(now+max_holding_minutes*60000,local.replace(hour=21,minute=45,second=0,microsecond=0).timestamp()*1000)
+    if end<=now:
+        raise ValueError('PAPER-Ausstiegsmonitor muss nach Einstieg liegen')
     key=hashlib.sha256(json.dumps([VERSION,market.get('ruleVersion'),market.get('learningPolicy'),market.get('analysisBarAt'),direction,choice['isin']],sort_keys=True).encode()).hexdigest()
     # No currency model is guessed from a leverage number or future contract.
     q=None if choice.get('indicative') or choice.get('estimated') else fresh_quote(quote,now,choice['isin'])
@@ -278,6 +320,8 @@ def new_case(market, choice, quote, now, cash=100., cost_model=None,bundle=None)
                 plan=p,ledgerCostModel=copy.deepcopy(cost_model),product=copy.deepcopy(choice),koGuardRequired=choice.get('koGuardRequired') is True,
                 priceBasis=copy.deepcopy(choice.get('priceBasis')),
                 entryQuote=q,entryAsk=q['ask'] if q else None,
+                entryTiming=dict(version=1,sourceAt=market.get('dataAt'),decisionAt=now,
+                    analysisCompletedAt=market.get('analysisCompletedAt')),
                 analysis=copy.deepcopy(market),lastAt=market['dataAt'],remaining=1.,goldR=0.,productGrossPct=0. if q else None,
                 productReturnKnown=bool(q),netReturnKnown=False,modelOnly=True,partialTaken=False,
                 observedPeakValue=quantity*q['ask'] if quantity else None,
@@ -325,7 +369,12 @@ def advance_case(original, market, quote, now):
             c.get('koWatchStatus') not in ('knockout-confirmed','product-terminated') and
             stamp(q.get('bidAt') or q.get('quoteAt'))>=c['pendingSince']):
         units=c['pendingUnits'];c['cashReleased']+=units*q['bid'];c['bookedUnits']+=units;c['pendingUnits']=0
-        event('deferred-sale',units=units,quote=q,reason='Späterer Modellverkauf zum ersten verfügbaren frischen Geldkurs; kein rückdatierter Ausstieg')
+        import paper_execution_overlay
+        event('deferred-sale',units=units,quote=q,
+              executionResearch=paper_execution_overlay.assess_paper_exit(
+                  isin=c['product']['isin'],reason='deferred-sale',quote=q,now_ms=now,
+                  stop_unit=c['plan'].get('unit'),product=c['product']),
+              reason='Späterer Modellverkauf zum ersten verfügbaren frischen Geldkurs; kein rückdatierter Ausstieg')
         if not c.get('remainingUnits'):
             c.update(productReturnKnown=True,productGrossPct=(c['cashReleased']/c['allocated']-1)*100,settledAt=now)
     if c['status']!='open':return c
@@ -356,7 +405,11 @@ def advance_case(original, market, quote, now):
         if q and c['productGrossPct'] is not None:c['productGrossPct']+=(q['bid']/c['entryAsk']-1)*100*weight
         else:c.update(productGrossPct=None,productReturnKnown=False)
         c['remaining']=max(0,c['remaining']-weight)
-        event(kind,gold=p,weight=weight,units=units,quote=q,stop=t['stop'],target=t['target'])
+        import paper_execution_overlay
+        event(kind,gold=p,weight=weight,units=units,quote=q,stop=t['stop'],target=t['target'],
+              executionResearch=paper_execution_overlay.assess_paper_exit(
+                  isin=c['product']['isin'],reason=kind,quote=q,now_ms=now,
+                  stop_unit=c['plan'].get('unit'),model_stop=t['stop'],product=c['product']))
         if c['remaining']<1e-9:
             c.update(status='closed',closedAt=now,exitReason=kind)
             if c.get('quantity') and not c.get('pendingUnits'):
@@ -472,10 +525,103 @@ def entry_block_context(market, choice, control):
         'direction':market.get('direction', 'NEUTRAL'),
         'isin':choice.get('isin'),
         'goldAt':market.get('dataAt'),
+        'signalBarAt':market.get('analysisBarAt'),
         'ruleVersion':market.get('ruleVersion'),
         'signalSource':control.get('signalSource'),
         'plan':safe_plan,
     }
+
+
+# Storage stays bounded to a single Swiss trading day, with at most 96 quarter-hour
+# slots and fixed reason codes. This is diagnostic evidence, never entry approval.
+PAPER_ENTRY_BUCKET_MS = 15 * 60000
+PAPER_ENTRY_MAX_BUCKETS = 96
+PAPER_ENTRY_WINDOW_PROFILES = frozenset(('trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov'))
+
+
+def paper_entry_reason_code(reason):
+    """Fixed, non-identifying forward-only classification of paper blockers.
+
+    Detailed reason text remains in its separately bounded original journal.
+    This counter summarises observed checks, not rejected executable orders.
+    New classifications apply only to future aggregation; no stored window is
+    rewritten and no live/paper entry or risk gate is changed.
+    """
+    text = str(reason or '')
+    if 'Preis über 1,5 ATR von EMA20' in text and 'älter als 15 Minuten' in text:
+        return 'ema-stretch-and-signal-age'
+    if 'Preis über 1,5 ATR von EMA20' in text:
+        return 'ema-stretch'
+    if 'älter als 15 Minuten' in text:
+        return 'signal-age'
+    if text.startswith('Goldkurs nicht aktuell'):
+        return 'gold-stale'
+    if '5m-Daten veraltet' in text:
+        return 'five-minute-bar-stale'
+    # This exact generic text is emitted when market.direction is NEUTRAL.
+    # Real invalid directional stop/target plans retain plan-or-timing.
+    if text == 'ABWARTEN: kein bestätigter gültiger Goldplan':
+        return 'no-direction'
+    if text.startswith('Zwei-5m-Test:'):
+        return 'two-candle-wait'
+    # Prospectively separate the three dominant November-campaign blockers
+    # instead of hiding their frequency under "plan-or-timing". Exact ATR
+    # comparisons are still made by the existing isolated campaign gates.
+    if ('Aktueller Spot und letzter Kerzenschluss weichen über' in text
+            and 'ATR ab' in text):
+        return 'spot-close-distance'
+    if 'Trendstärke schwach' in text and 'zweite Schlusskerze' in text:
+        return 'weak-trend-confirmation'
+    if 'Mindest-CRV bis zur Hürde nicht erfüllt' in text:
+        return 'crv-obstacle'
+    if 'Stopp-/Zielplan' in text or text.startswith('Einstieg wartet:'):
+        return 'plan-or-timing'
+    if text.startswith('KO-Schutz:'):
+        return 'ko-safety'
+    if 'Produkt' in text or 'Kurs' in text:
+        return 'product-or-quote'
+    if 'Risikobudget' in text or 'Tagesverlustgrenze' in text:
+        return 'capital-risk'
+    if text.startswith('Einstiegscheckliste:'):
+        return 'entry-checklist'
+    if text.startswith('Diese Signal-Kerze wurde bereits'):
+        return 'duplicate-bar'
+    return 'other'
+
+def paper_entry_time_bucket(day_data, now, wait, entry):
+    """Record ONLY future observation-time aggregate; never fabricate backfills.
+
+    Swiss 15-minute wall-clock boundaries coincide with UTC epoch 15-minute
+    boundaries, including around daylight-saving transitions. The source clock
+    is retained separately and never turned into an approved execution time.
+    """
+    if type(now) not in (int, float) or not math.isfinite(now) or now <= 0:
+        return
+    buckets = day_data.setdefault('entryTimeBuckets15mV1', {})
+    if not isinstance(buckets, dict):
+        return
+    slot = str(int(now // PAPER_ENTRY_BUCKET_MS) * PAPER_ENTRY_BUCKET_MS)
+    if slot not in buckets and len(buckets) >= PAPER_ENTRY_MAX_BUCKETS:
+        day_data['entryTimeBucketsTruncated'] = True
+        return
+    item = buckets.setdefault(slot, dict(firstAt=now, lastAt=now, checks=0,
+                                         reasonCodes={}, directions={}))
+    item['checks'] += 1
+    item['lastAt'] = now
+    code = paper_entry_reason_code(wait)
+    item['reasonCodes'][code] = item['reasonCodes'].get(code, 0) + 1
+    direction = entry.get('direction') if isinstance(entry, dict) else None
+    direction = direction if direction in ('LONG', 'SHORT', 'NEUTRAL') else 'unknown'
+    item['directions'][direction] = item['directions'].get(direction, 0) + 1
+    gold_at = entry.get('goldAt') if isinstance(entry, dict) else None
+    if type(gold_at) in (int, float) and math.isfinite(gold_at) and gold_at > 0:
+        item.setdefault('firstGoldAt', gold_at)
+        item['lastGoldAt'] = gold_at
+    signal_at = entry.get('signalBarAt') if isinstance(entry, dict) else None
+    if type(signal_at) in (int, float) and math.isfinite(signal_at) and signal_at > 0:
+        item.setdefault('firstSignalBarAt', signal_at)
+        item['lastSignalBarAt'] = signal_at
+    day_data.setdefault('entryTimeBucketsFirstObservedAt', now)
 
 
 def day_update(conn, day, closed=None, wait=None, now=None,capital=None,product=None,entry=None,checklist=None):
@@ -503,6 +649,9 @@ def day_update(conn, day, closed=None, wait=None, now=None,capital=None,product=
         if entry:
             counts=d.setdefault('entryBlockCounts',{})
             counts[wait]=counts.get(wait,0)+1
+            if (isinstance(capital, dict)
+                    and capital.get('portfolio') in PAPER_ENTRY_WINDOW_PROFILES):
+                paper_entry_time_bucket(d, now, wait, entry)
             records=d.setdefault('entryBlocks',[])
             observed=dict(at=now,reason=wait,**entry)
             if records and all(records[-1].get(k)==observed.get(k) for k in ('reason','direction','isin')):
@@ -602,6 +751,122 @@ def technical_demo(reference=None, product=None):
              note='Künstliche Folgekursfolge zur Funktionsprüfung. Kein historischer Marktfall, keine Renditewertung, keine echte Produktauswahl.')
     return c
 
+def campaign_source_preview(control, bundle, market, now):
+    """Observe an independently labeled, short-lived model preview only.
+
+    Never write a price into the real or paper entry, quote, stop, P/L or
+    risk path. Returns only a stored presentation annotation.
+    """
+    # Research-only fallback observation. Never inject an inferred price
+    # into market, quotes, entry, balance, stop or historical P/L.
+    import simulation_estimates
+    spot = (bundle or {}).get('spots') or {}
+    source_at = stamp(spot.get('spot_price_as_of'))
+    source_price = spot.get('xaus')
+    original = (spot.get('is_genuine_xauusd_spot') is True
+        and spot.get('xaus_is_spot') is True
+        and finite(source_price) and source_price > 0
+        and finite(source_at) and 0 <= now-source_at <= 60000
+        and market.get('ready') is True and market.get('priceFresh') is True
+        and finite(market.get('price')) and abs(market['price']-source_price) <= .001
+        and finite(market.get('dataAt')) and abs(market['dataAt']-source_at) <= 2000)
+    previous = control.get('campaignLastOriginalSpot') or {}
+    if original:
+        previous = {'sourceAt': source_at, 'price': source_price}
+        control['campaignLastOriginalSpot'] = previous
+    if not original and (finite(previous.get('sourceAt'))
+            and finite(previous.get('price')) and previous['price'] > 0
+            and 0 < now-previous['sourceAt'] <= simulation_estimates.MAX_PRICE_AGE
+            and simulation_estimates.same_session(previous['sourceAt'], now)):
+        control['campaignEstimatePreview'] = {
+            'mode': 'estimated-preview-not-observed',
+            'method': 'last-original-price-carry',
+            'originalSourceAt': previous['sourceAt'],
+            'calculatedAt': now, 'assumedGold': previous['price'],
+            'newEntryAllowed': False, 'quoteApproved': False,
+            'profitVerified': False, 'simulationOnly': True}
+    else:
+        control['campaignEstimatePreview'] = None
+
+    return control.get('campaignEstimatePreview')
+
+
+def paper_entry_candidates(selection, blocked=()):
+    """Extend a paper-only shortlist with already vetted research candidates.
+
+    The public/handset Top 3 remain unchanged. Extra candidates come only from
+    the selector's existing bounded, non-indicative shortlist and must pass
+    every existing quote, KO, strategy, budget and risk check downstream.
+    Missing candidates or malformed evidence never become trade approval.
+    """
+    if not isinstance(selection, dict):
+        return []
+    blocked = set(blocked or ())
+    result, seen = [], set()
+    for key in ('choices', 'researchCandidates'):
+        rows = selection.get(key)
+        if not isinstance(rows, list):
+            continue
+        # The selector limits researchCandidates to twelve original candidates.
+        # Do not permit an unbounded or injected extra list into the ledger.
+        for candidate in rows[:12]:
+            if not isinstance(candidate, dict):
+                continue
+            isin = candidate.get('isin')
+            if not isinstance(isin, str) or not isin or isin in blocked or isin in seen:
+                continue
+            if key == 'researchCandidates' and (
+                    candidate.get('koGuardRequired') is not True
+                    or candidate.get('indicative') or candidate.get('estimated')):
+                continue
+            result.append(candidate)
+            seen.add(isin)
+    return result
+
+
+def ranked_entry_candidate(candidates, quotes, market, now, budget, cost_model=None,
+                           require_ko=False):
+    """Pick the first *usable* ranked paper candidate, not just the first KO-safe one.
+
+    This is an in-memory selection of already supplied quotes: no network calls,
+    new permissions, inferred prices or brokerage orders. Keep the original
+    ranking among usable candidates. If none qualifies, return the first
+    direction-compatible candidate solely for the existing detailed blocker.
+    """
+    direction = market.get('direction')
+    compatible = []
+    for choice in candidates:
+        if not isinstance(choice, dict) or not isinstance(choice.get('isin'), str) or not choice['isin']:
+            continue
+        declared = {choice.get(k) for k in ('direction', 'productDirection')
+                    if choice.get(k) in ('LONG', 'SHORT')}
+        if len(declared) > 1 or (declared and direction not in declared):
+            continue
+        compatible.append(choice)
+    if type(budget) not in (int, float) or not math.isfinite(budget) or budget <= 0:
+        return compatible[0] if compatible else None
+    for choice in compatible:
+        if (choice.get('indicative') or choice.get('estimated')
+                or (require_ko and choice.get('koGuardRequired') is not True)):
+            continue
+        q = fresh_quote(quotes.get(choice['isin']), now, choice['isin'])
+        if not q:
+            continue
+        if choice.get('koGuardRequired'):
+            try:
+                ko_reason, _ = paper_ko_guard.entry_reason(
+                    choice, quotes.get(choice['isin']), market, now)
+            except Exception:
+                continue  # An unverifiable guard is never permission to enter.
+            if ko_reason is not None:
+                continue
+        required = (q['ask'] * (1 + cost_model['slippageBpsPerSide'] / 10000)
+                    + 3 * cost_model['feeEurPerOrder']) if cost_model else q['ask']
+        if required <= budget:
+            return choice
+    return compatible[0] if compatible else None
+
+
 def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
     row=conn.execute('SELECT payload FROM bob_paper_control WHERE id=1 FOR UPDATE').fetchone()
     control=row[0]
@@ -610,8 +875,10 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
     if control.get('ledgerDay')!=day:
         control.update(ledgerDay=day,dayOpeningEquity=control.get('equity'),dayOpeningRealized=control['realizedProfit'])
     control.update(checkedAt=now,ruleVersion=market.get('ruleVersion'),lastDirection=market.get('direction','NEUTRAL'),lastGold=market.get('price'),goldAt=market.get('dataAt'))
+    if profile_policy and profile_policy.get('paper_campaign_entry'):
+        campaign_source_preview(control, bundle, market, now)
     phase = background_push.degiro_session(now)
-    campaign_end=(profile_policy or {}).get('campaign_end')
+    campaign_end=control.get('retiredAt') or (profile_policy or {}).get('campaign_end')
     if finite(campaign_end) and control.get('endAt') != campaign_end:
         previous_end=control.get('endAt')
         if finite(previous_end) and campaign_end > previous_end:
@@ -631,13 +898,23 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
         conn.execute('UPDATE bob_paper_control SET payload=%s::jsonb WHERE id=1',(json.dumps(control),))
         return
     if now<control['startAt']:
-        control.update(status='scheduled',reason='Start am 8.10.2026, danach fortlaufend')
+        if profile_policy and profile_policy.get('fresh_validation'):
+            control.update(status='scheduled', reason='Frischer Vergleich beginnt erst nach echter Live-Initialisierung; keine rückdatierten Einstiege')
+        elif profile_policy and profile_policy.get('relaunch'):
+            control.update(status='scheduled', reason='Neuer Vergleich ab 09.11.2026 08:00 Zürich; kein Vorab-Einstieg')
+        else:
+            control.update(status='scheduled',reason='Start am 8.10.2026, danach fortlaufend')
     elif not control.get('enabled'):
         control.update(status='paused',reason='Simulation pausiert')
     else:
+        if not campaign_over and phase=='trading':
+            paper_forward_validation.start(control,market,now)
         active=conn.execute('SELECT id,payload FROM bob_paper_cases WHERE closed_at IS NULL ORDER BY started_at LIMIT 1 FOR UPDATE').fetchone()
         if campaign_over and not active:
-            control.update(status='completed',reason='Vergleich beendet · Freitag 16:00 Zürich',endAt=campaign_end)
+            control.update(status='completed',reason='Alte Testphase abgeschlossen' if control.get('retiredAt') else
+                'Neuer 20-Handelstage-Vergleich beendet · unbekannte Fälle getrennt prüfen'
+                if profile_policy and profile_policy.get('relaunch') else 'Vergleich beendet · Freitag 16:00 Zürich',
+                endAt=campaign_end)
             conn.execute('UPDATE bob_paper_control SET payload=%s::jsonb WHERE id=1',(json.dumps(control),))
             return
         if active:
@@ -685,14 +962,16 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
             plan=market.get('plan')
             excluded=control.get('koExcluded') or {}
             blocked=set(excluded.get('isins') or []) if excluded.get('day')==day else set()
-            candidates=[x for x in (selection.get('choices') or []) if x.get('isin') not in blocked]
-            # Keep ranking, but do not let the top ranked unsafe KO product
-            # hide the next genuinely eligible candidate.
-            safe_candidates=[x for x in candidates
-                 if not x.get('koGuardRequired') or (
-                     fresh_quote(quotes.get(x['isin']),now,x['isin'])
-                     and paper_ko_guard.entry_reason(x,quotes.get(x['isin']),market,now)[0] is None)]
-            choice=next(iter(safe_candidates or candidates),None)
+            candidates=paper_entry_candidates(selection, blocked)
+            # Preserve ranking among eligible candidates, skipping stale,
+            # unaffordable, direction-mismatched or unverified KO products.
+            # A blocked first choice must not hide a valid lower-ranked one.
+            budget = min(control['cash'], (control.get('equity') or control['cash']) *
+                         (profile_policy['exposure_fraction'] if profile_policy else 1.))
+            choice = ranked_entry_candidate(
+                candidates, quotes, market, now, budget, cost_model,
+                require_ko=bool(profile_policy and
+                    (profile_policy.get('early_impulse') or profile_policy.get('campaign'))))
             q=fresh_quote(quotes.get(choice['isin']),now,choice['isin']) if choice and not choice.get('indicative') and not choice.get('estimated') else None
             healthy=market.get('ready') is True and market.get('priceFresh') is True and finite(market.get('dataAt')) and 0<=now-market['dataAt']<=60000
             entry_key=str([market.get('ruleVersion'),market.get('analysisBarAt'),market.get('direction')])
@@ -703,13 +982,24 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                     details=market.get('analysisWarnings') or [market.get('decisionReason') or 'Analysedaten noch unvollständig']
                     reason='Marktanalyse wartet: '+'; '.join(str(v) for v in details)
             elif not (market.get('session') or {}).get('entryAllowed'):reason='Außerhalb von Bobs Einstiegszeit'
+            elif not paper_entry_window(now):
+                reason='Paper-Einstieg ausserhalb des 08:00-21:45 Monitorfensters; keine Position ohne anschliessenden Ausstiegsmonitor'
             elif profile_policy and profile_policy.get('early_impulse') and market.get('paperEntrySource')!='early-impulse-paper-v1':
                 reason='Frühimpuls-Strategie: '+str(market.get('earlyPaperBlockReason') or 'kein bestätigter 5m/15m-Frühimpuls')
             elif profile_policy and profile_policy.get('early_warning') and market.get('paperEntrySource')!='early-warning-paper-v2':
                 reason='Frühwarn-Test: '+str(market.get('warningPaperBlockReason') or 'Keine aktuelle gültige Frühwarnung')
+            elif profile_policy and profile_policy.get('two_candle_early') and market.get('paperEntrySource')!='two-candle-5m-paper-v1':
+                reason='Zwei-5m-Test: '+str(market.get('twoCandleBlockReason') or 'Keine gültige aktuelle Zwei-Kerzen-Bestätigung')[:200]
             elif not stop_target_audit.valid_plan(plan):
-                reason=('ABWARTEN: kein bestätigter gültiger Goldplan' if market.get('direction') not in ('LONG','SHORT')
-                        else 'Stopp-/Zielplan fehlt oder ist ungültig: '+str(market.get('decisionReason') or 'Planprüfung nicht bestanden'))
+                detail = str((market.get('entryPlanState') or {}).get('reason')
+                    or market.get('decisionReason') or 'Stopp-/Zielplan nicht gültig')
+                # Preserve granular diagnosis in the two live November PAPER
+                # comparisons; the old ledgers keep their established wording.
+                reason = ('Einstieg wartet: ' + detail
+                    if profile_policy and profile_policy.get('paper_campaign_entry')
+                    else 'ABWARTEN: kein bestätigter gültiger Goldplan'
+                    if market.get('direction') not in ('LONG','SHORT')
+                    else 'Einstieg wartet: ' + detail)
             elif not choice:
                 reason=('KO-Schutz: heute ausgeschlossene ISIN; ' if blocked else 'Kein passendes belegtes Produkt: ')+ '; '.join(selection.get('reasons') or ['kein geeigneter neuer Kandidat'])
             elif profile_policy and (profile_policy.get('early_impulse') or profile_policy.get('campaign')) and choice.get('koGuardRequired') is not True:
@@ -736,9 +1026,14 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                 budget=min(control['cash'], (control.get('equity') or control['cash'])*
                            (profile_policy['exposure_fraction'] if profile_policy else 1.))
                 entry_checklist=paper_entry_review.capture(market,choice,quotes.get(choice['isin']),now,True,'Alle bisherigen Einstiegssperren bestanden',control,profile_policy)
-                c=new_case(market,choice,quotes.get(choice['isin']),now,cash=budget,cost_model=cost_model,bundle=bundle)
+                c=new_case(market,choice,quotes.get(choice['isin']),now,cash=budget,cost_model=cost_model,bundle=bundle,
+                    max_holding_minutes=int((profile_policy or {}).get('max_holding_minutes',240)))
                 c['entryChecklist']=entry_checklist
-                c['selectionEvidence']=__import__('paper_evidence_chain').capture_selection(selection, choice, now)
+                # Capture the exact bounded PAPER candidate pool that was
+                # checked at this entry, not only the public display Top 3.
+                # A verified fourth-ranked entry must remain auditable later.
+                c['selectionEvidence']=__import__('paper_evidence_chain').capture_selection(
+                    {'choices': candidates}, choice, now)
                 if c.get('koGuardRequired'):
                     _,c['koWatch']=paper_ko_guard.entry_reason(choice,quotes.get(choice['isin']),market,now)
                     c['koWatchStatus']='confirmed'
@@ -764,7 +1059,7 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                         c['trendExtensions']=0
                 if profile_policy and profile_policy.get('campaign'):
                     c['endsAt']=min(c['endsAt'],profile_policy['campaign_end'])
-                    c['campaign']='signal-comparison-20261027'
+                    c['campaign']=profile_policy.get('campaign_id', 'signal-comparison-20261027')
                     c['entryHypothesis']=market.get('paperEntrySource') or 'confirmed-main'
                     c['entrySignalAt']=(market.get('earlyWarning') or {}).get('signalBarAt') if profile_policy.get('early_warning') else market.get('analysisBarAt')
                 entry_control=copy.deepcopy(control)
@@ -783,6 +1078,15 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
             if not entered:
                 entry_checklist=paper_entry_review.capture(market,choice,quotes.get(choice['isin']) if choice else None,now,False,reason,control,profile_policy)
             control['lastEntryChecklist']=entry_checklist
+            # Persist the last trading-window gate separately: the night
+            # session overwrites control.reason, but not this redacted code.
+            # Never store an ISIN, quote, full blocker text or model profit.
+            if profile_policy and profile_policy.get('id') in (
+                    'trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov',
+                    'trend1000dec', 'normal1000dec', 'early1000dec',
+                    'early5m1000nov'):
+                remember_last_trading_entry_block(
+                    control, reason, now, entered=entered)
             control.update(status='running',reason=reason)
             day_update(conn,day,wait=None if entered else reason,now=now,capital=control,checklist=entry_checklist,
                        entry=entry_block_context(market, choice, control)
@@ -848,6 +1152,248 @@ def newer_queued_paper_bundle(current, candidate, now_ms):
             and (old_time is None or new_time>old_time) else current)
 
 
+def study_bundle_handoff_evidence(bundle):
+    """Return bounded clocks and the existing deterministic bundle trace.
+
+    This is diagnostic metadata only. It never decides whether a bundle is
+    admissible and never exposes prices, products, account data or prompts.
+    """
+    if not isinstance(bundle,dict):
+        return dict(trace='none',sourceAt=None,closed15mAt=None)
+    spots=bundle.get('spots')
+    source=spots.get('spot_price_as_of') if isinstance(spots,dict) else None
+    source_at=None
+    if isinstance(source,str):
+        try:
+            parsed=datetime.fromisoformat(source.replace('Z','+00:00'))
+            if parsed.tzinfo is not None:
+                value=parsed.timestamp()*1000
+                if math.isfinite(value) and value>0:
+                    source_at=int(value)
+        except (TypeError,ValueError,OverflowError):
+            pass
+    closed_at=None
+    history=bundle.get('history')
+    frames=history.get('bars_by_tf') if isinstance(history,dict) else None
+    bars=frames.get('15m') if isinstance(frames,dict) else None
+    if isinstance(bars,list):
+        for bar in reversed(bars):
+            if not isinstance(bar,dict):
+                continue
+            value=bar.get('openTime')
+            if (type(value) in (int,float) and math.isfinite(value) and value>0
+                    and bar.get('isOpen') is not True
+                    and bar.get('providerIsOpen') is not True
+                    and bar.get('estimated') is not True):
+                closed_at=int(value)
+                break
+    try:
+        trace=__import__('diagnostic_history').trace(bundle)
+    except Exception:
+        trace='unavailable'
+    return dict(trace=trace,sourceAt=source_at,closed15mAt=closed_at)
+
+
+def print_study_handoff_evidence(marker, outcome, current, candidate, selected,
+                                 checked_at_ms):
+    """Emit one redacted decision record for actual enqueue/final selection."""
+    current_e=study_bundle_handoff_evidence(current)
+    candidate_e=study_bundle_handoff_evidence(candidate)
+    selected_e=study_bundle_handoff_evidence(selected)
+    print(marker+
+          ' outcome='+outcome+
+          ' checked_at_ms='+str(int(checked_at_ms))+
+          ' current_trace='+current_e['trace']+
+          ' current_source_at_ms='+str(current_e['sourceAt'])+
+          ' current_closed_15m_at_ms='+str(current_e['closed15mAt'])+
+          ' candidate_trace='+candidate_e['trace']+
+          ' candidate_source_at_ms='+str(candidate_e['sourceAt'])+
+          ' candidate_closed_15m_at_ms='+str(candidate_e['closed15mAt'])+
+          ' selected_trace='+selected_e['trace']+
+          ' selected_source_at_ms='+str(selected_e['sourceAt'])+
+          ' selected_closed_15m_at_ms='+str(selected_e['closed15mAt']),
+          flush=True)
+
+
+def rejected_newer_paper_bundle_evidence(current, candidate, now_ms):
+    """Explain only a newer-provider-clock candidate rejected by the selector.
+
+    This is bounded, redacted telemetry for diagnosing the final study handoff.
+    It reports source/bar clocks and a fixed reason code, never prices, products,
+    prompts or account data, and it does not change admission behavior.
+    """
+    def source_at(bundle):
+        spots=bundle.get('spots') if isinstance(bundle,dict) else None
+        source=spots.get('spot_price_as_of') if isinstance(spots,dict) else None
+        if not isinstance(source,str):
+            return None
+        try:
+            at=datetime.fromisoformat(source.replace('Z','+00:00'))
+            if at.tzinfo is None:
+                return None
+            value=at.timestamp()*1000
+            return value if math.isfinite(value) and value>0 else None
+        except (TypeError,ValueError,OverflowError):
+            return None
+
+    def closed_15m_at(bundle):
+        history=bundle.get('history') if isinstance(bundle,dict) else None
+        frames=history.get('bars_by_tf') if isinstance(history,dict) else None
+        bars=frames.get('15m') if isinstance(frames,dict) else None
+        if not isinstance(bars,list):
+            return None
+        for bar in reversed(bars):
+            if not isinstance(bar,dict):
+                continue
+            at=bar.get('openTime')
+            if (type(at) in (int,float) and math.isfinite(at) and at>0
+                    and bar.get('isOpen') is not True
+                    and bar.get('providerIsOpen') is not True
+                    and bar.get('estimated') is not True):
+                return at
+        return None
+
+    old_time=source_at(current)
+    new_time=source_at(candidate)
+    if new_time is None or old_time is None or new_time<=old_time:
+        return None
+    spots=candidate.get('spots') if isinstance(candidate,dict) else None
+    new_bar=closed_15m_at(candidate)
+    old_bar=closed_15m_at(current)
+    if not isinstance(spots,dict) or (spots.get('is_genuine_xauusd_spot') is not True
+                                     or spots.get('xaus_is_spot') is not True):
+        reason='spot-identity-unverified'
+    elif new_bar is None:
+        reason='observed-closed-15m-missing'
+    elif old_bar is not None and new_bar<old_bar:
+        reason='observed-closed-15m-rollback'
+    elif type(now_ms) not in (int,float) or not math.isfinite(now_ms):
+        reason='check-clock-invalid'
+    elif now_ms-new_time<0:
+        reason='source-clock-future'
+    elif now_ms-new_time>60000:
+        reason='source-clock-stale'
+    else:
+        return None
+    return dict(reasonCode=reason,currentSourceAt=int(old_time),
+                candidateSourceAt=int(new_time),
+                currentClosed15mAt=int(old_bar) if old_bar is not None else None,
+                candidateClosed15mAt=int(new_bar) if new_bar is not None else None)
+
+
+def study_closed_bar_retry_needed(bundle, market, now_ms):
+    """Retry once when the evaluator is fresh but its ORIGINAL signal bar is absent.
+
+    This is only a request to re-evaluate a strictly newer, complete, original
+    queued bundle. It NEVER approves a study input, adds a candle, changes a
+    broker quote or labels a synthetic value as observed.
+    """
+    if (not isinstance(market, dict) or market.get('ready') is not True
+            or market.get('priceFresh') is not True
+            or not finite(now_ms)):
+        return False
+    timeframe=('5m' if market.get('entryTiming') in
+               ('five-minute-confirmation', 'two-minute-follow-through-v1')
+               else '15m')
+    from paper_shadow_studies import original_input
+    observed=original_input(bundle,market,now_ms,timeframe)
+    stamp=observed.get('sourceAt')
+    return (observed.get('closed15mMatched') is False
+            and finite(stamp) and finite(market.get('dataAt'))
+            and abs(stamp-market['dataAt'])<=2000
+            and 0<=now_ms-stamp<=60000)
+
+
+def refresh_original_study_input(bundle, market, settings, latest, analyze, clock,
+                                 evidence_phase='analysis'):
+    """At the final study handoff, prefer one queued fresher ORIGINAL snapshot.
+
+    Quote/audit/portfolio work may outlive the input's 60-second admission
+    window after the first analysis. Recheck only an already queued complete
+    observed bundle, at most once, without fetching, mixing snapshots or
+    changing any freshness/identity gate.
+    """
+    observed_now=clock()
+    stamp=market.get('dataAt')
+    retry=(market.get('ready') is False or market.get('priceFresh') is False
+           or not finite(stamp) or not 0<=observed_now-stamp<=45000
+           or study_closed_bar_retry_needed(bundle,market,observed_now))
+    latest_error=None
+    try:
+        queued=latest()
+    except Exception as exc:
+        # Evidence must never make an otherwise valid handoff fail. Preserve
+        # the pre-existing retry-path failure while keeping the no-retry path
+        # observational only.
+        if retry:
+            raise
+        queued=None
+        latest_error=type(exc).__name__
+    candidate=(newer_queued_paper_bundle(bundle,queued,observed_now)
+               if retry else bundle)
+    evidence_prefix=('BOB_STUDY_FINAL_SELECTION phase='+evidence_phase+
+                     ' retry_required='+str(int(retry)))
+    if latest_error:
+        evidence_prefix+=' latest_error='+latest_error
+    print_study_handoff_evidence(
+        evidence_prefix,
+        'reused' if candidate is not bundle else 'retained',
+        bundle,queued,candidate,observed_now)
+    if retry:
+        if candidate is not bundle:
+            return candidate,analyze(candidate,settings,priority=2)
+    return bundle,market
+
+
+def analyze_latest_bundle(bundle, settings, latest, analyze, clock):
+    """At most one re-evaluation of a newer complete observed bundle.
+
+    Never combine spot/analysis from different snapshots, relabel timestamps,
+    interpolate a gap, or rerun a portfolio against a previous source clock.
+    """
+    market=analyze(bundle,settings,priority=2)
+    return refresh_original_study_input(
+        bundle,market,settings,latest,analyze,clock)
+
+
+def quote_focus(products, market):
+    """Warm current-direction quotes BEFORE entry; never authorize an entry.
+
+    The original Top-3 slice could leave a fourth valid SHORT without a timely
+    issuer bid/ask when the first three were missing, stale or terminal. The
+    common four-slot quote scheduler still enforces its request bounds.
+    """
+    if market.get('ready') is not True or market.get('priceFresh') is not True:
+        return []
+    side = market.get('direction')
+    if side not in ('LONG', 'SHORT'):
+        side = (market.get('entryPreparation') or {}).get('direction')
+    if side not in ('LONG', 'SHORT'):
+        trend = market.get('trendContext') or {}
+        if trend.get('available') is True and trend.get('intact') is True:
+            side = trend.get('direction')
+    if side not in ('LONG', 'SHORT'):
+        return []
+    return [p['isin'] for p in products
+            if isinstance(p, dict) and isinstance(p.get('isin'), str)
+            and p['isin'] and p.get('productDirection') == side
+            and p.get('knockedOut') is not True
+            and not (isinstance(p.get('quote'), dict)
+                and p['quote'].get('productVerified') is True
+                and (p['quote'].get('metadata') or {}).get('status') not in (None, 1))
+            and not re.search(r'\b(?:faktor|factor)\b',
+                              str(p.get('name') or ''), re.I)]
+
+
+def latest_paper_bundle():
+    with _guard:
+        # HTTP/background arrivals are ordered by collection time, not by the
+        # provider's original spot clock. Keep the newest complete ORIGINAL
+        # separately so a later request carrying an older provider snapshot
+        # cannot hide the fresher candidate from the final study handoff.
+        return _study_latest if _study_latest is not None else _latest
+
+
 def late_risk_retry_bundle(current, candidate, now_ms):
     """Return one newer verified snapshot for a paper-only late retry, else None."""
     selected=newer_queued_paper_bundle(current,candidate,now_ms)
@@ -855,17 +1401,60 @@ def late_risk_retry_bundle(current, candidate, now_ms):
 
 
 # Independent bounded worker: product network calls never delay /background or Push.
-_guard=threading.Lock();_latest=None;_thread=None
+_guard=threading.Lock();_latest=None;_study_latest=None;_thread=None
+_bundle_generation=0
+_study_enqueue_observations=[]
 _bundle_ready=quote_updates.updates
 _pool=None;_pending={};_quotes={};_requested={}
 _observed_snapshot={}
+
+
+def quality_generation_pending(last_generation, current_generation):
+    """True only for a market bundle generation not yet studied locally.
+
+    Product quote completions deliberately wake the paper worker so virtual
+    product prices can progress.  During a zero-downtime deploy, however, the
+    draining instance no longer receives collector bundles while its pending
+    quote futures can still complete.  Re-running the original-input study for
+    that unchanged local bundle would manufacture stale cycles even though the
+    replacement instance already has a newer original snapshot.
+    """
+    return (isinstance(current_generation, int) and
+            current_generation > last_generation)
+
+
+def expired_local_quality_generation(last_generation, current_generation,
+                                     analyzed_bundle, candidate_bundle,
+                                     analysis_checked_at, now_ms):
+    """Identify one queued generation that expired before quality analysis.
+
+    During a zero-downtime rollout the draining process can retain the shared
+    advisory lock request after HTTP traffic moved to its replacement.  Its
+    process-local candidate then has no way to see the replacement's newer
+    enqueues.  Do not turn that delayed duplicate into a new original-invalid
+    study cycle.  Missing, future and malformed clocks are deliberately left
+    to the existing fail-closed input classifier.
+    """
+    if not quality_generation_pending(last_generation, current_generation):
+        return False
+    analyzed_at=study_bundle_handoff_evidence(analyzed_bundle)['sourceAt']
+    candidate_at=study_bundle_handoff_evidence(candidate_bundle)['sourceAt']
+    return (finite(analysis_checked_at) and finite(now_ms)
+            and finite(analyzed_at) and finite(candidate_at)
+            and analysis_checked_at-analyzed_at > 60000
+            and now_ms-candidate_at > 60000)
+
+
+def next_quality_generation(current, selected, generation):
+    """Advance only when the admissible study candidate actually changed."""
+    return generation + 1 if selected is not current else generation
 def observed_quotes(products):
     """Read completed raw issuer observations without network work or paper projection."""
     with _guard:
         return {p['isin']: copy.deepcopy(_observed_snapshot[p['isin']])
                 for p in products if p.get('isin') in _observed_snapshot}
 
-def quote_cache(products, active, now):
+def quote_cache(products, active, now, preferred=()):
     global _pool, _observed_snapshot
     if _pool is None:_pool=ThreadPoolExecutor(max_workers=4,thread_name_prefix='bob-paper-quotes')
     for isin,future in list(_pending.items()):
@@ -881,7 +1470,8 @@ def quote_cache(products, active, now):
     # four slots just because their products occur first in the uploaded list.
     # Active positions retain priority among equally due requests.
     from product_repair_learning import request_order
-    due=request_order([isin for isin in isins if isin not in _pending], active_isins, _requested, now)
+    order_args=([isin for isin in isins if isin not in _pending], active_isins, _requested, now)
+    due=request_order(*order_args, preferred=preferred) if preferred else request_order(*order_args)
     for isin in due:
         if len(_pending)>=4:break
         if now-_requested.get(isin,0)>=30000:
@@ -917,13 +1507,13 @@ def quote_cache(products, active, now):
         else:
             observations[isin] = refreshed
         if recovery:
-            observations[isin]['sourceRecovery']=recovery
-            if any(event['state'] in ('failed','waiting') for event in recovery):
-                observations[isin]['eligible']=False
+            # Optional source failures remain visible in diagnostics, but do
+            # not demote verified issuer quotes in either paper or push data.
+            # They also never turn an incomplete primary quote into a valid one.
+            if isinstance(observations.get(isin), dict):
+                observations[isin]['sourceRecovery']=copy.deepcopy(recovery)
             if isin in observed:
-                observed[isin]['sourceRecovery'] = copy.deepcopy(recovery)
-                if any(event['state'] in ('failed','waiting') for event in recovery):
-                    observed[isin]['eligible'] = False
+                observed[isin]['sourceRecovery']=copy.deepcopy(recovery)
     with _guard:
         _observed_snapshot = observed
     return observations
@@ -972,14 +1562,16 @@ def audit_offhours_once(database, now_ms=None):
     """Record missing proof for one newly imported screenshot generation off-hours.
 
     The ordinary issuer refresh remains restricted to the existing preparation
-    and trading paths. This only creates the current list's fail-closed audit
-    using *no* quote observations, so a midnight image import need not look
-    indefinitely unexamined. It neither fetches providers nor performs orders.
-    One advisory-locked write per generation avoids periodic database growth.
+    and trading paths. For a new list generation this creates a fail-closed
+    audit using *no* quote observations. For an existing generation it may only
+    change the display context; stored product evidence and source clocks stay
+    untouched. It neither fetches providers nor performs orders. One advisory-
+    locked write per generation/context avoids periodic database growth.
     """
     now_ms = int(time.time()*1000) if now_ms is None else now_ms
     if background_push.degiro_session(now_ms) in ('trading', 'preparation'):
         return {'state': 'paused', 'auditUpdated': False, 'ordersEnabled': False}
+    result = None
     with database() as conn:
         with conn.transaction():
             locked = conn.execute('SELECT pg_try_advisory_xact_lock(72610408)').fetchone()
@@ -1003,12 +1595,29 @@ def audit_offhours_once(database, now_ms=None):
             expected_context = ('DEGIRO-Wochenende · letzter datierter Handelswert bleibt historisch'
                                 if local.weekday()>=5
                                 else 'Handelszeit und Quellzeit je Produkt getrennt prüfen')
-            if (latest and latest[0].get('listUploadedAt') == evidence['listUploadedAt']
-                    and latest[0].get('marketContext') == expected_context):
-                return {'state': 'already-checked', 'auditUpdated': False, 'ordersEnabled': False}
-            store_audit(conn, evidence, {}, now_ms)
+            if latest and latest[0].get('listUploadedAt') == evidence['listUploadedAt']:
+                if latest[0].get('marketContext') == expected_context:
+                    return {'state': 'already-checked', 'auditUpdated': False, 'ordersEnabled': False}
+                # The Zurich night/weekend boundary changes display context,
+                # not product evidence. Rebuilding with an empty quote map
+                # would erase issuer identity, terms and original quote clocks
+                # that were already stored for this exact list generation.
+                # Preserve the original audit/check timestamps and every item;
+                # only migrate the explicitly display-only context field.
+                report = copy.deepcopy(latest[0])
+                report['marketContext'] = expected_context
+                conn.execute("""UPDATE bob_degiro_product_audit
+                                SET payload=jsonb_set(payload, '{marketContext}',
+                                                     to_jsonb(%s::text), true)
+                                WHERE id=1""", (expected_context,))
+                import product_repair_learning
+                product_repair_learning.install(report)
+                result = {'state': 'context-only', 'auditUpdated': True, 'ordersEnabled': False}
+            else:
+                store_audit(conn, evidence, {}, now_ms)
+                result = {'state': 'evidence-only', 'auditUpdated': True, 'ordersEnabled': False}
         conn.commit()
-    return {'state': 'evidence-only', 'auditUpdated': True, 'ordersEnabled': False}
+    return result
 
 
 def _preflight_loop(database, wait=time.sleep):
@@ -1058,6 +1667,7 @@ def start_preflight(database):
 
 
 def _worker(db):
+    last_quality_generation=0
     while True:
         _bundle_ready.wait(timeout=30)
         with _guard:
@@ -1067,6 +1677,12 @@ def _worker(db):
             try:
                 with db() as conn:
                     if conn.execute('SELECT pg_try_advisory_xact_lock(72610408)').fetchone()[0]:
+                        import research_restart
+                        try:
+                            with conn.transaction():
+                                research_restart.start(conn,time.time()*1000)
+                        except Exception as restart_exc:
+                            print("BOB_QUALITY_RESTART error="+type(restart_exc).__name__,flush=True)
                         feed=conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
                         if feed and not any(p.get('isin') for p in feed[0]['products']):feed=None
                         if not feed:
@@ -1086,11 +1702,24 @@ def _worker(db):
                         active_cases=paper_portfolios.active_cases(conn)
                         now=time.time()*1000
                         settings=dict(timeframe='15m',trailAtr=1.5,learningPolicy=rule_learning.policy(conn))
+                        import handset_planning
+                        try:
+                            with conn.transaction():
+                                planning_state=handset_planning.read(conn)
+                            settings['handsetPlanSettings']=planning_state.get('config') or {}
+                            settings['handsetPlanRevision']=planning_state['revision']
+                        except Exception as exc:
+                            print('BOB_HANDSET_CONFIG error='+type(exc).__name__,flush=True)
                         active_isins=[c['product']['isin'] for c in active_cases.values() if c.get('product',{}).get('isin')]
                         try:
                             with conn.transaction():active_isins+=ranking_lifecycle.active_isins(conn)
                             with conn.transaction():active_isins+=paper_stop_study.active_isins(conn)
+                            with conn.transaction():active_isins+=__import__("paper_entry_exit_comparison").active_isins(conn)
                             with conn.transaction():active_isins+=__import__("risk_paper").active_isins(conn)
+                            with conn.transaction():
+                                shadow_positions=conn.execute("SELECT payload FROM bob_shadow_study_control WHERE study=%s",("product-e2e",)).fetchone()
+                                if shadow_positions and (shadow_positions[0].get("position") or {}).get("isin"):
+                                    active_isins.append(shadow_positions[0]["position"]["isin"])
                         except Exception as exc:print('BOB_RANKING_EXITS lookup_error='+type(exc).__name__,flush=True)
                         import product_repair_learning
                         try:
@@ -1108,6 +1737,22 @@ def _worker(db):
                         if fresh is not bundle:
                             bundle=fresh
                             print('BOB_PAPER reused_newer_observed_bundle=1',flush=True)
+                        # Keep optional risk evaluation before the final analysis:
+                        # its runtime must not age a prepared entry snapshot.
+                        try:
+                            with conn.transaction():
+                                risk_now=time.time()*1000
+                                risk_quotes={isin:paper_quote(q,risk_now,isin) for isin,q in quotes.items()}
+                                __import__('risk_paper').tick(conn,bundle,evidence,risk_quotes,risk_now)
+                        except Exception as exc:
+                            print('BOB_RISK_PAPER error='+type(exc).__name__,flush=True)
+                        bundle,market=analyze_latest_bundle(bundle,settings,latest_paper_bundle,
+                            background_push.analyze,lambda:time.time()*1000)
+                        analysis_checked_at=time.time()*1000
+                        # Work started before analysis may already be complete:
+                        # harvest it now instead of waiting another collector cycle.
+                        quotes=quote_cache(evidence['products'],active_isins,time.time()*1000,
+                                           preferred=quote_focus(evidence['products'],market))
                         # Source refresh may fetch newer timestamps. Audit against
                         # completion time, never the clock from before those reads.
                         now=time.time()*1000
@@ -1124,19 +1769,17 @@ def _worker(db):
                             conn.execute('RELEASE SAVEPOINT bob_degiro_audit')
                             print('BOB_PRODUCT_AUDIT error='+type(audit_exc).__name__,flush=True)
                         precision_quotes=dict(quotes)
-                        quotes={isin:paper_quote(q,now,isin) for isin,q in quotes.items()}
                         try:
                             with conn.transaction():
-                                __import__('risk_paper').tick(conn,bundle,evidence,quotes,time.time()*1000)
+                                handset_planning.tick(conn,evidence,quotes,market,bundle,time.time()*1000)
                         except Exception as exc:
-                            print('BOB_RISK_PAPER error='+type(exc).__name__,flush=True)
+                            print('BOB_HANDSET_PLAN error='+type(exc).__name__,flush=True)
+                        quotes={isin:paper_quote(q,now,isin) for isin,q in quotes.items()}
                         # Original four paper policies consume unchanged confirmed direction.
-                        market=background_push.analyze(bundle,settings,priority=2)
                         selection=dict(choices=[],reasons=[])
                         ranking_policy=ranking_learning.policy(conn)
                         precision_due=now%(2*3600000)<=300000
-                        if market.get('ready') and market.get('direction') in ('LONG','SHORT') and (precision_due or any(
-                             p not in active_cases for p,policy in paper_portfolios.POLICIES.items() if not policy.get('early_impulse') and not policy.get('early_warning'))):
+                        if market.get('ready') and market.get('direction') in ('LONG','SHORT'):
                             request={**evidence,'quotes':quotes,'market':market,'bundle':bundle,'rankingPolicy':ranking_policy}
                             p=evaluator_runtime.run(['node',str(Path(__file__).with_name('paper_selection.js'))],input=json.dumps(request),
                                              text=True,capture_output=True,timeout=6,check=True,priority=2)
@@ -1165,7 +1808,7 @@ def _worker(db):
                                 print('BOB_EARLY_PAPER_SELECTION error='+type(early_exc).__name__,flush=True)
                         warning_market=paper_portfolios.warning_paper_market(market,now)
                         warning_selection=dict(choices=[],reasons=['Kein freigegebenes Frühwarnprodukt'])
-                        if now<paper_portfolios.CAMPAIGN_END and 'early1000oct' not in active_cases and warning_market.get('paperEntrySource'):
+                        if warning_market.get('paperEntrySource'):
                             try:
                                 request={**evidence,'quotes':quotes,'market':warning_market,'bundle':bundle,'rankingPolicy':ranking_policy}
                                 p=evaluator_runtime.run(['node',str(Path(__file__).with_name('paper_selection.js'))],
@@ -1173,12 +1816,46 @@ def _worker(db):
                                 warning_selection=json.loads(p.stdout)
                             except Exception as exc:
                                 warning_selection['reasons']=['Frühwarn-Produktauswahl nicht verfügbar: '+type(exc).__name__]
+                        # Separate 2x5m prospect: only a fresh original-candle
+                        # signal may drive this one paper ledger. Never add
+                        # its direction or selection to the main signal.
+                        two_candle_market=paper_portfolios.two_candle_paper_market(market,now)
+                        two_candle_selection=dict(choices=[],reasons=['Kein passendes belegtes Produkt für den Zwei-5m-Test'])
+                        if (two_candle_market.get('paperEntrySource') == 'two-candle-5m-paper-v1'
+                                and 'early5m1000nov' not in active_cases):
+                            try:
+                                request={**evidence,'quotes':quotes,'market':two_candle_market,
+                                         'bundle':bundle,'rankingPolicy':ranking_policy,
+                                         'twoCandlePaper':True}
+                                p=evaluator_runtime.run(
+                                    ['node',str(Path(__file__).with_name('paper_selection.js'))],
+                                    input=json.dumps(request),text=True,capture_output=True,
+                                    timeout=6,check=True,priority=2)
+                                two_candle_selection=json.loads(p.stdout)
+                            except Exception as exc:
+                                two_candle_selection['reasons']=[
+                                    'Zwei-5m-Produktauswahl nicht verfügbar: '+type(exc).__name__]
+                                print('BOB_TWO_CANDLE_PAPER_SELECTION error='+type(exc).__name__,
+                                      flush=True)
                         input_observations=[]
                         outcomes=paper_portfolios.run_all(conn,bundle,market,selection,quotes,
                                                           time.time()*1000,settings,active_cases,
                                                           early_market=early_market,early_selection=early_selection,
                                                           input_observations=input_observations,
-                                                          warning_market=warning_market,warning_selection=warning_selection)
+                                                          warning_market=warning_market,warning_selection=warning_selection,
+                                                          two_candle_market=two_candle_market,
+                                                          two_candle_selection=two_candle_selection)
+                        # Prospective separate MODEL trials cannot overwrite a
+                        # primary 800/1000 simulation or broker quote evidence.
+                        conn.execute('SAVEPOINT bob_model_paper')
+                        try:
+                            import model_paper_trial
+                            model_paper_trial.tick(conn,market,bundle,evidence,time.time()*1000)
+                            conn.execute('RELEASE SAVEPOINT bob_model_paper')
+                        except Exception as model_exc:
+                            conn.execute('ROLLBACK TO SAVEPOINT bob_model_paper')
+                            conn.execute('RELEASE SAVEPOINT bob_model_paper')
+                            print('BOB_MODEL_PAPER error='+type(model_exc).__name__,flush=True)
                         try:
                             with conn.transaction():paper_stop_study.tick(conn,market,quotes,time.time()*1000)
                         except Exception as exc:print('BOB_STOP_STUDY error='+type(exc).__name__,flush=True)
@@ -1206,6 +1883,66 @@ def _worker(db):
                                 print('BOB_RISK_PAPER retried_newer_observed_bundle=1',flush=True)
                         except Exception as late_risk_exc:
                             print('BOB_RISK_PAPER late_retry_error='+type(late_risk_exc).__name__,flush=True)
+                        # The original quality campaign runs after slower quote/audit/
+                        # portfolio work. Its earlier valid snapshot can age beyond 60s
+                        # while a newer complete collector bundle is already queued.
+                        # Refresh only this spot-reference study input; product selection,
+                        # paper ledgers and live signal decisions keep their exact snapshot.
+                        with _guard:
+                            quality_generation=_bundle_generation
+                            quality_candidate=_study_latest
+                        if quality_generation_pending(
+                                last_quality_generation, quality_generation):
+                            quality_started_at=time.time()*1000
+                            if expired_local_quality_generation(
+                                    last_quality_generation,quality_generation,
+                                    bundle,quality_candidate,
+                                    analysis_checked_at,quality_started_at):
+                                quality_evidence=study_bundle_handoff_evidence(
+                                    quality_candidate)
+                                print('BOB_QUALITY_RESEARCH '+
+                                      'skipped_expired_local_generation=1'+
+                                      ' source_at_ms='+str(quality_evidence['sourceAt'])+
+                                      ' checked_at_ms='+str(int(quality_started_at)),
+                                      flush=True)
+                                last_quality_generation=quality_generation
+                            else:
+                                quality_bundle,quality_market=bundle,market
+                                quality_input_checked_at=analysis_checked_at
+                                try:
+                                    quality_bundle,quality_market=refresh_original_study_input(
+                                        bundle,market,settings,lambda:quality_candidate,
+                                        background_push.analyze,lambda:time.time()*1000,
+                                        evidence_phase='quality-final')
+                                    if quality_bundle is not bundle:
+                                        quality_input_checked_at=time.time()*1000
+                                        print('BOB_QUALITY_RESEARCH reused_newer_observed_bundle=1',flush=True)
+                                except Exception as refresh_exc:
+                                    print('BOB_QUALITY_RESEARCH refresh_error='+type(refresh_exc).__name__,flush=True)
+                                try:
+                                    with conn.transaction():
+                                        with _guard:
+                                            quality_worker_observations=tuple(
+                                                _study_enqueue_observations)
+                                        quality_checked_at=time.time()*1000
+                                        if quality_market.get('priceFresh') is not True:
+                                            quality_evidence=study_bundle_handoff_evidence(quality_bundle)
+                                            print('BOB_STUDY_QUALITY_INPUT '+
+                                                  'trace='+quality_evidence['trace']+
+                                                  ' source_at_ms='+str(quality_evidence['sourceAt'])+
+                                                  ' closed_15m_at_ms='+str(quality_evidence['closed15mAt'])+
+                                                  ' checked_at_ms='+str(int(quality_checked_at))+
+                                                  ' ready='+str(quality_market.get('ready'))+
+                                                  ' price_fresh='+str(quality_market.get('priceFresh')),
+                                                  flush=True)
+                                        research_restart.tick(
+                                            conn,quality_bundle,quality_market,
+                                            quality_checked_at,outcomes,
+                                            quality_worker_observations,
+                                            input_checked_at=quality_input_checked_at)
+                                    last_quality_generation=quality_generation
+                                except Exception as research_exc:
+                                    print('BOB_QUALITY_RESEARCH error='+type(research_exc).__name__,flush=True)
                         conn.commit()
                         # A post-commit observation of the exact input quality passed
                         # to each virtual account. Failure never changes paper ledgers.
@@ -1224,6 +1961,86 @@ def _worker(db):
                                     conn,bundle,market,selection,quotes,time.time()*1000)
                         except Exception as shadow_exc:
                             print('BOB_SHADOW_STUDIES error='+type(shadow_exc).__name__,flush=True)
+                        try:
+                            with conn.transaction():
+                                __import__('paper_entry_exit_comparison').tick(
+                                    conn,bundle,market,selection,warning_market,warning_selection,quotes,int(time.time()*1000))
+                        except Exception as comparison_exc:
+                            print('BOB_ENTRY_EXIT_COMPARISON error='+type(comparison_exc).__name__,flush=True)
+                        # Optional original-spot-only warning study, isolated after
+                        # committed account ledgers. No issuer quote or live policy writes.
+                        try:
+                            with conn.transaction():
+                                __import__('early_warning_spot_study').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as early_spot_exc:
+                            print('BOB_EARLY_WARNING_SPOT_STUDY error='+
+                                  type(early_spot_exc).__name__,flush=True)
+                        try:
+                            with conn.transaction():
+                                __import__('intraday_timing_study').tick(
+                                    conn,bundle,market,selection,quotes,int(time.time()*1000))
+                        except Exception as timing_exc:
+                            print('BOB_INTRADAY_TIMING error='+type(timing_exc).__name__,flush=True)
+                        try:
+                            with conn.transaction():
+                                __import__('entry_opportunity_study').tick(conn,bundle,market,int(time.time()*1000))
+                        except Exception as opportunity_exc:
+                            print('BOB_ENTRY_OPPORTUNITY error='+type(opportunity_exc).__name__,flush=True)
+                        # Independent original-spot study; never touches paper accounts,
+                        # live Bob signals, ranking, broker endpoints or push routes.
+                        try:
+                            with conn.transaction():
+                                __import__('rapid_leverage_study').tick(conn,bundle,int(time.time()*1000))
+                        except Exception as rapid_exc:
+                            print('BOB_RAPID_LEVERAGE error='+type(rapid_exc).__name__,flush=True)
+                        # Two owner-requested separate 800/1000 EUR research
+                        # accounts. This transaction is independent of the
+                        # existing 15 ledgers and all broker/product routines.
+                        try:
+                            with conn.transaction():
+                                __import__('independent_intraday_paper').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as independent_exc:
+                            print('BOB_INDEPENDENT_INTRADAY error='+
+                                  type(independent_exc).__name__,flush=True)
+                        # Separate direction-confirmed counterfactual study. Never
+                        # changes any account, product approval or real trade.
+                        try:
+                            with conn.transaction():
+                                __import__('confirmed_scenario_shadow').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as scenario_exc:
+                            print('BOB_CONFIRMED_SCENARIO_SHADOW error='+
+                                  type(scenario_exc).__name__,flush=True)
+                        # Independent bounded, original-minute Gold regime paper models.
+                        # A study error never changes already committed EUR ledgers.
+                        try:
+                            with conn.transaction():
+                                __import__('gold_short_scenarios').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as regime_exc:
+                            print('BOB_SHORT_REGIME error='+type(regime_exc).__name__,
+                                  flush=True)
+                        # KO/issuer-quote cohorts only consume data already obtained
+                        # by the original ranking and quote reader, no new API use.
+                        try:
+                            with conn.transaction():
+                                __import__('gold_ko_distance_cohorts').tick(
+                                    conn,market,selection,quotes,int(time.time()*1000))
+                        except Exception as ko_study_exc:
+                            print('BOB_KO_DISTANCE_STUDY error='+type(ko_study_exc).__name__,
+                                  flush=True)
+                        # New KO-backed paper arms compare balanced versus higher
+                        # leverage only when stop/KO clearance and full-stake
+                        # loss caps fit. Never mutate the existing KO cohorts.
+                        try:
+                            with conn.transaction():
+                                __import__('gold_intraday_ko_leverage').tick(
+                                    conn,market,selection,quotes,int(time.time()*1000))
+                        except Exception as leverage_exc:
+                            print('BOB_INTRADAY_KO_LEVERAGE error='+
+                                  type(leverage_exc).__name__,flush=True)
                         print('BOB_PAPER checked profiles='+str(outcomes)+
                               ' direction='+str(market.get('direction'))+
                               ' ready='+str(market.get('ready'))+
@@ -1235,9 +2052,35 @@ def enqueue(bundle, db):
     # during a scheduled weekend closure.
     if background_push.degiro_session() != 'trading':
         return
-    global _latest,_thread
+    global _latest,_study_latest,_thread,_bundle_generation
     with _guard:
         _latest=bundle
+        previous_study_latest=_study_latest
+        observed_now=time.time()*1000
+        _study_enqueue_observations.append(observed_now)
+        # Two hours at the configured 30-second cadence. If an even longer
+        # interval elapses without a quality tick, the missing prefix leaves a
+        # >90s edge from checkedAt and therefore still fails closed.
+        del _study_enqueue_observations[:-240]
+        _study_latest=newer_queued_paper_bundle(
+            previous_study_latest,bundle,observed_now)
+        _bundle_generation=next_quality_generation(
+            previous_study_latest,_study_latest,_bundle_generation)
+        rejection=rejected_newer_paper_bundle_evidence(
+            previous_study_latest,bundle,observed_now)
+        outcome=('selected' if _study_latest is bundle else
+                 'rejected' if rejection is not None else 'retained')
+        print_study_handoff_evidence(
+            'BOB_STUDY_CANDIDATE_ENQUEUE',outcome,
+            previous_study_latest,bundle,_study_latest,observed_now)
+        if rejection is not None and _study_latest is previous_study_latest:
+            print('BOB_STUDY_CANDIDATE_REJECTED '+
+                  'reason='+rejection['reasonCode']+
+                  ' current_source_at_ms='+str(rejection['currentSourceAt'])+
+                  ' candidate_source_at_ms='+str(rejection['candidateSourceAt'])+
+                  ' current_closed_15m_at_ms='+str(rejection['currentClosed15mAt'])+
+                  ' candidate_closed_15m_at_ms='+str(rejection['candidateClosed15mAt']),
+                  flush=True)
         _bundle_ready.set()
         if _thread is None or not _thread.is_alive():
             _thread=threading.Thread(target=_worker,args=(db,),daemon=True,name='bob-paper-simulation');_thread.start()

@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const html=fs.readFileSync('Bob.html','utf8'),script=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
+const html=fs.readFileSync('Bob.html','utf8'),script=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(m=>m[1].includes('function confirmedSignalDirection()'))[1];
 const elements=new Map(),storage=new Map();
 const noop=()=>{};const canvas=new Proxy({},{get:(_,key)=>key==='measureText'?text=>({width:text.length*6}):noop,set:()=>true});
 const element=id=>{if(!elements.has(id))elements.set(id,{value:({tf:'15m',n:'200',account:'500',risk:'1',trailAtr:'1.5',minRR:'2',displayCcy:'USD'})[id]||'',textContent:'',innerHTML:'',className:'',parentElement:{className:''},style:{},dataset:{},classList:{add:noop,remove:noop,toggle:noop},addEventListener:noop,setAttribute:noop,appendChild:noop,append:noop,selectedOptions:[{textContent:"15 Minuten"}],getContext:()=>canvas,getBoundingClientRect:()=>({width:800,height:300}),width:800,height:220});return elements.get(id);};
@@ -359,7 +359,7 @@ assert.equal(memoCheck.expired.calls,2);assert.equal(memoCheck.changed.calls,3);
 assert.equal(memoCheck.boundary.calls,4);
 console.log('Signal replay memo: repaint reuse, result isolation, changed input, exact expiry and new close passed');
 const marketSwitch=vm.runInContext(`(()=>{
- const before=JSON.stringify(C),tf='15m',at=Date.now()-3600000;
+ const before=JSON.stringify(C),tf='15m',at=Date.parse('2026-11-13T19:00:00Z'); // Confirmed trading Friday; weekend UI must hide Saturday samples.
  chartHistory[tf]=[{instrument:'XAU/USD',openTime:at,open:4000,high:4001,low:3999,close:4000},{instrument:'XAU/USD',openTime:at+900000,open:4000,high:4002,low:3999,close:4001}];
  futureChartHistory[tf]=chartHistory[tf].map(b=>({...b,instrument:'GC=F',open:b.open+100,high:b.high+100,low:b.low+100,close:b.close+100}));
  futureChartAt[tf]=Date.now();$('chartTf').value=tf;

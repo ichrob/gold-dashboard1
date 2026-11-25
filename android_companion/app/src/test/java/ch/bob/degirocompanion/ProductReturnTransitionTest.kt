@@ -19,6 +19,101 @@ class ProductReturnTransitionTest {
         return t.poll(nodes,window,time)
     }
 
+    @Test fun rebuildingSearchWaitsWithoutContinuingOrSendingBack() {
+        val partial=listOf(MorningReadPolicy.Node("",id="product-search",editable=true))
+        val t=ProductReturnTransition();t.begin(isin,7,1000)
+        assertEquals(ProductReturnTransition.State.WAITING,t.poll(partial,7,1500))
+        assertFalse(t.safeBackRetry(partial,7,2400))
+        assertEquals(ProductReturnTransition.State.WAITING,t.poll(partial,7,8999))
+        assertEquals(ProductReturnTransition.State.FAILED,t.poll(partial,7,10000))
+        assertEquals(ProductReturnTransition.Failure.TIMEOUT,t.failure)
+        t.begin(isin,7,10000)
+        assertEquals(ProductReturnTransition.State.WAITING,t.poll(partial,7,10500))
+        assertEquals(ProductReturnTransition.State.READY,t.poll(search,7,11000))
+    }
+    @Test fun partialSearchNeverHidesProtectedInputOrWindowChange() {
+        val partial=listOf(MorningReadPolicy.Node("",id="product-search",editable=true))
+        for(extra in listOf(MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("Limitpreis"),MorningReadPolicy.Node("",editable=true,id="quantity"),
+            MorningReadPolicy.Node("Produktdetails"))) {
+            assertEquals(ProductReturnTransition.State.FAILED,poll(partial+extra))
+        }
+        val t=ProductReturnTransition();t.begin(isin,7,1000)
+        assertEquals(ProductReturnTransition.State.FAILED,t.poll(partial,8,1100))
+        assertEquals(ProductReturnTransition.Failure.WINDOW,t.failure)
+    }
+
+    @Test fun alreadyReturnedSearchCanContinueWithoutAnotherBack() {
+        val recent=search + listOf("Zuletzt", "Alle löschen", "DE000SX7PE82", "DE000FG9NLJ8")
+            .map { MorningReadPolicy.Node(it) }
+        val t=ProductReturnTransition()
+        assertTrue(t.confirmSearch(recent,isin,7,1000))
+        assertEquals(ProductReturnTransition.State.IDLE,t.poll(oldPage,7,1001))
+        assertFalse(t.confirmSearch(oldPage,isin,7,1000))
+        for (bad in listOf(MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Passwort"),MorningReadPolicy.Node("",sensitive=true),
+            MorningReadPolicy.Node("",id="order-quantity",editable=true)))
+            assertFalse(t.confirmSearch(recent+bad,isin,7,1000))
+    }
+
+    @Test fun realSamsungMarketsRecentHomeCanCompleteReturnWithoutVisibleTabLabel() {
+        // User's 22 Nov 06:42 screenshot: Markets home has the full search
+        // prompt, browse category and recent Gold items. The bottom
+        // navigation label may be absent from the accessibility snapshot.
+        val recentHome=listOf(
+            MorningReadPolicy.Node("Mit Namen, ISIN oder Symbol suchen",clickable=true),
+            MorningReadPolicy.Node("Nach Produkttyp durchsuchen"),
+            MorningReadPolicy.Node("Zuletzt"),
+            MorningReadPolicy.Node("Alle löschen"),
+            MorningReadPolicy.Node("DE000FB084D1"),
+            MorningReadPolicy.Node("DE000SX7PE74"),
+            MorningReadPolicy.Node("DE000PJ77NE7"),
+            MorningReadPolicy.Node("K",clickable=true),
+            MorningReadPolicy.Node("V",clickable=true)
+        )
+        assertEquals(ProductReturnTransition.State.READY,poll(recentHome,1800))
+        // Multiple recent ISINs belong to the search list, NOT to a
+        // product detail; acceptance never clicks those rows or K/V.
+        assertEquals(ProductReturnTransition.State.READY,poll(recentHome,1800,8))
+        for (required in listOf("Mit Namen, ISIN oder Symbol suchen",
+                "Nach Produkttyp durchsuchen","Zuletzt","Alle löschen")) {
+            assertNotEquals(ProductReturnTransition.State.READY,
+                poll(recentHome.filterNot { it.text==required },1800))
+        }
+        for (danger in listOf(
+            MorningReadPolicy.Node("Kursdaten"),
+            MorningReadPolicy.Node("Produktdetails"),
+            MorningReadPolicy.Node("Limitpreis"),
+            MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("",editable=true,id="order-quantity"),
+            MorningReadPolicy.Node("",sensitive=true))) {
+            assertEquals(ProductReturnTransition.State.FAILED,poll(recentHome+danger,1800))
+        }
+        // An unsupported generic preview remains passive and times out.
+        val generic=listOf(MorningReadPolicy.Node("Zuletzt"),
+                           MorningReadPolicy.Node("Alle löschen"),
+                           MorningReadPolicy.Node("Mit Namen, ISIN oder Symbol suchen"))
+        assertEquals(ProductReturnTransition.State.WAITING,poll(generic,1800))
+        assertEquals(ProductReturnTransition.State.FAILED,poll(generic,10000))
+    }
+
+    @Test fun slowerReturnWithinNineSecondsOnlyAcceptsGenuineSearch() {
+        val recent=listOf(
+            MorningReadPolicy.Node("Mit Namen, ISIN oder Symbol suchen",clickable=true),
+            MorningReadPolicy.Node("Nach Produkttyp durchsuchen"),
+            MorningReadPolicy.Node("Zuletzt"),MorningReadPolicy.Node("Alle löschen")
+        )
+        val t=ProductReturnTransition()
+        t.begin(isin,7,1000)
+        assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,5999))
+        assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,8999))
+        assertEquals(ProductReturnTransition.State.READY,t.poll(recent,7,9800))
+        val stillOld=ProductReturnTransition()
+        stillOld.begin(isin,7,1000)
+        assertEquals(ProductReturnTransition.State.FAILED,stillOld.poll(oldPage,7,10000))
+        assertEquals(ProductReturnTransition.Failure.TIMEOUT,stillOld.failure)
+    }
+
     @Test fun boundedSecondBackRequiresSameVisibleProductAndSafeReadOnlyPage() {
         val t=ProductReturnTransition()
         t.begin(isin,7,1000)
@@ -27,7 +122,7 @@ class ProductReturnTransitionTest {
         assertTrue(t.safeBackRetry(oldPage,7,2400))
         assertFalse(t.safeBackRetry(oldPage,7,3700))
         assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,4300))
-        assertEquals(ProductReturnTransition.State.FAILED,t.poll(oldPage,7,7400))
+        assertEquals(ProductReturnTransition.State.FAILED,t.poll(oldPage,7,11400))
     }
 
     @Test fun retryNeverActsOnOtherIsinWindowOrderOrSearch() {
@@ -50,9 +145,9 @@ class ProductReturnTransitionTest {
         assertEquals(ProductReturnTransition.State.IDLE,t.poll(oldPage,7,1000))
         t.begin(isin,7,1000)
         assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,1001))
-        assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,5999))
-        assertEquals(ProductReturnTransition.State.FAILED,t.poll(oldPage,7,6000))
-        assertEquals(ProductReturnTransition.State.IDLE,t.poll(oldPage,7,6001))
+        assertEquals(ProductReturnTransition.State.WAITING,t.poll(oldPage,7,8999))
+        assertEquals(ProductReturnTransition.State.FAILED,t.poll(oldPage,7,10000))
+        assertEquals(ProductReturnTransition.State.IDLE,t.poll(oldPage,7,10001))
     }
     @Test fun onlyVerifiedMarketsSearchReleasesNextProduct() {
         val t=ProductReturnTransition();t.begin(isin,7,1000)
@@ -61,8 +156,9 @@ class ProductReturnTransitionTest {
         assertEquals(ProductReturnTransition.State.IDLE,t.poll(oldPage,7,1300))
     }
     @Test fun genericSearchInputWithoutMarketsEvidenceNeverReleases() {
-        assertEquals(ProductReturnTransition.State.FAILED,poll(
-            listOf(MorningReadPolicy.Node("",id="product-search",editable=true))))
+        val partial=listOf(MorningReadPolicy.Node("",id="product-search",editable=true))
+        assertEquals(ProductReturnTransition.State.WAITING,poll(partial))
+        assertEquals(ProductReturnTransition.State.FAILED,poll(partial,10000))
         assertEquals(ProductReturnTransition.State.FAILED,poll(
             search+MorningReadPolicy.Node("",id="order-quantity",editable=true)))
     }
@@ -76,7 +172,7 @@ class ProductReturnTransitionTest {
             MorningReadPolicy.Node("Order platzieren",clickable=true))
         assertEquals(ProductReturnTransition.State.WAITING,poll(old,2399))
         assertEquals(ProductReturnTransition.State.WAITING,poll(old,2400))
-        assertEquals(ProductReturnTransition.State.FAILED,poll(old,6000))
+        assertEquals(ProductReturnTransition.State.FAILED,poll(old,10000))
     }
     @Test fun realOrderFormsAndChangedIdentityAlwaysFailClosed() {
         for(extra in listOf(MorningReadPolicy.Node("Order bestätigen"),

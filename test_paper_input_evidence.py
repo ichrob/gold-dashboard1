@@ -29,6 +29,8 @@ class PaperInputEvidenceTests(unittest.TestCase):
         self.assertEqual(value,{"profile":"conservative", "outcome":"checked",
             "ready":True,"priceFresh":False,"dataAt":45000,"barAt":42000})
         self.assertIsNone(ev.sanitized_profile("private-profile",{}, "checked"))
+        self.assertEqual(ev.sanitized_profile('early5m1000nov',{'ready':True},'checked')['profile'],
+                         'early5m1000nov')
         self.assertIsNone(ev.sanitized_profile("conservative",{"dataAt":float("nan")}, "checked")["dataAt"])
 
     def test_capture_is_enqueue_only_redacted_and_never_claims_delivery(self):
@@ -118,7 +120,7 @@ class PaperInputEvidenceTests(unittest.TestCase):
                 {"choices":[]}, {}, 1000000, {}, active={},
                 input_observations=inputs)
         self.assertEqual(outcomes, {profile:"checked" for profile in paper_portfolios.POLICIES})
-        self.assertEqual(run.call_count,7)
+        self.assertEqual(run.call_count,len(paper_portfolios.POLICIES))
         self.assertEqual(inputs,[])
 
     def test_monday_readiness_observes_all_five_without_inferring_trades(self):
@@ -138,9 +140,9 @@ class PaperInputEvidenceTests(unittest.TestCase):
         conn.execute.return_value.fetchone.return_value = (captured/1000,{"profiles":profiles})
         result = ev.latest(conn,now_ms=now_ms,session_mode="trading")
         self.assertEqual(result["state"],"recent-all-profile-capture")
-        self.assertEqual(result["profilesObserved"],7)
-        self.assertEqual(result["profilesChecked"],7)
-        self.assertEqual(result["profilesFreshReady"],7)
+        self.assertEqual(result["profilesObserved"],len(paper_portfolios.POLICIES))
+        self.assertEqual(result["profilesChecked"],len(paper_portfolios.POLICIES))
+        self.assertEqual(result["profilesFreshReady"],len(paper_portfolios.POLICIES))
         self.assertEqual(result["ageSeconds"],35)
         self.assertEqual(result["profiles"][0]["sourceAgeAtCaptureSeconds"],5)
         self.assertNotIn("PRIVATE",json.dumps(result))

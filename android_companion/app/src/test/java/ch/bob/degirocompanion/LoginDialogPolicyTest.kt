@@ -225,4 +225,11 @@ class LoginDialogPolicyTest {
             assertFalse(LoginDialogPolicy.verifiedMarkets(screen + login, true))
         }
     }
+    @Test fun recognisesAuthenticatedRecentSearchLanding() {
+        val screen = setOf("Mit Namen, ISIN oder Symbol suchen", "Märkte", "Favoriten",
+            "Portfolio", "Nach Produkttyp durchsuchen", "Alle löschen")
+        assertTrue(LoginDialogPolicy.verifiedMarkets(screen, false))
+        for (label in screen) assertFalse(LoginDialogPolicy.verifiedMarkets(screen - label, false))
+        assertFalse(LoginDialogPolicy.verifiedMarkets(screen + "Order bestätigen", true))
+    }
 }

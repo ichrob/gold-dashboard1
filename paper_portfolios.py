@@ -42,6 +42,69 @@ for _name, _early in (('early1000oct', True), ('normal1000oct', False)):
         score_long=70, score_short=30, require_trend=False, early_warning=_early,
         campaign_end=CAMPAIGN_END, campaign=True)
 
+# New, independent 20-trading-day prospective comparison. These are separate
+# ledgers: old completed October accounts and the manual 800 EUR test stay intact.
+# Neither account may enter before Monday's 08:00 Swiss entry window.
+RELAUNCH_START = int(datetime(2026, 11, 9, 8, tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000)
+RELAUNCH_END = int(datetime(2026, 12, 4, 16, tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000)
+RELAUNCH_ID = 'trend-vs-main-20261109'
+POLICIES['trend800nov'] = dict(POLICIES['trend800'],
+    id='trend800nov', title='Neu: 800 € · Trend/Stopp/Wiedereinstieg · 09.11.–04.12.',
+    campaign=True, relaunch=True, campaign_id=RELAUNCH_ID,
+    start_at=RELAUNCH_START, campaign_end=RELAUNCH_END,
+    max_holding_minutes=300, paper_campaign_entry=True)
+POLICIES['normal1000nov'] = dict(POLICIES['normal1000oct'],
+    id='normal1000nov', title='Neu: 1.000 € · bestätigtes Hauptsignal · 09.11.–04.12.',
+    campaign=True, relaunch=True, campaign_id=RELAUNCH_ID,
+    start_at=RELAUNCH_START, campaign_end=RELAUNCH_END,
+    max_holding_minutes=300, paper_campaign_entry=True)
+
+# Owner-requested isolated 3,000 EUR account, starting at first initialization.
+POLICIES['ema3000nov'] = dict(POLICIES['normal1000oct'],
+    id='ema3000nov', title='3.000 € · EMA-Abstand bis 2,5 ATR · Test',
+    initial_capital_eur=3000., campaign=True, campaign_id='ema25-3000-20261111',
+    campaign_end=RELAUNCH_END, relaxed_ema=True, max_holding_minutes=300)
+
+# Forward-only user-requested EMA-distance experiment; no inherited start date.
+POLICIES['noema5000nov'] = dict(POLICIES['normal1000nov'],
+    id='noema5000nov', title='5.000 € · EMA-Abstandssperre aus (Test)',
+    initial_capital_eur=5000., relaunch=False,
+    campaign_id='no-ema-distance-20261111', disable_ema_distance=True,
+    paper_campaign_entry=False)
+
+# Equal-capital, prospective validation of THREE historically positive but
+# unverified virtual strategies. The first production initialization establishes
+# a COMMON actual start clock; never replay archived October cases.
+FRESH_VALIDATION_ID = 'positive-strategies-forward-20261117'
+FRESH_VALIDATION_NOT_BEFORE = int(datetime(2026, 11, 17, 8, tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000)
+FRESH_VALIDATION_END = int(datetime(2026, 12, 15, 16, tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000)
+FRESH_VALIDATION_PROFILES = ('trend1000dec', 'normal1000dec', 'early1000dec')
+for _name, _parent, _label in (
+    ('trend1000dec', 'trend800', 'Trend/Stopp/Wiedereinstieg'),
+    ('normal1000dec', 'normal1000oct', 'Bestätigtes Hauptsignal'),
+    ('early1000dec', 'early1000oct', 'Frühwarnung vor Hauptsignal'),
+):
+    POLICIES[_name] = dict(POLICIES[_parent], id=_name,
+        title='Frischer Vergleich: '+_label+' · 1.000 € · bis 15.12.',
+        initial_capital_eur=1000., campaign=True, relaunch=False,
+        fresh_validation=True, campaign_id=FRESH_VALIDATION_ID,
+        campaign_end=FRESH_VALIDATION_END)
+
+# Fourth, prospective 1,000-EUR trial; starts only at real first initialization.
+# It is NOT a fourth arm of the already frozen three-way December comparison.
+POLICIES['early5m1000nov'] = dict(POLICIES['normal1000oct'],
+    id='early5m1000nov',
+    title='Neu: 1.000 EUR · 2 originale 5m-Schlusskerzen im 1h-Trend',
+    initial_capital_eur=1000., campaign=True, fresh_validation=True,
+    two_candle_early=True, campaign_id='two-5m-forward-20261118',
+    campaign_end=FRESH_VALIDATION_END, max_holding_minutes=300,
+    exposure_fraction=.65, daily_loss_fraction=.03, require_trend=True)
+
+_PAPER_CAMPAIGN_GATES = {
+    'trend800nov': ('campaign-800-entry-v1', 1.25),
+    'normal1000nov': ('campaign-1000-entry-v1', 1.4),
+}
+
 _TABLES = ('bob_paper_control', 'bob_paper_cases', 'bob_paper_days')
 
 
@@ -71,6 +134,9 @@ class Ledger:
 
 
 def init(conn):
+    # All three new validation arms share the same true initialization instant.
+    # Existing ledgers are INSERT-only; neither their starts nor balances reset.
+    fresh_start_at = max(int(time.time()*1000), FRESH_VALIDATION_NOT_BEFORE)
     for profile in POLICIES:
         n = names(profile)
         conn.execute(f"""CREATE TABLE IF NOT EXISTS {n['bob_paper_control']} (
@@ -79,7 +145,10 @@ def init(conn):
         # The experimental account starts with the first real deployment/initialization.
         # Existing live accounts retain their original Monday starting timestamps.
         policy=POLICIES[profile]
-        started = int(time.time()*1000) if policy.get('early_impulse') or policy.get('campaign') else START
+        started = (fresh_start_at if policy.get('fresh_validation') else
+                   policy['start_at'] if policy.get('relaunch') else
+                   int(time.time()*1000) if policy.get('early_impulse') or policy.get('campaign')
+                   else START)
         starting = dict(version='paper-five-v1' if policy.get('early_impulse') else 'paper-four-v1',
                         startAt=started, enabled=True,
                         status='scheduled', portfolio=profile,
@@ -88,8 +157,8 @@ def init(conn):
                         realizedProfit=0., currency='EUR',
                         capitalPolicy='separate-whole-units-gross-v1')
         if policy.get('campaign'):
-            starting.update(endAt=policy['campaign_end'], campaign='signal-comparison-20261027',
-                            signalSource='early-warning-v2' if policy.get('early_warning') else 'confirmed-main')
+            starting.update(endAt=policy['campaign_end'], campaign=policy.get('campaign_id', 'signal-comparison-20261027'),
+                            signalSource='ema25-paper-v1' if policy.get('relaxed_ema') else 'early-warning-v2' if policy.get('early_warning') else 'confirmed-main')
         conn.execute(f"""INSERT INTO {n['bob_paper_control']} (id,payload)
             VALUES(1,%s::jsonb) ON CONFLICT DO NOTHING""", (json.dumps(starting),))
         conn.execute(f"""CREATE TABLE IF NOT EXISTS {n['bob_paper_cases']} (
@@ -118,6 +187,19 @@ def active_cases(conn):
 def entry_block_reason(policy, market):
     direction = market.get('direction')
     score = market.get('score')
+    if policy.get('two_candle_early'):
+        if market.get('paperEntrySource') != 'two-candle-5m-paper-v1':
+            return 'Zwei-5m-Test: Keine aktuelle geprüfte Zwei-Kerzen-Bestätigung'
+        if direction not in ('LONG','SHORT'):
+            return 'Zwei-5m-Test: Keine Richtung'
+        trend = market.get('trendContext') or {}
+        if (trend.get('available') is not True or trend.get('intact') is not True
+                or trend.get('direction') != direction):
+            return 'Zwei-5m-Test: 1h-Trend nicht übereinstimmend bestätigt'
+        # Main 70/30 score belongs to the original strategy, not this
+        # independently verified two-candle paper hypothesis. Keep the
+        # original 50/100 in the evidence, never fabricate a 70/30 score.
+        return None
     if policy.get('early_warning'):
         return None if market.get('paperEntrySource') == 'early-warning-paper-v2' and direction in ('LONG','SHORT') else 'Keine gültige aktuelle Frühwarnung'
     if policy.get('early_impulse'):
@@ -204,7 +286,110 @@ def warning_paper_market(market, now):
     return result
 
 
-def run_all(conn, bundle, market, selection, quotes, now, settings, active=None, early_market=None, early_selection=None, input_observations=None, warning_market=None, warning_selection=None):
+def relaxed_paper_market(market):
+    """Consume only the separately computed paper plan; never rewrite live input."""
+    trial = market.get('relaxedPaper') or {}
+    gate = trial.get('gate') or {}
+    plan = trial.get('plan')
+    valid = (trial.get('version') == 'ema25-paper-v1' and trial.get('paperOnly') is True
+        and gate.get('paperOnly') is True and gate.get('maxDeviationAtr') == 2.5
+        and gate.get('allowed') is True and stop_target_audit.valid_plan(plan)
+        and plan.get('source') == 'ema25-paper-v1' and plan.get('experimental') is True
+        and plan.get('direction') == market.get('direction')
+        and plan.get('entry') == market.get('price'))
+    return {**market, 'plan':copy.deepcopy(plan) if valid else None,
+        'entryTimingGate':copy.deepcopy(gate), 'paperEntrySource':'ema25-paper-v1',
+        'entryPlanState':{'state':'ready' if valid else 'waiting',
+            'reason':trial.get('reason') or 'Getrennter EMA-Testplan noch nicht verfügbar'}}
+
+
+def campaign_paper_market(market, profile):
+    """Strict, scoped use of paper-only entry gates; never fabricate a fill.
+
+    Older deployments without a campaign plan continue using their original
+    market decision, rather than failing all simulations on a rollout.
+    """
+    source, distance = _PAPER_CAMPAIGN_GATES[profile]
+    trial = (market.get('paperCampaignEntries') or {}).get(profile)
+    if not isinstance(trial, dict) or trial.get('version') != 'campaign-entry-v1':
+        return market
+    gate = trial.get('gate') or {}
+    plan = trial.get('plan')
+    valid = (trial.get('paperOnly') is True
+        and trial.get('profile') == profile and trial.get('source') == source
+        and gate.get('paperOnly') is True and gate.get('paperProfile') == profile
+        and gate.get('spotDistance') == distance and gate.get('maxSignalMinutes') == 30
+        and gate.get('maxDeviationAtr') == 1.5 and gate.get('allowed') is True
+        and market.get('ready') is True and market.get('priceFresh') is True
+        and stop_target_audit.valid_plan(plan)
+        and plan.get('kind') == 'candidate' and plan.get('experimental') is True
+        and plan.get('source') == source and plan.get('direction') == market.get('direction')
+        and plan.get('entry') == market.get('price')
+        and plan.get('unit') == 'USD/oz' and plan.get('entrySuitable') is not False
+        and abs(plan['target']-plan['entry']) >= 2*abs(plan['entry']-plan['stop'])-1e-7)
+    state = trial.get('entryPlanState') or {}
+    reason = (state.get('reason') if isinstance(state, dict) else None) or gate.get('reason')
+    reason = reason or 'Separater Papier-Einstiegsplan noch nicht vollständig bestätigt'
+    return {**market, 'plan': copy.deepcopy(plan) if valid else None,
+        'entryTimingGate': copy.deepcopy(gate), 'paperEntrySource': source,
+        'paperCampaignPreparation': copy.deepcopy(trial.get('preparation')),
+        'entryPlanState': {'state': 'ready' if valid else 'waiting',
+            'code': 'PAPER_PLAN_READY' if valid else 'PAPER_PLAN_NOT_READY',
+            'reason': 'Separater Papierplan geprüft; Produktschutz bleibt Pflicht' if valid else reason}}
+
+
+def two_candle_paper_market(market, now):
+    """Validated second entry clock; no main-signal mutation or forced trade."""
+    trial = market.get('paperTwoCandleEntry') or {}
+    trial = trial if isinstance(trial, dict) else {}
+    fail = (str(trial.get('reason') or 'Kein aktueller Zwei-Kerzen-Einstiegsplan')[:200])
+    neutral = {**market, 'direction':'NEUTRAL', 'plan':None,
+        'paperEntrySource':None, 'twoCandleBlockReason':fail}
+    from stop_target_audit import valid_plan
+    plan = trial.get('plan') if isinstance(trial, dict) else None
+    side = trial.get('direction') if isinstance(trial, dict) else None
+    trend = market.get('trendContext') or {}
+    frames = (market.get('dmi') or {}).get('frames') or {}
+    frame15, frame1h = frames.get('15m') or {}, frames.get('1h') or {}
+    at, bar = market.get('dataAt'), trial.get('barAt')
+    valid = (trial.get('version') == 'two-closed-5m-paper-v1'
+        and trial.get('source') == 'two-candle-5m-paper-v1'
+        and trial.get('paperOnly') is True and trial.get('comparisonOnly') is True
+        and trial.get('realOrders') is False and trial.get('liveRulesChanged') is False
+        and trial.get('entryApproved') is False and trial.get('productApproved') is False
+        and trial.get('status') == 'ready' and side in ('LONG','SHORT')
+        and market.get('ready') is True and market.get('priceFresh') is True
+        and type(at) in (int,float) and math.isfinite(at) and 0 <= now-at <= 60000
+        and type(bar) in (int,float) and math.isfinite(bar)
+        and 300000 <= now-bar < 600000 and bar % 300000 == 0
+        and type(trial.get('sourceAt')) in (int,float)
+        and abs(trial['sourceAt']-at) <= 1000
+        and trend.get('available') is True and trend.get('intact') is True
+        and trend.get('direction') == side
+        and frame15.get('available') is True and frame1h.get('available') is True
+        and frame15.get('direction') in (side,'NEUTRAL')
+        and frame1h.get('direction') == side
+        and valid_plan(plan) and plan.get('kind') == 'candidate'
+        and plan.get('source') == 'two-candle-5m-paper-v1'
+        and plan.get('paperOnly') is True and plan.get('experimental') is True
+        and plan.get('direction') == side and plan.get('unit') == 'USD/oz'
+        and type(market.get('price')) in (int,float)
+        and abs(plan.get('entry') - market['price']) <= 0.01
+        and abs(plan['target']-plan['entry']) >=
+            2*abs(plan['entry']-plan['stop']) - 1e-7)
+    if not valid:
+        return neutral
+    return {**market, 'direction':side, 'plan':copy.deepcopy(plan),
+        'paperEntrySource':'two-candle-5m-paper-v1',
+        'analysisBarAt':bar, 'twoCandleBlockReason':None,
+        'entryTimingGate':{'allowed':True,'paperOnly':True,
+            'version':'two-closed-5m-paper-v1','barAt':bar},
+        'entryPlanState':{'state':'ready','code':'TWO_CLOSED_5M_PAPER_READY',
+            'reason':'Zwei originale 5m-Schlusskerzen im bestätigten 1h-Trend'},
+        'decisionReason':'Unabhängiges virtuelles 2×5m-Einstiegssignal; kein Hauptsignal'}
+
+
+def run_all(conn, bundle, market, selection, quotes, now, settings, active=None, early_market=None, early_selection=None, input_observations=None, warning_market=None, warning_selection=None, two_candle_market=None, two_candle_selection=None):
     """One savepoint per account: a failure does not consume another account's run.
 
     Feed/selection are observational inputs, never broker orders.
@@ -221,6 +406,20 @@ def run_all(conn, bundle, market, selection, quotes, now, settings, active=None,
                 if policy.get('early_warning'):
                     m = warning_paper_market(market,now)
                     chosen = warning_selection or {'choices':[], 'reasons':['Keine freigegebenen Frühwarnprodukte']}
+                if policy.get('two_candle_early'):
+                    m = (two_candle_market or two_candle_paper_market(market,now))
+                    chosen = two_candle_selection or {'choices':[],
+                        'reasons':['Zwei-5m-Test: kein passender geprüfter Produktkandidat']}
+                if policy.get('paper_campaign_entry') and profile in _PAPER_CAMPAIGN_GATES:
+                    m = campaign_paper_market(market, profile)
+                if policy.get('relaxed_ema'):
+                    m = relaxed_paper_market(market)
+                if policy.get('disable_ema_distance'):
+                    variant = market.get('paperNoEmaEntry') or {}
+                    m = {**market, 'plan': variant.get('plan'),
+                         'entryPlanState': variant.get('entryPlanState') or {'reason': 'EMA-Testanalyse nicht verfügbar'},
+                         'entryTimingGate': variant.get('entryTimingGate') or {},
+                         'paperEntrySource': 'no-ema-distance-paper-v1'}
                 c = active.get(profile)
                 if c and c.get('status') == 'open':
                     scoped = {**settings, 'trade': c['engine']['trade']}
@@ -285,7 +484,8 @@ def campaign_comparison(accounts):
             profitEur=c.get('totalProfit'),exampleCostsEur=c.get('costsDebitedEur'),
             closedTrades=perf.get('closedTrades'),pricedTrades=perf.get('pricedTrades'),
             inconclusiveTrades=perf.get('inconclusiveTrades'),
-            observedMaxDrawdownPct=perf.get('observedMaxDrawdownPct')))
+            observedMaxDrawdownPct=perf.get('observedMaxDrawdownPct'),
+            forwardValidation=copy.deepcopy(c.get('forwardValidation'))))
     complete=all(r['status']=='completed' for r in rows)
     valid=complete and all(type(r['profitEur']) in (int,float) and math.isfinite(r['profitEur'])
         and r['inconclusiveTrades']==0 and type(r['pricedTrades']) is int
@@ -298,6 +498,95 @@ def campaign_comparison(accounts):
         note='Virtueller Vergleich mit Beispielkosten; kein Nachweis künftiger Gewinne. Ohne vollständig bepreiste Abschlüsse kein Ergebnisvergleich.')
 
 
+def relaunch_comparison(accounts):
+    """Stored model balances only; no historical replay or winner certification."""
+    rows = []
+    for profile in ('trend800nov', 'normal1000nov'):
+        a = next((item for item in accounts if item.get('profile') == profile), {})
+        c, perf = a.get('control') or {}, a.get('performance') or {}
+        start, equity = c.get('initialCapital'), c.get('equity')
+        model_pct = (round(100 * (equity / start - 1), 4)
+                     if type(start) in (int, float) and math.isfinite(start) and start > 0
+                     and type(equity) in (int, float) and math.isfinite(equity) else None)
+        rows.append(dict(profile=profile, status=c.get('status', 'unavailable'),
+            startAt=c.get('startAt'), endAt=c.get('endAt'),
+            initialCapitalEur=start, equityEur=equity,
+            modelProfitEur=c.get('totalProfit'), modelReturnPct=model_pct,
+            exampleCostsEur=c.get('costsDebitedEur'),
+            closedTrades=perf.get('closedTrades'), pricedTrades=perf.get('pricedTrades'),
+            inconclusiveTrades=perf.get('inconclusiveTrades'),
+            maxDrawdownPct=perf.get('observedMaxDrawdownPct')))
+    ended = all(r['status'] == 'completed' for r in rows)
+    complete = (ended and all(r['modelReturnPct'] is not None
+        and type(r['closedTrades']) is int and r['closedTrades'] > 0
+        and r['closedTrades'] == r['pricedTrades'] and r['inconclusiveTrades'] == 0
+        for r in rows))
+    return dict(id=RELAUNCH_ID, readOnly=True, realOrders=False,
+        startAt=RELAUNCH_START, endAt=RELAUNCH_END,
+        status='completed-model-comparison-only' if complete else
+               'completed-insufficient-evidence' if ended else
+               'scheduled' if all(r['status']=='scheduled' for r in rows) else 'running-or-paused',
+        accounts=rows, modelReturnDifferenceTrendMinusMainPctPoints=(
+            round(rows[0]['modelReturnPct'] - rows[1]['modelReturnPct'], 4)
+            if complete else None),
+        comparableModelClosures=complete, strategyWinnerConfirmed=False,
+        brokerNetVerified=False, noUnverifiedBackfill=True,
+        note='Gleicher Beobachtungszeitraum, aber 800 EUR und 1.000 EUR Startkapital; '
+             'primär prozentual vergleichen. Nur beobachtete Originalkurse für '
+             'virtuelle Käufe/Verkäufe; angenommene Kosten, keine Broker-Fills. '
+             'Fehlende Produktkurse und unvollständige Abschlüsse bleiben unbekannt. '
+             'Kein Strategietestsieger oder Echtgeldauftrag.')
+
+
+def fresh_validation_comparison(accounts):
+    """Read-time December comparison; model returns are not verified broker net.
+
+    Missing product quotes and absent validation cases never become a winning
+    strategy, even when older completed account balances were positive.
+    """
+    rows = []
+    for profile in FRESH_VALIDATION_PROFILES:
+        account = next((x for x in accounts if x.get('profile') == profile), {})
+        control, performance = account.get('control') or {}, account.get('performance') or {}
+        capital, equity = control.get('initialCapital'), control.get('equity')
+        model_return = (round(100*(equity/capital-1), 4)
+            if type(capital) in (int,float) and math.isfinite(capital) and capital > 0
+            and type(equity) in (int,float) and math.isfinite(equity) else None)
+        rows.append(dict(profile=profile, status=control.get('status','unavailable'),
+            startAt=control.get('startAt'), endAt=control.get('endAt'),
+            initialCapitalEur=capital, equityEur=equity,
+            modelProfitEur=control.get('totalProfit'), modelReturnPct=model_return,
+            closedTrades=performance.get('closedTrades'),
+            pricedTrades=performance.get('pricedTrades'),
+            inconclusiveTrades=performance.get('inconclusiveTrades'),
+            observedMaxDrawdownPct=performance.get('observedMaxDrawdownPct')))
+    starts = [r['startAt'] for r in rows]
+    same_start = (all(type(t) in (int,float) and math.isfinite(t) and t>0
+                      for t in starts) and len(set(starts)) == 1)
+    ended = all(r['status'] == 'completed' for r in rows)
+    # A first review needs enough fully priced cases in ALL THREE arms. It
+    # still cannot certify a strategy winner or verified DEGIRO net returns.
+    review_eligible = ended and same_start and all(
+        type(r['closedTrades']) is int and r['closedTrades'] >= 20 and
+        r['closedTrades'] == r['pricedTrades'] and r['inconclusiveTrades'] == 0
+        for r in rows)
+    state = ('completed-review-required' if review_eligible else
+             'completed-insufficient-evidence' if ended else
+             'scheduled' if all(r['status']=='scheduled' for r in rows) else
+             'running-or-paused')
+    return dict(id=FRESH_VALIDATION_ID, readOnly=True, realOrders=False,
+        sameStartVerified=same_start,
+        endAt=FRESH_VALIDATION_END, status=state, accounts=rows,
+        reviewEligible=review_eligible, strategyWinnerConfirmed=False,
+        brokerNetVerified=False, noHistoricalBackfill=True,
+        note='Drei neue, unabhängig gebuchte 1.000-EUR-Spielgeldkonten ab erster '
+             'Live-Initialisierung bis 15.12.2026 16:00 Zürich. Identische '
+             'Kapital- und Risikoobergrenzen; bekannte historische Gewinne sind '
+             'nur eine Hypothese. Nur zeitgestempelte Kurse, KO und Produkt-'
+             'Nachweise werten; unbekannte Exits bleiben unbekannt. '
+             'Weder Modellführender noch echte DEGIRO-Nettorendite bestätigt.')
+
+
 def report(conn, day=None):
     import paper_simulation
     accounts = []
@@ -306,9 +595,9 @@ def report(conn, day=None):
         # Six synthetic demos are already available under the separate demo tab.
         data.pop('demonstrations', None)
         data.pop('demonstration', None)
-        if profile=='balanced':
-            import paper_stop_study
-            data['stopStudy']=paper_stop_study.report(conn,data['day'])
+        import paper_stop_study
+        if profile in paper_stop_study.PROFILES:
+            data['stopStudy']=paper_stop_study.report(conn,data['day'],profile)
         if policy.get('early_impulse'):
             data['note']=('Viertes 100-EUR-Testkonto: früher LONG/SHORT-Impuls 5m/15m als eigenständiger virtueller '
                           'Einstiegsversuch, ohne Freigabe des Haupttrends. Dieselben echten Produktnachweise, '
@@ -329,18 +618,50 @@ def report(conn, day=None):
                           'Produktfreigabe und frischer Geld-/Briefkurs vor dem Wiedereinstieg. '
                           'Fehlt der Verkaufskurs, bleibt das Kapital bis zur beobachteten Bewertung gebunden. '
                           'Nur virtuelle Trades, keine DEGIRO-Orders.')
-        if policy.get('campaign'):
+        if policy.get('fresh_validation'):
+            data['note']=('Frischer unabhängiger Vorwärtsvergleich ab erster Aktivierung '
+                'bis 15.12.2026 16:00 Zürich. Genau 1.000 EUR Spielgeld; '
+                '65 % maximale Investition und 3 % Tagesverlustgrenze. '
+                'Gleiche Originalmarkt- und Produktprüfungen wie die historische '
+                'positive Strategie. Keine rückdatierten Fälle, keine '
+                'Echtgeldorders und keine bestätigten Broker-Nettogewinne.')
+        if policy.get('two_candle_early'):
+            data['note']=('Prospektives eigenes 1.000-EUR-Konto ab erster Live-Initialisierung '
+                'bis 15.12.2026 16:00 Zürich. Zwei originale geschlossene 5m-Kerzen '
+                'und kein Widerspruch zum bestätigten 1h-/15m-Trend als separates '
+                'Papier-Signal. 2R-Ziel, Originalkurse, KO und Kosten unverändert. '
+                'Maximal 65 % Kapitaleinsatz und 3 % Tagesverlust. Keine echten '
+                'Orders und keine rückdatierten Trades. Nicht Teil der '
+                'eingefrorenen drei Dezember-Vergleichskonten.')
+        elif policy.get('relaunch'):
+            data['note']=('Neue getrennte Simulation von 09.11.2026 08:00 bis 04.12.2026 '
+                '16:00 Europe/Zurich. Startgeld: '+str(int(policy['initial_capital_eur']))+
+                ' EUR. Altkonto bleibt unverändert. Bestätigte Originalkurse, identische '
+                'Produkt- und KO-Prüfungen, max. 65 % Exposure, Tagesgrenze 3 %, '
+                'Beispielkosten und keine Echtgeldorders. Prozentuale Rendite und '
+                'vollständig bepreiste Abschlüsse zuerst, unklare Ausstiege separat.')
+        elif policy.get('campaign'):
             data['note']='1.000 EUR virtuell; '+('angezeigte Frühwarnung LONG/SHORT' if policy.get('early_warning') else 'bestätigtes Hauptsignal LONG/SHORT')+'; gleiche Rangliste, Kosten und Schutzregeln. Verlängert bis 06.11.2026 16:00 Europe/Zurich mit bestehendem Kapital und Historie. Fehlende Ausstiegskurse bleiben offen, keine rückdatierten Verkäufe.'
+        if policy.get('relaxed_ema'):
+            data['note']=('3.000 EUR virtuell ab erster Aktivierung bis 04.12.2026 16:00 Zürich. '
+                'Nur EMA-Abstand auf 2,5 ATR gelockert; Signalalter, Impuls-, Quellen-, '
+                'Produkt-, KO- und Stop/Ziel-Prüfungen bleiben erhalten. Maximal 65 % Exposure, '
+                '3 % Tagesverlustgrenze und fünf Stunden Haltedauer. Beispielkosten; keine Broker-Fills, '
+                'keine rückdatierten Einstiege. Eigenes Konto, keine Änderung der Hauptsignale.')
+        if policy.get('disable_ema_distance'):
+            data['note']='5.000 EUR virtuell ab Aktivierung bis 04.12.2026 16:00 Zürich. Nur die direkte EMA20-Abstandssperre ist aus. Signalalter, Impulsgrenze, Goldplan, Produkt-/KO-Schutz, Kosten und Tagesrisiko bleiben aktiv. Keine rückwirkenden Trades.'
         accounts.append(dict(profile=profile, title=policy['title'],
                              riskPolicy={k: policy[k] for k in ('exposure_fraction',
                                   'daily_loss_fraction','score_long','score_short',
                                   'require_trend')},
                              exitPolicy='bob-stop-reentry-v1' if policy.get('bob_stop_reentry') else 'trend-follow-v1' if policy.get('hold_trend') else 'bob-partial-target-v2',
                              performance=performance_snapshot(data),**data))
-    return dict(ok=True, mode='seven-independent-paper-accounts',
+    return dict(ok=True, mode='independent-prospective-paper-accounts',
                 simulatedCapitalEur=sum(p.get('initial_capital_eur',100.) for p in POLICIES.values()), realOrders=False, startAt=START,
-                note='4 × 100 EUR, 1 × 800 EUR und 2 × 1.000 EUR virtuell. Der ursprüngliche manuelle 800-EUR-Test bleibt separat. KO-Schutz verlangt eine bestätigte heutige Spot-Barriere und aktuelle Euro-Kurse; er garantiert keinen rechtzeitigen Ausstieg. Ohne belegten Abrechnungswert bleiben Produktverlust und freies Kapital offen. Neue Einstiege ab 19.10.2026 mit Beispielkosten direkt im Spielgeld; frühere Fälle unverändert. Tatsächliche Brokergebühren unbekannt.',
-                accounts=accounts,campaignComparison=campaign_comparison(accounts))
+                note='4 × 100 EUR, 2 × 800 EUR, 7 × 1.000 EUR, 1 × 3.000 EUR und 1 × 5.000 EUR virtuell. Alte Konten bleiben getrennt und unverändert. Neue 800/1.000 EUR Kohorte ab 09.11.2026; zusätzlich drei getrennte Dezember-Vergleichskonten und ein unabhängiger neuer Zwei-5m-Test bis 15.12.2026. Kein Echtgeld und keine rückdatierten Einstiege. Ohne belegten Abrechnungswert bleiben Produktverlust und freies Kapital unbekannt. Tatsächliche Brokergebühren nicht bestätigt.',
+                accounts=accounts,campaignComparison=campaign_comparison(accounts),
+                relaunchComparison=relaunch_comparison(accounts),
+                freshValidationComparison=fresh_validation_comparison(accounts))
 
 
 def diagram_report(conn):

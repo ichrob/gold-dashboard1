@@ -93,3 +93,108 @@ invented. Unpriced units remain pending and are explicitly separated from
 settled results; later quotes are never backdated. No new positions follow.
 Existing five accounts and histories continue unchanged. UI and diagnostics
 include all seven accounts. Results remain paper-only, not broker executions.
+
+
+## Neuer prospektiver Vergleich: 800 EUR Trend vs. 1.000 EUR Hauptsignal (09.11.–04.12.2026)
+
+Auf Nutzerwunsch vom 07.11.2026 werden **zwei neue, isolierte, niemals rückdatierte
+virtuelle Konten** angelegt; die sieben vorangegangenen Konten und ein älterer
+manueller 800-EUR-Test bleiben unverändert archiviert:
+
+- `trend800nov`: neues Kapital 800 EUR; die gleichen Trend-, Bob-Stopp- und
+  Wiedereinstiegsparameter wie `trend800`.
+- `normal1000nov`: neues Kapital 1.000 EUR; bestätigtes Hauptsignal und
+  ursprüngliche Standard-Stopp-/Zielregeln von `normal1000oct`.
+
+**Gemeinsamer Start:** Montag, 09.11.2026, 08:00 Uhr Europe/Zurich. Keine
+künstlichen Wochenend-Trades; beide Konten werden vor diesem Zeitpunkt nur
+als `scheduled` geführt. **Geplantes Ende:** Freitag, 04.12.2026, 16:00 Uhr
+Europe/Zurich, entsprechend vier Wochen mit 20 nominellen Werktagen (nicht
+20 garantierten Börsenhandelstagen). Wenn am Ende ein Produkt-Ausgangskurs
+fehlt, bleibt das Ergebnis offen und wird nicht als 0-EUR-Trade verbucht.
+
+Beide haben je max. 65 % Engagement und 3 % Tagesverlustgrenze für neue
+Einstiege, gleiche Markt-/Produktbeobachtung, **neu** ausdrücklich erforderlichen
+heutigen KO-Nachweis, aktuelle zweiseitige EUR-Produktkurse, dieselben
+angenommenen Gebühren (1 EUR je Auftrag, 0,05 % Slippage je Seite), kein
+Kredit und keine echten Orders. Die bereits vorhandenen Markt-/Sicherheits-
+und Handelszeitfilter bleiben bestehen; Schätzpreise ermöglichen keinen
+virtuellen Produktkauf/-verkauf. Die Konten bleiben getrennt und werden
+auch bei Deployments niemals neu auf den Anfangsbetrag zurückgesetzt.
+
+Aufgrund unterschiedlicher Einzahlungen und Stückzahlen wird als erstes
+die **prozentuale Modellrendite** verglichen, Euro-Ertrag zusätzlich.
+Die Modelle besitzen unterschiedliche Trend-/Einstiegsgates; ein gleicher
+Kalenderzeitraum allein macht jeden Trade nicht identisch. Daher zählt nur
+vollständig beobachtete Trade-/Produktnachweiskette (Einstieg mit Brief,
+Ausstieg mit Geld, originale Zeit, Kosten, KO-/Sperrgründe) zur statistischen
+Abnahme. Zusätzlich dokumentieren: Zahl gültiger Abschlüsse, Datenlücken,
+maximaler Drawdown, Trefferquote, Verluste und Warte-Gründe.
+`relaunchComparison` und `paperProfitEvidence` sind **nur Modellkontostand-
+und Abdeckungsberichte**. `strategyWinnerConfirmed=false` bleibt unverändert,
+bis eine gesonderte, aussagekräftige externe Validierung vorliegt.
+Keine automatische Übernahme in Echtgeld-/Signalregeln.
+
+
+## Prüfung älterer Original-Spot-Beobachtungen (16.11.2026)
+
+Die Diagnose prüft weiterhin höchstens zwölf unterschiedliche, tatsächlich
+protokollierte Datenlücken-Zeitpunkte aus einer begrenzten Fallstichprobe.
+Anders als das technische Sieben-Tage-Journal besitzt die Originaltabelle
+`bob_spot_observations` **keine automatische Alterslöschung**. Der reine
+Gold-Spot-Quellenabgleich darf deshalb auch ältere Zeitpunkte anhand des
+bestehenden Primärschlüssels `(stream, quote_at)` in einem exakten ±90-Sekunden-
+Fenster nachschlagen. Zukünftige Ereigniszeiten bleiben ausgeschlossen.
+
+Der alte Sieben-Tage-Rahmen für Analyse- und tatsächliche Paper-Input-Logs
+bleibt bestehen. Ein vorhandener älterer Spotwert sagt **nicht**, ob der
+Paper-Worker ihn bei der damaligen Entscheidung empfangen hat oder ob ein
+Emittent einen ausführbaren Produkt-Geldkurs stellte. Fehlende alte
+Archivzeilen beweisen nicht, dass ein anderer Anbieter keinen Kurs hatte.
+Keine Daten werden interpoliert, rückdatiert, nachträglich als Original
+klassifiziert oder als verifizierter Ausstieg verbucht. Kosten und Kontostände
+werden durch die Abfrage nicht verändert.
+
+Die kompakte Fall-/Lückenprüfung berücksichtigt nun bis zu 16 Profile und
+schließt damit alle elf aktuell konfigurierten Konten ein. Weiterhin maximal
+fünf Fälle pro Konto und zwölf unterschiedliche protokollierte Lückenzeitpunkte;
+die Anzeige ist ausdrücklich keine lückenlose historische Gesamtauswertung.
+
+
+## Frischer Validierungsvergleich: drei zuvor positive Hypothesen (17.11.–15.12.2026)
+
+Auf Nutzerwunsch werden bei der ersten produktiven Initialisierung nach dem
+17.11.2026 um 08:00 Europe/Zurich drei **zusätzliche, von allen alten Konten
+getrennte** virtuelle EUR-1.000-Konten angelegt, ohne alte Ledgers zurückzusetzen
+oder historische Einstiege nachzubuchen. Alle drei erhalten denselben tatsächlichen
+Initialisierungszeitpunkt. Der erste echte Markteintritt darf erst danach und
+innerhalb Bobs unverändertem Handelsfenster stattfinden. Der Beobachtungszeitraum
+endet **15.12.2026 um 16:00 Uhr Zürich**; fehlende Ausstiegs-Geldkurse bleiben
+offen und werden nie als bestätigter Gewinn abgerechnet.
+
+- `trend1000dec`: exakt die historischen `trend800`-Parameter für Bob-Stopp,
+  Trend und Wiedereinstieg, nur auf ein gemeinsames 1.000-EUR-Spielgeldkapital
+  skaliert, um Stückzahl-/Kapitalunterschiede kontrolliert zu vergleichen
+- `normal1000dec`: historische Standardstrategie `normal1000oct` mit bestätigtem
+  LONG/SHORT-Hauptsignal und unverändertem 2R-/Stopp-Kontext
+- `early1000dec`: historische `early1000oct`-Frühwarnstrategie; eine echte
+  zeitlich gültige Frühwarnung braucht eigenständig belegten Stopp, Ziel und
+  passende, originär bepreiste Instrumente
+
+In allen Fällen maximal **65 % eingesetztes Kapital**, **3 % Tagesverlustgrenze**,
+identischer geprüfter Gold-/KO-/EUR-Geld-/Brief-/Kostenstand; dieselben Beispiel-
+gebühren und Zeitschranken wie bisher, niemals Echtgeldorders. Die separate
+paper-only 5m-Modellreferenz vom 17.11. darf fehlende 15m-Originale nicht als
+echte Originalhistorie ausgeben und ist keine Handelsfreigabe. Das
+`freshValidationComparison`-Feld meldet Kontostände, vollständige bepreiste
+Ausgänge und unklare Fälle, getrennt von den bisherigen 11 Konten. Erst nach
+Ende und mindestens 20 vollständig bepreisten Fällen pro Strategie wird eine
+**erste** fachliche Sichtung als `completed-review-required` markiert; auch
+hierdurch wird kein Strategietestsieger oder Broker-Nettogewinn bewiesen.
+
+Historische positive Kontostände sind lediglich eine **Hypothese**, keine
+Auswahlgarantie. Null neue Trades bei neutraler Marktanalyse, fehlender
+Produktfreigabe oder Risiko-Hürde ist ein dokumentierter Wartezustand und
+kein automatischer Defekt. Verboten: erzwungene Einstiege, künstliche Kurse,
+Gebührenannahmen als DEGIRO-Abrechnung verkaufen, zusätzliche bezahlte Anbieter,
+Kontoüberschreibung oder historische Backfills.

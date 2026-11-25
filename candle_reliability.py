@@ -1,10 +1,12 @@
 """Source-separated candle checkpoints and observed reliability, never trading rules."""
 import copy
+import hashlib
 import json
 import math
 import os
 import threading
 import time
+import source_availability
 from urllib.request import Request, build_opener
 from bob_auth import NoRedirect
 
@@ -17,8 +19,24 @@ _ROWS = {}
 _CHECKS = {}
 _STATS = {}
 _SAVED = {}
+_EVIDENCE_SCAN = {}
 _STORAGE = {'state':'starting','lastSavedAt':None,'restoredSeries':0}
 _STARTED = time.time()
+
+
+def _safe_failure(stage, key, row_count, began, exc, batch=None):
+    """Bounded fields only: no URLs, credentials, candle rows or error messages."""
+    stage = stage if stage in ('evidence', 'checkpoint', 'series', 'statistics') else 'unknown'
+    key = key if key in KEYS or key == 'statistics' else 'unknown'
+    count = row_count if type(row_count) is int and 0 <= row_count <= 2000 else 0
+    ms = max(0, min(60000, int((time.perf_counter() - began) * 1000)))
+    http = getattr(exc, 'code', None)
+    http = str(http) if type(http) is int and 400 <= http <= 599 else 'none'
+    extra = (' batch=' + str(batch)) if type(batch) is int and 0 <= batch <= 16 else ''
+    print('BOB_CANDLE_FAILURE stage=' + stage + ' key=' + key +
+          ' rows=' + str(count) + ' elapsedMs=' + str(ms) +
+          ' http=' + http + ' error=' + type(exc).__name__ + extra,
+          flush=True)
 
 
 def validated(key, rows, now=None):
@@ -65,6 +83,13 @@ def observe(source, tf, rows=None, error=None):
             if clean:
                 old=_ROWS.get(key,[])
                 if not old or clean[-1]['openTime']>=old[-1]['openTime']:
+                    # Identical rolling source snapshots need no new history
+                    # allocation. Compare ALL canonical candle fields so a
+                    # same-clock issuer correction is still published.
+                    if len(old)>=len(clean) and old[-len(clean):]==clean:
+                        return
+                    # Copy-on-write: every published snapshot is immutable to
+                    # readers. Older rows are safe to share until replaced.
                     older=[b for b in old if b['openTime']<clean[0]['openTime']]
                     _ROWS[key]=(older+clean)[-2000:]
             else:_CHECKS[key]['error']='incomplete'
@@ -83,6 +108,9 @@ def transition(old,state,now,source_at=None):
     row=copy.deepcopy(old) if old else dict(incidents=0,badSeconds=0,unknownSeconds=0,
         longestObservedSeconds=0,currentObservedSeconds=0,events=[],since=now)
     previous=row.get('state','unknown')
+    if old and now <= old.get('checkedAt', now):
+        return row
+    source_availability.record(row, previous, row.get('checkedAt', now), now)
     delta=max(0,now-row.get('checkedAt',now))
     if delta>90:
         row['unknownSeconds']+=delta
@@ -128,7 +156,7 @@ def handle(conn,action,payload):
     key=payload.get('key')
     if key=='statistics':
         data=payload.get('statistics')
-        if not isinstance(data,dict) or len(json.dumps(data))>60000:raise ValueError('Invalid statistics')
+        if not isinstance(data,dict) or len(json.dumps(data))>300000:raise ValueError('Invalid statistics')
         owner=payload.get('ownerStartedAt')
         if type(owner) not in (int,float) or not math.isfinite(owner) or not 0<owner<=time.time()+5:
             raise ValueError('Invalid monitor identity')
@@ -149,18 +177,134 @@ def handle(conn,action,payload):
     else:
         rows=validated(key,payload.get('rows'))
         if not rows:raise ValueError('Empty checkpoint')
-        # Preserve all accepted candle revisions before replacing the rolling checkpoint.
-        conn.execute("""INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
-            SELECT %s,(value->>'openTime')::numeric::bigint,
-                encode(sha256(convert_to(value::text,'UTF8')),'hex'),value
-            FROM jsonb_array_elements(%s::jsonb)
-            ON CONFLICT DO NOTHING""",(key,json.dumps(rows,allow_nan=False)))
-        conn.execute('''INSERT INTO bob_candle_checkpoints(key,latest,payload) VALUES(%s,%s,%s::jsonb)
-            ON CONFLICT(key) DO UPDATE SET latest=excluded.latest,payload=excluded.payload,saved_at=now()
-            WHERE (excluded.latest>bob_candle_checkpoints.latest OR
-                (excluded.latest=bob_candle_checkpoints.latest AND jsonb_array_length(excluded.payload)>=jsonb_array_length(bob_candle_checkpoints.payload)))
-                AND bob_candle_checkpoints.payload IS DISTINCT FROM excluded.payload''',
-            (key,rows[-1]['openTime'],json.dumps(rows,allow_nan=False)))
+        # Preserve every new/corrected revision before replacing the rolling
+        # checkpoint. A committed checkpoint is also transactional evidence that
+        # its rows passed the archive write. Re-probing all 1200+ unchanged clocks
+        # on every advancing snapshot caused dozens of individually bounded SQL
+        # statements to exceed the scanner's five-second HTTP budget. Probe new,
+        # corrected and retired rows immediately, plus one bounded rolling slice
+        # of unchanged rows for legacy-installation backfill. The NOT EXISTS check
+        # remains the concurrency fence; evidence and checkpoint writes still
+        # share the caller's transaction.
+        lookup_started = time.perf_counter()
+        lookup_phase='checkpoint'
+        try:
+            checkpoint=conn.execute(
+                'SELECT payload FROM bob_candle_checkpoints WHERE key=%s',
+                (key,)).fetchone()
+            previous_rows=checkpoint[0] if checkpoint else []
+            previous={row['openTime']:row for row in previous_rows}
+            incoming={row['openTime']:row for row in rows}
+            if not checkpoint:
+                candidates=rows
+                scan_next=None
+            else:
+                urgent=[]
+                unchanged=[]
+                for row in rows:
+                    old=previous.get(row['openTime'])
+                    if old==row:
+                        unchanged.append(row)
+                    else:
+                        if old is not None:urgent.append(old)
+                        urgent.append(row)
+                urgent.extend(row for row in previous_rows
+                              if row['openTime'] not in incoming)
+                start=_EVIDENCE_SCAN.get(key,0) % max(1,len(unchanged))
+                maintenance=(unchanged[start:start+32] or unchanged[:32])
+                scan_next=(start+len(maintenance)) % max(1,len(unchanged))
+                candidates=[]
+                seen=set()
+                for row in urgent+maintenance:
+                    identity=(row['openTime'],json.dumps(
+                        row,sort_keys=True,separators=(',',':'),allow_nan=False))
+                    if identity not in seen:
+                        seen.add(identity);candidates.append(row)
+            lookup_phase='clocks'
+            # A range scan followed by GROUP BY still visited every stored
+            # revision in the interval and exceeded the production statement
+            # bound. Probe each validated incoming clock by the PK prefix and
+            # stop after the first matching revision instead.
+            recorded=set()
+            # Keep each exact-clock probe below the same bounded statement
+            # shape as the revision and insert lookups. A single 1200+ clock
+            # array still required enough cold PK probes to exceed the
+            # production statement budget even though it no longer scanned a
+            # range. Chunking changes neither the clocks checked nor the
+            # fail-closed transaction boundary.
+            clocks_to_probe=list(dict.fromkeys(row['openTime'] for row in candidates))
+            for start in range(0,len(clocks_to_probe),32):
+                clocks=clocks_to_probe[start:start+32]
+                recorded.update(row[0] for row in conn.execute('''SELECT candidate.open_time
+                    FROM unnest(%s::bigint[]) AS candidate(open_time)
+                    JOIN LATERAL (
+                        SELECT 1 FROM bob_candle_evidence evidence
+                        WHERE evidence.source_key=%s
+                            AND evidence.open_time=candidate.open_time
+                        LIMIT 1
+                    ) found ON TRUE''',(clocks,key)).fetchall())
+            known={}
+            lookup_phase='revisions'
+            recorded_clocks=[clock for clock in clocks_to_probe if clock in recorded]
+            for start in range(0,len(recorded_clocks),32):
+                clocks=recorded_clocks[start:start+32]
+                existing=conn.execute('''SELECT open_time,payload
+                    FROM bob_candle_evidence
+                    WHERE source_key=%s AND open_time=ANY(%s)''',(key,clocks)).fetchall()
+                for open_time,stored in existing:
+                    known.setdefault(open_time,[]).append(stored)
+            evidence_rows=[row for row in candidates
+                if row['openTime'] not in recorded or not any(
+                    stored==row for stored in known.get(row['openTime'],[]))]
+        except Exception as exc:
+            print('BOB_CANDLE_WRITE stage=evidence batch=lookup phase=' +
+                  lookup_phase + ' error=' + type(exc).__name__, flush=True)
+            _safe_failure('evidence', key, len(rows), lookup_started, exc)
+            raise
+        evidence_batch_size = 32
+        for start in range(0, len(evidence_rows), evidence_batch_size):
+            # An advancing checkpoint mostly repeats already archived candles.
+            # Filter by the complete revision key before INSERT so those rows
+            # do not re-enter the write/conflict path on every source update.
+            # ON CONFLICT remains necessary for concurrent first-time writers.
+            batch_started = time.perf_counter()
+            try:
+                conn.execute("""WITH incoming AS MATERIALIZED (
+                    SELECT %s::text AS source_key,
+                        (value->>'openTime')::numeric::bigint AS open_time,
+                        encode(sha256(convert_to(value::text,'UTF8')),'hex') AS fingerprint,
+                        value AS payload
+                    FROM jsonb_array_elements(%s::jsonb)
+                )
+                INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                SELECT i.source_key,i.open_time,i.fingerprint,i.payload FROM incoming i
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM bob_candle_evidence e
+                    WHERE e.source_key=i.source_key AND e.open_time=i.open_time
+                        AND e.fingerprint=i.fingerprint)
+                ON CONFLICT DO NOTHING""",(key,json.dumps(
+                    evidence_rows[start:start+evidence_batch_size],allow_nan=False)))
+            except Exception as exc:
+                # Keep the established marker for existing watchers; add a
+                # correlated bounded context line without emitting SQL or data.
+                print('BOB_CANDLE_WRITE stage=evidence batch=' +
+                      str(start//evidence_batch_size) +
+                      ' error=' + type(exc).__name__, flush=True)
+                _safe_failure('evidence', key, len(evidence_rows[start:start+evidence_batch_size]),
+                              batch_started, exc, batch=start//evidence_batch_size)
+                raise
+        checkpoint_started = time.perf_counter()
+        try:
+            conn.execute('''INSERT INTO bob_candle_checkpoints(key,latest,payload) VALUES(%s,%s,%s::jsonb)
+                ON CONFLICT(key) DO UPDATE SET latest=excluded.latest,payload=excluded.payload,saved_at=now()
+                WHERE (excluded.latest>bob_candle_checkpoints.latest OR
+                    (excluded.latest=bob_candle_checkpoints.latest AND jsonb_array_length(excluded.payload)>=jsonb_array_length(bob_candle_checkpoints.payload)))
+                    AND bob_candle_checkpoints.payload IS DISTINCT FROM excluded.payload''',
+                (key,rows[-1]['openTime'],json.dumps(rows,allow_nan=False)))
+            if scan_next is not None:_EVIDENCE_SCAN[key]=scan_next
+        except Exception as exc:
+            _safe_failure('checkpoint', key, len(rows), checkpoint_started, exc)
+            raise
     return {'ok':True}
 
 
@@ -199,12 +343,16 @@ def restore(server):
                 saved=technical_candles._cache.get(tf)
                 current=saved[1] if saved else []
                 if not current or current[-1]['openTime']<rows[-1]['openTime']:
-                    technical_candles._cache[tf]=(0,rows[-1000:])
+                    # Do not let candle fetch/mark mutate archived rows:
+                    # cycle() can then snapshot immutable list references.
+                    technical_candles._cache[tf]=(0,[dict(row) for row in rows[-1000:]])
         if source=='xaus':
             with server._ema_backfill_lock:
                 current=server._ema_backfill_series.get(tf,[])
                 if not current or current[-1]['openTime']<rows[-1]['openTime']:
-                    server._ema_backfill_series[tf]=rows
+                    # Warmup mutates isOpen; archive snapshots must remain
+                    # independent of source analysis consumers.
+                    server._ema_backfill_series[tf]=[dict(row) for row in rows]
         restored+=1
     with _LOCK:_STORAGE.update(restoredSeries=restored,state='ready')
 
@@ -212,7 +360,11 @@ def restore(server):
 def cycle(server, now=None, paused=False):
     now=time.time() if now is None else now
     with _LOCK:
-        snapshots=copy.deepcopy(_ROWS)
+        # observe() and restore() publish new lists under _LOCK. Consumer
+        # caches receive detached dicts; no full 12x2000 candle deep copy
+        # is needed every 30 seconds. In-flight snapshots retain all original
+        # revisions even if a newer source update replaces a list.
+        snapshots=dict(_ROWS)
         for key in sorted(KEYS):
             rows=snapshots.get(key,[])
             check=_CHECKS.get(key,{})
@@ -240,15 +392,39 @@ def cycle(server, now=None, paused=False):
         at=None
         state='unknown' if now-_STARTED<90 else 'unavailable'
     with _LOCK:_STATS['spot/Gold-API']=transition(_STATS.get('spot/Gold-API'),'paused' if paused else state,now,at*1000 if at else None)
+    failed = None
     for key,rows in snapshots.items():
-        digest=json.dumps(rows,separators=(',',':'))
+        digest = hashlib.sha256()
+        for token in json.JSONEncoder(separators=(',', ':')).iterencode(rows):
+            digest.update(token.encode('utf-8'))
+        digest = digest.digest()
         if _SAVED.get(key)==digest:continue
-        request('write',{'key':key,'rows':rows})
+        request_started = time.perf_counter()
+        try:
+            result = request('write',{'key':key,'rows':rows})
+            if result.get('ok') is not True:
+                raise ValueError('Checkpoint write not acknowledged')
+        except (OSError, ValueError, TypeError) as exc:
+            # The key is an allowlisted original candle series and never a URL.
+            # One error may not starve later series or reliability heartbeat.
+            _safe_failure('series', key, len(rows), request_started, exc)
+            if failed is None:
+                failed = exc
+            continue
         _SAVED[key]=digest
     with _LOCK:stats=copy.deepcopy(_STATS)
-    result=request('write',{'key':'statistics','statistics':stats,'ownerStartedAt':_STARTED})
+    request_started = time.perf_counter()
+    try:
+        result=request('write',{'key':'statistics','statistics':stats,'ownerStartedAt':_STARTED})
+        if result.get('ok') is not True:
+            raise ValueError('Statistics write not acknowledged')
+    except (OSError, ValueError, TypeError) as exc:
+        _safe_failure('statistics', 'statistics', len(stats), request_started, exc)
+        raise
     with _LOCK:
         if isinstance(result.get('statistics'),dict):_STATS.update(result['statistics'])
+    if failed is not None:
+        raise failed
     with _LOCK:_STORAGE.update(state='ready',lastSavedAt=now)
 
 
@@ -256,7 +432,11 @@ def snapshot():
     with _LOCK:
         if _STORAGE.get('lastSavedAt') and time.time()-_STORAGE['lastSavedAt']>120:
             _STORAGE['state']='stale'
-        return {'status':'observed','storage':dict(_STORAGE),'sources':copy.deepcopy(_STATS),
+        resources=copy.deepcopy(_STATS)
+        for row in resources.values():
+            row['availabilityWindows']=source_availability.windows(row,time.time())
+            row.pop('availabilityHours',None)
+        return {'status':'observed','storage':dict(_STORAGE),'sources':resources,
         'note':'Beobachtete Ausfallzeiten seit Messbeginn; Überwachungslücken werden separat gezählt. Keine Handelsfreigabe.'}
 
 

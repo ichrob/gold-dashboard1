@@ -1,5 +1,6 @@
 // Same product gates/ranking as Bob; no submitted approval is trusted.
 const fs=require('fs'),vm=require('vm');
+const TwoCandleSelect=require('./paper_two_candle_selection.js');
 function chfPaperEvidence(q,now){
  const n=q.paperNativeQuote,f=q.paperFxConversion,e=f?.evidence,m=q.metadata||{};
  const pos=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
@@ -12,11 +13,14 @@ function chfPaperEvidence(q,now){
  const swiss=n.source==='Swissquote · Swiss DOTS'&&n.venue==='Swiss DOTS'&&n.direction===m.direction
   &&n.sourceUrl==='https://www.swissquote.ch/trading-platform/#fullQuote/'+q.isin+'/672_CHF'
   &&n.priceKind==='market-observation'&&n.marketOpen===true&&n.delayed===false;
- const chart=n.source==='SG · datierter CHF-Chartkurs'&&n.priceKind==='issuer-chart';
- if(!swiss&&!chart)return false;
+ if(!swiss)return false;
  const clocks=[n.bidAt,n.askAt,e.dataAt,e.eurAt,e.chfAt].map(Date.parse);
+ const native=[n.bidAt,n.askAt].map(Date.parse);
  return clocks.every(t=>Number.isFinite(t)&&t<=now&&now-t<=90000)
-  &&Math.max(...clocks)-Math.min(...clocks)<=90000&&Date.parse(q.quoteAt)===Math.min(...clocks);
+  &&Math.max(...clocks)-Math.min(...clocks)<=90000
+  &&Date.parse(n.quoteAt)===Math.min(...native)
+  &&Date.parse(q.bidAt)===native[0]&&Date.parse(q.askAt)===native[1]
+  &&Date.parse(q.quoteAt)===Math.min(...native)&&Date.parse(f.at)===Math.min(...clocks);
 }
 function selectionQuote(q,now){
  if(q?.paperQuoteAccepted!==true)return q;
@@ -33,7 +37,9 @@ function selectionQuote(q,now){
   ||q.conditions?.ratio?.conditionVerified!==true)return q;
  const fields=[q.quoteAt,q.bidAt,q.askAt,i.basisAt,i.fxDataAt,i.fxEffectiveAt];
  const clocks=fields.map(x=>typeof x==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(x)?Date.parse(x):NaN);
- if(clocks.some(t=>!Number.isFinite(t)||t>now||now-t>90000)||clocks[0]!==clocks[1]||clocks[0]!==clocks[2]||Math.max(...clocks)-Math.min(...clocks)>90000)return q;
+ if(clocks.some(t=>!Number.isFinite(t)||t>now||now-t>90000)
+  ||(!chf&&(clocks[0]!==clocks[1]||clocks[0]!==clocks[2]))
+  ||Math.max(...clocks)-Math.min(...clocks)>90000)return q;
  const providerAt=Date.parse(q.leverageAt);
  const useProvider=!q.leverageEstimated&&positive(q.leverage)&&Number.isFinite(providerAt)&&providerAt<=now&&now-providerAt<=90000;
  const leverage=useProvider?q.leverage:i.basisPriceUsd*i.usdEur*i.ratio/q.ask;
@@ -48,7 +54,7 @@ function selectionQuote(q,now){
 }
 function evaluate(input,now=Date.now()){
  const selectedInput={...input,quotes:Object.fromEntries(Object.entries(input.quotes||{}).map(([isin,q])=>[isin,selectionQuote(q,now)]))};
- const env={window:{BobRankingPolicy:input.rankingPolicy||null},localStorage:{getItem:k=>k==='bobFixedScreenshotKoV1'?JSON.stringify(input.fixedBarriers||{}):null},input:selectedInput,now,Risk:require('./risk_workspace.js')};
+ const env={window:{BobRankingPolicy:input.rankingPolicy||null},localStorage:{getItem:k=>k==='bobFixedScreenshotKoV1'?JSON.stringify(input.fixedBarriers||{}):null},input:selectedInput,now,Risk:require('./risk_workspace.js'),TwoCandleSelect};
  vm.createContext(env);vm.runInContext(fs.readFileSync(__dirname+'/degiro_assistant.js','utf8'),env,{timeout:2000});
  return vm.runInContext(`(()=>{
   const api=window.BobDegiro,context={...input.market.context,direction:input.market.direction,spotFresh:input.market.priceFresh,spot:input.market.price,now};
@@ -64,8 +70,16 @@ function evaluate(input,now=Date.now()){
    return {signal,choices:Risk.ranking(products,signal,context,api,now).filter(r=>r.p.quote?.productVerified===true&&!r.p.quote.sourceDisabled&&api.productTermsStatus(r.p,now).complete).map(r=>({isin:r.p.isin,direction:r.p.productDirection,scope:'XAU/USD',leverage:r.p.leverage,ko:r.p.ko})),
     watches:Object.fromEntries(Object.entries(input.positions||{}).map(([key,p])=>[key,Risk.monitor(p.watch,{active:true,tradeId:p.id,dir:p.direction,entry:p.goldEntry,stop:p.goldStop},signal,now)]))};
   }
+  // Only the new isolated 2x5m account may use this source-only product
+  // selector. A complete main EMA/MACD direction is deliberately not required
+  // for the EARLIER paper signal; the exact quote/KO gates still apply.
+  const valid=p=>p.isin!=='DE000PU0D101'&&!/FAKTOR|FACTOR/i.test(p.name||'')&&!api.knockoutStatus(p);
+  if(input.twoCandlePaper===true){
+   return TwoCandleSelect.select({market:input.market,products,now,
+    termsValid:p=>api.productTermsStatus(p,now).complete,
+    exclusion:p=>!valid(p)||api.isFutureProduct(p)});
+  }
   const flow=api.selectionWorkflow(products,context,input.bundle,input.references||[]);
-  const valid=p=>!/FAKTOR|FACTOR/i.test(p.name||'')&&!api.knockoutStatus(p);
   const papers=[];
   if(api.selectionMarketGate(context).ok)for(const p of products){
    if(!valid(p)||api.isFutureProduct(p)||!p.isinConfirmed||!p.quote?.paperSelectionOnly

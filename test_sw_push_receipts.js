@@ -19,7 +19,7 @@ class FakeCache {
 }
 async function main() {
   const listeners = {}, cachesMap = new Map(), requests = [], notifications = [];
-  let status = 503;
+  let status = 503, beforeReceipt;
   const caches = {
     async open(name) {
       if (!cachesMap.has(name)) cachesMap.set(name, new FakeCache());
@@ -29,6 +29,7 @@ async function main() {
     async delete(name) { return cachesMap.delete(name); }
   };
   const self = {
+    location: {origin:"https://bob.example"},
     addEventListener(name, handler) { listeners[name] = handler; },
     skipWaiting() {},
     clients: {claim: async () => {}},
@@ -49,6 +50,7 @@ async function main() {
     assert.equal(Object.keys(body).sort().join(","),
                  "receiptExpiry,receiptId,receiptProof,receiptState");
     requests.push(body);
+    if (beforeReceipt) await beforeReceipt();
     return {status, json:async () => ({stored:status===200})};
   };
   vm.runInNewContext(fs.readFileSync("sw.js","utf8"), {
@@ -89,6 +91,19 @@ async function main() {
   assert(requests.some(r=>r.receiptState==="clicked"));
   assert(!opened, "Acknowledgement action must not navigate");
 
+  // A slow retry must not delay a newly requested opt-out.
+  let settingsAtRetry;
+  beforeReceipt = async () => {
+    settingsAtRetry = await (await settings.match("/__bob_push_preferences__")).json();
+  };
+  let preferenceWait;
+  listeners.message({data:{type:"BOB_PUSH_PREFERENCES",general:false},
+    waitUntil(promise){preferenceWait=promise;}});
+  await preferenceWait;
+  assert.equal(settingsAtRetry.general, false);
+  beforeReceipt = null;
+  await settings.put("/__bob_push_preferences__", new FakeResponse('{"general":true,"trade":false}'));
+
   status=202;
   let activateWait;
   listeners.activate({waitUntil(p){activateWait=p;}});
@@ -111,6 +126,28 @@ async function main() {
   });
   await staleWait;
   assert.equal(requests.length,prev);
+  // Cold start carries event facts, never signed receipt credentials.
+  const facts={...proof,eventKind:'early-warning',direction:'SHORT',generatedAt:Date.now(),signalBarAt:Date.now()-1000,expiresAt:Date.now()+180000};
+  listeners.push({data:{json:()=>({title:'FRÜHWARNUNG · SHORT',data:facts})},waitUntil(p){pushWait=p;}});
+  await pushWait;
+  const saved=notifications.at(-1).options.data;
+  assert.equal(saved.eventKind,'early-warning');
+  assert.equal(saved.direction,'SHORT');
+  let target;
+  clients.openWindow=async url=>{target=url;};
+  listeners.notificationclick({notification:{data:saved,close(){}},waitUntil(p){clickWait=p;}});
+  await clickWait;
+  assert(target.startsWith('/#push='));
+  const decoded=JSON.parse(decodeURIComponent(target.split('#push=')[1]));
+  assert.equal(decoded.eventKind,'early-warning');
+  assert.equal(decoded.generatedAt,facts.generatedAt);
+  assert(!target.includes('receipt'));
+  // Existing Bob window receives the same metadata and is focused.
+  let navigated,focused=false;
+  clients.matchAll=async()=>[{url:"https://bob.example/",async navigate(value){navigated=value;return this;},async focus(){focused=true;}}];
+  listeners.notificationclick({notification:{data:saved,close(){}},waitUntil(p){clickWait=p;}});
+  await clickWait;
+  assert.equal(JSON.parse(decodeURIComponent(navigated.split('#push=')[1])).direction,'SHORT');assert(focused);
   console.log("push worker receipts: durable show/click retries, privacy, expiry OK");
 }
 main().catch(error => {console.error(error);process.exitCode=1;});

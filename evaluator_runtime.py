@@ -7,28 +7,66 @@ import threading
 from time import monotonic
 
 MAX_QUEUE_SECONDS = 10
+OCR_QUEUE_GRACE_SECONDS = 20
 _CONDITION = threading.Condition()
 _WAITERS = []
 _BUSY = False
+_ACTIVE_KIND = None
 _FLIGHTS = {}
 _STATS = dict(completed=0, failed=0, queueTimeouts=0, shared=0, lastDurationMs=0, lastWaitMs=0)
 
 
 def status():
     with _CONDITION:
-        return dict(_STATS, busy=_BUSY, waiting=len(_WAITERS), inFlight=len(_FLIGHTS))
+        return dict(_STATS, busy=_BUSY, waiting=len(_WAITERS), inFlight=len(_FLIGHTS), activeKind=_ACTIVE_KIND)
+
+
+def workload_kind(args):
+    # Fixed labels only: never expose command arguments, paths or payloads.
+    if '--ocr' in args:
+        return 'ocr'
+    if args and args[0] == 'node':
+        return 'node'
+    return 'other'
+
+
+def _wait_for(predicate):
+    """Bound ordinary waits, remembering OCR contention across queue handoffs.
+
+    OCR may finish just before the 10-second deadline while a higher-priority
+    Node task takes its place. Looking only at the *current* active kind at
+    timeout then mistakenly denies the existing OCR grace to the waiting
+    paper-analysis task. Keep a bounded grace if OCR was observed at any
+    point during this wait, without increasing the non-OCR limit.
+    Caller holds _CONDITION; no additional child process is started here.
+    """
+    deadline = monotonic() + MAX_QUEUE_SECONDS
+    saw_ocr = _ACTIVE_KIND == 'ocr'
+    while not predicate():
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        _CONDITION.wait(remaining)
+        saw_ocr = saw_ocr or _ACTIVE_KIND == 'ocr'
+    if predicate():
+        return True
+    if not saw_ocr:
+        return False
+    return _CONDITION.wait_for(predicate, OCR_QUEUE_GRACE_SECONDS)
 
 
 def run(args, priority=1, runner=None, **kwargs):
-    global _BUSY
+    global _BUSY, _ACTIVE_KIND
     started = monotonic()
+    kind = workload_kind(args)
+    blocked_by = None
     # Include the full payload (trade settings, clocks and data) and process options.
     key = hashlib.sha256(repr((list(args), sorted(kwargs.items()), runner)).encode()).digest()
     with _CONDITION:
         flight = _FLIGHTS.get(key)
         if flight is not None:
             _STATS['shared'] += 1
-            if not _CONDITION.wait_for(lambda: flight['done'], MAX_QUEUE_SECONDS):
+            if not _wait_for(lambda: flight['done']):
                 _STATS['queueTimeouts'] += 1
                 raise TimeoutError('Gemeinsame Analyse noch ausgelastet')
             if flight.get('error'): raise flight['error']
@@ -40,11 +78,13 @@ def run(args, priority=1, runner=None, **kwargs):
     acquired = False
     try:
         with _CONDITION:
-            if not _CONDITION.wait_for(lambda: not _BUSY and ticket == min(_WAITERS, key=lambda t:t[:2]), MAX_QUEUE_SECONDS):
+            if not _wait_for(lambda: not _BUSY and ticket == min(_WAITERS, key=lambda t:t[:2])):
                 _STATS['queueTimeouts'] += 1
+                blocked_by = _ACTIVE_KIND
                 raise TimeoutError('Analyse ausgelastet; nächster Durchlauf erforderlich')
             _WAITERS.remove(ticket)
             _BUSY = acquired = True
+            _ACTIVE_KIND = kind
         wait_ms = round((monotonic()-started)*1000)
         command = list(args)
         if command and command[0] == 'node': command.insert(1, '--v8-pool-size=1')
@@ -61,11 +101,15 @@ def run(args, priority=1, runner=None, **kwargs):
     finally:
         with _CONDITION:
             if ticket in _WAITERS: _WAITERS.remove(ticket)
-            if acquired: _BUSY = False
+            if acquired:
+                _BUSY = False
+                _ACTIVE_KIND = None
             flight['done'] = True
             _FLIGHTS.pop(key, None)
             _STATS['lastDurationMs'] = round((monotonic()-started)*1000)
             _STATS['lastWaitMs'] = locals().get('wait_ms', _STATS['lastDurationMs'])
-            summary = dict(_STATS, priority=priority, waiting=len(_WAITERS))
+            summary = dict(_STATS, priority=priority, waiting=len(_WAITERS),
+                           kind=kind, blockedBy=blocked_by)
             _CONDITION.notify_all()
         print('BOB_EVALUATOR '+json.dumps(summary), flush=True)
+
