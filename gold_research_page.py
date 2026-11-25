@@ -43,6 +43,51 @@ def euro(v):
     return ("%+.2f €"%v).replace(".",",") if type(v) in (int,float) and math.isfinite(v) else "—"
 
 
+def risk_section(risk):
+    if not isinstance(risk,dict):
+        return ""
+    out=["<h3>Risikobudget und Positionsgröße</h3>",
+         "<p>Original beobachtete Spot-Modellfälle; keine tatsächlichen Produktgewinne und keine durchgehende Kontorendite.</p>"]
+    def count(v):
+        return esc(v) if type(v) is int and v>=0 else "—"
+    names={"control3":"3 % Tagesgrenze","extended5":"5 % Tagesgrenze",
+           "researchOnly":"Forschung ohne Tagesgrenze","half":"0,5 % Risiko",
+           "threeQuarter":"0,75 % Risiko","control":"1 % Risiko"}
+    rows=risk.get("arms") or []
+    if rows:
+        out.append("<table><thead><tr><th>Risikobudget</th><th>Abschlüsse</th><th>Ungeklärt</th><th>Netto*</th></tr></thead><tbody>")
+        for row in rows[:3]:
+            out.append("<tr><td>"+esc(names.get(row.get("arm"),"Unbekannt"))+
+                       "</td><td>"+count(row.get("closed"))+"</td><td>"+count(row.get("unknown"))+
+                       "</td><td>"+euro(row.get("knownNetAcrossIsolatedEpochsEur"))+"</td></tr>")
+        out.append("</tbody></table>")
+    else:
+        out.append("<p>Risikobudget-Ergebnisse noch nicht verfügbar.</p>")
+    sizing=risk.get("positionSizing") or {}
+    if sizing.get("arms"):
+        out.append("<p>Vergleichbare Abschlüsse: "+count(sizing.get("pairedClosed"))+
+                   " · Ungeklärt: "+count(sizing.get("unknown"))+"</p>")
+        out.append("<table><thead><tr><th>Risiko je Trade</th><th>Einsatz Ø</th><th>Kosten*</th><th>Netto*</th></tr></thead><tbody>")
+        for row in sizing["arms"][:3]:
+            out.append("<tr><td>"+esc(names.get(row.get("arm"),"Unbekannt"))+
+                       "</td><td>"+euro(row.get("averageAllocationEur"))+
+                       "</td><td>"+euro(row.get("costEur"))+
+                       "</td><td>"+euro(row.get("netEur"))+"</td></tr>")
+        out.append("</tbody></table>")
+    daily=(risk.get("daily") or {}).get("current")
+    if isinstance(daily,dict):
+        out.append("<h4>Tagesauswertung seit erster Beobachtung · "+esc(daily.get("day","—"))+"</h4>")
+        out.append("<table><thead><tr><th>Variante</th><th>Abschlüsse</th><th>Blockiert</th><th>Netto*</th></tr></thead><tbody>")
+        for row in daily.get("arms",[])[:3]:
+            out.append("<tr><td>"+esc(names.get(row.get("arm"),"Unbekannt"))+
+                       "</td><td>"+count(row.get("closed"))+"</td><td>"+count(row.get("capBlocked"))+
+                       "</td><td>"+euro(row.get("netEur"))+"</td></tr>")
+        out.append("</tbody></table><p>Beobachtungslücken: "+count(daily.get("gapsOver90s"))+
+                   " · Keine vollständige Tagesabdeckung zugesichert.</p>")
+    out.append("<p>* Modellwerte nach angenommenen Kosten; keine automatische Strategiefreigabe.</p>")
+    return "".join(out)
+
+
 def legacy_section(snapshot):
     current=snapshot.get("legacyReview") or {}
     saved=((snapshot.get("latestReport") or {}).get("report") or {}).get("legacyReview") or {}
@@ -64,6 +109,7 @@ def legacy_section(snapshot):
                    ")<br>"+esc(LEGACY_ACTIONS.get(item.get("recommendation"),"Prüfung erforderlich"))+
                    "</td><td>"+euro(item.get("closedModelNetEur"))+"</td><td>"+esc(position)+"</td></tr>")
     out.append("</tbody></table><p>* Bekannte abgeschlossene Modellwerte. Intraday-Werte über getrennte Perioden, keine durchgehende Kontorendite. Unbekannte Ergebnisse bleiben ungeklärt.</p>")
+    out.append(risk_section(current.get("riskStudy")))
     catalog=current.get("studyCatalog") or []
     if catalog:
         names={"ema_paired_forward":"EMA-Vergleich","risk_budget":"Risikobudget",
@@ -72,7 +118,10 @@ def legacy_section(snapshot):
         out.append("<h3>Weitere Studien</h3><ul>")
         for item in catalog[:20]:
             status={"not_integrated":"Noch nicht angebunden","separate_operational_tests":"Separate technische Überwachung",
-                    "collecting":"Sammelt Evidenz","unavailable":"Nicht verfügbar"}.get(item.get("status"),"Status gesondert prüfen")
+                    "collecting":"Sammelt Evidenz","unavailable":"Nicht verfügbar",
+                    "descriptive-review-required":"Vergleichsauswertung erforderlich",
+                    "awaiting-first-eligible-entry":"Wartet auf geeigneten Einstieg",
+                    "awaiting-first-live-check":"Wartet auf erste Beobachtung"}.get(item.get("status"),"Status gesondert prüfen")
             out.append("<li>"+esc(names.get(item.get("id"),"Weitere Studie"))+" · "+esc(status)+"</li>")
         out.append("</ul>")
     return "".join(out)
