@@ -40,3 +40,31 @@ def no_new_entries(control, policy, now):
                          "ownerApprovalSha256")):
         return False
     return True
+
+
+# These seven campaigns are already completed in production. This optimization
+# is independent of the opt-in drain of still-running campaigns.
+COMPLETED_LEGACY=frozenset(("conservative","balanced","offensive","early100",
+                            "trend800","early1000oct","normal1000oct"))
+
+
+def completed_candidate(control,policy,now):
+    """Only an unchanged, already-ended campaign is eligible for no-op reads."""
+    if not isinstance(control,dict) or not isinstance(policy,dict):
+        return False
+    profile=policy.get("id")
+    if (profile not in COMPLETED_LEGACY or control.get("portfolio")!=profile
+            or control.get("status")!="completed" or control.get("enabled") is not True
+            or control.get("activeCase") is not None):
+        return False
+    end=control.get("retiredAt") or policy.get("campaign_end")
+    values=(end,control.get("endAt"),control.get("startAt"),control.get("checkedAt"),now)
+    if not all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in values):
+        return False
+    return end==control["endAt"] and control["startAt"]<=end<=control["checkedAt"]<=now
+
+
+def no_unsettled_case(conn,table="bob_paper_cases"):
+    # Callers use the literal generic table in a ledger or code-owned
+    # portfolio table names. A SQL failure is not evidence of settlement.
+    return conn.execute(f"SELECT 1 FROM {table} WHERE closed_at IS NULL LIMIT 1").fetchone() is None
