@@ -122,3 +122,116 @@ muss steigen und die nächste bestätigte Übertragung zum selben Lauf gehören.
 Die Tests ändern keine Echtgeldorders oder Ordermaskenberechtigungen.
 Bereits vor diesem Update bestätigte und lokal entfernte Läufe werden dadurch
 nicht nachträglich wiederhergestellt. Dann ist ein neuer Leselauf erforderlich.
+
+
+## Samsung-Sperrfortsetzung bei einmaliger Einstiegskurs-Nachlesung (16.11.2026)
+
+Bob überwacht Gold und virtuelle Studien weiterhin **auf dem Server**; dazu wird
+keine aktiv entsperrte DEGIRO-App benötigt. **Direkte App-Bedienung** dagegen
+verlangt einen sichtbaren, vom Besitzer freigegebenen und unter Android
+entsperrten DEGIRO-Bildschirm. Es gibt keine dauerhafte Hintergrund-Ordersteuerung.
+
+Der bestehende Knopf **„Einstiegskurs automatisch nachlesen · 15 Minuten“**
+bietet jetzt eine **standardmässig ausgeschaltete** Zusatzwahl:
+„Entsperr-Fortsetzung erlauben“. Nach ausdrücklicher Auswahl versucht Bob,
+den bereits entsperrten Bildschirm während der Sitzung gedimmt eingeschaltet
+zu halten. Die bestehende 15-Minuten-Frist wird nicht verlängert.
+
+Wenn der Besitzer das Samsung trotzdem sperrt, gilt:
+- Eine gerade laufende Produktlesung wird beendet, damit keine halb gelesenen
+  Daten als fertig gelten. Sonstige normale Fernlese-/Einstellungs-Sitzungen
+  werden wie bisher sofort beendet.
+- **Nur** die noch wartende, ausdrücklich freigegebene Einstiegskurs-Bereitschaft
+  darf ohne Bildschirmzugriff mit Status `WAITING_FOR_UNLOCK` pausieren.
+  Bob liefert währenddessen keine DEGIRO-Klick- oder Lesebefehle aus.
+- Erst nachdem Android `isInteractive && !isKeyguardLocked &&
+  !isDeviceLocked` bestätigt und die DEGIRO-App tatsächlich im Vordergrund
+  sichtbar ist, darf die **gleiche** noch gültige Sitzung fortgesetzt werden.
+  Die App versucht DEGIRO einmal erneut zu öffnen. Android kann einen
+  Hintergrund-App-Start verhindern; dann bleibt die Sitzung wartend.
+- STOPP, Sicherheitsdialoge, aktive Sperre und Ablauf der maximalen
+  15 Minuten brechen ab. Keine Android-PIN- oder Biometrieautomatisierung,
+  keine Wiederverwendung eines bereits abgelaufenen Fernkommandos, keine
+  Brokerorders. Eine DEGIRO-Anmeldung muss weiterhin legitim möglich sein.
+
+Das ist **kein** Aufheben der Samsung-Gerätesperre und **kein** 24/7-Brokerzugang.
+Samsung „Extend Unlock“ kann ein Gerät nach einer manuellen Entsperrung unter
+bestimmten vertrauenswürdigen Bedingungen länger entsperrt halten; es ist
+keine App-Berechtigung zum Entfernen einer aktiven sicheren Sperre.
+Eine vollständig sperrfreie Bildschirmkonfiguration wird wegen der
+Finanz-/Broker-App auf demselben Gerät nicht empfohlen. Die zuverlässige
+Wiederaufnahme muss auf dem konkreten Samsung mit der signierten App und
+One-UI-/Android-Version überprüft werden. Auch abgeschlossene DEGIRO-
+Ablesungen sind keine verifizierten ausführbaren Broker-Kurse.
+
+
+## Einstiegskurs-Bereitschaft: bestehende lokale DEGIRO-PIN benutzen (16.11.)
+
+Die getrennte Schaltfläche **„Einstiegskurs automatisch nachlesen ·
+15 Minuten“** verwendet bei einer bereits eingerichteten PIN nun denselben
+einmaligen `LocalPinVault`- und `PinReadinessProbe`-Anmeldeweg wie der
+vollständige Gold-Produkteinleser. Die PIN verlässt das Samsung nie und wird
+nur verwendet, nachdem der Besitzer diesen lokalen Readiness-Lauf gestartet,
+das Gerät regulär entsperrt und der lokale Tastaturtest bestätigt ist.
+
+Erst mit `LOCAL_PIN_HOME_VISIBLE` (stabile, bestätigte DEGIRO-Marktseite)
+wird eine **neue, ausschließlich lesende** `entry_read`-Session für maximal
+15 Minuten angelegt. Es startet weder die vollständige Goldsuche noch ein
+Konto-/Orderlauf. Bei `PROTECTED_LOGIN`, abgebrochener/ungültiger PIN,
+nicht bestätigter Marktseite oder mehr als 65 Sekunden seit Start bleibt
+der Anmeldeversuch ohne Fern-Lesesitzung. Es gibt keinen zweiten PIN-
+Versuch, keine Übernahme von Kontodaten und keine Geräte-PIN-Automatik.
+
+Bei Geräten **ohne** lokale PIN bleibt das bisherige Verhalten erhalten:
+DEGIRO muss vor Start bereits angemeldet sein. Die vorherige Sperr-
+Fortsetzung bleibt nur bei lokal aktivierter Option wirksam; beim
+gesperrten Samsung kein DEGIRO-Klick, keine erneute Anmeldung und kein
+Aufheben der Android-Gerätesperre. Die erfolgreiche tatsächliche DEGIRO-
+Anmeldung und Nachlesung sind auf einem echten Samsung mit der
+signierten aktuellen Version separat zu prüfen.
+
+
+## Sofortiger Navigationstest der Einstiegskurs-Nachlesung (16.11.2026)
+
+Die normale **„Einstiegskurs automatisch nachlesen · 15 Minuten“**
+bleibt eine echte Wartesitzung: Bis zu einem geeigneten, mit der aktuellen
+Original-Goldliste abgeglichenen Signal werden dort absichtlich **keine**
+DEGIRO-Suchfelder oder Produktseiten angetippt. Die sichtbare, bereits
+angemeldete Marktseite ohne Klicks ist während `WAITING_FOR_SIGNAL`
+deshalb kein Beweis für eine defekte Navigationsfunktion.
+
+Der neue Knopf **„Einstiegskurs-Navigation sofort testen · ohne Signal“**
+ermöglicht einen sofortigen echten Samsung-Praxistest mit genau **einer
+vom Besitzer gewählten ISIN**. Er verwendet denselben begrenzten,
+erprobten `MorningReadRun`-, `ProductReadRequest`-,
+`MorningReadPolicy.detailDecision`- und
+`ProductPageReader`-Ablauf wie die signalgetriggerte Ein-ISIN-Lesung:
+
+- Die ISIN muss in der datierten, höchstens 14 Stunden alten,
+  lokal gespeicherten Goldliste enthalten sein. Der authentifizierte
+  Server-`listStatus`-Plan bestätigt den ursprünglichen Handy-Eigentümer,
+  den synchronisierten Listennachweis und einen nicht beendeten Eintrag.
+- Der vorhandene lokale, einmalige DEGIRO-PIN-/Marktseiten-Handoff
+  wird nach ausdrücklicher Auswahl weiterbenutzt. Eine noch wartende
+  Einstiegskurs-Sitzung wird **beendet**, bevor eine getrennte
+  Produktlesesitzung beginnt; unterschiedliche Sitzungsrechte werden
+  nicht kombiniert.
+- Innerhalb des bereits vorhandenen zugelassenen DEGIRO-Fensters
+  darf Bob nach wiederholter, stabiler Erkennung das Suchfeld antippen,
+  genau die ausgewählte ISIN eingeben, das passende Produkt anklicken,
+  dessen sichtbare Informationen scrollend lesen und kontrolliert
+  zurückkehren. Unbekannte Ansichten, falsche ISIN, andere Apps,
+  Order-/Passwortseiten, Sperrbildschirm oder Eigentümereingriffe
+  beenden die Prüfung unverändert.
+- Das Ergebnis kommt als **echte, als Research-Only behandelte
+  Android-Beobachtung** über den normalen, authentifizierten
+  Detailtransfer zurück. Die Funktion erzeugt **kein** künstliches
+  Handelssignal, keine historische Signalentscheidung, keinen virtuellen
+  Einstieg, keine Echtgeldorder und keine behauptete Broker-Freigabe.
+
+Das gleichzeitig vorhandene separate Python-Szenario
+`test_handset_entry_synthetic_signal.py` prüft bereits die reine
+Server-Signalkette ohne Produktivwrites. Ein grüner Emulator oder
+synthetischer Server-Test **ersetzt nicht** die echte Samsung-Abnahme
+des Suchfelds, ISIN-Eingabe, Seitenlesens und Rückwegs. Während
+des physischen Tests das Samsung **entsperrt** lassen.

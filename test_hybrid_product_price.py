@@ -80,6 +80,59 @@ class TestHybridProjection(unittest.TestCase):
         changed=copy.deepcopy(stale);changed['metadata']['strike']+=1
         self.assertNotIn('calculatedProduct',h.apply(changed,later,live_spot,live_fx))
 
+    def test_handset_model_survives_original_quote_recovery_without_a_projection(self):
+        import handset_contract_model as handset
+        for eligible in (True,False):
+            r=self.bnp();r['eligible']=eligible
+            if not eligible:r['quoteFailureCode']='STALE_OR_INVALID_SOURCE_TIME'
+            before=copy.deepcopy(r)
+            with patch.object(h,'apply',side_effect=AssertionError('No price generation')):
+                out=handset.prepare(r,BASE)
+            self.assertTrue(out['productModel']['verifiedSimpleTurbo'])
+            self.assertTrue(out['productModel']['researchOnly'])
+            self.assertEqual(out['productModel']['scope'],'handset-comparison')
+            self.assertNotIn('calculatedProduct',out)
+            self.assertEqual(out['eligible'],eligible)
+            self.assertEqual(out['askAt'],r['askAt'])
+            self.assertEqual(r,before)
+        for mutate in (lambda r:r['conditions']['ko'].update(conditionVerified=False),
+                       lambda r:r['metadata'].update(status=2),
+                       lambda r:r['comdirectFieldsBackup'].update(conflicts=['ratio']),
+                       lambda r:r.update(sourceDisabled=True)):
+            r=self.bnp();mutate(r)
+            self.assertNotIn('productModel',handset.prepare(r,BASE))
+
+    def test_bnp_mini_distinct_dated_ko_strike_yields_only_theoretical_model(self):
+        import product_estimate
+        r=self.bnp()
+        r['metadata'].update(issuerProductType='MINI Long',issuerDerivativeTypeId=23,
+                             ko=3822.3992,strike=3747.4502,ratio=.1,
+                             simpleTurbo=True)
+        for key in ('ko','strike'):
+            r['conditions'][key]=dict(value=r['metadata'][key],
+                dateText='15.10.2026',conditionVerified=True)
+        contract=h.bnp_model(r,BASE)
+        self.assertEqual(contract['classification'],'BNP_MINI')
+        self.assertEqual(contract['ko'],3822.3992)
+        self.assertEqual(contract['strike'],3747.4502)
+        self.assertNotEqual(contract['ko'],contract['strike'])
+        self.assertEqual(product_estimate.validate_model(contract),
+                         product_estimate.identity(contract))
+        from handset_contract_model import prepare
+        prepared=prepare(r,BASE)
+        self.assertTrue(prepared['productModel']['verifiedSimpleTurbo'])
+        self.assertTrue(prepared['productModel']['researchOnly'])
+        self.assertEqual(prepared['productModel']['classification'],'BNP_MINI')
+        self.assertFalse(prepared.get('degiroExecutable',False))
+        for mutate in (
+            lambda x:x['metadata'].update(issuerDerivativeTypeId=99),
+            lambda x:x['metadata'].update(ko=3700),
+            lambda x:x['metadata'].update(direction='SHORT'),
+            lambda x:x['conditions']['ko'].update(dateText='14.10.2026'),
+            lambda x:x['comdirectFieldsBackup'].update(conflicts=['quanto'])):
+            bad=copy.deepcopy(r);mutate(bad)
+            self.assertIsNone(h.bnp_model(bad,BASE))
+
     def test_bnp_original_warms_anchor_then_stale_uses_model_and_recovers(self):
         r=self.bnp();s,fx=inputs()
         direct=h.apply(r,BASE,s,fx)

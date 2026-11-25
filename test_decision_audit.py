@@ -457,6 +457,47 @@ class ProspectiveBoundedRecoveryTests(unittest.TestCase):
 
 
 class ReportTimeoutRecoveryTests(unittest.TestCase):
+    def test_cold_report_logs_total_build_time_without_payload(self):
+        from unittest.mock import patch
+        with patch.object(a, '_report_cache', None), \
+             patch.object(a, '_report_at', 0), \
+             patch.object(a, '_build_report', return_value={'scope': 'private'}), \
+             patch.object(a.time, 'perf_counter', side_effect=[10.0, 11.5]), \
+             patch('builtins.print') as emitted:
+            result = a.report(object())
+        self.assertEqual(result['scope'], 'private')
+        lines = [call.args[0] for call in emitted.call_args_list if call.args]
+        self.assertEqual(lines, [
+            'BOB_AUDIT report_build_timing outcome=completed duration_ms=1500'])
+        self.assertNotIn('private', lines[0])
+
+    def test_report_phase_timing_logs_only_slow_safe_category(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        fake_psycopg = SimpleNamespace(
+            errors=SimpleNamespace(QueryCanceled=RuntimeError))
+        private_value = {'secret': 'must-not-be-logged'}
+        with patch.dict(sys.modules, {'psycopg': fake_psycopg}), \
+             patch.object(a.time, 'perf_counter', side_effect=[10.0, 11.25]), \
+             patch('builtins.print') as emitted:
+            result = a._report_read_phase(
+                'metric-quality', lambda: private_value)
+        self.assertIs(result, private_value)
+        lines = [call.args[0] for call in emitted.call_args_list if call.args]
+        self.assertEqual(lines, [
+            'BOB_AUDIT report_phase_timing phase=metric-quality '
+            'outcome=completed duration_ms=1250'])
+        self.assertNotIn('secret', lines[0])
+        self.assertNotIn('must-not-be-logged', lines[0])
+
+        with patch.dict(sys.modules, {'psycopg': fake_psycopg}), \
+             patch.object(a.time, 'perf_counter', side_effect=[20.0, 20.5]), \
+             patch('builtins.print') as emitted:
+            self.assertEqual(a._report_read_phase(
+                'not-a-public-phase', lambda: 1), 1)
+        emitted.assert_not_called()
+
     def test_canceled_report_retries_a_smaller_window_and_labels_it(self):
         from unittest.mock import MagicMock, Mock, patch
         import psycopg

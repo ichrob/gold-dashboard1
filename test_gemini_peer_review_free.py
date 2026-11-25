@@ -79,6 +79,33 @@ class GeminiReviewSafetyTests(unittest.TestCase):
         request.assert_called_once_with("https://api.github.com/repos/ichrob/gold-dashboard1/pulls/1618", "test-token")
         provider.assert_not_called()
 
+    def test_automatic_run_skips_closed_pr_before_diff_or_provider(self):
+        pr = {**self._owner_pr(), "state": "closed"}
+        env = {"GITHUB_TOKEN": "github-token",
+               "GEMINI_API_KEY": "a" * 40,
+               "BOB_PR_NUMBER": "1780",
+               "BOB_GEMINI_MODE": "automatic",
+               "BOB_CI_HEAD_SHA": "a" * 40}
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(g, "enabled", return_value=True), \
+             patch.object(g, "request_json", return_value=pr) as request, \
+             patch.object(g, "safe_files") as safe, \
+             patch.object(g, "gemini_request") as provider, \
+             patch("builtins.print") as output:
+            g.run()
+        request.assert_called_once_with(
+            "https://api.github.com/repos/ichrob/gold-dashboard1/pulls/1780",
+            "github-token")
+        safe.assert_not_called()
+        provider.assert_not_called()
+        output.assert_called_once_with(
+            "Gemini review skipped: pull request closed after CI.")
+
+    def test_manual_closed_pr_remains_denied(self):
+        pr = {**self._owner_pr(), "state": "closed"}
+        with self.assertRaisesRegex(ValueError, "review-not-authorized"):
+            g.reviewed_pr_sha(pr, mode="manual")
+
     def test_owner_default_allow_and_explicit_revocation(self):
         self.assertTrue(g.owner_allows_review([]))
         comments = [
@@ -141,6 +168,43 @@ class GeminiReviewSafetyTests(unittest.TestCase):
             self.assertEqual(api.call_count, 4)
             self.assertFalse(any(call.args[0].endswith("/comments")
                                  for call in api.call_args_list))
+
+    def test_kotlin_only_public_pr_has_bounded_safe_patch(self):
+        from ai_peer_review import safe_files
+
+        path = ("android_companion/app/src/main/java/ch/bob/"
+                "degirocompanion/TradeReadLeasePolicy.kt")
+        patch = "@@ -0,0 +1,2 @@\n+internal fun mayRead() = false\n+// local only"
+        safe = safe_files([{"filename": path, "patch": patch}])
+        self.assertIn("FILE: " + path, safe)
+        self.assertIn("mayRead()", safe)
+        # Never pass credential-looking or oversized Kotlin changes to a model.
+        with self.assertRaisesRegex(ValueError, "no-safe-reviewable-patches"):
+            safe_files([{"filename": path,
+                         "patch": "@@ -0,0 +1 @@\n+val API_KEY = 'synthetic'"}])
+        with self.assertRaisesRegex(ValueError, "no-safe-reviewable-patches"):
+            safe_files([{"filename": path, "patch": "x" * 4501}])
+
+    def test_non_reviewable_pr_skips_without_model_or_publication(self):
+        env = {"GITHUB_TOKEN": "github-token",
+               "GEMINI_API_KEY": "a" * 40,
+               "BOB_PR_NUMBER": "1798",
+               "BOB_GEMINI_MODE": "automatic",
+               "BOB_CI_HEAD_SHA": "a" * 40}
+        pr = self._owner_pr()
+        private_or_unsupported = [{"filename": "diagram.png",
+                                   "patch": "@@ -0,0 +1 @@\n+image"}]
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(g, "enabled", return_value=True),
+              patch.object(g, "request_json",
+                           side_effect=[pr, [], private_or_unsupported]) as api,
+              patch.object(g, "gemini_request") as provider,
+              patch("builtins.print") as output):
+            g.run()
+        self.assertEqual(api.call_count, 3)
+        provider.assert_not_called()
+        output.assert_called_once_with(
+            "Gemini review skipped: no bounded public-safe diff.")
 
     def test_model_sunset_fails_closed(self):
         with patch.dict(os.environ, {

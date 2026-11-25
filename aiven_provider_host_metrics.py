@@ -120,14 +120,19 @@ def read(environ=None, request_once=None, now=None):
         payload = (_request_once if request_once is None else request_once)(url, headers, body)
         ram = _metrics_pairs(payload, "mem_usage")
         disk = _metrics_pairs(payload, "disk_usage")
-        candidates = [(t, m, d) for t, m in ram for td, d in disk
-                      if abs((t-td).total_seconds()) <= 60]
-        if not candidates:
+        # Use the closest disk observation for the most recent paired RAM
+        # observation. Retain only the best pair even for dense provider charts.
+        candidates = ((t, td, m, d) for t, m in ram for td, d in disk
+                      if abs((t - td).total_seconds()) <= 60)
+        pair = max(candidates, key=lambda v: (v[0], -abs((v[0] - v[1]).total_seconds()), v[1]),
+                   default=None)
+        if pair is None:
             return {"status": "schema-or-metrics-unverified"}
-        timestamp, mem_pct, disk_pct = max(candidates, key=lambda x: x[0])
-        age = (now-timestamp).total_seconds()
-        if not 0 <= age <= HOST_MAX_AGE_SECONDS:
+        ram_time, disk_time, mem_pct, disk_pct = pair
+        if not all(0 <= (now - t).total_seconds() <= HOST_MAX_AGE_SECONDS
+                   for t in (ram_time, disk_time)):
             return {"status": "metrics-stale-or-future"}
+        timestamp = min(ram_time, disk_time)
         return {"status": "observed",
                 "host": {"source": "aiven-service-metrics-api",
                          "project": project, "service": service,

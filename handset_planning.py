@@ -1,6 +1,8 @@
 """Private, bounded planning settings and latest handset scenarios; no orders."""
 import json
+import hashlib
 import math
+from datetime import datetime
 from pathlib import Path
 import time
 
@@ -84,6 +86,13 @@ def planning_context(conn,config,now=None):
     return effective,proof,conditional
 
 
+def context_fingerprint(config, evidence, conditional):
+    """Bind a cached scenario to the exact dated account assumptions used."""
+    payload = json.dumps([config, evidence, conditional], sort_keys=True,
+                         separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
 def read(conn):
     exists=conn.execute("SELECT to_regclass('bob_handset_planning')").fetchone()
     if not exists or not exists[0]:
@@ -94,11 +103,15 @@ def read(conn):
     result = row[2]
     age = time.time()*1000-(result or {}).get('calculatedAt', 0)
     effective,account,conditional=planning_context(conn,row[0])
+    context = context_fingerprint(effective, account, conditional)
     return dict(config=row[0], effectiveConfig=effective,
                 accountEvidence=account, accountEvidenceConditional=conditional,
                 accountIdentityConfirmedAcrossSessions=False,
+                contextFingerprint=context,
                 revision=row[1], result=result,
-                resultFresh=bool(result and 0 <= age <= 90000), realOrders=False)
+                resultFresh=bool(result and 0 <= age <= 90000
+                    and result.get('configRevision') == row[1]
+                    and result.get('contextFingerprint') == context), realOrders=False)
 
 
 def handle(conn, payload):
@@ -126,13 +139,18 @@ def tick(conn, evidence, quotes, market, bundle, now):
     report = degiro_product_audit.read(conn, now)
     if report.get('listUploadedAt') != evidence.get('listUploadedAt'):
         return
-    rows = [x for x in report.get('items', []) if x.get('handsetObservation')]
+    rows = [x for x in report.get('items', []) if x.get('isin') and x.get('state') != 'excluded-factor'][:12]
     if not rows:
         return
-    fingerprint = json.dumps([[x['isin'], x['handsetObservation'].get('observedAt'),
+    # Include displayed candidates without a phone observation: their independent
+    # risk reference is either calculated or explicitly marked unavailable.
+    # A missing handset proof never becomes a valid executable quotation.
+    fingerprint = json.dumps([[x['isin'], (x.get('handsetObservation') or {}).get('observedAt'),
                               x.get('state')] for x in rows], sort_keys=True)
     old = state.get('result') or {}
     if (old.get('fingerprint') == fingerprint and old.get('configRevision') == state['revision']
+            and state.get('contextFingerprint') is not None
+            and old.get('contextFingerprint') == state['contextFingerprint']
             and old.get('listUploadedAt') == report.get('listUploadedAt')
             and 0 <= now-old.get('calculatedAt', 0) < 30000):
         return
@@ -150,8 +168,118 @@ def tick(conn, evidence, quotes, market, bundle, now):
         input=json.dumps(request, allow_nan=False), text=True, capture_output=True,
         timeout=6, check=True, priority=2)
     result = json.loads(proc.stdout)
+    from handset_entry_check import assess
+    for item in result.get('items', []):
+        item['preEntryCheck'] = assess(item, now)
     result.update(fingerprint=fingerprint, configRevision=state['revision'],
+                  contextFingerprint=state.get('contextFingerprint'),
                   listUploadedAt=report.get('listUploadedAt'))
     # Do not overwrite a newer configuration saved during this calculation.
     conn.execute('''UPDATE bob_handset_planning SET result=%s::jsonb
         WHERE id=1 AND revision=%s''', (json.dumps(result, allow_nan=False), state['revision']))
+
+
+def model_plan_audit(conn, now=None):
+    """Bounded current-list audit: never equate a derived number with a fill.
+
+    Read only already stored product and calculation results. The live input
+    clocks are not rewritten; stale runs are not reported as successes.
+    """
+    import degiro_product_audit
+    now = time.time()*1000 if now is None else now
+    report = degiro_product_audit.read(conn, now)
+    state = read(conn)
+    result = state.get('result') or {}
+    uploaded = report.get('listUploadedAt')
+    current = bool(state.get('resultFresh') and
+        result.get('listUploadedAt') == uploaded and
+        isinstance(result.get('items'), list))
+    by_isin = {item.get('isin'):item for item in result.get('items', [])[:12]
+               if isinstance(item, dict) and isinstance(item.get('isin'), str)}
+    rows=[]
+    for item in (report.get('items') or [])[:12]:
+        isin = item.get('isin')
+        if not isinstance(isin,str) or not isin:
+            continue
+        source = by_isin.get(isin, {}) if current else {}
+        terminated = item.get('state') == 'terminated'
+        excluded = item.get('state') == 'excluded-factor'
+        suitable = (type(source.get('modelStop')) in (int,float) and
+            type(source.get('modelTarget')) in (int,float) and
+            math.isfinite(source['modelStop']) and source['modelStop'] > 0 and
+            math.isfinite(source['modelTarget']) and source['modelTarget'] > 0)
+        mode = (source.get('modelMode') if source.get('modelMode') in
+            ('anchored-estimate', 'intrinsic-only') else None)
+        def clock_within(value, limit):
+            if not isinstance(value,str):
+                return False
+            try:
+                stamp = datetime.fromisoformat(value.replace('Z','+00:00'))
+                elapsed = now-stamp.timestamp()*1000 if stamp.tzinfo else None
+                return elapsed is not None and 0<=elapsed<=limit
+            except (ValueError,OverflowError):
+                return False
+        source_recent=(clock_within(source.get('modelOriginalGoldAt'),100000)
+            and clock_within(source.get('modelFxAt'),100000)
+            and clock_within(source.get('modelReferenceAt'),330000))
+        observed_recent=clock_within(source.get('modelReferenceAt'),120000)
+        status = ('terminated' if terminated else 'excluded-factor' if excluded else
+                  'not-current' if not current else
+                  'modeled-reference' if suitable and mode and source_recent else
+                  'observed-input-reference' if suitable and not mode and observed_recent and
+                     source.get('planState') in ('reference-calculated','reference-target-obstacle') else
+                  'unavailable')
+        reason = ('Produkt beendet' if terminated else
+                  'Faktorprodukt ausgeschlossen' if excluded else
+                  'Kurs-/Planaufnahme noch nicht aktuell bestätigt' if not current else
+                  ('Modell-/Quellenzeit nicht mehr aktuell' if suitable and mode and not source_recent else
+                   'Produkt-Referenzkurs nicht mehr aktuell' if suitable and not mode and not observed_recent else
+                   source.get('modelEstimateReason') or
+                   ((source.get('reasons') or ['Planparameter fehlen'])[0])))
+        display_ready = status in ('modeled-reference','observed-input-reference')
+        gold=source.get('goldReference') or {}
+        gold_ok=(not terminated and not excluded and
+            item.get('state') in ('analysis-evidence-complete','issuer-evidence-complete') and current and
+            isinstance(gold,dict) and gold.get('state')=='available' and
+            gold.get('direction')==item.get('direction') and
+            gold.get('unit')=='USD/oz' and
+            clock_within(gold.get('sourceAt'),60000) and
+            all(type(gold.get(k)) in (int,float) and
+                math.isfinite(gold[k]) and gold[k]>0
+                for k in ('entry','stop','target')) and
+            (gold['stop']<gold['entry']<gold['target']
+                if gold.get('direction')=='LONG' else
+                gold['target']<gold['entry']<gold['stop']
+                if gold.get('direction')=='SHORT' else False))
+        gold_projection=(dict(state='available',unit='USD/oz',
+            entry=gold['entry'],stop=gold['stop'],target=gold['target'],
+            sourceAt=gold.get('sourceAt'),
+            entrySuitable=gold.get('entrySuitable') is True,
+            productPriceApproved=False,modelTradeApproved=False)
+            if gold_ok else dict(state='unavailable',unit='USD/oz',
+                entry=None,stop=None,target=None,sourceAt=None,
+                productPriceApproved=False,modelTradeApproved=False))
+        rows.append(dict(isin=isin, direction=item.get('direction'),
+            status=status,mode=mode if status=='modeled-reference' else None,
+            currency=source.get('modelCurrency') if display_ready else None,
+            modelStop=source['modelStop'] if display_ready else None,
+            modelTarget=source['modelTarget'] if display_ready else None,
+            referenceAt=source.get('modelReferenceAt') if display_ready else None,
+            reason=str(reason)[:240] if status not in ('modeled-reference','observed-input-reference') else None,
+            goldReference=gold_projection,modelEvidenceCode=(
+                source.get('modelEvidenceCode') if status=='unavailable'
+                and isinstance(source.get('modelEvidenceCode'),str) else None),
+            modelEvidenceMissing=(source.get('modelEvidenceMissing') or [])[:4]
+                if status=='unavailable' and isinstance(source.get('modelEvidenceMissing'),list) else [],
+            planningOnly=True, tradeApproved=False, originalFillVerified=False))
+    return dict(status='observed' if current else 'not-current',
+        readOnly=True, realOrders=False, checkedAt=result.get('calculatedAt') if current else None,
+        listUploadedAt=uploaded, listed=len(rows),
+        modeled=sum(x['status']=='modeled-reference' for x in rows),
+        observedInput=sum(x['status']=='observed-input-reference' for x in rows),
+        blocked=sum(x['status'] in ('unavailable','not-current') for x in rows),
+        excluded=sum(x['status'] in ('excluded-factor','terminated') for x in rows),
+        goldReferences=sum(x['goldReference']['state']=='available' for x in rows),
+        goldOnly=sum(x['goldReference']['state']=='available' and
+            x['status']=='unavailable' for x in rows),
+        items=rows, scope='current-screen-list-source-bound-risk-references-not-product-approval')

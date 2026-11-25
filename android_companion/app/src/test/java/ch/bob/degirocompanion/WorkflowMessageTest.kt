@@ -47,4 +47,14 @@ class WorkflowMessageTest {
         assertEquals("Favoriten", LocalWorkflow.parse(WorkflowMessage.resolve(
             "Drücke auf Schaltfläche Favoriten und warte auf Meine Liste", listOf("Favoriten"))!!)!!.single().target)
     }
+
+    @Test fun spokenSearchAndWriteFromImage() {
+        val field = WorkflowMessage.resolve("Drücke auf das Suchfeld und gib Gold ein",listOf("Suchfeld"))!!
+        assertEquals(listOf(WorkflowStep(WorkflowAction.WRITE,WorkflowSearch.FIELD,"Gold")),LocalWorkflow.parse(field))
+        val button = WorkflowMessage.resolve("Drücke auf Suche und gib Silber ein",listOf("Suche"))!!
+        assertEquals(listOf(WorkflowStep(WorkflowAction.CLICK,"Suche",opensSearch=true),
+            WorkflowStep(WorkflowAction.WRITE,WorkflowSearch.FIELD,"Silber")),LocalWorkflow.parse(button))
+        assertNull(WorkflowMessage.resolve("Drücke auf Suche und gib Passwort ein",listOf("Suche")))
+        assertNull(WorkflowMessage.resolve("Drücke auf Suche und gib Gold ein",listOf("Filter")))
+    }
 }

@@ -144,15 +144,6 @@ def write(conn,event):
         (e['id'],e['traceId'],e['decisionId'],e['stage'],e['at'],e['build'],json.dumps(e['payload'],allow_nan=False)))
     __import__("storage_budget").maybe_observe(conn)
     source=original_spot(e['payload'],e['at']) if e['stage']=='input' else None
-    if source:
-        # The journal is an independent delivery path for the SAME original
-        # source observation. A conflicting stored price is never overwritten.
-        try:
-            with conn.transaction():
-                conn.execute('''INSERT INTO bob_spot_observations(stream,quote_at,price)
-                    VALUES('gold-api-xau-usd-v1',%s,%s) ON CONFLICT DO NOTHING''',source)
-        except Exception:
-            print('BOB_DIAGNOSTIC_SPOT archive=unavailable',flush=True)
     if (time.monotonic()-_LAST_PRUNE>=_PRUNE_NEXT_INTERVAL_SECONDS
             and _PRUNE_LOCK.acquire(blocking=False)):
         # Retention maintenance is best-effort. Delivery keeps its short timeout,
@@ -183,6 +174,18 @@ def write(conn,event):
                 _LAST_PRUNE=time.monotonic()
         finally:
             _PRUNE_LOCK.release()
+    if source:
+        # The journal is an independent delivery path for the SAME original
+        # source observation. Keep this idempotent insert last: the surrounding
+        # request transaction can otherwise retain its unique-index lock while
+        # the bounded retention sweep runs, blocking the separate spot writer.
+        # A conflicting stored price is never overwritten.
+        try:
+            with conn.transaction():
+                conn.execute('''INSERT INTO bob_spot_observations(stream,quote_at,price)
+                    VALUES('gold-api-xau-usd-v1',%s,%s) ON CONFLICT DO NOTHING''',source)
+        except Exception:
+            print('BOB_DIAGNOSTIC_SPOT archive=unavailable',flush=True)
 
 
 def _bounded_cap_count(conn):

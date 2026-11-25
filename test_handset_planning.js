@@ -28,6 +28,89 @@ for(const change of [x=>x.config=null,x=>x.plans={},x=>x.spots={},
  x=>x.report.items[0].handsetObservation.observedAt=new Date(now-15*3600000).toISOString()]){
  const input=fixture('LONG','EUR');change(input);assert.equal(evaluate(input).items[0].available,false);
 }
+const noScreen=fixture();delete noScreen.report.items[0].handsetObservation;
+const unconfirmed=evaluate(noScreen).items[0];
+assert.equal(unconfirmed.available,false);
+assert.equal(unconfirmed.entryApproved,false);
+assert.equal(unconfirmed.copyAllowed,false);
+assert.equal(unconfirmed.planState,'reference-calculated');
+assert(unconfirmed.modelStop>0&&unconfirmed.modelTarget>0);
+assert(unconfirmed.reasons.some(r=>/Lesebeleg/.test(r)));
+// A current derived quote supports per-product paper planning without
+// pretending a missing original dealer bid/ask or handset proof exists.
+const synthetic=fixture('LONG','EUR');
+delete synthetic.report.items[0].handsetObservation;
+delete synthetic.quotes[isin].bid;
+delete synthetic.quotes[isin].ask;
+synthetic.quotes[isin].found=false;
+synthetic.spots.xaus=4200;
+synthetic.spots.is_genuine_xauusd_spot=true;
+synthetic.spots.spot_price_as_of=at;
+synthetic.quotes[isin].productModel.tradingEndAt=new Date(now+3600000).toISOString();
+synthetic.quotes[isin].calculatedProduct={
+ kind:'calculated-turbo',available:true,currency:'EUR',direction:'LONG',
+ bidEur:20,askEur:20.1,goldUsd:4200,usdEur:.9,ratio:.1,strikeUsd:3900,
+ priceAt:at,goldAt:at,fxDataAt:at,fxEffectiveAt:at,calculatedAt:at,
+ referenceAt:new Date(now-180000).toISOString(),validation:{ready:false}};
+const prior=JSON.stringify(synthetic),modeled=evaluate(synthetic).items[0];
+assert.equal(JSON.stringify(synthetic),prior);
+assert.equal(modeled.available,false);
+assert.equal(modeled.entryApproved,false);
+assert.equal(modeled.copyAllowed,false);
+assert.equal(modeled.simulationPlanningUsable,true);
+assert.equal(modeled.simulationFillAllowed,false);
+assert.equal(modeled.modelMode,'anchored-estimate');
+assert.equal(modeled.planState,'model-only-reference');
+assert.equal(modeled.modelEntry,20.1);
+assert.equal(modeled.modelStop,17.3);
+assert.equal(modeled.modelTarget,25.4);
+const intrinsic=JSON.parse(prior);
+delete intrinsic.quotes[isin].calculatedProduct;
+const planOnly=evaluate(intrinsic).items[0];
+assert.equal(planOnly.modelMode,'intrinsic-only');
+assert.equal(planOnly.modelStop,24.3);
+assert.equal(planOnly.simulationFillAllowed,false);
+const tooOld=JSON.parse(prior);
+tooOld.spots.spot_price_as_of=new Date(now-70000).toISOString();
+assert.equal(evaluate(tooOld).items[0].simulationPlanningUsable,false);
+const terminatedModel=JSON.parse(prior);
+terminatedModel.report.items[0].state='terminated';
+assert.equal(evaluate(terminatedModel).items[0].modelStop,null);
+// Gold-denominated stop/target remains informative when product terms cannot
+// yield a verified EUR/CHF stop. It never becomes a product entry price.
+const goldOnly=fixture('LONG','EUR');
+goldOnly.spots.xaus=4200;
+goldOnly.spots.is_genuine_xauusd_spot=true;
+goldOnly.spots.spot_price_as_of=at;
+delete goldOnly.quotes[isin].productModel;
+goldOnly.quotes[isin].handsetModelCheck={
+ code:'DATED_TERMS_MISSING',reason:'Originale datierte Vertragsbedingungen fehlen',
+ unconfirmedTerms:['ko','strike']};
+const goldOriginal=JSON.stringify(goldOnly),goldRow=evaluate(goldOnly).items[0];
+assert.equal(JSON.stringify(goldOnly),goldOriginal);
+assert.equal(goldRow.planState,'reference-unavailable');
+assert.equal(goldRow.modelStop,null);
+assert.equal(goldRow.goldReference.state,'available');
+assert.equal(goldRow.goldReference.unit,'USD/oz');
+assert.equal(goldRow.goldReference.stop,4170);
+assert.equal(goldRow.goldReference.target,4260);
+assert.equal(goldRow.modelEvidenceCode,'DATED_TERMS_MISSING');
+assert.equal(goldRow.modelEstimateReason,'Originale datierte Vertragsbedingungen fehlen');
+assert.equal(goldRow.entryApproved,false);
+assert.equal(goldRow.simulationFillAllowed,false);
+const oldGold=JSON.parse(goldOriginal);
+oldGold.spots.spot_price_as_of=new Date(now-70000).toISOString();
+assert.equal(evaluate(oldGold).items[0].goldReference.state,'unavailable');
+const wrongGold=JSON.parse(goldOriginal);
+wrongGold.spots.xaus=4100;
+assert.equal(evaluate(wrongGold).items[0].goldReference.state,'unavailable');
+const uncertainIssuer=JSON.parse(goldOriginal);
+uncertainIssuer.report.items[0].state='incomplete';
+assert.equal(evaluate(uncertainIssuer).items[0].goldReference.state,'unavailable',
+ 'transient issuer status must not obtain even a display reference');
+const issuerStopped=JSON.parse(goldOriginal);
+issuerStopped.report.items[0].state='terminated';
+assert.equal(evaluate(issuerStopped).items[0].goldReference,undefined);
 const missing=fixture();missing.config=null;
 const row=evaluate(missing).items[0];assert(row.modelStop>0);assert.equal(row.available,false);
 console.log('Server handset scenarios: shared LONG/SHORT stops, EUR/CHF costs, missing config/FX, terminal/stale guards, no input mutation passed');
@@ -90,6 +173,46 @@ assert.equal(evaluate(manual).items[0].automaticScenarios.length,0);
 assert.equal(evaluate(missing).items[0].automaticScenarios.length,0);
 console.log('Automatic conditional scenarios: both FX modes, no config mutation, original stop/KO/quote guards and no approval promotion passed');
 
+// Venue is optional for research. Unknown venue produces explicit tariff
+// alternatives, never a silently selected broker route or a zero fee.
+for(const direction of ['LONG','SHORT'])for(const currency of ['EUR','CHF']){
+ const input=fixture(direction,currency);
+ input.config={...input.config,feesCHF:null,feeProfile:'CH_STANDARD',fxMode:'AUTO_CHF'};
+ delete input.report.items[0].handsetObservation.fields.Handelsplatz;
+ const before=JSON.stringify(input),output=evaluate(input),row=output.items[0];
+ assert.equal(output.conditionalAvailable,1);
+ assert.equal(row.available,false);
+ assert.equal(row.feeAssessment.available,false);
+ assert.deepEqual(Array.from(row.automaticScenarios,s=>s.feeAssessment.feesCHF),currency==='CHF'?[1,6]:[6,11]);
+ for(const scenario of row.automaticScenarios){
+  assert(scenario.available);
+  assert(scenario.assumptions.some(s=>s.includes('Handelsplatz unbestätigt')));
+  assert.equal(scenario.feeAssessment.venue,null);
+  assert.equal(scenario.feeAssessment.venueConfirmed,false);
+  assert.equal(scenario.copyAllowed,false);
+  assert.equal(scenario.entryApproved,false);
+  assert.equal(scenario.orderSubmitted,false);
+  assert.equal(scenario.rankingPenalty,false);
+  assert(scenario.totalCHF<=input.config.budgetCHF);
+  assert(scenario.lossCHF<=input.config.riskCHF);
+ }
+ assert.equal(JSON.stringify(input),before);
+ for(const mutate of [x=>x.spots={},x=>x.plans={},
+  x=>x.report.items[0].state='terminated',
+  x=>x.report.items[0].handsetObservation.fields.Brief='',
+  x=>x.report.items[0].handsetObservation.fields.Handelsplatz='Swiss DOTS',
+  x=>x.report.items[0].handsetObservation.fields.Handelsplatz='SG OTC / Frankfurt',
+  x=>x.now+=31*86400000]){
+  const bad=JSON.parse(before);mutate(bad);
+  assert.equal(evaluate(bad).conditionalAvailable,0);
+ }
+ input.config.feeProfile='unknown';input.config.fxMode='unknown';
+ assert.equal(evaluate(input).items[0].automaticScenarios.length,4);
+ input.config.feesCHF=8;
+ assert.equal(evaluate(input).items[0].automaticScenarios.length,0);
+}
+console.log('Missing venue permits labelled research tariff alternatives; quote, FX, KO, status and manual-input guards remain intact');
+
 for(const direction of ['LONG','SHORT']){
  const input=fixture(direction,'EUR');input.config.feesCHF=null;input.config.feeProfile='unknown';input.config.fxMode='unknown';
  input.plans[direction].entrySuitable=false;
@@ -124,3 +247,26 @@ assert.equal(koRow.available,false);assert.match(koRow.reason,/KO-Schutzbereich/
 assert.equal(koRow.modelStop,null);assert.equal(koRow.copyAllowed,false);
 assert(koRow.automaticScenarios.every(s=>!s.available));
 console.log('Exact model/fee/config blockers: saved CHF inputs retained, KO guard intact, conditional scenarios unchanged');
+
+// A terminated product is not an instruction to keep retrying missing prices/FX.
+{
+ const input=fixture();input.report.items[0].state='terminated';
+ input.report.items[0].handsetObservation={code:'NO_QUOTES',fields:{Geld:'0,001'}};
+ input.config=null;input.spots={};input.plans={};
+ const before=JSON.stringify(input),out=evaluate(input),row=out.items[0];
+ assert.equal(row.available,false);assert.equal(out.available,0);
+ assert.deepEqual(Array.from(row.reasons),['Produkt vom Emittenten als beendet gemeldet']);
+ assert.equal(row.quantity,null);assert.equal(row.modelStop,null);
+ assert.equal(row.entryApproved,false);assert.equal(row.copyAllowed,false);
+ assert.equal(row.automaticScenarios.length,0);assert.equal(JSON.stringify(input),before);
+}
+console.log('Terminated issuer state remains explicit without misleading missing-plan retries');
+
+{
+ const input=fixture();delete input.quotes[isin].productModel;
+ input.quotes[isin].handsetModelCheck={reason:'CHF-Mini-Future: Modellpfad fehlt',code:'CHF_MINI_MODEL_UNSUPPORTED'};
+ const row=evaluate(input).items[0];
+ assert.equal(row.available,false);
+ assert(row.reasons.includes('CHF-Mini-Future: Modellpfad fehlt'));
+ assert.equal(row.entryApproved,false);
+}

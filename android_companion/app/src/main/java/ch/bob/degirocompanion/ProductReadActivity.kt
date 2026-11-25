@@ -33,6 +33,9 @@ class ProductReadActivity : Activity() {
     private var pendingGoalQuery: String? = null
     private val capabilityActions = mutableMapOf<String, () -> Unit>()
     private var displayedRequestActive = false
+    // Tracks only our own request to open Samsung settings. The Android back
+    // stack itself belongs to Samsung and cannot be closed by Bob.
+    private var readerSettingsOpened = false
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusTick = object : Runnable {
         override fun run() {
@@ -41,8 +44,11 @@ class ProductReadActivity : Activity() {
         }
     }
     private lateinit var result: TextView
+    /** Never overwritten by the once-per-second read-status refresh. */
+    private lateinit var startFeedback: TextView
     private lateinit var diagnostics: TextView
     private lateinit var primary: Button
+    private lateinit var readerScroll: ScrollView
     private val preferences by lazy { getSharedPreferences("product_reader", MODE_PRIVATE) }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,17 +73,19 @@ class ProductReadActivity : Activity() {
         container.addView(TextView(this).apply { text = "DEGIRO lesen · Produkt und Morgenliste"; textSize = 21f })
         primary=Button(this).apply { text="Bob starten";isAllCaps=false;setOnClickListener { startAutomaticTest() } }
         container.addView(primary)
+        // A rejected one-tap start must remain visible even when onResume() or
+        // the frequent read-status tick rebuilds the main result view.
+        startFeedback=TextView(this).apply {
+            text="Startstatus: Bereit · Bob starten drücken."
+            textSize=18f
+            setTextIsSelectable(true)
+            setPadding(0,12,0,12)
+        }
+        container.addView(startFeedback)
         capabilityActions["Bob starten"] = { startAutomaticTest() }
         capabilityActions["Silber-Hebelprodukte suchen"] = { startPreparedGoal("Silber") }
         capabilityActions["Gold-Hebelprodukte suchen"] = { startPreparedGoal("Gold") }
-        button("Prüfung stoppen") {
-            refreshTickets.cancel();refreshPreparing=false
-            if(PinReadinessProbe.running) PinReadinessProbe.stop("PIN-Test gestoppt.")
-            PhoneRemote.stop(this,"USER_STOP")
-            GoldSearchRun.stop("USER_STOP",java.time.Instant.now().toString())
-            MorningReadRun.stop(this,"USER_STOP")
-            ProductReadRequest.cancel(); ProductReadSession.clear(); ProductReadDiagnostics.clear(); refresh()
-        }
+        button("Prüfung stoppen") { requestStopConfirmation() }
         result=TextView(this).apply { textSize=18f;setTextIsSelectable(true) }
         container.addView(result)
         container.addView(TextView(this).apply { tag = "pin_probe_status"; text = PinReadinessProbe.message; textSize = 18f })
@@ -155,6 +163,114 @@ class ProductReadActivity : Activity() {
         button("Automatische Diagnose ausschalten") { PhoneDiagnostics.disable(this);refresh() }
         button("Gold-Produkte suchen und auslesen") { startGoldRead() }
         button("Einzelne Produktkurse aktualisieren · höchstens 3") { chooseQuoteRefresh() }
+        button("Einstiegskurs automatisch nachlesen · 15 Minuten") {
+            val resumeChoice=booleanArrayOf(false)
+            AlertDialog.Builder(this).setTitle("Einmalige Kursnachlesung bei Einstiegssignal")
+                .setMessage("Ist die DEGIRO-PIN bereits sicher auf dem Handy hinterlegt, verwendet Bob den vorhandenen einmaligen lokalen Login nach bestätigtem Tastaturtest. Andernfalls muss DEGIRO bereits angemeldet sein. Danach wartet Bob höchstens 15 Minuten auf ein passendes Signal und liest dann genau ein Produkt der aktuellen Goldliste erneut. Bei aktivierter Sperr-Fortsetzung hält Bob den bereits entsperrten Bildschirm während der Bereitschaft gedimmt an. Wenn du das Samsung selbst sperrst, wartet Bob ohne DEGIRO-Klicks auf deine echte Entsperrung und versucht anschließend, DEGIRO wieder zu öffnen. Android kann die automatische App-Rückkehr verhindern. PIN, Fingerabdruck und Gerätesperre bleiben wirksam. Kein unbegrenzter Hintergrundlauf, keine Orders.")
+                .setMultiChoiceItems(arrayOf("Entsperr-Fortsetzung erlauben (nur diese 15 Minuten)"),
+                    resumeChoice) { _, _, checked -> resumeChoice[0]=checked }
+                .setNegativeButton("Abbrechen",null).setPositiveButton("Bereitschaft starten") { _,_ ->
+                    var secret:ByteArray?=null
+                    var loginStarted=false
+                    var sessionStarted=false
+                    var failureCode=EntryReadStartPolicy.Code.ENTRY_START_BUSY
+                    runCatching {
+                        check(EntryReadStartPolicy.mayReplaceIdleSession(
+                            LoginToReadHandoff.pending(SystemClock.elapsedRealtime()),
+                            PinReadinessProbe.running, MorningReadRun.running,
+                            GoldSearchRun.running,
+                            ProductReadRequest.active(SystemClock.elapsedRealtime()))) {
+                            "Lauf zuerst abschließen."
+                        }
+                        failureCode=EntryReadStartPolicy.Code.ENTRY_START_SERVICE_UNAVAILABLE
+                        check(preferences.getBoolean("enabled",false) && serviceEnabled() &&
+                            ProductReadDiagnostics.connected) { "Lesedienst einschalten." }
+                        failureCode=EntryReadStartPolicy.Code.ENTRY_START_DIAGNOSTICS_UNPAIRED
+                        check(PhoneDiagnostics.paired(this)) {
+                            "Automatische Diagnose zunächst verbinden und freigeben."
+                        }
+                        failureCode=EntryReadStartPolicy.Code.ENTRY_START_APP_UNAVAILABLE
+                        val launch=packageManager.getLaunchIntentForPackage(
+                            ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
+                        failureCode=EntryReadStartPolicy.Code.ENTRY_START_PIN_UNAVAILABLE
+                        if(LocalPinVault.exists(this)) {
+                            // Reuse the same single-attempt, local-only verified
+                            // Markets handoff as the complete Gold list reader.
+                            // A remote entry session is created ONLY after
+                            // LOCAL_PIN_HOME_VISIBLE, never on a login screen.
+                            failureCode=EntryReadStartPolicy.Code.ENTRY_START_KEYPAD_UNVERIFIED
+                            check(PhoneDiagnostics.keypadTestVerified(this)) {
+                                "Lokale PIN eingerichtet, aber Tastaturtest nicht bestätigt."
+                            }
+                            failureCode=EntryReadStartPolicy.Code.ENTRY_START_DEVICE_LOCKED
+                            check(LocalPinVault.available(this)) {
+                                "Samsung zuerst entsperren, damit die lokale PIN verfügbar ist."
+                            }
+                            failureCode=EntryReadStartPolicy.Code.ENTRY_START_PIN_UNAVAILABLE
+                            secret=LocalPinVault.load(this)
+                            // Match the complete reader: replace only an idle
+                            // session, before arming the local PIN handoff.
+                            if(PhoneRemote.active()) PhoneRemote.stop(this,"STOPPED")
+                            ProductReadRequest.cancel();ProductReadSession.clear()
+                            LoginToReadHandoff.clear()
+                            failureCode=EntryReadStartPolicy.Code.ENTRY_START_LOGIN_FAILED
+                            LoginToReadHandoff.arm(SystemClock.elapsedRealtime(),
+                                sessionOnly=true,entryReadOnly=true,
+                                resumeAfterOwnerUnlock=resumeChoice[0])
+                            loginStarted=true
+                            PinReadinessProbe.startLocalLogin(secret!!)
+                            failureCode=EntryReadStartPolicy.Code.ENTRY_START_LAUNCH_FAILED
+                            startActivity(launch)
+                            result.text="DEGIRO-Anmeldung wird mit vorhandener lokaler PIN einmal geprüft. " +
+                                "Erst nach bestätigter Marktseite beginnt die 15-Minuten-Bereitschaft."
+                        } else {
+                            // Without a local PIN, DEGIRO must already be
+                            // logged in. Never infer approval from a login page.
+                            if(PhoneRemote.active()) PhoneRemote.stop(this,"STOPPED")
+                            ProductReadRequest.cancel();ProductReadSession.clear()
+                            failureCode=EntryReadStartPolicy.Code.ENTRY_START_SESSION_FAILED
+                            PhoneRemote.start(this,entryReadOnly=true,
+                                resumeAfterOwnerUnlock=resumeChoice[0])
+                            sessionStarted=true
+                            failureCode=EntryReadStartPolicy.Code.ENTRY_START_LAUNCH_FAILED
+                            startActivity(launch)
+                            result.text=if(resumeChoice[0])
+                                "Sperr-Fortsetzung aktiv · max. 15 Minuten · keine Orders."
+                                else "Bereitschaft aktiv · höchstens ein Produkt · 15 Minuten · keine Orders."
+                        }
+                    }.onFailure {
+                        if(loginStarted) LoginToReadHandoff.clear()
+                        if(loginStarted && PinReadinessProbe.localLoginActive)
+                            PinReadinessProbe.stop("Einstiegsnachlesung: PIN-Anmeldung nicht gestartet.")
+                        if(sessionStarted)PhoneRemote.stop(this,"START_FAILED")
+                        PhoneDiagnostics.recordEntryStartFailure(this,failureCode)
+                        result.text=if(secret!=null)
+                            "Lokale Anmeldung konnte nicht vorbereitet werden; bitte Lesedienst prüfen."
+                            else it.message ?: "Bereitschaft nicht gestartet."
+                    }.also { secret?.fill(0) }
+                }.show()
+        }
+        // Immediate, owner-triggered read-only navigation rehearsal. This uses
+        // the existing one-ISIN verified refresh path and does not manufacture
+        // or persist a market-entry signal, create a trade, or grant a remote
+        // broker-control session beyond the ordinary product-reading gates.
+        button("Stop-Loss & Stückzahl üben · nur Offline-Simulation") {
+            // Reuse PR #1790's successful non-broker mock. This launches
+            // ONLY our non-exported simulation screen and cannot arm the
+            // ProductReadService or access an actual DEGIRO order.
+            startActivity(Intent(this,StopLossSimulationActivity::class.java))
+        }
+        button("Fiktiver Eingabetest in DEGIRO") { startActivity(Intent(this,StopLossPrefillActivity::class.java)) }
+        button("Einstiegskurs-Navigation sofort testen · ohne Signal") {
+            chooseEntryNavigationTest()
+        }
+        button("Samsung-Sperr-Fortsetzung sofort testen · ohne Signal") {
+            AlertDialog.Builder(this).setTitle("Sperr-Fortsetzung · 3-Minuten-Test")
+                .setMessage("Dieser Test prüft nur, ob Bob eine freiwillig gesperrte Samsung-Sitzung nach deiner echten Entsperrung wiedererkennt. DEGIRO wird geöffnet, aber kein Produkt gelesen, kein Signal erzeugt und kein Auftrag ausgeführt.\n\nNach dem Start: Samsung über die Seitentaste sperren, anschließend selbst per Fingerabdruck oder Geräte-PIN entsperren. Die sichere Gerätesperre bleibt aktiv. Bob versucht danach ausschließlich, die DEGIRO-App wiederzuerkennen. Falls Android die Rückkehr verhindert, DEGIRO selbst öffnen. Der Test endet nach erfolgreicher Erkennung oder spätestens nach drei Minuten. Anschließend den vorhandenen ISIN-Soforttest getrennt starten. Kein Echtgeldhandel.")
+                .setNegativeButton("Abbrechen",null)
+                .setPositiveButton("Sperrtest starten") { _,_ -> startOwnerUnlockRehearsal() }
+                .show()
+        }
         button("ChatGPT-Handy-Sitzung starten · 15 Minuten") {
             AlertDialog.Builder(this).setTitle("Vorhandenen Produkteinleser starten")
                 .setMessage("Bob startet den vorhandenen vollständigen Gold-Produkteinleser: DEGIRO öffnen, bei Bedarf lokal anmelden, suchen, Produktseiten lesen und zurückkehren. Ergebnisse und Fehler werden über die verbundene Diagnose an Bob gemeldet. Einzelne ChatGPT-Klickaufträge sind dafür nicht erforderlich. Bob verwendet eine eingerichtete PIN einmal lokal und beginnt nach bestätigter Marktseite. Ohne gespeicherte PIN muss DEGIRO bereits angemeldet sein. Für 15 Minuten darf ChatGPT Produktdaten, sichtbare ISINs und technische Diagnose lesen sowie Gold-/ISIN-Suchschritte und Produktlesen auslösen. Keine Kontoansicht wird übertragen; keine Orders, Passwörter oder freie Bildschirmbedienung. Die automatische Diagnose muss verbunden sein. Handy entsperrt lassen; STOPP, Sperrtaste oder eigene Bedienung beendet die Sitzung.")
@@ -183,8 +299,32 @@ class ProductReadActivity : Activity() {
                 .setMessage("Bob erhält über die Android-Bedienungshilfe Zugriff auf sichtbare DEGIRO-Texte. Nach „Prüfung starten“ prüft er höchstens eine Minute die geöffnete Produktseite und scrollt dafür automatisch nach unten und zur ISIN zurück; alternativ liest er nach deinem Tastendruck. Während der gestarteten Prüfung hält Bob den Bildschirm bis zu 60 Sekunden eingeschaltet; Abschluss oder Abbruch beendet dies. Die Sperrtaste bleibt wirksam. Er übernimmt nur strukturierte Produktfelder. Bei aktivierter automatischer Rückgabe öffnet er danach Bob und ordnet den Entwurf lokal anhand der ISIN deiner Produktliste zu. Beim Morgenlisten-Lauf wird die ISIN in die Produktsuche eingetragen; beim getrennten Goldsuchlauf zunächst nur das Wort Gold. Login- und Orderansichten stoppen den Lauf. DEGIRO beschränkt automatisierte Werkzeuge; dieser Gerätetest ist keine Zustimmung von DEGIRO. Ohne Freigabe bleibt manuelles Screenshot-Teilen die Alternative.")
                 .setNegativeButton("Abbrechen", null)
                 .setPositiveButton("Leseprüfung aktivieren") { _, _ ->
-                    preferences.edit().putBoolean("enabled", true).apply()
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    // The actual reader (ProductReadService), not the
+                    // separately configurable accessibility shortcut, is the
+                    // prerequisite. Do NOT open multi-page Samsung settings
+                    // again when the service is already active.
+                    if(serviceEnabled()) {
+                        preferences.edit().putBoolean("enabled", true).apply()
+                        startFeedback.text = "✅ DEGIRO-Lesedienst ist bereits in Samsung aktiviert. " +
+                            "Bob-Leseprüfung jetzt freigegeben. Hier bleiben und oben „Bob starten“ drücken."
+                        refresh()
+                        // This settings button is deep in the advanced reader
+                        // page. Return the owner directly to Bob's START button,
+                        // not to the Samsung shortcut or another nested menu.
+                        readerScroll.post { readerScroll.scrollTo(0, 0) }
+                    } else {
+                        preferences.edit().putBoolean("enabled", true).apply()
+                        readerSettingsOpened = true
+                        startFeedback.text = "Samsung-Einstellungen geöffnet. Dort „Bob – Handy: Produkte lesen“ " +
+                            "als Dienst einschalten, nicht nur den Shortcut. Danach mit Home " +
+                            "Bob Handy wieder öffnen. Kein automatischer DEGIRO-Start."
+                        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                            .onFailure {
+                                readerSettingsOpened = false
+                                startFeedback.text = "Samsung-Einstellungen konnten nicht geöffnet werden. " +
+                                    "Unter Eingabehilfe → Installierte Apps den Bob-Lesedienst manuell einschalten."
+                            }
+                    }
                 }.show()
         }
         container.addView(android.widget.CheckBox(this).apply {
@@ -272,14 +412,39 @@ class ProductReadActivity : Activity() {
         }
         capabilityActions["Gold-Produkte suchen und auslesen"] = { startAutomaticTest() }
         capabilityActions["Gespeicherte PIN einmal eingeben"] = { startLocalLogin() }
+        readerScroll = scroll
         setContentView(scroll)
         scroll.requestApplyInsets()
+        val raw=intent.getStringExtra("localFormTest")
+        intent.removeExtra("localFormTest")
+        if(savedInstanceState==null && raw!=null) scroll.post {
+            runCatching {
+                val draft=StopLossDraftCodec.parse(raw,System.currentTimeMillis(),allowBuyTest=true,allowPreview=true)
+                    ?: error("Entwurf abgelaufen.")
+                val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Bestätigte Goldliste fehlt."))
+                val ids=saved.getJSONArray("isins")
+                check((0 until ids.length()).any { ids.getString(it)==draft.isin }) { "ISIN fehlt in der Handy-Liste." }
+                check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Goldliste abgelaufen." }
+                requestQuoteRefresh(saved,listOf(draft.isin),testOnly=true,formDraft=draft)
+            }.onFailure { result.text=it.message }
+        }
     }
     override fun onResume() {
         super.onResume()
         if(PinReadinessProbe.running) PinReadinessProbe.stop("Prüfung beendet. " + PinReadinessProbe.message)
         PhoneDiagnostics.queue(this)
         refresh()
+        if(readerSettingsOpened) {
+            readerSettingsOpened = false
+            readerScroll.post { readerScroll.scrollTo(0, 0) }
+            startFeedback.text = if(serviceEnabled())
+                "✅ Bob – Handy: Produkte lesen ist aktiviert. " +
+                    "Du bist wieder bei Bob. Oben „Bob starten“ drücken; keinen Shortcut einstellen."
+            else
+                "DEGIRO-Lesedienst ist noch nicht aktiviert. " +
+                    "Samsung → Eingabehilfe → Installierte Apps → Bob – Handy: Produkte lesen. " +
+                    "Den eigentlichen Dienst einschalten; der Shortcut allein genügt nicht."
+        }
         statusHandler.post(statusTick)
         pendingGoalQuery?.let { query ->
             pendingGoalQuery = null
@@ -421,6 +586,81 @@ class ProductReadActivity : Activity() {
                 else "Lokale PIN-Eingabe konnte nicht gestartet werden. Einrichtung, Gerätesperre und Lesedienst prüfen."
         } finally { secret?.fill(0) }
     }
+    /** A start failure must be visible even when the advanced controls are
+     * scrolled far below the status TextView. No automatic broker navigation
+     * starts merely because an old list was detected.
+     */
+    private fun showEntryNavigationStartProblem(reason: String, freshListNeeded: Boolean = false) {
+        val message = reason.ifBlank { "Navigationstest konnte nicht gestartet werden." }
+        result.text = message
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Navigationstest nicht gestartet")
+            .setMessage(message)
+            .setNegativeButton("Schließen", null)
+        if (freshListNeeded) {
+            dialog.setPositiveButton("Goldliste jetzt einlesen") { _, _ -> startGoldRead() }
+        }
+        dialog.show()
+    }
+    /** Run the same already audited single-product navigation/scroll/return
+     * engine as a signal-triggered entry read, without waiting for a signal.
+     * The owner chooses one ISIN from the actual saved imported list; server
+     * independently checks the list belongs to this handset and is current.
+     * Original DEGIRO observations remain research-only, never paper trades.
+     */
+    private fun chooseEntryNavigationTest() {
+        var freshListNeeded = false
+        runCatching {
+            check(!refreshPreparing && !MorningReadRun.running &&
+                !GoldSearchRun.running && !PinReadinessProbe.running &&
+                !ProductReadRequest.active(SystemClock.elapsedRealtime()) &&
+                !LoginToReadHandoff.pending(SystemClock.elapsedRealtime())) {
+                "Laufende Lesung oder Anmeldung zuerst beenden."
+            }
+            val raw = MorningReadRun.refreshSourceSnapshot(this)
+            if (raw == null) {
+                freshListNeeded = true
+                error("Keine bestätigte Goldliste auf dem Handy. Bitte zuerst Gold neu einlesen.")
+            }
+            val saved = org.json.JSONObject(raw)
+            val listAgeMs = runCatching {
+                System.currentTimeMillis() -
+                    java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli()
+            }.getOrNull()
+            if (listAgeMs == null || listAgeMs !in 0L..14*60*60*1000L) {
+                freshListNeeded = true
+                error("Goldliste ist älter als 14 Stunden oder hat keine gültige Zeit. Für den Lesetest bitte Gold neu einlesen.")
+            }
+            if (!saved.optString("listBatchId").matches(Regex("[a-f0-9]{32}"))) {
+                freshListNeeded = true
+                error("Aktuelle bestätigte Goldliste fehlt. Bitte Gold neu einlesen.")
+            }
+            val arr = saved.optJSONArray("isins")
+            if (arr == null) {
+                freshListNeeded = true
+                error("Goldliste enthält keine gültigen ISINs. Bitte Gold neu einlesen.")
+            }
+            val names=(0 until arr.length()).map { arr.getString(it) }
+                .filter { SeriesEvidence.validIsin(it) }.distinct()
+            if (names.size !in 1..12) {
+                freshListNeeded = true
+                error("Goldliste enthält keine eindeutig lesbaren ISINs. Bitte Gold neu einlesen.")
+            }
+            // Android's standard AlertDialog message view takes precedence over
+            // its list view. setMessage + setItems therefore hides the ISINs
+            // and leaves only the Cancel button visible on the handset.
+            // Make the verified ISIN list the dialog's actual content.
+            AlertDialog.Builder(this).setTitle("ISIN wählen · nur Lesetest")
+                .setItems(names.toTypedArray()) { _, which ->
+                    requestQuoteRefresh(saved,listOf(names[which]),testOnly=true)
+                }
+                .setNegativeButton("Abbrechen",null).show()
+        }.onFailure {
+            showEntryNavigationStartProblem(
+                it.message ?: "Navigationstest nicht verfügbar.", freshListNeeded)
+        }
+    }
+
     private fun chooseQuoteRefresh() {
         runCatching {
             check(!refreshPreparing && !MorningReadRun.running && !GoldSearchRun.running && !PinReadinessProbe.running) { "Lauf zuerst abschließen oder stoppen." }
@@ -442,9 +682,13 @@ class ProductReadActivity : Activity() {
                 }.show()
         }.onFailure { result.text=it.message ?: "Kursauffrischung nicht verfügbar." }
     }
-    private fun requestQuoteRefresh(saved:org.json.JSONObject, selected:List<String>) {
+    private fun requestQuoteRefresh(saved:org.json.JSONObject, selected:List<String>,
+                                    testOnly:Boolean=false, formDraft:StopLossPrefillDraft?=null) {
         runCatching {
-            check(selected.size in 1..3) { "Ein bis drei Produkte auswählen." }
+            check(if(testOnly) selected.size==1 else selected.size in 1..3) {
+                if(testOnly) "Navigationstest: genau eine ISIN erforderlich."
+                else "Ein bis drei Produkte auswählen."
+            }
             check(PhoneDiagnostics.paired(this) && preferences.getBoolean("enabled",false) && serviceEnabled() && ProductReadDiagnostics.connected) { "Diagnose verbinden und Lesedienst einschalten." }
             check(!refreshPreparing) { "Kursauffrischung wird bereits vorbereitet." }
             refreshPreparing=true
@@ -472,20 +716,26 @@ class ProductReadActivity : Activity() {
                             !ProductReadRequest.active(SystemClock.elapsedRealtime()) && !LoginToReadHandoff.pending(SystemClock.elapsedRealtime())) { "Anderer Lauf aktiv; keine zweite Bedienung gestartet." }
                         val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
                         MorningReadRun.rememberRefreshSource(this,saved.toString())
-                        val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan)
+                        val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan,formDraft)
+                        // A previous idle entry-read or settings session must
+                        // not be re-used as an unrelated product-read session.
+                        // Owner explicitly chose this refresh/test now; any
+                        // already running detail, login or search was blocked.
+                        if(PhoneRemote.active()) PhoneRemote.stop(this,"STOPPED")
                         if(LocalPinVault.exists(this)) {
                             check(PhoneDiagnostics.keypadTestVerified(this) && LocalPinVault.available(this)) { "Lokale PIN-Einrichtung prüfen und Handy entsperren." }
                             secret=LocalPinVault.load(this)
-                            if(PhoneRemote.active()) PhoneRemote.stop(this,"STOPPED")
                             LoginToReadHandoff.arm(SystemClock.elapsedRealtime(),detailRefresh=intent)
                             started=true;PinReadinessProbe.startLocalLogin(secret!!)
                         } else {
                             if(!PhoneRemote.active()) PhoneRemote.start(this)
                             started=true;check(PhoneRemote.active())
                             MorningReadRun.beginDiscovered(this,ordered,intent.batch,plan.associate { it.isin to it.missingFields },intent.listAt)
+                            if(formDraft!=null) StopLossPrefillSession.bindRead(formDraft)
                             ProductReadRequest.start(SystemClock.elapsedRealtime())
                         }
-                        result.text="${plan.size} ausgewählte Produkte werden gelesen; ${selected.size-plan.size} bestätigte beendete Produkte ausgelassen. Ohne gespeicherte PIN muss DEGIRO angemeldet sein."
+                        result.text=(if(testOnly) "NAVIGATIONSTEST · " else "") +
+                            "${plan.size} ausgewählte Produkte werden gelesen; ${selected.size-plan.size} bestätigte beendete Produkte ausgelassen. Ohne gespeicherte PIN muss DEGIRO angemeldet sein."
                         startActivity(launch)
                     }.onFailure {
                         if(started) {
@@ -493,11 +743,18 @@ class ProductReadActivity : Activity() {
                             if(PinReadinessProbe.localLoginActive) PinReadinessProbe.stop("Kursauffrischung gestoppt.")
                             MorningReadRun.stop(this,"TRANSFER_ERROR");ProductReadRequest.cancel();PhoneRemote.stop(this,"START_FAILED")
                         }
-                        result.text=it.message ?: "Kursauffrischung nicht gestartet."
+                        val reason=it.message ?: "Kursauffrischung nicht gestartet."
+                        if(testOnly) showEntryNavigationStartProblem(reason)
+                        else result.text=reason
                     }.also { secret?.fill(0) }
                 }
             }.start()
-        }.onFailure { refreshPreparing=false;result.text=it.message ?: "Kursauffrischung nicht gestartet." }
+        }.onFailure {
+            refreshPreparing=false
+            val reason=it.message ?: "Kursauffrischung nicht gestartet."
+            if(testOnly) showEntryNavigationStartProblem(reason)
+            else result.text=reason
+        }
     }
     private fun startGoldRead() {
             var startedHere=false
@@ -516,9 +773,11 @@ class ProductReadActivity : Activity() {
                     "Zuerst die automatische Diagnose verbinden und in Bob freigeben."
                 }
                 val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt")
-                if(LocalPinVault.exists(this)) {
-                    check(PhoneDiagnostics.keypadTestVerified(this)) { "Lokale PIN ist vorhanden, aber der sichere Tastaturtest fehlt. Unter Einrichtung prüfen." }
-                    check(LocalPinVault.available(this)) { "Handy entsperren, damit der lokale PIN-Schlüssel genutzt werden kann." }
+                val pinStored=LocalPinVault.exists(this)
+                // An enrolled but unverified PIN does not veto owner-approved
+                // product reads. Only the verified keypad path may type PINs.
+                if(LocalPinReadStartPolicy.useVerifiedPin(pinStored,
+                        PhoneDiagnostics.keypadTestVerified(this),LocalPinVault.available(this))) {
                     localPin=LocalPinVault.load(this)
                     // An idle remote session must not suppress the verified-login handoff.
                     if(PhoneRemote.active()) PhoneRemote.stop(this,"STOPPED")
@@ -538,7 +797,8 @@ class ProductReadActivity : Activity() {
                 check(PhoneRemote.active()) { "Handy-Sitzung konnte nicht gestartet werden." }
                 GoldSearchRun.start()
                 startedHere=true
-                ProductReadRequest.start(SystemClock.elapsedRealtime())
+                ProductReadRequest.startGoldList(SystemClock.elapsedRealtime())
+                if(pinStored) result.text="PIN-Automatik nicht freigegeben. Bitte DEGIRO nötigenfalls selbst entsperren; Bob liest nur die Goldprodukte."
                 startActivity(launch)
             }.onFailure {
                 if(loginStartedHere) {
@@ -552,42 +812,196 @@ class ProductReadActivity : Activity() {
     }
     /** One explicit start: local, once-only PIN if enrolled; Gold only after
      * the actual DEGIRO Markets screen has been recognized. No PIN transport. */
+    /** Owner abort is a complete reset of volatile read/login/test state.
+     * Clear the PIN handoff FIRST so its asynchronous verified-login callback
+     * cannot start a reader after the user pressed STOP. Never delete the
+     * persistent MorningReadRun outbox or confirmed product observations.
+     */
+    /** A single accidental tap must not cancel an explicitly started Gold
+     * reader and erase the reason it got stuck. Explicit STOP remains available
+     * after confirmation; the dialog never controls DEGIRO or an order. */
+    private fun requestStopConfirmation() {
+        val active=MorningReadUiPolicy.stopConfirmationRequired(
+            PhoneRemote.active(),GoldSearchRun.running,MorningReadRun.running,
+            ProductReadRequest.active(SystemClock.elapsedRealtime()),
+            PinReadinessProbe.running,
+            LoginToReadHandoff.pending(SystemClock.elapsedRealtime()),
+            MorningListDelivery.waiting)
+        if(!active) {
+            result.text="Kein aktiver Bob-Leselauf zum Stoppen. Gespeicherte Diagnosen und Produktbelege bleiben erhalten."
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Bob-Leselauf wirklich stoppen?")
+            .setMessage("Der Gold-Leser wird dadurch beendet. Bei einem hängenden Bildschirm bleiben bisherige Originalbelege erhalten; Bob kann den aktuellen Leseschritt danach nicht fortsetzen. Weiterlaufen führt ohne zusätzlichen Lesestart nur zurück zu DEGIRO.")
+            .setNegativeButton("Weiterlaufen") { _, _ ->
+                if(PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running) {
+                    runCatching {
+                        val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE)
+                        if(launch!=null) startActivity(launch)
+                    }
+                }
+            }
+            .setPositiveButton("Lauf stoppen") { _, _ -> stopAndResetCurrentTest() }
+            .show()
+    }
+
+    private fun stopAndResetCurrentTest() {
+        refreshTickets.cancel()
+        refreshPreparing=false
+        LoginToReadHandoff.clear()
+        if(PinReadinessProbe.running) PinReadinessProbe.stop("PIN-Test gestoppt.")
+        PhoneRemote.stop(this,"USER_STOP")
+        MorningListDelivery.cancel()
+        GoldSearchRun.stop("USER_STOP",java.time.Instant.now().toString())
+        MorningReadRun.stop(this,"USER_STOP")
+        ProductReadRequest.cancel()
+        ProductReadSession.clear()
+        // Preserve shape-only diagnostic counters and confirmed image outboxes
+        // across an owner-confirmed STOP so the concrete navigation issue
+        // remains visible. A new local read resets the counters on start.
+        PhoneDiagnostics.queue(this)
+        refresh()
+        result.text="Leselauf auf ausdrückliche Bestätigung gestoppt. Der letzte Diagnosebericht bleibt erhalten.\n\n"+result.text
+    }
+    /** Explicit, time-bounded owner lock/unlock rehearsal. Distinct from
+     * any market signal and from the separate live product-reading session.
+     * Samsung's keyguard and credentials are never touched.
+     */
+    private fun startOwnerUnlockRehearsal() {
+        var started=false
+        runCatching {
+            check(!PhoneRemote.active() && !PinReadinessProbe.running &&
+                !LoginToReadHandoff.pending(SystemClock.elapsedRealtime()) &&
+                !MorningReadRun.running && !GoldSearchRun.running &&
+                !ProductReadRequest.active(SystemClock.elapsedRealtime())) {
+                "Erst den bisherigen Lese- oder Anmeldevorgang beenden."
+            }
+            check(preferences.getBoolean("enabled",false) && serviceEnabled() &&
+                ProductReadDiagnostics.connected) { "Zuerst den Android-Lesedienst einschalten." }
+            check(PhoneDiagnostics.paired(this)) {
+                "Zuerst die automatische Diagnose verbinden."
+            }
+            val power=getSystemService(POWER_SERVICE) as android.os.PowerManager
+            val keyguard=getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+            check(power.isInteractive && !keyguard.isKeyguardLocked &&
+                !keyguard.isDeviceLocked) {
+                "Samsung zuerst selbst entsperren und anschließend den Sperrtest starten."
+            }
+            val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE)
+                ?: error("DEGIRO-App fehlt.")
+            ProductReadDiagnostics.reset(SystemClock.elapsedRealtime())
+            PhoneRemote.start(this,entryReadOnly=true,resumeAfterOwnerUnlock=true,
+                unlockRehearsalOnly=true)
+            started=true
+            result.text="Sperrtest aktiv: Samsung mit der Seitentaste sperren, danach selbst entsperren. Kein Signal und keine Produktlesung."
+            startActivity(launch)
+        }.onFailure {
+            if(started) PhoneRemote.stop(this,"UNLOCK_TEST_START_FAILED")
+            result.text=it.message ?: "Sperrtest nicht gestartet."
+            val dialog=AlertDialog.Builder(this).setTitle("Sperrtest nicht gestartet")
+                .setMessage(result.text).setPositiveButton("Schließen",null)
+            if(it.message=="Erst den bisherigen Lese- oder Anmeldevorgang beenden.") {
+                dialog.setNeutralButton("Vorherigen Test abbrechen") { _,_ ->
+                    stopAndResetCurrentTest()
+                }
+            }
+            dialog.show()
+        }
+    }
+
+    /**
+     * One owner press: give an immediate durable visual acknowledgement and
+     * record a closed, privacy-safe reason if this specific start cannot run.
+     * The separate feedback TextView is intentionally not mutated by refresh().
+     * Never bypass a PIN/keyguard check or start an unapproved remote session.
+     */
     private fun startAutomaticTest() {
+        startFeedback.text = "Startknopf erkannt · DEGIRO-Lesestart wird geprüft."
         if (PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running || PinReadinessProbe.running) {
+            startFeedback.text = "Bereits ein Bob-Leselauf aktiv · DEGIRO wird erneut geöffnet. Nicht mehrfach starten."
             runCatching {
                 val launch = packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE)
                     ?: error("DEGIRO-App fehlt.")
                 startActivity(launch)
-            }.onFailure { result.text = "DEGIRO konnte nicht geöffnet werden. Der bestehende Lauf bleibt erhalten." }
+            }.onFailure {
+                startFeedback.text = "DEGIRO konnte nicht geöffnet werden: " +
+                    (it.message ?: "Android hat den Start abgelehnt.") +
+                    " · Der bisherige Lauf bleibt erhalten."
+                result.text = startFeedback.text
+                GoldSearchRun.event("START_LAUNCH_FAILED",java.time.Instant.now().toString())
+                PhoneDiagnostics.queue(this)
+            }
+            return
+        }
+        // Android may have enabled the REAL accessibility reader while Bob's
+        // separate local opt-in is still off. Do not send the owner back into
+        // the nested Samsung shortcut settings. Ask for a fresh local consent
+        // from the actual Start button, then continue the same read-only flow.
+        if(serviceEnabled() && !preferences.getBoolean("enabled", false)) {
+            AlertDialog.Builder(this).setTitle("Bob-Leseprüfung einmalig freigeben?")
+                .setMessage("Der Samsung-Dienst „Bob – Handy: Produkte lesen“ ist bereits eingeschaltet. " +
+                    "Bob darf nach deiner Bestätigung DEGIRO-Produkte nur lesen, " +
+                    "die Goldliste suchen und die Ergebnisse an deinen Bob übertragen. " +
+                    "Keine Orders und keine Umgehung der Samsung-Sperre.")
+                .setNegativeButton("Abbrechen", null)
+                .setPositiveButton("Freigeben und Bob starten") { _, _ ->
+                    if(preferences.edit().putBoolean("enabled", true).commit()) {
+                        startAutomaticTest()
+                    } else {
+                        startFeedback.text = "Bob-Lesefreigabe konnte nicht gespeichert werden. Kein DEGIRO-Start."
+                    }
+                }.show()
             return
         }
         var startedHere=false
         var localPin: ByteArray?=null
+        var failureCode = "START_OTHER"
+        fun reject(code:String, message:String):Nothing {
+            failureCode = code
+            error(message)
+        }
         runCatching {
-            check(!PinReadinessProbe.running && !LoginToReadHandoff.pending(SystemClock.elapsedRealtime()) &&
-                !PhoneRemote.active() && !GoldSearchRun.running && !MorningReadRun.running &&
-                !ProductReadRequest.active(SystemClock.elapsedRealtime())) { "Test läuft bereits. DEGIRO öffnen und abwarten." }
-            check(preferences.getBoolean("enabled",false) && serviceEnabled() && ProductReadDiagnostics.connected) { "Unter Einrichtung den Lesedienst einmalig einschalten." }
-            check(PhoneDiagnostics.paired(this)) { "Unter Einrichtung die automatische Diagnose einmalig verbinden." }
-            val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
-            if(LocalPinVault.exists(this)) {
-                check(PhoneDiagnostics.keypadTestVerified(this)) { "Lokale PIN ist vorhanden, aber der sichere Tastaturtest fehlt. Unter Einrichtung prüfen." }
-                check(LocalPinVault.available(this)) { "Handy entsperren, damit der lokale PIN-Schlüssel genutzt werden kann." }
+            if(PinReadinessProbe.running || LoginToReadHandoff.pending(SystemClock.elapsedRealtime()) ||
+                PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running ||
+                ProductReadRequest.active(SystemClock.elapsedRealtime()))
+                reject("START_BUSY","Ein anderer Lese- oder Anmeldevorgang ist aktiv. Erst diesen Lauf beenden.")
+            if(!preferences.getBoolean("enabled",false) || !serviceEnabled() ||
+                !ProductReadDiagnostics.connected)
+                reject("START_SERVICE_NOT_READY","Lesedienst nicht vollständig bereit. Unter „Einrichtung und weitere Möglichkeiten“ die Leseprüfung einschalten.")
+            if(!PhoneDiagnostics.paired(this))
+                reject("START_DIAGNOSTICS_UNPAIRED","Automatische Diagnose nicht verbunden. Unter „Einrichtung und weitere Möglichkeiten“ verbinden und freigeben.")
+            val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE)
+                ?: reject("START_DEGIRO_MISSING","DEGIRO-App fehlt oder ist für Bob nicht erreichbar.")
+            val pinStored=LocalPinVault.exists(this)
+            // A saved PIN with no verified keypad is not permission to type
+            // digits. It must not block an independently owner-started,
+            // read-only attempt on an already logged-in DEGIRO market page.
+            if(LocalPinReadStartPolicy.useVerifiedPin(pinStored,
+                    PhoneDiagnostics.keypadTestVerified(this),LocalPinVault.available(this))) {
                 localPin=LocalPinVault.load(this)
                 LoginToReadHandoff.arm(SystemClock.elapsedRealtime())
                 PinReadinessProbe.startLocalLogin(localPin!!)
                 startedHere=true
-                result.text="DEGIRO wird geöffnet. Bob prüft die Anmeldung und versucht die verschlüsselt gespeicherte PIN nur auf diesem Handy einmal. Erst nach bestätigter Marktseite beginnt die Goldsuche."
+                startFeedback.text="DEGIRO wird geöffnet · Bob prüft die Anmeldung und startet danach die Goldsuche."
+                result.text=startFeedback.text
                 startActivity(launch)
             } else {
-                // A missing PIN never authorizes guessing or a login action.
-                // The existing reader works when the broker is already logged in.
+                // No locally enrolled PIN: read only the already logged-in broker.
                 PhoneRemote.start(this)
                 startedHere=true
-                check(PhoneRemote.active()) { PhoneRemote.message }
-                if(!MorningReadRun.resumeRecent(this)) GoldSearchRun.start()
-                ProductReadRequest.start(SystemClock.elapsedRealtime())
-                result.text="DEGIRO wird geöffnet. Wenn keine PIN lokal eingerichtet ist, muss DEGIRO bereits angemeldet sein. Bob sucht anschließend Goldprodukte."
+                if(!PhoneRemote.active()) reject("START_SESSION_FAILED","Bob-Handysitzung konnte nicht aktiviert werden: "+PhoneRemote.message)
+                val existingDetails=MorningReadRun.resumeRecent(this)
+                if(!existingDetails) GoldSearchRun.start()
+                // The primary owner button must use the SAME full Gold-list
+                // lease as the verified-PIN handoff and the original Gold
+                // list reader. A resumed one-product read remains 60s.
+                if(existingDetails) ProductReadRequest.start(SystemClock.elapsedRealtime())
+                else ProductReadRequest.startGoldList(SystemClock.elapsedRealtime())
+                startFeedback.text=if(pinStored)
+                    "DEGIRO wird geöffnet · gespeicherte PIN wird ohne sicheren Tastaturnachweis NICHT verwendet. Falls nötig bitte selbst in DEGIRO anmelden; Bob liest nur die Produkte."
+                    else "DEGIRO wird geöffnet · ohne gespeicherte PIN muss DEGIRO bereits angemeldet sein."
+                result.text=startFeedback.text
                 startActivity(launch)
             }
         }.onFailure {
@@ -599,7 +1013,14 @@ class ProductReadActivity : Activity() {
                 GoldSearchRun.stop("STOPPED",java.time.Instant.now().toString())
                 ProductReadRequest.cancel()
             }
-            result.text=it.message ?: "Test konnte nicht gestartet werden."
+            // An Android launch failure after successful preflight is not an
+            // incorrect PIN, broker rejection, or proof of a successful action.
+            if(failureCode=="START_OTHER") failureCode=if(startedHere) "START_LAUNCH_FAILED" else "START_OTHER"
+            val message=it.message ?: "Start nicht möglich; technische Diagnose prüfen."
+            startFeedback.text="Bob konnte nicht starten: $message"
+            result.text=startFeedback.text
+            GoldSearchRun.event(failureCode,java.time.Instant.now().toString())
+            PhoneDiagnostics.queue(this)
         }.also { localPin?.fill(0) }
     }
     private fun primaryAction() {
@@ -614,7 +1035,19 @@ class ProductReadActivity : Activity() {
                 MorningReadUiPolicy.Action.SEND -> MorningReadTransfer.showResults(this)
                 MorningReadUiPolicy.Action.SETUP -> {
                     preferences.edit().putBoolean("enabled",true).apply()
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    if(serviceEnabled()) {
+                        startFeedback.text = "✅ Samsung-Lesedienst bereits aktiv. " +
+                            "Bob-Leseprüfung freigegeben. Oben „Bob starten“ drücken."
+                        readerScroll.post { readerScroll.scrollTo(0, 0) }
+                    } else {
+                        readerSettingsOpened = true
+                        startFeedback.text = "Samsung-Lesedienst muss erst vom Gerätebesitzer aktiviert werden. " +
+                            "Danach über Home zu Bob Handy zurückkehren."
+                        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                            .onFailure { readerSettingsOpened = false
+                                startFeedback.text = "Samsung-Einstellungen nicht erreichbar. " +
+                                    "Bitte Eingabehilfe → Installierte Apps öffnen." }
+                    }
                 }
                 MorningReadUiPolicy.Action.START -> MorningReadTransfer.requestList(this)
             }
@@ -633,7 +1066,7 @@ class ProductReadActivity : Activity() {
         primary.text=if(PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running) "Läuft · DEGIRO öffnen" else "Bob starten"
         val delivery=MorningListDelivery.status(this)
         val current=when {
-            GoldSearchRun.running -> "Goldsuche läuft · zehn Top Ergebnisse erfassen"
+            GoldSearchRun.running -> "Goldsuche läuft · vollständige Gold-Hebelproduktliste mit zehn Einträgen prüfen"
             MorningReadRun.running -> delivery+"\n\nFehlende Produktangaben lesen: "+MorningReadRun.summary()
             delivery.isNotBlank() -> delivery + "\n\n" + MorningReadRun.savedStatus(this)
             GoldSearchRun.lastCode!=null -> "Goldsuche beendet: "+MorningReadUiPolicy.reason(GoldSearchRun.lastCode.orEmpty())
@@ -641,7 +1074,8 @@ class ProductReadActivity : Activity() {
         }
         val detailDelivery=ProductDetailDelivery.status(this)
         result.text=current+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
-            "\n\n"+PhoneDiagnostics.status(this)+"\n\n"+PhoneRemote.message
+            "\n\n"+PhoneDiagnostics.status(this)+"\n\n"+PhoneRemote.message+
+            "\n\n"+BobWorkMode.status(this)+"\n\n"+BobTradeDimMode.status
 
         diagnostics.text = (if (preferences.getBoolean("enabled", false)) (if (serviceEnabled()) (if (ProductReadDiagnostics.connected) "Android-Lesedienst verbunden.\n" else "Dienst aktiviert, aber noch nicht mit Bob verbunden.\n") else "Android-Lesedienst noch ausgeschaltet.\n") else "Leseprüfung ausgeschaltet.\n") + (if (ProductReadRequest.active(SystemClock.elapsedRealtime())) "Prüfung wartet auf eine lesbare Produktseite (maximal 60 Sekunden).\n" else "Keine automatische Prüfung aktiv.\n") + MorningReadRun.savedStatus(this) + "\n\n" + DegiroRamTelemetry.display(this) + "\n\n" + value.message +
             (if (value.draft.isNotBlank()) "\n\n${value.draft}" else "") + "\n\n" + ProductReadDiagnostics.report(SystemClock.elapsedRealtime())

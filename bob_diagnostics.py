@@ -384,6 +384,9 @@ def new_studies_brief(paper, now_ms=None):
     """
     if not isinstance(paper, dict):
         return None
+    # One consistent read-time clock for witness expiry, study health and
+    # worker staleness. Omitted now_ms must not bypass stale-evidence filtering.
+    now_ms = time.time()*1000 if now_ms is None else now_ms
     keys = ('qualityCampaign', 'shadowStudies', 'intradayTimingStudy', 'rapidLeverageStudy')
     if not any(isinstance(paper.get(k), dict) for k in keys):
         return None
@@ -494,6 +497,38 @@ def new_studies_brief(paper, now_ms=None):
                     and type(raw.get('historicalInconclusiveUnclassified')) is int
                     and raw['historicalInconclusiveUnclassified'] >= 0):
                 displayed['historicalInconclusiveUnclassified'] = raw['historicalInconclusiveUnclassified']
+    # Read the same prospective original-input evidence as the existing
+    # internal watchdog. Historical invalid totals stay in the study counters
+    # but must never become a *new* current repair warning by themselves.
+    # A missing/old recent window remains unknown, never "healthy".
+    paper_health = paper.get('paper') if isinstance(paper.get('paper'),dict) else {}
+    raw_reaction = next((s for s in (quality.get('studies') or [])
+                         if isinstance(s,dict) and s.get('id')=='reaction'),{})
+    from bob_study_health import snapshot as original_study_health, INPUT_CODE
+    recent_health = original_study_health({
+        'status': quality.get('status'),
+        'checkedAt': quality.get('checkedAt'),
+        'quality': {
+            'recentOriginalChecks': raw_reaction.get('recentOriginalChecks'),
+            'recentOriginalOutcomes': raw_reaction.get('recentOriginalOutcomes')
+        }
+    }, now_ms=now_ms, trading=paper_health.get('sessionMode')=='trading')
+    raw_checks = raw_reaction.get('recentOriginalChecks')
+    valid_recent = ([s for s in raw_checks if isinstance(s,dict)
+                     and type(s.get('at')) is int
+                     and type(s.get('valid')) is bool
+                     and 0 <= now_ms-s['at'] <= 20*60000]
+                    if isinstance(raw_checks,list) and len(raw_checks)<=64 else [])
+    recent_input_summary = {
+        'status': ('observed' if len(valid_recent)>=12
+                   and recent_health.get('status')=='observed'
+                   else 'insufficient-recent-evidence'),
+        'windowMinutes': 20,
+        'sampledChecks': len(valid_recent),
+        'invalidChecks': sum(s['valid'] is False for s in valid_recent),
+        'currentInputAlert': INPUT_CODE in recent_health.get('codes',[]),
+        'readOnly': True, 'originalResultsVerified': False
+    }
     # A compact, deterministic quality alert, not an assertion about cause
     # or a proposal to count estimated model outcomes as product fills.
     notices = []
@@ -503,11 +538,11 @@ def new_studies_brief(paper, now_ms=None):
                             'detail':detail})
     reaction = next((x for x in originals if x.get('id')=='reaction'),{})
     cycles, invalid = reaction.get('cycles'),reaction.get('invalid')
-    if (type(cycles) is int and type(invalid) is int
-            and cycles >= 100 and 0 <= invalid <= cycles
-            and invalid >= 20 and invalid * 100 >= cycles * 2):
+    if INPUT_CODE in recent_health.get('codes', []):
         warn('STUDY_ORIGINAL_INPUT_GAPS','reaction',
-             str(invalid)+'/'+str(cycles)+' kumulierte Eingangsprüfungen ungültig; Quellenzeiten nachprüfen')
+             str(recent_input_summary['invalidChecks'])+'/'+
+             str(recent_input_summary['sampledChecks'])+
+             ' jüngste Original-Eingangsprüfungen ungültig; Quellenzeiten prüfen')
     for study in ('warning-confirmed','entry-delay','sideways-filter'):
         row = next((x for x in originals if x.get('id')==study),{})
         complete, inconclusive = row.get('complete'),row.get('inconclusive')
@@ -532,8 +567,7 @@ def new_studies_brief(paper, now_ms=None):
              'Berechnete Studienvariante nicht aktiv')
     # Only trading-window staleness is a worker incident. "Waiting for
     # direction" and intentionally retired shadow studies are never errors.
-    health = paper.get('paper') if isinstance(paper.get('paper'),dict) else {}
-    now_ms = time.time()*1000 if now_ms is None else now_ms
+    health = paper_health
     if health.get('sessionMode') == 'trading' and type(now_ms) in (int,float):
         for name, at in (('quality',quality.get('checkedAt')),
                          ('intraday',timing.get('checkedAt')),
@@ -559,6 +593,8 @@ def new_studies_brief(paper, now_ms=None):
         'readOnly':True, 'realOrders':False,
         'scope':'new-studies-sanitized-control-sample-not-execution-proof',
         'quality':{**core(quality), 'studies':originals,
+                   **({'recentOriginalInput':recent_input_summary}
+                      if paper_health.get('sessionMode')=='trading' else {}),
                    'modeled':{**core(modeled), 'studies':modeled_rows},
                    **({'historicalReview': historical_brief} if historical_brief else {})},
         'attention':notices,
@@ -577,6 +613,12 @@ def new_studies_brief(paper, now_ms=None):
                     'variantsObserved':len(variants) if variants is not None else None,
                     'legacyOpenPositions':value(timing,'legacyOpenPositions')},
         'rapid':rapid_leverage_brief(rapid),
+        **({'shortRegime':short_regime_brief(paper['shortRegimeStudy'])}
+           if isinstance(paper.get('shortRegimeStudy'),dict) else {}),
+        **({'koDistance':ko_distance_brief(paper['koDistanceStudy'])}
+           if isinstance(paper.get('koDistanceStudy'),dict) else {}),
+        **({'koLeverage':ko_leverage_brief(paper['koLeverageStudy'])}
+           if isinstance(paper.get('koLeverageStudy'),dict) else {}),
         **({'entryOpportunities':entry_opportunity_brief(paper['entryOpportunityStudy'])}
            if isinstance(paper.get('entryOpportunityStudy'),dict) else {}),
         'strategyWinnerConfirmed':False,
@@ -604,6 +646,136 @@ def entry_opportunity_brief(control):
     return result
 
 
+def ko_leverage_brief(control):
+    """Sanitized bounded paper-only leverage comparison; never leak ISINs."""
+    if not isinstance(control,dict):
+        return dict(status='unavailable',realOrders=False)
+    allowed={'balanced','high-safe'}
+    bands={'buffered-1p5-to-3','medium-3-to-6','wide-6-plus'}
+    summary=fields(control,('version','status','checkedAt','policyCount','armCount',
+                            'highestModeledLeverage','maxWorstCaseKoStakePct',
+                            'stopBudgetPct','maximumHoldingMinutes','opportunities'))
+    rows=control.get('studies')
+    summary['studies']=[fields(row,('policy','koTier','started','closed','open',
+        'activeLeverage','trailingStopUpdates','unknownIssuerExitBids',
+        'unresolvedKO','lastBlock','initialEur','modelCashEur',
+        'modelEquityEur','modelRealizedEur','wins','losses','drawdownPct'))
+        for row in rows[:6] if isinstance(row,dict)
+            and row.get('policy') in allowed and row.get('koTier') in bands] if isinstance(rows,list) else []
+    summary.update(readOnly=True,realOrders=False,productReturnVerified=False,
+        strategyWinnerConfirmed=False,liveRulesChanged=False)
+    return summary
+
+
+def ko_distance_brief(control):
+    """Three evidence-gated issuer-quote cohorts, not broker fills."""
+    if not isinstance(control,dict) or control.get('status') not in (
+            'collecting','awaiting-first-worker-check'):
+        return {'status':'unavailable','readOnly':True,'realOrders':False,
+                'productReturnVerified':False}
+    allowed={'buffered-1p5-to-3','medium-3-to-6','wide-6-plus'}
+    reasons={'waiting-issuer-evidence','original-gold-not-verified',
+         'no-confirmed-market-direction','no-verified-stop-target-plan',
+         'no-timestamped-issuer-ko-pair','session-closed',
+         'same-or-missing-original-signal','stop-risk-unavailable',
+         'insufficient-capital','observed-model-entry',
+         'daily-loss-limit','cooldown','original-observation-gap',
+         'ko-or-product-status-unresolved','dated-exit-bid-not-observed',
+         'closed-issuer-bid-model-only'}
+    def n(v):
+        # Counters and amounts are bounded separately from Unix epoch-ms.
+        return v if type(v) in (int,float) and math.isfinite(v) and 0<=v<=1e9 else None
+    def epoch_ms(v):
+        return v if type(v) in (int,float) and math.isfinite(v) and 0<v<=1e15 else None
+    arms=[]
+    for a in (control.get('arms') or [])[:3]:
+        if not isinstance(a,dict) or a.get('koTier') not in allowed:
+            continue
+        arms.append(dict(koTier=a['koTier'],
+          started=n(a.get('started')),closed=n(a.get('closed')),
+          positionOpen=a.get('positionOpen') is True,
+          missingExitBid=n(a.get('missingExitBid')),
+          unresolvedKo=n(a.get('unresolvedKo')),
+          lastBlock=a.get('lastBlock') if a.get('lastBlock') in reasons else None,
+          modelCashEur=n(a.get('modelCashEur')),
+          modelEquityEur=n(a.get('modelEquityEur')),
+          modelRealizedEur=a.get('modelRealizedEur') if
+              type(a.get('modelRealizedEur')) in (int,float)
+              and math.isfinite(a['modelRealizedEur'])
+              and abs(a['modelRealizedEur'])<=1e9 else None))
+    checked=control.get('checkedAt')
+    return dict(status=control['status'],readOnly=True,realOrders=False,
+        checkedAt=epoch_ms(checked),arms=arms,tiersReported=len(arms),
+        eligiblePricePairs=n(control.get('eligiblePricePairs')),
+        originalQuoteChecks=n(control.get('originalQuoteChecks')),
+        productReturnVerified=False,brokerExecutionVerified=False,
+        strategyWinnerConfirmed=False,noHistoricalBackfill=True,
+        scope='bounded-eur-issuer-quote-model-without-executable-broker-fills')
+
+
+def short_regime_brief(control):
+    """Compact allowlist: never pass positions, product identities or raw clocks."""
+    if not isinstance(control,dict) or control.get('status') not in (
+            'collecting','awaiting-first-worker-check'):
+        return {'status':'unavailable','readOnly':True,'realOrders':False,
+                'productReturnVerified':False}
+    families={'trend-reentry','breakout-retest','false-breakout'}
+    options={'control','adx20','age25','drift11','rr20','stop10','risk05','closed5m-independent'}
+    blockers={'awaiting-source','no-setup','original-minute-coverage',
+      'closed-five-minute-coverage','five-minute-signal-not-fresh',
+      'atr-unavailable','market-analysis-not-ready','original-spot-not-aligned',
+      'session-closed','spot-before-closed-signal','prior-main-signal-age',
+      'independent-closed5m-not-fresh','independent-mtf-source-not-fresh',
+      'spot-close-drift','original-adx-unavailable','strong-or-opposed-trend',
+      'mtf-adx-not-confirmed','ema-20-50-not-confirmed','main-opposes-study',
+      'stop-distance-invalid','target-room-insufficient',
+      'case-cap-or-cooldown','daily-loss-limit','invalid-stop',
+      'study-side-mismatch','awaiting-new-cohort-signal',
+      'unobserved-exit-gap'}
+    exits={'stop','target','session-exit','time-limit','no-progress','main-opposite'}
+    directional={'trend-reentry:closed5m-long':'LONG',
+                 'trend-reentry:closed5m-short':'SHORT'}
+    matched={'trend-reentry:matched-drift08','trend-reentry:matched-drift11'}
+    names={f+':'+opt for f in families for opt in options}|set(directional)|matched
+    arms=[]
+    for row in (control.get('variants') or [])[:26]:
+        if not isinstance(row,dict) or row.get('name') not in names:
+            continue
+        ls=row.get('leverageScenarios')
+        ten=next((e for e in ls if isinstance(e,dict)
+            and e.get('leverage')==10),{}) if isinstance(ls,list) else {}
+        count=lambda k:row[k] if type(row.get(k)) is int and 0<=row[k]<=1000000 else None
+        curr=ten.get('equityEur')
+        curr=curr if type(curr) in (int,float) and math.isfinite(curr) and 0<=curr<=1e9 else None
+        reasons=row.get('exitCounts')
+        started_at=row.get('studyStartedAt')
+        started_at=(started_at if type(started_at) in (int,float) and
+            math.isfinite(started_at) and started_at>0 else None)
+        arms.append(dict(name=row['name'],family=row.get('family') if row.get('family') in families else None,
+            studySide=directional.get(row['name']),
+            studyStartedAt=started_at if row['name'] in directional or row['name'] in matched else None,
+            option=row.get('option') if row.get('option') in options|{'matched-drift08','matched-drift11'} else None,
+            started=count('started'),closed=count('closed'),inconclusive=count('inconclusive'),
+            open=row.get('open') is True,
+            lastBlock=row.get('lastBlock') if row.get('lastBlock') in blockers else None,
+            exitCounts={k:v for k,v in reasons.items()
+                 if k in exits and type(v) is int and 0<=v<=1000000} if isinstance(reasons,dict) else {},
+            modeled10xEquityEur=curr,
+            modeled10xReturnPct=round((curr-1000.)/10.,3) if curr is not None else None,
+            modeled10xClosed=ten.get('completed') if type(ten.get('completed')) is int else None,
+            modeled10xDrawdownPct=ten.get('maxDrawdownPct')
+                  if type(ten.get('maxDrawdownPct')) in (int,float)
+                  and math.isfinite(ten['maxDrawdownPct']) else None))
+    at=control.get('checkedAt')
+    return dict(status=control['status'],readOnly=True,realOrders=False,
+        checkedAt=at if type(at) in (int,float) and math.isfinite(at) else None,
+        configurationsReported=78 if len(arms)==26 else 72 if len(arms)==24 else
+        66 if len(arms)==22 else 63 if len(arms)==21 else None,
+        variants=arms,productReturnVerified=False,
+        strategyWinnerConfirmed=False,modelCostsOnly=True,
+        scope='small-original-spot-proxy-brief-no-product-fills')
+
+
 def rapid_leverage_brief(control):
     """Tiny source-grounded, status-only projection of rapid shadow portfolios.
 
@@ -612,14 +784,26 @@ def rapid_leverage_brief(control):
     if not isinstance(control, dict) or not control:
         return {'status':'unavailable','readOnly':True,'realOrders':False,
                 'productReturnVerified':False,'reason':'rapid-study-report-missing'}
-    permitted = {'breakout','impulse','pullback','news-impulse'}
+    paired_controls = {
+        'fast1m-impulse-exit10': 'fast1m-impulse',
+        'fast1m-rebound-exit15': 'fast1m-rebound',
+        'fast3m-breakout-exit20': 'fast3m-breakout',
+        'fast1m-impulse-prev1m': 'fast1m-impulse'}
+    permitted = {'breakout','impulse','pullback','news-impulse',
+                 'fast1m-impulse','fast1m-rebound','fast3m-breakout',
+                 *paired_controls}
+    allowed_exits = {'stop-observed','target-observed','reversal-observed',
+                     'session-end','time-limit','no-progress',
+                     'spot-unavailable','observation-gap'}
     allowed_blockers = {'no-setup','no-verified-scheduled-release',
         'minute-history-gap','minute-evidence-invalid','mixed-minute-sources',
         'five-minute-original-coverage-short','five-minute-original-invalid',
         'five-minute-history-gap','five-minute-signal-not-fresh',
         'original-spot-unavailable','market-session-closed','closed-signal-too-old',
         'spot-before-signal','case-limit-reached','signal-already-used',
-        'stop-distance-invalid','closed-original-bars-missing','fresh-closed-5m-missing'}
+        'stop-distance-invalid','closed-original-bars-missing','fresh-closed-5m-missing',
+        'original-1m-coverage-missing','fast-quote-chased','fast-daily-loss-limit',
+        'fast-cooldown','no-prior-1m-confirmation'}
     result={'status':control.get('status') if control.get('status') in
             ('collecting','awaiting-first-worker-check','completed-review-required')
             else 'unavailable',
@@ -639,7 +823,7 @@ def rapid_leverage_brief(control):
             'originalSpotFresh':source.get('originalSpotFresh') is True,
             'sourceAt':source.get('sourceAt') if type(source.get('sourceAt')) in (int,float) else None}
     setups=[]
-    for a in (control.get('setups') or [])[:4]:
+    for a in (control.get('setups') or [])[:11]:
         if not isinstance(a,dict) or a.get('setup') not in permitted:
             continue
         n=lambda key: a[key] if type(a.get(key)) is int and 0<=a[key]<=1000000 else None
@@ -648,6 +832,9 @@ def rapid_leverage_brief(control):
              'inconclusive':n('inconclusive'),'open':a.get('open') is True,
              'latestBlockReason':a.get('latestBlockReason') if
                 a.get('latestBlockReason') in allowed_blockers else None,
+             'pairedControl':paired_controls.get(a['setup']),
+             'entryFilter':('prior-closed-1m-same-direction'
+                if a['setup']=='fast1m-impulse-prev1m' else None),
              'modelReview':{
                 'status':review.get('status') if review.get('status') in
                     ('exploratory-proxy-only','insufficient-comparable-evidence','unavailable')
@@ -659,6 +846,19 @@ def rapid_leverage_brief(control):
                     and type(review.get('exploratoryModelLeader')) is int else None,
                 'netProductVerified':False,'strategyWinnerConfirmed':False
              }, 'levers':[]}
+        if a['setup'] in paired_controls:
+            # Only prospective counters for newly registered cohorts. Do not
+            # backfill old trades or forward any raw trade/ISIN/trace.
+            source_counts=a.get('exitReasonCounts')
+            row['exitReasonCounts'] = (
+                {k:v for k,v in source_counts.items()
+                 if k in allowed_exits and type(v) is int and 0<=v<=1000000}
+                if isinstance(source_counts,dict) else {})
+            count=a.get('completedObservedRCount')
+            mean=a.get('completedMeanObservedR')
+            row['completedObservedRCount']=count if type(count) is int and 0<=count<=1000000 else 0
+            row['completedMeanObservedR']=(mean if type(mean) in (float,int)
+                and math.isfinite(mean) and abs(mean)<=1000 else None)
         # Report every configured lever in the read-only study; the previous
         # four-value subset hid 3x, 8x and 15x from coverage accounting.
         for leverage in (3,5,8,10,15,20,30):
@@ -669,10 +869,40 @@ def rapid_leverage_brief(control):
                 row['levers'].append({'leverage':leverage,
                     'modeledReturnPct':modeled if type(modeled) in (int,float)
                     and math.isfinite(modeled) and abs(modeled)<=100000 else None,
-                    'completed':entry.get('completed') if type(entry.get('completed')) is int else None})
+                    'completed':entry.get('completed') if type(entry.get('completed')) is int else None,
+                    'wins':entry.get('wins') if type(entry.get('wins')) is int and 0<=entry['wins']<=1000000 else None,
+                    'maxDrawdownPct':entry.get('maxDrawdownPct')
+                        if type(entry.get('maxDrawdownPct')) in (int,float)
+                        and math.isfinite(entry['maxDrawdownPct'])
+                        and 0<=entry['maxDrawdownPct']<=100 else None})
         setups.append(row)
     result['setups']=setups
     result['configurationsReported']=sum(len(a['levers']) for a in setups)
+    # A technically running study may still be a losing model. Expose an
+    # explicit review flag rather than implying that "no worker alert" means
+    # profitable trading. Compare both fixed 5x and 10x paper variants, only
+    # after at least 20 paired closed cases; this is NOT a broker P/L finding.
+    negative_setups=[]
+    for row in setups:
+        by_leverage={v['leverage']:v for v in row['levers']}
+        a,b=by_leverage.get(5),by_leverage.get(10)
+        if (type(row.get('closed')) is int and row['closed']>=20
+                and a and b and type(a.get('completed')) is int
+                and type(b.get('completed')) is int
+                and a['completed']>=20 and b['completed']>=20
+                and a.get('modeledReturnPct') is not None
+                and b.get('modeledReturnPct') is not None
+                and a['modeledReturnPct']<=-10 and b['modeledReturnPct']<=-10):
+            negative_setups.append(row['setup'])
+    result['modelRiskAssessment']={
+        'status':('negative-proxy-review' if negative_setups
+                  else 'no-qualifying-negative-pair'),
+        'setupsRequiringReview':negative_setups,
+        'assessedLeverages':[5,10],
+        'minimumCompletedCases':20,'modeledLossThresholdPct':-10,
+        'actualProductLossVerified':False,'strategyWinnerConfirmed':False,
+        'changesTradeRules':False,
+        'scope':'cumulative-cost-assumed-spot-proxy-not-broker-result'}
     result['scope']='original-spot-paper-counterfactual-not-product-profit'
     return result
 
@@ -712,6 +942,17 @@ def collect(readers):
     brief = simulation_runtime_brief(areas.get('simulationAndPush'))
     if brief.get('status') != 'unavailable':
         areas['simulationRuntimeBrief'] = brief
+    # The two isolated experimental accounts have their own compact,
+    # read-only control. No new SQL is issued by this projection.
+    paper_for_experiments = areas.get('simulationAndPush')
+    if isinstance(paper_for_experiments, dict):
+        experiment = paper_for_experiments.get('independentIntradayPaper')
+        if isinstance(experiment, dict):
+            areas['independentIntradayPaper'] = experiment
+    if isinstance(paper_for_experiments, dict):
+        comparison = paper_for_experiments.get('confirmedScenarioShadow')
+        if isinstance(comparison, dict):
+            areas['confirmedScenarioShadow'] = comparison
     # New studies must remain inspectable even when their detailed 18-arm
     # report exceeds the private response cap.
     studies = new_studies_brief(areas.get('simulationAndPush'))
@@ -950,14 +1191,14 @@ def entry_block_evidence(conn, portfolios, limit=5):
             # first persisted observation, never a recreated historical window.
             time_windows = []
             raw_windows = payload.get('entryTimeBuckets15mV1')
-            if (profile in ('trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov')
+            if (profile in ('trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov', 'early5m1000nov')
                     and isinstance(raw_windows, dict)):
                 allowed_codes = {
                     'ema-stretch-and-signal-age', 'ema-stretch', 'signal-age',
-                    'gold-stale', 'gold-plan-missing', 'plan-or-timing',
+                    'gold-stale', 'gold-plan-missing', 'no-direction', 'five-minute-bar-stale', 'plan-or-timing',
                     'spot-close-distance', 'weak-trend-confirmation',
                     'crv-obstacle', 'ko-safety', 'product-or-quote', 'capital-risk',
-                    'entry-checklist', 'duplicate-bar', 'other'}
+                    'entry-checklist', 'duplicate-bar', 'two-candle-wait', 'other'}
                 for k, item in sorted(raw_windows.items(),
                                       key=lambda x: str(x[0]), reverse=True)[:16]:
                     if not isinstance(item, dict) or not str(k).isdigit():
@@ -1065,7 +1306,9 @@ def push_snapshot(conn, evaluator, paper_health, portfolios, extended=False):
         # The paper ledger already persists the latest trading-window blocker.
         # Keep only enum-validated codes and finite timestamps in this private
         # diagnostic projection; night-session reasons must not overwrite it.
-        if profile in ('trend800nov', 'normal1000nov', 'ema3000nov'):
+        if profile in ('trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov',
+                       'trend1000dec', 'normal1000dec', 'early1000dec',
+                       'early5m1000nov'):
             from paper_profit_summary import ENTRY_BLOCK_CODES, number
             block_code = source_control.get('lastTradingEntryBlockCode')
             if isinstance(block_code, str) and block_code in ENTRY_BLOCK_CODES:
@@ -1078,6 +1321,11 @@ def push_snapshot(conn, evaluator, paper_health, portfolios, extended=False):
         # trades, provider prices, account credentials or extra database reads.
         from paper_profit_summary import safe_forward_evidence
         record['forwardEvidence'] = safe_forward_evidence(source_control.get('forwardValidation'))
+        # The virtual ledger already saves bounded post-exit review counts.
+        # No case scan, extra SQL query, raw issuer quote or change to entries.
+        if profile in ('ema3000nov','noema5000nov','early1000dec','early5m1000nov'):
+            from paper_profit_summary import saved_exit_review
+            record['modelExitReview']=saved_exit_review(source_control.get('reflection'))
         accounts.append(record)
     # Single bounded aggregate: distinguish no installed subscription from
     # an existing subscription whose notifications are disabled. No endpoints,
@@ -1268,6 +1516,22 @@ def simulation_status(conn, evaluator, paper_health, portfolios):
     result['recentPaperOutcomes'] = recent_paper_outcomes(result['accounts'])
     try:
         with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['modelPaperTrials'] = __import__('model_paper_trial').report(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['modelPaperTrials'] = {'status':'unavailable','readOnly':True,
+            'realOrders':False,'reason':'model-paper-trial-report-unavailable'}
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='600ms'")
+            result['modelPlanAudit'] = __import__('handset_planning').model_plan_audit(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['modelPlanAudit'] = {'status':'unavailable','readOnly':True,
+            'realOrders':False,'reason':'model-plan-audit-read-unavailable'}
+    try:
+        with conn.transaction():
             result['qualityCampaign'] = __import__('research_restart').report(conn)
     except Exception:
         result['qualityCampaign'] = {'status':'unavailable','realOrders':False}
@@ -1312,10 +1576,51 @@ def simulation_status(conn, evaluator, paper_health, portfolios):
             'productReturnVerified':False,'strategyWinnerConfirmed':False}
     try:
         with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['independentIntradayPaper'] = (
+                __import__('independent_intraday_paper').report(conn))
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['independentIntradayPaper'] = {'status':'unavailable',
+            'readOnly':True,'realOrders':False,
+            'productProfitVerified':False,'reason':'independent-paper-report-unavailable'}
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['confirmedScenarioShadow'] = __import__('confirmed_scenario_shadow').report(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['confirmedScenarioShadow'] = {'status':'unavailable','realOrders':False}
+    try:
+        with conn.transaction():
             conn.execute("SET LOCAL statement_timeout='700ms'")
             result['entryOpportunityStudy'] = __import__('entry_opportunity_study').report(conn)
     except Exception:
         result['entryOpportunityStudy'] = {'status':'unavailable','realOrders':False}
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['shortRegimeStudy'] = __import__('gold_short_scenarios').report(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['shortRegimeStudy'] = {'status':'unavailable','realOrders':False,
+                                      'reason':'short-regime-report-unavailable'}
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['koDistanceStudy'] = __import__('gold_ko_distance_cohorts').report(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['koDistanceStudy'] = {'status':'unavailable','realOrders':False,
+                                      'reason':'ko-distance-report-unavailable'}
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            result['koLeverageStudy'] = __import__('gold_intraday_ko_leverage').report(conn)
+            conn.execute("SET LOCAL statement_timeout='3s'")
+    except Exception:
+        result['koLeverageStudy'] = {'status':'unavailable','realOrders':False,
+                                     'reason':'ko-leverage-report-unavailable'}
     result['shadowStudies']['entryExitComparison'] = comparison
     try:
         with conn.transaction():
@@ -1386,6 +1691,9 @@ def comparison_status(conn, portfolios):
         samples.append({'profile':profile, 'recentCases':recent,'forwardValidationStatus':forward_status,
             'forwardValidation':project(forward,shape('version','startedAt','validationAt','excluded',
                 'actualNetKnown','strategyWinnerConfirmed','automaticPolicyChanges',calibration=phase,validation=phase)) if recent.get('status')=='observed' and forward else None})
+    gap_evidence = comparison_gap_evidence(conn,samples)
+    gap_evidence['historicalReview'] = __import__('paper_gap_triage').assess_archived(
+        gap_evidence)
     partial = (comparison.get('status') == 'partial'
                or blocks.get('status') == 'unavailable'
                or any(row['recentCases']['status'] == 'unavailable'
@@ -1396,7 +1704,7 @@ def comparison_status(conn, portfolios):
             'comparisonHealth':comparison,
             'entryBlockEvidence':blocks,
             'accountSamples':samples,
-            'gapEvidence':comparison_gap_evidence(conn,samples),
+            'gapEvidence':gap_evidence,
             'scope':'bounded-stored-comparisons-and-latest-case-evidence',
             'note':'Stored evidence is not a completed study, executable trade or profit proof.'}
 
@@ -1536,7 +1844,8 @@ def simulation_evidence_snapshot(simulation, comparison=None):
     reason_counts={'missing-current-market':0,'bar-gap-over-90s':0,'unclassified':0}
     missing_recorded_time=0
     sampled_inconclusive=0
-    for account in accounts[:10]:
+    from paper_gap_archive import MAX_ACCOUNT_SAMPLES
+    for account in accounts[:MAX_ACCOUNT_SAMPLES]:
         if not isinstance(account,dict):
             continue
         record=account.get('recentCases')
@@ -1604,7 +1913,7 @@ def simulation_evidence_snapshot(simulation, comparison=None):
                     'sampledDistinctClocks','totalDistinctClocks','truncated',
                     'note','reason',
                     counts=shape('nearbyOriginal','notObservedNearEvent',
-                                 'outsideRetention','queryUnavailable'),
+                                 'outsideRetention','futureEvent','queryUnavailable'),
                     items=[shape('eventAt','state','nearestSourceAt',
                                  'deltaSeconds','timeRelation')])),
             'analysisGapArchive':project(simulation.get('analysisGapArchive'),
@@ -1612,7 +1921,8 @@ def simulation_evidence_snapshot(simulation, comparison=None):
                     'sampledDistinctClocks','totalDistinctClocks','truncated',
                     'scope','note','reason',
                     counts=shape('nearby15mAnalysis','readyFresh15mAnalysis',
-                                 'no15mAnalysisInWindow','outsideRetention','queryUnavailable'),
+                                 'no15mAnalysisInWindow','outsideRetention','queryUnavailable',
+                                 'candidateLimitReached'),
                     items=[shape('eventAt','state','analysisAt','timeRelation',
                                  'deltaSeconds','ready','priceFresh',
                                  'sourceAgeAtAnalysisSeconds')])),
@@ -1642,7 +1952,14 @@ def simulation_evidence_snapshot(simulation, comparison=None):
                     items=[shape('eventAt','state','capturedAt','timeRelation','deltaSeconds',
                         profiles=[shape('profile','outcome','ready','priceFresh','dataAt','barAt')])])),
             'gapReview':__import__('paper_gap_triage').assess(
-                {'recentRecordedGapInstants':clusters[-10:]},
+                {'recentRecordedGapInstants':clusters[-10:],
+                 'sampleCoverage': ('observed' if evidence and
+                                    len(evidence)==len(accounts[:MAX_ACCOUNT_SAMPLES]) and
+                                    all(item['sampleStatus']=='observed' and
+                                        item['counts']['other']==0 and
+                                        item['casesWithRecordedDataGap']==0
+                                        for item in evidence)
+                                    else 'incomplete')},
                 simulation.get('spotGapArchive'),simulation.get('analysisGapArchive'),
                 simulation.get('paperInputArchive')),
             'scope':'bounded-paper-case-evidence-not-fills-or-profit',
@@ -1866,13 +2183,13 @@ DIAGNOSTIC_FOCUS = ('overview', 'simulation', 'trades', 'signals',
                     'storage')
 _FOCUS_AREAS = {
     'storage': ('storageBrief',),
-    'simulation': ('newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
+    'simulation': ('confirmedScenarioShadow', 'independentIntradayPaper', 'modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
                    'comparisonHealth', 'entryBlockEvidence', 'background', 'collection',
                    'gapEvidence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'sources': ('signalFreshness', 'market', 'sourceReliability', 'collection', 'background', 'analysis'),
     'research': ('research', 'strategyResearch', 'strategyReport', 'newFeatures'),
     'mobile': ('androidTelemetry', 'androidReader', 'newFeatures', 'runtime', 'degiroSync', 'products'),
-    'products': ('products', 'degiroSync', 'gapEvidence'),
+    'products': ('products', 'modelPlanAudit', 'degiroSync', 'gapEvidence'),
     'repairs': ('signalFreshness', 'selfHealing', 'problems', 'background', 'diagnosticTriage', 'operationsSummary',
                 'healthCadence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'trades': ('background', 'diagnosticTriage'),
@@ -2031,6 +2348,12 @@ def focused_report(report, focus='overview'):
     if focus == 'storage' and 'storageBrief' not in areas:
         from storage_brief import project
         areas['storageBrief'] = project(original.get('storage'))
+    if focus == 'storage':
+        from legacy_restore_inventory import inventory
+        legacy = inventory()
+        if legacy['status'] != 'unconfigured':
+            areas['storageBrief'] = dict(areas.get('storageBrief') or {},
+                                         legacyRestoreInventory=legacy)
     if focus in ('trades', 'signals', 'repairs'):
         sim = original.get('simulationAndPush')
         if isinstance(sim, dict):
@@ -2199,6 +2522,63 @@ def triage_snapshot(areas):
             'note':'Prioritäten sind technische Sichtungsreihenfolge; keine Fehlerbehebung, Handelsfreigabe oder Renditeprognose.'}
 
 
+def compact_comparison_evidence(source):
+    """Retain comparison observations when detailed archives exceed the cap."""
+    if not isinstance(source, dict):
+        return source
+    result = dict(source)
+    omitted = []
+    archives = source.get('gapEvidence')
+    if isinstance(archives, dict):
+        result['gapEvidence'] = dict(archives)
+        for name in ('spotGapArchive', 'analysisGapArchive',
+                     'paperInputArchive', 'paperInputLatest'):
+            original = archives.get(name)
+            if not isinstance(original, dict):
+                continue
+            entry = dict(original)
+            removed = [key for key in ('items', 'profiles') if key in entry]
+            for key in removed:
+                entry.pop(key)
+                omitted.append('gapEvidence.' + name + '.' + key)
+            if removed:
+                entry.update(truncated=True,
+                    omittedSections=list(dict.fromkeys(
+                        list(original.get('omittedSections') or []) + removed)))
+            result['gapEvidence'][name] = entry
+    accounts = source.get('accountSamples')
+    if isinstance(accounts, list):
+        result['accountSamples'] = []
+        for account in accounts:
+            if not isinstance(account, dict):
+                result['accountSamples'].append(account)
+                continue
+            entry = dict(account)
+            recent = account.get('recentCases')
+            if isinstance(recent, dict) and isinstance(recent.get('items'), list):
+                cases, removed = [], False
+                for case in recent['items']:
+                    if isinstance(case, dict) and 'events' in case:
+                        case = dict(case)
+                        case.pop('events')
+                        case.update(truncated=True,
+                            omittedSections=list(dict.fromkeys(
+                                list(case.get('omittedSections') or []) + ['events'])))
+                        removed = True
+                    cases.append(case)
+                if removed:
+                    entry['recentCases'] = dict(recent, items=cases, truncated=True,
+                        omittedSections=list(dict.fromkeys(
+                            list(recent.get('omittedSections') or []) + ['items.events'])))
+                    omitted.append('accountSamples.recentCases.items.events')
+            result['accountSamples'].append(entry)
+    if omitted:
+        result.update(truncated=True, omissionReason='response-size-limit',
+            omittedSections=list(dict.fromkeys(
+                list(source.get('omittedSections') or []) + omitted)))
+    return result
+
+
 def bounded_report(report, max_bytes):
     """Omit oversized diagnostic areas explicitly, retaining small status areas."""
     import json
@@ -2262,14 +2642,6 @@ def bounded_report(report, max_bytes):
             # projected from the original simulation source; never discard
             # that small proof merely because the account body is oversized.
             'strategyReport')
-    optional = sorted((name for name in areas if name not in core),
-                      key=lambda name: size(areas[name]), reverse=True)
-    for name in optional:
-        if size(result) <= max_bytes:
-            break
-        areas[name] = {'status':'unavailable', 'reason':'omitted-response-size-limit'}
-        result['omittedAreas'].append(name)
-
     # A real 11-account simulation can exceed the response cap even *after*
     # dropping every optional area. Preserve a bounded, truthful account
     # projection before discarding simulationAndPush altogether. No new SQL:
@@ -2331,6 +2703,42 @@ def bounded_report(report, max_bytes):
         essential_sim['omittedSections'] = list(dict.fromkeys(
             list(sim.get('omittedSections') or []) + ['non-account-subreports']))
         areas['simulationAndPush'] = essential_sim
+
+    # Reduce verbose multi-account detail before dropping entire independent
+    # reports. Otherwise even tiny health/coverage proofs are lost needlessly.
+    operations = areas.get('operationsSummary')
+    if size(result) > max_bytes and isinstance(operations, dict):
+        # The operational inventory embeds study payloads already available in
+        # other focuses. Keep cases, actions, connection states and source clocks
+        # before falling back to an explicit whole-area omission.
+        from bob_operations import compact_snapshot
+        areas['operationsSummary'] = compact_snapshot(operations)
+
+    if size(result) > max_bytes and isinstance(areas.get('comparisonEvidence'), dict):
+        areas['comparisonEvidence'] = compact_comparison_evidence(areas['comparisonEvidence'])
+        comparison = areas['comparisonEvidence']
+        # These exact source observations are already top-level areas in the
+        # simulation focus. Do not spend the response cap on identical copies.
+        for name in ('comparisonHealth', 'entryBlockEvidence'):
+            original = comparison.get(name)
+            if isinstance(original, dict) and original == areas.get(name):
+                comparison[name] = {
+                    'status': 'omitted-duplicate',
+                    'sourceStatus': original.get('status', 'unknown'),
+                    'sourceArea': name,
+                    'reason': 'same-observation-in-separate-area'}
+                comparison['truncated'] = True
+                comparison['omittedSections'] = list(dict.fromkeys(
+                    list(comparison.get('omittedSections') or []) + [name]))
+
+
+    optional = sorted((name for name in areas if name not in core),
+                      key=lambda name: size(areas[name]), reverse=True)
+    for name in optional:
+        if size(result) <= max_bytes:
+            break
+        areas[name] = {'status':'unavailable', 'reason':'omitted-response-size-limit'}
+        result['omittedAreas'].append(name)
 
     essential = sorted((name for name in areas if name in core),
                        key=lambda name: size(areas[name]), reverse=True)

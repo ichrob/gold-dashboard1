@@ -109,9 +109,11 @@ self.addEventListener("push", event => {
       const preferences=await response.json();
       if((details.kind==='general'?(preferences.riskMarket??preferences.risk):preferences.risk)!==true)return;
     }
-    if(details.kind==='general'){
+    if(details.kind==='general'||details.kind==='device-access'){
+      // Device-access prompts are opt-in operational notices, not market
+      // signals or a command to open an Android app.
       const cache=await caches.open('bob-push-settings'),response=await cache.match('/__bob_push_preferences__');
-      if(!(response&&(await response.json()).general))return;
+      if(!(response&&(await response.json()).general===true))return;
     }
     if(details.kind==='trade'){
       const cache=await caches.open('bob-push-settings');
@@ -176,13 +178,13 @@ self.addEventListener("notificationclick", event => {
 self.addEventListener("message", event => {
   if (event.data && event.data.type === "BOB_SKIP_WAITING") self.skipWaiting();
   if(event.data?.type==='BOB_PUSH_PREFERENCES')event.waitUntil((async()=>{
-    await flushQueuedReceipts();
     const cache=await caches.open('bob-push-settings');
     const general=event.data.general===true,trade=event.data.trade===true,activeTrade=event.data.activeTrade===true;
     await cache.put('/__bob_push_preferences__',new Response(JSON.stringify({general,trade,activeTrade,risk:event.data.risk===true,riskMarket:(event.data.riskMarket??event.data.risk)===true,tradeId:event.data.tradeId||null})));
     {const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.riskOnly===true&&(n.data.kind==='general'?(event.data.riskMarket??event.data.risk)!==true:event.data.risk!==true)).forEach(n=>n.close());}
     if(!trade||!activeTrade){const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.kind==='trade').forEach(n=>n.close());}
     if(!general){const notifications=await self.registration.getNotifications({tag:'bob-product-selection'});notifications.forEach(n=>n.close());}
+    await flushQueuedReceipts();
   })());
   if(event.data?.type==='BOB_TRADE_CLOSED'&&typeof event.data.tradeId==='string')event.waitUntil((async()=>{
     const cache=await caches.open('bob-push-settings');

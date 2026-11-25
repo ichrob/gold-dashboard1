@@ -93,6 +93,24 @@ class AivenProviderMetricsTests(unittest.TestCase):
         result = read(env(), lambda *_: sample, NOW)
         self.assertEqual(result["status"], "schema-or-metrics-unverified")
 
+    def test_disk_sample_checks_its_own_timestamp(self):
+        for ram_age, disk_age in ((10, -5), (1190, 1210)):
+            sample = metrics(date=(NOW - timedelta(seconds=ram_age)).isoformat())
+            sample["metrics"]["disk_usage"]["rows"][0]["c"][0]["v"] = (
+                NOW - timedelta(seconds=disk_age)).isoformat()
+            self.assertEqual(read(env(), lambda *_: sample, NOW)["status"],
+                             "metrics-stale-or-future")
+
+    def test_pair_keeps_older_original_observation_time(self):
+        sample = metrics(date=NOW.isoformat())
+        rows = sample["metrics"]["disk_usage"]["rows"]
+        for age, pct in [(50, 18), (5, 75)]:
+            rows.append({"c": [{"v": (NOW - timedelta(seconds=age)).isoformat()}, {"v": pct}]})
+        del rows[0]
+        result = read(env(), lambda *_: sample, NOW)["host"]
+        self.assertEqual(result["diskUsedPct"], 75)
+        self.assertEqual(result["observedAt"], (NOW - timedelta(seconds=5)).isoformat())
+
     def test_negative_and_over_limit_are_untrusted(self):
         for value in (-2, 101, float("nan"), None):
             result = read(env(), lambda *_: metrics(memory=value), NOW)

@@ -134,6 +134,36 @@ class HistoryTests(unittest.TestCase):
         self.assertIn('INSERT INTO bob_diagnostic_history', conn.statements[0][0])
         self.assertTrue(any("SET LOCAL statement_timeout='5s'" in sql for sql,_ in conn.statements))
 
+    def test_original_spot_insert_follows_bounded_retention_work(self):
+        """Do not hold the spot unique-index lock during a due prune."""
+        from contextlib import nullcontext
+        order = []
+
+        class Conn:
+            def execute(self, sql, params=()):
+                if 'INSERT INTO bob_spot_observations' in sql:
+                    order.append('spot')
+
+            def transaction(self):
+                return nullcontext()
+
+        event = dict(
+            id='d'*32, traceId='e'*32, decisionId=None, stage='input',
+            at=time.time(), payload={})
+
+        def due_prune(_conn):
+            order.append('prune')
+            return 0
+
+        with patch('storage_budget.maybe_observe'), \
+             patch.object(h, 'original_spot',
+                          return_value=('2026-11-24T11:05:00+00:00', 4000.0)), \
+             patch.object(h, 'prune', side_effect=due_prune), \
+             patch.object(h, '_LAST_PRUNE', time.monotonic()-1801):
+            h.write(Conn(), event)
+
+        self.assertEqual(order, ['prune', 'spot'])
+
 
     def test_prune_log_identifies_sanitized_failed_stage(self):
         from contextlib import nullcontext

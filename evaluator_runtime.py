@@ -7,6 +7,7 @@ import threading
 from time import monotonic
 
 MAX_QUEUE_SECONDS = 10
+OCR_QUEUE_GRACE_SECONDS = 20
 _CONDITION = threading.Condition()
 _WAITERS = []
 _BUSY = False
@@ -29,6 +30,31 @@ def workload_kind(args):
     return 'other'
 
 
+def _wait_for(predicate):
+    """Bound ordinary waits, remembering OCR contention across queue handoffs.
+
+    OCR may finish just before the 10-second deadline while a higher-priority
+    Node task takes its place. Looking only at the *current* active kind at
+    timeout then mistakenly denies the existing OCR grace to the waiting
+    paper-analysis task. Keep a bounded grace if OCR was observed at any
+    point during this wait, without increasing the non-OCR limit.
+    Caller holds _CONDITION; no additional child process is started here.
+    """
+    deadline = monotonic() + MAX_QUEUE_SECONDS
+    saw_ocr = _ACTIVE_KIND == 'ocr'
+    while not predicate():
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        _CONDITION.wait(remaining)
+        saw_ocr = saw_ocr or _ACTIVE_KIND == 'ocr'
+    if predicate():
+        return True
+    if not saw_ocr:
+        return False
+    return _CONDITION.wait_for(predicate, OCR_QUEUE_GRACE_SECONDS)
+
+
 def run(args, priority=1, runner=None, **kwargs):
     global _BUSY, _ACTIVE_KIND
     started = monotonic()
@@ -40,7 +66,7 @@ def run(args, priority=1, runner=None, **kwargs):
         flight = _FLIGHTS.get(key)
         if flight is not None:
             _STATS['shared'] += 1
-            if not _CONDITION.wait_for(lambda: flight['done'], MAX_QUEUE_SECONDS):
+            if not _wait_for(lambda: flight['done']):
                 _STATS['queueTimeouts'] += 1
                 raise TimeoutError('Gemeinsame Analyse noch ausgelastet')
             if flight.get('error'): raise flight['error']
@@ -52,7 +78,7 @@ def run(args, priority=1, runner=None, **kwargs):
     acquired = False
     try:
         with _CONDITION:
-            if not _CONDITION.wait_for(lambda: not _BUSY and ticket == min(_WAITERS, key=lambda t:t[:2]), MAX_QUEUE_SECONDS):
+            if not _wait_for(lambda: not _BUSY and ticket == min(_WAITERS, key=lambda t:t[:2])):
                 _STATS['queueTimeouts'] += 1
                 blocked_by = _ACTIVE_KIND
                 raise TimeoutError('Analyse ausgelastet; nächster Durchlauf erforderlich')
