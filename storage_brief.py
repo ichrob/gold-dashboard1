@@ -584,6 +584,9 @@ def project(storage):
         from storage_quality_evaluation import project_daily_labels
         result["qualityEvaluations"]["dailyLabels"] = project_daily_labels(
             quality_eval["dailyLabels"])
+    if type(quality_eval.get("historicalReview")) is dict:
+        from storage_quality_history_replay import project as quality_history
+        result["qualityEvaluations"]["historicalReview"] = quality_history(quality_eval["historicalReview"])
     # Forward-only improvement labels are not verified strategy learning.
     improvement_eval = storage.get("improvementEvaluations")
     improvement_eval = improvement_eval if type(improvement_eval) is dict else {}
