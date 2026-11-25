@@ -63,6 +63,24 @@ internal object MorningReadRun {
             "LOKALE RECHERCHE (nicht freigegeben) · " else "") +
             "Produkt ${index+1} von $count · $target · Versuch $attempt/2"
         else "Listenlauf nicht aktiv."
+    fun goalReport(c: Context): String {
+        val batch = data ?: latestSnapshot(c)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return ""
+        if (batch.optInt("requestedCount") != 10) return ""
+        val ids = batch.getJSONArray("isins")
+        val results = batch.getJSONArray("results")
+        val rows = (0 until results.length()).map { results.getJSONObject(it) }.associateBy { it.optString("isin") }
+        return (0 until ids.length()).joinToString("\n", prefix="Produktprüfung · ${ids.length()} von bis zu zehn ISINs\n") { i ->
+            val isin = ids.getString(i)
+            val row = rows[isin]
+            val fields = row?.optJSONArray("missingFields")
+            val detail = when {
+                row == null -> "noch offen"
+                fields != null && fields.length() > 0 -> "fehlt: " + (0 until fields.length()).joinToString { fields.getString(it) }
+                else -> row.optString("code")
+            }
+            "$isin · $detail"
+        }
+    }
     fun expired(now: Long = SystemClock.elapsedRealtime()) = now < started || now-started >= 15*60*1000
     private fun entries(c: Context): Map<String,String> = prefs(c).all.filterKeys {
         it == RunOutbox.CURRENT || it == RunOutbox.RESUME || it.startsWith(RunOutbox.PREFIX)
