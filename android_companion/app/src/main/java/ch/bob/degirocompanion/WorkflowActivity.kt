@@ -1542,8 +1542,13 @@ class WorkflowActivity : Activity() {
         if (PhoneTaskPlanParser.isStop(text)) { refresh(); return }
         if (text.isBlank()) { status.text = "Was soll Bob mit dem Screenshot tun? Bitte einen Auftrag eingeben."; return }
         if (attachmentUri != null) { prepareScreenshotInstruction(text); return }
-        if (WorkflowNamedActions.portfolioRequest(text)) { openPortfolio(); return }
+        if (WorkflowNamedActions.portfolioRequest(text) || LocalWorkflow.normalize(text).trimEnd('?', '.') in setOf("was hat sich seit meiner letzten prüfung geändert", "was hat sich in meinem depot geändert")) { openPortfolio(); return }
         if (planLocalRoutine(text) || handleLibraryRequest(text)) return
+        val productCheck = WorkflowAppRoute.capability(text)
+        if (productCheck?.title == "Zehn Goldprodukte prüfen") {
+            startActivity(Intent(this, ProductReadActivity::class.java).putExtra(ProductReadActivity.EXTRA_CAPABILITY, productCheck.title))
+            return
+        }
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             DegiroGoal.productIsin(text)?.let { isin ->
                 startActivity(Intent(this, ProductReadActivity::class.java)

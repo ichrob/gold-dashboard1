@@ -332,6 +332,31 @@ class ProductReadActivity : Activity() {
             isChecked = preferences.getBoolean("auto_return", true)
             setOnCheckedChangeListener { _, checked -> preferences.edit().putBoolean("auto_return", checked).apply() }
         })
+        button("Zehn Goldprodukte prüfen") {
+            runCatching {
+                check(preferences.getBoolean("enabled",false) && serviceEnabled() && ProductReadDiagnostics.connected) {
+                    "Leseprüfung und Android-Dienst zuerst einschalten."
+                }
+                if (MorningReadRun.running) {
+                    result.text = MorningReadRun.summary()
+                } else {
+                    val launch = packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO fehlt")
+                    if (MorningReadRun.resumeRecent(this, requestedCount = 10)) {
+                        try {
+                            ProductReadRequest.start(SystemClock.elapsedRealtime())
+                            startActivity(launch)
+                        } catch (e: RuntimeException) {
+                            MorningReadRun.stop(this, "START_FAILED")
+                            ProductReadRequest.cancel()
+                            throw e
+                        }
+                    } else {
+                        result.text = "Morgenliste holen · bis zu zehn unterschiedliche ISINs prüfen · fehlende Werte je Produkt erfassen"
+                        MorningReadTransfer.requestList(this, 10)
+                    }
+                }
+            }.onFailure { result.text = it.message }
+        }
         button("Morgenliste automatisch von Bob holen und lesen") {
             if (!preferences.getBoolean("enabled",false) || !serviceEnabled()) {
                 result.text="Bitte zuerst die Leseprüfung und den Android-Dienst einschalten."
@@ -1073,7 +1098,8 @@ class ProductReadActivity : Activity() {
             else -> MorningReadRun.summary()
         }
         val detailDelivery=ProductDetailDelivery.status(this)
-        result.text=current+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
+        val report = MorningReadRun.goalReport(this)
+        result.text=current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
             "\n\n"+PhoneDiagnostics.status(this)+"\n\n"+PhoneRemote.message+
             "\n\n"+BobWorkMode.status(this)+"\n\n"+BobTradeDimMode.status
 

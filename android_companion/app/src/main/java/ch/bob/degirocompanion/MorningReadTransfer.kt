@@ -46,8 +46,8 @@ class MorningReadTransfer : Activity() {
     }
     companion object {
         private const val BASE="https://bob-private-scanner.onrender.com/"
-        fun requestList(c: Context) {
-            val nonce=MorningReadRun.challenge(c)
+        fun requestList(c: Context, limit: Int = 12) {
+            val nonce=MorningReadRun.challenge(c, limit)
             c.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(BASE+"#bob-read-list="+nonce)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         fun automaticResults(c: Context): Boolean {
