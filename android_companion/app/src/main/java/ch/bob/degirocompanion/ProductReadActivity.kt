@@ -1098,7 +1098,8 @@ class ProductReadActivity : Activity() {
             else -> MorningReadRun.summary()
         }
         val detailDelivery=ProductDetailDelivery.status(this)
-        result.text=current+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
+        val report = MorningReadRun.goalReport(this)
+        result.text=current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
             "\n\n"+PhoneDiagnostics.status(this)+"\n\n"+PhoneRemote.message+
             "\n\n"+BobWorkMode.status(this)+"\n\n"+BobTradeDimMode.status
 
