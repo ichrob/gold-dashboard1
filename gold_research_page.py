@@ -62,6 +62,7 @@ def render(snapshot):
                      " · "+esc(STATES.get(report.get("status"),"Unbekannt"))+"</p>")
         parts.append("<p>Originalkerzen: "+esc((report.get("evidence") or {}).get("bars","—"))+
                      " · Keine belegte Produktrendite.</p>")
+        parts.append("<p>Kursquelle: "+esc((report.get("evidence") or {}).get("source") or "Unbekannt")+" · Referenzkurs, kein bestätigter Spot- oder Produktkurs.</p>")
         parts.append("<h2>Strategievergleich – unbekannter historischer Abschnitt</h2>")
         parts.append("<table><thead><tr><th>Strategie</th><th>Netto*</th><th>Trades</th></tr></thead><tbody>")
         for key,label in LABELS.items():
@@ -69,7 +70,7 @@ def render(snapshot):
             if v:
                 parts.append("<tr><td>"+esc(label)+"</td><td>"+pct(v.get("netPct"))+
                              "</td><td>"+esc(v.get("trades","—"))+"</td></tr>")
-        parts.append("</tbody></table><p>* Theoretisches Spotmodell mit angenommenen Kosten.</p>")
+        parts.append("</tbody></table><p>* Theoretisches Referenzkursmodell mit angenommenen Kosten.</p>")
         forward=report.get("forwardReview") or {}
         parts.append("<h2>Unabhängiger Lernkreislauf</h2><p>"+
                      esc(STATES.get(forward.get("status"),"Noch keine Prüfung"))+"</p>")
