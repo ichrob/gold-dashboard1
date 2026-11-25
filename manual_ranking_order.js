@@ -513,7 +513,7 @@ function ensurePanel(){
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Stückzahl für dein EUR-Budget</h3>'+
-   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><button type="button" data-preview-refresh>Go · Budget testen und DEGIRO öffnen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p><button type="button" data-copy-quantity hidden>Stückzahl kopieren</button><p data-copy-feedback role="status"></p></section><details><summary>Separater Formulartest mit 1 Stück</summary><button type="button" data-preview-practice disabled>Ordervorschau mit 1 Stück testen</button></details>'+
+   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><button type="button" data-preview-refresh>Go · Budgetvorschau mit Bob Handy starten</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p><button type="button" data-copy-quantity hidden>Stückzahl kopieren</button><p data-copy-feedback role="status"></p></section><details><summary>Separater Formulartest mit 1 Stück</summary><button type="button" data-preview-practice disabled>Ordervorschau mit 1 Stück testen</button></details>'+
   '<section><button type="button" data-long-practice>Nur Eingabe üben · ohne Vorschauklick</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
   '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
@@ -816,18 +816,15 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   const time=Date.now(),latest=lowestPreviewQuote(input,time,current);
   const check=previewCost(panel,latest,input,current,time);
   if(!latest||!check.quantity)return false;
-  const message=latest.isin+' · '+check.note;
-  feedback.textContent=message;
-  // Keep the launch within the user gesture when a current report is already visible.
-  // Only the app launcher URL is passed to DEGIRO. Quantity stays on the device.
-  const trader='https://trader.degiro.nl/';
-  if(navigator.clipboard?.writeText){
-   navigator.clipboard.writeText(String(check.quantity)).then(()=>{
-    feedback.textContent=message+' Anzahl kopiert.';
-   },()=>{feedback.textContent=message+' Anzahl manuell eintragen.';});
+  const cap=buyCapCents(panel.querySelector('[data-buy-cap]').value);
+  if(check.quantity>1000000){
+   feedback.textContent='Die Stückzahl überschreitet den Eingabebereich von Bob Handy.';
+   return true;
   }
-  root.location.href=/Android/i.test(navigator.userAgent||'')?
-   'intent://trader.degiro.nl/#Intent;scheme=https;package=nl.degiro.trader;S.browser_fallback_url='+encodeURIComponent(trader)+';end':trader;
+  const draft=['BOB-BUDGET-PREVIEW/1',latest.isin,'EUR',check.quantity,
+   (latest.limitCents/100).toFixed(2),stamp(latest.askAt),cap];
+  feedback.textContent=latest.isin+' · '+check.note+' Bob Handy öffnet die Ordervorschau.';
+  root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
   return true;
  }
  async function startBudget(openBroker){
