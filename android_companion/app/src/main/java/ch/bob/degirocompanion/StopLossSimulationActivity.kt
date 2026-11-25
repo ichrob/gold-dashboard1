@@ -15,6 +15,13 @@ import android.widget.TextView
  * Does not start an AccessibilityService, DEGIRO app or any order intent.
  */
 class StopLossSimulationActivity : Activity() {
+    private val orderReviewLab by lazy { OrderReviewLab(this) }
+
+    override fun onStop() {
+        orderReviewLab.close()
+        super.onStop()
+    }
+
     private lateinit var status: TextView
     private lateinit var results: TextView
     private lateinit var draftStatus: TextView
@@ -66,6 +73,11 @@ class StopLossSimulationActivity : Activity() {
                     draftStatus.text="Modellvorschlag für Simulation: ${parsed.isin} · ${parsed.quantity} Stück · ${parsed.stopText} EUR. Kein Brokerkurs, keine echte Position bestätigt."
                 }
             }
+        })
+        column.addView(Button(this).apply {
+            isAllCaps=false
+            text="Limit-Auftrag im Trockenlauf prüfen"
+            setOnClickListener { orderReviewLab.open() }
         })
         status=label("Noch kein Simulationstest ausgeführt.")
         column.addView(Button(this).apply {

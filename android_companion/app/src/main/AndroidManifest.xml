@@ -55,6 +55,8 @@
         <activity android:name=".StopLossMockOrderActivity" android:exported="false" />
         <!-- Reuses existing stable ProductReadService, never exported or broker-action capable. -->
         <activity android:name=".DegiroReadOnlyActivity" android:exported="false" />
+        <!-- Offline-only test laboratory; never exports an order screen to other apps. -->
+        <activity android:name=".SyntheticOrderSideActivity" android:exported="false" />
         <activity android:name=".MorningReadTransfer" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

@@ -13,6 +13,16 @@ from collections import OrderedDict
 import cold_metrics as codec
 
 TAG = '_bobColdAnalysisV1'
+
+class CandidateSelectionFailure(RuntimeError):
+    """Fixed phase and exception class only; never SQL, DSN or exception text."""
+
+    def __init__(self, error_type):
+        self.error_type = (error_type if isinstance(error_type, str)
+                           and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,63}', error_type)
+                           else 'Exception')
+        super().__init__('candidate-selection-failed')
+
 _LOCATION = OrderedDict()
 _LOCK = threading.Lock()
 _THREAD = None
@@ -92,7 +102,10 @@ def offload_batch(conn, drive):
     # and CAS invariants, but evaluate at most a few indexed pages per cycle.
     import cold_analysis_candidate_scan as candidate_scan
     previous_cursor = candidate_scan.cursor()
-    rows, next_cursor, scan_meta = candidate_scan.scan(conn, previous_cursor)
+    try:
+        rows, next_cursor, scan_meta = candidate_scan.scan(conn, previous_cursor)
+    except Exception as exc:
+        raise CandidateSelectionFailure(type(exc).__name__) from None
     if not rows:
         candidate_scan.commit_cursor(next_cursor)
         return {'status':('no-eligible-rows' if scan_meta['atEndOfAvailableWindow']
@@ -176,7 +189,11 @@ def start():
                     result=run_once()
                     # Do not run an additional tail-truncating VACUUM on every
                     # cold-analysis cycle. The separate maintenance worker remains.
-            except Exception as exc:result={'status':'deferred','errorType':type(exc).__name__}
+            except CandidateSelectionFailure as exc:
+                result={'status':'deferred','phase':'candidate-selection',
+                        'errorType':exc.error_type}
+            except Exception as exc:
+                result={'status':'deferred','errorType':type(exc).__name__}
             print('BOB_COLD_ANALYSIS '+json.dumps(result,sort_keys=True),flush=True)
             time.sleep(__import__('storage_pressure').delay(result))
     _THREAD=threading.Thread(target=loop,name='bob-cold-analysis',daemon=True);_THREAD.start()

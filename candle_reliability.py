@@ -143,6 +143,42 @@ def init(conn):
         saved_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
 
 
+def _read_ema_prefix(conn, key, rows):
+    # biquote's H1/H4 rolling windows end at 168/180 closed bars. Only look
+    # up an older prefix when restoring a short checkpoint from those feeds.
+    if key not in ('biquote/1h', 'biquote/4h') or not 0 < len(rows) < 200:
+        return rows
+    needed = 200 - len(rows)
+    # The primary key starts with (source_key, open_time). Read one extra
+    # revision to verify uniqueness at the cut-off, without a large scan.
+    import psycopg
+    try:
+        with conn.transaction():
+            records = conn.execute("""SELECT open_time,payload FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time<%s
+                ORDER BY open_time DESC,fingerprint DESC LIMIT %s""",
+                (key, rows[0]['openTime'], needed + 1)).fetchall()
+    except psycopg.Error as exc:
+        print(f'BOB_CANDLE_PREFIX key={key} unavailable={type(exc).__name__}', flush=True)
+        return rows
+
+    prefix = []
+    for i, (clock, bar) in enumerate(records[:needed]):
+        # Stop at an ambiguous correction. Never pick a revision arbitrarily.
+        if i + 1 < len(records) and records[i + 1][0] == clock:
+            break
+        if not isinstance(bar, dict) or bar.get('openTime') != clock:
+            break
+        prefix.append(bar)
+    try:
+        original = validated(key, list(reversed(prefix)))
+    except (TypeError, ValueError, KeyError):
+        return rows
+    if original:
+        print(f'BOB_CANDLE_PREFIX key={key} restored={len(original)}', flush=True)
+    return original + rows
+
+
 def handle(conn,action,payload):
     if action=='read':
         key=payload.get('key')
@@ -151,7 +187,7 @@ def handle(conn,action,payload):
             return {'statistics':row[0] if row else {}}
         if key not in KEYS:raise ValueError('Invalid checkpoint key')
         row=conn.execute('SELECT payload FROM bob_candle_checkpoints WHERE key=%s',(key,)).fetchone()
-        return {'rows':row[0] if row else []}
+        return {'rows':_read_ema_prefix(conn, key, row[0]) if row else []}
     if action!='write':raise ValueError('Invalid checkpoint action')
     key=payload.get('key')
     if key=='statistics':
@@ -322,6 +358,16 @@ def request(action,payload):
     return result
 
 
+def _restored_window(archived, current, limit):
+    """Restore only older original clocks when live observations won the startup race."""
+    if not current or archived[-1]['openTime'] > current[-1]['openTime']:
+        return archived[-limit:]
+    if len(current) >= limit or archived[0]['openTime'] >= current[0]['openTime']:
+        return current[-limit:]
+    prefix = [bar for bar in archived if bar['openTime'] < current[0]['openTime']]
+    return (prefix + current)[-limit:]
+
+
 def restore(server):
     restored=0
     # Restore counts first, then source-separated series. No source timestamps change.
@@ -334,7 +380,8 @@ def restore(server):
         source,tf=key.split('/')
         with _LOCK:
             current=_ROWS.get(key,[])
-            if not current or current[-1]['openTime']<rows[-1]['openTime']:_ROWS[key]=rows
+            rows = _restored_window(rows, current, 2000)
+            _ROWS[key] = rows
         # Active-memory selection still enforces original clocks and source isolation.
         server.retain_technical_history(tf,rows)
         if source=='biquote':
@@ -342,17 +389,15 @@ def restore(server):
             with technical_candles._locks[tf]:
                 saved=technical_candles._cache.get(tf)
                 current=saved[1] if saved else []
-                if not current or current[-1]['openTime']<rows[-1]['openTime']:
-                    # Do not let candle fetch/mark mutate archived rows:
-                    # cycle() can then snapshot immutable list references.
-                    technical_candles._cache[tf]=(0,[dict(row) for row in rows[-1000:]])
+                merged = _restored_window(rows, current, 1000)
+                # Keep the existing poll deadline when restoring an older prefix.
+                last_poll = saved[0] if saved else 0
+                technical_candles._cache[tf] = (last_poll, [dict(row) for row in merged])
         if source=='xaus':
             with server._ema_backfill_lock:
                 current=server._ema_backfill_series.get(tf,[])
-                if not current or current[-1]['openTime']<rows[-1]['openTime']:
-                    # Warmup mutates isOpen; archive snapshots must remain
-                    # independent of source analysis consumers.
-                    server._ema_backfill_series[tf]=[dict(row) for row in rows]
+                merged = _restored_window(rows, current, 2000)
+                server._ema_backfill_series[tf] = [dict(row) for row in merged]
         restored+=1
     with _LOCK:_STORAGE.update(restoredSeries=restored,state='ready')
 

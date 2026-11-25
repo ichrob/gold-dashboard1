@@ -291,6 +291,7 @@ def report(conn,now=None):
         relationElapsedSeconds=relation_elapsed,
         largestTableDeltas=relation_deltas[:12],
         featureAllocation=__import__('feature_storage').report(samples, now),
+        categoryInventory=__import__('storage_category_inventory').report(samples, tables),
         storageForensics=__import__('storage_forensics').report(conn,samples),
         fixedSlotDaily=__import__('storage_daily_compact').report(samples),
         entryExitStorage=__import__('entry_exit_storage').report(conn,samples,now),

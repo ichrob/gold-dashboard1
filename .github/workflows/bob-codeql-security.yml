@@ -5,14 +5,24 @@ on:
   schedule:
     - cron: "17 3 * * 0"
   pull_request:
-    branches: [main]
+    branches: [main, codex/twelve-basic-research-expansion]
     paths:
+      - 'twelve*research*.py'
+      - 'test_twelve*research*.py'
+      - '.github/workflows/bob-gemini-independent-draft.yml'
+      - 'gemini_independent_draft.py'
+      - 'gemini_mobile_developer.py'
+      - 'test_gemini_independent_draft.py'
+      - 'test_gemini_mobile_developer.py'
       # Public AI-review filters decide which code leaves GitHub for external review.
       - 'ai_peer_review.py'
       - 'test_ai_peer_review.py'
       # Archive replay and offline COPY validation require the same safety checks.
       - 'storage_archive_*.py'
       - 'test_storage_archive_*.py'
+      - 'test_diagnostic_reference_postgres.py'
+      - 'metric_growth_scope_probe.py'
+      - 'test_metric_growth_scope_probe.py'
       - "termux_maintenance.py"
       - "bob_termux_runner.py"
       - "test_termux_maintenance.py"

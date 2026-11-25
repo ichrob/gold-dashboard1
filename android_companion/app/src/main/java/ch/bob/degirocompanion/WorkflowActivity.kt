@@ -878,11 +878,23 @@ class WorkflowActivity : Activity() {
     private fun updateRoutineResult() {
         val run = routineRun ?: return
         if (run.pending.isBlank()) return
-        val result = WorkflowResultStore.history(this,"").lastOrNull { it.optString("request") == run.pending } ?: return
+        val result = WorkflowResultStore.history(this,"").lastOrNull { it.optString("request") == run.pending }
+        if (result == null) {
+            val loginPending = WorkflowLoginHandoff.pending(android.os.SystemClock.elapsedRealtime())
+            if (!loginPending && WorkflowService.instance?.awaitingReplayResult(run.pending) != true) {
+                run.pending = ""
+                run.error = "Abschnitt ohne bestätigtes Ergebnis beendet. Routine angehalten."
+                status.text = run.error
+            }
+            return
+        }
         val stage = run.stages.getOrNull(run.index) ?: return
-        val app = savedRecord(stage.key)?.optString("app")
-        if (app == result.optString("app") && WorkflowCenterPolicy.complete(run.pending,result.optString("request"),
-                result.optBoolean("success"),result.optInt("confirmed"),result.optInt("total"))) {
+        val record = savedRecord(stage.key)
+        val app = record?.optString("app")
+        if (record != null && app == result.optString("app") &&
+            WorkflowCenterPolicy.complete(run.pending, result.optString("request"), stage.fingerprint,
+                WorkflowCenterPolicy.fingerprint(record.getString("app"), record.getString("commands")),
+                result.optBoolean("success"), result.optInt("confirmed"), result.optInt("total"))) {
             run.index++; run.pending = ""
             status.text = if (run.index == run.stages.size) "Routine abgeschlossen" else "Abschnitt bestätigt · nächsten Abschnitt in Routinen starten"
         } else {

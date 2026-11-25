@@ -11,6 +11,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
+import repair_flow
 from bob_issue_watchdog import CODES, ISSUE_TITLE, issue_title
 
 REPOSITORY_URL = "https://github.com/ichrob/gold-dashboard1"
@@ -111,7 +112,6 @@ def from_issues(rows, *, now=None):
     """Whitelist descriptions, titles and links; reject PRs and unrelated issues."""
     if not isinstance(rows, list):
         raise ValueError("GitHub issues missing")
-    import repair_flow
     now = now or datetime.now(timezone.utc)
     allowed = {issue_title(code): (code, CODES[code]) for code in CODES}
     # Migration compatibility: one old combined issue, if still open.
@@ -466,6 +466,24 @@ PANEL = r'''<section id="bobProblemPanel" class="card" style="margin:12px 0">
    'waiting-for-evidence':'Originalnachweis fehlt weiterhin',
    'waiting-for-review':'Änderung wartet auf Freigabeprüfung'
  };
+ const flowPattern=new RegExp(__BOB_FLOW_PATTERN__,'m');
+ function browserRepairFlow(tail,createdAt,now){
+  const prefix=__BOB_FLOW_PREFIX__;
+  const first=tail.indexOf(prefix);
+  if(first<0||first!==tail.lastIndexOf(prefix))return null;
+  const match=flowPattern.exec(tail);
+  if(!match)return null;
+  const [,owner,acceptedAt,progressAt,nextCheckAt,phase]=match;
+  function clock(stamp){
+   const value=Date.parse(stamp);
+   if(typeof stamp!=='string'||!Number.isFinite(value)||stamp.startsWith('0000')||
+      new Date(value).toISOString().replace('.000Z','Z')!==stamp)return NaN;
+   return value;
+  }
+  const accepted=clock(acceptedAt),progress=clock(progressAt),due=clock(nextCheckAt);
+  if(!(accepted<=progress&&progress<=now&&progress<=due)||accepted<clock(createdAt))return null;
+  return {owner,acceptedAt,progressAt,nextCheckAt,phase};
+ }
  async function publicIndex(){
   // Browser fallback is intentionally rare: Render's shared egress IP can
   // hit GitHub's unauthenticated quota despite healthy Bob services.
@@ -498,17 +516,20 @@ PANEL = r'''<section id="bobProblemPanel" class="card" style="margin:12px 0">
    seen.add(code);
    const stamp=x=>typeof x==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(x)?x:null;
    const markerBody=typeof issue.body==='string'?issue.body.slice(-8000):'';
+   const trusted=['ichrob','github-actions[bot]'].includes(issue.user?.login);
    let kiStatus='new';
-   if(['ichrob','github-actions[bot]'].includes(issue.user?.login)&&markerBody){
+   if(trusted&&markerBody){
      const matches=[...markerBody.matchAll(/^<!-- BOB_KI_STATUS:(in-progress|testing|waiting-for-evidence|waiting-for-review|needs-user) -->$/gm)];
      if(matches.length)kiStatus=matches[matches.length-1][1];
    }
    let review=null;
-   if(['ichrob','github-actions[bot]'].includes(issue.user?.login)&&markerBody){
+   if(trusted&&markerBody){
      const matches=[...markerBody.matchAll(/^<!-- BOB_KI_REVIEW:pr=([1-9][0-9]{0,7});sha=([a-f0-9]{40});phase=(proposed|ci-tested|deployed-unverified) -->$/gm)];
      if(matches.length){const m=matches[matches.length-1];review={pr:Number(m[1]),commit:m[2],phase:m[3]};}
    }
+   const repairFlow=trusted?browserRepairFlow(markerBody,stamp(issue.created_at),now):null;
    problems.push({number:issue.number,code,message,kiStatus,kiStatusLabel:kiStatusLabels[kiStatus],
+      ...(repairFlow?{repairFlow}:{}),
       caseId:'BOB-'+issue.number+'-'+code,review,
       createdAt:stamp(issue.created_at),updatedAt:stamp(issue.updated_at),
       url:'https://github.com/ichrob/gold-dashboard1/issues/'+issue.number});
@@ -629,6 +650,8 @@ PANEL = r'''<section id="bobProblemPanel" class="card" style="margin:12px 0">
 # Keep server and browser fallback categories identical as new monitors are added.
 PANEL = PANEL.replace("__BOB_PUBLIC_CODES__", json.dumps(CODES, ensure_ascii=True))
 
+PANEL = PANEL.replace("__BOB_FLOW_PATTERN__", json.dumps(repair_flow.MARKER.pattern.removeprefix("(?m)")))
+PANEL = PANEL.replace("__BOB_FLOW_PREFIX__", json.dumps(repair_flow.PREFIX))
 PANEL = PANEL.replace("__BOB_MANUAL_LABELS__", json.dumps(MANUAL_LABELS, ensure_ascii=True))
 
 # Keep reliability metrics inside the existing Problems navigation section.

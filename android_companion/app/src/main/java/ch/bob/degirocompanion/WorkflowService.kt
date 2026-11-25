@@ -251,6 +251,8 @@ class WorkflowService : AccessibilityService() {
         }.getOrElse { observationChain = null; finish("App konnte nicht geöffnet werden"); false }
     }
 
+    internal fun awaitingReplayResult(request: String) = automatic && displayRequest == request
+
     internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = ""): Boolean {
         val text = WorkflowAiPolicy.commands(steps)
         if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false

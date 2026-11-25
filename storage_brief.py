@@ -96,7 +96,7 @@ _ARCHIVE_PHASES = frozenset((
     "download", "remote-restore", "receipt-upload",
 ))
 _ARCHIVE_ATTEMPT_STATES = frozenset((
-    "verified", "failed", "running", "already-attempted-today",
+    "verified", "failed", "running", "already-attempted-today", "claim-without-final-receipt",
     "blocked", "ready", "disabled",
 ))
 _ARCHIVE_ERROR_TYPES = frozenset((
@@ -223,6 +223,9 @@ def project(storage):
         from feature_storage import project as feature_allocation
         result["featureAllocation"] = feature_allocation(
             storage["featureAllocation"], storage.get("observedAt"))
+    if type(storage.get("categoryInventory")) is dict:
+        from storage_category_inventory import project as category_inventory
+        result["categoryInventory"] = category_inventory(storage["categoryInventory"])
     # Catalog observations already gathered by storage_budget.report; no
     # additional queries, no source data, no deletion/repack permission.
     result["largestTables"] = _relation_rows(

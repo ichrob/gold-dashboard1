@@ -12,7 +12,6 @@ import math
 import tempfile
 import hashlib
 import ocr_workload_priority
-import android_list
 
 _state = {"state": "not-started", "checkedAt": None, "error": None}
 _state_lock = threading.Lock()
@@ -386,8 +385,10 @@ def _process(payload,at,*,progress=None,save_progress=None):
     # Only a real fourth photo that is byte-identical to the preceding
     # cropped Gold footer may be accepted without additional evidentiary
     # weight. Original encrypted-batch payload remains untouched.
+    import android_list
     repeated_footer=android_list.non_evidentiary_footer_indices(payload['images'])
     prepared=[None]*len(payload['images'])
+    remote_sources=[False]*len(payload['images'])
     saved={} if not isinstance(progress,dict) or len(json.dumps(progress))>120000 else dict(progress)
     if any('appText' in image or 'localOcr' in image for image in payload['images']):
         # Prefer paired on-device reading over heavyweight server native OCR.
@@ -446,19 +447,32 @@ def _process(payload,at,*,progress=None,save_progress=None):
         key=image_work_key(image,enhanced)
         candidate=saved.get(str(index))
         cached=None
-        if isinstance(candidate,dict) and set(candidate)=={'key','passes'} and candidate['key']==key:
+        if (isinstance(candidate,dict) and set(candidate) in ({'key','passes'},{'key','passes','source'})
+                and candidate['key']==key and candidate.get('source','native') in ('native','remote')):
             cached=sanitize_native_passes(candidate['passes'])
         if cached is not None:
             images.append(cached)
+            remote_sources[index]=candidate.get('source')=='remote'
             continue
         try:
             child=evaluator_runtime.run([sys.executable,__file__,'--ocr']+
                 (['--enhanced'] if enhanced else []),priority=2,runner=guarded_ocr_run,
                 input=json.dumps([image]),text=True,capture_output=True,timeout=35,check=True,env=env,close_fds=True)
+            if len(child.stdout)>100000:raise ValueError('OCR output limit')
+            recognized=json.loads(child.stdout)
+        except (OcrMemoryDeferred,MemoryError):
+            # Preserve the exact legacy error/retry behavior while disabled.
+            # Remote offload can only run after explicit private configuration.
+            from remote_ocr_fallback import configured as remote_configured, recognize as remote_recognize
+            if not remote_configured():raise
+            try:recognized=remote_recognize(image,enhanced)
+            except Exception:
+                raise OcrMemoryDeferred('Remote OCR unavailable after local memory failure') from None
+            if recognized is None:
+                raise OcrMemoryDeferred('Remote OCR disabled after local memory failure') from None
+            remote_sources[index]=True
         except subprocess.CalledProcessError as exc:
             raise OcrChildError('Isolated image recognition failed') from exc
-        if len(child.stdout)>100000:raise ValueError('OCR output limit')
-        recognized=json.loads(child.stdout)
         if not isinstance(recognized,list) or len(recognized)!=1:raise ValueError('OCR image output')
         # Keep the original output for this invocation's existing final parser;
         # checkpoint only the whitelisted, genuinely repeated product rows.
@@ -466,7 +480,9 @@ def _process(payload,at,*,progress=None,save_progress=None):
         if save_progress is not None:
             clean=sanitize_native_passes(recognized[0])
             if clean is not None:
-                saved[str(index)]={'key':key,'passes':clean}
+                checkpoint={'key':key,'passes':clean}
+                if remote_sources[index]:checkpoint['source']='remote'
+                saved[str(index)]=checkpoint
                 if len(saved)<=4 and len(json.dumps(saved))<=120000:save_progress(saved)
     app_sources=[p is not None and 'appText' in item
                  for p,item in zip(prepared,payload['images'])]
@@ -474,7 +490,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
                    for p,item in zip(prepared,payload['images'])]
     complemented=set()
     def node_parse(mode=None):
-        data={'images':images,'appSources':app_sources,'localSources':local_sources}
+        data={'images':images,'appSources':app_sources,'localSources':local_sources,'remoteSources':remote_sources}
         if mode:data['mode']=mode
         else:
             data['at']=at
@@ -683,6 +699,7 @@ def issuer_list_exclusions(conn, captured_at):
     from datetime import datetime
     from public_product_terms import TERMINAL
     import degiro_product_audit
+    import android_list
     audit=degiro_product_audit.read(conn)
     exclusions={}
     day=datetime.fromisoformat(captured_at.replace('Z','+00:00')).date().isoformat()

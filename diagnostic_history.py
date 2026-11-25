@@ -260,12 +260,11 @@ def _bounded_cap_count(conn):
 
 
 def prune(conn, archive_cutoff=None):
-    # Optional cutoff is used ONLY by a separate, verified-Drive-backed
-    # retention catch-up. The existing 7-day/60k normal prune is unchanged.
+    # Both scheduled callers supply coverage from the same restored archive.
     if archive_cutoff is not None and (
-            not isinstance(archive_cutoff, datetime) or
-            archive_cutoff.tzinfo is None or
-            archive_cutoff > datetime.now(timezone.utc)):
+            not isinstance(archive_cutoff, __import__('diagnostic_archived_catchup').JournalCoverage) or
+            archive_cutoff.before.tzinfo is None or
+            archive_cutoff.before > datetime.now(timezone.utc)):
         raise ValueError("Invalid archive cutoff")
     # Scanner and push-service share the same journal but run in separate
     # processes, so the in-process mutex above cannot serialize deploy-time
@@ -286,12 +285,13 @@ def prune(conn, archive_cutoff=None):
                  WHERE recorded_at < now()-interval '7 days'
                  ORDER BY recorded_at LIMIT 500 FOR UPDATE SKIP LOCKED)""")
         else:
-            old=conn.execute("""DELETE FROM bob_diagnostic_history WHERE id IN
+            old=conn.execute("""DELETE FROM bob_diagnostic_history AS victim WHERE id IN
                 (SELECT id FROM bob_diagnostic_history
                  WHERE recorded_at < now()-interval '7 days'
                    AND recorded_at < %s
-                 ORDER BY recorded_at LIMIT 500 FOR UPDATE SKIP LOCKED)""",
-                 (archive_cutoff,))
+                 ORDER BY recorded_at LIMIT 500 FOR UPDATE SKIP LOCKED)
+                 AND encode(sha256(record_send(victim)),'hex') = ANY(%s::text[])""",
+                 (archive_cutoff.before, list(archive_cutoff.row_hashes)))
     except Exception as exc:
         raise _PruneStageError('age-delete', exc) from exc
     age_removed=getattr(old,'rowcount',0)
@@ -325,12 +325,13 @@ def prune(conn, archive_cutoff=None):
                         ORDER BY recorded_at ASC LIMIT %s))''',
                     (cap_batch,))
             else:
-                capped=conn.execute('''DELETE FROM bob_diagnostic_history
+                capped=conn.execute('''DELETE FROM bob_diagnostic_history AS victim
                     WHERE ctid = ANY(ARRAY(
                         SELECT ctid FROM bob_diagnostic_history
                         WHERE recorded_at < %s
-                        ORDER BY recorded_at ASC LIMIT %s))''',
-                    (archive_cutoff,cap_batch))
+                        ORDER BY recorded_at ASC LIMIT %s))
+                    AND encode(sha256(record_send(victim)),'hex') = ANY(%s::text[])''',
+                    (archive_cutoff.before,cap_batch,list(archive_cutoff.row_hashes)))
         except Exception as exc:
             raise _PruneStageError('cap-delete', exc) from exc
     counts=(age_removed,getattr(capped,'rowcount',0))
