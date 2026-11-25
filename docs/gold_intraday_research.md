@@ -66,3 +66,28 @@ minute input may be too short for these minimums. Prospective persistence,
 multiple-testing-aware inference, matched controls, marked drawdown and
 observed-product validation are still open. Synthetic regression tests were
 added; CI must be checked on the final head before publication.
+
+## Product research extension
+`gold_product_research.proxy_grid` compares the seven predeclared idealized
+leverages 5/10/15/20/30/40/50 using identical full-loss capital budgets, including
+assumed round-trip costs. The research defaults are 1,000 account-currency
+units and 1% full-loss budget, not a live sizing recommendation. It uses
+minute OHLC and a synthetic barrier at entry +/- entry/leverage; any touch
+has zero recovery under this model. It never assigns real ISINs to proxies.
+`quote_replay` accepts a fixed externally verified product barrier and
+point-in-time bid/ask and FX bid/ask at every minute boundary. Entry uses ask,
+exit uses bid; whole-unit paper size and explicitly supplied fees are included.
+It rejects gaps, changes in terms or sources, stale/misaligned FX and missing
+metadata. Any detected reference barrier touch leaves actual settlement
+unknown and reports a separate zero-recovery stress value. Real issuers may
+observe different underlying quotes or hours, and a product can stop quoting
+after a KO; missing quote coverage is unknown, not a profitable outcome.
+Even a complete replay has no verified fill, liquidity, or complete barrier
+monitoring. Product-net validation remains false. The adapter must establish
+the exact product terms, observation venue and times, lifecycle, financing,
+currency conversions, fee schedule, and availability before product-level
+results can be considered evidence. Constant terms are assumed within each
+short research window. No market order, real product selection or live risk
+policy is changed. Six additional synthetic test methods cover the model and
+fail-closed data checks. Integration with strategy entry/exit windows, observed
+product data, paired sample coverage and dashboard are still required.
