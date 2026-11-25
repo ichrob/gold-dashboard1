@@ -1160,6 +1160,32 @@ def _daily_risk_totals(study):
     return rows
 
 
+def _rollup_daily_risk(previous, rows):
+    """Constant-size aggregate of older observed days, not original records."""
+    out=copy.deepcopy(previous) if isinstance(previous,dict) else dict(
+        observedDays=0,firstDay=None,lastDay=None,checks=0,gapsOver90s=0,arms={})
+    for row in rows:
+        day=row["day"]
+        if out["lastDay"] is not None and day<=out["lastDay"]:
+            raise ValueError("repeated or out-of-order risk observation day")
+        out["firstDay"]=out["firstDay"] or day
+        out["lastDay"]=day
+        out["observedDays"]+=1
+        out["checks"]+=row["checks"]
+        out["gapsOver90s"]+=row["gapsOver90s"]
+        for name in RISK_STUDY_CAPS:
+            values=row["arms"][name]
+            arm=out["arms"].setdefault(name,dict(positiveNetDays=0,
+                negativeNetDays=0,zeroNetDays=0))
+            for key,value in values.items():
+                arm[key]=round(arm.get(key,0)+value,4)
+            net=values["netEur"]
+            arm["positiveNetDays"]+=int(net>0)
+            arm["negativeNetDays"]+=int(net<0)
+            arm["zeroNetDays"]+=int(net==0)
+    return out
+
+
 def _advance_daily_risk(previous,current,now):
     """Observation-day deltas; bounded retention, no retrospective replay."""
     old=previous.get("dailyEvidence")
@@ -1170,7 +1196,12 @@ def _advance_daily_risk(previous,current,now):
     today=out["current"]
     if not today or today["day"]!=day:
         if today:
-            out["recent"]=(out["recent"]+[today])[-RISK_DAILY_RETAINED:]
+            history=out["recent"]+[today]
+            expired=history[:-RISK_DAILY_RETAINED]
+            if expired:
+                out["olderObservedRollup"]=_rollup_daily_risk(
+                    out.get("olderObservedRollup"),expired)
+            out["recent"]=history[-RISK_DAILY_RETAINED:]
         baseline=_daily_risk_totals(previous)
         today=dict(day=day,firstObservedAt=now,lastObservedAt=now,
             checks=0,gapsOver90s=0,baseline=baseline,arms={})
@@ -1200,7 +1231,11 @@ def _daily_risk_report(daily):
             return None
         return {k:copy.deepcopy(v) for k,v in row.items() if k!="baseline"}
     return dict(base,status="observed",current=project(daily["current"]),
-        recent=[project(row) for row in daily["recent"]])
+        recent=[project(row) for row in daily["recent"]],
+        olderObservedRollup=copy.deepcopy(daily.get("olderObservedRollup")),
+        previousObservedDayTotals=_rollup_daily_risk(
+            daily.get("olderObservedRollup"),daily["recent"]),
+        olderMissingDaysReconstructed=False,originalDeletionAuthorized=False)
 
 
 def _advance_risk_study(previous, bundle, market, now):

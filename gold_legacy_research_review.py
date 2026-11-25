@@ -86,6 +86,7 @@ def risk_study_projection(independent):
     risk=independent.get("riskBudgetStudy") or {}
     sizing=risk.get("positionSizing") or {}
     daily=risk.get("dailyEvidence") or {}
+    cost=risk.get("costImprovement") or {}
     def status(v):
         value=v.get("status")
         return value if value in ("collecting","descriptive-review-required",
@@ -119,10 +120,26 @@ def risk_study_projection(independent):
             if isinstance(a,dict):
                 day["arms"].append(dict(arm=name,**{k:_number(a.get(k)) for k in
                     ("closed","unknown","netEur","assumedCostsEur","capBlocked")}))
+    previous=daily.get("previousObservedDayTotals")
+    previous_summary=None
+    if isinstance(previous,dict):
+        previous_summary=dict(observedDays=_number(previous.get("observedDays")),
+            gapsOver90s=_number(previous.get("gapsOver90s")),arms=[])
+        for name in ("control3","extended5","researchOnly"):
+            a=(previous.get("arms") or {}).get(name)
+            if isinstance(a,dict):
+                previous_summary["arms"].append(dict(arm=name,**{k:_number(a.get(k))
+                    for k in ("closed","netEur","unknown","assumedCostsEur",
+                              "positiveNetDays","negativeNetDays","zeroNetDays")}))
+    cost_summary=dict(status=status(cost),**{k:_number(cost.get(k)) for k in
+        ("closed","unknown","baselineNetEur","entryFilterNetEur",
+         "profitProtectionNetEur","combinedNetEur","filteredClosed",
+         "filteredWins","filteredLosses","improvedProtection","worsenedProtection")})
     return dict(status=status(risk),checkedAt=_number(risk.get("checkedAt")),
         arms=risk_rows,positionSizing=dict(status=status(sizing),
             pairedClosed=_number(sizing.get("pairedClosed")),unknown=_number(sizing.get("unknown")),
-            arms=size_rows),daily=dict(status=status(daily),current=day),
+            arms=size_rows),daily=dict(status=status(daily),current=day,
+                previousObservedDayTotals=previous_summary),costImprovement=cost_summary,
         modelOnly=True,realOrders=False,productNetVerified=False,
         continuousFundedAccount=False,strategyWinnerConfirmed=False)
 

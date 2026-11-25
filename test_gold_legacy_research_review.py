@@ -112,6 +112,36 @@ class ReviewTest(unittest.TestCase):
             self.assertIn(label,page)
         self.assertIn("keine automatische Strategiefreigabe",page)
 
+    def test_research_center_cost_comparison_and_durable_day_totals(self):
+        import gold_research_page
+        p=review.risk_study_projection({"riskBudgetStudy":{"status":"collecting",
+            "costImprovement":{"status":"collecting","closed":3,"unknown":0,
+                "baselineNetEur":-12.5,"entryFilterNetEur":0,
+                "profitProtectionNetEur":-5,"combinedNetEur":0},
+            "dailyEvidence":{"status":"observed","previousObservedDayTotals":{
+                "observedDays":9,"gapsOver90s":1,
+                "arms":{"researchOnly":{"closed":12,"netEur":-59.28}}}}}})
+        self.assertEqual(p["costImprovement"]["closed"],3)
+        self.assertEqual(p["daily"]["previousObservedDayTotals"]["observedDays"],9)
+        page=gold_research_page.render({"enabled":False,"legacyReview":{
+            "rows":[],"riskStudy":p}}).decode()
+        for label in ("Kostenbereinigter Einstieg und Gewinnsicherung",
+                      "Vergleichbare Abschlüsse: 3","-12,50 €",
+                      "Dauerhafte Zusammenfassung früherer Beobachtungstage",
+                      "Erfasste Tage: 9","-59,28 €"):
+            self.assertIn(label,page)
+        self.assertIn("keine vollständige Historie oder Löschfreigabe",page)
+
+    def test_cost_comparison_without_closures_not_shown_as_success(self):
+        import gold_research_page
+        p=review.risk_study_projection({"riskBudgetStudy":{
+            "status":"collecting","costImprovement":{
+                "status":"awaiting-first-eligible-entry","closed":0}}})
+        page=gold_research_page.risk_section(p)
+        self.assertIn("Noch keine vergleichbaren Abschlüsse",page)
+        self.assertNotIn("Kostenfilter</td>",page)
+        self.assertIsNone(p["costImprovement"]["baselineNetEur"])
+
 
 if __name__=="__main__":
     unittest.main()

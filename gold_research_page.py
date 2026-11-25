@@ -84,6 +84,32 @@ def risk_section(risk):
                        "</td><td>"+euro(row.get("netEur"))+"</td></tr>")
         out.append("</tbody></table><p>Beobachtungslücken: "+count(daily.get("gapsOver90s"))+
                    " · Keine vollständige Tagesabdeckung zugesichert.</p>")
+    cost=risk.get("costImprovement") or {}
+    out.append("<h4>Kostenbereinigter Einstieg und Gewinnsicherung</h4>")
+    closed=cost.get("closed")
+    if type(closed) is int and closed>0:
+        out.append("<p>Vergleichbare Abschlüsse: "+count(closed)+
+                   " · Ungeklärt: "+count(cost.get("unknown"))+"</p>")
+        out.append("<table><thead><tr><th>Vergleich auf identischen Kursverläufen</th><th>Netto*</th></tr></thead><tbody>")
+        for key,label in (("baselineNetEur","Kontrolle"),("entryFilterNetEur","Kostenfilter"),
+                          ("profitProtectionNetEur","Gewinnsicherung"),("combinedNetEur","Kombiniert")):
+            out.append("<tr><td>"+esc(label)+"</td><td>"+euro(cost.get(key))+"</td></tr>")
+        out.append("</tbody></table><p>Ein ausgelassener Einstieg ist kein Gewinn. Vergleich ohne Ersatztrades.</p>")
+    elif cost.get("status") in ("awaiting-first-eligible-entry","collecting"):
+        out.append("<p>Noch keine vergleichbaren Abschlüsse der Kostenoptimierung.</p>")
+    else:
+        out.append("<p>Kostenvergleich derzeit nicht verfügbar.</p>")
+    previous=(risk.get("daily") or {}).get("previousObservedDayTotals")
+    if isinstance(previous,dict) and (previous.get("observedDays") or 0)>0:
+        out.append("<h4>Dauerhafte Zusammenfassung früherer Beobachtungstage</h4><p>Erfasste Tage: "+
+                   count(previous.get("observedDays"))+" · Beobachtungslücken: "+
+                   count(previous.get("gapsOver90s"))+"</p>")
+        out.append("<table><thead><tr><th>Variante</th><th>Abschlüsse</th><th>Netto*</th></tr></thead><tbody>")
+        for row in previous.get("arms",[])[:3]:
+            out.append("<tr><td>"+esc(names.get(row.get("arm"),"Unbekannt"))+
+                       "</td><td>"+count(row.get("closed"))+"</td><td>"+
+                       euro(row.get("netEur"))+"</td></tr>")
+        out.append("</tbody></table><p>Kompakte Summen, keine vollständige Historie oder Löschfreigabe.</p>")
     out.append("<p>* Modellwerte nach angenommenen Kosten; keine automatische Strategiefreigabe.</p>")
     return "".join(out)
 
