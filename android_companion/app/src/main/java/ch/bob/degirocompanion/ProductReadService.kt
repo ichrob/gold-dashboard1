@@ -38,6 +38,11 @@ class ProductReadService : AccessibilityService() {
     private var localResearchWaitTicket = ""
     private var localResearchOwnerLoginWaiting = false
     private var localResearchLoginTicket = ""
+    private var localResearchPendingTicket = ""
+    private var opticalFocusAttempts = 0
+    private var opticalFocusSent = false
+    private var researchBrokerWindow = -1
+    private var researchWindowTicket = ""
     private var localResearchGoldRebuilding = false
     // Passive grace after the already authorized research handoff; never
     // enables a search action, new session or broker UI interaction.
@@ -45,6 +50,7 @@ class ProductReadService : AccessibilityService() {
     private var localResearchHandoffTicket = ""
     private var localResearchScreenLease: PowerManager.WakeLock? = null
     private fun clearLocalResearchWait() {
+        localResearchPendingTicket = ""
         localResearchAwaitingDegiro = false
         localResearchWaitTicket = ""
         localResearchOwnerLoginWaiting = false
@@ -146,6 +152,11 @@ class ProductReadService : AccessibilityService() {
     private val pageReader = ProductPageReader()
     private var batchReadWindow: Int? = null
     private var batchResultOpened = false
+    private var resultWindow = -1
+    private var resultIsin = ""
+    private fun openedResearchResult(window:Int) = MorningReadRun.researchOnlyActive() &&
+        batchResultOpened && resultWindow==window && resultIsin==MorningReadRun.target
+    private fun canSeekSymbol(window:Int) = MorningReadRun.importedListRun() || openedResearchResult(window)
     private val productReturnTransition = ProductReturnTransition()
     private val remoteSearchProgress = SearchClickProgress()
     private val remoteGestureBudget = RemoteGestureBudget()
@@ -361,6 +372,7 @@ class ProductReadService : AccessibilityService() {
                     detailRefresh.batch,detailRefresh.entries.associate { it.isin to it.missingFields },detailRefresh.listAt)
                 else if(searchQuery != null) GoldSearchRun.startSearch(searchQuery)
                 else if(freshGold || !MorningReadRun.resumeRecent(this)) GoldSearchRun.start()
+                detailRefresh?.formDraft?.let { StopLossPrefillSession.bindRead(it) }
                 startBoundedGoldOrProductRead()
             }
             PhoneDiagnostics.queue(this)
@@ -433,6 +445,11 @@ class ProductReadService : AccessibilityService() {
             check(PhoneRemote.active())
             // The OCR receipt released its own dim-screen lease; carry it
             // into the read-only research phase before Android sleeps.
+            opticalFocusAttempts = 0
+            opticalFocusSent = false
+            researchBrokerWindow = -1
+            researchWindowTicket = ticket
+            localResearchPendingTicket = ticket
             keepLocalResearchScreen(ticket)
             continueLocalGoldResearch(local.toList(),ticket,0,
                 SystemClock.elapsedRealtime())
@@ -458,6 +475,8 @@ class ProductReadService : AccessibilityService() {
             GoldSearchRun.start()
             startBoundedGoldOrProductRead()
         }
+        StopLossPrefillSession.onReport={PhoneDiagnostics.recordFormTest(this,it)}
+        StopLossPrefillSession.onArmed={handler.post { queueStopLossPrefill(550) }}
         DegiroReadOnlySession.onStart={handler.post {queueDegiroReadOnly(450)}}
         PhoneRemote.onStop={ code ->
             clearLocalResearchWait()
@@ -637,7 +656,382 @@ class ProductReadService : AccessibilityService() {
         }
     }
     // Only package/type metadata is used. Never read or retain event text.
+    private var stopLossPrefillQueued = false
+    // After a single preview request observe the resulting screen without issuing any further action.
+    private var previewAttempt: StopLossPrefillDraft? = null
+    private var previewDeadline = 0L
+    private var previewFocusChecked: StopLossPrefillDraft? = null
+    private val stopLossPrefillTick = object : Runnable {
+        override fun run() {
+            stopLossPrefillQueued=false
+            val now=SystemClock.elapsedRealtime()
+            val draft=StopLossPrefillSession.current(now) ?: return
+            if((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked ||
+                (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isDeviceLocked ||
+                !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) {
+                StopLossPrefillSession.finish("SCREEN_LOCKED"); return
+            }
+            if(DegiroReadOnlySession.active(now) || BobTradeDimMode.running || PhoneRemote.active() || PinReadinessProbe.running || MorningReadRun.running ||
+                GoldSearchRun.running || ProductReadRequest.active(now)) {
+                StopLossPrefillSession.finish("PARALLELER_AUFTRAG"); return
+            }
+            val root=rootInActiveWindow ?: run {
+                if(StopLossPrefillSession.waitingForBrokerLaunch(now) || StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(450)
+                else StopLossPrefillSession.finish("FENSTER_FEHLT")
+                return
+            }
+            try {
+                if(root.packageName?.toString()!=ProductScreenEvidence.PACKAGE) {
+                    if(StopLossPrefillSession.waitingForBrokerLaunch(now)) queueStopLossPrefill(450)
+                    else StopLossPrefillSession.finish("APP_WECHSEL")
+                    return
+                }
+                val tree=WorkflowTree.read(root,{ it.childCount },{ node,index -> node.getChild(index) })
+                if(!tree.complete) {
+                    StopLossPrefillSession.checkpoint("TREE_"+tree.error)
+                    if(StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(350)
+                    else StopLossPrefillSession.finish("ANSICHT_UNVOLLSTAENDIG")
+                    return
+                }
+                val refs=tree.nodes.filter {
+                    it.isVisibleToUser && it.packageName?.toString()==ProductScreenEvidence.PACKAGE
+                }
+                if(refs.size<4 && StopLossPrefillSession.waitingForForm(now)) {
+                    StopLossPrefillSession.checkpoint("TREE_LOADING")
+                    queueStopLossPrefill(350)
+                    return
+                }
+                if(refs.size !in 4..1200 || refs.any {
+                    it.isPassword || (android.os.Build.VERSION.SDK_INT>=34 && it.isAccessibilityDataSensitive)
+                }) { StopLossPrefillSession.finish("ANSICHT_GESCHUETZT"); return }
+                if(previewAttempt===draft) {
+                    val confirmation=refs.none { it.isEditable } && OrderSummaryEvidence.visible(
+                        refs.flatMap { listOf(it.text,it.contentDescription) }
+                    )
+                    if(confirmation || now>=previewDeadline) {
+                        if(!confirmation) {
+                            val originalButton=refs.any { node ->
+                                !node.isEditable && listOf(node.text,node.contentDescription).any {
+                                    it?.toString()?.trim()?.equals("Order platzieren",ignoreCase=true)==true
+                                }
+                            }
+                            StopLossPrefillSession.checkpoint(when {
+                                originalButton && refs.any { it.isEditable && it.isFocused } ->
+                                    "PREVIEW_FORM_STILL_FOCUSED"
+                                originalButton -> "PREVIEW_BUTTON_STILL_VISIBLE"
+                                else -> "PREVIEW_SCREEN_UNCLASSIFIED"
+                            })
+                        }
+                        StopLossPrefillSession.finish(if(confirmation) "VORSCHAU_SICHTBAR" else "VORSCHAU_NICHT_ERREICHT")
+                        previewAttempt=null
+                        Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
+                    } else queueStopLossPrefill(300)
+                    return
+                }
+                val frame=StopLossPrefillPolicy.Frame(ProductScreenEvidence.PACKAGE,refs.map { node ->
+                    val rect=android.graphics.Rect();node.getBoundsInScreen(rect)
+                    val label=node.text?.toString()?.takeIf { it.isNotBlank() }
+                        ?:node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+                        ?:node.hintText?.toString().orEmpty()
+                    // Broker tabs sometimes mark their clickable parent selected.
+                    val selected=node.isSelected || node.isChecked ||
+                        (node.parent?.let { it.isSelected || it.isChecked } == true)
+                    StopLossPrefillPolicy.Node(
+                        label=label.take(200),clickable=node.isEnabled && (node.isClickable ||
+                            (StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.OPEN_FORM &&
+                                (label.equals("KAUF",true) || label.equals("VERKAUF",true)) &&
+                                StopLossPrefillExecutor.hasSideParent(node))),
+                        editable=node.isEditable && node.isEnabled,selected=selected,
+                        password=node.isPassword,input=if(node.isEditable && !node.isShowingHintText)
+                            node.text?.toString().orEmpty() else "",
+                        left=rect.left,top=rect.top,right=rect.right,bottom=rect.bottom
+                    )
+                })
+                val stage=StopLossPrefillSession.stage
+                val preliminary=StopLossPrefillPolicy.decide(stage,frame,draft)
+                val proof=buyColourProof
+                buyColourProof=null
+                val checkingBuyForm=draft.buyLimit && (stage==StopLossPrefillPolicy.Stage.VERIFY_FORM ||
+                    preliminary.code=="KAUF_NICHT_BESTAETIGT")
+                val tabs=if(checkingBuyForm) buyFormTabs(frame) else null
+                val proven=proof!=null && proof.draft===draft && proof.stage==stage &&
+                    proof.window==root.windowId && proof.tabs==tabs && now-proof.at in 0..750
+                if(proof!=null && !proven) StopLossPrefillSession.checkpoint("PROOF_STALE_OR_CHANGED")
+                if(tabs!=null && android.os.Build.VERSION.SDK_INT<34) StopLossPrefillSession.checkpoint("IMAGE_API_UNAVAILABLE")
+                val decision=if(proven) StopLossPrefillPolicy.decide(stage,frame.copy(visualBuy=true),draft)
+                    else preliminary
+                if(decision.code=="KAUF_NICHT_BESTAETIGT" && tabs!=null &&
+                    android.os.Build.VERSION.SDK_INT>=34 && !proven) {
+                    if(!buyColourPending) readBuyFormColour(root,tabs,draft,stage)
+                    return
+                }
+                when(decision.kind) {
+                    StopLossPrefillPolicy.Kind.BLOCK -> {
+                        if(StopLossPrefillSession.waitingForForm(now) &&
+                            decision.code in setOf("KAUF_NICHT_BESTAETIGT","VERKAUF_NICHT_BESTAETIGT",
+                                "ORDERMASKE_NICHT_ERKANNT","VERKAUFSFORM_NICHT_ERKANNT"))
+                            queueStopLossPrefill(350)
+                        else StopLossPrefillSession.finish(decision.code)
+                    }
+                    StopLossPrefillPolicy.Kind.DONE -> {
+                        if(draft.preview && stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY) {
+                            if(keyboardVisible()) {
+                                if(StopLossPrefillSession.previewKeyboardDismissed) {
+                                    StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                    return
+                                }
+                                StopLossPrefillSession.markPreviewKeyboardDismissed()
+                                if(performGlobalAction(GLOBAL_ACTION_BACK)) queueStopLossPrefill(750)
+                                else StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                return
+                            }
+                            // Leave the verified numeric editor before activating the WebView button.
+                            // Re-read price, side and quantity on the next tick after the blur event.
+                            if(previewFocusChecked!==draft) {
+                                previewFocusChecked=draft
+                                val editor=refs.singleOrNull { it.isEditable && it.isFocused && it.isEnabled }
+                                if(editor!=null && editor.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)) {
+                                    queueStopLossPrefill(400)
+                                    return
+                                }
+                            }
+                            val button=refs.singleOrNull { node ->
+                                node.isVisibleToUser && node.isEnabled && node.isClickable &&
+                                    node.text?.toString()?.trim()=="Order platzieren"
+                            }
+                            val foreground=rootInActiveWindow
+                            val same=foreground?.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+                                foreground.windowId==root.windowId
+                            foreground?.recycle()
+                            previewAttempt=draft
+                            previewDeadline=now+6000L
+                            if(same && button!=null && tapVerifiedFormControl(root,button,frame,draft,preview=true)) {
+                                StopLossPrefillSession.checkpoint("VORSCHAU_KLICK")
+                                queueStopLossPrefill(300)
+                                return
+                            }
+                            previewAttempt=null
+                            StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                        } else StopLossPrefillSession.finish("VORBEREITET")
+                        Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
+                    }
+                    StopLossPrefillPolicy.Kind.ADVANCE -> {
+                        StopLossPrefillSession.move(decision.next);queueStopLossPrefill(450)
+                    }
+                    StopLossPrefillPolicy.Kind.CLICK,StopLossPrefillPolicy.Kind.WRITE -> {
+                        val target=refs.getOrNull(decision.index)
+                        val currentRoot=rootInActiveWindow
+                        val sameWindow=currentRoot?.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+                            currentRoot.windowId==root.windowId
+                        currentRoot?.recycle()
+                        if(target==null || !sameWindow) {
+                            StopLossPrefillSession.finish("ANSICHT_GEWECHSELT");return
+                        }
+                        // All UI actions are audited in a separate, exact allowlist.
+                        // This reader retains its original, read-only action budget.
+                        val sideClick=StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.OPEN_FORM
+                        if(sideClick) StopLossPrefillSession.sideClick("ATTEMPTED")
+                        val buyDetail=sideClick && draft.buyLimit && frame.nodes.any { it.label.trim()=="Übersicht" } &&
+                            frame.nodes.none { it.editable || it.label.trim().equals("Ordertyp",true) }
+                        val success=if(buyDetail) tapVerifiedFormControl(root,target,frame,draft,preview=false)
+                        else StopLossPrefillExecutor.execute(
+                            target,frame.nodes[decision.index].label,decision,
+                            StopLossPrefillSession.stage
+                        )
+                        if(sideClick) StopLossPrefillSession.sideClick(if(success) "ACCEPTED" else "REJECTED")
+                        if(!success) StopLossPrefillSession.finish("FELDAKTION_ABGELEHNT")
+                        else { StopLossPrefillSession.move(decision.next);queueStopLossPrefill(600) }
+                    }
+                }
+            } catch (_: Exception) {
+                StopLossPrefillSession.finish("ANSICHT_NICHT_LESBAR")
+            } finally { root.recycle() }
+        }
+    }
+    private data class BuyColourProof(val draft:StopLossPrefillDraft,val stage:StopLossPrefillPolicy.Stage,
+        val window:Int,val tabs:Pair<Rect,Rect>,val at:Long)
+    private var buyColourProof:BuyColourProof?=null
+    private var buyColourPending=false
+    private fun buyFormTabs(frame:StopLossPrefillPolicy.Frame):Pair<Rect,Rect>? {
+        val nodes=frame.nodes
+        fun stop(code:String):Pair<Rect,Rect>? {
+            StopLossPrefillSession.checkpoint(code)
+            return null
+        }
+        val missing=listOf("Ordertyp" to "TYPE_LABEL_MISSING","Order platzieren" to "PLACE_LABEL_MISSING",
+            "Anzahl" to "QUANTITY_LABEL_MISSING").filter { (label,_)->nodes.none { it.label.trim().equals(label,true) } }
+        if(missing.isNotEmpty()) {
+            missing.forEach { StopLossPrefillSession.checkpoint(it.second) }
+            return stop("FORM_LABELS_MISSING")
+        }
+        fun boxes(label:String)=nodes.filter { it.label.trim().equals(label,true) }
+            .map { Rect(it.left,it.top,it.right,it.bottom) }.distinct()
+        // Restrict both tab labels to the same row ABOVE the order type.
+        // A second purchase launcher below the form cannot identify its side.
+        val captionTop=boxes("Ordertyp").filterNot { it.isEmpty }.minOfOrNull { it.top }
+            ?: return stop("TYPE_LABEL_MISSING")
+        fun candidates(label:String)=boxes(label).filter { !it.isEmpty && it.bottom<=captionTop }
+        fun paired(buy:Rect,sell:Rect)=buy.right<=sell.left &&
+            buy.centerY() in sell.top until sell.bottom && sell.centerY() in buy.top until buy.bottom
+        val buys=candidates("Kauf")
+        val sells=candidates("Verkauf")
+        if(buys.isEmpty())return stop("BUY_TAB_MISSING")
+        if(sells.isEmpty())return stop("SELL_TAB_MISSING")
+        val pairedBuys=buys.filter { buy->sells.any { paired(buy,it) } }
+        val pairedSells=sells.filter { sell->buys.any { paired(it,sell) } }
+        if(pairedBuys.isEmpty())return stop("TAB_GEOMETRY_INVALID")
+        // Parent, caption and slightly offset accessibility boxes must share
+        // one visible region. Separate competing tabs remain ambiguous.
+        fun shared(boxes:List<Rect>):Rect? {
+            val common=Rect(boxes.first())
+            for(box in boxes.drop(1)) if(!common.intersect(box)) return null
+            val smallest=boxes.minOf { it.width().toLong()*it.height() }
+            return common.takeIf { it.width().toLong()*it.height()*2>=smallest }
+        }
+        val buy=shared(pairedBuys) ?: return stop("BUY_TAB_AMBIGUOUS")
+        val sell=shared(pairedSells) ?: return stop("SELL_TAB_AMBIGUOUS")
+        if(!paired(buy,sell))return stop("TAB_GEOMETRY_INVALID")
+        if(nodes.any { it.selected && it.label.trim().equals("Verkauf",true) })return stop("SELL_SELECTED")
+        StopLossPrefillSession.checkpoint("TABS_FOUND")
+        return buy to sell
+    }
+
+    @android.annotation.TargetApi(34)
+    private fun readBuyFormColour(root:AccessibilityNodeInfo,tabs:Pair<Rect,Rect>,draft:StopLossPrefillDraft,
+                                  stage:StopLossPrefillPolicy.Stage) {
+        val window=root.windowId
+        val bounds=Rect().also { root.getBoundsInScreen(it) }
+        buyColourPending=true
+        fun finish(reason:String) {
+            buyColourPending=false
+            val now=SystemClock.elapsedRealtime()
+            if(StopLossPrefillSession.current(now)!==draft || StopLossPrefillSession.stage!=stage)return
+            StopLossPrefillSession.checkpoint(reason)
+            if(reason=="BUY_GREEN_CONFIRMED") {
+                buyColourProof=BuyColourProof(draft,stage,window,tabs,now)
+                queueStopLossPrefill(20)
+            } else if(StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(550)
+            else StopLossPrefillSession.finish("KAUF_NICHT_BESTAETIGT")
+        }
+        try { takeScreenshotOfWindow(window,mainExecutor,object:TakeScreenshotCallback {
+            override fun onFailure(errorCode:Int) {
+                if(errorCode==ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    buyColourPending=false
+                    if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft) {
+                        StopLossPrefillSession.checkpoint("IMAGE_RATE_LIMIT")
+                        queueStopLossPrefill(650)
+                    }
+                } else finish(when(errorCode) {
+                    ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "IMAGE_SECURE_WINDOW"
+                    ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> "IMAGE_INVALID_WINDOW"
+                    else -> "IMAGE_REQUEST_FAILED"
+                })
+            }
+            override fun onSuccess(result:ScreenshotResult) {
+                val buffer=result.hardwareBuffer
+                val matched=try {
+                    val hardware=android.graphics.Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)
+                    if(hardware==null) "IMAGE_BUFFER_FAILED" else {
+                        val bitmap=try { hardware.copy(android.graphics.Bitmap.Config.ARGB_8888,false) }
+                            finally { hardware.recycle() }
+                        try {
+                            fun pixels(rect:Rect,green:Boolean):Int {
+                                var count=0
+                                for(y in rect.top until rect.bottom step 2) for(x in rect.left until rect.right step 2) {
+                                    val pixel=bitmap.getPixel(x-bounds.left,y-bounds.top)
+                                    val r=android.graphics.Color.red(pixel)
+                                    val g=android.graphics.Color.green(pixel)
+                                    val b=android.graphics.Color.blue(pixel)
+                                    if(if(green) g>r+35 && g>b+35 && r<150 else r>g+45 && r>b+45)count++
+                                }
+                                return count
+                            }
+                            when {
+                                bitmap.width!=bounds.width() || bitmap.height!=bounds.height() -> "IMAGE_SIZE_MISMATCH"
+                                !bounds.contains(tabs.first) || !bounds.contains(tabs.second) -> "TABS_OUTSIDE_IMAGE"
+                                pixels(tabs.second,false)>=3 -> "SELL_RED_VISIBLE"
+                                pixels(tabs.first,true)<8 -> "BUY_GREEN_MISSING"
+                                else -> "BUY_GREEN_CONFIRMED"
+                            }
+                        } finally { bitmap.recycle() }
+                    }
+                } catch(_:Exception) { "IMAGE_READ_FAILED" } finally { buffer.close() }
+                finish(matched)
+            }
+        }) } catch(_:Exception) { finish("IMAGE_REQUEST_FAILED") }
+    }
+
+    private fun tapVerifiedFormControl(root:AccessibilityNodeInfo,target:AccessibilityNodeInfo,
+                                     frame:StopLossPrefillPolicy.Frame,draft:StopLossPrefillDraft,preview:Boolean):Boolean {
+        val rect=Rect()
+        val screen=Rect()
+        root.getBoundsInScreen(screen)
+        target.getBoundsInScreen(rect)
+        val x=rect.centerX()
+        val y=rect.centerY()
+        if(rect.isEmpty || !screen.contains(rect) || magnificationController.scale!=1f) return false
+        if(preview) {
+            if(frame.nodes.any { it.label.trim().equals("Order bestätigen",true) } ||
+                !StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)) return false
+        } else if(x>=screen.centerX() || y<screen.top+screen.height()*2/3) return false
+        val manager=getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+        if(manager.isTouchExplorationEnabled || frame.nodes.any {
+            (it.label.trim().lowercase() in setOf("verkauf","order bestätigen") ||
+                (!preview && it.label.trim().equals("Order platzieren",true)) || (preview && it.editable)) &&
+                Rect(it.left,it.top,it.right,it.bottom).contains(x,y)
+        }) return false
+        val layers=windows
+        try {
+            val app=layers.singleOrNull { it.id==root.windowId && it.isActive && it.isFocused &&
+                it.type==AccessibilityWindowInfo.TYPE_APPLICATION } ?: return false
+            if(android.os.Build.VERSION.SDK_INT>=30 && app.displayId!=android.view.Display.DEFAULT_DISPLAY) return false
+            if(layers.any { it.id!=app.id && it.layer>=app.layer &&
+                    Rect().also { box->it.getBoundsInScreen(box) }.contains(x,y) }) return false
+        } finally { layers.forEach { it.recycle() } }
+        if(!target.refresh() || !target.isEnabled || !target.isVisibleToUser || target.isPassword ||
+            target.packageName?.toString()!=ProductScreenEvidence.PACKAGE ||
+            (if(preview) !StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)
+             else !(target.text ?: target.contentDescription).toString().trim().equals("KAUF",true)) ||
+            Rect().also { target.getBoundsInScreen(it) }!=rect ||
+            StopLossPrefillSession.current(SystemClock.elapsedRealtime())!==draft) return false
+        val foreground=rootInActiveWindow ?: return false
+        try { if(foreground.windowId!=root.windowId || foreground.packageName!=root.packageName) return false }
+        finally { foreground.recycle() }
+        val path=android.graphics.Path().apply { moveTo(x.toFloat(),y.toFloat()) }
+        val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
+            android.accessibilityservice.GestureDescription.StrokeDescription(path,0,60)).build()
+        return sendVerifiedTap(gesture,object:GestureResultCallback() {
+            override fun onCompleted(gestureDescription:android.accessibilityservice.GestureDescription?) {
+                if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
+                    StopLossPrefillSession.checkpoint(if(preview) "PREVIEW_TOUCH_COMPLETED" else "BUY_TOUCH_COMPLETED")
+            }
+            override fun onCancelled(gestureDescription:android.accessibilityservice.GestureDescription?) {
+                if(StopLossPrefillSession.current(SystemClock.elapsedRealtime())===draft)
+                    StopLossPrefillSession.checkpoint(if(preview) "PREVIEW_TOUCH_CANCELLED" else "BUY_TOUCH_CANCELLED")
+            }
+        })
+    }
+
+    private fun sendVerifiedTap(gesture:android.accessibilityservice.GestureDescription,callback:GestureResultCallback?):Boolean =
+        dispatchGesture(gesture,callback,handler)
+
+    private fun queueStopLossPrefill(delay: Long) {
+        if(!stopLossPrefillQueued && StopLossPrefillSession.active(SystemClock.elapsedRealtime())) {
+            stopLossPrefillQueued=true
+            handler.postDelayed(stopLossPrefillTick,delay)
+        }
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if(StopLossPrefillSession.active(SystemClock.elapsedRealtime())) {
+            if(event?.eventType==AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
+                StopLossPrefillSession.finish("USER_STOP");return
+            }
+            if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                queueStopLossPrefill(300)
+            return
+        }
+
         if(DegiroReadOnlySession.active(SystemClock.elapsedRealtime())) {
             if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event?.eventType==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
@@ -698,9 +1092,11 @@ class ProductReadService : AccessibilityService() {
         queueRead(400)
     }
     override fun onInterrupt() {
+        StopLossPrefillSession.onArmed=null; StopLossPrefillSession.finish("DIENST_GESTOPPT"); StopLossPrefillSession.onReport=null; handler.removeCallbacks(stopLossPrefillTick); stopLossPrefillQueued=false
         DegiroReadOnlySession.finish("DIENST_GESTOPPT");DegiroReadOnlySession.onStart=null;handler.removeCallbacks(degiroReadOnlyTick)
         BobTradeDimMode.stop("Android-Lesedienst unterbrochen."); LoginToReadHandoff.clear(); if(PinReadinessProbe.running) PinReadinessProbe.stop("Lesedienst unterbrochen. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.SERVICE_STOPPED); PhoneRemote.stop(this,"SERVICE_INTERRUPTED"); GoldSearchRun.stop("SERVICE_INTERRUPTED",Instant.now().toString()); MorningReadRun.stop(this,"SERVICE_INTERRUPTED"); ProductReadRequest.cancel(); handler.removeCallbacks(pendingRead); readQueued = false; ProductReadSession.clear() }
     override fun onDestroy() {
+        StopLossPrefillSession.onArmed=null; StopLossPrefillSession.finish("DIENST_GESTOPPT"); StopLossPrefillSession.onReport=null; handler.removeCallbacks(stopLossPrefillTick); stopLossPrefillQueued=false
         DegiroReadOnlySession.finish("DIENST_GESTOPPT");DegiroReadOnlySession.onStart=null;handler.removeCallbacks(degiroReadOnlyTick)
         BobTradeDimMode.stop("Android-Lesedienst beendet."); LoginToReadHandoff.clear(); if(PinReadinessProbe.running) PinReadinessProbe.stop("Lesedienst beendet. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.SERVICE_STOPPED);PinReadinessProbe.onStart=null;PinReadinessProbe.onLoginTouch=null;PinReadinessProbe.onDigitTouch=null;PinReadinessProbe.onDeleteTouch=null;PinReadinessProbe.onStop=null;PinReadinessProbe.onTimeout=null;handler.removeCallbacks(pinProbeTick); MorningListDelivery.onConfirmed=null;MorningListDelivery.onProvisionalResearch=null;MorningListDelivery.onFreshCaptureRequired=null;PhoneRemote.stop(this,"SERVICE_STOPPED");PhoneRemote.reader=null;PhoneRemote.onStop=null;
         GoldSearchRun.stop("SERVICE_INTERRUPTED",Instant.now().toString())
@@ -734,6 +1130,29 @@ class ProductReadService : AccessibilityService() {
         }
         val direct = rootInActiveWindow
         if (direct != null) {
+            // A Samsung IME can own the active root after the Gold field opens.
+            // Resolve only the same broker window from this research session.
+            if(direct.packageName?.toString()!=ProductScreenEvidence.PACKAGE &&
+                PhoneRemote.active() && researchWindowTicket==PhoneRemote.sessionId() &&
+                (localResearchPendingTicket==researchWindowTicket || MorningReadRun.researchOnlyActive())) {
+                val visible=windows
+                try {
+                    val ime=visible.singleOrNull { it.id==direct.windowId &&
+                        it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                    val app=visible.singleOrNull { it.id==researchBrokerWindow &&
+                        it.type==AccessibilityWindowInfo.TYPE_APPLICATION && (it.isFocused || it.isActive) }
+                    if(ime!=null && app!=null && ime.layer>app.layer &&
+                        visible.none { it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.layer>app.layer }) {
+                        val broker=app.root
+                        if(broker!=null && broker.packageName?.toString()==ProductScreenEvidence.PACKAGE) {
+                            direct.recycle()
+                            note(ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_IME_BROKER_WINDOW)
+                            return broker
+                        }
+                        broker?.recycle()
+                    }
+                } finally { visible.forEach { it.recycle() } }
+            }
             note(if (direct.packageName?.toString() == ProductScreenEvidence.PACKAGE)
                 ProductReadDiagnostics.Outcome.DIRECT_ROOT else ProductReadDiagnostics.Outcome.OTHER_APP)
             return direct
@@ -852,7 +1271,7 @@ class ProductReadService : AccessibilityService() {
                             .map { it.value }.toSet().singleOrNull().orEmpty()
                     val readable=MorningReadPolicy.detailReadLines(detailView,lines,target,
                         MorningReadRun.running && MorningReadRun.reading && pageReader.sameWindow(root.windowId),
-                        symbolProbe=MorningReadRun.importedListRun())
+                        symbolProbe=canSeekSymbol(root.windowId))
                     if(readable !== lines) { lines.clear();lines.addAll(readable) }
                 } finally { detailNodes.forEach { it.recycle() } }
                 // Reject navigation during traversal; never combine two screens.
@@ -874,7 +1293,7 @@ class ProductReadService : AccessibilityService() {
                         symbolMemory.getString(it, null)
                     }
                     // Mark only the exact header's ancestors, never unrelated chart containers.
-                    if (identityHint != null || (MorningReadRun.importedListRun() && !sensitive &&
+                    if (identityHint != null || (canSeekSymbol(root.windowId) && !sensitive &&
                         ProductSymbolMemory.detailSymbol(lines.map { it.text })!=null)) for ((_, containers) in symbolContainers)
                         for (index in containers) capabilities[index] = capabilities[index].copy(evidence = capabilities[index].evidence or 1)
 
@@ -909,6 +1328,23 @@ class ProductReadService : AccessibilityService() {
                     if(MorningReadRun.running) {
                         val ids=Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(lines.joinToString("\n"){it.text.uppercase()}).map{it.value}.toSet()
                         if(ids.isNotEmpty() && ids!=setOf(MorningReadRun.target)) { finishBatchProduct("IDENTITY_CHANGED");return }
+                        // Hand the verified detail directly to the form test while its ISIN
+                        // and side buttons are visible, before the reader scrolls to quotes.
+                        if(MorningReadRun.reading && PhoneRemote.active() && ids==setOf(MorningReadRun.target) &&
+                            listOf("Übersicht","KAUF","VERKAUF").all { label ->
+                                lines.any { it.text.trim().equals(label,ignoreCase=true) }
+                            }) {
+                            val batch=MorningReadRun.currentSnapshot()?.let { org.json.JSONObject(it).optString("batchId") }
+                            val pending=StopLossPrefillSession.takeRead(batch,MorningReadRun.target.orEmpty())
+                            if(pending!=null) {
+                                MorningReadRun.stop(this,"FORM_TEST_DETAIL_READY")
+                                ProductReadRequest.cancel()
+                                PhoneRemote.stop(this,"COMPLETED")
+                                productReturnTransition.clear()
+                                StopLossPrefillSession.arm(pending,SystemClock.elapsedRealtime())
+                                return
+                            }
+                        }
                     }
                     // Diagnostic counters are coarse shape flags; no raw text, prices,
                     // ISINs or account content are retained or transferred.
@@ -919,7 +1355,7 @@ class ProductReadService : AccessibilityService() {
                         forwardIndex != null, backwardIndex != null,
                         scrollAmbiguous = capabilities.size > 1 && surface == null,
                         requireParameters = MorningReadRun.running, identityHint = identityHint,
-                        allowSymbolProbe = MorningReadRun.importedListRun(),
+                        allowSymbolProbe = canSeekSymbol(root.windowId),
                         requestedTermsOnly = MorningReadRun.requestedTermsOnly(),
                         seekLeverage = MorningReadRun.requestedLeverage(),
                         expectedIsin = if (MorningReadRun.running) MorningReadRun.target else null)
@@ -1031,6 +1467,7 @@ class ProductReadService : AccessibilityService() {
         if (!MorningReadRun.running) return
         runCatching {
             val priorTarget=MorningReadRun.target
+            val formDraft=StopLossPrefillSession.takeRead(MorningReadRun.currentSnapshot()?.let { org.json.JSONObject(it).optString("batchId") },priorTarget.orEmpty())
             val priorWindow=batchReadWindow
             val more=MorningReadRun.outcome(this,code,draft)
             var returnAcknowledged=false
@@ -1071,6 +1508,14 @@ class ProductReadService : AccessibilityService() {
                 Toast.makeText(this,MorningReadRun.summary(),Toast.LENGTH_SHORT).show()
                 ProductReadRequest.start(SystemClock.elapsedRealtime())
             } else {
+                if(formDraft!=null && code=="READ" && draft.isNotBlank() && PhoneRemote.active()) {
+                    productReturnTransition.clear()
+                    PhoneRemote.stop(this,"COMPLETED")
+                    MorningReadTransfer.automaticResults(this)
+                    StopLossPrefillSession.arm(formDraft,SystemClock.elapsedRealtime())
+                    PhoneDiagnostics.queue(this)
+                    return
+                }
                 // Final item: the original result is already durable. Previous
                 // versions merely requested a background launch of Bob Handy;
                 // Android can decline that request and strand the user on the
@@ -1103,7 +1548,20 @@ class ProductReadService : AccessibilityService() {
                                 authorized,view)
                         } finally { refs.forEach { it.recycle() } }
                     }.getOrDefault(FinalReadReturnPolicy.LastBackBlock.SURFACE)
-                    statusAllowed to reason
+                    // A bounded identity search may end without a draft. Show the saved
+                    // run in Bob on a recognized information page, without sending BACK.
+                    val showIncomplete = code=="SEEK_LIMIT" && authorized && foreground!=null &&
+                        pkg==ProductScreenEvidence.PACKAGE && priorWindow!=null && window==priorWindow &&
+                        power.isInteractive && !keyguard.isKeyguardLocked && runCatching {
+                            val refs=mutableListOf<AccessibilityNodeInfo>()
+                            val view=mutableListOf<MorningReadPolicy.Node>()
+                            try {
+                                navigationTree(foreground,refs,view)
+                                MorningReadPolicy.safeStatusReturn(view,priorTarget) ||
+                                    MorningReadPolicy.detailLauncherIndex(view,priorTarget,symbolProbe=true)!=null
+                            } finally { refs.forEach { it.recycle() } }
+                        }.getOrDefault(false)
+                    (statusAllowed || showIncomplete) to reason
                 } finally { foreground?.recycle() }
                 val returnToBob=finalReturn.first
                 val backReason=finalReturn.second
@@ -1147,6 +1605,29 @@ class ProductReadService : AccessibilityService() {
                         "Lesung gespeichert; Rückkehr nicht sicher möglich. Bob Handy manuell öffnen.",
                         Toast.LENGTH_LONG).show()
                 }
+                if(backSent) handler.postDelayed({
+                    val active=rootInActiveWindow
+                    val screen=try {
+                        when(active?.packageName?.toString()) {
+                            packageName -> ProductReadDiagnostics.Outcome.FINAL_SCREEN_BOB
+                            ProductScreenEvidence.PACKAGE -> {
+                                val refs=mutableListOf<AccessibilityNodeInfo>()
+                                val view=mutableListOf<MorningReadPolicy.Node>()
+                                try {
+                                    navigationTree(requireNotNull(active),refs,view)
+                                    if(MorningReadPolicy.fullGoldResultsView(view))
+                                        ProductReadDiagnostics.Outcome.FINAL_SCREEN_GOLD_LIST
+                                    else ProductReadDiagnostics.Outcome.FINAL_SCREEN_DEGIRO_OTHER
+                                } finally { refs.forEach { it.recycle() } }
+                            }
+                            else -> ProductReadDiagnostics.Outcome.FINAL_SCREEN_UNKNOWN
+                        }
+                    } catch (_:RuntimeException) {
+                        ProductReadDiagnostics.Outcome.FINAL_SCREEN_UNKNOWN
+                    } finally { active?.recycle() }
+                    ProductReadDiagnostics.record(screen)
+                    PhoneDiagnostics.queue(this)
+                },700)
                 PhoneDiagnostics.queue(this)
             }
         }.onFailure {
@@ -1221,7 +1702,8 @@ class ProductReadService : AccessibilityService() {
                 .map { bounds(it).top }.filter { it>rootBounds.centerY() }.minOrNull() ?: rootBounds.bottom
             descriptions.indices.forEach { i ->
                 val r=bounds(i)
-                descriptions[i]=descriptions[i].copy(captureComplete=r.height()>0 && r.top>=top && r.bottom<=bottom)
+                descriptions[i]=descriptions[i].copy(bounds=SearchInputCluster.Box(r.left,r.top,r.right,r.bottom),
+                    captureComplete=r.height()>0 && r.top>=top && r.bottom<=bottom)
             }
             for(index in SearchInputCluster.spatial(descriptions,nodes.map(::box),box(root))) {
                 ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_INPUT_SPATIAL)
@@ -1313,6 +1795,10 @@ class ProductReadService : AccessibilityService() {
             return observation("LOCAL_RESEARCH_OWNER_LOGIN_REQUIRED")
         if(localResearchGoldRebuilding && PhoneRemote.active())
             return observation("LOCAL_RESEARCH_GOLD_SEARCH_REBUILDING")
+        // During the handoff the local reader owns screen classification.
+        if(command == null && localResearchPendingTicket.isNotEmpty() &&
+            localResearchPendingTicket == PhoneRemote.sessionId())
+            return observation(if(localResearchAwaitingDegiro) "LOCAL_RESEARCH_AWAITING_DEGIRO" else "LOCAL_RESEARCH_ACTIVE")
         // One remotely requested, hard-coded, non-secret Termux help probe.
         // The user must have started this time-limited handset session and
         // granted Android permission. Never run an arbitrary shell command or
@@ -1384,7 +1870,7 @@ class ProductReadService : AccessibilityService() {
                     .map { it.value }.toSet().singleOrNull().orEmpty()
             val anchoredDetail=MorningReadRun.running && MorningReadRun.reading && pageReader.sameWindow(root.windowId)
             val detailLauncher=MorningReadPolicy.detailLauncherIndex(descriptions,observedTarget,anchoredDetail,
-                symbolProbe=MorningReadRun.importedListRun())
+                symbolProbe=canSeekSymbol(root.windowId))
             ProductReadDiagnostics.detailProduct(descriptions,detailLauncher!=null)
             val restoring=MorningReadPolicy.detailSearchRestore(descriptions,MorningReadRun.importedListRun())
             val proposed=if(actionName=="inspect" && detailLauncher!=null) MorningReadPolicy.Action(MorningReadPolicy.Kind.READ)
@@ -1424,7 +1910,7 @@ class ProductReadService : AccessibilityService() {
                     if(value.isBlank() || bounds.isEmpty)null else QuoteLayout.Line(value.take(2000),bounds.left,bounds.top,bounds.right,bounds.bottom)
                 }
                 val readable=MorningReadPolicy.detailReadLines(descriptions,lines,observedTarget,anchoredDetail,
-                    symbolProbe=MorningReadRun.importedListRun())
+                    symbolProbe=canSeekSymbol(root.windowId))
                 val data=ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,readable,Instant.now().toString(),false)
                 result.put("draft",data.draft.take(8000))
             }
@@ -1538,13 +2024,15 @@ class ProductReadService : AccessibilityService() {
             }
             val target=live[targetIndex]
             if(!target.isVisibleToUser || !target.isEnabled || target.isEditable!=input || target.isPassword) return false
-            val resultLabel=if(productResult) (target.text ?: target.contentDescription)?.toString() else null
+            val verifyGoldLabel=action.code=="GOLD_GLOBAL_LAUNCHER_SEARCH" &&
+                descriptions[targetIndex].text.trim().equals("Gold",true)
+            val resultLabel=if(productResult || verifyGoldLabel) (target.text ?: target.contentDescription)?.toString() else null
             val bounds=Rect();target.getBoundsInScreen(bounds)
             val screen=Rect();root.getBoundsInScreen(screen)
             val point=SearchTapPolicy.center(
                 SearchTapPolicy.Box(bounds.left,bounds.top,bounds.right,bounds.bottom),
                 SearchTapPolicy.Box(screen.left,screen.top,screen.right,screen.bottom)) ?: return false
-            if((productResult || allResults) && live.indices.any { i ->
+            if((productResult || allResults || action.code=="GOLD_GLOBAL_LAUNCHER_SEARCH") && live.indices.any { i ->
                 val label=descriptions[i].text.trim().lowercase()
                 label in setOf("k","v","kauf","verkauf","kaufen","verkaufen","buy","sell") &&
                     Rect().also { live[i].getBoundsInScreen(it) }.contains(point.first,point.second)
@@ -1560,7 +2048,7 @@ class ProductReadService : AccessibilityService() {
                 }) return false
             } finally { currentWindows.forEach { it.recycle() } }
             if(!target.refresh()) return false
-            if(productResult && (target.text ?: target.contentDescription)?.toString()!=resultLabel) return false
+            if((productResult || verifyGoldLabel) && (target.text ?: target.contentDescription)?.toString()!=resultLabel) return false
             val refreshed=Rect();target.getBoundsInScreen(refreshed)
             if(refreshed!=bounds || !authorized()) return false
             val foreground=rootInActiveWindow
@@ -1571,7 +2059,7 @@ class ProductReadService : AccessibilityService() {
             val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
                 android.accessibilityservice.GestureDescription.StrokeDescription(path,0,60)).build()
             lastNavigation=SystemClock.elapsedRealtime()
-            val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
+            val accepted=sendVerifiedTap(gesture,object: GestureResultCallback() {
                 override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
                     ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_TAP_COMPLETED)
                     if(ProductReadRequest.active(SystemClock.elapsedRealtime())) queueRead(400)
@@ -1579,7 +2067,7 @@ class ProductReadService : AccessibilityService() {
                 override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
                     ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_TAP_CANCELLED)
                 }
-            },handler)
+            })
             if(accepted) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.SEARCH_TAP_SENT)
             return accepted
         } finally { live.forEach { it.recycle() };root.recycle() }
@@ -2134,6 +2622,9 @@ class ProductReadService : AccessibilityService() {
         var ownerLoginVisible=false
         var goldSearchRebuilding=false
         var passiveSearchWait=false
+        val window=root.windowId
+        researchBrokerWindow=window
+        val frame=Rect().also { root.getBoundsInScreen(it) }
         val safe=try {
             navigationTree(root,live,descriptions)
             ownerLoginVisible=LocalResearchOwnerLoginPolicy.visible(descriptions)
@@ -2153,6 +2644,9 @@ class ProductReadService : AccessibilityService() {
             val ready=decision.kind in setOf(MorningReadPolicy.Kind.SEARCH,
                 MorningReadPolicy.Kind.FOCUS,MorningReadPolicy.Kind.QUERY) &&
                 !MorningReadPolicy.genericTurboDirectory(descriptions)
+            if(!ready && attempt==8) {
+                ProductReadDiagnostics.launcher(MorningReadPolicy.launcherSearchIssue(descriptions),descriptions)
+            }
             if(!ready && attempt<3 && !keyboardVisible()) {
                 // Version 10930 already scrolled within an exact ISIN list
                 // toward the Markets search. Reuse that one read-only gesture
@@ -2228,6 +2722,44 @@ class ProductReadService : AccessibilityService() {
             },650)
             return
         }
+        if(!safe && (attempt>=2 || goldSearchRebuilding) && !opticalFocusSent && opticalFocusAttempts<2 &&
+            android.os.Build.VERSION.SDK_INT>=34 && !keyboardVisible()) {
+            opticalFocusAttempts++
+            fun current():Boolean {
+                if(!PhoneRemote.active() || PhoneRemote.sessionId()!=ticket ||
+                    localResearchPendingTicket!=ticket || !power.isInteractive || keyguard.isDeviceLocked ||
+                    magnificationController.scale!=1f ||
+                    (getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager).isTouchExplorationEnabled)
+                    return false
+                val open=windows
+                val clear=try {
+                    val app=open.singleOrNull { it.id==window && it.isActive && it.isFocused &&
+                        it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.displayId==android.view.Display.DEFAULT_DISPLAY }
+                    app!=null && open.none { it.id!=window && it.layer>=app.layer &&
+                        Rect.intersects(Rect(frame.left,frame.top+frame.height()/10,frame.right,
+                            frame.top+frame.height()/10+frame.height()/2),Rect().also(it::getBoundsInScreen)) }
+                } finally { open.forEach { it.recycle() } }
+                if(!clear)return false
+                val page=rootInActiveWindow ?: return false
+                val refs=mutableListOf<AccessibilityNodeInfo>()
+                val view=mutableListOf<MorningReadPolicy.Node>()
+                return try {
+                    page.packageName?.toString()==ProductScreenEvidence.PACKAGE && page.windowId==window &&
+                        Rect().also(page::getBoundsInScreen)==frame && !keyboardVisible() &&
+                        run { navigationTree(page,refs,view); MorningReadPolicy.opticalFocusAllowed(view) }
+                } catch(_:RuntimeException) { false }
+                finally { refs.forEach { it.recycle() };page.recycle() }
+            }
+            GoldPreviewFocus.start(this,handler,window,frame,::current) { sent ->
+                if(localResearchPendingTicket==ticket && PhoneRemote.active() && PhoneRemote.sessionId()==ticket) {
+                    opticalFocusSent=sent
+                    ProductReadDiagnostics.record(if(sent) ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_OPTICAL_TAP_SENT
+                        else ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_OPTICAL_TAP_UNAVAILABLE)
+                    handler.postDelayed({ continueLocalGoldResearch(local,ticket,attempt+1,startedAt) },650)
+                }
+            }
+            return
+        }
         if(goldSearchRebuilding) {
             // A virtualized Gold search with an isolated, global
             // "Order platzieren" launcher is not an order confirmation.
@@ -2266,6 +2798,7 @@ class ProductReadService : AccessibilityService() {
             localResearchHandoffAt=SystemClock.elapsedRealtime()
             localResearchHandoffTicket=ticket
             ProductReadRequest.start(SystemClock.elapsedRealtime())
+            queueRead(120)
             PhoneDiagnostics.queue(this)
         } else if(attempt<8) {
             // These attempts count only genuine DEGIRO foreground views,
@@ -2681,10 +3214,14 @@ class ProductReadService : AccessibilityService() {
             }
             val proposed=if(openingProduct) MorningReadPolicy.ownerProductDecision(descriptions,productTarget,keyboardVisible()) else if(searchOnly) MorningReadPolicy.searchLeveraged(descriptions,GoldSearchRun.query,searchCategoryTappedAt > 0L) else if(gold) MorningReadPolicy.captureGoldList(descriptions,listImages.length()>0 || listAllResultsTappedAt>0L,fullPage=listAllResultsTappedAt>0L)
             else if(MorningReadRun.researchOnlyActive()) MorningReadPolicy.localResearchDecision(
-                descriptions,MorningReadRun.target,keyboardVisible(),resultOpened=batchResultOpened)
+                descriptions,MorningReadRun.target,keyboardVisible(),resultOpened=batchResultOpened,
+                seekOpenedSymbol=openedResearchResult(root.windowId))
             else MorningReadPolicy.detailDecision(descriptions,MorningReadRun.target,MorningReadRun.importedListRun(),keyboardVisible(),resultOpened=batchResultOpened) {
                 symbolMemory.getString(it, null)
             }
+            if(!gold && MorningReadRun.researchOnlyActive() && descriptions.any {
+                it.editable && it.writtenQueryPresent && it.text==productTarget
+            }) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_ISIN_VISIBLE)
             val action=automaticSearchProgress.select(descriptions,proposed,root.windowId,SystemClock.elapsedRealtime())
             fun record(code:String) {
                 if(gold) { GoldSearchRun.event(code,Instant.now().toString());PhoneDiagnostics.queue(this) }
@@ -2717,12 +3254,19 @@ class ProductReadService : AccessibilityService() {
                 if(descriptions.any { !it.editable && Regex("(?iu)\\b(gold|xau)\\b").containsMatchIn(it.text) })
                     ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.RESULT_NAME_PRESENT)
             }
-            if(productLookup && !resultTapAttempted && resultTarget!=null) {
+            val editingIsin=!gold && MorningReadRun.researchOnlyActive() &&
+                action.kind in setOf(MorningReadPolicy.Kind.QUERY,MorningReadPolicy.Kind.FOCUS)
+            if(productLookup && !editingIsin && !resultTapAttempted && resultTarget!=null) {
                 resultTapAttempted=true
                 val tapped=tapRecognizedSearch(root.windowId,productResult=true)
                 val code=if(tapped) "RESULT_TAP_SENT" else "RESULT_TAP_REJECTED"
                 record(code);lastNavigationIssue=code
-                if(tapped) { batchResultOpened=true;return true }
+                if(tapped) {
+                    resultWindow=root.windowId
+                    resultIsin=productTarget
+                    batchResultOpened=true
+                    return true
+                }
             }
             when(action.kind) {
                 MorningReadPolicy.Kind.BLOCK -> {
@@ -2748,7 +3292,7 @@ class ProductReadService : AccessibilityService() {
                         return true
                     }
                     if(!gold && action.code=="PROTECTED_ORDER_CONFIRM") MorningReadPolicy.detailLauncherIndex(
-                        descriptions,MorningReadRun.target,symbolProbe=MorningReadRun.importedListRun(),rejected=ProductReadDiagnostics::detailGuard)
+                        descriptions,MorningReadRun.target,symbolProbe=canSeekSymbol(root.windowId),rejected=ProductReadDiagnostics::detailGuard)
                     if(action.code=="PROTECTED_ORDER_CONFIRM") ProductReadDiagnostics.launcher(MorningReadPolicy.launcherSearchIssue(descriptions),descriptions)
                     if(gold) { lastNavigationIssue=action.code;record(action.code);GoldSearchRun.stop(action.code,Instant.now().toString()) }
                     else MorningReadRun.stop(this,action.code)
@@ -2817,7 +3361,13 @@ class ProductReadService : AccessibilityService() {
                     lastNavigation=SystemClock.elapsedRealtime()
                     val success=if(action.kind==MorningReadPolicy.Kind.QUERY) {
                         val args=android.os.Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,if(gold) GoldSearchRun.query else MorningReadRun.target) }
-                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
+                        val sent=node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
+                        if(!gold && MorningReadRun.researchOnlyActive()) {
+                            ProductReadDiagnostics.record(if(sent) ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_ISIN_WRITE_SENT
+                                else ProductReadDiagnostics.Outcome.LOCAL_RESEARCH_ISIN_WRITE_REJECTED)
+                            if(sent)queueRead(250)
+                        }
+                        sent
                     } else if(action.kind==MorningReadPolicy.Kind.FOCUS) {
                         if(!inputTapAttempted) {
                             inputTapAttempted=true

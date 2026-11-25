@@ -476,7 +476,12 @@ def _process(payload,at,*,progress=None,save_progress=None):
     def node_parse(mode=None):
         data={'images':images,'appSources':app_sources,'localSources':local_sources}
         if mode:data['mode']=mode
-        else:data['at']=at
+        else:
+            data['at']=at
+            if phone_only and payload.get('_issuerExclusions'):
+                data['issuerExclusions']=payload['_issuerExclusions']
+                data['phoneRows']=[{k:image[k] for k in ('localOcr','appText') if k in image}
+                    if index not in repeated_footer else {} for index,image in enumerate(payload['images'])]
         return evaluator_runtime.run(
             ['node',str(Path(__file__).with_name('handset_list_parse.js'))],
             input=json.dumps(data),text=True,capture_output=True,timeout=20,check=True)
@@ -631,6 +636,9 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
                 if not result.get('ok') or (not result.get('preserved') and result.get('products')!=10):raise ValueError('Persistence not confirmed')
                 stage='superseded' if result.get('preserved') else 'synced'
                 receipt={'batchId':batch,'stage':stage,'count':10,'at':__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()}
+                excluded=[{'isin':item['isin'],**item['listRow']['issuerProof']}
+                          for item in parsed['items'] if item.get('listRow',{}).get('issuerProof')]
+                if excluded:receipt['issuerExclusions']=excluded
                 route=bounded_recognition_route(parsed.get('recognitionRoute'))
                 if route is not None: receipt['recognitionRoute']=route
                 conn.execute('UPDATE bob_android_list_images SET parsed_items=%s::jsonb,import_receipt=%s::jsonb,ocr_progress=NULL WHERE batch_id=%s',(json.dumps(parsed['items']),json.dumps(receipt),batch))
@@ -641,6 +649,58 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
                 raise
             # The failed connection/transaction has exited before waiting.
             sleep(.25*(2**attempt))
+
+
+def save_phone_product_coverage(conn):
+    """Annotate an incomplete private receipt from its own handset text only."""
+    row=conn.execute("""SELECT i.batch_id,
+            (SELECT jsonb_agg(jsonb_build_object(
+                 'appText',img->'appText','localOcr',img->'localOcr',
+                 'duplicate', n=4 AND img->>'png'=(i.payload->'images'->2->>'png'))
+                 ORDER BY n) FROM jsonb_array_elements(i.payload->'images')
+                 WITH ORDINALITY AS source(img,n))
+            FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
+            WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
+            AND i.import_receipt->>'reason'='PHONE_LIST_RECAPTURE_REQUIRED'
+            AND i.import_receipt->'verificationCounts'->>'reason'='incomplete'
+            AND NOT (i.import_receipt ? 'productCoverage')
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
+    if not row:return
+    batch,images=row
+    import evaluator_runtime
+    result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],
+        input=json.dumps({'mode':'product-coverage','images':images}),text=True,
+        capture_output=True,timeout=20,check=True)
+    coverage=json.loads(result.stdout)
+    conn.execute("""UPDATE bob_android_list_images SET import_receipt=
+        jsonb_set(import_receipt,'{productCoverage}',%s::jsonb)
+        WHERE batch_id=%s""",(json.dumps(coverage),batch))
+    conn.commit()
+
+
+def issuer_list_exclusions(conn, captured_at):
+    """Read exact issuer exclusions already known to the private product audit."""
+    from datetime import datetime
+    from public_product_terms import TERMINAL
+    import degiro_product_audit
+    audit=degiro_product_audit.read(conn)
+    exclusions={}
+    day=datetime.fromisoformat(captured_at.replace('Z','+00:00')).date().isoformat()
+    for item in audit.get('items',[]):
+        isin=item.get('isin')
+        proof=item.get('sourceStatusEvidence') or {}
+        if not isinstance(isin,str):continue
+        url='https://derivate.bnpparibas.com/product-details/'+isin+'/'
+        if (item.get('excluded') is True and item.get('state')=='excluded-factor'
+                and proof.get('issuerProductType')=='FACTOR' and proof.get('officialReference')==url):
+            exclusions[isin]={'reason':'factor','source':url}
+        terms=TERMINAL.get(isin,{})
+        if (terms.get('status')=='knocked_out' and terms.get('sourceUrl')==url
+                and terms.get('confirmedOn','9999')<day and android_list.confirmed_terminal(item,isin)
+                and not (proof.get('issuerVerified') is True and
+                         (proof.get('issuerStatus')==1 or proof.get('issuerTerminal') is False))):
+            exclusions[isin]={'reason':'knocked_out','source':url,'date':terms['confirmedOn']}
+    return exclusions
 
 
 def tick(connect,runner=process):
@@ -663,14 +723,15 @@ def tick(connect,runner=process):
             WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
             AND COALESCE(i.import_receipt->>'stage','') NOT IN ('synced','superseded')
             AND (COALESCE(i.import_receipt->>'reason','') <> 'PHONE_LIST_RECAPTURE_REQUIRED'
-                OR (%s AND i.processing_attempts=1 AND i.created_at>now()-interval '1 hour'
+                OR (%s AND i.processing_attempts<=2 AND i.created_at>now()-interval '3 hours'
                     AND i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
-                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'2'
+                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'4'
                     AND NOT EXISTS (SELECT 1 FROM bob_android_list_images newer
                         WHERE newer.token_hash=i.token_hash AND newer.created_at>i.created_at)))
             AND NOT (COALESCE(i.import_receipt->>'error','')='ListVerificationError'
                 AND COALESCE(i.import_receipt->>'enhancedVerification','false')='true'
+                AND COALESCE(i.import_receipt->>'reason','')<>'PHONE_LIST_RECAPTURE_REQUIRED'
                 AND (COALESCE(i.import_receipt->>'complementRecovery','')='phone-native-v1'
                     OR i.created_at<=now()-interval '3 hours'))
             AND (i.import_receipt->>'stage'='waiting-memory' OR i.processing_attempts<3 OR (i.processing_attempts=3 AND (i.import_receipt IS NULL OR i.import_receipt->>'error' IN ('MemoryError','ListVerificationError')))
@@ -694,6 +755,8 @@ def tick(connect,runner=process):
                     AND i.processing_at<now()-interval '30 seconds'))
             ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""",(os.environ.get('RENDER')=='true',)).fetchone()
         if not row:
+            if os.environ.get("RENDER")=="true" and runner is process:
+                save_phone_product_coverage(conn)
             observe("idle")
             return False
         batch,payload,created,attempts,previous,*extra=row
@@ -735,6 +798,9 @@ def tick(connect,runner=process):
                 payload=android_image_readthrough.materialize(
                     evidence_conn,batch,payload)
         request=dict(payload)
+        if runner is process and os.environ.get("RENDER")=="true":
+            with connect() as conn:
+                request["_issuerExclusions"]=issuer_list_exclusions(conn,payload["images"][-1]["at"])
         if alternate:request['_ocr_mode']='enhanced'
         if runner is process:
             parsed=runner(request,payload['images'][-1]['at'],progress=progress,
@@ -774,7 +840,7 @@ def tick(connect,runner=process):
                      'complementRecovery':'phone-native-v1'}
             if os.environ.get('RENDER') == 'true' and isinstance(exc, ListVerificationError):
                 receipt['reason'] = 'PHONE_LIST_RECAPTURE_REQUIRED'
-                receipt['phoneParserRevision'] = '2'
+                receipt['phoneParserRevision'] = '4'
             if details is not None:
                 receipt['verificationCounts']=details
             conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",

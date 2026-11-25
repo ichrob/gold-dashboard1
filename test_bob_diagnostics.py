@@ -832,6 +832,23 @@ class FocusedReadAccessTests(unittest.TestCase):
         self.assertFalse(data['realOrders'])
         self.assertEqual(diagnostics_reader.call_count,1)
 
+    def test_two_experimental_paper_accounts_survive_bounded_focus(self):
+        experimental={'status':'observed','version':'independent-intraday-paper-20261123-v1',
+            'accountCount':2,'realOrders':False,'productProfitVerified':False,
+            'accounts':[dict(profile='early800',entries=1,exits=0,
+                             modelOnly=True,brokerFillVerified=False),
+                        dict(profile='flex1000',entries=0,exits=0,
+                             modelOnly=True,brokerFillVerified=False)]}
+        raw=diagnostics.collect({'simulationAndPush':lambda:{
+            'status':'observed','accounts':[],
+            'independentIntradayPaper':experimental}})
+        result=diagnostics.focused_report(raw,'simulation')
+        view=result['areas']['independentIntradayPaper']
+        self.assertEqual(view['accountCount'],2)
+        self.assertEqual(view['accounts'][0]['entries'],1)
+        self.assertFalse(view['productProfitVerified'])
+        self.assertFalse(view['realOrders'])
+
     def test_invalid_focus_rejected_without_starting_reader(self):
         reader=Mock(side_effect=AssertionError('reader must not run'))
         for args in ({'focus':'../../secret'}, {'focus':5},
@@ -971,6 +988,42 @@ class RapidStudyDiagnosticTests(unittest.TestCase):
         self.assertFalse(result['productReturnVerified'])
         self.assertFalse(result['strategyWinnerConfirmed'])
 
+    def test_losing_rapid_proxies_are_flagged_without_broker_profit_claim(self):
+        rapid=dict(status='collecting',checkedAt=1795423210000,
+            setups=[
+                dict(setup='impulse',started=25,closed=24,inconclusive=1,
+                     open=False,levers=[
+                         dict(leverage=5,completed=24,wins=2,
+                              modeledReturnPct=-16.0,maxDrawdownPct=17.0),
+                         dict(leverage=10,completed=24,wins=3,
+                              modeledReturnPct=-12.0,maxDrawdownPct=15.0)],
+                     privateIsin='DO-NOT-LEAK'),
+                dict(setup='fast1m-rebound',started=25,closed=24,
+                     inconclusive=1,open=False,levers=[
+                         dict(leverage=5,completed=24,modeledReturnPct=-16.0),
+                         dict(leverage=10,completed=23,modeledReturnPct=-8.0)]),
+            ])
+        report=diagnostics.rapid_leverage_brief(rapid)
+        risk=report['modelRiskAssessment']
+        self.assertEqual(risk['status'],'negative-proxy-review')
+        self.assertEqual(risk['setupsRequiringReview'],['impulse'])
+        self.assertFalse(risk['actualProductLossVerified'])
+        self.assertFalse(risk['strategyWinnerConfirmed'])
+        self.assertFalse(risk['changesTradeRules'])
+        self.assertNotIn('DO-NOT-LEAK',json.dumps(report))
+
+    def test_tiny_or_unpriced_rapid_samples_cannot_claim_negative_model(self):
+        rapid=dict(status='collecting',setups=[
+            dict(setup='breakout',started=5,closed=5,
+                levers=[dict(leverage=5,completed=5,modeledReturnPct=-40.0),
+                        dict(leverage=10,completed=5,modeledReturnPct=-45.0)]),
+            dict(setup='impulse',started=25,closed=25,
+                levers=[dict(leverage=5,completed=25,modeledReturnPct=None),
+                        dict(leverage=10,completed=25,modeledReturnPct=-20.0)])])
+        risk=diagnostics.rapid_leverage_brief(rapid)['modelRiskAssessment']
+        self.assertEqual(risk['status'],'no-qualifying-negative-pair')
+        self.assertEqual(risk['setupsRequiringReview'],[])
+
     def test_missing_rapid_study_is_not_reported_as_healthy(self):
         result=diagnostics.rapid_leverage_brief(None)
         self.assertEqual(result['status'],'unavailable')
@@ -999,8 +1052,13 @@ class FastSimulationStatusTests(unittest.TestCase):
         # Two bounded model-ledger and current-list audit scopes add five
         # small indexed/PK reads; no history/case scans or broker permissions.
         # The optional KO-leverage comparison adds one more indexed, single-row read.
-        self.assertEqual(len(selects), 18)
+        # Confirmed-scenario shadow adds one exact singleton PK lookup.
+        self.assertEqual(len(selects), 20)
         sql = [call.args[0] for call in selects]
+        self.assertEqual(sum('bob_confirmed_scenario_shadow WHERE id=%s' in q
+                             for q in sql), 1)
+        self.assertFalse(any('bob_confirmed_scenario_shadow' in q and
+                             'WHERE id=%s' not in q for q in sql))
         self.assertEqual(sum('bob_model_paper_trial WHERE profile=ANY(%s::text[])' in q
                              for q in sql),1)
         self.assertFalse(any('bob_model_paper_trial' in q and
@@ -1012,6 +1070,8 @@ class FastSimulationStatusTests(unittest.TestCase):
         self.assertEqual(sum('bob_short_regime_state WHERE id=%s' in q for q in sql), 1)
         self.assertEqual(sum('bob_ko_distance_state WHERE id=%s' in q for q in sql), 1)
         self.assertEqual(sum('bob_intraday_ko_leverage WHERE id=%s' in q for q in sql), 1)
+        self.assertEqual(sum('bob_independent_intraday_paper WHERE id=%s' in q
+                             for q in sql), 1)
         self.assertFalse(any('bob_rapid_leverage_cases' in q for q in sql))
         self.assertEqual(sum('bob_intraday_timing_state WHERE id=%s' in q for q in sql),1)
         self.assertFalse(any('bob_intraday_timing_cases' in q for q in sql))

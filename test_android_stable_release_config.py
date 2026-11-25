@@ -107,6 +107,7 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertIn('ProductReadRequest.attempt(SystemClock.elapsedRealtime())', service)
         self.assertIn('flagRetrieveInteractiveWindows', config)
         self.assertIn('ProductWindowPolicy.select', service)
+        telemetry = (ROOT / "android_telemetry.py").read_text()
         # One additional semantic backward scroll seeks the Top Results heading.
         # The extra action only scrolls the verified ten-row DEGIRO result list
         # back to its search header while private OCR is pending. Count changes
@@ -120,7 +121,25 @@ class AndroidStableReleaseTests(unittest.TestCase):
         # The full-page Android BACKWARD performAction at the Gold footer
         # is replaced by one short, bounded gesture in the observed list.
         # No additional form, order or product-tap action is permitted.
-        self.assertEqual(service.count('performAction('), 13)
+        # One bounded focus release commits the verified numeric field. The
+        # subsequent observation branch can only read the confirmation label.
+        self.assertEqual(service.count('performAction('), 14)
+        self.assertEqual(service.count('performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)'), 1)
+        self.assertIn('if(previewFocusChecked!==draft)', service)
+        observe = service.split('if(previewAttempt===draft)', 1)[1].split('val frame=', 1)[0]
+        self.assertIn('OrderSummaryEvidence.visible(', observe)
+        self.assertIn('now>=previewDeadline', observe)
+        self.assertNotIn('performAction(', observe)
+        self.assertNotIn('openPreview(', observe)
+        self.assertIn('previewAttempt=draft', service)
+        self.assertEqual(service.count('tapVerifiedFormControl(root,button,frame,draft,preview=true)'), 1)
+        self.assertNotIn('tapVerifiedFormControl(', observe)
+        self.assertIn('if(same && button!=null && tapVerifiedFormControl', service)
+        self.assertIn('!StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)', service)
+        self.assertIn('PREVIEW_FORM_STILL_FOCUSED', service)
+        self.assertIn('PREVIEW_BUTTON_STILL_VISIBLE', service)
+        self.assertIn('PREVIEW_SCREEN_UNCLASSIFIED', service)
+        self.assertIn('PREVIEW_FORM_STILL_FOCUSED PREVIEW_BUTTON_STILL_VISIBLE PREVIEW_SCREEN_UNCLASSIFIED', telemetry)
         self.assertIn("footerFirst && listImages.length()==3 && !listGapReframeAttempted",service)
         self.assertIn("listGapReframeAttempted=true",service)
         self.assertIn("distance=minOf(210,(bottom-top)/3)",service)
@@ -237,9 +256,9 @@ class AndroidStableReleaseTests(unittest.TestCase):
         manifest = (ROOT / "android_companion/app/src/main/AndroidManifest.xml").read_text()
         self.assertIn('internal object StopLossOfflineSimulation',offline)
         self.assertIn('internal object StopLossPrefillPolicy',policy_only)
-        self.assertNotIn('StopLossPrefillExecutor',service)
-        self.assertNotIn('StopLossPrefillSession',service)
-        self.assertNotIn('StopLossPrefillActivity',manifest)
+        self.assertIn('StopLossPrefillExecutor.execute(',service)
+        self.assertIn('StopLossPrefillSession.current(now)',service)
+        self.assertIn('<activity android:name=".StopLossPrefillActivity" android:exported="false" />',manifest)
         self.assertIn('<activity android:name=".StopLossSimulationActivity" android:exported="false" />',manifest)
         self.assertIn('<activity android:name=".StopLossMockOrderActivity" android:exported="false" />',manifest)
         self.assertIn('Stop-Loss & Stückzahl üben · nur Offline-Simulation',
@@ -248,7 +267,7 @@ class AndroidStableReleaseTests(unittest.TestCase):
         # but neither pure class may invoke its real broker action.
         self.assertNotIn('StopLossPrefillExecutor.execute(',offline)
         self.assertNotIn('StopLossPrefillExecutor.execute(',policy_only)
-        self.assertNotIn('StopLossPrefillSession',service)
+        self.assertIn('StopLossPrefillSession.current(now)',service)
         self.assertIn('MorningReadPolicy.postCaptureGoldSearchFocusIndex(', service)
         # The research-only Gold preview may have one exact unrelated
         # global "Order platzieren" launcher. It may permit only a uniquely
@@ -307,6 +326,10 @@ class AndroidStableReleaseTests(unittest.TestCase):
         # Gold product-search tap and the short, once-per-run footer reframe.
         # Reject any extra gesture or a footer swipe lacking source guards.
         self.assertEqual(service.count('dispatchGesture('), 2)
+        self.assertEqual(service.count('sendVerifiedTap('), 3)
+        buy=service.split('private fun tapVerifiedFormControl(',1)[1].split('private fun queueStopLossPrefill',1)[0]
+        for check in ('target.refresh()', 'equals("KAUF",true)', 'windowId!=root.windowId', 'screen.contains(rect)', 'it.layer>=app.layer'):
+            self.assertIn(check,buy)
         footer = service.split('private fun captureMorningList(',1)[1].split(
             'private fun checkpoint()',1)[0]
         self.assertIn('footerFirst && listImages.length()==3 && !listGapReframeAttempted',footer)

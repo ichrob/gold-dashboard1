@@ -51,3 +51,23 @@ assert.deepEqual(localOcrImage(both),[row,row]);
 const plain=row.replace(raw,id);
 assert.deepEqual(appImage({before:[plain,unreadable],after:[plain,unreadable]}),[plain,plain]);
 assert.equal(localOcrImage({...both,passes:[[row,unreadable],[row,unreadable+' Portfolio']]}),null);
+
+const {productCoverage}=require('./handset_list_parse');
+const evidence=productCoverage([{localOcr:both},{appText:{before:[plain],after:[plain]}}]);
+assert.deepEqual(evidence.products,[{isin:id,images:[1,2],complete:true},{isin:other,images:[1],complete:false,unverifiedFields:['strike']}]);
+assert.deepEqual(productCoverage([{duplicate:true,localOcr:both}]).products,[]);
+
+const ids=Array.from({length:10},(_,i)=>{
+ const stem='DE000ZX'+String(i).padStart(4,'0');
+ return Array.from({length:10},(_,d)=>stem+d).find(b.validIsin);
+});
+const readRows=ids.map((isin,i)=>plain.replace(id,isin).replace('Bv 10',i===2?'Bv ?':'Bv 10'));
+const attachment={appText:{before:readRows,after:readRows}};
+const paired=appImage(attachment.appText);
+const captureAt='2026-11-22T19:22:00Z';
+assert.throws(()=>parse([paired],captureAt,[true],[],[attachment],{}));
+const excluded=parse([paired],captureAt,[true],[],[attachment],{[ids[2]]:{reason:'knocked_out',date:'2026-11-19',source:'fixture'}});
+assert.deepEqual(excluded.items.map(p=>p.isin),ids);
+assert.equal(excluded.items[2].listRow.excluded,true);
+assert.equal(excluded.items[2].listRow.complete,false);
+assert.equal(excluded.evidence.products[2].listVenueEvidence,null);

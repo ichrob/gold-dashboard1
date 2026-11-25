@@ -18,7 +18,7 @@ internal object DegiroStopLossReadOnly {
 
     enum class Code {
         NOT_DEGIRO, PROTECTED, INCOMPLETE, MULTIPLE_ISINS,
-        NO_PRODUCT, PRODUCT_DETAIL, SELL_FORM, SELL_FORM_UNCLEAR, BUY_OR_UNKNOWN_SIDE
+        NO_PRODUCT, PRODUCT_DETAIL, BUY_LIMIT_FORM, SELL_FORM, SELL_FORM_UNCLEAR, BUY_OR_UNKNOWN_SIDE
     }
     data class Result(val code:Code) {
         val message:String get()=when(code) {
@@ -28,13 +28,14 @@ internal object DegiroStopLossReadOnly {
             Code.MULTIPLE_ISINS -> "Mehrere Produktkennungen sichtbar. Pruefung abgebrochen."
             Code.NO_PRODUCT -> "Keine eindeutige DEGIRO-Produktseite erkannt."
             Code.PRODUCT_DETAIL -> "DEGIRO-Produktdetailseite erkannt. Keine Aktion ausgefuehrt."
+            Code.BUY_LIMIT_FORM -> "DEGIRO-Kauflimit mit Limit (€) und Anzahl erkannt."
             Code.SELL_FORM -> "DEGIRO-Verkaufsmaske und Feldbezeichnungen erkannt. Keine Eingaben."
             Code.SELL_FORM_UNCLEAR -> "Verkaufsmaske erkannt, aber Stop-/Anzahlfelder nicht eindeutig."
             Code.BUY_OR_UNKNOWN_SIDE -> "Kaufmaske oder Verkaufsrichtung unklar. Nichts ausgefuehrt."
         }
         val terminal:Boolean get() = code in setOf(
             Code.PROTECTED, Code.MULTIPLE_ISINS, Code.PRODUCT_DETAIL,
-            Code.SELL_FORM, Code.SELL_FORM_UNCLEAR, Code.BUY_OR_UNKNOWN_SIDE
+            Code.BUY_LIMIT_FORM, Code.SELL_FORM, Code.SELL_FORM_UNCLEAR, Code.BUY_OR_UNKNOWN_SIDE
         )
     }
 
@@ -60,14 +61,19 @@ internal object DegiroStopLossReadOnly {
             } else Code.NO_PRODUCT)
         val selectedSell=frame.nodes.count { norm(it.label)=="verkauf"&&it.selected }==1
         val selectedBuy=frame.nodes.any{norm(it.label)=="kauf"&&it.selected}
+        val quantityLabels=frame.nodes.count {
+            !it.editable && norm(it.label) in setOf("anzahl","stückzahl","stueckzahl")
+        }
+        if(selectedBuy && frame.nodes.none { norm(it.label)=="verkauf" && it.selected } &&
+            frame.nodes.count { norm(it.label)=="kauf" && it.selected }==1 &&
+            has(frame,"Ordertyp") && has(frame,"Limit") && quantityLabels==1 &&
+            frame.nodes.count { !it.editable && norm(it.label)=="limit (€)" }==1 &&
+            has(frame,"Betrag (CHF)")) return Result(Code.BUY_LIMIT_FORM)
         if(!selectedSell || selectedBuy)return Result(Code.BUY_OR_UNKNOWN_SIDE)
         if(!has(frame,"Ordertyp"))return Result(Code.SELL_FORM_UNCLEAR)
         val stopLabels=frame.nodes.count {
             !it.editable && norm(it.label) in
-                setOf("stop","stopp","stop (€)","stopp (€)","stop-kurs","stopp-kurs")
-        }
-        val quantityLabels=frame.nodes.count {
-            !it.editable && norm(it.label) in setOf("anzahl","stückzahl","stueckzahl")
+                setOf("stop-preis (€)","stop","stopp","stop (€)","stopp (€)","stop-kurs","stopp-kurs")
         }
         return Result(if(stopLabels==1 && quantityLabels==1 && has(frame,"Stop Loss"))
             Code.SELL_FORM else Code.SELL_FORM_UNCLEAR)

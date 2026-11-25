@@ -8,6 +8,16 @@ class ProductScreenEvidenceTest {
     private fun lines(vararg text: String) = text.mapIndexed { i, value -> QuoteLayout.Line(value, 0, i * 50, 500, i * 50 + 30) }
     private val product get() = lines("ISIN DE000FD0S0G4", "EUR", "Geld 10,20", "Brief 10,30", "27/10/2026 14:59")
     private fun read(items: List<QuoteLayout.Line> = product, pkg: String = ProductScreenEvidence.PACKAGE, sensitive: Boolean = false) = ProductScreenEvidence.read(pkg, items, at, sensitive)
+    @Test fun detailActionsPreserveLabelledQuotesAndDailyChange() {
+        val isin="DE000FD0S0G4"
+        val labels=listOf("Übersicht","SG Gold Turbo",isin,"Kursdaten","Kauf","Verkauf","Order platzieren","Order abschließen","Brief CHF 10,30","Tagesänderung: −1,24 %")
+        val nodes=labels.map { MorningReadPolicy.Node(it,clickable=it.startsWith("Order")) }
+        val page=lines(*labels.toTypedArray())
+        val observed=read(MorningReadPolicy.detailReadLines(nodes,page,isin))
+        assertTrue(observed.draft.contains("Brief (Anzeige ungeprüft): 10,30"))
+        assertTrue(observed.draft.contains("Tagesänderung (%) (Anzeige ungeprüft): -1,24"))
+        assertNull(MorningReadPolicy.detailLauncherIndex(nodes + MorningReadPolicy.Node("Stückzahl"),isin))
+    }
     @Test fun exactDegiroTwoColumnQuoteKeepsDisplayClockAndAccountSeparate() {
         // Redacted geometric reconstruction of the 06 Nov SG quote view.
         // No screenshot bytes, customer balance or broker credentials stored.

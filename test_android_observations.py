@@ -24,6 +24,26 @@ class MemoryDb:
     def fetchone(self):return self.result
 
 class AndroidObservations(unittest.TestCase):
+    def test_product_header_change_and_last_price_survive_transfer(self):
+        raw = DRAFT + '\nProduktkopf (Anzeige ungeprüft): CHF 11,31 −0,10 (−0,88%)\nTagesänderung (%) (Anzeige ungeprüft): -0,88\nZuletzt (Anzeige ungeprüft): 11,31'
+        fields = a.parse_draft(raw, ISIN, NOW)['fields']
+        self.assertEqual(fields['Produktkopf'], 'CHF 11,31 −0,10 (−0,88%)')
+        self.assertEqual(fields['Tagesänderung (%)'], '-0,88')
+        self.assertEqual(fields['Zuletzt'], '11,31')
+        with self.assertRaises(ValueError):
+            a.parse_draft(raw.replace('−0,88%', 'unbekannt'), ISIN, NOW)
+
+    def test_owned_list_preserves_labelled_terms_when_quotes_are_missing(self):
+        payload=run()
+        payload['results'][0]['draft']=DRAFT.replace('Geld (Anzeige ungeprüft): 13,06','Bv (Anzeige ungeprüft): 0,1').replace(
+            'Brief (Anzeige ungeprüft): 13,07',"Kursstatus (Anzeige ungeprüft): Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar")
+        with self.assertRaises(ValueError):
+            a.prepare(payload,{},NOW)
+        item=a.prepare(payload,{},NOW,owned_list=True)['results'][0]
+        self.assertEqual(item['code'],'PARTIAL')
+        self.assertIn('Brief',item['observation']['missingFields'])
+        self.assertFalse(item['observation']['executable'])
+
     def test_latest_run_reader_materializes_keys_before_payload(self):
         sql=a._LATEST_RUNS_50_SQL
         self.assertIn('WITH latest_run_keys AS MATERIALIZED',sql)
@@ -344,7 +364,7 @@ class AndroidObservations(unittest.TestCase):
             with self.subTest(key=key),self.assertRaises(ValueError):a.prepare(r,{},NOW)
     def test_idempotence_and_resume_versions_keep_both_results(self):
         db=MemoryDb();original=a.prepare
-        with patch.object(a,'prepare',side_effect=lambda p,f:original(p,f,NOW)):
+        with patch.object(a,'prepare',side_effect=lambda p,f,**kw:original(p,f,NOW,**kw)):
             payload={'action':'save','run':run()}
             first=a.handle(db,payload);self.assertTrue(first['saved']);self.assertEqual(first['revision'],5)
             self.assertTrue(a.handle(db,payload)['duplicate']);self.assertEqual(len(db.rows),1)
@@ -375,7 +395,7 @@ class AndroidObservationDatabase(unittest.TestCase):
                 conn.execute('CREATE TABLE bob_paper_products(id INT PRIMARY KEY,payload JSONB)')
                 conn.execute('INSERT INTO bob_paper_products VALUES(1,%s::jsonb)',(json.dumps({'products':[{'isin':ISIN}]}),))
                 original=a.prepare
-                with patch.object(a,'prepare',side_effect=lambda p,f:original(p,f,NOW)):
+                with patch.object(a,'prepare',side_effect=lambda p,f,**kw:original(p,f,NOW,**kw)):
                     a.handle(conn,{'action':'save','run':run()})
                     self.assertTrue(a.handle(conn,{'action':'save','run':run()})['duplicate'])
                 self.assertEqual(len(a.handle(conn,{'action':'read'})['runs']),1)

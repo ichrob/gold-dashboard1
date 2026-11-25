@@ -69,33 +69,45 @@ internal object MorningListDelivery {
     /**
      * Gold screenshots are encoded only into filesDir, never shared Gallery
      * storage. Keep a no-media marker as a defensive extra measure.
-     * Pruning touches only archives whose authenticated server receipt
-     * was bound to the exact captured batch. Unconfirmed data is preserved.
+     * A server receipt does not prove independent recovery of the original.
      */
     private fun keepEvidencePrivate(c:Context) {
         runCatching { File(c.filesDir,".nomedia").createNewFile() }
     }
-    private fun pruneReceivedHistory(c:Context) {
-        val candidates=c.filesDir.listFiles()?.filter {
-            it.isFile && MorningListArchiveRetention.isConfirmedName(it.name)
-        } ?: return
-        val entries=candidates.map { MorningListArchiveRetention.Entry(it.name,it.lastModified()) }
-        val remove=MorningListArchiveRetention.toDelete(entries,System.currentTimeMillis())
-        candidates.filter { it.name in remove }.forEach { AtomicFile(it).delete() }
+    private fun reviewReceivedHistory(c:Context) {
+        val candidates=c.filesDir.listFiles() ?: return
+        val entries=candidates.filter { it.isFile && MorningListArchiveRetention.isConfirmedName(it.name) }
+            .map { MorningListArchiveRetention.Entry(it.name,it.lastModified()) }
+        val count=MorningListArchiveRetention.forBackupReview(entries,System.currentTimeMillis()).size
+        prefs(c).edit().putInt("archiveReviewCount",count).apply()
     }
     private fun archivePending(c:Context,body:JSONObject,batch:String,prefix:String) {
-        // Mark "received" only after a matching authenticated server receipt.
+        require(batch.matches(Regex("[a-f0-9]{32}")))
         val safePrefix=if(body.optBoolean("serverReceived",false)) "received" else prefix
-        val archive=AtomicFile(File(c.filesDir,"morning-list-"+safePrefix+"-"+batch+".json"))
-        val stream=archive.startWrite()
-        try { stream.write(body.toString().toByteArray(Charsets.UTF_8));archive.finishWrite(stream) }
-        catch(e:Exception) { archive.failWrite(stream);throw e }
-        // Do not discard the only pending evidence before atomic archival.
-        cancel();file(c).delete()
-        pruneReceivedHistory(c)
+        val outbox=file(c)
+        outbox.openRead().use { } // Recover an interrupted AtomicFile write first.
+        val target=File(c.filesDir,"morning-list-"+safePrefix+"-"+batch+".json")
+        // Preserve a previous version even if another payload reuses the batch.
+        MorningListArchiveRetention.archiveOriginal(outbox.baseFile,target)
+        cancel()
+        reviewReceivedHistory(c)
+    }
+    private fun finishArchive(c:Context,body:JSONObject,batch:String,prefix:String="received"):Boolean {
+        return runCatching { archivePending(c,body,batch,prefix) }.isSuccess.also { saved ->
+            if(!saved) {
+                waiting=false
+                status(c,"Originalbilder konnten nicht privat archiviert werden. Aufnahme bleibt zur Wiederholung gespeichert.")
+                PhoneRemote.stop(c,"STORAGE_ERROR")
+            }
+        }
     }
     private fun prefs(c:Context)=c.getSharedPreferences("morning_list_delivery",Context.MODE_PRIVATE)
-    fun status(c:Context)=prefs(c).getString("status","").orEmpty()
+    fun status(c:Context):String {
+        val values=prefs(c)
+        val count=values.getInt("archiveReviewCount",0)
+        val delivery=values.getString("status","").orEmpty()
+        return if(count>0) "$delivery · $count Archive warten auf einen unabhängigen Wiederherstellungsnachweis." else delivery
+    }
     private fun status(c:Context,text:String) { prefs(c).edit().putString("status",text).apply() }
     fun cancel() { generation++;waiting=false }
     fun save(c:Context,body:JSONObject) {
@@ -113,7 +125,7 @@ internal object MorningListDelivery {
             // an updated reader's explicit fresh start.
             val batch=body.optString("batchId")
             if(!batch.matches(Regex("[a-f0-9]{32}"))) return false
-            archivePending(c,body,batch,"legacy")
+            if(!finishArchive(c,body,batch,"legacy")) return true
             status(c,"Frühere Aufnahme gesichert; aktualisierte lokale Erkennung startet neu.")
             return false
         }
@@ -126,7 +138,7 @@ internal object MorningListDelivery {
             if(!batch.matches(Regex("[a-f0-9]{32}"))) return false
             // Preserve each original separately; a later failed run must not
             // overwrite a previous capture. Delete only after atomic archival.
-            archivePending(c,body,batch,"previous")
+            if(!finishArchive(c,body,batch,"previous")) return true
             status(c,"Frühere Aufnahme gesichert; neuer Listenlauf startet.")
             return false
         }
@@ -176,7 +188,7 @@ internal object MorningListDelivery {
                     }
                     val response=result.getOrNull();val receipt=response?.optJSONObject("import")
                     if(response?.optString("batchId")==batch && receipt?.optString("stage")=="synced" && receipt.optInt("count")==10) {
-                        waiting=false;file(c).delete();pruneReceivedHistory(c)
+                        if(!finishArchive(c,body,batch)) return@post
                         val ids=response.optJSONArray("detailIsins")
                         val values=if(ids==null) null else (0 until ids.length()).map { ids.optString(it) }
                         val plan=values?.let { SelectiveDetailPlan.parse(response.optJSONArray("detailPlan"),it) }
@@ -228,7 +240,9 @@ internal object MorningListDelivery {
                                 recognized=counts.optInt("uniqueRows",-1),
                                 expected=counts.optInt("expectedRows",-1),
                                 images=counts.optInt("imagesTotal",-1),
-                                conflicts=counts.optInt("conflictingRows",-1))
+                                conflicts=counts.optInt("conflictingRows",-1),
+                                phoneRecapture=receipt?.optString("reason")=="PHONE_LIST_RECAPTURE_REQUIRED" &&
+                                    counts.optString("reason")=="incomplete")
                         if(archivedReady && provisional!=null && PhoneRemote.active() &&
                             PhoneRemote.sessionId()==session && onProvisionalResearch!=null) {
                             status(c,"Goldliste nicht vollständig bestätigt" +
@@ -351,7 +365,8 @@ internal object MorningListDelivery {
                             }
                         }
                     } else if(receipt?.optString("stage")=="superseded") {
-                        waiting=false;file(c).delete();status(c,"Neuere Liste bereits in Bob gespeichert; alte Aufnahme bleibt historisch.")
+                        if(!finishArchive(c,body,batch)) return@post
+                        status(c,"Neuere Liste bereits in Bob gespeichert; alte Aufnahme bleibt historisch.")
                         PhoneRemote.stop(c,"COMPLETE")
                     } else if(MorningListFallbackPolicy.pollingFinished(attempt,
                             receipt?.optString("stage"),receipt?.optString("reason")) ||

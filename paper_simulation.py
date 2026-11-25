@@ -196,6 +196,7 @@ def init(conn):
     __import__('research_restart').init(conn)
     __import__('intraday_timing_study').init(conn)
     __import__('rapid_leverage_study').init(conn)
+    __import__('independent_intraday_paper').init(conn)
     __import__('entry_opportunity_study').init(conn)
     __import__('gold_short_scenarios').init(conn)
     __import__('gold_ko_distance_cohorts').init(conn)
@@ -272,12 +273,43 @@ def sync(conn, payload):
             WHERE selection_evidence IS NOT NULL OR product_selection IS NOT NULL''')
     return dict(ok=True,products=len(safe['products']),listUploadedAt=uploaded)
 
+def paper_entry_window(now):
+    """New PAPER positions must fit inside the 21:45 Zurich exit monitor.
+
+    The broader DEGIRO 22:00 listing window is not an exit-capable paper
+    session. Market signal/session evidence is checked separately.
+    """
+    if type(now) not in (int,float) or not math.isfinite(now) or now<=0:
+        return False
+    local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'))
+    return local.weekday()<5 and (8,0)<=(local.hour,local.minute)<(21,45)
+
+
+def remember_last_trading_entry_block(control, reason, now, entered=False):
+    """Keep the last in-window PAPER gate; after-hours state stays separate.
+
+    The regular entry journal may continue recording the 21:45 cutoff, but it
+    must not replace the final genuine trading-window diagnosis or its time.
+    """
+    if not paper_entry_window(now):
+        return False
+    from paper_profit_summary import entry_block_code
+    control['lastTradingEntryBlockCode'] = (
+        None if entered else entry_block_code(reason))
+    control['lastTradingEntryBlockAt'] = now
+    return True
+
+
 def new_case(market, choice, quote, now, cash=100., cost_model=None,bundle=None,max_holding_minutes=240):
     p=copy.deepcopy(market['plan']);direction=p['direction'];risk=abs(p['entry']-p['stop'])
     local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'))
     if type(max_holding_minutes) is not int or not 1<=max_holding_minutes<=300:
         raise ValueError('Ungültiges Intraday-Zeitlimit')
+    if not paper_entry_window(now):
+        raise ValueError('PAPER-Einstieg ausserhalb des 08:00-21:45 Monitorfensters')
     end=min(now+max_holding_minutes*60000,local.replace(hour=21,minute=45,second=0,microsecond=0).timestamp()*1000)
+    if end<=now:
+        raise ValueError('PAPER-Ausstiegsmonitor muss nach Einstieg liegen')
     key=hashlib.sha256(json.dumps([VERSION,market.get('ruleVersion'),market.get('learningPolicy'),market.get('analysisBarAt'),direction,choice['isin']],sort_keys=True).encode()).hexdigest()
     # No currency model is guessed from a leverage number or future contract.
     q=None if choice.get('indicative') or choice.get('estimated') else fresh_quote(quote,now,choice['isin'])
@@ -950,6 +982,8 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                     details=market.get('analysisWarnings') or [market.get('decisionReason') or 'Analysedaten noch unvollständig']
                     reason='Marktanalyse wartet: '+'; '.join(str(v) for v in details)
             elif not (market.get('session') or {}).get('entryAllowed'):reason='Außerhalb von Bobs Einstiegszeit'
+            elif not paper_entry_window(now):
+                reason='Paper-Einstieg ausserhalb des 08:00-21:45 Monitorfensters; keine Position ohne anschliessenden Ausstiegsmonitor'
             elif profile_policy and profile_policy.get('early_impulse') and market.get('paperEntrySource')!='early-impulse-paper-v1':
                 reason='Frühimpuls-Strategie: '+str(market.get('earlyPaperBlockReason') or 'kein bestätigter 5m/15m-Frühimpuls')
             elif profile_policy and profile_policy.get('early_warning') and market.get('paperEntrySource')!='early-warning-paper-v2':
@@ -1051,10 +1085,8 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                     'trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov',
                     'trend1000dec', 'normal1000dec', 'early1000dec',
                     'early5m1000nov'):
-                from paper_profit_summary import entry_block_code
-                control['lastTradingEntryBlockCode'] = (
-                    None if entered else entry_block_code(reason))
-                control['lastTradingEntryBlockAt'] = now
+                remember_last_trading_entry_block(
+                    control, reason, now, entered=entered)
             control.update(status='running',reason=reason)
             day_update(conn,day,wait=None if entered else reason,now=now,capital=control,checklist=entry_checklist,
                        entry=entry_block_context(market, choice, control)
@@ -1962,6 +1994,25 @@ def _worker(db):
                                 __import__('rapid_leverage_study').tick(conn,bundle,int(time.time()*1000))
                         except Exception as rapid_exc:
                             print('BOB_RAPID_LEVERAGE error='+type(rapid_exc).__name__,flush=True)
+                        # Two owner-requested separate 800/1000 EUR research
+                        # accounts. This transaction is independent of the
+                        # existing 15 ledgers and all broker/product routines.
+                        try:
+                            with conn.transaction():
+                                __import__('independent_intraday_paper').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as independent_exc:
+                            print('BOB_INDEPENDENT_INTRADAY error='+
+                                  type(independent_exc).__name__,flush=True)
+                        # Separate direction-confirmed counterfactual study. Never
+                        # changes any account, product approval or real trade.
+                        try:
+                            with conn.transaction():
+                                __import__('confirmed_scenario_shadow').tick(
+                                    conn,bundle,market,int(time.time()*1000))
+                        except Exception as scenario_exc:
+                            print('BOB_CONFIRMED_SCENARIO_SHADOW error='+
+                                  type(scenario_exc).__name__,flush=True)
                         # Independent bounded, original-minute Gold regime paper models.
                         # A study error never changes already committed EUR ledgers.
                         try:

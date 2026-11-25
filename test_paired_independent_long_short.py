@@ -93,7 +93,7 @@ class MatchedLongShortStudy(unittest.TestCase):
                  if key not in ("option","studySide")},
                 {key:value for key,value in old.items() if key!="option"})
         initial=s.seed(NOW)
-        self.assertEqual(len(initial["arms"]),24)
+        self.assertEqual(len(initial["arms"]),26)
         self.assertEqual(initial["arms"][PAIR[0]]["studyStartedAt"],NOW)
         self.assertEqual(initial["arms"][PAIR[1]]["studyStartedAt"],NOW)
         self.assertNotIn("studyStartedAt",initial["arms"][LEGACY])
@@ -173,9 +173,9 @@ class MatchedLongShortStudy(unittest.TestCase):
                     def fetchone(self):return (done,)
                 report=s.report(DB())
                 view=__import__("bob_diagnostics").short_regime_brief(report)
-                self.assertEqual(len(report["variants"]),24)
-                self.assertEqual(len(view["variants"]),24)
-                self.assertEqual(view["configurationsReported"],72)
+                self.assertEqual(len(report["variants"]),26)
+                self.assertEqual(len(view["variants"]),26)
+                self.assertEqual(view["configurationsReported"],78)
                 pair={r["name"]:r for r in view["variants"] if r["name"] in PAIR}
                 self.assertEqual(pair[own]["studySide"],side)
                 self.assertEqual(pair[own]["studyStartedAt"],NOW)

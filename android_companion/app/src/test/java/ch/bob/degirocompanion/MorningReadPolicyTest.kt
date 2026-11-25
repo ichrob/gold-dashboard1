@@ -433,6 +433,15 @@ class MorningReadPolicyTest {
         assertEquals(4,MorningReadPolicy.detailDecision(landing,
             "DE000FG77MY4",true).index)
     }
+    @Test fun recentSearchLabelCanActivateItsSinglePurposeParent() {
+        val base=recentProductsMarketHome()
+        val wrapper=MorningReadPolicy.Node("",clickable=true,row=base[4].text)
+        val page=base.mapIndexed { i,n -> if(i==4)n.copy(clickable=false,parent=base.size) else n }+wrapper
+        val target="DE000FE6B3G9"
+        assertEquals(base.size,MorningReadPolicy.detailDecision(page,target,true).index)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.detailDecision(
+            page+MorningReadPolicy.Node("K",clickable=true,parent=base.size),target,true).kind)
+    }
     @Test fun recentMarketsSearchSurvivesVirtualizedListLabels() {
         val original=recentProductsMarketHome()
         val target="DE000FE6B3G9"
@@ -705,6 +714,60 @@ class MorningReadPolicyTest {
         }
     }
 
+    @Test fun clearedFocusedBrokerSearchAcceptsFirstIsinAfterGoldResultsDisappear() {
+        val field=MorningReadPolicy.Node("",editable=true,focused=true,
+            hint="Mit Namen, ISIN oder Symbol suchen")
+        val recent=listOf(field,MorningReadPolicy.Node("Zuletzt"))
+        val action=MorningReadPolicy.localResearchDecision(recent,"DE000SQ02JQ6",true,false)
+        assertEquals(MorningReadPolicy.Kind.QUERY,action.kind)
+        assertEquals(0,action.index)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(recent,"DE000SQ02JQ6",false,false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.QUERY,
+            MorningReadPolicy.localResearchDecision(recent+MorningReadPolicy.Node("Limitpreis"),"DE000SQ02JQ6",true,false).kind)
+    }
+
+    @Test fun openedResearchOverviewWithNumericHeaderMaySeekExactIdentity() {
+        val target="DE000SQ02JQ6"
+        val view=listOf(MorningReadPolicy.Node("123456789 • Societe Generale OTC | R"),
+            MorningReadPolicy.Node("SG Gold Knock-Out Warrant Call BAR 3400 BP 3400 Bv 10"),
+            MorningReadPolicy.Node("Übersicht"), MorningReadPolicy.Node("Dokumente"),
+            MorningReadPolicy.Node("Kauf",clickable=true),MorningReadPolicy.Node("Verkauf",clickable=true),
+            MorningReadPolicy.Node("Order platzieren",clickable=true))
+        fun action(v:List<MorningReadPolicy.Node>,opened:Boolean)=
+            MorningReadPolicy.localResearchDecision(v,target,false,opened,seekOpenedSymbol=opened)
+        assertEquals(MorningReadPolicy.Kind.READ,action(view,true).kind)
+        assertNotEquals(MorningReadPolicy.Kind.READ,action(view,false).kind)
+        assertNotEquals(MorningReadPolicy.Kind.READ,action(view+MorningReadPolicy.Node("DE000FB0CVV9"),true).kind)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,action(view+MorningReadPolicy.Node("Order bestätigen"),true).kind)
+    }
+
+    @Test fun opticalFocusRequiresOneGoldWordAboveTheVerifiedPreview() {
+        fun label(t:String,y:Int)=GoldPreviewFocus.Label(t,24,y)
+        val gold=label("Gold",30)
+        val words=listOf(gold,label("Hebelprodukte",90),label("Gold",220))
+        val lines=listOf(label("Alle Ergebnisse in Hebelprodukte ›",130),label("Top Ergebnisse",180))
+        assertEquals(gold,GoldPreviewFocus.query(words,lines))
+        assertNull(GoldPreviewFocus.query(words.drop(1),lines))
+        assertNull(GoldPreviewFocus.query(words+label("Gold",42),lines))
+        assertNull(GoldPreviewFocus.query(words,lines.drop(1)))
+        assertFalse(MorningReadPolicy.opticalFocusAllowed(listOf(MorningReadPolicy.Node("Order bestätigen"))))
+    }
+
+    @Test fun hiddenKeyboardFindsGoldByScreenPositionDespiteToolbarLoupeAndTreeOrder() {
+        fun node(text:String,top:Int,clickable:Boolean=false)=MorningReadPolicy.Node(
+            text,clickable=clickable,bounds=SearchInputCluster.Box(10,top,160,top+18))
+        val screen=listOf(node("Suche",32,true),node("Hebelprodukte",140),
+            node("Alle Ergebnisse in Hebelprodukte",210),node("Top Ergebnisse",280),
+            node("Gold",330),node("Gold",90),node("Order platzieren",650,true))
+        fun decide(view:List<MorningReadPolicy.Node>)=
+            MorningReadPolicy.localResearchDecision(view,"DE000SQ02JQ6",false,false)
+        assertEquals(5,decide(screen).index)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,decide(screen).kind)
+        assertNotEquals(5,decide(screen+node("Gold",92)).index)
+        assertEquals(MorningReadPolicy.Kind.BLOCK,decide(screen+node("Order bestätigen",420)).kind)
+    }
+
     @Test fun visibleGoldSearchTextAboveLeveragePreviewMayReopenKeyboard() {
         val target="DE000SQ02JQ6"
         // Synthetic accessibility tree with top Gold search and four
@@ -733,6 +796,14 @@ class MorningReadPolicyTest {
         assertEquals(3,a.index)
         assertNotEquals(9,a.index)
         assertNotEquals(10,a.index)
+        val bareRoot = nodes.toMutableList().apply { this[0] = this[0].copy(row="") }
+        val visibleSearch = MorningReadPolicy.localResearchDecision(bareRoot,target,false,false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,visibleSearch.kind)
+        assertEquals(3,visibleSearch.index)
+        val plainPreview=nodes.dropLast(1)
+        val plainAction=MorningReadPolicy.localResearchDecision(plainPreview,target,false,false)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,plainAction.kind)
+        assertEquals(3,plainAction.index)
         val ambiguous=nodes.toMutableList().apply {
             add(5,MorningReadPolicy.Node("Gold",parent=2,row="Gold"))
         }
@@ -1092,6 +1163,10 @@ class MorningReadPolicyTest {
             base+launcher,setOf(1),local))
         // The one actionable Markets launcher may have a purely passive
         // duplicate in the WebView tree. This is a SCROLL, never an order tap.
+        val realRoot=MorningReadPolicy.Node("",row="$title\nOrder platzieren")
+        val rooted=listOf(realRoot,base[0].copy(parent=0),base[1].copy(parent=0),
+            base[2].copy(parent=2),launcher.copy(parent=0))
+        assertEquals(2,MorningReadPolicy.quarantinedGoldReturnScrollTarget(rooted,setOf(2),local))
         val passive=launcher.copy(clickable=false)
         assertEquals(1,MorningReadPolicy.quarantinedGoldReturnScrollTarget(
             base+launcher+passive,setOf(1),local))

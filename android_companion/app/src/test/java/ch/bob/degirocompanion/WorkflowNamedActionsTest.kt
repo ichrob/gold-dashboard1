@@ -1,0 +1,59 @@
+package ch.bob.degirocompanion
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class WorkflowNamedActionsTest {
+    private val app = "com.example.reader"
+    private val first = "Warte auf \"Suche\""
+    private val second = "Schreibe \"Gold\" in \"Suchfeld\""
+
+    @Test fun explicitOwnerCommands() {
+        assertEquals("Morgenroutine", WorkflowNamedActions.insertionName("Füge diesen neuen Schritt in meine Morgenroutine ein"))
+        assertNull(WorkflowNamedActions.insertionName("Tippe auf Morgenroutine"))
+        assertEquals(WorkflowNamedActions.Request(true, "Morgenroutine"),
+            WorkflowNamedActions.request("Speichere den letzten Auftrag als Morgenroutine"))
+        assertEquals(WorkflowNamedActions.Request(false, "Morgenroutine"),
+            WorkflowNamedActions.request("Starte Ablauf \"Morgenroutine\""))
+        assertNull(WorkflowNamedActions.request("Schreibe Starte Ablauf Morgenroutine in Suchfeld"))
+        assertFalse(WorkflowNamedActions.validName(WorkflowNamedActions.request("Starte Ablauf")!!.name))
+        assertFalse(WorkflowNamedActions.validName("a\nb"))
+        assertEquals(listOf("Morgenroutine"), WorkflowNamedActions.matches(listOf("Morgenroutine"), " morgenroutine "))
+        assertEquals(2, WorkflowNamedActions.matches(listOf("Test","test"), "TEST").size)
+    }
+
+    @Test fun onlyFullyVerifiedSameAppHistory() {
+        assertNotNull(WorkflowNamedActions.verifiedPlan(app,app,true,1,1,first,12))
+        assertNull(WorkflowNamedActions.verifiedPlan(app,app,false,1,1,first,12))
+        assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,0,1,first,12))
+        assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,2,2,first,12))
+        assertNull(WorkflowNamedActions.verifiedPlan(app,"com.other.reader",true,1,1,first,12))
+        assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,1,1,"Tippe auf \"Order\" -> \"Erfolg\"",12))
+    }
+
+    @Test fun compositionPreservesOrderAndLimits() {
+        val suffix = LocalWorkflow.parse(second)!!
+        val combined = WorkflowNamedActions.append(app,app,first,suffix,12)!!
+        assertEquals(LocalWorkflow.parse(first)!! + suffix, LocalWorkflow.parse(combined))
+        assertNull(WorkflowNamedActions.append(app,app,first,suffix,1))
+        assertNull(WorkflowNamedActions.append(app,"com.other.reader",first,suffix,12))
+        assertNull(WorkflowNamedActions.append(app,app,"Tippe auf \"Order\" -> \"Erfolg\"",suffix,12))
+        val longer = List(13) { first }.joinToString("\n")
+        assertNotNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,48))
+        assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,12))
+    }
+
+    @Test fun screenshotInsertionAtBeginningMiddleAndEnd() {
+        val base = "$first\nWarte auf \"Ergebnis\""
+        val original = LocalWorkflow.parse(base)!!
+        val learned = LocalWorkflow.parse(second)!!
+        for (position in 0..2) {
+            val result = WorkflowNamedActions.insert(app,app,base,learned,position,12)!!
+            assertEquals(original.take(position) + learned + original.drop(position), LocalWorkflow.parse(result))
+        }
+        assertNull(WorkflowNamedActions.insert(app,app,base,learned,3,12))
+        assertNull(WorkflowNamedActions.insert(app,app,base,learned,1,2))
+        assertNull(WorkflowNamedActions.insert(app,"com.other.reader",base,learned,1,12))
+        assertNull(WorkflowNamedActions.insert(app,app,base,emptyList(),1,12))
+    }
+}

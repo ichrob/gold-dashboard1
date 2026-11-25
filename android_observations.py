@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timezone
 from product_quotes import valid_isin
 
-FIELDS = ('Geld','Brief','Zuletzt','Anzeigezeit','Hebel','KO-Schwelle','Basispreis','Bv','Handelsplatz')
+FIELDS = ('Geld','Brief','Zuletzt','Anzeigezeit','Hebel','KO-Schwelle','Basispreis','Bv','Handelsplatz','Tagesänderung (%)','Produktkopf')
 REQUIRED = ('Geld','Brief','Anzeigezeit','Hebel','KO-Schwelle','Basispreis','Bv')
 REQUESTABLE = REQUIRED + ('Währung',)
 CODES = set('CONNECTION_ERROR LIST_TOP_RESULTS_MISSING LIST_TOP_RESULTS_OVERFLOW LIST_TOP_RESULTS_INCOMPLETE KEYBOARD_HIDE_FAILED LIST_IMAGES_DELIVERED LIST_FIRST_CAPTURED LIST_UPLOAD_FAILED LIST_SCROLL_UNAVAILABLE LIST_SCROLL_REJECTED LIST_SCROLL_NO_PROGRESS LIST_CAPTURE_FAILED LIST_CAPTURE_ANDROID_VERSION LIST_CAPTURE_SEARCH_MISSING LIST_CAPTURE_BOUNDS LIST_CAPTURE_WINDOW_CHANGED SEARCH_NO_PROGRESS SEARCH_TRANSITION_PENDING SEARCH_RETRY_PARENT COMPLETE PARTIAL READ_TIMEOUT SEARCH_MISSING SEARCH_TREE_EMPTY SEARCH_NOT_ACTIONABLE GOLD_IDENTITIES_MISSING SEARCH_AMBIGUOUS RESULT_MISSING NAVIGATION_REJECTED PROTECTED_VIEW PROTECTED_PASSWORD PROTECTED_LOGIN PROTECTED_ORDER PROTECTED_ORDER_CONFIRM PROTECTED_ORDER_TYPE PROTECTED_ORDER_PRICE PROTECTED_ORDER_QUANTITY PROTECTED_SENSITIVE_INPUT PROTECTED_SENSITIVE_CONTENT UNRECOGNIZED_INPUT INVALID_VIEW IDENTITY_CHANGED NO_QUOTES RETURN_FAILED SCROLL_LIMIT INVALID_QUOTES SEEK_LIMIT SCROLL_LAYOUT_CHANGED UNSAFE_VIEW USER_STOP STOPPED RUN_TIMEOUT USER_INTERRUPTED TRANSFER_ERROR STORAGE_ERROR SCREEN_LOCKED SERVICE_INTERRUPTED'.split())
@@ -44,7 +44,7 @@ def timestamp(value):
     return at
 
 
-def parse_draft(raw, isin, now, requested_fields=None):
+def parse_draft(raw, isin, now, requested_fields=None, *, owned_list=False):
     if not isinstance(raw,str) or len(raw)>8000: raise ValueError('Leseentwurf zu groß')
     lines=raw.splitlines()
     if not lines or lines[0]!='BOB APP-LESEENTWURF – NICHT VERIFIZIERT': raise ValueError('App-Entwurf fehlt')
@@ -59,6 +59,10 @@ def parse_draft(raw, isin, now, requested_fields=None):
         if m:
             if m[1] in fixed: raise ValueError('Doppelte Angabe')
             fixed[m[1]]=m[2];continue
+        if line=="Kursstatus (Anzeige ungeprüft): Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar":
+            if 'Kursstatus' in fields: raise ValueError('Doppelter Kursstatus')
+            fields['Kursstatus']=line.split(': ',1)[1]
+            continue
         m=re.fullmatch(r'(.+) \(Anzeige ungeprüft\): (.{1,60})',line)
         if not m or m[1] not in FIELDS+('Währung','Hinweis','Kursstatus') or m[1] in fields: raise ValueError('Unbekanntes oder doppeltes Feld')
         fields[m[1]]=m[2]
@@ -70,17 +74,18 @@ def parse_draft(raw, isin, now, requested_fields=None):
     requested_terms = (isinstance(requested_fields, list) and bool(requested_fields)
                        and set(requested_fields) <= {'Hebel','KO-Schwelle','Basispreis','Bv','Währung'}
                        and bool(set(requested_fields) & set(fields) & {'Hebel','KO-Schwelle','Basispreis','Bv'}))
+    owned_terms = owned_list and not has_quote and bool(set(fields) & {'Hebel','KO-Schwelle','Basispreis','Bv','Tagesänderung (%)','Produktkopf'})
     if unpriced:
         # Only a precisely requested no-quote parameter observation may omit
         # currency. No quote, product-currency inference or market approval.
-        if has_quote or not requested_terms or 'Währung' in fields:
+        if has_quote or not (requested_terms or owned_terms) or 'Währung' in fields:
             raise ValueError('Unbelegte Produktwährung')
     elif fields.get('Währung') not in ('EUR','CHF'):
         raise ValueError('Währung fehlt')
     if fields.get('Hinweis') not in ('Handel eingeschränkt','Kurse verzögert','Keine Aussage zur Handelbarkeit'): raise ValueError('Hinweis fehlt')
     for key in ('Geld','Brief','Zuletzt','Hebel','KO-Schwelle','Basispreis','Bv'):
         if key in fields and (not re.fullmatch(r'\d{1,9}(?:[,.]\d{1,4})?',fields[key]) or float(fields[key].replace(',','.'))<=0): raise ValueError('Ungültige Zahl')
-    if not has_quote:
+    if not has_quote and not owned_terms:
         # No quotes are accepted only when a bounded, explicit missing-field
         # plan requests terms, and at least one requested term is visible.
         # Historical/independent app drafts still need an actual quote.
@@ -91,9 +96,16 @@ def parse_draft(raw, isin, now, requested_fields=None):
 
             raise ValueError('Kurs fehlt')
     if 'Geld' in fields and 'Brief' in fields and float(fields['Geld'].replace(',','.'))>float(fields['Brief'].replace(',','.')): raise ValueError('Widersprüchliches Kurspaar')
-    if 'Kursstatus' in fields and (fields['Kursstatus'] != 'Geld/Brief nicht angezeigt' or
+    if 'Kursstatus' in fields and (fields['Kursstatus'] not in ('Geld/Brief nicht angezeigt',
+            "Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar") or
             'Geld' in fields or 'Brief' in fields):
         raise ValueError('Widersprüchlicher Kursstatus')
+    if 'Produktkopf' in fields:
+        number = r'[+−-]?\d{1,7}(?:[.,]\d{1,5})?'
+        if not re.fullmatch(rf'(?:CHF|EUR|€) \d{{1,7}}[.,]\d{{1,5}} {number} \({number}%\)', fields['Produktkopf']):
+            raise ValueError('Ungültige Produktkopfanzeige')
+    if 'Tagesänderung (%)' in fields and not re.fullmatch(r'[+-]?\d{1,4}(?:[,.]\d{1,4})?', fields['Tagesänderung (%)']):
+        raise ValueError('Ungültige Tagesänderung')
     if 'Anzeigezeit' in fields:
         datetime.strptime(fields['Anzeigezeit'],'%d/%m/%Y %H:%M')
     if 'Handelsplatz' in fields and not re.fullmatch(r'[\w ./-]{2,48}',fields['Handelsplatz']): raise ValueError('Handelsplatz ungültig')
@@ -103,7 +115,7 @@ def parse_draft(raw, isin, now, requested_fields=None):
                 verified=False,tradeApproved=False,executable=False,sourceTime=None,source='DEGIRO-App',raw=raw,staleAtReceipt=(now-at).total_seconds()>86400)
 
 
-def prepare(payload, feed, now=None):
+def prepare(payload, feed, now=None, *, owned_list=False):
     now=now or datetime.now(timezone.utc)
     if not isinstance(payload,dict) or len(json.dumps(payload))>65536: raise ValueError('Leselauf zu groß')
     revision=payload.get('revision')
@@ -134,7 +146,7 @@ def prepare(payload, feed, now=None):
         if type(attempts) is not int or not 1<=attempts<=2: raise ValueError('Versuchszahl ungültig')
         raw=row.get('draft','')
         required_fields=requested[row['isin']] if requested is not None else None
-        observation=parse_draft(raw,row['isin'],now,required_fields) if raw else None
+        observation=parse_draft(raw,row['isin'],now,required_fields,owned_list=owned_list) if raw else None
         if observation is not None and required_fields is not None:
             # Only the fields actually requested by Bob determine whether the
             # product's bounded follow-up is complete. The original screen
@@ -211,7 +223,7 @@ def research_summary(conn, list_uploaded_at, isins, now=None):
             obs = entry.get('observation') or {}
             fields = obs.get('fields') if isinstance(obs, dict) else {}
             if not isinstance(fields, dict): fields = {}
-            allowed = ('Geld','Brief','Anzeigezeit','Hebel','KO-Schwelle',
+            allowed = ('Geld','Brief','Zuletzt','Tagesänderung (%)','Produktkopf','Anzeigezeit','Hebel','KO-Schwelle',
                        'Basispreis','Bv','Währung','Handelsplatz','Hinweis')
             # Safe display-only subset from previously validated app observations.
             shown = {k: str(fields[k])[:60] for k in allowed
@@ -286,7 +298,7 @@ def handle(conn,payload, *, original_list=None):
         if prior[0].get('transferHash')!=digest: raise ValueError('Speicherversion widerspricht gespeichertem Lauf')
         return dict(ok=True,saved=True,batchId=batch,revision=revision,duplicate=True,verified=False,tradeApproved=False)
     row=conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
-    result=prepare(run,row[0] if row else {})
+    result=prepare(run,row[0] if row else {},owned_list=original_list is not None)
     from handset_import_assessment import assess
     if original_list is not None:
         # Only the authenticated owned-list endpoint supplies this server-side

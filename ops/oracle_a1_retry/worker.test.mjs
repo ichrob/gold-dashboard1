@@ -116,3 +116,27 @@ for(const count of [2,3,4]){
 mock([failed,{...failed,id:failed.id+'bad',timeCreated:'invalid'}]);
 assert.equal((await run(e)).status,'apply_history_uncertain');
 assert.equal(writes,0);
+
+for(const [payload,oracleCode] of [[{code:'NotAuthorizedOrNotFound',message:'private'},'NotAuthorizedOrNotFound'],['unstructured private error','unknown']]){
+  mock([failed]);
+  const previousFetch=globalThis.fetch;
+  globalThis.fetch=(url,options)=>options.method==='POST'
+    ? new Response(JSON.stringify(payload),{status:404,headers:{'opc-request-id':'a/b/c'}})
+    : previousFetch(url,options);
+  assert.deepEqual(await run(e),{status:'apply_rejected',http:404,oracleCode,requestId:'a/b/c'});
+}
+
+const now=Date.now;
+const start=now();
+try{
+  let current=start;
+  Date.now=()=>current;
+  mock([failed],'Out of host capacity',false,200,goodPlan,[],200,new Date(start-86400000+1000).toISOString());
+  const previousFetch=globalThis.fetch;
+  globalThis.fetch=(url,options)=>{
+    if(new URL(url).pathname.endsWith('/tfPlan'))current+=1000;
+    return previousFetch(url,options);
+  };
+  assert.equal((await run(e)).status,'plan_retry_window_closed');
+  assert.equal(writes,0);
+}finally{Date.now=now;}

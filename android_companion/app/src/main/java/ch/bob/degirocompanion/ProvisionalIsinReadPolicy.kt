@@ -25,10 +25,12 @@ internal object ProvisionalIsinReadPolicy {
         recognized: Int,
         expected: Int,
         images: Int,
-        conflicts: Int
+        conflicts: Int,
+        phoneRecapture: Boolean = false
     ): List<String>? {
+        val freshPhoneList=phoneRecapture && images==4 && local.size==10 && recognized in 1..9
         if(!serverBatchMatches || stage!="read-failed" || error!="ListVerificationError" ||
-            !enhanced || recognized!=9 || expected!=10 || images !in 3..4 ||
+            (!(enhanced && recognized==9) && !freshPhoneList) || expected!=10 || images !in 3..4 ||
             conflicts!=0 || local.size !in 1..10 || local.distinct()!=local ||
             local.any { !SeriesEvidence.validIsin(it) }) return null
         return activeLocalResearch(local)

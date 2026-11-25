@@ -3,11 +3,67 @@ import json
 import os
 import unittest
 import uuid
+from datetime import datetime
 from unittest.mock import patch
 import storage_budget as budget
 
 
 class BudgetTests(unittest.TestCase):
+    def test_report_sample_reader_detoasts_only_fixed_projection_endpoints(self):
+        latest=2_000_000_000//1800*1800
+        available=[(latest-index*1800,) for index in range(336)]
+        selected=budget._report_sample_slots(available)
+        self.assertEqual(selected[0],latest)
+        self.assertEqual(selected[-1],available[-1][0])
+        self.assertLessEqual(len(selected),50)
+        for age in (2*3600,6*3600,23*3600,24*3600,25*3600):
+            self.assertIn(latest-age,selected)
+
+        class Result:
+            def __init__(self,rows):self.rows=rows
+            def fetchall(self):return self.rows
+        class Conn:
+            def __init__(self):self.calls=[]
+            def execute(self,sql,args=()):
+                self.calls.append((sql,args))
+                if len(self.calls)==1:return Result(available)
+                return Result([(slot,1,{}, {}, {}, None) for slot in args[0]])
+        conn=Conn()
+        rows=budget._load_report_samples(conn)
+        self.assertEqual([row[0] for row in rows],selected)
+        self.assertIn('SELECT slot FROM bob_storage_samples',conn.calls[0][0])
+        self.assertNotIn('relation_bytes',conn.calls[0][0])
+        self.assertIn('WHERE slot=ANY',conn.calls[1][0])
+        self.assertLessEqual(len(conn.calls[1][1][0]),50)
+
+    def test_bounded_sample_projection_preserves_existing_report_windows(self):
+        import entry_exit_storage
+        import storage_daily_compact
+        import storage_forensics
+        latest=2_000_000_000//1800*1800
+        full=[]
+        for index in range(336):
+            slot=latest-index*1800
+            relations={'bob_entry_exit_comparison':1000+index,
+                       'bob_diagnostic_history':2000+index}
+            writers={'bob_diagnostic_history':{
+                'inserted':index,'updated':index,'deleted':0,'hotUpdated':0}}
+            full.append((slot,10_000+index,relations,writers,{},None))
+        chosen=set(budget._report_sample_slots([(row[0],) for row in full]))
+        bounded=[row for row in full if row[0] in chosen]
+        self.assertEqual(storage_forensics.daily(full),storage_forensics.daily(bounded))
+        self.assertEqual(storage_forensics.recent_windows(full),
+                         storage_forensics.recent_windows(bounded))
+        self.assertEqual(storage_daily_compact.report(full),
+                         storage_daily_compact.report(bounded))
+        full_rows=entry_exit_storage._rows(full)
+        bounded_rows=entry_exit_storage._rows(bounded)
+        days=sorted({datetime.fromtimestamp(slot,entry_exit_storage.ZURICH).date()
+                     for slot in full_rows})
+        for day in (days[0],days[-1]):
+            self.assertEqual(entry_exit_storage._window(full_rows,day),
+                             entry_exit_storage._window(bounded_rows,day))
+
     def test_headroom_thresholds_do_not_claim_full_disk_measurement(self):
         self.assertEqual(budget.state(435_000_000),'below-budget-threshold')
         self.assertEqual(budget.state(2_500_000_000),'caution')

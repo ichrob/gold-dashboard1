@@ -4,6 +4,7 @@ This is *not* a historical trade replay and never certifies a profitable strateg
 No SQL, product IDs, raw case payloads, broker records or new market assumptions.
 """
 import math
+import paper_strategy_contrast
 
 PROFILES = ('conservative', 'balanced', 'offensive', 'early100', 'trend800',
             'early1000oct', 'normal1000oct', 'trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov',
@@ -34,6 +35,11 @@ def entry_block_code(value):
     reason=value.lower()
     if reason.startswith('zwei-5m-test:'):
         return 'two-candle-wait'
+    # A missing early warning is an expected early-entry wait, not an
+    # unclassified technical failure or a confirmation of NEUTRAL main trend.
+    if (reason.startswith('frühwarn-test:')
+            and 'keine aktuelle gültige frühwarnung' in reason):
+        return 'no-early-warning'
     # These two timing gates are the dominant actual November no-entry
     # observations. Reuse the fixed codes from the 15-minute paper buckets.
     # Never expose the original free-text reason or change entry approval.
@@ -48,7 +54,11 @@ def entry_block_code(value):
     if any(word in reason for word in ('goldkurs nicht aktuell','quellenzeit','marktdaten',
                                       'daten fehlen','quellenlücke','5m-daten veraltet')):
         return 'source-not-fresh'
-    if any(word in reason for word in ('außerhalb','nachtmodus','markt geschlossen',
+    # Do not report a documented early-warning target obstacle as NEUTRAL.
+    # This classifies the wait only; it never weakens minimum CRV.
+    if 'mindest-crv bis zur hürde nicht erfüllt' in reason:
+        return 'crv-obstacle'
+    if any(word in reason for word in ('außerhalb','ausserhalb','nachtmodus','markt geschlossen',
                                       'börsenpause','einstiegszeit')):
         return 'session-paused'
     # In the paper evaluator this exact generic ABWARTEN text is emitted only
@@ -96,7 +106,7 @@ ENTRY_BLOCK_CODES = frozenset((
     'product-quote-missing','knockout-protection','product-not-approved',
     'signal-score-weak','risk-limit','no-direction','other-or-unclassified',
     'ema-stretch-and-signal-age','ema-stretch','signal-age',
-    'two-candle-wait'))
+    'two-candle-wait','no-early-warning','crv-obstacle'))
 
 
 FORWARD_VERSION = 'prospective-paper-v1'
@@ -380,6 +390,7 @@ def snapshot(accounts):
         readOnly=True, realOrders=False,
         strategyWinnerConfirmed=False, netProductReturnsVerified=False,
         fullHistoryRead=False, rows=rows,
+        strategyContrast=paper_strategy_contrast.compare(rows),
         proofReasons=list(PROOF_REASONS),
         modelNetAuditAvailable=any(row.get('recentModelNetSample',{}).get(
             'modelEvidenceEligible',0)>0 for row in rows),
