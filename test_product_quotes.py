@@ -121,9 +121,50 @@ class ProductQuoteTests(unittest.TestCase):
             self.assertEqual(result['conditions'][key]['validitySeries']['isin'], ISIN)
         self.assertFalse(result['metadata']['termsDated'])
         self.assertIsNone(result['observedTerms']['effectiveAt'])
-        for key in ('bid', 'ask', 'quoteAt', 'bidAt', 'askAt', 'leverageAt'):
+        self.assertEqual(result['leverage'], 22.67)
+        self.assertEqual(result['leverageAt'], '2026-09-30T16:06:02+00:00')
+        for key in ('bid', 'ask', 'quoteAt', 'bidAt', 'askAt'):
             self.assertNotIn(key, result)
         self.assertFalse(q.freshness(result)['eligible'])
+
+    def test_bnp_bid_only_retains_original_leverage_without_quote_approval(self):
+        import degiro_product_audit as audit
+        data = snapshot()
+        data['result'].update(ask=0, askSize=0)
+        result = self.fetch_bnp(data)
+        self.assertEqual(result['leverage'], 22.67)
+        self.assertEqual(result['leverageAt'], '2026-09-30T16:06:02+00:00')
+        self.assertFalse(result['found'])
+        self.assertFalse(result['eligible'])
+        self.assertNotIn('ask', result)
+        self.assertNotIn('bid', result)
+        row = audit.examine(dict(isin=ISIN, productDirection='LONG', isinConfirmed=True),
+                            result, (NOW+timedelta(days=2)).timestamp()*1000)
+        self.assertIn('quote', row['missing'])
+        self.assertIn('leverage-time', row['missing'])
+        self.assertFalse(row['tradeApproved'])
+        self.assertEqual(row['leverageReference']['value'], 22.67)
+        self.assertTrue(row['leverageReference']['researchOnly'])
+
+    def test_bnp_independent_leverage_rejects_conflicts_bad_clocks_and_terminal(self):
+        import copy
+        base = snapshot(); base['result'].update(ask=0, askSize=0)
+        cases = []
+        for key, value in [('leverage', True), ('leverage', float('nan')),
+                           ('leverage', 0), ('leverage', 20),
+                           ('lastUpdate', None), ('lastUpdate', '2026-09-30T16:06:02'),
+                           ('lastUpdate', '2099-01-01T00:00:00Z')]:
+            data = copy.deepcopy(base); data['result']['keyFigures'][key] = value
+            cases.append(data)
+        data = copy.deepcopy(base); del data['responseDate']; cases.append(data)
+        data = copy.deepcopy(base); data['result']['config']['isKnockedOut'] = True; cases.append(data)
+        data = copy.deepcopy(base); data['result']['isin'] = 'DE000PJ9NB98'; cases.append(data)
+        for data in cases:
+            with self.subTest(data=data):
+                result = self.fetch_bnp(data)
+                self.assertNotIn('leverage', result)
+                self.assertNotIn('leverageAt', result)
+                self.assertFalse(result['eligible'])
 
     def test_bnp_wrong_identity_never_retains_conditions(self):
         data = snapshot(); data['result']['isin'] = 'DE000PJ9NB98'
@@ -435,6 +476,54 @@ class BnpDatedTermsTests(unittest.TestCase):
                 q.parse_bnp_dated_terms(page, ISIN, self.meta, self.now)
         with self.assertRaises(ValueError):
             q.parse_bnp_dated_terms(self.page, ISIN, self.meta, self.now+timedelta(days=1))
+
+    def test_bnp_mini_long_dated_stoploss_and_distinct_strike(self):
+        # BNP MINI product page explicitly calls the KO level "Stop-Loss
+        # Schwelle"; it is NOT the same as the financing Basispreis.
+        isin='DE000PJ8N8L0'
+        now=datetime(2026,11,16,18,30,tzinfo=timezone.utc)
+        meta=dict(status=1, simpleTurbo=True, issuerProductType='MINI Long',
+                  issuerDerivativeTypeId=23,ko=3822.3992,strike=3747.4502,
+                  ratio=0.1,direction='LONG')
+        page=('<script type="application/ld+json">'
+              '{"@type":"FinancialProduct","identifier":"'+isin+'"}'
+              '</script><table><caption>Stammdaten</caption>'
+              '<tr><th>Basispreis (16.11.2026)</th><td>3.747,4502 USD</td></tr>'
+              '<tr><th>Stop-Loss Schwelle (16.11.2026)</th><td>3.822,3992 USD</td></tr>'
+              '</table>')
+        terms=q.parse_bnp_dated_terms(page,isin,meta,now)
+        self.assertEqual(terms['ko']['value'],3822.3992)
+        self.assertEqual(terms['strike']['value'],3747.4502)
+        self.assertNotEqual(terms['ko']['value'],terms['strike']['value'])
+        self.assertEqual(terms['ko']['sourceField'],'dated-terms-row')
+        self.assertEqual(terms['ko']['dateText'],'16.11.2026')
+        self.assertIsNone(terms['ko']['at'])  # date is not a live quote clock
+        for invalid_meta in (
+            dict(meta,issuerProductType='Unlimited Long'),
+            dict(meta,issuerDerivativeTypeId=43),
+            dict(meta,simpleTurbo=False),
+            dict(meta,ko=3822.4)):
+            with self.subTest(meta=invalid_meta),self.assertRaises(ValueError):
+                q.parse_bnp_dated_terms(page,isin,invalid_meta,now)
+        for bad in (
+            page.replace('16.11.2026','15.11.2026'),
+            page.replace(isin,'DE000PJ8N8M8'),
+            page.replace('3.822,3992 USD','3.822,3992 EUR'),
+            page.replace('</table>','<tr><th>Knock-Out Schwelle (16.11.2026)</th>'
+                         '<td>3.822,3992 USD</td></tr></table>')):
+            with self.subTest(page=bad),self.assertRaises(ValueError):
+                q.parse_bnp_dated_terms(bad,isin,meta,now)
+        with self.assertRaises(ValueError):
+            q.parse_bnp_dated_terms(page,isin,meta,now+timedelta(days=1))
+
+    def test_dated_terms_caption_attributes_keep_identity_and_uniqueness_guards(self):
+        page = self.page.replace('<caption>', '<caption class="" data-view="terms">')
+        self.assertEqual(q.parse_bnp_dated_terms(page, ISIN, self.meta, self.now),
+                         q.parse_bnp_dated_terms(self.page, ISIN, self.meta, self.now))
+        with self.assertRaises(ValueError):
+            q.parse_bnp_dated_terms(page + page[page.index('<table>'):], ISIN, self.meta, self.now)
+        with self.assertRaises(ValueError):
+            q.parse_bnp_dated_terms(page.replace('Stammdaten','Kennzahlen'), ISIN, self.meta, self.now)
 
     def test_dated_issuer_terms_survive_secondary_undated_terms(self):
         direct = dict(isin=ISIN,productVerified=True,found=False,eligible=False,metadata=dict(self.meta,termsDated=True,status=1),conditions=q.parse_bnp_dated_terms(self.page,ISIN,self.meta,self.now))

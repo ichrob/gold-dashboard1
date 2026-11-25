@@ -87,7 +87,22 @@ jobs:
           assert 'android:canTakeScreenshot="true"' in config
           assert 'android:packageNames="nl.degiro.trader"' in config
           service = Path("android_companion/app/src/main/java/ch/bob/degirocompanion/ProductReadService.kt").read_text()
-          assert service.count('dispatchGesture(') == 1
+          # Two strictly scoped gestures: one verified search-field tap and
+          # one owner-started, bounded Gold-list footer reframe. No order clicks.
+          assert service.count('dispatchGesture(') == 2
+          footer = service.split('private fun captureMorningList(', 1)[1].split('private fun checkpoint()', 1)[0]
+          assert footer.count('dispatchGesture(') == 1
+          for proof in (
+              'footerFirst && listImages.length()==3 && !listGapReframeAttempted',
+              'listGapReframeAttempted=true',
+              'root.windowId==listWindowId',
+              'root.packageName?.toString()==ProductScreenEvidence.PACKAGE',
+              '!d.containsInput && !d.sensitive',
+              'distance=minOf(210,(bottom-top)/3)',
+              'frame.bottom-220', 'frame.left+frame.width()/4',
+              'distance>=140',
+          ):
+              assert proof in footer
           assert 'action.code=="SEARCH_NO_PROGRESS" && !searchTapAttempted' in service
           assert 'SearchTapPolicy.center(' in service
           print("Final APK checked: opt-in diagnostic transport; explicit read-only product service.")
@@ -98,4 +113,47 @@ jobs:
           name: bob-android-dev-test-not-an-update
           path: android_companion/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 7
+
+  workflow-device-test:
+    name: Exercise real workflow service on Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build isolated fixture and device tests
+        run: gradle -p android_companion :workflowfixture:assembleDebug :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+      - name: Run real service against offline fixture
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          # Bundled OCR needs no Google Play services. The Google launcher can
+          # ANR during first boot and cover every fixture with a system dialog.
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install android_companion/workflowfixture/build/outputs/apk/debug/workflowfixture-debug.apk
+            gradle -p android_companion :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ch.bob.degirocompanion.WorkflowDeviceTest,ch.bob.degirocompanion.GeminiChatDeviceTest,ch.bob.degirocompanion.DegiroReadOnlyDeviceTest,ch.bob.degirocompanion.BobScreenDemoUiTest,ch.bob.degirocompanion.StopLossMockOrderDeviceTest --no-daemon --stacktrace
+      - name: Retain device test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bob-workflow-device-test-reports
+          path: |
+            android_companion/app/build/reports/androidTests/
+            android_companion/app/build/outputs/androidTest-results/
           retention-days: 7

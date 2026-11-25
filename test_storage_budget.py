@@ -3,11 +3,67 @@ import json
 import os
 import unittest
 import uuid
+from datetime import datetime
 from unittest.mock import patch
 import storage_budget as budget
 
 
 class BudgetTests(unittest.TestCase):
+    def test_report_sample_reader_detoasts_only_fixed_projection_endpoints(self):
+        latest=2_000_000_000//1800*1800
+        available=[(latest-index*1800,) for index in range(336)]
+        selected=budget._report_sample_slots(available)
+        self.assertEqual(selected[0],latest)
+        self.assertEqual(selected[-1],available[-1][0])
+        self.assertLessEqual(len(selected),50)
+        for age in (2*3600,6*3600,23*3600,24*3600,25*3600):
+            self.assertIn(latest-age,selected)
+
+        class Result:
+            def __init__(self,rows):self.rows=rows
+            def fetchall(self):return self.rows
+        class Conn:
+            def __init__(self):self.calls=[]
+            def execute(self,sql,args=()):
+                self.calls.append((sql,args))
+                if len(self.calls)==1:return Result(available)
+                return Result([(slot,1,{}, {}, {}, None) for slot in args[0]])
+        conn=Conn()
+        rows=budget._load_report_samples(conn)
+        self.assertEqual([row[0] for row in rows],selected)
+        self.assertIn('SELECT slot FROM bob_storage_samples',conn.calls[0][0])
+        self.assertNotIn('relation_bytes',conn.calls[0][0])
+        self.assertIn('WHERE slot=ANY',conn.calls[1][0])
+        self.assertLessEqual(len(conn.calls[1][1][0]),50)
+
+    def test_bounded_sample_projection_preserves_existing_report_windows(self):
+        import entry_exit_storage
+        import storage_daily_compact
+        import storage_forensics
+        latest=2_000_000_000//1800*1800
+        full=[]
+        for index in range(336):
+            slot=latest-index*1800
+            relations={'bob_entry_exit_comparison':1000+index,
+                       'bob_diagnostic_history':2000+index}
+            writers={'bob_diagnostic_history':{
+                'inserted':index,'updated':index,'deleted':0,'hotUpdated':0}}
+            full.append((slot,10_000+index,relations,writers,{},None))
+        chosen=set(budget._report_sample_slots([(row[0],) for row in full]))
+        bounded=[row for row in full if row[0] in chosen]
+        self.assertEqual(storage_forensics.daily(full),storage_forensics.daily(bounded))
+        self.assertEqual(storage_forensics.recent_windows(full),
+                         storage_forensics.recent_windows(bounded))
+        self.assertEqual(storage_daily_compact.report(full),
+                         storage_daily_compact.report(bounded))
+        full_rows=entry_exit_storage._rows(full)
+        bounded_rows=entry_exit_storage._rows(bounded)
+        days=sorted({datetime.fromtimestamp(slot,entry_exit_storage.ZURICH).date()
+                     for slot in full_rows})
+        for day in (days[0],days[-1]):
+            self.assertEqual(entry_exit_storage._window(full_rows,day),
+                             entry_exit_storage._window(bounded_rows,day))
+
     def test_headroom_thresholds_do_not_claim_full_disk_measurement(self):
         self.assertEqual(budget.state(435_000_000),'below-budget-threshold')
         self.assertEqual(budget.state(2_500_000_000),'caution')
@@ -79,6 +135,81 @@ class BudgetTests(unittest.TestCase):
         with patch.object(p,'PUSH_SERVICE_TOKEN','test-only'),patch.object(p,'db',side_effect=AssertionError('unauthenticated read')):
             h.do_GET()
         self.assertEqual(statuses,[401])
+
+
+@unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'CI PostgreSQL integration')
+class StorageInitLockTests(unittest.TestCase):
+    @staticmethod
+    def isolated_init(conn):
+        # The other independent storage modules own different startup tables.
+        # Only the bob_storage_samples startup lock is under test.
+        import importlib
+        from contextlib import ExitStack
+        modules = ('storage_knowledge', 'storage_case_results',
+                   'storage_history_evaluations', 'storage_paper_evaluation',
+                   'storage_quality_evaluation', 'storage_improvement_evaluation')
+        with ExitStack() as stack:
+            for name in modules:
+                stack.enter_context(patch.object(importlib.import_module(name), 'init'))
+            budget.init(conn)
+
+    def test_preexisting_columns_do_not_request_access_exclusive_lock(self):
+        import psycopg
+        from psycopg import sql
+        schema = 'storage_init_lock_' + uuid.uuid4().hex
+        url = os.environ['BOB_TEST_DATABASE_URL']
+        with psycopg.connect(url) as setup:
+            setup.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
+            setup.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
+            setup.execute('''CREATE TABLE bob_storage_samples (
+                slot BIGINT PRIMARY KEY,
+                sampled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                database_bytes BIGINT NOT NULL,
+                relation_bytes JSONB NOT NULL DEFAULT '{}'::jsonb,
+                writer_stats JSONB NOT NULL DEFAULT '{}'::jsonb,
+                entry_exit_metrics JSONB NOT NULL DEFAULT '{}'::jsonb)''')
+            setup.execute('INSERT INTO bob_storage_samples(slot,database_bytes) VALUES (1,123)')
+            setup.commit()
+        try:
+            with psycopg.connect(url) as reader, psycopg.connect(url) as owner:
+                reader.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
+                owner.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
+                reader.execute('LOCK TABLE bob_storage_samples IN ACCESS SHARE MODE')
+                # A no-op ALTER TABLE ... ADD COLUMN IF NOT EXISTS would request
+                # AccessExclusiveLock and would time out here. Catalog-only
+                # initialization must complete while the reader remains open.
+                owner.execute("SET LOCAL lock_timeout='300ms'")
+                self.isolated_init(owner)
+                self.assertEqual(owner.execute('SELECT database_bytes FROM bob_storage_samples').fetchone()[0],123)
+                owner.commit()
+                reader.commit()
+        finally:
+            with psycopg.connect(url, autocommit=True) as cleanup:
+                cleanup.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))
+
+    def test_old_schema_migrates_only_missing_fields_without_losing_rows(self):
+        import psycopg
+        from psycopg import sql
+        schema = 'storage_init_upgrade_' + uuid.uuid4().hex
+        url = os.environ['BOB_TEST_DATABASE_URL']
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
+            try:
+                conn.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
+                conn.execute('''CREATE TABLE bob_storage_samples (
+                    slot BIGINT PRIMARY KEY,
+                    sampled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    database_bytes BIGINT NOT NULL)''')
+                conn.execute('INSERT INTO bob_storage_samples(slot,database_bytes) VALUES (22,789)')
+                self.isolated_init(conn)
+                row = conn.execute('''SELECT database_bytes,relation_bytes,writer_stats,
+                                      entry_exit_metrics FROM bob_storage_samples
+                                      WHERE slot=22''').fetchone()
+                self.assertEqual(row,(789,{},{},{}))
+                self.isolated_init(conn)
+                self.assertEqual(conn.execute('SELECT count(*) FROM bob_storage_samples').fetchone()[0],1)
+            finally:
+                conn.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))
 
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'CI PostgreSQL integration')
