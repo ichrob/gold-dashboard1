@@ -124,14 +124,14 @@ def verify_claim(db, day, original_attempt, request, *, progress):
         conn.execute("INSERT INTO bob_archive_attempts(day,attempt,status) VALUES(%s,%s,'running') "
                      "ON CONFLICT DO NOTHING", (day, key))
         status, state = conn.execute('SELECT status,receipt FROM bob_archive_attempts '
-                                     'WHERE day=%s AND attempt=%s', (day, key)).fetchone()
+                                     'WHERE day=%s AND attempt=%s FOR UPDATE', (day, key)).fetchone()
         if status == 'verified':
             return dict(status='already-attempted-today', evidenceDeleted=False)
         count = state.get('recoveryAttempts', 0)
         if type(count) is not int or not 0 <= count < 3:
             return dict(status='blocked', errorType='RecoveryAttemptLimit', evidenceDeleted=False)
         state = dict(state, recoveryAttempts=count + 1)
-        _save(conn, day, key, 'running', state)
+        _save(conn, day, key, 'running', state, count)
     try:
         if os.environ.get('BOB_ARCHIVE_CREDENTIAL_SOURCE') == 'encrypted-store':
             from archive_runtime import drive_client
@@ -150,22 +150,28 @@ def verify_claim(db, day, original_attempt, request, *, progress):
                     raise ValueError('Receipt ID unavailable')
                 state.update(pendingReceipt=receipt, reservedReceiptId=reserved)
                 with db() as conn:
-                    _save(conn, day, key, 'running', state)
+                    _save(conn, day, key, 'running', state, count + 1)
             progress('receipt-upload')
             _publish(drive, request, state['reservedReceiptId'], state['pendingReceipt'], root)
         result = dict(status='verified', evidenceDeleted=False,
                       receipt=dict(state['pendingReceipt'], receiptFileId=state['reservedReceiptId']))
         with db() as conn:
-            _save(conn, day, key, 'verified', result)
+            _save(conn, day, key, 'verified', result, count + 1)
         return result
     except Exception as error:
         # Keep the reserved ID and exact receipt for repeatable publication.
         state.update(errorType=type(error).__name__, evidenceDeleted=False)
         with db() as conn:
-            _save(conn, day, key, 'failed', state)
+            _save(conn, day, key, 'failed', state, count + 1)
         return dict(status='failed', errorType=type(error).__name__, evidenceDeleted=False)
 
 
-def _save(conn, day, key, status, state):
-    conn.execute('UPDATE bob_archive_attempts SET status=%s,updated_at=now(),receipt=%s::jsonb '
-                 'WHERE day=%s AND attempt=%s', (status, json.dumps(state), day, key))
+def _save(conn, day, key, status, state, expected_count):
+    # A lost session lock must not allow a previous worker to overwrite a
+    # newer reservation or publish a different Drive receipt for the same claim.
+    saved = conn.execute('UPDATE bob_archive_attempts SET status=%s,updated_at=now(),receipt=%s::jsonb '
+                         "WHERE day=%s AND attempt=%s AND status IN ('running','failed') "
+                         "AND coalesce((receipt->>'recoveryAttempts')::int,0)=%s",
+                         (status, json.dumps(state), day, key, expected_count))
+    if saved.rowcount != 1:
+        raise RuntimeError('Stale recovery attempt')

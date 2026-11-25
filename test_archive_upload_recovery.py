@@ -43,11 +43,13 @@ class Records:
         if sql.startswith('SELECT status,receipt'):
             return Mock(fetchone=Mock(return_value=self.recovery))
         if sql.startswith('UPDATE '):
-            status, data, day, key = args
+            status, data, day, key, expected_count = args
+            if self.recovery[0] not in ("failed","running") or self.recovery[1].get("recoveryAttempts",0) != expected_count:
+                return Mock(rowcount=0)
             assert key.startswith('verify-upload-')
             self.writes.append((status, json.loads(data)))
             self.recovery = self.writes[-1]
-        return Mock()
+        return Mock(rowcount=1)
 
 
 class ExistingRecoveryTests(unittest.TestCase):
@@ -147,6 +149,17 @@ class ExistingRecoveryTests(unittest.TestCase):
             self.assertEqual(publish.call_args_list[0].args[2:4],publish.call_args_list[1].args[2:4])
             self.assertEqual(db.original,('running',START))
             self.assertNotIn('private',str(db.writes))
+
+    def test_previous_worker_cannot_overwrite_a_newer_attempt_or_final_result(self):
+        db = Records()
+        db.recovery = ('running', {'recoveryAttempts': 2})
+        with self.assertRaises(RuntimeError):
+            recovery._save(db, DAY, 'verify-upload-fixture', 'failed', {}, 1)
+        self.assertEqual(db.recovery, ('running', {'recoveryAttempts': 2}))
+        db.recovery = ('verified', {'receipt': {'restoreVerified': True}})
+        with self.assertRaises(RuntimeError):
+            recovery._save(db, DAY, 'verify-upload-fixture', 'failed', {}, 0)
+        self.assertEqual(db.recovery[0], 'verified')
 
     def test_refuses_wrong_claim_and_exhausted_attempts_before_drive(self):
         db=Records()
