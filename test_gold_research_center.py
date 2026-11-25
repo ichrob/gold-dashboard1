@@ -43,10 +43,10 @@ class ResearchCenterTest(unittest.TestCase):
 
     def test_archive_does_not_extend_data(self):
         import candle_reliability as archive
-        with patch.object(archive,"_ROWS",{"xaus/1m":[]}), patch.object(
+        with patch.object(archive,"_ROWS",{"biquote/1m":[]}), patch.object(
                 archive,"validated",return_value=[]) as validate:
             report=center.from_existing_archive(now=100000)
-        validate.assert_called_once_with("xaus/1m",[],now=100000)
+        validate.assert_called_once_with("biquote/1m",[],now=100000)
         self.assertEqual(report["status"],"insufficient_data")
         self.assertEqual(report["evidence"]["bars"],0)
 
