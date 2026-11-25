@@ -1553,12 +1553,27 @@ class Handler(BaseHTTPRequestHandler):
                 if payload!={}:
                     raise ValueError("Invalid intraday research read")
                 import gold_research_daily
-                if not gold_research_daily.enabled():
-                    send_json(self,200,{"mode":"RESEARCH_ONLY","enabled":False,
-                        "latestReport":None,"automaticOrder":False,"liveRuleChanged":False})
-                    return
-                with db() as conn:
-                    result=gold_research_daily.read(conn)
+                import gold_legacy_research_review
+                def research_read(conn):
+                    conn.execute("SET TRANSACTION READ ONLY")
+                    conn.execute("SET LOCAL statement_timeout='1500ms'")
+                    conn.execute("SET LOCAL lock_timeout='200ms'")
+                    result={"mode":"RESEARCH_ONLY","enabled":False,
+                        "latestReport":None,"automaticOrder":False,"liveRuleChanged":False}
+                    if gold_research_daily.enabled():
+                        try:
+                            with conn.transaction():
+                                result=gold_research_daily.read(conn)
+                        except Exception:
+                            result.update(enabled=True,reportStatus="unavailable")
+                    try:
+                        with conn.transaction():
+                            result["legacyReview"]=gold_legacy_research_review.read_controls(
+                                conn,observed_at=datetime.now(timezone.utc).isoformat())
+                    except Exception:
+                        result["legacyReview"]={"status":"unavailable","retirementPerformed":False}
+                    return result
+                result=read_db_report("intraday-research",research_read)
                 send_json(self,200,result)
                 return
             if path in ("/strategy-lab/read", "/strategy-lab/write"):
