@@ -289,3 +289,35 @@ Ende-zu-Ende-Übernahme in Bobs zentraler Fehlerverwaltung muss nach CI,
 Server-Rollout und Geräteprüfung nachgewiesen werden. Vollautomatische
 Reparatur beliebiger Bedienabläufe ohne nachgewiesenen Ersatz ist nicht
 implementiert.
+
+## Arbeitszentrale auf dem Samsung prüfen
+
+Über **Übersicht** sind Aufträge, Arbeitsabläufe, Arbeitsgedächtnis, Lernen,
+Screenshot-Anweisungen, Routinen, Zeitplanung, Einstellungen, Verlauf und
+Fehlerzentrale erreichbar. Im Arbeitsgedächtnis lässt sich die automatische
+Aufnahme erfolgreicher Aufträge in die Bibliothek umschalten. Der lokale
+Verlauf steht in beiden Betriebsarten zur Verfügung.
+
+1. Eine harmlose Ziel-App auswählen. Einen Screenshot anhängen, eine
+   Schaltfläche benennen und ihr sichtbares Ergebnis angeben. Erst der Tipp
+   auf **Jetzt ausführen** startet die Prüfung.
+2. Einen bestätigten Auftrag als „Morgenroutine“ speichern. Bob schließen,
+   wieder öffnen und „Starte die Morgenroutine“ senden. Im Verlauf die
+   bestätigten Schritte ansehen.
+3. Einen Screenshot-Schritt in die Mitte einfügen. Der geänderte Plan muss
+   als Entwurf erscheinen. Über den Bibliothekseintrag die geprüfte Version
+   ansehen und wiederherstellen. Pro Ablauf bleibt die letzte geprüfte
+   Vorgängerversion lokal erhalten. Die Wartung kann sie zurückholen, wenn
+   der aktive Befehlssatz strukturell ungültig wurde.
+4. Unter Zeitplanung Wochentage und Uhrzeit wählen. Frühere tägliche
+   Erinnerungen gelten weiterhin an allen sieben Tagen. Android darf die
+   Zustellung verzögern. Ein Hinweis startet keine Bedienung.
+5. Eine Beobachtungsroutine starten und **STOPP** drücken. Im Verlauf prüfen,
+   dass danach kein weiterer Abschnitt beginnt. Anschließend eine vorhandene
+   Funktion wie den Produktleser separat öffnen und ihre Einstellungen prüfen.
+
+Bei aktivierter, gekoppelter Handy-Diagnose gehen technische Fehler über
+die bestehende Meldestrecke in den privaten zentralen Fehlerzähler. Dieser
+erhält einen festen Fehlercode und die Ereigniszeit. Wiederholte Meldungen
+des gleichen Ereignisses erhöhen den Zähler nur einmal. Bewusster STOPP
+und geschützte Ansichten zählen dort nicht als technische Fehler.

@@ -199,11 +199,18 @@ class Database(unittest.TestCase):
             try:
                 schema='android_diag_'+uuid.uuid4().hex
                 conn.execute('CREATE SCHEMA '+schema);conn.execute('SET LOCAL search_path TO '+schema);a.init(conn)
+                import bob_repair_store
+                bob_repair_store.init(conn)
                 token='a'*64;digest=a.token_hash(token);p=report()
+                p['workflow'] = dict(state='STOPPED', source='LOCAL', total=1, confirmed=0,
+                                     reason='TIMEOUT', at=p['observedAt'])
                 with self.assertRaises(PermissionError):a.handle(conn,{'action':'report','token':token,'report':p})
                 a.handle(conn,{'action':'register','tokenHash':digest})
                 self.assertTrue(a.handle(conn,{'action':'report','token':token,'report':p})['saved'])
                 self.assertTrue(a.handle(conn,{'action':'report','token':token,'report':p})['saved'])
+                counter = bob_repair_store.handle(conn, 'read', {})
+                self.assertEqual(counter['detected'], 1)
+                self.assertEqual(counter['events'][0]['code'], 'handset-workflow-failed')
                 older=report(datetime.now(timezone.utc)-timedelta(minutes=5))
                 a.handle(conn,{'action':'report','token':token,'report':older})
                 state=a.status(conn);self.assertEqual(state['devices'][0]['report']['reportId'],p['reportId'])

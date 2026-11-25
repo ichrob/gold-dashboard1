@@ -42,6 +42,7 @@ class WorkflowService : AccessibilityService() {
     private var ownerLimits = WorkflowOwnerLimits()
     private var ownerSecurity = WorkflowSecurityPreferences()
     private var until = 0L
+    private var rememberRun = true
     private var recipeGoal = ""
     private var displayRequest = ""
     private var recipeTitle = ""
@@ -185,6 +186,7 @@ class WorkflowService : AccessibilityService() {
         }
         if (steps != null && steps.size > ownerLimits.maxSteps) { message = "Auftrag über eingestellter Schrittgrenze"; return false }
         run = null
+        rememberRun = getSharedPreferences("workflow_memory", MODE_PRIVATE).getBoolean("remember", true)
         recipeGoal = goal; recipeTitle = title; displayRequest = request.ifBlank { goal }; recorded = false
         selected = app; until = SystemClock.elapsedRealtime() + if (steps == null) 45_000L else ownerLimits.sessionMs
         capture = screenshot; captureObservation = if (screenshot) WorkflowAutoObservation(app, SystemClock.elapsedRealtime()) else null
@@ -249,9 +251,10 @@ class WorkflowService : AccessibilityService() {
         }.getOrElse { observationChain = null; finish("App konnte nicht geöffnet werden"); false }
     }
 
-    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String): Boolean {
+    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = ""): Boolean {
         val text = WorkflowAiPolicy.commands(steps)
         if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false
+        if (title.isNotBlank()) recipeTitle = title
         replaySteps = steps; displayRequest = request.ifBlank { text }
         return true
     }
@@ -338,8 +341,8 @@ class WorkflowService : AccessibilityService() {
                 recorded = true
                 WorkflowResultStore.record(this, it, reason, displayRequest)
                 if (WorkflowAiPolicy.verified(it)) it.steps.filter { step -> step.target.startsWith("Symbol: ") }.forEach { step -> WorkflowSymbols.verified(this, it.app, step.target) }
-                if (!WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it.app, recipeGoal)
-                message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
+                if (healthSource == "CACHE" && !WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it, recipeGoal)
+                if (rememberRun) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
                     .getOrDefault(" · Speichern fehlgeschlagen")
             }
         }

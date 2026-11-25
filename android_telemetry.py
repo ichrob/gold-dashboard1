@@ -328,10 +328,22 @@ def handle(conn, payload):
     if not device:raise PermissionError('Device not paired or revoked')
     report=validate_report(payload['report'])
     # Keep the latest observation; delayed retries cannot replace newer snapshots.
-    conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
+    updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
         WHERE token_hash=%s AND NOT revoked AND expires_at>now()
         AND (payload IS NULL OR (payload->>'observedAt')::timestamptz<=%s::timestamptz)''',
         (json.dumps(report),digest,report['observedAt']))
+    workflow = report.get('workflow') or {}
+    if (updated.rowcount and workflow.get('state') == 'STOPPED' and
+            workflow.get('reason') in {'TIMEOUT', 'AMBIGUOUS_TARGET', 'ACTION_REJECTED',
+                                       'SERVICE_INTERRUPTED', 'SCREEN_UNSTABLE', 'CONNECTION_ERROR'}):
+        # A phone may re-send the same workflow event in subsequent reports.
+        # The private store deduplicates retries in the same database transaction.
+        import bob_repair_store
+        event_key = '|'.join(('workflow', digest, workflow['at'], workflow['reason']))
+        bob_repair_store.handle(conn, 'write', {
+            'id': hashlib.sha256(event_key.encode()).hexdigest()[:32],
+            'kind': 'detected', 'code': 'handset-workflow-failed', 'at': workflow['at'],
+        })
     return {'ok':True,'saved':True,'reportId':report['reportId']}
 
 def status(conn):

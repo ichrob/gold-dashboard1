@@ -28,18 +28,25 @@ internal object WorkflowReminders {
         return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS
     }
     fun time(c: Context, key: String) = prefs(c).getString(key, null)?.substringBefore('|')
+    fun days(c: Context, key: String) = prefs(c).getString(key,null)?.split('|')?.getOrNull(2) ?: "1234567"
+    fun dayLabel(c: Context, key: String): String {
+        val mask = days(c, key)
+        return if (mask == "1234567") "Täglich" else java.time.DayOfWeek.values()
+            .filter { mask.contains(it.value.toString()) }
+            .joinToString(" ") { it.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.GERMAN) }
+    }
     fun all(c: Context) = prefs(c).all.keys.sorted()
     fun remove(c: Context, key: String): Boolean {
         val ok = prefs(c).edit().remove(key).commit()
         return ok
     }
-    fun save(c: Context, key: String, hour: Int, minute: Int): Boolean {
-        if (!WorkflowNamedActions.validName(key) || hour !in 0..23 || minute !in 0..59) return false
+    fun save(c: Context, key: String, hour: Int, minute: Int, mask: String = "1234567"): Boolean {
+        if (!mask.matches(Regex("[1-7]{1,7}")) || mask.toSet().size != mask.length || !WorkflowNamedActions.validName(key) || hour !in 0..23 || minute !in 0..59) return false
         val now = LocalDateTime.now()
         val time = "%02d:%02d".format(java.util.Locale.ROOT, hour, minute)
         val last = if (now.hour * 60 + now.minute >= hour * 60 + minute) now.toLocalDate().toString() else ""
         if (!ensureScheduled(c)) return false
-        return prefs(c).edit().putString(key, "$time|$last").commit()
+        return prefs(c).edit().putString(key, "$time|$last|$mask").commit()
     }
     fun deliver(c: Context) {
         val manager = c.getSystemService(NotificationManager::class.java) ?: return
@@ -51,8 +58,9 @@ internal object WorkflowReminders {
         val due = prefs(c).all.mapNotNull { (key, raw) ->
             val parts = (raw as? String)?.split('|') ?: return@mapNotNull null
             val time = runCatching { java.time.LocalTime.parse(parts[0]) }.getOrNull() ?: return@mapNotNull null
-            if (!library.contains(key) || parts.getOrNull(1) == day || now.toLocalTime() < time) null
-            else key to parts[0]
+            val mask = parts.getOrNull(2) ?: "1234567"
+            if (!mask.contains(now.dayOfWeek.value.toString()) || !library.contains(key) || parts.getOrNull(1) == day || now.toLocalTime() < time) null
+            else key to "${parts[0]}|$day|$mask"
         }
         if (due.isEmpty()) return
         // Generic lock-screen notification: never expose workflow names or values.
@@ -63,7 +71,7 @@ internal object WorkflowReminders {
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setContentIntent(launch).build()
         manager.notify(JOB, note)
         val edit = prefs(c).edit()
-        due.forEach { (key,time) -> edit.putString(key, "$time|$day") }
+        due.forEach { (key,record) -> edit.putString(key, record) }
         edit.commit()
     }
 }
