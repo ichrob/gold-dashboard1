@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import gold_research_archive as archive
 import gold_research_center as center
+import gold_research_forward as forward
 
 ZONE = ZoneInfo("Europe/Zurich")
 FLAG = "BOB_INTRADAY_RESEARCH_ENABLED"
@@ -76,12 +77,16 @@ def run_once(db, *, now=None):
         with db() as conn:
             found=conn.execute("""SELECT 1 FROM bob_intraday_research_daily
                 WHERE run_day=%s AND version=%s""",(day,center.VERSION)).fetchone()
+            previous=conn.execute("""SELECT report FROM bob_intraday_research_daily
+                WHERE run_day<%s AND version=%s ORDER BY run_day DESC LIMIT 1""",
+                (day,center.VERSION)).fetchone() if not found else None
         if found:
             return dict(status="already_stored",day=day.isoformat())
         with db() as conn:
             raw,provenance=archive.read_rows(conn,as_of=now)
         result=center.run(raw)
         result["archiveEvidence"]=provenance
+        result["forwardReview"]=forward.advance(raw,result,previous[0] if previous else None,now=now)
         digest,data=validate_report(result)
         with db() as conn:
             conn.execute("SET LOCAL statement_timeout='1500ms'")
