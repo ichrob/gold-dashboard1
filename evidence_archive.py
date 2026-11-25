@@ -324,7 +324,11 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
     return dict(version=VERSION, archiveSha256=expected_sha256, restoreVerified=True,
                 verifiedAt=datetime.now(timezone.utc).isoformat(), tables=len({t['name'] for t in manifest['tables']}), segments=len(manifest['tables']),
                 restoreIsolation='session-temporary-tables' if temporary_session else 'separate-database',
-                rows=sum(t['rows'] for t in manifest['tables']), evidenceDeleted=False,
+                rows=sum(t['rows'] for t in manifest['tables']),
+                restoredDiagnosticHistoryRows=sum(t['rows'] for t in manifest['tables']
+                                                  if t['name'] == 'bob_diagnostic_history'
+                                                  and manifest.get('sourceSchema') == 'public'),
+                evidenceDeleted=False,
                 deletionPermitted=False, scope=manifest['scope'])
 
 
