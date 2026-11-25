@@ -870,6 +870,12 @@ def ranked_entry_candidate(candidates, quotes, market, now, budget, cost_model=N
 def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
     row=conn.execute('SELECT payload FROM bob_paper_control WHERE id=1 FOR UPDATE').fetchone()
     control=row[0]
+    import paper_research_transition as research_transition
+    if (research_transition.completed_candidate(control,profile_policy,now)
+            and research_transition.no_unsettled_case(conn)):
+        # The control is already locked. Preserve the original final values and
+        # clocks without rewriting a completed ledger on every market tick.
+        return 'terminal-preserved'
     control.setdefault('initialCapital',100.);control.setdefault('cash',100.);control.setdefault('equity',100.);control.setdefault('realizedProfit',0.)
     local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'));day=local.date().isoformat()
     if control.get('ledgerDay')!=day:
@@ -954,6 +960,11 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                 control.update(status='completed' if finished else 'ending-pending-quotes',
                     reason='Vergleich beendet' if finished else 'Vergleich beendet · unbelegte Ausstiegsbewertung bleibt offen',endAt=campaign_end)
             day_update(conn,day,now=now,capital=control)
+        elif __import__('paper_research_transition').no_new_entries(control,profile_policy,now):
+            # No unsettled row: do not enter again. Existing active rows above
+            # always retain normal monitoring, deadlines and settlement.
+            control.update(status='running',reason='Forschungsübergang: keine neuen virtuellen Einstiege',
+                           researchTransitionProgress='drained-awaiting-retirement')
         else:
             capital_snapshot(control,None,None,now)
             cost_model=paper_ledger_costs.MODEL if profile_policy and now>=paper_ledger_costs.START else None
