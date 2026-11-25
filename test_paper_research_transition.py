@@ -113,13 +113,10 @@ class CompletedOptimizationTest(unittest.TestCase):
             def __init__(self, pending):
                 self.pending=pending
             def execute(self,sql,params=None):
-                if "closed_at IS NULL" in sql:
-                    value=(1,) if self.pending else None
-                elif "bob_paper_conservative_control" in sql:
-                    value=(c,)
-                else:
-                    value=({"checkedAt":NOW-1000},)
-                return SimpleNamespace(fetchone=lambda:value)
+                self.sql=sql
+                values=[(p,c,self.pending) if p=="conservative" else
+                        (p,{"checkedAt":NOW-1000},None) for p in params]
+                return SimpleNamespace(fetchall=lambda:values)
         with patch.object(paper_health.background_push,"degiro_session",return_value="trading"):
             good=paper_health.snapshot(Conn(False),NOW)
             bad=paper_health.snapshot(Conn(True),NOW)

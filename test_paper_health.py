@@ -18,9 +18,11 @@ def millis(day, hour, minute):
 
 def connection(checked):
     conn = Mock()
-    conn.execute.return_value.fetchone.side_effect = [
-        ({"checkedAt":x},) if x is not None else ({"status":"scheduled"},)
-        for x in checked
+    profiles=list(paper_portfolios.POLICIES) if len(checked)!=BASE_COUNT else [
+        p for p,v in paper_portfolios.POLICIES.items() if not v.get("start_at")]
+    conn.execute.return_value.fetchall.return_value = [
+        (p,{"checkedAt":x} if x is not None else {"status":"scheduled"},None)
+        for p,x in zip(profiles,checked)
     ]
     return conn
 
@@ -32,7 +34,11 @@ class PaperHeartbeatTests(unittest.TestCase):
         result = paper_health.snapshot(conn,now)
         self.assertEqual(result["state"],"ok")
         self.assertEqual(result["accountsChecked"],BASE_COUNT)
-        self.assertEqual(conn.execute.call_count,BASE_COUNT)
+        self.assertEqual(conn.execute.call_count,1)
+        sql,params=conn.execute.call_args.args
+        self.assertEqual(len(params),BASE_COUNT)
+        self.assertIn("UNION ALL",sql)
+        self.assertNotIn("SELECT payload FROM",sql)
         self.assertFalse(result["realOrders"])
         self.assertNotIn("isins",result)
 
@@ -74,6 +80,19 @@ class PaperHeartbeatTests(unittest.TestCase):
     def test_future_timestamp_does_not_count_as_success(self):
         now=millis(12,12,0)
         self.assertEqual(paper_health.snapshot(connection([now+5000]*BASE_COUNT),now)["state"],"degraded")
+
+    def test_missing_control_not_counted(self):
+        now=millis(12,9,35)
+        conn=connection([now-1000]*BASE_COUNT)
+        conn.execute.return_value.fetchall.return_value.pop()
+        self.assertEqual(paper_health.snapshot(conn,now)["state"],"degraded")
+
+    def test_duplicate_profile_rejected(self):
+        conn=connection([millis(12,9,34)]*BASE_COUNT)
+        rows=conn.execute.return_value.fetchall.return_value
+        rows.append(rows[0])
+        with self.assertRaises(ValueError):
+            paper_health.snapshot(conn,millis(12,9,35))
 
 
 if __name__=="__main__":
