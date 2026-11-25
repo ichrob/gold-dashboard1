@@ -353,6 +353,7 @@ ICON_PATH = BASE_DIR / "icon.svg"
 # Load static shell assets once at startup. The request handler serves these
 # bytes directly; keeping the load explicit prevents runtime NameError failures.
 HTML = HTML_PATH.read_bytes() if HTML_PATH.exists() else b""
+HTML = HTML.replace(b"<h2>Pr\xc3\xbcfprotokoll &amp; Lernen</h2>", b"<h2>Pr\xc3\xbcfprotokoll &amp; Lernen</h2><p><a href=\"/gold-forschung\">Gold-Forschung: Strategien und Ergebnisse</a></p>")
 HTML = HTML.replace(b"</body>", auto_collection.PANEL.encode('utf-8')+b"</body>")
 HTML = HTML.replace(b"</body>", candle_shadow.PANEL.encode('utf-8')+b"</body>")
 HTML = HTML.replace(b"</body>", b'<script src="/product_evidence_contract.js"></script><script src="/bob_audit_read_pool.js"></script><script src="/degiro_handoff.js"></script><script src="/degiro_portfolio_store.js"></script><script src="/degiro_position_reconcile.js"></script><script src="/degiro_report_import.js"></script><script src="/degiro_all_products.js"></script><script src="/broker_candidate_pools.js"></script><script src="/degiro_browser_bridge.js"></script><script src="/degiro_android_bridge.js"></script><script src="/degiro_morning_reader.js"></script></body>')
@@ -1407,6 +1408,12 @@ class Handler(BaseHTTPRequestHandler):
                 view=query.get("view", [""])[0],
                 handset_batch=query.get("handset-list", [""])[0],
             )
+            return
+        if path == "/gold-forschung":
+            if not self.authenticated():
+                bob_auth.send(self, 303, location="/login?view=learning")
+            else:
+                __import__("gold_research_page").send(self,PUSH_SERVICE_URL,PUSH_SERVICE_TOKEN)
             return
         if path == "/handy/access":
             # An authenticated browser prompt only, never a remote read lease.
