@@ -954,6 +954,11 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                 control.update(status='completed' if finished else 'ending-pending-quotes',
                     reason='Vergleich beendet' if finished else 'Vergleich beendet · unbelegte Ausstiegsbewertung bleibt offen',endAt=campaign_end)
             day_update(conn,day,now=now,capital=control)
+        elif __import__('paper_research_transition').no_new_entries(control,profile_policy,now):
+            # No unsettled row: do not enter again. Existing active rows above
+            # always retain normal monitoring, deadlines and settlement.
+            control.update(status='running',reason='Forschungsübergang: keine neuen virtuellen Einstiege',
+                           researchTransitionProgress='drained-awaiting-retirement')
         else:
             capital_snapshot(control,None,None,now)
             cost_model=paper_ledger_costs.MODEL if profile_policy and now>=paper_ledger_costs.START else None
