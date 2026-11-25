@@ -160,6 +160,22 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(r.summary_fingerprint(SEGMENTS,[frame]),r.summary_fingerprint(SEGMENTS))
         Image.open(io.BytesIO(base64.b64decode(frame['dataUrl'].split(',',1)[1]))).verify()
 
+    @unittest.skipIf(Image is None, "Pillow required")
+    def test_public_image_decoders_explicitly_select_jpeg(self):
+        image=Image.new('RGB',(480,360),'blue')
+        buffer=io.BytesIO();image.save(buffer,'JPEG');image.close()
+        raw=buffer.getvalue()
+        with patch('PIL.Image.open',wraps=Image.open) as opened:
+            frame=r.public_cover(VIDEO,lambda req,timeout:raw)
+        self.assertTrue(frame['isCover'])
+        self.assertEqual(opened.call_args.kwargs['formats'],('JPEG',))
+
+        unexpected=b'%!PS-Adobe-3.0 EPSF-3.0\n'
+        with patch('PIL.Image.open',wraps=Image.open) as opened:
+            with self.assertRaises(OSError):
+                r.public_cover(VIDEO,lambda req,timeout:unexpected)
+        self.assertEqual(opened.call_args.kwargs['formats'],('JPEG',))
+
     def test_new_frame_extractor_retries_old_failed_24h_attempt_without_ai_billing(self):
         db=DB(row=('other',None,None,False,True,'legacy','retry_paused'))
         thumbnail={'at':0,'isCover':True,'dataUrl':'data:image/jpeg;base64,'+'A'*120}
