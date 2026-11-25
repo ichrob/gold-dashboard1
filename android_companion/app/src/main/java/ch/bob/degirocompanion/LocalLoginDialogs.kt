@@ -113,7 +113,16 @@ internal class LocalLoginDialogs {
                     n.hintText, n.contentDescription,
                     if (n.isShowingHintText) n.text else null,
                     true, n.isPassword, sensitive)
-                if (matched) found = true else if (blockedBy == null) blockedBy = MarketStatus.UNKNOWN_EDITOR
+                // Some WebViews associate the caption via Android's labeledBy relation.
+                // Accept only that editor's own static label in the same visible tree.
+                val label = if (matched) null else n.labeledBy
+                val labeledSearch = try {
+                    label != null && label.childCount == 0 &&
+                        inRoot(label, root, ProductScreenEvidence.PACKAGE) &&
+                        LoginMarketPromptPolicy.isExactPrompt(label.text, label.contentDescription,
+                            null, true, false, false)
+                } finally { label?.recycle() }
+                if (matched || labeledSearch) found = true else if (blockedBy == null) blockedBy = MarketStatus.UNKNOWN_EDITOR
                 return
             }
             // WebViews sometimes expose market captions as contentDescription

@@ -391,7 +391,12 @@ class ProductReadService : AccessibilityService() {
             val workflowTicket = WorkflowLoginHandoff.generation
             if (workflowNext != null) handler.post {
                 if (workflowTicket == WorkflowLoginHandoff.generation) workflowNext()
-            } else if (workflowPending) WorkflowService.message = "DEGIRO-Anmeldung nicht bestätigt; Auftrag nicht gestartet: " + PinReadinessProbe.resultCode
+            } else if (workflowPending) {
+                WorkflowService.message = if (PinReadinessProbe.resultCode == "LOCAL_PIN_TIMEOUT" &&
+                    PinReadinessProbe.loginMarketStatus == "UNKNOWN_EDITOR")
+                    "Auftrag nicht gestartet: Bob konnte ein Eingabefeld auf der DEGIRO-Seite nicht zuordnen."
+                else "DEGIRO-Anmeldung nicht bestätigt; Auftrag nicht gestartet: " + PinReadinessProbe.resultCode
+            }
             val detailRefresh = LoginToReadHandoff.detailRefresh
             val freshGold = LoginToReadHandoff.freshGold
             val sessionOnly = LoginToReadHandoff.sessionOnly
