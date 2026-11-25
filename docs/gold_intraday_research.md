@@ -252,3 +252,40 @@ Prior cd73ccfe CI and CodeQL were cancelled; risk, paper and repair checks
 passed. Wait for full checks on the final head; do not infer success from
 a cancelled or superseded workflow. No production configuration, data,
 database networking or orders have been changed.
+
+## Legacy consolidation and retirement
+Owner requested review of whether legacy simulations should be consolidated.
+The 2026-11-25 07:38 UTC redacted production diagnostic shows 15 regular
+profiles (7 completed, 8 running), 5 independent profiles (4 open at sample),
+a retired older risk-paper delay study, and additional distinct prospective
+and quality studies. Counts are point-in-time, not a complete original
+archive. Do not store private account results in this public repository.
+
+The new read-only gold_legacy_research_review.review adapter accepts the
+existing redacted diagnostic areas, preserves distinct ledger identities,
+closed versus current results and unknown position/outcome evidence, and
+produces retirement recommendations only. It is not wired to production,
+does not retrieve full histories, and cannot stop anything.
+
+Transition sequence:
+1. Preserve final summaries, original inputs, versions, costs, open/unknown
+   cases, exclusion reasons and reproducibility evidence for completed tests.
+   Completed profiles need no further trading; avoid redundant recomputation
+   only after verifying their actual evaluation path.
+2. Keep existing live-model and unique prospective EMA/risk-cap/position-size
+   cohorts while the new research lab is not active. Historical proxy
+   comparisons do not replace their original prospective evidence. Preserve
+   quality, latency, source, push and execution validation as separate
+   operational tests, centrally displayed but not retired as trading studies.
+3. Verify production lab build, coverage and repeatable reports; compare
+   equivalent old/new policies on shared clocks, inputs, costs and scope.
+   Establish that the new lab actually replaces each old study's purpose.
+4. Retire redundant virtual profiles individually after confirmed preservation
+   and explicit stop decision: no new entries, drain/reconcile open virtual
+   positions, retain unknown outcomes, store final receipt, retain rollback.
+   Never fabricate liquidation prices or alter real positions.
+5. Centralize research catalog and evaluation, not all live safety systems.
+   No original data deletion merely because a compact summary exists;
+   archival/retention requires a separate verified preservation decision.
+No legacy profiles or settings were changed. Previous fcf75370 checks all
+passed (CI 45561273384); this new adapter and three tests require fresh CI.
