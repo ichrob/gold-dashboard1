@@ -77,6 +77,41 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("-20,00 €",rendered)
         self.assertNotIn("<script>",rendered)
 
+    def test_risk_study_projection_keeps_unknown_values_and_actual_sizing(self):
+        p=review.risk_study_projection({"riskBudgetStudy":{
+            "status":"collecting","checkedAt":1795606398866,
+            "arms":[{"arm":"control3","closed":6,"knownNetAcrossIsolatedEpochsEur":-32.44}],
+            "positionSizing":{"status":"collecting","pairedClosed":7,"unknown":0,
+                "arms":[{"arm":"half","netEur":-22.89,"averageAllocationEur":221.52}]},
+            "dailyEvidence":{"status":"observed","current":{"day":"2026-11-25",
+                "gapsOver90s":1,"arms":{"researchOnly":{"closed":2,"netEur":-5}}}}}})
+        self.assertEqual(p["arms"][0]["closed"],6)
+        self.assertIsNone(p["arms"][0]["unknown"])
+        self.assertEqual(p["positionSizing"]["pairedClosed"],7)
+        self.assertEqual(p["positionSizing"]["arms"][0]["netEur"],-22.89)
+        self.assertEqual(p["daily"]["current"]["arms"][0]["closed"],2)
+        self.assertFalse(p["realOrders"])
+        self.assertFalse(p["strategyWinnerConfirmed"])
+        missing=review.risk_study_projection({})
+        self.assertEqual(missing["status"],"unavailable")
+        self.assertIsNone(missing["positionSizing"]["pairedClosed"])
+        self.assertEqual(missing["arms"],[])
+
+    def test_risk_results_render_in_existing_research_center(self):
+        import gold_research_page
+        p=review.risk_study_projection({"riskBudgetStudy":{"status":"collecting",
+            "arms":[{"arm":"control3","closed":6,"unknown":0,"knownNetAcrossIsolatedEpochsEur":-32.44}],
+            "positionSizing":{"status":"collecting","pairedClosed":7,"unknown":0,
+                "arms":[{"arm":"half","netEur":-22.89}]},
+            "dailyEvidence":{"status":"observed","current":{"day":"2026-11-25",
+                "arms":{"researchOnly":{"closed":2,"netEur":-5}}}}}})
+        page=gold_research_page.render({"enabled":False,"legacyReview":{
+            "rows":[],"riskStudy":p}}).decode()
+        for label in ("Risikobudget und Positionsgröße","-32,44 €","-22,89 €",
+                      "0,5 % Risiko","Vergleichbare Abschlüsse: 7","Tagesauswertung"):
+            self.assertIn(label,page)
+        self.assertIn("keine automatische Strategiefreigabe",page)
+
 
 if __name__=="__main__":
     unittest.main()
