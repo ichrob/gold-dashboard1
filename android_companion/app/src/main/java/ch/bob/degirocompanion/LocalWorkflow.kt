@@ -70,14 +70,32 @@ internal object LocalWorkflow {
 }
 
 /** Exactly-once actions; only observation is retried. Failed/uncertain clicks are never replayed. */
-internal class WorkflowRun(val app: String, val steps: List<WorkflowStep>, val started: Long,
+internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val started: Long,
     private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits(), private val requireTabClick: Boolean = false) {
+    var steps = steps.toList(); private set
+    private var recoveredRoute = false
+    private var repeatedTab = false
+    private var marketSeenAt: Long? = null
+    var correction = ""; private set
+
+    fun recoverMissing(frame: WorkflowFrame, now: Long, routes: () -> List<List<WorkflowStep>>) {
+        if (finished || recoveredRoute || issuedAt != null || now - lastProgress < 1500 ||
+            frame.app != app || LocalWorkflow.protected(frame)) return
+        val target = steps[index]
+        if (target.action == WorkflowAction.WAIT || LocalWorkflow.candidates(target, frame).isNotEmpty()) return
+        val remaining = steps.drop(index)
+        val route = WorkflowApproach.prepare(remaining, frame, routes()) ?: return
+        if (route.size <= remaining.size || index + route.size > limits.maxSteps) return
+        steps = steps.take(index) + route
+        recoveredRoute = true
+        correction = "Ziel fehlt · geprüfter Zwischenweg über " + route.first().target
+    }
+
     var index = 0; private set
     var status = "Warte auf die gewählte App"; private set
     var finished = false; private set
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
-    val awaitingFirstAction get() = !finished && index == 0 && issuedAt == null
     private var baseline: WorkflowFrame? = null
     private var lastProgress = started
     private var seenTarget = false
@@ -121,6 +139,23 @@ internal class WorkflowRun(val app: String, val steps: List<WorkflowStep>, val s
             if (verified) {
                 if (step.selectsTab) confirmedTabClick = true
                 advance(now)
+            } else if (step.selectsTab && app == WorkflowAppRoute.DEGIRO && !repeatedTab) {
+                // Repeat only this idempotent navigation, after the wrong destination is observed
+                // continuously. Changing prices alone say nothing about the selected register.
+                val market = frame.nodes.filter { it.selected && !it.editable &&
+                    LocalWorkflow.normalize(it.label) in setOf("markt", "märkte", "markets") }.singleOrNull()
+                if (market == null || frame.window != baseline?.window || LocalWorkflow.target(step, frame) == null) {
+                    marketSeenAt = null
+                } else {
+                    val since = marketSeenAt ?: now
+                    marketSeenAt = since
+                    if (now - since >= 2000) {
+                        repeatedTab = true
+                        issuedAt = null
+                        correction = "Markt weiterhin ausgewählt · Favoriten einmal erneut öffnen"
+                        status = correction
+                    }
+                }
             }
             return
         }
@@ -146,7 +181,7 @@ internal class WorkflowRun(val app: String, val steps: List<WorkflowStep>, val s
         if (!act(step, node)) stop("Aktion abgelehnt; kein automatischer Wiederholungsklick")
     }
     private fun advance(now: Long) {
-        index++; issuedAt = null; baseline = null; lastProgress = now
+        index++; marketSeenAt = null; issuedAt = null; baseline = null; lastProgress = now
         if (index == steps.size) stop("Erfolgreich: alle $index Schritte am Bildschirm bestätigt")
         else status = "Schritt $index bestätigt; weiter mit ${index + 1}"
     }

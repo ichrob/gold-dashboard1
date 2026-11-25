@@ -38,6 +38,36 @@ class WorkflowService : AccessibilityService() {
     private data class ObservationChain(val stages: List<ObservationStage>, val index: Int, val deadline: Long)
     private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var learnedRoutes: List<List<WorkflowStep>>? = null
+    private var progressView: android.widget.TextView? = null
+    private fun showProgress(text: String) {
+        progressView?.let { if (it.text != text) it.text = text; return }
+        val view = android.widget.TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(0xDB263238.toInt())
+            setPadding(12, 5, 12, 5)
+            textSize = 12f
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            this.text = text
+        }
+        val manager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.75f).toInt(),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+            android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply { gravity = android.view.Gravity.TOP or android.view.Gravity.END }
+        runCatching { manager.addView(view, params) }.onSuccess { progressView = view }
+    }
+    private fun clearProgress() {
+        progressView?.let { view ->
+            val manager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+            runCatching { manager.removeViewImmediate(view) }
+        }
+        progressView = null
+    }
     private var selected = ""
     private var ownerLimits = WorkflowOwnerLimits()
     private var ownerSecurity = WorkflowSecurityPreferences()
@@ -144,15 +174,10 @@ class WorkflowService : AccessibilityService() {
                 if (planning && proposalContext != WorkflowAuto.context(frame)) {
                     finish("Ansicht während KI-Anfrage geändert; nichts ausgeführt"); return
                 }
-                var actionFrame = frame
-                val waiting = run
-                if (resolveFavoritesTab && waiting?.awaitingFirstAction == true) {
-                    val target = waiting.steps.singleOrNull()
-                    val menu = target?.let { WorkflowApproach.menuStep(it, frame) }
-                    if (menu != null && target != null && ownerLimits.maxSteps >= 2) {
-                        run = WorkflowRun(selected, listOf(menu, target), waiting.started, ownerLimits, requireTabClick=true)
-                    }
+                run?.recoverMissing(frame, SystemClock.elapsedRealtime()) {
+                    learnedRoutes ?: WorkflowLibrary.verifiedRoutes(this@WorkflowService, selected).also { learnedRoutes = it }
                 }
+                var actionFrame = frame
                 val active = run
                 val step = active?.steps?.getOrNull(active.index)
                 if (step?.target?.startsWith("Symbol: ") == true && symbolIssuedStep != active?.index) {
@@ -185,7 +210,18 @@ class WorkflowService : AccessibilityService() {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.value)
                     })
                 }
-                run?.let { message = it.status; if (it.finished) { finish(it.status); return } }
+                run?.let {
+                    if (it.finished) { finish(it.status); return }
+                    val next = it.steps.getOrNull(it.index)?.target.orEmpty()
+                    val view = if (frame.app == WorkflowAppRoute.DEGIRO) DegiroGuide.screen(frame) else "gewählte App"
+                    message = "Ziel: " + it.steps.last().target + " · Ansicht: " + view +
+                        " · Schritt " + (it.index + 1) + "/" + it.steps.size + " · " + next + " · " + it.status
+                    if (it.correction.isNotBlank()) {
+                        message += " · " + it.correction
+                    }
+                    if (frame.app == WorkflowAppRoute.DEGIRO) showProgress(message)
+
+                }
                 if (frame.app == selected && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Lesen und Bedienung gestoppt"); return }
             }
             handler.postDelayed(this, 500)
@@ -378,6 +414,7 @@ class WorkflowService : AccessibilityService() {
             }
         }
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
+        learnedRoutes = null; clearProgress()
         repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
@@ -391,7 +428,7 @@ class WorkflowService : AccessibilityService() {
                 WorkflowResultStore.record(this, it, reason, displayRequest, retryPlan)
                 if (WorkflowAiPolicy.verified(it)) it.steps.filter { step -> step.target.startsWith("Symbol: ") }.forEach { step -> WorkflowSymbols.verified(this, it.app, step.target) }
                 if (healthSource == "CACHE" && !WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it, recipeGoal)
-                if (rememberRun) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
+                if (rememberRun && (retryPlan == null || it.confirmedTabClick)) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
                     .getOrDefault(" · Speichern fehlgeschlagen")
             }
         }

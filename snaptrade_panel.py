@@ -6,6 +6,7 @@ PANEL = r'''
 <p id="snapCatalogProbeStatus" class="small" role="status">Produktverzeichnis noch nicht geprüft. Dies ist kein Nachweis aller handelbaren Gold-Knock-outs.</p>
 <p id="snapAccountSymbolStatus" class="small" role="status">Kontobezogene Symbolsuche: noch nicht geprüft.</p>
 <p>Kostenloser Personal-Zugang für dein eigenes Depot. Bob liest Bestände und Bargeld bei aktiver Bob-Ansicht frühestens alle zehn Minuten. Im Hintergrund gilt ein sparsamer Sechs-Stunden-Takt. Eindeutig zugeordnete Produktkurse prüft Bob zusätzlich etwa alle 30 Sekunden über seine bestehenden Emittentenquellen; dies sind keine DEGIRO-Ausführungskurse.</p>
+<label><input type="checkbox" id="snapRememberComparison"> Letzten Depotstand für den Vergleich beim nächsten Öffnen auf diesem Gerät merken</label>
 <p id="snapStatus" role="status">Einrichtung wird geprüft …</p>
 <ol>
 <li><a href="https://snaptrade.com/personal" target="_blank" rel="noopener noreferrer">SnapTrade Personal kostenlos öffnen</a>, Konto erstellen und E-Mail bestätigen.</li>
@@ -57,32 +58,73 @@ function mount(){
  const messages={INVALID_CSV_LINK:'CSV-Zuordnung nicht gespeichert: Depot, Währung, stabile Anbieterkennung und Bestätigungen prüfen.',CSV_CONNECTION_REQUIRED:'Für die CSV-Zuordnung zuerst einen erfolgreichen Depotabruf abwarten.',CSV_RETRY_REQUIRED:'Depotabruf läuft oder wurde erneuert. CSV-Vergleich erneut öffnen.',HISTORY_STORE_UNAVAILABLE:'Verschlüsselte CSV-Speicherung nicht bestätigt.',SETUP_REQUIRED:'Noch nicht verbunden. Einmalige Einrichtung oben durchführen.',READY:'Schlüssel gespeichert. Lesetest wird gestartet.',CHECKING:'Depot-Lesetest läuft …',READ_OK:'✓ Depotdaten empfangen. Goldprodukt-Abdeckung noch nicht bestätigt.',CONNECT_DEGIRO:'Personal-Zugang erreichbar. DEGIRO im SnapTrade-Dashboard verbinden.',READ_CONNECTION_REQUIRED:'DEGIRO-Verbindung bei SnapTrade muss auf Lesen stehen.',AUTH_REQUIRED:'Anmeldung nicht bestätigt oder Verbindung abgelaufen. Im SnapTrade-Dashboard prüfen.',ACCESS_DENIED:'Anbieter verweigert den Zugriff. Personal-Zugang und Berechtigungen prüfen.',PLAN_REQUIRED:'Anbieter verlangt einen anderen Tarif. Kein kostenpflichtiger Abruf wird ausgelöst.',RATE_LIMITED:'Anbieter begrenzt die Abrufe. Nächster Versuch frühestens nach zehn Minuten.',PROVIDER_UNAVAILABLE:'Anbieter momentan nicht erreichbar. Letzter Stand ist nicht als aktuell bestätigt.',INVALID_RESPONSE:'Datenformat nicht vollständig erkannt. Kein vollständiger Abgleich bestätigt.',STORE_UNAVAILABLE:'Geschützter Schlüsselspeicher momentan nicht erreichbar.',SETTINGS_UNREADABLE:'Gespeicherter Schlüssel kann nicht gelesen werden. Personal-Schlüssel erneut speichern.',NO_ACCOUNTS:'Noch kein lesbares DEGIRO-Depot gefunden.',TOO_MANY_ACCOUNTS:'Mehr als drei DEGIRO-Depots/Verbindungen. Abgleich zur Prüfung angehalten.'};
  function stamp(value){const d=new Date(value);return value&&Number.isFinite(d.getTime())?d.toLocaleString('de-CH'):'nicht geliefert';}
  // Compare successive provider snapshots only within this open browser session.
- const observations=new Map();
+ const observations=new Map(), opening=new Map();
+ const remember=document.getElementById('snapRememberComparison'),storageKey='bob.snaptrade.comparison.v1';
+ function forgetComparison(){
+  opening.clear();
+  try{window.localStorage.removeItem(storageKey);}catch(_){}
+ }
+ try{
+  const raw=window.localStorage.getItem(storageKey);
+  if(raw&&raw.length<=500000){
+   const entries=JSON.parse(raw);
+   if(Array.isArray(entries)&&entries.length<=6){
+    for(const [id,time,rows] of entries){
+     if(typeof id==='string'&&Number.isFinite(time)&&Array.isArray(rows)&&rows.length<=2000)
+      opening.set(id,{time,current:new Map(rows),changes:[]});
+    }
+    remember.checked=true;
+   }
+  }
+ }catch(_){forgetComparison();}
+ function persistComparison(){
+  if(!remember.checked)return;
+  const entries=Array.from(new Map([...opening,...observations]),([id,v])=>[id,v.time,Array.from(v.current)]);
+  try{
+   const raw=JSON.stringify(entries);
+   if(raw.length>500000||entries.length>6||entries.some(entry=>entry[2].length>2000))throw Error();
+   window.localStorage.setItem(storageKey,raw);
+  }catch(_){remember.checked=false;forgetComparison();status.textContent='Vergleich auf diesem Gerät konnte nicht gespeichert werden.';}
+ }
+ remember.addEventListener('change',()=>{
+  if(remember.checked)persistComparison();
+  else forgetComparison();
+  lastHoldings=null;
+  if(lastData)render(lastData);
+ });
  function changesFor(account,category,at,rows,keyOf,valueOf,labelOf){
   const id=account.accountKey+'|'+category;
   const time=Date.parse(at);
   if(!account.accountKey||!Number.isFinite(time)||!Array.isArray(rows))return [];
-  const previous=observations.get(id);
+  const latest=observations.get(id);
+  const previous=opening.get(id)||latest;
+  if(latest&&time<latest.time)return [];
   if(previous&&time<previous.time)return [];
-  if(previous&&time===previous.time)return previous.changes;
+  if(latest&&time===latest.time)return latest.changes;
   const current=new Map(),duplicates=new Set(),changes=[];
   for(const row of rows){
    const key=keyOf(row),value=valueOf(row);
-   if(!key||value==null||value==='')continue;
+   if(!key||value==null||value==='')return [];
    if(current.has(key))duplicates.add(key);
    current.set(key,{value:String(value),label:labelOf(row)||category});
   }
-  for(const key of duplicates)current.delete(key);
+  if(duplicates.size)return [];
   if(previous)for(const [key,item] of current){
    const old=previous.current.get(key);
    if(old&&old.value!==item.value)changes.push(item.label+' · '+old.value+' → '+item.value);
+   if(!old&&category==='Stückzahl')changes.push(item.label+' · neu im gelieferten Bestand ('+item.value+')');
   }
+  if(previous&&category==='Stückzahl')for(const [key,item] of previous.current){
+   if(!current.has(key))changes.push(item.label+' · im neuen Bestand nicht mehr geliefert');
+  }
+  if(previous&&time===previous.time)return [];
   observations.set(id,{time,current,changes});
+  persistComparison();
   return changes;
  }
  function render(data){
   lastData=data;
-  if(!data.configured||!data.snapshot)observations.clear();
+  if(data.configured===false){observations.clear();forgetComparison();remember.checked=false;}
   status.textContent=messages[data.code]||'Verbindung nicht bestätigt.';
   controls();
   const probe=data.catalogProbe||{},pcode=probe.code||'NOT_TESTED';
@@ -273,7 +315,8 @@ function mount(){
     const orders=account.journal?.orders;
     const orderChanges=orders?.code==='READ_OK'?changesFor(account,'Orderstatus',orders.checkedAt,orders.rows,
      row=>row.key,row=>row.status,row=>(row.name||row.symbol||'Order')+' · Anbieterstatus'):[];
-    for(const change of [...labels,...orderChanges])line(box,'Änderung seit dem vorherigen Quellenstand: ',change);
+    for(const change of labels)line(box,'Bestandsänderung · '+stamp(account.positionsSourceAt)+' · ',change);
+    for(const change of orderChanges)line(box,'Orderänderung · Abruf '+stamp(orders.checkedAt)+' · ',change);
    }
    for(const item of account.positions){
     const card=document.createElement('section');card.style.cssText='border-top:1px solid #ddd;padding:8px 0';

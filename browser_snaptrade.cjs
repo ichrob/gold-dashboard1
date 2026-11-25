@@ -24,7 +24,7 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
     return{ok:true,json:async()=>state};
    };
   });
-  await page.addScriptTag({content:panel.match(/<script>([\s\S]*?)<\/script>/)[1]});
+  await page.addScriptTag({content:panel.match(/<script>([\s\S]*?)<\/script>/i)[1]});
   assert(await page.locator('#bobSnapTrade').isVisible(), 'Depot link must open the DEGIRO tab');
   await page.locator('#snapStatus').filter({hasText:'Noch nicht verbunden.'}).waitFor();
   await page.locator('#snapClient').fill('test-client');await page.locator('#snapKey').fill('test-consumer-key');await page.locator('#snapFree').check();
@@ -46,6 +46,23 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
   await page.locator('#snapCheck').click();await page.getByText('ISIN nicht nachgewiesen',{exact:false}).waitFor();
   assert.equal(await page.locator('#snapHoldings img').count(),0);
   assert((await page.locator('#snapClock').innerText()).includes('nicht als aktuell bestätigt'));
+  // A later identified portfolio snapshot can add or remove positions. Persistence is opt-in.
+  await page.evaluate(()=>{
+   const a=state.snapshot.accounts[0];a.accountKey='delta-fixture';a.positionsSourceAt='2026-11-01T09:00:00Z';
+   a.positions[0].positionKey='first';state.fresh=true;
+  });
+  await page.evaluate(()=>poll());
+  await page.locator('#snapRememberComparison').check();
+  await page.evaluate(()=>{
+   const a=state.snapshot.accounts[0];a.positions=[{...a.positions[0],name:'Zweite Position',positionKey:'second'}];
+   a.positionsSourceAt='2026-11-01T09:10:00Z';
+  });
+  await page.evaluate(()=>poll());
+  assert((await page.locator('#snapHoldings').innerText()).includes('neu im gelieferten Bestand'));
+  assert((await page.locator('#snapHoldings').innerText()).includes('nicht mehr geliefert'));
+  assert(await page.evaluate(()=>localStorage.getItem('bob.snaptrade.comparison.v1')!==null));
+  await page.locator('#snapRememberComparison').uncheck();
+  assert(await page.evaluate(()=>localStorage.getItem('bob.snaptrade.comparison.v1')===null));
   // Provider prices, missing acquisition values, journal failures and history stay distinct.
   await page.evaluate(()=>{
    const account=state.snapshot.accounts[0];account.accountKey='test-account';account.netValue={amount:'105',currency:'CHF'};

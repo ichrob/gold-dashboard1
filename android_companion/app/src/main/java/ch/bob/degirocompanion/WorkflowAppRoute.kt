@@ -12,6 +12,8 @@ internal object WorkflowAppRoute {
         Capability("Bob starten", "DEGIRO anmelden und Goldprodukte einlesen", setOf("starte den vollständigen degiro-ablauf", "degiro komplett starten")),
         Capability("Gold-Produkte suchen und auslesen", "Gold suchen"),
         Capability("Seite prüfen · DEGIRO öffnen, automatisch scrollen und lesen", "Aktuelles DEGIRO-Produkt einlesen", setOf("produktseite lesen", "degiro produkt lesen")),
+        Capability("Zehn Goldprodukte prüfen", "Prüfe meine zehn Goldprodukte",
+            setOf("prüfe meine 10 goldprodukte", "prüfe zehn goldprodukte", "prüfe meine zehn gold-produkte")),
         Capability("Morgenliste automatisch von Bob holen und lesen", "Morgenliste holen und lesen"),
         Capability("Unterbrochenen Listenlauf fortsetzen", "Listenlauf fortsetzen"),
         Capability("Gespeicherten Listenlauf an Bob übertragen / erneut versuchen", "Gespeicherte Produktergebnisse übertragen"),
