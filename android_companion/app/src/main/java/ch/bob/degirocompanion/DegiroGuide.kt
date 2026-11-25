@@ -40,6 +40,12 @@ internal object DegiroGuide {
     fun approach(steps: List<WorkflowStep>, frame: WorkflowFrame): List<WorkflowStep>? {
         if (frame.app != WorkflowAppRoute.DEGIRO || LocalWorkflow.protected(frame) || steps.size !in 1..11) return null
         val first = steps.first()
+        if (first.selectsTab && WorkflowNavigation.isTab(first.target) && !frame.contains(first.target) &&
+            frame.contains("ISIN") && (frame.contains("Produktdetails") || frame.contains("Produktinformationen"))) {
+            val back = frame.nodes.filter { it.clickable && !it.editable &&
+                LocalWorkflow.normalize(it.label) in setOf("zurück", "back") }.singleOrNull() ?: return null
+            return listOf(WorkflowStep(WorkflowAction.CLICK,back.label,expected=first.target)) + steps
+        }
         if (first.action != WorkflowAction.WRITE || first.target != WorkflowSearch.FIELD ||
             !LocalWorkflow.safeText(first.value) || WorkflowSearch.fields(frame).isNotEmpty()) return null
         val button = WorkflowSearch.buttons(frame).singleOrNull() ?: return null
