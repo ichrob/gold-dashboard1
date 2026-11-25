@@ -91,3 +91,10 @@ short research window. No market order, real product selection or live risk
 policy is changed. Six additional synthetic test methods cover the model and
 fail-closed data checks. Integration with strategy entry/exit windows, observed
 product data, paired sample coverage and dashboard are still required.
+
+The paired-window helper compares all seven leverages on the identical
+non-overlapping predeclared windows and returns net model sums, mean result,
+wins/losses, KO touches, worst net and unknown coverage. The sums are additive
+fixed-budget comparisons, not compounded accounts. Window provenance is the
+caller's responsibility. Two additional regression methods test shared
+coverage and overlap rejection. No claim that an optimal leverage is known.
