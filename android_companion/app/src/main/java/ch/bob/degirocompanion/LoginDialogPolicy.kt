@@ -18,8 +18,10 @@ internal object LoginDialogPolicy {
             "Abbrechen", "Cancel", "Schließen", "Order bestätigen")
         if (labels.any { it in blockers }) return false
         val navigation = listOf("News", "Terminkalender", "Favoriten", "Portfolio")
-        return prompt in labels && "Märkte" in labels && "Indizes" in labels &&
-            navigation.count { it in labels } >= 2
+        val overview = "Indizes" in labels && navigation.count { it in labels } >= 2
+        val recentSearch = labels.containsAll(setOf("Nach Produkttyp durchsuchen", "Alle löschen",
+            "Favoriten", "Portfolio"))
+        return prompt in labels && "Märkte" in labels && (overview || recentSearch)
     }
     fun normalize(value: CharSequence?) = value?.toString()?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
     fun identify(degiro: Boolean, trustedSystem: Boolean, associated: Boolean,

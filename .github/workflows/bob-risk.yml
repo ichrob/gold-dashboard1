@@ -2,6 +2,13 @@ name: Bob Risiko
 on:
   pull_request:
     paths:
+      # Public AI-review filters decide which code leaves GitHub for external review.
+      - 'ai_peer_review.py'
+      - 'test_ai_peer_review.py'
+      - 'repair_flow.py'
+      - 'test_repair_flow.py'
+      - 'bob_problems.py'
+      - 'bob_problem_mirror.py'
       # Archive replay and offline COPY validation require the same safety checks.
       - 'storage_archive_*.py'
       - 'test_storage_archive_*.py'
@@ -12,10 +19,19 @@ on:
       - 'risk_paper.py'
       - 'paper_selection.js'
       - 'paper_simulation.py'
+      # New SHORT original-5m-only paper variants affect risk-study admission.
+      - 'gold_short_scenarios.py'
+      - 'test_gold_short_scenarios.py'
+      - 'test_paired_independent_long_short.py'
+      # Price-source precedence directly affects the admissible PAPER universe.
+      - 'leverage_backup.py'
+      - 'test_bid_ask_chart_precedence.py'
       - 'test_risk*'
       - 'background_analysis.js'
       - 'background_push.py'
       - 'push_server.py'
+      - 'candle_reliability.py'
+      - 'test_candle_reliability.py'
       # Archival changes can alter historical paper evidence: run risk regressions.
       - 'decision_product_pilot.py'
       - 'decision_product_single_rollback.py'
@@ -32,10 +48,17 @@ on:
       - 'cold_analysis.py'
       - 'cold_metrics.py'
       - 'cold_observations.py'
+      # Outcome harvesting changes historical evidence selection and cursor safety.
+      - 'decision_audit.py'
+      - 'test_audit_capture_consistency.py'
       - '.github/workflows/bob-risk.yml'
       # Full-history entry/exit reports and cold reader affect risk/evidence.
       - 'paper_entry_exit_comparison.py'
       - 'paper_comparison_report.py'
+      - 'independent_intraday_paper.py'
+      - 'test_independent_intraday_paper.py'
+      - 'paper_gap_analysis_archive.py'
+      - 'test_paper_gap_analysis_archive.py'
       - 'cold_test_evidence.py'
       - 'test_paper_entry_exit_comparison.py'
       - 'test_cold_test_evidence.py'
@@ -55,6 +78,7 @@ on:
       - 'test_diagnostic_archived_catchup.py'
       - 'storage_pressure.py'
       - 'test_storage_pressure.py'
+      - 'ops/cloudflare-watchdog/**'
       - 'storage_budget.py'
       - 'storage_brief.py'
       - 'render_disk_metrics.py'
@@ -137,6 +161,11 @@ on:
       - 'sw.js'
       - 'browser_risk_workspace.cjs'
       - 'Bob.html'
+      - 'degiro_assistant.js'
+      - 'manual_ranking_order.js'
+      - 'test_manual_ranking_order.js'
+      - 'browser_manual_ranking_order.cjs'
+      - 'degiro_android_bridge.js'
       - 'degiro_handoff.js'
       - 'bob_unified_workspace.js'
       - 'real_trade_journal.js'
@@ -167,6 +196,7 @@ jobs:
           python -m unittest test_risk_background
           node test_unapproved_comparison_ranking.js
           node test_early_product_ranking.js
+          node test_manual_ranking_order.js
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -180,15 +210,18 @@ jobs:
           NODE_PATH=/tmp/bob-risk-browser/node_modules node browser_risk_workspace.cjs
           NODE_PATH=/tmp/bob-risk-browser/node_modules node browser_zentrale.cjs
           NODE_PATH=/tmp/bob-risk-browser/node_modules node browser_simple_home.cjs
+          NODE_PATH=/tmp/bob-risk-browser/node_modules node browser_manual_ranking_order.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: risk-mobile-preview
           path: |
             risk-mobile.png
+            manual-order-mobile.png
             /tmp/zentrale-workspace.png
             /tmp/zentrale-home.png
             /tmp/bob-simple-home.png
             /tmp/bob-simple-home-active.png
             /tmp/bob-simple-trade.png
           if-no-files-found: ignore
+

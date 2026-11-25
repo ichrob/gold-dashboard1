@@ -50,6 +50,33 @@ internal object MorningLocalOcr {
         next(0)
     }
 
+    /** Keep independently recognized row pairs in the approved viewport order. */
+    internal class ConfirmedRows(private val expected:List<String>) {
+        private val reads=mutableMapOf<String,MutableList<String>>()
+
+        fun offer(rows:Rows) {
+            if(rows.ids.isEmpty() || rows.ids.size!=rows.values.size ||
+                expected.windowed(rows.ids.size).none { it==rows.ids }) return
+            rows.ids.forEachIndexed { index,id ->
+                val values=reads.getOrPut(id) { mutableListOf() }
+                if(values.size<2) values.add(rows.values[index])
+            }
+        }
+
+        fun replaceWithRegionPair(pair:List<Rows>) {
+            reads.remove(pair.first().ids.single())
+            pair.forEach(::offer)
+        }
+
+        fun hasPair(id:String)=reads[id]?.size==2
+
+        fun pair():List<Rows>? {
+            val ids=expected.filter { hasPair(it) }
+            if(ids.isEmpty())return null
+            return (0..1).map { pass -> Rows(ids,ids.map { reads.getValue(it)[pass] }) }
+        }
+    }
+
     /** Unique widths: retrying an identical bitmap is not an optical second pass. */
     fun passWidths(width:Int):List<Int> = listOf(width,minOf(1600,(width*1.15).toInt()),
         minOf(1600,(width*1.5).toInt()),maxOf(200,(minOf(width,1600)*.85).toInt()),maxOf(200,(minOf(width,1600)*.7).toInt()))
@@ -73,6 +100,35 @@ internal object MorningLocalOcr {
         val result=candidates.distinctBy { it.ids }.singleOrNull()
         if(result==null && diagnose) ProductReadDiagnostics.localOcr(reason)
         return result
+    }
+
+    internal data class Strip(val top:Int,val bottom:Int,val lower:Int,val upper:Int)
+    internal fun strips(height:Int):List<Strip> {
+        val result=mutableListOf<Strip>()
+        var top=0
+        while(top<height) {
+            val bottom=minOf(top+512,height)
+            result.add(Strip(top,bottom,if(top==0) 0 else top+64,
+                if(bottom==height) height else bottom-64))
+            if(bottom==height) break
+            top+=384
+        }
+        return result
+    }
+
+    /** A verified list crop may show a complete card omitted by the WebView.
+     * Require all accessibility anchors in order and parse every optical card. */
+    internal fun stripRows(text:String,expected:List<String>):Rows? {
+        if(text.length>20000 || expected.isEmpty())return null
+        val ids=MorningOcrIdentity.tokens.findAll(text).map {
+            MorningOcrIdentity.canonical(it.value)
+        }.toList()
+        if(ids.any { it==null })return completeViewportRows(text,expected)
+        val optical=ids.filterNotNull()
+        if(optical.size in 1..10 && optical.distinct()==optical && optical.filter { it in expected }==expected) {
+            completeViewportRows(text,optical)?.let { return it }
+        }
+        return completeViewportRows(text,expected)
     }
 
     private fun positionedLines(text:com.google.mlkit.vision.text.Text):List<MorningOcrLayout.Line>? {
@@ -188,23 +244,78 @@ internal object MorningLocalOcr {
             .put("expectedIsins",JSONArray(reads.first().ids))
             .put("passes",JSONArray().put(JSONArray(reads[0].values)).put(JSONArray(reads[1].values)))
         }.getOrNull() }
+        val confirmed=ConfirmedRows(expected)
+        fun finishWithStrips(baseline:List<Rows>?) {
+            // Same overlapping tiles and disjoint line centres as the original reader.
+            val tiles=strips(crop.height)
+            val baseIds=baseline?.first()?.ids.orEmpty()
+            if(tiles.size<=1 || baseIds.size==10) { complete(pack(baseline));return }
+            collectPasses({ pass,accept ->
+                val lines=mutableListOf<MorningOcrLayout.Line>()
+                fun next(index:Int) {
+                    if(index==tiles.size) {
+                        accept(MorningOcrLayout.readingOrder(lines)?.let { stripRows(it,expected) })
+                        return
+                    }
+                    val tile=tiles[index]
+                    var region:Bitmap?=null
+                    var input:Bitmap?=null
+                    fun release() {
+                        if(input!==region) input?.recycle()
+                        region?.recycle()
+                    }
+                    try {
+                        val part=Bitmap.createBitmap(crop,0,tile.top,crop.width,tile.bottom-tile.top)
+                        region=part
+                        val width=widths[pass]
+                        val height=maxOf(1,(part.height.toDouble()*width/part.width).toInt())
+                        val bitmap=if(width==part.width) part else Bitmap.createScaledBitmap(part,width,height,true)
+                        input=bitmap
+                        client.process(InputImage.fromBitmap(bitmap,0)).addOnCompleteListener { task ->
+                            val ok=runCatching {
+                                val sx=part.width.toDouble()/bitmap.width
+                                val sy=part.height.toDouble()/bitmap.height
+                                for(block in task.result.textBlocks) for(line in block.lines) {
+                                    val box=requireNotNull(line.boundingBox)
+                                    val center=tile.top+box.exactCenterY()*sy
+                                    if(center>=tile.lower && center<tile.upper) {
+                                        lines.add(MorningOcrLayout.Line(line.text,(box.left*sx).toInt(),
+                                            tile.top+(box.top*sy).toInt(),kotlin.math.ceil(box.right*sx).toInt(),
+                                            tile.top+kotlin.math.ceil(box.bottom*sy).toInt()))
+                                        check(lines.size<=300)
+                                    }
+                                }
+                            }.isSuccess
+                            release()
+                            if(ok) next(index+1) else accept(null)
+                        }
+                    } catch(_:Exception) { release();accept(null) }
+                }
+                next(0)
+            }) { pair ->
+                val ids=pair?.first()?.ids.orEmpty()
+                val improved=ids.size>baseIds.size && ids.filter { it in baseIds }==baseIds
+                complete(pack(if(improved) pair else baseline))
+            }
+        }
         fun recoverRegions() {
             // Independent app geometry breaks the circular dependency: an
             // unreadable full-image ISIN need not seed its own optical crop.
             val fromApp=MorningListRegions.bands(appAnchors,expected,crop.height)
             val bands=fromApp ?: recovery.bands
-            if(bands==null) { complete(null);return }
+            if(bands==null) { finishWithStrips(confirmed.pair());return }
             if(fromApp!=null)ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_APP_ANCHORS)
             ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_REGIONS_STARTED)
-            val first=mutableListOf<String>();val second=mutableListOf<String>()
+            var acceptedBand=false
             fun nextBand(index:Int) {
                 if(index==bands.size) {
-                    ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_REGIONS_ACCEPTED)
-                    complete(pack(listOf(Rows(expected,first),Rows(expected,second))));return
+                    if(acceptedBand) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_LOCAL_OCR_REGIONS_ACCEPTED)
+                    finishWithStrips(confirmed.pair());return
                 }
                 val band=bands[index]
+                if(confirmed.hasPair(band.id)) { nextBand(index+1);return }
                 val region=runCatching { Bitmap.createBitmap(crop,0,band.top,crop.width,band.bottom-band.top) }.getOrNull()
-                if(region==null) { complete(null);return }
+                if(region==null) { nextBand(index+1);return }
                 collectPasses({ pass,accept ->
                     runCatching {
                         val width=passWidths(region.width)[pass]
@@ -226,8 +337,11 @@ internal object MorningLocalOcr {
                     }
                 }) { pair ->
                     if(region!==crop && !region.isRecycled) region.recycle()
-                    if(pair==null) complete(null)
-                    else { first.add(pair[0].values.single());second.add(pair[1].values.single());nextBand(index+1) }
+                    if(pair!=null) {
+                        confirmed.replaceWithRegionPair(pair)
+                        acceptedBand=true
+                    }
+                    nextBand(index+1)
                 }
             }
             nextBand(0)
@@ -259,6 +373,7 @@ internal object MorningLocalOcr {
                     // Release each temporary bitmap before scheduling another.
                     if(input!==crop && !input.isRecycled) input.recycle()
                     scaled=null
+                    rows?.let(confirmed::offer)
                     accept(rows)
                 }
             }.onFailure {
@@ -269,7 +384,7 @@ internal object MorningLocalOcr {
         }) { pair ->
             // The server still reconciles every field across the two genuine
             // optical reads; never duplicate one pass to manufacture agreement.
-            if(pair==null) recoverRegions() else complete(pack(pair))
+            if(pair==null || pair.first().ids!=expected) recoverRegions() else finishWithStrips(pair)
         }
     }
 }

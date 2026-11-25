@@ -7,28 +7,100 @@ import json
 import threading
 import time
 from contextlib import nullcontext
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 # Confirmed production capacity; logical-size warnings remain distinct from disk use.
 from storage_capacity import ALLOCATION_BYTES, CAUTION_BYTES, ACTION_BYTES
 _NEXT=0
 _LOCK=threading.Lock()
+_SAMPLE_SLOT_SECONDS=1800
+_REPORT_SAMPLE_LIMIT=336
+_REPORT_ZURICH=ZoneInfo('Europe/Zurich')
+
+
+def _report_sample_slots(available):
+    """Choose only the fixed report endpoints from the bounded slot index.
+
+    The old report detoasted all five JSON columns for 336 rows even though its
+    projections use only the newest/oldest row, short-window bands, fixed daily
+    endpoints and Zurich trade-window endpoints.  Read the small primary-key
+    index first, then fetch full JSON only for the rows that can affect output.
+    """
+    slots=sorted({row[0] if isinstance(row,(tuple,list)) and row else row
+                  for row in available
+                  if type(row[0] if isinstance(row,(tuple,list)) and row else row) is int},
+                 reverse=True)[:_REPORT_SAMPLE_LIMIT]
+    if not slots:return []
+    latest,oldest=slots[0],slots[-1]
+    selected={latest,oldest}
+    # Exact tolerance bands consumed by storage_forensics.recent_windows/daily.
+    for slot in slots:
+        age=latest-slot
+        if (90*60<=age<=150*60 or 330*60<=age<=390*60
+                or 23*3600<=age<=25*3600):
+            selected.add(slot)
+    available_set=set(slots)
+    # Exact 18:00 UTC endpoints consumed by storage_daily_compact.
+    fixed_end=((latest-18*3600)//86400)*86400+18*3600
+    for day in range(8):
+        slot=fixed_end-day*86400
+        if slot in available_set:selected.add(slot)
+    # Preserve each observed Zurich date plus its exact 08:00/22:00 endpoints.
+    # The per-day sentinel keeps a missing-both-endpoints day visible as missing.
+    by_day={}
+    for slot in slots:
+        day=datetime.fromtimestamp(slot,_REPORT_ZURICH).date()
+        by_day.setdefault(day,slot)
+    for day,sentinel in by_day.items():
+        selected.add(sentinel)
+        for hour in (8,22):
+            endpoint=int(datetime(day.year,day.month,day.day,hour,
+                                  tzinfo=_REPORT_ZURICH).timestamp())
+            if endpoint in available_set:selected.add(endpoint)
+    return sorted(selected,reverse=True)
+
+
+def _load_report_samples(conn):
+    # The first query is index-only and contains no JSON/TOAST payload.
+    available=conn.execute('''SELECT slot FROM bob_storage_samples
+        ORDER BY slot DESC LIMIT 336''').fetchall()
+    slots=_report_sample_slots(available)
+    if not slots:return []
+    return conn.execute('''SELECT slot,database_bytes,relation_bytes,writer_stats,
+        entry_exit_metrics,sampled_at FROM bob_storage_samples
+        WHERE slot=ANY(%s::bigint[]) ORDER BY slot DESC''',(slots,)).fetchall()
 
 
 def init(conn):
-    conn.execute('''CREATE TABLE IF NOT EXISTS bob_storage_samples (
-        slot BIGINT PRIMARY KEY, sampled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        database_bytes BIGINT NOT NULL,
-        relation_bytes JSONB NOT NULL DEFAULT '{}'::jsonb,
-        writer_stats JSONB NOT NULL DEFAULT '{}'::jsonb)''')
-    # Existing installations predate fixed per-relation snapshots.  Keep all
-    # historical database-size samples and add only the missing observation
-    # column; no evidence table or retention rule is changed.
-    conn.execute("ALTER TABLE bob_storage_samples ADD COLUMN IF NOT EXISTS relation_bytes JSONB NOT NULL DEFAULT '{}'::jsonb")
-    # Only ten fixed per-table counter tuples per half-hour slot, never raw data.
-    conn.execute("ALTER TABLE bob_storage_samples ADD COLUMN IF NOT EXISTS writer_stats JSONB NOT NULL DEFAULT '{}'::jsonb")
-    # One fixed, redacted comparison measurement.  This permits a later exact
-    # 08:00/22:00 heap/index/TOAST and logical-byte pair without raw evidence.
-    conn.execute("ALTER TABLE bob_storage_samples ADD COLUMN IF NOT EXISTS entry_exit_metrics JSONB NOT NULL DEFAULT '{}'::jsonb")
+    # PostgreSQL ALTER TABLE ... ADD COLUMN IF NOT EXISTS still requests an
+    # AccessExclusiveLock, even when the column already exists. This formerly
+    # ran during every server startup; a real 2026-11-13 rollout deadlocked
+    # against the optional storage-layout size reader on this table. Read the
+    # catalog first and issue DDL only for a genuinely missing installation.
+    # First-install IF NOT EXISTS keeps the existing concurrent-install guard.
+    table = conn.execute("SELECT to_regclass('bob_storage_samples')").fetchone()
+    if not table or table[0] is None:
+        conn.execute('''CREATE TABLE IF NOT EXISTS bob_storage_samples (
+            slot BIGINT PRIMARY KEY, sampled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            database_bytes BIGINT NOT NULL,
+            relation_bytes JSONB NOT NULL DEFAULT '{}'::jsonb,
+            writer_stats JSONB NOT NULL DEFAULT '{}'::jsonb)''')
+    columns = (
+        'relation_bytes', 'writer_stats', 'entry_exit_metrics',
+    )
+    present = {name for (name,) in conn.execute(
+        """SELECT attname FROM pg_attribute
+           WHERE attrelid=to_regclass('bob_storage_samples')
+             AND attnum>0 AND NOT attisdropped
+             AND attname=ANY(%s::text[])""", (list(columns),)
+    ).fetchall()}
+    for name in columns:
+        if name not in present:
+            # Names are the fixed local allowlist, never request values.
+            conn.execute(
+                "ALTER TABLE bob_storage_samples ADD COLUMN IF NOT EXISTS "
+                + name + " JSONB NOT NULL DEFAULT '{}'::jsonb")
     # Tiny derived daily snapshots for five areas; no evidence or source deletion.
     __import__('storage_knowledge').init(conn)
     __import__('storage_case_results').init(conn)
@@ -97,6 +169,9 @@ def _sanitized_archive_attempt(row):
             'encryptionVersion': (proof.get('encryptionVersion') if
                                   proof.get('encryptionVersion') in
                                   ('none','aes-256-gcm-stream-v1') else None),
+            'restoreTargetPolicy': (proof.get('restoreTargetPolicy') if
+                                    proof.get('restoreTargetPolicy') in
+                                    ('aiven-uri-validated', 'other-or-unverified') else None),
             'restoreVerified': proof.get('restoreVerified') is True,
             'remoteDownloadVerified': proof.get('remoteDownloadVerified') is True,
             'recoveryKeyVerified': proof.get('recoveryKeyVerified') is True,
@@ -117,6 +192,9 @@ def archive_status(conn):
     ledger mutation, token exposure or external archive read is performed.
     """
     process = __import__('archive_worker').status()
+    aiven = __import__('aiven_health').status()
+    if aiven['enabled']:
+        process = {**process, 'aivenHealth': aiven}
     try:
         with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
             latest = conn.execute('''SELECT status,updated_at,receipt FROM bob_archive_attempts
@@ -154,9 +232,7 @@ def report(conn,now=None):
         n_live_tup,n_dead_tup,last_autovacuum
         FROM pg_stat_user_tables WHERE schemaname=current_schema()
         ORDER BY pg_total_relation_size(relid) DESC LIMIT 12''').fetchall()
-    samples=conn.execute('''SELECT slot,database_bytes,relation_bytes,writer_stats,
-        entry_exit_metrics,sampled_at
-        FROM bob_storage_samples ORDER BY slot DESC LIMIT 336''').fetchall()
+    samples=_load_report_samples(conn)
     growth=None;days=None
     if len(samples)>1:
         last,first=samples[0],samples[-1]

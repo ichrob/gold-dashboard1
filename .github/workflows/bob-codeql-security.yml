@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: [main]
     paths:
+      # Public AI-review filters decide which code leaves GitHub for external review.
+      - 'ai_peer_review.py'
+      - 'test_ai_peer_review.py'
       # Archive replay and offline COPY validation require the same safety checks.
       - 'storage_archive_*.py'
       - 'test_storage_archive_*.py'
@@ -24,6 +27,8 @@ on:
       - "bob_oauth*.py"
       - "server.py"
       - "push_server.py"
+      - "candle_reliability.py"
+      - "test_candle_reliability.py"
       # Manually invoked archive writer/CLI are security-sensitive code paths.
       - "decision_product_pilot.py"
       - "decision_product_single_rollback.py"
@@ -40,9 +45,16 @@ on:
       - "cold_analysis.py"
       - "cold_metrics.py"
       - "cold_observations.py"
+      # Outcome harvesting changes historical evidence selection and cursor safety.
+      - "decision_audit.py"
+      - "test_audit_capture_consistency.py"
       # Full-history entry/exit reports and cold reader affect risk/evidence.
       - 'paper_entry_exit_comparison.py'
       - 'paper_comparison_report.py'
+      - 'independent_intraday_paper.py'
+      - 'test_independent_intraday_paper.py'
+      - 'paper_gap_analysis_archive.py'
+      - 'test_paper_gap_analysis_archive.py'
       - 'cold_test_evidence.py'
       - 'test_paper_entry_exit_comparison.py'
       - 'test_cold_test_evidence.py'
@@ -62,6 +74,7 @@ on:
       - "test_diagnostic_archived_catchup.py"
       - "storage_pressure.py"
       - "test_storage_pressure.py"
+      - "ops/cloudflare-watchdog/**"
       - "storage_budget.py"
       - "storage_brief.py"
       - "render_disk_metrics.py"
@@ -167,3 +180,4 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
+
