@@ -8,7 +8,7 @@ import gold_research_page as page
 class ForwardTest(unittest.TestCase):
     def setUp(self):
         self.now=datetime(2026,11,25,19,30,tzinfo=timezone.utc)
-        self.report={"walkForward":{"status":"descriptive_only",
+        self.report={"evidence":{"source":"fixture"},"walkForward":{"status":"descriptive_only",
             "folds":[{"selected":"momentum"}]}}
 
     def test_freeze_no_backfill(self):
@@ -33,9 +33,9 @@ class ForwardTest(unittest.TestCase):
         later=self.now+timedelta(days=1)
         local=later.astimezone(forward.ZONE)
         start=int(local.replace(hour=8,minute=0,second=0,microsecond=0).timestamp()*1000)
-        rows=[dict(openTime=start+(i-200)*60000,open=2000,high=2001,
+        rows=[dict(openTime=start+i*60000,open=2000,high=2001,
                    low=1999,close=2000,source="fixture",instrument="XAU/USD",
-                   isOpen=False) for i in range(860)]
+                   isOpen=False) for i in range(660)]
         score={"trades":1,"tradeEvidence":[{"net":.001}]}
         with patch.object(forward.lab,"evaluate",return_value=score) as evaluate:
             new=forward.advance(rows,{},{"forwardReview":state},now=later)
@@ -44,6 +44,22 @@ class ForwardTest(unittest.TestCase):
         self.assertEqual(new["arms"]["8"]["candidate"]["trades"],1)
         self.assertEqual(new["unknownSessions"],0)
         self.assertEqual(new["status"],"collecting")
+
+    def test_no_source_no_candidate(self):
+        self.report.pop("evidence")
+        self.assertEqual(forward.advance([],self.report,None,now=self.now)["status"],"awaiting_candidate")
+
+    def test_changed_source_not_scored(self):
+        state=forward.advance([],self.report,None,now=self.now)
+        later=self.now+timedelta(days=1)
+        local=later.astimezone(forward.ZONE)
+        start=int(local.replace(hour=8,minute=0,second=0,microsecond=0).timestamp()*1000)
+        rows=[dict(openTime=start+i*60000,open=2000,high=2001,low=1999,
+                   close=2000,source="other",instrument="XAU/USD",isOpen=False)
+              for i in range(660)]
+        new=forward.advance(rows,{},{"forwardReview":state},now=later)
+        self.assertEqual(new["unknownSessions"],1)
+        self.assertEqual(new["arms"]["8"]["candidate"]["sessions"],0)
 
 
 class PageTest(unittest.TestCase):
