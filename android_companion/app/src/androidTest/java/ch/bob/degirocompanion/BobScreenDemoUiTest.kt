@@ -2,6 +2,8 @@ package ch.bob.degirocompanion
 
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiScrollable
+import androidx.test.uiautomator.UiSelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import android.os.PowerManager
@@ -30,7 +32,10 @@ class BobScreenDemoUiTest {
             val sell = device.wait(Until.findObject(
                 By.text("DEMO: VERKAUF-ORDERMASKE – KEIN ECHTER HANDEL")), 5_000)
             assertNotNull(sell)
-            assertNotNull(device.findObject(By.textContains("KEIN ORDER-VERSAND")))
+            val notice = UiSelector().textContains("KEIN ORDER-VERSAND")
+            val scroller = UiScrollable(UiSelector().scrollable(true))
+            assertTrue("Offline submission notice must be reachable on compact displays",
+                device.findObject(notice).exists() || scroller.scrollIntoView(notice))
             assertNull("There must be no real submission control",
                 device.findObject(By.text("Order platzieren")))
             assertTrue("The foreground is still the Bob app, not DEGIRO",
