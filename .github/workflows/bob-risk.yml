@@ -4,6 +4,11 @@ on:
     paths:
       - 'twelve*research*.py'
       - 'test_twelve*research*.py'
+      - '.github/workflows/bob-gemini-independent-draft.yml'
+      - 'gemini_independent_draft.py'
+      - 'gemini_mobile_developer.py'
+      - 'test_gemini_independent_draft.py'
+      - 'test_gemini_mobile_developer.py'
       # Public AI-review filters decide which code leaves GitHub for external review.
       - 'ai_peer_review.py'
       - 'test_ai_peer_review.py'

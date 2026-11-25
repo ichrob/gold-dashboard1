@@ -120,9 +120,7 @@ class OneClickSafetyTests(unittest.TestCase):
     def test_host_origin_nonce_and_get_do_not_execute(self):
         job = ui.OneClick(env={})
         server = HTTPServer(("127.0.0.1", 0), ui.handler_factory(job, "synthetic-nonce"))
-        server.timeout = 2
-        thread = threading.Thread(target=lambda: [server.handle_request() for _ in range(4)],
-                                  daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         try:
             port = server.server_port
@@ -131,6 +129,12 @@ class OneClickSafetyTests(unittest.TestCase):
             response = conn.getresponse()
             self.assertEqual(response.status, 200)
             self.assertIn(b"disabled", response.read())
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            conn.request("GET", "/", headers={"Host": "untrusted.invalid"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 404)
+            response.read()
             conn.close()
             for origin, nonce in [("http://evil.invalid", "synthetic-nonce"),
                                   ("http://127.0.0.1:" + str(port), "wrong-nonce")]:
@@ -146,8 +150,10 @@ class OneClickSafetyTests(unittest.TestCase):
                 conn.close()
             self.assertFalse(job.used)
         finally:
-            server.server_close()
+            server.shutdown()
             thread.join(timeout=3)
+            server.server_close()
+            self.assertFalse(thread.is_alive())
 
 
 if __name__ == "__main__":
