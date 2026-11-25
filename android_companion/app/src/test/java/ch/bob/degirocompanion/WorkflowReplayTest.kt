@@ -16,6 +16,7 @@ class WorkflowReplayTest {
         val node = WorkflowNode("Favoriten", "tab", false, true, selected = true)
         val frame = WorkflowFrame("org.fixture.app", 1, listOf(node))
         assertEquals(listOf(after), WorkflowReplay.prepare(steps, frame))
+        assertEquals(steps, WorkflowReplay.prepare(steps, frame, requireTabClick = true))
         assertEquals(steps, WorkflowReplay.prepare(steps, frame.copy(nodes = listOf(node.copy(selected = false)))))
         assertEquals(steps, WorkflowReplay.prepare(steps, frame.copy(nodes = listOf(node, node))))
     }
