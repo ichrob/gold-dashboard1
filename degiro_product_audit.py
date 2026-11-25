@@ -7,6 +7,7 @@ All per-ISIN details stay in the authenticated private database/API.
 import json
 import math
 import re
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -1069,8 +1070,11 @@ def read(conn, now_ms=None):
         import android_observations
         from copy import deepcopy
         seen = {p.get('isin') for p in feed[0].get('products', []) if isinstance(p, dict)}
-        handset = android_observations.research_summary(
-            conn, generation, seen, datetime.fromtimestamp(now_ms/1000, timezone.utc))
+        # PostgreSQL cancels the transaction when the optional read times out.
+        # Roll it back to a savepoint before the price study reads the same session.
+        with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
+            handset = android_observations.research_summary(
+                conn, generation, seen, datetime.fromtimestamp(now_ms/1000, timezone.utc))
         if handset:
             # The audit and the original device observation are independent.
             # A later issuer terminal status must not erase a historical, already

@@ -123,6 +123,46 @@ class ProductAuditTests(unittest.TestCase):
         self.assertNotIn('handsetObservation',original_terminal)
         self.assertEqual(original_terminal['missing'],['terminated','venue'])
 
+    def test_optional_handset_timeout_leaves_price_study_transaction_usable(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        class Db:
+            failed = False
+
+            def execute(self, sql):
+                if self.failed:
+                    raise RuntimeError("transaction aborted")
+                self.row = (feed(),) if "bob_paper_products" in sql else ({
+                    "lastCheckedAt": iso(NOW), "listUploadedAt": GEN, "items": [],
+                },)
+                return self
+
+            def fetchone(self):
+                return self.row
+
+            @contextmanager
+            def transaction(self):
+                try:
+                    yield
+                except Exception:
+                    self.failed = False
+                    raise
+
+        def cancel(db, *args):
+            db.failed = True
+            raise TimeoutError("optional handset query canceled")
+
+        def price_study(db, isins):
+            db.execute("SELECT 1")
+            return {"completed": True}
+
+        with patch("android_observations.research_summary", side_effect=cancel), \
+             patch("product_list_study.summaries", side_effect=price_study):
+            report = audit.read(Db(), NOW)
+        self.assertTrue(report["handsetResearchUnavailable"])
+        self.assertEqual(report["priceStudy"], {"completed": True})
+
     def test_old_audit_read_removes_only_venue_research_barrier_and_keeps_clocks(self):
         from copy import deepcopy
         active='DE000FG8NHQ3'
