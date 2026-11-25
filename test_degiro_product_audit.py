@@ -34,6 +34,36 @@ def feed():
 
 
 class ProductAuditTests(unittest.TestCase):
+    def test_failed_sg_discovery_and_bnp_fallback_have_distinct_origins(self):
+        q = provider()
+        q.update(source="comdirect Informer · öffentliche Produktdaten",
+                 found=False, quoteFailureCode="HTTP_404",
+                 issuerResearch=dict(
+                     source="BNP Paribas · öffentliche Produktrecherche",
+                     quoteFailureCode="HTTP_404",
+                     sgDiscovery=dict(attempted=True, verified=False,
+                                      failureCode="SG_SOURCE_UNAVAILABLE")))
+        row = audit.examine(feed()["products"][0], q, NOW)
+        origin = row["sourceStatusEvidence"]
+        self.assertEqual(origin["issuerQuoteFailureProvider"], "BNP")
+        self.assertEqual(origin["issuerQuoteFailureCode"], "HTTP_404")
+        self.assertEqual(origin["sgFailureCode"], "SG_SOURCE_UNAVAILABLE")
+        self.assertFalse(row["tradeApproved"])
+
+        # The pre-fix path never attempted SG, so BNP 404 is not an SG error.
+        old = dict(q, issuerResearch=dict(q["issuerResearch"]))
+        del old["issuerResearch"]["sgDiscovery"]
+        old_result = audit.examine(feed()["products"][0], old, NOW)
+        self.assertIsNone(old_result["sourceStatusEvidence"]["sgFailureCode"])
+        self.assertEqual(old_result["sourceStatusEvidence"]["issuerQuoteFailureProvider"], "BNP")
+
+        direct = dict(provider(), source="Société Générale · Direktimport",
+                      found=False, quoteFailureCode="SG_SOURCE_UNAVAILABLE")
+        direct_result = audit.examine(feed()["products"][0], direct, NOW)
+        self.assertEqual(direct_result["sourceStatusEvidence"]["sgFailureCode"],
+                         "SG_SOURCE_UNAVAILABLE")
+        self.assertEqual(direct_result["sourceStatusEvidence"]["issuerQuoteFailureProvider"], "SG")
+
     def test_terminated_original_handset_history_is_visible_but_not_trade_evidence(self):
         from unittest.mock import patch
 
@@ -404,6 +434,117 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item["degiroVerified"])
         self.assertFalse(item["tradeApproved"])
 
+    def test_synced_ten_row_list_restores_only_list_identity_in_readonly_view(self):
+        # All identities originate in the same confirmed ten-product DEGIRO
+        # original batch. Older audit projections may still say list-identity
+        # missing for rows originally parsed from server OCR instead of app text.
+        ids = [
+            "DE000FB084D1", "DE000PU0D101", "DE000PJ74D83",
+            "DE000FH0S6S7", "DE000PK778A1", "DE000FB1FU59",
+            "DE000SX7PE74", "DE000PJ77NE7", "DE000FG0SGZ2",
+            "DE000SJ4GZ72"
+        ]
+        self.assertTrue(all(audit.valid_isin(i) for i in ids))
+        products=[dict(isin=i,productDirection="SHORT") for i in ids]
+        original = dict(status="ok", lastCheckedAt=iso(NOW),
+            listUploadedAt=GEN, incomplete=1, needsHelp=1, readOnly=True,
+            items=[dict(isin="DE000FG0SGZ2",direction="LONG",
+                state="incomplete",identityEvidence="missing",
+                missing=["list-identity","identity","quote","quote-time"],
+                messages=[audit.CODES[c] for c in
+                    ["list-identity","identity","quote","quote-time"]],
+                missingChecks={"list-identity":5,"identity":5,"quote":3},
+                missingSince={"list-identity":iso(NOW-5000),"identity":iso(NOW-5000)},
+                quoteSourceAt=None, leverageSourceAt=None,
+                tradeApproved=False,degiroVerified=False)])
+        from copy import deepcopy
+        frozen=deepcopy(original)
+        report=audit.research_compatibility_view(original,NOW,listed_products=products)
+        row=report["items"][0]
+        self.assertNotIn("list-identity",row["missing"])
+        self.assertEqual(row["missing"],["identity","quote","quote-time"])
+        self.assertEqual(row["identityEvidence"],"list-confirmed")
+        self.assertNotIn("list-identity",row["missingChecks"])
+        self.assertNotIn("list-identity",row["missingSince"])
+        self.assertEqual(row["quoteSourceAt"],None)
+        self.assertEqual(row["leverageSourceAt"],None)
+        self.assertFalse(row["tradeApproved"])
+        self.assertFalse(row["degiroVerified"])
+        self.assertEqual(report["lastCheckedAt"],original["lastCheckedAt"])
+        self.assertEqual(original,frozen)
+        for invalid in [products[:9],products+[products[0]],
+                        products[:9]+[dict(products[0])],
+                        products[:9]+[dict(isin="NOT-ISIN")]]:
+            result=audit.research_compatibility_view(original,NOW,listed_products=invalid)
+            self.assertIn("list-identity",result["items"][0]["missing"],
+                "Invalid/partial/duplicate sources cannot prove list identity")
+        no_source=audit.research_compatibility_view(original,NOW)
+        self.assertIn("list-identity",no_source["items"][0]["missing"])
+
+    def test_constant_leverage_source_row_only_in_fresh_confirmed_list(self):
+        # Exact current signed 10/10 source row: classification, not a quote.
+        product = dict(isin="DE000PK778A1", name=(
+            "BNP GOLD (COMEX) DEC. 26 Constant Leverage short R 1"),
+            productDirection="SHORT", isinConfirmed=False)
+        self.assertTrue(audit._confirmed_constant_leverage_label(product))
+        raw = audit.examine(product, {}, NOW)
+        self.assertNotEqual(raw["state"], "excluded-factor",
+            "Standalone unproven text must not count as an original broker list")
+        feed = dict(listOrigin="degiro-screenshot", listUploadedAt=GEN,
+                    products=[product])
+        row = audit.build(feed, {}, NOW)["items"][0]
+        self.assertEqual(row["state"], "excluded-factor")
+        self.assertEqual(row["missing"], ["factor"])
+        self.assertEqual(row["identityEvidence"], "list-confirmed-factor-exclusion")
+        self.assertFalse(row["sourceStatusEvidence"]["issuerVerified"])
+        self.assertIsNone(row["sourceStatusEvidence"]["officialReference"])
+        self.assertIsNone(row["quoteSourceAt"])
+        self.assertIsNone(row["leverageSourceAt"])
+        self.assertFalse(row["tradeApproved"])
+        # Invalid ISIN is a classifier-negative, not a broker-list candidate;
+        # never route a bad check digit into unrelated audit quote machinery.
+        self.assertFalse(audit._confirmed_constant_leverage_label(
+            dict(product, isin="DE000PK778A0")))
+        for invalid in [
+            dict(product, productDirection="LONG"),
+            dict(product, name="BNP GOLD Knock Out Short"),
+            dict(product, name="BNP GOLD (COMEX) DEC. 26 Constant Long")
+        ]:
+            self.assertFalse(audit._confirmed_constant_leverage_label(invalid))
+            self.assertNotEqual(audit.build(
+                dict(feed, products=[invalid]), {}, NOW)["items"][0]["state"],
+                "excluded-factor")
+
+    def test_constant_leverage_projection_requires_matching_current_list(self):
+        factor = "DE000PK778A1"
+        original = {"status":"ok", "lastCheckedAt":iso(NOW),
+            "listUploadedAt":GEN, "total":1, "incomplete":1,
+            "needsHelp":1, "excluded":0, "items":[{
+                "isin":factor, "direction":"SHORT", "state":"incomplete",
+                "missing":["list-identity", "quote", "ko"],
+                "needsKiHelp":True, "quoteSourceAt":None,
+                "tradeApproved":False}]}
+        copied = __import__("copy").deepcopy(original)
+        source = {"isin":factor, "productDirection":"SHORT",
+            "name":"BNP GOLD (COMEX) DEC. 26 Constant Leverage short R 1"}
+        unchanged = audit.research_compatibility_view(original, NOW)
+        self.assertEqual(unchanged["items"][0]["state"], "incomplete")
+        view = audit.research_compatibility_view(
+            original, NOW, listed_products=[source])
+        row = view["items"][0]
+        self.assertEqual(row["state"], "excluded-factor")
+        self.assertEqual(row["identityEvidence"], "list-confirmed-factor-exclusion")
+        self.assertEqual(row["missing"], ["factor"])
+        self.assertFalse(row["sourceStatusEvidence"]["issuerVerified"])
+        self.assertFalse(row["tradeApproved"])
+        self.assertEqual(view["excluded"], 1)
+        self.assertEqual(view["incomplete"], 0)
+        self.assertEqual(view["lastCheckedAt"], original["lastCheckedAt"])
+        self.assertEqual(original, copied, "Projection may not mutate saved audit")
+        self.assertEqual(audit.research_compatibility_view(original,NOW,
+            listed_products=[dict(source,productDirection="LONG")])["items"][0]["state"],
+            "incomplete")
+
     def test_official_bnp_factor_future_is_excluded_without_false_missing_quotes(self):
         item=audit.examine(dict(isin='DE000PU0D101',productDirection='LONG',
                                 isinConfirmed=True),{},NOW)
@@ -608,6 +749,101 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(item["tradeApproved"])
         self.assertEqual(audit.examine(feed()["products"][0], {}, NOW)["researchLinks"], [])
 
+    def test_stale_same_generation_audit_can_show_manual_links_readonly(self):
+        # Main's static link map was updated after the saved weekend audit.
+        # Its stale original and every market/issuer field remain untouched.
+        from copy import deepcopy
+        listed = [
+            "DE000FB084D1", "DE000PU0D101", "DE000PJ74D83",
+            "DE000FH0S6S7", "DE000PK778A1", "DE000FB1FU59",
+            "DE000SX7PE74", "DE000PJ77NE7", "DE000FG0SGZ2",
+            "DE000SJ4GZ72",
+        ]
+        list_products = [
+            {"isin": isin, "productDirection": "LONG" if isin == "DE000SX7PE74" else "SHORT"}
+            for isin in listed
+        ]
+        original = {
+            "status": "stale", "lastCheckedAt": iso(NOW-3*3600000),
+            "listUploadedAt": GEN,
+            "readOnly": True, "degiroConnected": False,
+            "items": [{
+                "isin": "DE000SX7PE74", "direction": "LONG",
+                "state": "incomplete", "missing": ["identity", "quote", "ko", "leverage"],
+                "researchLinks": [], "quoteSourceAt": None, "leverageSourceAt": None,
+                "tradeApproved": False, "degiroVerified": False,
+            }],
+        }
+        frozen = deepcopy(original)
+        result = audit.research_compatibility_view(original, NOW, list_products)
+        row = result["items"][0]
+        self.assertEqual(original, frozen)
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(result["lastCheckedAt"], frozen["lastCheckedAt"])
+        self.assertEqual(row["researchLinks"], audit._research_links("DE000SX7PE74"))
+        self.assertEqual(row["researchLinks"][0]["mode"], "manual-only")
+        self.assertTrue(row["manualReferenceProjection"])
+        self.assertEqual(row["missing"], frozen["items"][0]["missing"])
+        self.assertIsNone(row["quoteSourceAt"])
+        self.assertIsNone(row["leverageSourceAt"])
+        self.assertFalse(row["tradeApproved"])
+        self.assertFalse(row["degiroVerified"])
+        # A 9-row partial list and mismatched direction are never enough.
+        partial = audit.research_compatibility_view(original, NOW, list_products[:-1])
+        self.assertEqual(partial, original)
+        inverse = deepcopy(list_products)
+        inverse[6]["productDirection"] = "SHORT"
+        self.assertEqual(audit.research_compatibility_view(original, NOW, inverse), original)
+
+    def test_two_more_sg_gold_onvista_manual_links_do_not_promote_product_proof(self):
+        # Exact WKN and ISIN in the public onvista URL are only a manual
+        # research shortcut; the page's relative 'heute' is no source clock.
+        links = {
+            "DE000FB084D1":
+                "https://www.onvista.de/derivate/Knock-Outs/346082244-FB084D-DE000FB084D1",
+            "DE000FB1FU59":
+                "https://www.onvista.de/derivate/Knock-Outs/346690684-FB1FU5-DE000FB1FU59",
+        }
+        for isin, url in links.items():
+            with self.subTest(isin=isin):
+                item = audit.examine({"isin": isin, "isinConfirmed": True,
+                                      "productDirection": "SHORT"}, {}, NOW)
+                self.assertEqual(item["researchLinks"][0]["url"], url)
+                self.assertEqual(item["researchLinks"][0]["mode"], "manual-only")
+                self.assertEqual(item["sourceObservations"], [])
+                self.assertEqual(item["state"], "incomplete")
+                for proof in ("quote", "leverage", "ko", "ko-time"):
+                    self.assertIn(proof, item["missing"])
+                self.assertFalse(item["degiroVerified"])
+                self.assertFalse(item["tradeApproved"])
+        self.assertEqual(audit._research_links("DE000FH0S6S7"), [])
+        self.assertEqual(audit._research_links("DE000FG0SGZ2"), [])
+
+    def test_sg_sx7pe74_onvista_manual_reference_never_imports_quotes_or_ko(self):
+        # The public onvista product link is for owner-opened comparison only.
+        # An index with 'heute' quotes or an underlying below the barrier
+        # must not turn into an issuer-confirmed KO or executable price.
+        isin='DE000SX7PE74'
+        manual=audit._research_links(isin)
+        self.assertEqual(len(manual),1)
+        self.assertEqual(manual[0]['mode'],'manual-only')
+        self.assertEqual(manual[0]['url'],
+             'https://www.onvista.de/derivate/Knock-Outs/295895658-SX7PE7-DE000SX7PE74')
+        self.assertIn('schriftliche',manual[0]['note'])
+        item=audit.examine({'isin':isin,'isinConfirmed':True,
+                            'productDirection':'LONG'}, {}, NOW)
+        self.assertEqual(item['researchLinks'],manual)
+        self.assertEqual(item['state'],'incomplete')
+        self.assertIn('quote',item['missing'])
+        self.assertIn('leverage',item['missing'])
+        self.assertFalse(item['tradeApproved'])
+        self.assertEqual(item['sourceObservations'],[])
+        self.assertIsNone(item['sourceStatusEvidence']['terminalKind'])
+        # Other non-mapped products remain link-free. The two newly
+        # explicitly mapped SG products have their own manual-only test.
+        for other in ('DE000PJ74D83','DE000PJ77NE7','DE000FH0S6S7'):
+            self.assertEqual(audit._research_links(other),[])
+
     def test_ko_requires_specific_evidence_not_just_recent_receipt(self):
         q=provider()
         q["metadata"].pop("termsFixed")
@@ -766,6 +1002,121 @@ class ProductAuditTests(unittest.TestCase):
         self.assertTrue(row["sourceStatusEvidence"]["issuerTerminal"])
         self.assertFalse(row["sourceStatusEvidence"]["secondaryInactive"])
         self.assertFalse(row["tradeApproved"])
+
+    def test_weekend_read_projects_only_exact_bnp_terminal_proofs_without_mutation(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        when = datetime(2026,11,22,9,0,tzinfo=ZoneInfo("Europe/Zurich")).timestamp()*1000
+        ids = ['DE000FB084D1','DE000PU0D101','DE000PJ74D83','DE000FH0S6S7',
+               'DE000PK778A1','DE000FB1FU59','DE000SX7PE74','DE000PJ77NE7',
+               'DE000FG0SGZ2','DE000SJ4GZ72']
+        source = [dict(isin=isin,productDirection=('LONG' if isin in
+                 ('DE000PJ74D83','DE000PJ77NE7','DE000SX7PE74') else 'SHORT'))
+                 for isin in ids]
+        old = datetime(2026,11,22,5,23,tzinfo=ZoneInfo("Europe/Zurich")).isoformat()
+        rows = [dict(isin=isin,direction='LONG',state='incomplete',
+                     missing=['quote','quote-time','leverage'],
+                     sourceStatusEvidence={'issuerVerified':False},
+                     quoteSourceAt=None,tradeApproved=False)
+                for isin in ['DE000PJ74D83','DE000PJ77NE7','DE000SX7PE74']]
+        stored = dict(status='ok',listUploadedAt='generation-X',lastCheckedAt=old,
+                      incomplete=3,terminated=0,items=rows)
+        frozen = deepcopy(stored)
+        view = audit.research_compatibility_view(stored,when,source)
+        by_id = {i['isin']:i for i in view['items']}
+        for isin in ('DE000PJ74D83','DE000PJ77NE7'):
+            row = by_id[isin]
+            self.assertEqual(row['state'],'terminated')
+            self.assertEqual(row['missing'],['terminated'])
+            self.assertTrue(row['readOnlyTerminalProjection'])
+            self.assertEqual(row['originalAuditCheckedAt'],old)
+            self.assertEqual(row['sourceStatusEvidence']['terminalKind'],'knocked_out')
+            self.assertEqual(row['sourceStatusEvidence']['terminalDate'],'2026-11-19')
+            self.assertIsNone(row['quoteSourceAt'])
+            self.assertIsNone(row['leverageSourceAt'])
+            self.assertFalse(row['tradeApproved'])
+        # The unchanged historical SG terms are still incomplete. A
+        # separately labeled manual reference is now the sole allowed
+        # addition to this same-generation stale read projection.
+        sg=by_id['DE000SX7PE74']
+        self.assertEqual({k:v for k,v in sg.items()
+                          if k not in ('researchLinks','manualReferenceProjection')},rows[2])
+        self.assertEqual(sg['researchLinks'],audit._research_links('DE000SX7PE74'))
+        self.assertTrue(sg['manualReferenceProjection'])
+        self.assertEqual(view['terminated'],2)
+        self.assertEqual(view['incomplete'],1)
+        self.assertEqual(view['lastCheckedAt'],old)
+        self.assertEqual(stored,frozen)
+        # Do not project an unverified list or a contradictory newer issuer.
+        partial = audit.research_compatibility_view(stored,when,source[:9])
+        self.assertEqual(partial,stored)
+        conflicting = deepcopy(stored)
+        conflicting['items'][0]['sourceStatusEvidence']={
+            'issuerVerified':True,'issuerStatus':1}
+        original_conflicting = deepcopy(conflicting)
+        conflict_view = audit.research_compatibility_view(conflicting,when,source)
+        self.assertEqual(conflict_view['items'][0],conflicting['items'][0])
+        self.assertEqual(conflicting,original_conflicting)
+        wrong_side = deepcopy(source)
+        wrong_side[2]['productDirection']='SHORT'
+        unmatched = audit.research_compatibility_view(stored,when,wrong_side)
+        self.assertEqual(unmatched['items'][0],rows[0])
+        # The read API still marks the entire old market report stale, but
+        # immutable issuer KO evidence remains visible in its product rows.
+        feed={'listOrigin':'degiro-screenshot','listUploadedAt':'generation-X',
+              'products':source}
+        class Db:
+            def execute(self,sql,params=()):
+                self.kind='audit' if 'FROM bob_degiro_product_audit' in sql else 'feed'
+                return self
+            def fetchone(self):
+                return (deepcopy(stored if self.kind=='audit' else feed),)
+        with patch('android_observations.research_summary',return_value={}):
+            report = audit.read(Db(),when)
+        self.assertEqual(report['status'],'stale')
+        self.assertIsNone(report['incomplete'])
+        self.assertEqual(report['lastCheckedAt'],old)
+        self.assertEqual(report['terminated'],2)
+        self.assertEqual({r['isin'] for r in report['items'] if r['state']=='terminated'},
+                         {'DE000PJ74D83','DE000PJ77NE7'})
+        self.assertEqual(stored,frozen)
+
+    def test_issuer_confirmed_bnp_knockout_is_single_terminal_not_missing_prices(self):
+        from public_product_terms import get_product
+        asof = datetime(2026,11,22,8,0,tzinfo=ZoneInfo("Europe/Zurich")).timestamp()*1000
+        expected = {'DE000PJ74D83': '2026-11-19',
+                    'DE000PJ77NE7': '2026-11-19'}
+        for isin, original_event_date in expected.items():
+            with self.subTest(isin=isin):
+                source = get_product(isin)
+                product = dict(isin=isin,productDirection="LONG",isinConfirmed=True)
+                row = audit.examine(product,source,asof)
+                self.assertEqual(row['state'],'terminated')
+                self.assertEqual(row['missing'],['terminated'])
+                self.assertFalse(row['tradeApproved'])
+                self.assertIsNone(row['quoteSourceAt'])
+                self.assertIsNone(row['leverageSourceAt'])
+                proof = row['sourceStatusEvidence']
+                self.assertTrue(proof['issuerVerified'])
+                self.assertTrue(proof['issuerTerminal'])
+                self.assertEqual(proof['terminalKind'],'knocked_out')
+                self.assertEqual(proof['terminalDate'],original_event_date)
+                self.assertEqual(proof['terminalSourceUrl'],source['sourceUrl'])
+                wrong = dict(source,terminalEvidence=dict(source['terminalEvidence'],
+                    sourceUrl='https://example.invalid/not-issuer'))
+                untrusted = audit.examine(product,wrong,asof)
+                self.assertEqual(untrusted['state'],'terminated')
+                self.assertIsNone(untrusted['sourceStatusEvidence']['terminalKind'])
+                self.assertFalse(untrusted['tradeApproved'])
+
+        # A naked ended/status bit is not an issuer-verified KO subtype.
+        unknown = provider(asof)
+        unknown["metadata"]["status"] = 2
+        unknown.update(found=False,bid=None,ask=None)
+        row = audit.examine(dict(isin=ISIN,productDirection='SHORT',isinConfirmed=True),
+                            unknown,asof)
+        self.assertEqual(row['state'],'terminated')
+        self.assertIsNone(row['sourceStatusEvidence']['terminalKind'])
 
     def test_chf_quote_outage_keeps_source_reason_without_approval(self):
         q = provider()

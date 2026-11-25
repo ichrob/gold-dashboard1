@@ -21,7 +21,7 @@ EVENT_CODES = frozenset((
     "cfd-worker-stopped", "spot-change-worker-stopped", "comparison-worker-stopped",
     "market-feed-not-current", "background-not-current",
     "market-worker-stopped", "background-worker-stopped",
-    "research-worker-stopped", "unknown-service-failure",
+    "research-worker-stopped", "unknown-service-failure", "handset-workflow-failed",
     "trade-setup-stalled", "screenshot-import-failed",
     "training-audit-unavailable", "training-portfolios-unavailable",
     "training-repairs-unavailable", "training-improve-unavailable",

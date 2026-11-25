@@ -77,7 +77,7 @@ PIN_DIALOG_FINGERPRINT_PROGRESS = {'NOT_REQUESTED', 'REQUESTED', 'ACCEPTED_WAIT'
 PIN_DIALOG_DEGIRO_SCANS = {'NOT_SEEN', 'WAIT_FOCUS', 'NO_MARKERS', 'NOTICE_TEXT_ONLY', 'CLOSE_ONLY', 'NOTICE_MATCH', 'OTHER_MARKERS'}
 PIN_DIALOG_PACKAGE_RESOLUTIONS = {'INSTALLED_SYSTEM', 'INSTALLED_APP', 'NOT_RESOLVED'}
 PIN_MARKET_STATUSES = {'NOT_OBSERVED', 'NOT_DEGIRO', 'UNFOCUSED',
-    'MARKER_COUNT_EXCEEDED', 'INCOMPLETE_TREE', 'PROTECTED_INPUT', 'BLOCKED_DIALOG',
+    'MARKER_COUNT_EXCEEDED', 'INCOMPLETE_TREE', 'PROTECTED_INPUT', 'PASSWORD_FIELD', 'SENSITIVE_EDITOR', 'SENSITIVE_CONTAINER', 'UNKNOWN_EDITOR', 'BLOCKED_DIALOG',
     'SEARCH_PROMPT_MISSING', 'MARKET_CONTEXT_MISSING', 'SETTLING', 'VERIFIED'}
 
 def validate_pin_owner_context(value, owner, stage):
@@ -183,7 +183,7 @@ def validate_workflow(value, now):
         raise ValueError('Invalid workflow reason')
     if value['state'] not in ('STARTED', 'SUCCEEDED', 'STOPPED') or value['source'] not in ('NONE', 'LOCAL', 'CACHE', 'AI'):
         raise ValueError('Invalid workflow state')
-    if type(value['confirmed']) is not int or type(value['total']) is not int or not 0 <= value['confirmed'] <= value['total'] <= 12:
+    if type(value['confirmed']) is not int or type(value['total']) is not int or not 0 <= value['confirmed'] <= value['total'] <= 48:
         raise ValueError('Invalid workflow counts')
     if value['state'] == 'SUCCEEDED' and (value['total'] == 0 or value['confirmed'] != value['total']):
         raise ValueError('Unconfirmed workflow success')
@@ -234,7 +234,7 @@ def validate_degiro_ram(value, now):
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','degiroRam'}
+    optional={'pinProbe','detailTransfer','workflow','degiroRam','runDelivery','formTest'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -247,6 +247,40 @@ def validate_report(value, now=None):
     if value['lastEventAt'] is not None:
         event=timestamp(value['lastEventAt'])
         if event.year<2020 or (now-event).total_seconds() < -60:raise ValueError('Invalid event time')
+    if 'formTest' in value:
+        event=value['formTest']
+        stages='NAVIGATION OPEN_FORM VERIFY_FORM ORDER_TYPE CHOOSE_STOP WRITE_STOP VERIFY_STOP WRITE_QUANTITY VERIFY_QUANTITY DONE'.split()
+        codes='ACCEPTED ANSICHT_GESCHUETZT ANSICHT_GEWECHSELT ANSICHT_NICHT_LESBAR ANSICHT_UNVOLLSTAENDIG ANZAHL_EINGABE_NICHT_BESTAETIGT ANZAHL_FELD_NICHT_EINDEUTIG APP_WECHSEL ATTEMPTED DIENST_GESTOPPT ENTERED FELDAKTION_ABGELEHNT FENSTER_FEHLT ISIN_ODER_ANSICHT_NICHT_EINDEUTIG KAUFLIMIT_FEHLT KAUF_BUTTON_NICHT_EINDEUTIG KAUF_NICHT_BESTAETIGT ORDERMASKE_NICHT_ERKANNT ORDERTYP_DIALOG_NICHT_ERKANNT ORDERTYP_FEHLT ORDERTYP_UNKLAR PARALLELER_AUFTRAG PREISFELD_FEHLT PREIS_GEAENDERT PRODUKT_DETAIL_NICHT_ERKANNT PRODUKT_ISIN_NICHT_ERKANNT REJECTED SCREEN_LOCKED STARTED STOP_EINGABE_NICHT_BESTAETIGT STOP_FELD_NICHT_EINDEUTIG STOP_LOSS_NICHT_AUSGEWAEHLT STOP_LOSS_OPTION_FEHLT USER_STOP VERKAUFSFORM_NICHT_ERKANNT VERKAUF_BUTTON_NICHT_EINDEUTIG VERKAUF_NICHT_BESTAETIGT VORBEREITET VORSCHAU_KLICK VORSCHAU_SICHTBAR VORSCHAU_NICHT_ERREICHT ZEITLIMIT'.split()
+        if (not isinstance(event,dict) or set(event)-{'trace'}!={'id','at','side','stage','code','click'} or
+                not isinstance(event['id'],str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',event['id']) or
+                event['side'] not in ('BUY','SELL') or event['click'] not in ('NONE','ATTEMPTED','ACCEPTED','REJECTED') or
+                event['stage'] not in stages or
+                event['code'] not in codes or
+                not -60 <= (at-timestamp(event['at'])).total_seconds() <= 86400):
+            raise ValueError('Invalid form test observation')
+        if 'trace' in event:
+            trace=event['trace']
+            allowed=codes+'TREE_NODE_LIMIT TREE_DEPTH_LIMIT TREE_CHILD_LIMIT TREE_CHANGED TREE_LOADING BUY_TOUCH_COMPLETED BUY_TOUCH_CANCELLED PREVIEW_TOUCH_COMPLETED PREVIEW_TOUCH_CANCELLED PREVIEW_FORM_STILL_FOCUSED PREVIEW_BUTTON_STILL_VISIBLE PREVIEW_SCREEN_UNCLASSIFIED TYPE_LABEL_MISSING PLACE_LABEL_MISSING QUANTITY_LABEL_MISSING TABS_FOUND FORM_LABELS_MISSING BUY_TAB_MISSING BUY_TAB_AMBIGUOUS SELL_TAB_MISSING SELL_TAB_AMBIGUOUS TAB_GEOMETRY_INVALID SELL_SELECTED PROOF_STALE_OR_CHANGED IMAGE_API_UNAVAILABLE IMAGE_RATE_LIMIT IMAGE_SECURE_WINDOW IMAGE_INVALID_WINDOW IMAGE_REQUEST_FAILED IMAGE_BUFFER_FAILED IMAGE_SIZE_MISMATCH TABS_OUTSIDE_IMAGE SELL_RED_VISIBLE BUY_GREEN_MISSING BUY_GREEN_CONFIRMED IMAGE_READ_FAILED'.split()
+            if not isinstance(trace,list) or not 1<=len(trace)<=40:
+                raise ValueError('Invalid form test trace length')
+            for step in trace:
+                if not isinstance(step,str) or len(step)>80:
+                    raise ValueError('Invalid form test trace entry')
+                stage,_,reason=step.partition('/')
+                if stage not in stages or reason not in allowed:
+                    raise ValueError('Invalid form test trace entry')
+    if 'runDelivery' in value:
+        delivery=value['runDelivery']
+        if (not isinstance(delivery,dict) or
+                set(delivery)!={'currentPending','currentConfirmed','archivedPending'} or
+                type(delivery['currentPending']) is not bool or
+                type(delivery['currentConfirmed']) is not bool or
+                (delivery['currentPending'] and delivery['currentConfirmed']) or
+                type(delivery['archivedPending']) is not int or
+                not 0<=delivery['archivedPending']<=100000):
+            raise ValueError('Invalid run delivery summary')
+        if value['pendingRun'] != (delivery['currentPending'] or delivery['archivedPending']>0):
+            raise ValueError('Inconsistent run delivery summary')
     if 'workflow' in value:
         validate_workflow(value['workflow'],now)
     if 'pinProbe' in value:
@@ -294,10 +328,22 @@ def handle(conn, payload):
     if not device:raise PermissionError('Device not paired or revoked')
     report=validate_report(payload['report'])
     # Keep the latest observation; delayed retries cannot replace newer snapshots.
-    conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
+    updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
         WHERE token_hash=%s AND NOT revoked AND expires_at>now()
         AND (payload IS NULL OR (payload->>'observedAt')::timestamptz<=%s::timestamptz)''',
         (json.dumps(report),digest,report['observedAt']))
+    workflow = report.get('workflow') or {}
+    if (updated.rowcount and workflow.get('state') == 'STOPPED' and
+            workflow.get('reason') in {'TIMEOUT', 'AMBIGUOUS_TARGET', 'ACTION_REJECTED',
+                                       'SERVICE_INTERRUPTED', 'SCREEN_UNSTABLE', 'CONNECTION_ERROR'}):
+        # A phone may re-send the same workflow event in subsequent reports.
+        # The private store deduplicates retries in the same database transaction.
+        import bob_repair_store
+        event_key = '|'.join(('workflow', digest, workflow['at'], workflow['reason']))
+        bob_repair_store.handle(conn, 'write', {
+            'id': hashlib.sha256(event_key.encode()).hexdigest()[:32],
+            'kind': 'detected', 'code': 'handset-workflow-failed', 'at': workflow['at'],
+        })
     return {'ok':True,'saved':True,'reportId':report['reportId']}
 
 def status(conn):

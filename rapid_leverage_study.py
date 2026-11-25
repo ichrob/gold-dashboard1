@@ -15,7 +15,40 @@ import intraday_timing_study as candles
 
 VERSION = "rapid-leverage-20261110-v1"
 MINUTE = 60000
-SETUPS = ("breakout", "impulse", "pullback", "news-impulse")
+# Three forward-only paired experiments use exactly the same signal as their
+# named control, but different exits. Never alter older study-arm states.
+PAIRED_EXIT_CONTROLS = {
+    "fast1m-impulse-exit10": "fast1m-impulse",
+    "fast1m-rebound-exit15": "fast1m-rebound",
+    "fast3m-breakout-exit20": "fast3m-breakout",
+}
+# One original-candle entry filter; never alter the earlier control arm.
+FILTER_ENTRY_CONTROLS = {"fast1m-impulse-prev1m": "fast1m-impulse"}
+PAIRED_CONTROLS = {**PAIRED_EXIT_CONTROLS, **FILTER_ENTRY_CONTROLS}
+SETUPS = ("breakout", "impulse", "pullback", "news-impulse",
+          "fast1m-impulse", "fast1m-rebound", "fast3m-breakout",
+          *PAIRED_EXIT_CONTROLS, *FILTER_ENTRY_CONTROLS)
+FAST_SETUPS = frozenset(("fast1m-impulse", "fast1m-rebound",
+                         "fast3m-breakout", *PAIRED_CONTROLS))
+# Entry, initial stop, leverage and assumed costs match each paired control.
+# These options only test tighter, faster exits on newly observed cases.
+FAST_POLICY = {
+    "fast1m-impulse": dict(maxMinutes=20, noProgressMinutes=6, targetR=1.4),
+    "fast1m-rebound": dict(maxMinutes=30, noProgressMinutes=8, targetR=1.6),
+    "fast3m-breakout": dict(maxMinutes=45, noProgressMinutes=10, targetR=1.8),
+    # Identical time/stop/target/fees to base impulse; ONLY entry filter differs.
+    "fast1m-impulse-prev1m": dict(maxMinutes=20, noProgressMinutes=6, targetR=1.4),
+    "fast1m-impulse-exit10": dict(maxMinutes=10, noProgressMinutes=3,
+        targetR=1.0, breakEvenR=.5, trailStartR=.8, trailAtr=.5,
+        reversalStartR=.5, reversalAtr=.6),
+    "fast1m-rebound-exit15": dict(maxMinutes=15, noProgressMinutes=5,
+        targetR=1.2, breakEvenR=.6, trailStartR=.9, trailAtr=.6,
+        reversalStartR=.6, reversalAtr=.7),
+    "fast3m-breakout-exit20": dict(maxMinutes=20, noProgressMinutes=6,
+        targetR=1.4, breakEvenR=.7, trailStartR=1.0, trailAtr=.65,
+        reversalStartR=.7, reversalAtr=.7),
+}
+
 LEVERS = (3, 5, 8, 10, 15, 20, 30)
 INITIAL_EUR = 1000.0
 MAX_EXPOSURE = .65
@@ -154,6 +187,81 @@ def candidate_signals(rows, now, events=(), *, original_bars=None):
     return out
 
 
+def fast_signals(rows, now):
+    """Three forward-only closed-original 1m/3m impulse/rebound/breakout studies."""
+    missing = {name: dict(direction=None, reason="original-1m-coverage-missing")
+               for name in FAST_SETUPS}
+    if len(rows)<45 or not 0<=now-(rows[-1]["openTime"]+MINUTE)<=90000:
+        return missing
+    last15=rows[-15:]
+    tr=[max(b["high"]-b["low"],abs(b["high"]-a["close"]),
+            abs(b["low"]-a["close"])) for a,b in zip(last15,last15[1:])]
+    atr=sum(tr)/len(tr)
+    if not positive(atr):
+        return missing
+    b,prev,before=rows[-1],rows[-2],rows[-3]
+    body=abs(b["close"]-b["open"])
+    size=b["high"]-b["low"]
+    sign=1 if b["close"]>b["open"] else -1 if b["close"]<b["open"] else 0
+    edge=b["high"]-b["close"] if sign>0 else b["close"]-b["low"]
+    follows=(sign>0 and b["close"]>prev["close"]) or (sign<0 and b["close"]<prev["close"])
+    impulse=("LONG" if sign>0 else "SHORT") if (
+        follows and abs(b["close"]-prev["close"])>=.85*atr and
+        body>=.7*atr and size>0 and edge<=.25*size) else None
+    low12=min(x["low"] for x in rows[-12:])
+    high12=max(x["high"] for x in rows[-12:])
+    nearLow=min(x["low"] for x in rows[-7:-2])
+    nearHigh=max(x["high"] for x in rows[-7:-2])
+    rebound=("LONG" if b["close"]>prev["close"]>before["close"]
+             and b["close"]>prev["high"] and prev["close"]-nearLow>=.65*atr
+             and b["close"]-low12>=1.5*atr and body>=.35*atr
+             else "SHORT" if b["close"]<prev["close"]<before["close"]
+             and b["close"]<prev["low"] and nearHigh-prev["close"]>=.65*atr
+             and high12-b["close"]>=1.5*atr and body>=.35*atr
+             else None)
+    bars3=candles.aggregate(rows,3,now)
+    atr3=atr5(bars3) if len(bars3)>=20 else None
+    breakout=None
+    if positive(atr3) and 0<=now-bars3[-1]["closeTime"]<=90000:
+        q=bars3[-1]
+        high=max(x["high"] for x in bars3[-6:-1])
+        low=min(x["low"] for x in bars3[-6:-1])
+        if q["close"]>high+.1*atr3 and q["close"]>q["open"] and q["close"]-q["open"]>=.35*atr3:
+            breakout="LONG"
+        elif q["close"]<low-.1*atr3 and q["close"]<q["open"] and q["open"]-q["close"]>=.35*atr3:
+            breakout="SHORT"
+    def sig(direction,bar,volatility,lookback):
+        return dict(direction=direction,reason=None if direction else "no-setup",
+                    closedAt=bar["closeTime"],barAt=bar["openTime"],
+                    signalClose=bar["close"],atr=volatility,
+                    recentHigh=max(x["high"] for x in lookback),
+                    recentLow=min(x["low"] for x in lookback),
+                    event=None,estimated=False,originalMinuteOnly=True,
+                    signalScope="fast-spot-proxy-paper-only")
+    one=dict(b,closeTime=b["openTime"]+MINUTE)
+    three=bars3[-1] if bars3 else one
+    signals = {"fast1m-impulse":sig(impulse,one,atr,rows[-7:]),
+               "fast1m-rebound":sig(rebound,one,atr,rows[-12:]),
+               "fast3m-breakout":sig(breakout,three,
+                                    atr3 if positive(atr3) else atr,rows[-12:])}
+    for variant, control in PAIRED_EXIT_CONTROLS.items():
+        signals[variant] = copy.deepcopy(signals[control])
+    # The prior and current source candles are fully closed, contiguous and
+    # already verified. Filter at this same original signal clock only.
+    prior_sign = (1 if prev["close"]>prev["open"] else -1
+                  if prev["close"]<prev["open"] else 0)
+    confirmed_prior = (impulse is not None and prior_sign == sign
+        and abs(prev["close"]-prev["open"]) >= .35 * atr
+        and sign * (prev["close"]-before["close"]) > 0)
+    filtered = copy.deepcopy(signals["fast1m-impulse"])
+    if not confirmed_prior:
+        filtered["direction"] = None
+        filtered["reason"] = ("no-prior-1m-confirmation" if impulse
+                              else "no-setup")
+    signals["fast1m-impulse-prev1m"] = filtered
+    return signals
+
+
 def seed(now):
     return dict(version=VERSION, startedAt=int(now), checkedAt=None,
                 status="collecting", sampleType="original-spot-only",
@@ -173,13 +281,20 @@ def open_position(name, signal, price, now, arm):
                  else signal["recentHigh"] + .2 * signal["atr"])
     structure_risk = sign * (entry - structure)
     risk = max(.8 * signal["atr"], min(3.0 * signal["atr"], structure_risk))
+    if name in FAST_SETUPS:
+        # Reject late, extended entries; do not backfill at the candle close.
+        if abs(entry-signal["signalClose"])>1.2*signal["atr"]:
+            return None, "fast-quote-chased"
+        risk=max(.9*signal["atr"],min(2.5*signal["atr"],structure_risk))
     if not positive(risk) or risk / entry > .05:
         return None, "stop-distance-invalid"
     return dict(id=f"{VERSION}:{name}:{signal['closedAt']}", setup=name, direction=signal["direction"],
+                pairedControl=PAIRED_CONTROLS.get(name),
+                pairedSignalKey=f"{signal['closedAt']}:{signal['direction']}",
                 signal=copy.deepcopy(signal), entryAt=now, entrySourceAt=price["at"],
                 lastObservedAt=now, lastSourceAt=price["at"], entry=entry,
                 initialStop=entry-sign*risk, stop=entry-sign*risk,
-                target=entry+sign*2*risk, risk=risk, atr=signal["atr"], bestPrice=entry,
+                target=entry+sign*FAST_POLICY.get(name,{}).get("targetR",2)*risk, risk=risk, atr=signal["atr"], bestPrice=entry,
                 maxAdversePct=0., maxFavorablePct=0., status="open",
                 costAssumptions=dict(variable=ROUND_TRIP_VARIABLE_COST, fixedEur=ROUND_TRIP_FIXED_EUR),
                 resultScope="spot-leverage-proxy-not-DEGIRO-product", realOrders=False,
@@ -244,6 +359,10 @@ def advance(original, bundle, now, events=()):
     if state["checkedAt"] is not None and now <= state["checkedAt"]:
         return state, []
     state["checkedAt"] = now
+    # Prospective migration retains all four older arms and their outcomes.
+    defaults=seed(now)["arms"]
+    for name in SETUPS:
+        state["arms"].setdefault(name,defaults[name])
     rows, error = candles.minute_history(bundle, now, modeled=False)
     price = candles.source(bundle, now, modeled=False)
     original_bars = candles.aggregate(rows, 5, now) if rows else []
@@ -254,6 +373,8 @@ def advance(original, bundle, now, events=()):
         error = fallback_reason if not original_bars else None
     signals = candidate_signals(rows, now, events, original_bars=original_bars) if original_bars else {
         name: dict(direction=None, reason=error or "closed-original-bars-missing") for name in SETUPS}
+    # 5m fallback can support legacy setups, never synthetic 1m scalp setups.
+    signals.update(fast_signals(rows,now))
     state["lastInput"] = dict(checkedAt=now, basis=basis, lastClosedAt=(
         original_bars[-1]["closeTime"] if original_bars else None),
         bars=len(original_bars), reason=error if not original_bars else None,
@@ -280,11 +401,17 @@ def advance(original, bundle, now, events=()):
                 p["maxAdversePct"] = max(p["maxAdversePct"], -100*movement/p["entry"])
                 p["maxFavorablePct"] = max(p["maxFavorablePct"], 100*movement/p["entry"])
                 held = price["at"]-p["entrySourceAt"]
+                fast=FAST_POLICY.get(name)
+                reversal=(fast is not None and held>=2*MINUTE and
+                          sign*(p["bestPrice"]-p["entry"])>=fast.get("reversalStartR",.7)*p["risk"] and
+                          sign*(p["bestPrice"]-observed)>=fast.get("reversalAtr",.8)*p["atr"])
                 why = ("stop-observed" if sign*(observed-p["stop"])<=0 else
                        "target-observed" if sign*(observed-p["target"])>=0 else
+                       "reversal-observed" if reversal else
                        "session-end" if not local_session(now) else
-                       "time-limit" if held>=MAX_MINUTES*MINUTE else
-                       "no-progress" if held>=30*MINUTE and movement < .25*p["risk"] else None)
+                       "time-limit" if held>=(fast["maxMinutes"] if fast else MAX_MINUTES)*MINUTE else
+                       "no-progress" if held>=(fast["noProgressMinutes"] if fast else 30)*MINUTE
+                       and movement < .25*p["risk"] else None)
                 p["lastSourceAt"], p["lastObservedAt"] = price["at"], now
                 if why:
                     p.update(status="closed", exitReason=why, closedAt=now,
@@ -294,14 +421,28 @@ def advance(original, bundle, now, events=()):
                     if sign*(observed-p["bestPrice"])>0:
                         p["bestPrice"] = observed
                     proposed = p["initialStop"]
-                    if sign*(p["bestPrice"]-p["entry"])>=p["risk"]:
+                    if sign*(p["bestPrice"]-p["entry"])>=(fast.get("breakEvenR",.7) if fast else 1.0)*p["risk"]:
                         proposed = p["entry"]
-                    if sign*(p["bestPrice"]-p["entry"])>=1.5*p["risk"]:
-                        proposed = p["bestPrice"]-sign*p["atr"]
+                    if sign*(p["bestPrice"]-p["entry"])>=(fast.get("trailStartR",1.1) if fast else 1.5)*p["risk"]:
+                        proposed = p["bestPrice"]-sign*(fast.get("trailAtr",.7) if fast else 1.0)*p["atr"]
                     if sign*(proposed-p["stop"])>0:
                         p["stop"] = proposed
             if p["status"] != "open":
                 arm["closed" if p["status"]=="closed" else "inconclusive"] += 1
+                if name in FAST_SETUPS:
+                    arm["lastExitAt"]=now
+                if name in PAIRED_CONTROLS:
+                    # Prospective, complete-finish-only audit; no backfilled outcomes.
+                    reason=p.get("exitReason")
+                    if isinstance(reason,str) and len(reason)<40:
+                        counts=arm.setdefault("exitReasonCounts",{})
+                        counts[reason]=counts.get(reason,0)+1
+                    if p["status"]=="closed" and positive(p.get("risk")):
+                        r=(1 if p["direction"]=="LONG" else -1)*(
+                            p["exitPrice"]-p["entry"])/p["risk"]
+                        if finite(r):
+                            arm["completedObservedR"]=arm.get("completedObservedR",0)+r
+                            arm["completedObservedRCount"]=arm.get("completedObservedRCount",0)+1
                 completed.append(p)
                 state["recent"] = (state["recent"] + [dict(id=p["id"], setup=name,
                     status=p["status"], exitReason=p.get("exitReason"), closedAt=now,
@@ -309,6 +450,11 @@ def advance(original, bundle, now, events=()):
                 arm["position"] = None
             continue  # Never close and reopen on one observation.
         key = f"{sig.get('closedAt')}:{sig.get('direction')}"
+        if name in FAST_SETUPS:
+            day=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich")).date().isoformat()
+            if arm.get("riskDay")!=day:
+                arm["riskDay"]=day
+                arm["dayStartEur"]=arm["levers"]["10"]["equityEur"]
         why = (sig.get("reason")
                if sig.get("direction") not in ("LONG", "SHORT") else
                "original-spot-unavailable" if not price["available"] or price["estimated"] else
@@ -316,6 +462,10 @@ def advance(original, bundle, now, events=()):
                "closed-signal-too-old" if now-sig["closedAt"] > 90000 else
                "spot-before-signal" if price["at"] < sig["closedAt"] else
                "case-limit-reached" if arm["started"] >= MAX_TRADES_PER_SETUP else
+               "fast-daily-loss-limit" if name in FAST_SETUPS and
+                   arm["levers"]["10"]["equityEur"]<=.97*arm["dayStartEur"] else
+               "fast-cooldown" if name in FAST_SETUPS and
+                   now-arm.get("lastExitAt",-10*MINUTE)<3*MINUTE else
                "signal-already-used" if key == arm["lastSignal"] else None)
         arm["lastReason"] = why
         if why and key != arm.get("lastCheckedSignal"):
@@ -403,6 +553,12 @@ def report(conn):
         arms.append(dict(setup=name, started=a["started"], closed=a["closed"],
                          inconclusive=a["inconclusive"], open=bool(a.get("position")),
                          latestBlockReason=a["lastReason"], blockCounts=a["blockCounts"],
+                         pairedControl=PAIRED_CONTROLS.get(name),
+                         entryFilter=("prior-closed-1m-same-direction" if name in FILTER_ENTRY_CONTROLS else None),
+                         exitReasonCounts=a.get("exitReasonCounts") if name in PAIRED_CONTROLS else None,
+                         completedObservedRCount=a.get("completedObservedRCount") if name in PAIRED_CONTROLS else None,
+                         completedMeanObservedR=(round(a["completedObservedR"]/a["completedObservedRCount"],3)
+                             if name in PAIRED_CONTROLS and a.get("completedObservedRCount",0)>0 else None),
                          modelReview=model_review(a),
                          levers=[dict(leverage=int(lev), **slot,
                                       modeledReturnPct=round(100*(slot["equityEur"]/INITIAL_EUR-1),3))

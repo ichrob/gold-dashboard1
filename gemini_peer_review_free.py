@@ -169,6 +169,18 @@ def run():
     pr_data = request_json(base + "/pulls/" + number, token)
     if not isinstance(pr_data, dict):
         raise ValueError("invalid-pr")
+    # A draft is intentionally not ready for review, not an authorization fault.
+    # Do not fetch its diff, call the provider, or publish a review.
+    if pr_data.get("draft") is True:
+        print("Gemini review skipped: pull request is a draft.")
+        return
+    # CI may finish immediately before the PR is merged. The workflow_run
+    # payload still names that PR, but reviewing a closed PR is no longer
+    # useful. Treat this automatic race as a clean skip before diff/model
+    # access; manual closed-PR requests remain fail-closed below.
+    if mode == "automatic" and pr_data.get("state") == "closed":
+        print("Gemini review skipped: pull request closed after CI.")
+        return
     sha = reviewed_pr_sha(pr_data, mode=mode,
                           head_sha=os.getenv("BOB_CI_HEAD_SHA"))
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
@@ -184,8 +196,16 @@ def run():
         print("Gemini already reviewed or daily budget exhausted; skipped.")
         return
     STAGE = "read-public-diff"
-    diff = safe_files(request_json(base + "/pulls/" + number +
-                                   "/files?per_page=50", token))
+    # A Kotlin-only/oversized/sensitive PR can have no eligible public patch.
+    # This is a safe skip, not an infrastructure or provider failure.
+    try:
+        diff = safe_files(request_json(base + "/pulls/" + number +
+                                       "/files?per_page=50", token))
+    except ValueError as exc:
+        if str(exc) != "no-safe-reviewable-patches":
+            raise
+        print("Gemini review skipped: no bounded public-safe diff.")
+        return
     STAGE = "model-generate"
     reply = gemini_request(diff, key)
     comment = (MARKER + sha + ";utcday=" + day + " -->\n"
