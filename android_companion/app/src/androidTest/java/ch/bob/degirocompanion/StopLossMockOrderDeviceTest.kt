@@ -1,6 +1,7 @@
 package ch.bob.degirocompanion
 
 import android.content.Intent
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -37,6 +38,26 @@ class StopLossMockOrderDeviceTest {
         assertTrue(result.text.contains("0 Brokerzugriffe"))
         assertTrue(result.text.contains("0 Orders"))
     }
+    @Test fun limitReviewRequiresLocalGoAndFinishesInTheOfflineApp() {
+        ActivityScenario.launch(StopLossSimulationActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val views = arrayListOf<android.view.View>()
+                activity.window.decorView.findViewsWithText(views, "Limit-Auftrag im Trockenlauf prüfen",
+                    android.view.View.FIND_VIEWS_WITH_TEXT)
+                assertTrue(views.single().performClick())
+            }
+            val check = device.wait(Until.findObject(By.res("android", "button1")), 5_000)
+            assertNotNull(check)
+            check.click()
+            val go = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile(
+                "Go · Trockenlauf", java.util.regex.Pattern.CASE_INSENSITIVE))), 5_000)
+            assertNotNull("Expected local snapshot approval", go)
+            go.click()
+            assertNotNull(device.wait(Until.findObject(By.text("Trockenlauf bestanden · 0 Orders")), 5_000))
+            assertEquals(context.packageName, device.currentPackageName)
+        }
+    }
+
     @Test fun writesAndVerifiesCalculatedModelValuesOnActualMockViews() {
         exercise("HAPPY_PATH","12,43")
     }
