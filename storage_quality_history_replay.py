@@ -103,6 +103,9 @@ def init(conn):
 
 def capture(conn, now=None):
     """Atomic cursor/count advance; one scope, <=128 rows, fixed cutoff."""
+    from psycopg.pq import TransactionStatus
+    if not conn.autocommit or conn.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError("Dedicated idle autocommit connection required")
     now = datetime.now(timezone.utc) if now is None else now
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValueError("Timezone-aware clock required")
