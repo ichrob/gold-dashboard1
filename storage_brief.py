@@ -539,6 +539,9 @@ def project(storage):
         "physicalBytesFreed": None
     }
     knowledge = storage.get("knowledgeSummaries")
+    if isinstance(knowledge, dict) and isinstance(knowledge.get("decisionWeeklyComparison"), dict):
+        from storage_decision_weekly import project as weekly_decisions
+        result["decisionWeeklyComparison"] = weekly_decisions(knowledge["decisionWeeklyComparison"])
     knowledge = knowledge.get("areas") if isinstance(knowledge, dict) else None
     decisions = knowledge.get("decisions") if isinstance(knowledge, dict) else None
     if isinstance(decisions, dict) and isinstance(decisions.get("decisionOutcomeSample"), dict):
