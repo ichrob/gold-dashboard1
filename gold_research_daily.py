@@ -1,0 +1,115 @@
+"""One bounded daily research report on the existing push service.
+
+No automatic live-rule change, broker access, retention or deletion. Disabled
+unless explicitly enabled after checking production resource headroom.
+"""
+import json
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import gold_research_archive as archive
+import gold_research_center as center
+
+ZONE = ZoneInfo("Europe/Zurich")
+FLAG = "BOB_INTRADAY_RESEARCH_ENABLED"
+_lock = threading.Lock()
+_last_day = None
+_retry_at = 0.
+
+
+def enabled():
+    return os.environ.get(FLAG,"")=="1"
+
+
+def init(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS bob_intraday_research_daily (
+        run_day DATE NOT NULL, version TEXT NOT NULL,
+        calculated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        input_sha TEXT NOT NULL, status TEXT NOT NULL,
+        report JSONB NOT NULL,
+        PRIMARY KEY(run_day,version))""")
+
+
+def read(conn):
+    rows=conn.execute("""SELECT run_day,version,calculated_at,status,report
+        FROM bob_intraday_research_daily ORDER BY run_day DESC,calculated_at DESC
+        LIMIT 1""").fetchall()
+    return dict(mode="RESEARCH_ONLY",enabled=enabled(),latestReport=(
+        dict(day=rows[0][0].isoformat(),version=rows[0][1],
+             calculatedAt=rows[0][2].isoformat(),status=rows[0][3],
+             report=rows[0][4]) if rows else None),
+        automaticOrder=False,liveRuleChanged=False)
+
+
+def validate_report(result):
+    if (not isinstance(result,dict) or result.get("version")!=center.VERSION
+            or result.get("status") not in ("descriptive_only","insufficient_data")
+            or any(result.get(k) is not False for k in
+                   ("automaticOrder","liveRuleChanged","productNetValidated","storageWritten"))):
+        raise ValueError("invalid research report")
+    digest=(result.get("evidence") or {}).get("sha256")
+    if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
+        raise ValueError("invalid input fingerprint")
+    data=center.canonical(result)
+    if len(data)>center.MAX_REPORT_BYTES:
+        raise ValueError("report exceeds storage bound")
+    return digest,data.decode("utf-8")
+
+
+def run_once(db, *, now=None):
+    """Use short transactions; release the archive connection before CPU work."""
+    if not enabled():
+        return dict(status="disabled")
+    now=now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("aware clock required")
+    local=now.astimezone(ZONE)
+    if local.weekday()>=5 or local.hour!=20:
+        return dict(status="outside_window")
+    day=local.date()
+    # A process mutex prevents duplicate work; DB unique key prevents duplicate
+    # writes during overlapping instances. No old report can be overwritten.
+    with _lock:
+        with db() as conn:
+            found=conn.execute("""SELECT 1 FROM bob_intraday_research_daily
+                WHERE run_day=%s AND version=%s""",(day,center.VERSION)).fetchone()
+        if found:
+            return dict(status="already_stored",day=day.isoformat())
+        with db() as conn:
+            raw,provenance=archive.read_rows(conn,as_of=now)
+        result=center.run(raw)
+        result["archiveEvidence"]=provenance
+        digest,data=validate_report(result)
+        with db() as conn:
+            conn.execute("SET LOCAL statement_timeout='1500ms'")
+            conn.execute("SET LOCAL lock_timeout='200ms'")
+            stored=conn.execute("""INSERT INTO bob_intraday_research_daily
+                (run_day,version,input_sha,status,report) VALUES(%s,%s,%s,%s,%s::jsonb)
+                ON CONFLICT(run_day,version) DO NOTHING RETURNING run_day""",
+                (day,center.VERSION,digest,result["status"],data)).fetchone()
+        return dict(status="stored" if stored else "already_stored",
+                    day=day.isoformat(),reportStatus=result["status"])
+
+
+def tick(db, *, now=None):
+    """Call from an existing background loop, not a price or HTTP request."""
+    global _last_day,_retry_at
+    if not enabled():
+        return
+    now=now or datetime.now(timezone.utc)
+    local=now.astimezone(ZONE)
+    if local.weekday()>=5 or local.hour!=20 or _last_day==local.date():
+        return
+    if time.monotonic()<_retry_at:
+        return
+    try:
+        result=run_once(db,now=now)
+        if result["status"] in ("stored","already_stored"):
+            _last_day=local.date()
+        print("BOB_INTRADAY_RESEARCH status="+result["status"],flush=True)
+    except Exception as exc:
+        _retry_at=time.monotonic()+900
+        print("BOB_INTRADAY_RESEARCH error="+type(exc).__name__,flush=True)
