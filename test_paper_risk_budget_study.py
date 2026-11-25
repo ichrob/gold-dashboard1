@@ -188,6 +188,45 @@ class RiskStudyTests(unittest.TestCase):
         self.assertEqual(paper.DAILY_LOSS_CAP,.03)
         self.assertEqual(paper.RISK_BUDGET,.01)
 
+    def test_daily_evidence_starts_at_instrumentation_and_records_closures(self):
+        old=previous(15)
+        # Legacy P/L must not appear as a newly observed daily loss.
+        study=advance(old)
+        report=paper._risk_study_report(study)["dailyEvidence"]
+        self.assertEqual(report["current"]["arms"]["researchOnly"]["entries"],1)
+        self.assertEqual(report["current"]["arms"]["researchOnly"]["netEur"],0)
+        study=advance(study,NOW+60000,3610.)
+        current=paper._risk_study_report(study)["dailyEvidence"]["current"]
+        self.assertEqual(current["arms"]["researchOnly"]["closed"],1)
+        self.assertEqual(current["arms"]["researchOnly"]["instrumentedClosures"],1)
+        self.assertGreater(current["arms"]["researchOnly"]["netEur"],0)
+        self.assertNotIn("baseline",current)
+        self.assertEqual(current["checks"],2)
+
+    def test_daily_evidence_rollover_does_not_invent_missing_days(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+120000,valid=False)
+        today=paper._risk_study_report(study)["dailyEvidence"]["current"]
+        self.assertEqual(today["gapsOver90s"],1)
+        self.assertEqual(today["arms"]["researchOnly"]["unknown"],1)
+        self.assertEqual(today["arms"]["researchOnly"]["closed"],0)
+        later=NOW+2*86400000
+        study=advance(study,later,valid=False,signal_at=later)
+        report=paper._risk_study_report(study)["dailyEvidence"]
+        self.assertEqual(len(report["recent"]),1)
+        self.assertEqual(report["recent"][0]["day"],today["day"])
+        self.assertEqual(report["current"]["arms"]["researchOnly"]["unknown"],0)
+        self.assertFalse(report["fullDayCoverageVerified"])
+
+    def test_daily_evidence_retention_is_bounded(self):
+        study=advance(previous(0),valid=False)
+        for d in range(1,12):
+            study=advance(study,NOW+d*86400000,valid=False)
+        report=paper._risk_study_report(study)["dailyEvidence"]
+        self.assertEqual(len(report["recent"]),paper.RISK_DAILY_RETAINED)
+        self.assertFalse(report["automaticPolicyChanges"])
+        self.assertFalse(report["realOrders"])
+
 
 if __name__=="__main__":
     unittest.main()

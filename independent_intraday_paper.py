@@ -1034,6 +1034,71 @@ def _risk_study_seed(now):
     return base
 
 
+RISK_DAILY_VERSION = "risk-daily-observed-delta-v1"
+RISK_DAILY_RETAINED = 7
+
+
+def _daily_risk_totals(study):
+    rows={}
+    for name in RISK_STUDY_CAPS:
+        state=study["arms"][name]
+        a=state["accounts"]["flex1000"]
+        loss=state.get("lossEvidence") or {}
+        rows[name]=dict(entries=_total(a,"Entries"),closed=_total(a,"Exits"),
+            wins=_total(a,"Wins"),unknown=_total(a,"Inconclusive"),
+            capBlocked=state.get("uniqueDailyCapBlocked",0),
+            netEur=round(a.get("archivedKnownModelNetEur",0)+a["balanceEur"]-a["initialEur"],4),
+            instrumentedClosures=loss.get("closed",0),
+            assumedCostsEur=loss.get("assumedCostsEur",0.),
+            stopOvershoots=loss.get("observedStopRiskExceeded",0),
+            lossAfterFavorableMove=loss.get("lossAfterFavorableMove",0),
+            grossGainCostLoss=loss.get("costTurnedGrossGainIntoLoss",0))
+    return rows
+
+
+def _advance_daily_risk(previous,current,now):
+    """Observation-day deltas; bounded retention, no retrospective replay."""
+    old=previous.get("dailyEvidence")
+    day=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich")).date().isoformat()
+    if not isinstance(old,dict) or old.get("version")!=RISK_DAILY_VERSION:
+        old=dict(version=RISK_DAILY_VERSION,current=None,recent=[])
+    out=copy.deepcopy(old)
+    today=out["current"]
+    if not today or today["day"]!=day:
+        if today:
+            out["recent"]=(out["recent"]+[today])[-RISK_DAILY_RETAINED:]
+        baseline=_daily_risk_totals(previous)
+        today=dict(day=day,firstObservedAt=now,lastObservedAt=now,
+            checks=0,gapsOver90s=0,baseline=baseline,arms={})
+        out["current"]=today
+    elif now-today["lastObservedAt"]>90000:
+        today["gapsOver90s"]+=1
+    today["lastObservedAt"]=now
+    today["checks"]+=1
+    totals=_daily_risk_totals(current)
+    today["arms"]={name:{key:round(value-today["baseline"][name][key],4)
+                        for key,value in row.items()} for name,row in totals.items()}
+    return out
+
+
+def _daily_risk_report(daily):
+    base=dict(version=RISK_DAILY_VERSION,realOrders=False,modelOnly=True,
+        calendar="Europe/Zurich",fullDayCoverageVerified=False,
+        strategyWinnerConfirmed=False,automaticPolicyChanges=False,
+        retainedPreviousDays=RISK_DAILY_RETAINED,
+        note=("Observed deltas since instrumentation, assigned to observation day. "
+              "Missing days are not synthesized; no complete market coverage or "
+              "causal inference. Known net excludes unknown outcomes."))
+    if not isinstance(daily,dict) or daily.get("version")!=RISK_DAILY_VERSION:
+        return dict(base,status="awaiting-first-instrumented-check",current=None,recent=[])
+    def project(row):
+        if not row:
+            return None
+        return {k:copy.deepcopy(v) for k,v in row.items() if k!="baseline"}
+    return dict(base,status="observed",current=project(daily["current"]),
+        recent=[project(row) for row in daily["recent"]])
+
+
 def _advance_risk_study(previous, bundle, market, now):
     if not finite(now) or now<=0:
         return previous
@@ -1053,6 +1118,13 @@ def _advance_risk_study(previous, bundle, market, now):
             name for name in ("control3","extended5")
             if result["arms"][name].get("lastDailyCapBlockedAt")==now
             and result["arms"][name].get("lastDailyCapBlockedSignal")==p["signalKey"]]
+    # Optional compact learning journal cannot cancel a research trade.
+    try:
+        result["dailyEvidence"]=_advance_daily_risk(previous,result,now)
+    except Exception:
+        if "dailyEvidence" in previous:
+            result["dailyEvidence"]=previous["dailyEvidence"]
+        result["dailyEvidenceError"]="optional-daily-evidence-unavailable"
     return result
 
 
@@ -1086,6 +1158,10 @@ def _risk_study_report(study):
         startedAt=study["startedAt"],checkedAt=study["checkedAt"],arms=rows,
         researchAfterCapMatchedClosures=study["arms"]["researchOnly"].get("afterCapOutcomes",{}),
         positionSizing=_sizing_report(study["arms"]["researchOnly"].get("pairedSizing")),
+        dailyEvidence=(dict(_daily_risk_report(study.get("dailyEvidence")),
+                            status="unavailable-optional-daily-evidence-error")
+                       if study.get("dailyEvidenceError") else
+                       _daily_risk_report(study.get("dailyEvidence"))),
         note=("Same forward flex signals, stop/target, assumed costs and fixed EUR "
               "1000 sizing reference. A/B stop admitting at realized daily "
               "loss 30/50 EUR, C observes without daily cap. Arms are sequential "
