@@ -36,7 +36,7 @@ def review(areas, *, observed_at):
                 status=a.get("status")
                 closed=_number(a.get("realizedModelProfitEur"))
                 net=_number(a.get("modelProfitEur"))
-                # Regular diagnostic summary omits explicit position evidence.
+                # Older diagnostic summaries omit explicit position evidence.
                 position=a.get("positionOpen")
                 position=position if type(position) is bool else None
                 unknown=None
@@ -121,4 +121,13 @@ def read_controls(conn, *, observed_at):
                        independentIntradayPaper=independent),observed_at=observed_at)
     result["independentStatus"]=independent.get("status","unavailable")
     result["scope"]="bounded_stored_controls_and_open_case_existence"
+    # Unique prospective cohorts must not be treated as duplicate accounts.
+    result["studyCatalog"]=[dict(id="ema_paired_forward",status=(independent.get("emaPairedForwardCohort") or {}).get("status","unavailable"),
+        recommendation="retain_unique_prospective_cohort"),
+        dict(id="risk_budget",status=(independent.get("riskBudgetStudy") or {}).get("status","unavailable"),
+        recommendation="retain_unique_prospective_cohort"),
+        dict(id="position_size",status="not_integrated",recommendation="retain_unique_prospective_cohort"),
+        dict(id="confirmed_scenarios",status="not_integrated",recommendation="review_for_transition"),
+        dict(id="reaction_and_timing",status="not_integrated",recommendation="review_for_transition"),
+        dict(id="source_quality_and_push",status="separate_operational_tests",recommendation="retain_operational_monitoring")]
     return result
