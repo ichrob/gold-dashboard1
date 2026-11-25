@@ -19,6 +19,15 @@ class WorkflowLoginHandoffTest {
         assertEquals(1, calls)
         assertNull(WorkflowLoginHandoff.complete("LOCAL_PIN_HOME_VISIBLE", 201))
     }
+    @Test fun failureContextBelongsOnlyToThePendingAttempt() {
+        var reason = ""
+        WorkflowLoginHandoff.arm(100, { reason = it }) { fail("Unexpected execution") }
+        val report = WorkflowLoginHandoff.failureHandler(200)
+        assertNull(WorkflowLoginHandoff.complete("LOCAL_PIN_TIMEOUT", 200))
+        report!!("UNKNOWN_EDITOR")
+        assertEquals("UNKNOWN_EDITOR", reason)
+        assertNull(WorkflowLoginHandoff.failureHandler(201))
+    }
     @Test fun failuresExpiryAndStopNeverContinue() {
         for (code in listOf("LOCAL_PIN_TIMEOUT", "LOCAL_PIN_DIALOG_BLOCKED", "USER_STOP", "NO_WINDOW")) {
             WorkflowLoginHandoff.arm(100) { fail("Failed login must not execute a task") }

@@ -386,12 +386,16 @@ class WorkflowActivity : Activity() {
             })
             val row = LinearLayout(this); card.addView(row)
             fun action(title: String, block: () -> Unit) = Button(this).also { it.text = title; it.isAllCaps = false; it.setOnClickListener { block() }; row.addView(it,LinearLayout.LayoutParams(0,-2,1f)) }
-            action("Wiederholen") {
+            val failedPlan = LocalWorkflow.parse(entry.optString("commands"), WorkflowOwnerSettings.load(this).maxSteps)
+            val safeTest = failedPlan?.singleOrNull()?.let {
+                it.action == WorkflowAction.WAIT || (it.selectsTab && WorkflowNavigation.isTab(it.target))
+            } == true
+            action(if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
                 if (entry.optString("app") == selectedApp) {
                     commands.setText(entry.optString("commands")); clearAttachment(); revisionBase = null
                     launch(false,false,entry.optString("request",entry.optString("commands")),true)
                 }
-            }.isEnabled = entry.optBoolean("success")
+            }.isEnabled = entry.optBoolean("success") || safeTest
             action("Ändern") {
                 if (entry.optString("app") == selectedApp) {
                     clearAttachment(); revisionBase = LocalWorkflow.parse(entry.optString("commands"), WorkflowOwnerSettings.load(this).maxSteps)
@@ -979,13 +983,20 @@ class WorkflowActivity : Activity() {
         val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { status.text = "App nicht startbar"; return }
         stopProductReader()
         val app = selectedApp; val title = name.text.toString()
-        beginAfterDegiroLogin(intent) {
+        beginAfterDegiroLogin(intent, onFailure = { reason ->
+            if (plan != null) {
+                val stopped = WorkflowRun(app, plan, android.os.SystemClock.elapsedRealtime())
+                stopped.stop(reason)
+                WorkflowResultStore.record(this, stopped, reason, displayRequest)
+                renderHistory()
+            }
+        }) {
             if (plan != null) service.beginReplay(app,plan,displayRequest,title)
             else service.begin(app, plan, screenshot, plan?.let { WorkflowAiPolicy.commands(it) }.orEmpty(), title, displayRequest)
         }
     }
     /** Generic text, screenshot and replay tasks share the same local login prerequisite. */
-    private fun beginAfterDegiroLogin(intent: Intent, begin: () -> Boolean) {
+    private fun beginAfterDegiroLogin(intent: Intent, onFailure: ((String) -> Unit)? = null, begin: () -> Boolean) {
         fun continueTask(openApp: Boolean) {
             if (isDestroyed) return
             if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; return }
@@ -1006,7 +1017,7 @@ class WorkflowActivity : Activity() {
             check(PhoneDiagnostics.keypadTestVerified(this)) { "Lokale PIN-Einrichtung: Tastaturtest unter Einrichtung abschließen." }
             check(LocalPinVault.available(this)) { "Handy entsperren, damit die gespeicherte DEGIRO-PIN lokal verwendet werden kann." }
             secret = LocalPinVault.load(this)
-            WorkflowLoginHandoff.arm(android.os.SystemClock.elapsedRealtime()) { continueTask(false) }
+            WorkflowLoginHandoff.arm(android.os.SystemClock.elapsedRealtime(), onFailure) { continueTask(false) }
             PinReadinessProbe.startLocalLogin(secret)
             WorkflowService.message = "DEGIRO-Anmeldung prüfen · danach Auftrag automatisch fortsetzen"
             status.text = WorkflowService.message
@@ -1016,6 +1027,7 @@ class WorkflowActivity : Activity() {
             if (PinReadinessProbe.running) PinReadinessProbe.stop("Start der lokalen Anmeldung abgebrochen.")
             WorkflowService.message = "DEGIRO-Anmeldung konnte nicht gestartet werden. Lesedienst, lokale PIN und Tastaturtest unter Einrichtung prüfen."
             status.text = WorkflowService.message
+            onFailure?.invoke(WorkflowService.message)
         } finally { secret?.fill(0) }
     }
     private fun aiStatus(code: String): String = when (code) {
