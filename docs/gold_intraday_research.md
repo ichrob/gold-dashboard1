@@ -196,3 +196,34 @@ from the learning panel. It fetches only the latest stored research report,
 escapes dynamic values, and never runs a simulation from a browser request.
 Native Android navigation and live rendering remain to be confirmed.
 No production activation was performed. The flag is still off by default.
+
+## Source correction and indicator comparison (25 November 2026)
+Commit 19650354 passed Bob CI, CodeQL, risk, paper simulator and repair
+checks (CI 45558885180). Private source diagnostics at 06:26 UTC showed
+observed freshness during active monitored hours over seven completed days:
+xaus/1m 0%, biquote/1m 99.64%. These are observed freshness ratios, not
+provider uptime. Pin research archive to biquote/1m, explicitly broker
+XAU/USD reference, not verified spot; no mixing or automatic fallback.
+New report and forward protocol versions isolate results. Freeze source
+identity; changed or missing source cannot score the future cohort.
+Warmup is inside the observed session (08:00–19:00 Zurich, first 200
+minutes) rather than requiring off-hours data. No backfill of skipped days.
+
+New indicator study uses fixed MACD, Wilder ADX/DMI, Bollinger and
+5/15/30/60-minute trend filters on the same predeclared momentum windows.
+Higher frames are research aggregates of complete aligned original
+minute bars, not original provider higher-frame candles. Results separate
+missing inputs/outcomes and accepted/rejected model returns. No actual
+indicator advantage proven. Synthetic tests cover causality, alignment,
+gap reset, source pin and accounting. Full CI required on new head.
+
+Render hourly 5-minute measurements around 05:27–06:27 UTC showed
+push-service peak 225792000/536870900 bytes, scanner peak
+181129220/536870900 bytes, database peak 232923140/268435460 bytes.
+These off-hours samples do not prove headroom during research. External
+read-only SQL probe was blocked by the production DB network allowlist;
+no allowlist or credentials changed. Actual original archive coverage,
+database latency and calculation peak remain unverified. At 8400 rows,
+20-day bootstrap minimum may be unreachable; do not weaken evidence
+criteria or claim Monte Carlo results. Keep daily flag disabled pending
+measured workload and actual source coverage. No live release performed.
