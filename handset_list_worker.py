@@ -12,7 +12,6 @@ import math
 import tempfile
 import hashlib
 import ocr_workload_priority
-import android_list
 
 _state = {"state": "not-started", "checkedAt": None, "error": None}
 _state_lock = threading.Lock()
@@ -386,6 +385,7 @@ def _process(payload,at,*,progress=None,save_progress=None):
     # Only a real fourth photo that is byte-identical to the preceding
     # cropped Gold footer may be accepted without additional evidentiary
     # weight. Original encrypted-batch payload remains untouched.
+    import android_list
     repeated_footer=android_list.non_evidentiary_footer_indices(payload['images'])
     prepared=[None]*len(payload['images'])
     remote_sources=[False]*len(payload['images'])
@@ -699,6 +699,7 @@ def issuer_list_exclusions(conn, captured_at):
     from datetime import datetime
     from public_product_terms import TERMINAL
     import degiro_product_audit
+    import android_list
     audit=degiro_product_audit.read(conn)
     exclusions={}
     day=datetime.fromisoformat(captured_at.replace('Z','+00:00')).date().isoformat()
