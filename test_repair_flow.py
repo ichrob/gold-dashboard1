@@ -1,6 +1,7 @@
 import base64
 import copy
 import json
+import subprocess
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
@@ -42,6 +43,34 @@ class RepairFlowTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertTrue(all('repairFlow' not in p for p in
                     bob_problems.from_issues([row],now=NOW)['problems']))
+
+    def test_browser_fallback_projects_same_owner_evidence_as_server(self):
+        source = self.issue()
+        rows = [source]
+        # All variants must pass the same trusted-source and timestamp checks.
+        for n, (old, new) in enumerate([
+            ('phase=awaiting-live', 'phase=verified'),
+            ('2026-11-11T14:00', '2026-11-11T12:00'),
+            ('2026-11-11T14:30', '2026-11-12T14:30'),
+            ('2026-11-11T15:00', '2026-11-11T14:00'),
+            ('2026-11-11T14:00', '2026-02-30T14:00'),
+            ('PRIVATE DETAILS', flow.PREFIX),
+        ], 1):
+            rows.append(dict(source, number=n, body=source['body'].replace(old, new)))
+        rows.append(dict(source, number=9, user={'login':'untrusted'},
+                         title=bob_problems.issue_title(next(iter(bob_problems.CODES)))))
+        at = int(NOW.timestamp() * 1000)
+        script = bob_problems.PANEL.split(' const publicCodes=', 1)[1].split(' async function refresh()', 1)[0]
+        harness = (f'const now={at}; Date.now=()=>now; let browserSnapshot,browserSnapshotAt;'
+                   'const fetch=async()=>({ok:true,json:async()=>rows});'
+                   'const rows=' + json.dumps(rows) + '; const publicCodes=' + script
+                   + ' publicIndex().then(result=>console.log(JSON.stringify(result.problems)));')
+        run = subprocess.run(['node', '-'], input=harness, text=True, capture_output=True, check=True)
+        actual = {r['number']:r.get('repairFlow') for r in json.loads(run.stdout)}
+        expected = {r['number']:r.get('repairFlow') for r in bob_problems.from_issues(rows, now=NOW)['problems']}
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual[source['number']], VALUE)
+        self.assertNotIn('PRIVATE', run.stdout)
 
     def test_missing_claim_not_inferred_from_testing_or_recent_issue_edit(self):
         row=self.issue(); row['body']='<!-- BOB_KI_STATUS:testing -->'
