@@ -139,6 +139,55 @@ class RiskStudyTests(unittest.TestCase):
             self.assertEqual(a["exits"],0)
             self.assertEqual(paper._risk_study_report(study)["arms"][0]["lossLearning"]["closed"],0)
 
+    def test_paired_sizing_same_path_and_costs(self):
+        for side,spot in (("LONG",3610.),("SHORT",3590.)):
+            with self.subTest(side=side):
+                study=advance(previous(0),side=side)
+                p=account(study,"researchOnly")["position"]
+                amounts=p["pairedSizingAllocations"]
+                self.assertLess(amounts["half"],amounts["threeQuarter"])
+                self.assertLess(amounts["threeQuarter"],amounts["control"])
+                self.assertAlmostEqual(amounts["control"],p["allocatedEur"])
+                study=advance(study,NOW+60000,spot,side=side)
+                report=paper._risk_study_report(study)["positionSizing"]
+                self.assertEqual(report["pairedEntries"],1)
+                self.assertEqual(report["pairedClosed"],1)
+                self.assertEqual(report["pending"],0)
+                for row in report["arms"]:
+                    allocation=amounts[row["arm"]]
+                    expected=paper._model_net(dict(p,allocatedEur=allocation),spot)
+                    self.assertAlmostEqual(row["netEur"],expected,places=3)
+                    self.assertEqual(row["wins"]+row["losses"]+row["flat"],1)
+                self.assertFalse(report["strategyWinnerConfirmed"])
+                self.assertFalse(report["automaticPolicyChanges"])
+
+    def test_paired_sizing_unknown_gap_not_priced(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+120000,3610.)
+        study=advance(study,NOW+150000,3610.)
+        report=paper._risk_study_report(study)["positionSizing"]
+        self.assertEqual(report["pairedEntries"],1)
+        self.assertEqual(report["pairedClosed"],0)
+        self.assertEqual(report["unknown"],1)
+        self.assertEqual(report["pending"],0)
+        self.assertTrue(all(r["averageAllocationEur"] is None for r in report["arms"]))
+
+    def test_sizing_minimum_allocation_and_planned_risk(self):
+        state={}
+        p=dict(entrySpot=100.,risk=100.)
+        paper._sizing_entry(state,p,NOW)
+        self.assertNotIn("pairedSizingAllocations",p)
+        report=paper._sizing_report(state["pairedSizing"])
+        self.assertEqual(report["excludedMinimumAllocation"],1)
+        self.assertEqual(report["pairedEntries"],0)
+        for name,allocation in paper._sizing_allocations(3600.,4.8).items():
+            self.assertLessEqual(allocation,500.)
+            planned=allocation*(paper.VARIABLE_ROUND_TRIP_COST
+                +paper.LEVERAGE_PROXY*4.8/3600.)+paper.FIXED_ROUND_TRIP_COST_EUR
+            self.assertLessEqual(planned,1000*paper.SIZING_STUDY_RISKS[name]+1e-7)
+        self.assertEqual(paper.DAILY_LOSS_CAP,.03)
+        self.assertEqual(paper.RISK_BUDGET,.01)
+
 
 if __name__=="__main__":
     unittest.main()
