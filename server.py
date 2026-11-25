@@ -556,11 +556,15 @@ def mark_bar_state(bars, minutes):
             b["isOpen"] = True
     return bars
 
-def aggregate_bars(bars, minutes):
+def aggregate_bars(bars, minutes, *, base_minutes=None):
     """Only aggregate complete, ordered, same-instrument source candles."""
     base = {5: 1, 15: 5, 30: 5, 60: 5, 240: 60}.get(minutes)
     if base is None:
         raise ValueError('Nicht unterstützte Kerzenaggregation')
+    if base_minutes is not None:
+        if (base_minutes, minutes) != (30, 60):
+            raise ValueError('Nicht unterstütztes Quellintervall')
+        base = base_minutes
     step, source_step = minutes*60000, base*60000
     groups = {}
     for b in bars:
@@ -631,7 +635,7 @@ def technical_history_fresh(bars, minutes, now=None):
 
 
 def prefer_native_history(native, derived, minutes, now=None):
-    """Prefer native history unless the aggregate improves freshness or 4h EMA coverage.
+    """Prefer native history unless the aggregate improves freshness or EMA coverage.
 
     Never splice sources, fill a missing candle, or treat an open provider bar
     as closed. Existing downstream freshness and indicator gates still apply.
@@ -651,11 +655,26 @@ def prefer_native_history(native, derived, minutes, now=None):
             return derived
         if derived_at == native_at and not _ema_history_sufficient(native, minutes, now=now, minimum=100):
             return derived
-        if (minutes == 240 and derived_at == native_at
+        if (derived_at == native_at
                 and _ema_history_sufficient(derived, minutes, now=now)
                 and not _ema_history_sufficient(native, minutes, now=now)):
             return derived
     return native
+
+
+def recover_hourly_context(native, half_hours):
+    """A full dated half-hour series may recover hourly context without more I/O."""
+    if len(half_hours) < 2 * EMA200_WARMUP_BARS or _ema_history_sufficient(native, 60):
+        return native
+    derived = aggregate_bars(half_hours, 60, base_minutes=30)
+    if not _ema_history_sufficient(derived, 60):
+        return native
+    sources = {bar.get('source') for bar in derived}
+    if len(sources) != 1 or sources.intersection({None, '', 'aggregate · mixed sources'}):
+        return native
+    if technical_history_latest(derived, 60) < technical_history_latest(native, 60):
+        return native
+    return derived
 
 
 def retained_history_outpaces_bundle_frame(interval, cached_frame, now):
@@ -1116,17 +1135,23 @@ def build_live_bundle():
 
         bars_15m = aggregate_bars(bars_5m, 15) if bars_5m else []
         bars_30m = aggregate_bars(bars_5m, 30) if bars_5m else []
-        bars_4h = aggregate_bars(bars_1h, 240) if bars_1h else []
-        # Native longer timeframes retain more history than a short 5m window.
-        for tf, minutes in (("15m", 15), ("30m", 30), ("4h", 240)):
+        for tf, minutes in (("15m", 15), ("30m", 30)):
             native = results.get(tf)
             if not isinstance(native, list):
                 native = retain_technical_history(tf, [])
             if native:
                 mark_bar_state(native, minutes)
                 if tf == '15m': bars_15m = prefer_native_history(native, bars_15m, minutes)
-                elif tf == '30m': bars_30m = prefer_native_history(native, bars_30m, minutes)
-                else: bars_4h = prefer_native_history(native, bars_4h, minutes)
+                else: bars_30m = prefer_native_history(native, bars_30m, minutes)
+
+        bars_1h = recover_hourly_context(bars_1h, bars_30m)
+        bars_4h = aggregate_bars(bars_1h, 240)
+        native_4h = results.get("4h")
+        if not isinstance(native_4h, list):
+            native_4h = retain_technical_history("4h", [])
+        if native_4h:
+            mark_bar_state(native_4h, 240)
+            bars_4h = prefer_native_history(native_4h, bars_4h, 240)
         bars_1m = results.get("1m")
         if not isinstance(bars_1m, list):
             bars_1m = retain_technical_history("1m", [])
