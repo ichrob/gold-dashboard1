@@ -276,6 +276,35 @@ class RiskStudyTests(unittest.TestCase):
         self.assertEqual(r["filteredClosed"],0)
         self.assertEqual(paper.DAILY_LOSS_CAP,.03)
 
+    def test_daily_learning_rollup_retains_expired_day_and_no_double_count(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+60000,3610.)
+        first=paper._risk_study_report(study)["dailyEvidence"]["current"]
+        expected=first["arms"]["researchOnly"]["netEur"]
+        self.assertGreater(expected,0)
+        for d in range(1,12):
+            study=advance(study,NOW+d*86400000,valid=False)
+        daily=paper._risk_study_report(study)["dailyEvidence"]
+        old=daily["olderObservedRollup"]
+        totals=daily["previousObservedDayTotals"]
+        self.assertEqual(old["observedDays"],4)
+        self.assertEqual(old["firstDay"],first["day"])
+        self.assertEqual(old["arms"]["researchOnly"]["closed"],1)
+        self.assertAlmostEqual(old["arms"]["researchOnly"]["netEur"],expected)
+        self.assertEqual(totals["observedDays"],11)
+        self.assertEqual(totals["arms"]["researchOnly"]["positiveNetDays"],1)
+        self.assertEqual(totals["arms"]["researchOnly"]["closed"],1)
+        self.assertFalse(daily["olderMissingDaysReconstructed"])
+        self.assertFalse(daily["originalDeletionAuthorized"])
+        repeated=advance(study,NOW+11*86400000,valid=False)
+        self.assertEqual(paper._risk_study_report(repeated)["dailyEvidence"],daily)
+
+    def test_daily_rollup_rejects_duplicate_day(self):
+        study=advance(previous(0))
+        row=study["dailyEvidence"]["current"]
+        with self.assertRaises(ValueError):
+            paper._rollup_daily_risk(None,[row,row])
+
 
 if __name__=="__main__":
     unittest.main()
