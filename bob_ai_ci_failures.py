@@ -15,6 +15,7 @@ from bob_issue_watchdog import CODES, github_request, issue_title, open_issue_in
 REPO = "ichrob/gold-dashboard1"
 WORKFLOWS = {
     "Bob CI": "ci-main-failed",
+    "Bob post-deploy verification (independent)": "smoke-main-failed",
     "Bob live smoke test": "smoke-main-failed",
     "Bob collection health": "collection-main-failed",
     "Bob independent self-healing escalation": "watchdog-main-failed",
@@ -39,7 +40,9 @@ def verified_failure(event, *, repo=REPO):
     if (code not in CODES or run.get("status") != "completed"
             or run.get("conclusion") != "failure"
             or run.get("head_branch") != "main"
-            or run.get("event") not in ALLOWED_EVENTS
+            or not (run.get("event") in ALLOWED_EVENTS
+                    or (run.get("event") == "deployment_status"
+                        and run.get("name") == "Bob post-deploy verification (independent)"))
             or head.get("full_name") != REPO):
         return None
     rid, sha = run.get("id"), run.get("head_sha")
