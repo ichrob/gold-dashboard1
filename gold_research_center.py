@@ -38,8 +38,8 @@ def _windows(rows, f):
         if not d:
             i+=1
             continue
-        windows.append(dict(start=rows[i+1]["openTime"],
-                            end=rows[i+60]["openTime"],side=d))
+        windows.append(dict(start=rows[i]["openTime"]+lab.MINUTE,
+                            end=rows[i]["openTime"]+60*lab.MINUTE,side=d))
         i+=61
     return windows
 
