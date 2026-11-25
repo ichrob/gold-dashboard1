@@ -91,9 +91,17 @@ def run_once(db, *, now=None):
             raw,provenance=archive.read_rows(conn,as_of=now)
         if not preflight.headroom()["allowed"]:
             return dict(status="deferred_memory")
+        started=time.monotonic()
         result=center.run(raw)
         result["archiveEvidence"]=provenance
         result["forwardReview"]=forward.advance(raw,result,previous[0] if previous else None,now=now)
+        elapsed=time.monotonic()-started
+        after=preflight.headroom()
+        result["operatingSample"]=dict(calculationSeconds=round(elapsed,3),
+            afterCalculation=after,sustainedHeadroomVerified=False)
+        if not after["allowed"] or elapsed>preflight.MAX_CALC_SECONDS:
+            return dict(status="deferred_resource_after_calculation",
+                        calculationSeconds=round(elapsed,3))
         digest,data=validate_report(result)
         with db() as conn:
             conn.execute("SET LOCAL statement_timeout='1500ms'")
@@ -132,7 +140,8 @@ def tick(db, *, now=None):
             _last_day=local.date()
         else:
             _retry_at=time.monotonic()+900
-        print("BOB_INTRADAY_RESEARCH status="+result["status"],flush=True)
+        print("BOB_INTRADAY_RESEARCH status="+result["status"]+
+              (" calculationSeconds="+str(result["calculationSeconds"]) if "calculationSeconds" in result else ""),flush=True)
     except Exception as exc:
         _retry_at=time.monotonic()+900
         print("BOB_INTRADAY_RESEARCH error="+type(exc).__name__,flush=True)
