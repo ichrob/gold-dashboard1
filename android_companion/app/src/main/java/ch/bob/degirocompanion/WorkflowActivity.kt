@@ -291,11 +291,12 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                     .showSoftInput(goal, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
+                "Depot und Orders" -> openPortfolio()
                 "Arbeitsabläufe" -> showLibrary()
                 "Arbeitsgedächtnis" -> {
                     val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
@@ -607,6 +608,45 @@ class WorkflowActivity : Activity() {
             }.setNegativeButton("Abbrechen", null).show()
     }
 
+    private fun openPortfolio() {
+        val uri = Uri.parse("https://bob-private-scanner.onrender.com/#bob-depot-orders")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: android.content.ActivityNotFoundException) {
+            status.text = "Kein Browser für die private Bob-Depotansicht verfügbar"
+        }
+    }
+
+    private fun planLocalRoutine(text: String): Boolean {
+        val goals = WorkflowNamedActions.planGoals(text) ?: return false
+        if (goals.size !in 1..12) {
+            status.text = "Bitte ein bis zwölf Ziele mit „dann“ verbinden"
+            return true
+        }
+        val records = saved.all.keys.mapNotNull { key -> savedRecord(key)?.let { key to it } }
+        val stages = mutableListOf<WorkflowRoutines.Stage>()
+        for (part in goals) {
+            val candidates = records.filter { (key, record) ->
+                WorkflowNamedActions.matches(listOf(key, record.optString("goal")), part).isNotEmpty()
+            }
+            val match = candidates.singleOrNull()
+            if (match == null) {
+                status.text = if (candidates.isEmpty()) "Für „$part“ fehlt ein Ablauf. Unter Lernen vormachen und mit diesem Namen speichern."
+                    else "Für „$part“ gibt es mehrere Abläufe. Bitte den eindeutigen Namen verwenden."
+                return true
+            }
+            val (key, record) = match
+            stages.add(WorkflowRoutines.Stage(key, WorkflowCenterPolicy.fingerprint(record.getString("app"), record.getString("commands"))))
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Arbeitsplan")
+            .setMessage(stages.mapIndexed { index, stage -> "${index + 1}. ${stage.key}" }.joinToString("\n"))
+            .setPositiveButton("Plan starten") { _, _ -> startRoutine("Arbeitsplan", stages) }
+            .setNegativeButton("Zurück", null)
+        if (stages.size >= 2) dialog.setNeutralButton("Als Routine speichern") { _, _ -> buildRoutine(stages) }
+        dialog.show()
+        return true
+    }
+
     private fun handleLibraryRequest(text: String): Boolean {
         WorkflowNamedActions.insertionName(text)?.let { target ->
             val key = WorkflowNamedActions.matches(saved.all.keys, target).singleOrNull()
@@ -872,7 +912,7 @@ class WorkflowActivity : Activity() {
         }
         if (resolved.size != stages.size) { status.text = "Routine geändert · bitte neu zusammenstellen"; return }
         ownerOverride()
-        if (resolved.all { WorkflowCenterPolicy.automaticStage(it.app,it.steps) } &&
+        if (resolved.size >= 2 && resolved.all { WorkflowCenterPolicy.automaticStage(it.app,it.steps) } &&
             resolved.sumOf { it.steps.size } <= WorkflowOwnerSettings.load(this).maxSteps) {
             val service = WorkflowService.instance
             status.text = if (service != null && service.beginObservationRoutine(resolved))
@@ -959,7 +999,19 @@ class WorkflowActivity : Activity() {
                 val e = failures[i-1]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
                     .setMessage(WorkflowResultStore.detail(e) + "\n\n" + WorkflowCenterPolicy.suggestion(WorkflowFailure.code(e.optString("reason"))))
-                    .setPositiveButton("Schließen",null).show()
+                    .setPositiveButton("Korrektur vormachen") { _, _ ->
+                        val app = e.optString("app")
+                        if (WorkflowAppRoute.selectable(app)) {
+                            ownerOverride()
+                            clearAttachment()
+                            selectedApp = app
+                            revisionBase = null
+                            updateAppLabel()
+                            renderHistory()
+                            updateCloud()
+                            startDemonstration()
+                        }
+                    }.setNegativeButton("Schließen",null).show()
             }.setNegativeButton("Zurück",null)
         if (WorkflowRepair.image(this).isFile) dialog.setNeutralButton("Letztes Favoriten-Lernbild") { _, _ ->
             val preview = android.widget.ImageView(this).apply {
@@ -1490,7 +1542,8 @@ class WorkflowActivity : Activity() {
         if (PhoneTaskPlanParser.isStop(text)) { refresh(); return }
         if (text.isBlank()) { status.text = "Was soll Bob mit dem Screenshot tun? Bitte einen Auftrag eingeben."; return }
         if (attachmentUri != null) { prepareScreenshotInstruction(text); return }
-        if (handleLibraryRequest(text)) return
+        if (WorkflowNamedActions.portfolioRequest(text)) { openPortfolio(); return }
+        if (planLocalRoutine(text) || handleLibraryRequest(text)) return
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             DegiroGoal.productIsin(text)?.let { isin ->
                 startActivity(Intent(this, ProductReadActivity::class.java)
