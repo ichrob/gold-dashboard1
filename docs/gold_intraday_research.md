@@ -121,3 +121,33 @@ test methods cover accounting, publication-time boundaries, gaps and missing
 or invalid evidence. Remaining: prospective paired decision log adapter,
 complete calendar and cross-asset sources, multi-timeframe indicator
 ablation, integration, bounded persistence, UI and full CI.
+
+## Unified research center and existing evidence adapter
+`gold_research_center.run` combines the strategy matrix, rolling validation,
+day-block bootstrap, rejected-opportunity audit, common-window leverage proxy
+and context cohorts into one deterministic JSON summary capped at 64 KiB.
+SHA-256 hashes identify exact supplied inputs. Rule-review suggestions are
+descriptive and use predeclared sample/advantage checks, never live promotion.
+The in-memory adapter deliberately returns insufficient data because the
+existing source-isolated minute checkpoint is capped at 2,000 rows.
+
+`gold_research_archive.report` is an explicit read-only adapter to the existing
+bob_candle_evidence table. A dedicated idle psycopg connection and aware
+archive cutoff are required. The single indexed query is capped at 8,401
+revision rows (8,400 usable maximum), uses 1.5s statement and 200ms lock
+timeouts, reads only xaus/1m, and excludes ambiguous revisions and any
+truncated boundary clock. It does not claim historical availability from
+archive insertion timestamps. Actual production coverage, latency and
+memory consumption remain to be measured. Seven synthetic regression
+methods were added for combined reports and the archive adapter.
+The previous 3cce0855 revision passed full Bob CI (run 45527919950).
+New head needs its own full CI.
+
+No existing hourly report or replay contract is modified: that contract
+requires deterministic equality using the archived hourly inputs and source
+files. Appending this new minute report there without versioned replay
+support would invalidate independent reproduction. Separate bounded durable
+report persistence, scheduling on the existing process, forward-cohort
+state, evidence retention, multi-timeframe ablation, mobile display and
+live verification remain open. No production database query or write
+has been executed by this change.
