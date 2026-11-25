@@ -584,6 +584,105 @@ def _sizing_report(study):
         pending=study["pairedEntries"]-paired-study["unknown"],arms=rows)
 
 
+COST_IMPROVEMENT_VERSION = "cost-aware-paired-v1"
+COST_MIN_NET_REWARD_RISK = 1.0
+PROTECT_MIN_FAVORABLE_R = 1.0
+PROTECT_NET_BUFFER_R = .1
+
+
+def _cost_improvement_seed(now):
+    return dict(version=COST_IMPROVEMENT_VERSION,startedAt=now,entries=0,
+        closed=0,unknown=0,baselineNetEur=0.,entryFilterNetEur=0.,
+        profitProtectionNetEur=0.,combinedNetEur=0.,filteredClosed=0,
+        filteredBaselineNetEur=0.,filteredWins=0,filteredLosses=0,
+        protectedClosed=0,earlierProtectedExit=0,improvedProtection=0,
+        worsenedProtection=0)
+
+
+def _cost_improvement_entry(state,p,now):
+    """Freeze a prospective cost filter and a cost-aware stop hypothesis.
+
+    Reuse the existing reference path; never affect admission or stops in
+    the control or live ledger. No additional data collection or DB query.
+    """
+    a=p["allocatedEur"]
+    price=p["entrySpot"]
+    gross_stop=a*LEVERAGE_PROXY*p["risk"]/price
+    gross_target=a*LEVERAGE_PROXY*abs(p["target"]-price)/price
+    cost=a*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+    ratio=(gross_target-cost)/(gross_stop+cost)
+    break_even_distance=price*cost/(a*LEVERAGE_PROXY)
+    sign=1 if p["direction"]=="LONG" else -1
+    p["costImprovement"]=dict(version=COST_IMPROVEMENT_VERSION,
+        admitted=ratio>=COST_MIN_NET_REWARD_RISK,netRewardRisk=ratio,
+        protectiveLevel=price+sign*(break_even_distance+PROTECT_NET_BUFFER_R*p["risk"]),
+        armed=False,exitNetEur=None,exitSourceAt=None)
+    study=state.setdefault("costImprovement",_cost_improvement_seed(now))
+    study["entries"]+=1
+
+
+def _cost_improvement_observe(p,spot,at):
+    c=p.get("costImprovement")
+    if not isinstance(c,dict) or c.get("version")!=COST_IMPROVEMENT_VERSION or c["exitNetEur"] is not None:
+        return
+    sign=1 if p["direction"]=="LONG" else -1
+    if c["armed"] and sign*(spot-c["protectiveLevel"])<=0:
+        # The observed price, not an invented fill at the planned stop.
+        c.update(exitNetEur=_model_net(p,spot),exitSourceAt=at)
+    elif (sign*(spot-p["entrySpot"])>=PROTECT_MIN_FAVORABLE_R*p["risk"]
+            and sign*(spot-c["protectiveLevel"])>0):
+        c["armed"]=True
+
+
+def _cost_improvement_unknown(state,p):
+    if p.get("costImprovement"):
+        state["costImprovement"]["unknown"]+=1
+
+
+def _cost_improvement_close(state,p,baseline,at):
+    c=p.get("costImprovement")
+    if not c:
+        return
+    study=state["costImprovement"]
+    protection=c["exitNetEur"] if c["exitNetEur"] is not None else baseline
+    accepted=c["admitted"]
+    study["closed"]+=1
+    for name,value in (("baselineNetEur",baseline),
+                       ("entryFilterNetEur",baseline if accepted else 0.),
+                       ("profitProtectionNetEur",protection),
+                       ("combinedNetEur",protection if accepted else 0.)):
+        study[name]=round(study[name]+value,4)
+    if not accepted:
+        study["filteredClosed"]+=1
+        study["filteredBaselineNetEur"]=round(study["filteredBaselineNetEur"]+baseline,4)
+        study["filteredWins"]+=int(baseline>0)
+        study["filteredLosses"]+=int(baseline<0)
+    study["protectedClosed"]+=int(c["armed"])
+    study["earlierProtectedExit"]+=int(c["exitSourceAt"] is not None and c["exitSourceAt"]<at)
+    study["improvedProtection"]+=int(protection>baseline+0.0001)
+    study["worsenedProtection"]+=int(protection<baseline-0.0001)
+
+
+def _cost_improvement_report(study):
+    base=dict(version=COST_IMPROVEMENT_VERSION,modelOnly=True,realOrders=False,
+        strategyWinnerConfirmed=False,automaticPolicyChanges=False,
+        minNetRewardRisk=COST_MIN_NET_REWARD_RISK,
+        protectionTriggerR=PROTECT_MIN_FAVORABLE_R,
+        protectionNetBufferR=PROTECT_NET_BUFFER_R,
+        minimumReviewCases=30,productProfitVerified=False,
+        note=("Same original reference path, fixed admission-time cost assumptions. "
+              "Filter represents abstention on the original opportunities only; "
+              "no replacement trades or account return. Protection uses next "
+              "observed quote, not guaranteed stop execution; comparison ends "
+              "at control exit. Gaps excluded from all matched results."))
+    if not isinstance(study,dict) or study.get("version")!=COST_IMPROVEMENT_VERSION:
+        return dict(base,status="awaiting-first-eligible-entry",closed=0)
+    out=dict(base,**{k:v for k,v in study.items() if k!="version"})
+    out["status"]="descriptive-review-required" if study["closed"]>=30 else "collecting"
+    out["pending"]=study["entries"]-study["closed"]-study["unknown"]
+    return out
+
+
 LOSS_EVIDENCE_VERSION = "risk-loss-evidence-v1"
 LOSS_EXIT_CODES = ("stop-observed","target-observed","session-end-observed",
                    "time-limit-observed","no-progress-observed")
@@ -703,6 +802,7 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                 if research:
                     p["researchGapDay"]=day
                     _sizing_unknown(state,p)
+                    _cost_improvement_unknown(state,p)
                 p["gapObservation"]=_observation_gap_evidence(
                     p, price, now, valid, previous_worker_at)
                 a["inconclusive"]+=1
@@ -728,6 +828,8 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                          "time-limit-observed" if held>=MAX_HOLD_MINUTES*MINUTE else
                          "no-progress-observed" if held >= (45 if name=="early800"
                              else 20)*MINUTE and movement<.25*p["risk"] else None)
+            if research:
+                _cost_improvement_observe(p,spot,price["at"])
             if exit_reason:
                 a["balanceEur"]=round(a["balanceEur"]+net if research
                                       else max(0,a["balanceEur"]+net),4)
@@ -742,6 +844,7 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                 if research:
                     _record_risk_loss_evidence(state,p,net,spot,exit_reason,now)
                     _sizing_close(state,p,spot)
+                    _cost_improvement_close(state,p,net,price["at"])
                     state["maxKnownClosedDrawdownEur"]=max(
                         state.get("maxKnownClosedDrawdownEur",0),
                         a["peakEur"]-a["balanceEur"])
@@ -880,6 +983,7 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
                 observedFavorableR=0.,observedAdverseR=0.)
             if research_cap is None:
                 _sizing_entry(state,a["position"],now)
+                _cost_improvement_entry(state,a["position"],now)
         a["entries"]+=1
         marked=a["balanceEur"]+_model_net(a["position"],price["price"])
         a["markedEquityEur"]=round(marked if research else max(0,marked),4)
@@ -1158,6 +1262,7 @@ def _risk_study_report(study):
         startedAt=study["startedAt"],checkedAt=study["checkedAt"],arms=rows,
         researchAfterCapMatchedClosures=study["arms"]["researchOnly"].get("afterCapOutcomes",{}),
         positionSizing=_sizing_report(study["arms"]["researchOnly"].get("pairedSizing")),
+        costImprovement=_cost_improvement_report(study["arms"]["researchOnly"].get("costImprovement")),
         dailyEvidence=(dict(_daily_risk_report(study.get("dailyEvidence")),
                             status="unavailable-optional-daily-evidence-error")
                        if study.get("dailyEvidenceError") else

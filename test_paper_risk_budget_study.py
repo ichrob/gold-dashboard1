@@ -227,6 +227,55 @@ class RiskStudyTests(unittest.TestCase):
         self.assertFalse(report["automaticPolicyChanges"])
         self.assertFalse(report["realOrders"])
 
+    def test_cost_filter_and_protection_use_same_original_path(self):
+        for side,sign in (("LONG",1),("SHORT",-1)):
+            with self.subTest(side=side):
+                study=advance(previous(0),side=side)
+                p=account(study,"researchOnly")["position"]
+                self.assertFalse(p["costImprovement"]["admitted"])
+                self.assertNotIn("costImprovement",account(study,"control3")["position"])
+                original=copy.deepcopy(p)
+                study=advance(study,NOW+30000,3600.+sign*8.2,side=side)
+                self.assertTrue(account(study,"researchOnly")["position"]["costImprovement"]["armed"])
+                study=advance(study,NOW+60000,3600.+sign*7.5,side=side)
+                self.assertIsNotNone(account(study,"researchOnly")["position"])
+                study=advance(study,NOW+90000,3600.,side=side)
+                r=paper._risk_study_report(study)["costImprovement"]
+                self.assertEqual(r["closed"],1)
+                self.assertEqual(r["filteredClosed"],1)
+                self.assertEqual(r["entryFilterNetEur"],0.)
+                self.assertEqual(r["combinedNetEur"],0.)
+                self.assertEqual(r["earlierProtectedExit"],1)
+                self.assertAlmostEqual(r["baselineNetEur"],paper._model_net(original,3600.),places=3)
+                self.assertAlmostEqual(r["profitProtectionNetEur"],
+                    paper._model_net(original,3600.+sign*7.5),places=3)
+                self.assertEqual(r["improvedProtection"],1)
+                self.assertFalse(r["automaticPolicyChanges"])
+
+    def test_cost_hypothesis_gap_is_unknown_even_for_filtered_signal(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+120000,valid=False)
+        study=advance(study,NOW+150000,valid=False)
+        r=paper._risk_study_report(study)["costImprovement"]
+        self.assertEqual(r["unknown"],1)
+        self.assertEqual(r["closed"],0)
+        self.assertEqual(r["pending"],0)
+        self.assertEqual(r["filteredClosed"],0)
+        self.assertFalse(r["strategyWinnerConfirmed"])
+
+    def test_cost_filter_can_accept_and_retains_actual_costs(self):
+        state={}
+        p=dict(entrySpot=3600.,risk=40.,target=3672.,allocatedEur=150.,
+               direction="LONG")
+        paper._cost_improvement_entry(state,p,NOW)
+        self.assertTrue(p["costImprovement"]["admitted"])
+        net=paper._model_net(p,3672.)
+        paper._cost_improvement_close(state,p,net,NOW+60000)
+        r=paper._cost_improvement_report(state["costImprovement"])
+        self.assertAlmostEqual(r["entryFilterNetEur"],net,places=3)
+        self.assertEqual(r["filteredClosed"],0)
+        self.assertEqual(paper.DAILY_LOSS_CAP,.03)
+
 
 if __name__=="__main__":
     unittest.main()
