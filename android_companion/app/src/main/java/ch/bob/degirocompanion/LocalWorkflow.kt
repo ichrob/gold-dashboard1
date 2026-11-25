@@ -87,7 +87,14 @@ internal class WorkflowRun(val app: String, val steps: List<WorkflowStep>, val s
     fun tick(frame: WorkflowFrame?, now: Long, unlocked: Boolean, act: (WorkflowStep, Int) -> Boolean) {
         if (finished) return
         if (!unlocked) return stop("Gestoppt: Bildschirm gesperrt")
-        if (now - started > limits.sessionMs || now - lastProgress > limits.stepTimeoutMs) return stop("Zeitlimit: Ergebnis nicht bestätigt (Schritt ${index + 1})")
+        if (now - started > limits.sessionMs || now - lastProgress > limits.stepTimeoutMs) {
+            val reason = when {
+                !steps[index].selectsTab -> "Ergebnis nicht bestätigt (Schritt ${index + 1})"
+                issuedAt == null -> "Favoriten nicht als bedienbaren Reiter erkannt. Bob hat keinen Klick ausgelöst."
+                else -> "Bob hat den Favoriten-Klick ausgelöst. Die Auswahl wurde von Android nicht bestätigt."
+            }
+            return stop("Zeitlimit: $reason")
+        }
         if (frame == null) return
         if (frame.app != app) {
             if (seenTarget) stop("Gestoppt: andere App im Vordergrund")

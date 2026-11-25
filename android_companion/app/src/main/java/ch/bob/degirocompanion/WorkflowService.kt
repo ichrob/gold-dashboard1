@@ -57,6 +57,7 @@ class WorkflowService : AccessibilityService() {
     private var symbolMatchedAt = 0L
     private var symbolIssuedStep = -1
     private var refreshedIncompleteFrame = false
+    private var resolveFavoritesTab = false
     private var generation = 0
     private var repairId: String? = null
     private var replaySteps: List<WorkflowStep>? = null
@@ -102,10 +103,19 @@ class WorkflowService : AccessibilityService() {
                 }
                 if (!tree.complete) { finish("Bildschirm nicht vollständig lesbar: " + WorkflowTree.explanation(tree.error)); return }
                 val refs = tree.nodes.filter { it.isVisibleToUser }
-                val frame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
+                val rawFrame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
                     WorkflowNode(it.text?.toString()?.takeIf { text -> text.isNotBlank() }?.take(500) ?: it.hintText?.toString()?.take(500) ?: it.contentDescription?.toString()?.take(500).orEmpty(),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
+                val frame = if (resolveFavoritesTab) {
+                    val indices = refs.withIndex().associate { it.value to it.index }
+                    WorkflowNavigation.resolveContainers(rawFrame) { index ->
+                        val parent = refs[index]
+                        if (parent.childCount > 3) null else (0 until parent.childCount).map { child ->
+                            indices[parent.getChild(child)] ?: return@resolveContainers null
+                        }
+                    }
+                } else rawFrame
                 if (frame.app == selected && !LocalWorkflow.protected(frame)) {
                     observation = frame; observationAt = SystemClock.elapsedRealtime()
                     // A new window can expose its tree before the app has drawn it.
@@ -231,7 +241,9 @@ class WorkflowService : AccessibilityService() {
         healthActive = true
         WorkflowHealth.record(this,"STARTED","NONE",0,0)
         until = SystemClock.elapsedRealtime() + ownerLimits.sessionMs
-        autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime(), LocalWorkflow.parse(goal, ownerLimits.maxSteps)?.singleOrNull())
+        val plan = LocalWorkflow.parse(goal, ownerLimits.maxSteps)
+        resolveFavoritesTab = WorkflowRepair.applies(app, plan)
+        autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime(), plan?.singleOrNull())
         message = "Automatisch: öffne App und lese den Bildschirm"
         return true
     }
@@ -361,6 +373,7 @@ class WorkflowService : AccessibilityService() {
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
         refreshedIncompleteFrame = false
+        resolveFavoritesTab = false
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
         run?.let {
