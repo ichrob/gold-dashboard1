@@ -37,7 +37,8 @@ def review(areas, *, observed_at):
                 closed=_number(a.get("realizedModelProfitEur"))
                 net=_number(a.get("modelProfitEur"))
                 # Regular diagnostic summary omits explicit position evidence.
-                position=None
+                position=a.get("positionOpen")
+                position=position if type(position) is bool else None
                 unknown=None
                 recommendation=("archive_summary_candidate" if status=="completed" else
                                 "review_for_transition")
@@ -49,10 +50,17 @@ def review(areas, *, observed_at):
                 position=position if type(position) is bool else None
                 unknown=_number(a.get("inconclusive"))
                 recommendation="retain_prospective_evidence"
+            if position is None and family=="regular":
+                recommendation="position_evidence_required"
             if position is True:
                 recommendation="keep_monitoring_open_virtual_position"
             rows.append(dict(family=family,profile=a["profile"],status=status,
                 closedModelNetEur=closed,currentModelProfitEur=net,
+                initialCapitalEur=_number(a.get("initialCapitalEur" if family=="regular" else "initialEur")),
+                assumedCostsEur=_number(a.get("exampleCostsDebitedEur")),
+                closedCases=_number(a.get("exits")),
+                knownUnknownCapitalEur=_number(a.get("unknownPriorCapitalAtRiskEur")),
+                controlCheckedAt=_number(a.get("checkedAt" if family=="regular" else "lastObservedAt")),
                 openVirtualPosition=position,unknownOutcomes=unknown,
                 continuousAccountReturnVerified=False,
                 productNetVerified=False,recommendation=recommendation,
@@ -62,7 +70,8 @@ def review(areas, *, observed_at):
                 fullHistoryVerified=False,rows=rows,
                 expectedRegularProfiles=runtime.get("profilesObserved"),
                 regularCoverageComplete=(type(runtime.get("profilesObserved")) is int
-                    and runtime["profilesObserved"]==len(raw)),
+                    and runtime["profilesObserved"]==len(raw)
+                    and all(a.get("status") not in (None,"unavailable") for a in raw)),
                 releaseGates=["durable_original_results_and_replay",
                     "research_center_live_and_coverage_verified",
                     "paired_old_new_overlap_and_scope_equivalence",
@@ -70,3 +79,46 @@ def review(areas, *, observed_at):
                     "retain_unique_prospective_cohorts",
                     "per_profile_retirement_receipt_and_rollback"],
                 note="Review suggestions only. No stop, deletion, broker action or automatic rule change.")
+
+
+def read_controls(conn, *, observed_at):
+    """One bounded SELECT of fixed regular controls plus indexed open existence.
+
+    The caller owns a read-only transaction and timeout. No full case payload,
+    case history, quote or personal account data is returned. The existing
+    independent paper projection is used in a separate savepoint.
+    """
+    import paper_portfolios as portfolios
+    import paper_profit_summary as summary
+    selects=[]
+    for profile in portfolios.POLICIES:
+        tables=portfolios.names(profile)
+        control=tables["bob_paper_control"]
+        cases=tables["bob_paper_cases"]
+        selects.append(f"""SELECT %s::text AS profile,
+            jsonb_build_object('status',payload->'status','checkedAt',payload->'checkedAt',
+                'startAt',payload->'startAt','endAt',payload->'endAt',
+                'initialCapital',payload->'initialCapital','cash',payload->'cash',
+                'equity',payload->'equity','totalProfit',payload->'totalProfit',
+                'realizedProfit',payload->'realizedProfit','costsDebitedEur',payload->'costsDebitedEur') AS control,
+            EXISTS(SELECT 1 FROM {cases} WHERE closed_at IS NULL LIMIT 1) AS position_open
+            FROM {control} WHERE id=1""")
+    records=conn.execute(" UNION ALL ".join(selects),tuple(portfolios.POLICIES)).fetchall()
+    raw=[dict(control,profile=profile) for profile,control,_ in records if isinstance(control,dict)]
+    positions={profile:position for profile,control,position in records if isinstance(control,dict)}
+    profit=summary.snapshot(raw)
+    for item in profit["rows"]:
+        item["positionOpen"]=positions.get(item["profile"])
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='700ms'")
+            import independent_intraday_paper
+            independent=independent_intraday_paper.report(conn)
+    except Exception:
+        independent={"status":"unavailable","accounts":[]}
+    result=review(dict(paperProfitEvidence=profit,
+                       simulationRuntimeBrief={"profilesObserved":len(portfolios.POLICIES)},
+                       independentIntradayPaper=independent),observed_at=observed_at)
+    result["independentStatus"]=independent.get("status","unavailable")
+    result["scope"]="bounded_stored_controls_and_open_case_existence"
+    return result
