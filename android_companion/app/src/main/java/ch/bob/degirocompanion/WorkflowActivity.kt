@@ -627,7 +627,7 @@ class WorkflowActivity : Activity() {
         val stages = mutableListOf<WorkflowRoutines.Stage>()
         for (part in goals) {
             val candidates = records.filter { (key, record) ->
-                WorkflowNamedActions.matches(listOf(key, record.optString("goal")), part).isNotEmpty()
+                WorkflowNamedActions.matchesGoal(key, record.optString("goal"), part)
             }
             val match = candidates.singleOrNull()
             if (match == null) {
