@@ -2,6 +2,8 @@ name: Bob Risiko
 on:
   pull_request:
     paths:
+      - 'twelve*research*.py'
+      - 'test_twelve*research*.py'
       # Public AI-review filters decide which code leaves GitHub for external review.
       - 'ai_peer_review.py'
       - 'test_ai_peer_review.py'
