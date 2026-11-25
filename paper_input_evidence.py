@@ -67,6 +67,65 @@ WHERE stage='paper-input' AND recorded_at >= now() - interval '7 days'
 ORDER BY recorded_at DESC LIMIT 1"""
 
 
+# A rolling Render deploy can briefly leave the draining process in possession
+# of the paper advisory lock while the replacement process has already analysed
+# a newer original input.  Read only a small, indexed tail of the existing
+# redacted analysis journal.  This evidence is used solely to defer an
+# irreversible data-gap classification; it is never a price, fill or trade.
+_RECENT_ANALYSIS_SQL = """SELECT observed_at, payload FROM bob_diagnostic_history
+WHERE stage='analysis' AND recorded_at >= now() - interval '2 minutes'
+ORDER BY recorded_at DESC LIMIT 64"""
+
+
+def newer_verified_analysis(conn, market, now_ms):
+    """Return sanitized evidence of a newer fresh shared 15m analysis.
+
+    Fail closed on missing/malformed/query evidence.  A result only proves that
+    another completed evaluator observation exists in the shared journal.  It
+    does not authorize using its price in this process or changing a ledger.
+    """
+    if _ms(now_ms) is None or not isinstance(market, dict):
+        return None
+    local_at = _ms(market.get("dataAt"))
+    # A current local evaluator result needs no cross-process handoff guard.
+    if (market.get("ready") is True and market.get("priceFresh") is True
+            and local_at is not None and 0 <= now_ms-local_at <= 60000):
+        return None
+    try:
+        rows = conn.execute(_RECENT_ANALYSIS_SQL).fetchall()
+    except Exception:
+        return None
+    best = None
+    for row in rows[:64] if isinstance(rows, (list, tuple)) else []:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            continue
+        try:
+            observed_at = float(row[0]) * 1000
+        except (TypeError, ValueError, OverflowError):
+            continue
+        payload = row[1] if isinstance(row[1], dict) else {}
+        result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+        data_at = _ms(result.get("dataAt"))
+        completed_at = _ms(result.get("analysisCompletedAt"))
+        if (payload.get("timeframe") != "15m"
+                or payload.get("purpose") not in ("market-analysis", "trade-monitor")
+                or result.get("ready") is not True
+                or result.get("priceFresh") is not True
+                or _ms(observed_at) is None
+                or data_at is None or completed_at is None
+                or not 0 <= now_ms-observed_at <= 90000
+                or not 0 <= now_ms-completed_at <= 90000
+                or not 0 <= now_ms-data_at <= 60000
+                or data_at > completed_at
+                or (local_at is not None and data_at <= local_at)):
+            continue
+        evidence = {"dataAt": data_at, "analysisCompletedAt": completed_at,
+                    "observedAt": observed_at}
+        if best is None or data_at > best["dataAt"]:
+            best = evidence
+    return best
+
+
 def latest(conn, now_ms=None, session_mode=None):
     """Observe Monday readiness without starting paper trades or market fetches.
 

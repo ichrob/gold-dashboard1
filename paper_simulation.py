@@ -380,6 +380,18 @@ def advance_case(original, market, quote, now):
     if c['status']!='open':return c
     at=market.get('dataAt');last=c['lastAt']
     if not finite(at) or not 0<=now-at<=60000 or not market.get('priceFresh') or not finite(market.get('price')):
+        shared_at=market.get('paperSharedFreshDataAt')
+        shared_completed=market.get('paperSharedFreshAnalysisCompletedAt')
+        if (market.get('paperSharedFreshAnalysisPending') is True
+                and finite(shared_at) and shared_at>last
+                and 0<=now-shared_at<=60000
+                and finite(shared_completed)
+                and shared_at<=shared_completed
+                and 0<=now-shared_completed<=90000):
+            # Do not import the other process' price or advance any clock.  The
+            # replacement instance will evaluate its own authenticated bundle
+            # after this transaction releases the advisory lock.
+            return c
         if now-last>90000:
             c.update(status='inconclusive',closedAt=now,productReturnKnown=False,productGrossPct=None)
             defer_remaining()
