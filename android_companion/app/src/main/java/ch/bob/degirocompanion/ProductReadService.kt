@@ -387,6 +387,7 @@ class ProductReadService : AccessibilityService() {
             // Consume the one-start intent on EVERY termination, including
             // failure and user STOP. Only verified Markets can continue.
             val workflowPending = WorkflowLoginHandoff.pending(SystemClock.elapsedRealtime())
+            val workflowFailure = WorkflowLoginHandoff.failureHandler(SystemClock.elapsedRealtime())
             val workflowNext = WorkflowLoginHandoff.complete(PinReadinessProbe.resultCode, SystemClock.elapsedRealtime())
             val workflowTicket = WorkflowLoginHandoff.generation
             if (workflowNext != null) handler.post {
@@ -396,6 +397,7 @@ class ProductReadService : AccessibilityService() {
                     PinReadinessProbe.loginMarketStatus == "UNKNOWN_EDITOR")
                     "Auftrag nicht gestartet: Bob konnte ein Eingabefeld auf der DEGIRO-Seite nicht zuordnen."
                 else "DEGIRO-Anmeldung nicht bestätigt; Auftrag nicht gestartet: " + PinReadinessProbe.resultCode
+                workflowFailure?.invoke(WorkflowService.message)
             }
             val detailRefresh = LoginToReadHandoff.detailRefresh
             val freshGold = LoginToReadHandoff.freshGold
