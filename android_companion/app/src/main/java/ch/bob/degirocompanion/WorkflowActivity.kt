@@ -1447,9 +1447,8 @@ class WorkflowActivity : Activity() {
         val token = attachmentGeneration
         fun current() = !isDestroyed && selectedApp == app && attachmentGeneration == token &&
             goal.text.toString().trim() == request
-        val actions = arrayOf("Jetzt ausführen", "Als neuen Ablauf speichern", "In bestehenden Ablauf einfügen")
-        AlertDialog.Builder(this).setTitle("Aus Screenshot gelernt · noch nicht getestet")
-            .setMessage(canonical + "\n\n" + actions.joinToString("\n"))
+        val dialog = AlertDialog.Builder(this).setTitle("Aus Screenshot gelernt · noch nicht getestet")
+            .setMessage(canonical)
             .setPositiveButton("Jetzt ausführen") { _, _ ->
                 if (current()) { commands.setText(canonical); launch(false,false,request,true) }
             }.setNeutralButton("Neu speichern") { _, _ ->
@@ -1460,6 +1459,9 @@ class WorkflowActivity : Activity() {
             }.setNegativeButton("Einfügen") { _, _ ->
                 if (current()) chooseScreenshotInsertion(app,plan,token,request)
             }.show()
+        for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE)) {
+            dialog.getButton(which).isAllCaps = false
+        }
     }
 
     private fun chooseScreenshotInsertion(app: String, addition: List<WorkflowStep>, token: Int, request: String) {

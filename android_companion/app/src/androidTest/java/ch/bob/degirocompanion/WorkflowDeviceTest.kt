@@ -159,12 +159,12 @@ class WorkflowDeviceTest {
                     dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
                 }
             }
-            await("Screenshot preview did not offer explicit execution") {
-                automation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Jetzt ausführen")?.any { it.isClickable && it.text?.toString() == "Jetzt ausführen" } == true
-            }
-            assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByText("Jetzt ausführen")
-                .single { it.isClickable && it.text?.toString() == "Jetzt ausführen" }
-                .performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            fun executeButton() = automation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByViewId("android:id/button1")
+                ?.singleOrNull { it.isClickable && it.isEnabled &&
+                    it.text?.toString().equals("Jetzt ausführen", ignoreCase = true) }
+            await("Screenshot preview did not offer explicit execution") { executeButton() != null }
+            assertTrue(executeButton()?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
             await("Screenshot/text request did not complete") { WorkflowService.run?.let { WorkflowAiPolicy.verified(it) } == true }
             if (selectTab) {
                 assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByText("Favoriten").single().isSelected)
