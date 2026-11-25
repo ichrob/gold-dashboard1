@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import gold_research_center as center
 
 MAX_RECORDS = 8400
-SOURCE = "xaus/1m"
+SOURCE = "biquote/1m"  # Fixed broker-reference source; never splice providers.
 
 
 def read_rows(conn, *, as_of, limit=MAX_RECORDS):
@@ -58,7 +58,7 @@ def read_rows(conn, *, as_of, limit=MAX_RECORDS):
     center.lab.normalize(checked)
     return checked,dict(sourceKey=SOURCE,archiveAsOf=as_of.isoformat(),
                         rowLimit=limit,clipped=clipped,ambiguousClocks=ambiguous,
-                        historicalAvailabilityVerified=False)
+                        historicalAvailabilityVerified=False,referenceKind="broker_XAU_USD_not_verified_spot")
 
 
 def report(conn, *, as_of, limit=MAX_RECORDS):
