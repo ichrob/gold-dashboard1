@@ -1,5 +1,5 @@
 """Independent future shadow review, no real products or live policy promotion."""
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 import gold_intraday_research as lab
@@ -46,14 +46,20 @@ def advance(raw, report, previous, *, now):
             return dict(common,status="awaiting_candidate")
         return dict(common,status="collecting",candidate=candidate,
             frozenAt=int(now.timestamp()*1000),lastDay=day,attempts=0,
-            unknownSessions=0,arms={str(c):{k:_empty() for k in ("candidate","baseline")}
+            unknownSessions=0,skippedWeekdays=0,arms={str(c):{k:_empty() for k in ("candidate","baseline")}
                                     for c in (8,24)})
     if old.get("status")!="collecting" or old.get("lastDay","")>=day:
         return old
     import copy
     state=copy.deepcopy(old)
+    gap=(local.date()-date.fromisoformat(old["lastDay"])).days
+    skipped=sum((local.date()-timedelta(days=i)).weekday()<5
+                for i in range(1,gap)) if gap<=366 else None
+    if skipped is None:
+        return dict(common,status="protocol_changed_review_required")
+    state["skippedWeekdays"]=state.get("skippedWeekdays",0)+skipped
     state["lastDay"]=day
-    state["attempts"]+=1
+    state["attempts"]+=1+skipped
     start=local.replace(hour=8,minute=0,second=0,microsecond=0)
     end=local.replace(hour=19,minute=0,second=0,microsecond=0)
     first=int(start.timestamp()*1000)
