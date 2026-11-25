@@ -265,11 +265,11 @@ class RiskStudyTests(unittest.TestCase):
 
     def test_cost_filter_can_accept_and_retains_actual_costs(self):
         state={}
-        p=dict(entrySpot=3600.,risk=30.,target=3654.,allocatedEur=150.,
+        p=dict(entrySpot=3600.,risk=40.,target=3672.,allocatedEur=150.,
                direction="LONG")
         paper._cost_improvement_entry(state,p,NOW)
         self.assertTrue(p["costImprovement"]["admitted"])
-        net=paper._model_net(p,3654.)
+        net=paper._model_net(p,3672.)
         paper._cost_improvement_close(state,p,net,NOW+60000)
         r=paper._cost_improvement_report(state["costImprovement"])
         self.assertAlmostEqual(r["entryFilterNetEur"],net,places=3)
