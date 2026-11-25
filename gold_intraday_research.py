@@ -192,7 +192,7 @@ def summarize(trades):
 
 
 def evaluate(rows, f, start, end, name, hold=60, mode="fixed_time",
-             cost=8, confirm=1, gap=3., delay=0, fib=.5):
+             cost=8, confirm=1, gap=3., delay=0, fib=.5, *, return_trades=False):
     trades, rejected = [], Counter()
     i = max(start,WARMUP)
     while i+hold+delay<end:
@@ -215,6 +215,8 @@ def evaluate(rows, f, start, end, name, hold=60, mode="fixed_time",
     result["hoursUTC"] = {str(h):summarize([t for t in trades if
         datetime.fromtimestamp(t["signalAt"]/1000,timezone.utc).hour==h])
         for h in sorted({datetime.fromtimestamp(t["signalAt"]/1000,timezone.utc).hour for t in trades})}
+    if return_trades:
+        result["tradeEvidence"] = trades
     return result
 
 
