@@ -30,6 +30,30 @@ class WorkflowApproachTest {
         assertEquals(1, run.index)
         assertNull(WorkflowApproach.prepare(listOf(tab), frame, emptyList()))
     }
+    @Test fun missingMiddleStepRetainsPreviousEvidenceAndUsesVerifiedRouteOnce() {
+        val wait = WorkflowStep(WorkflowAction.WAIT,"Menü")
+        val run = WorkflowRun(frame.app,listOf(wait,target),0)
+        run.tick(frame, 1, true) { _, _ -> false }
+        run.recoverMissing(frame, 2000) { listOf(listOf(open,target)) }
+        assertEquals(1,run.index)
+        assertEquals(listOf(wait,open,target),run.steps)
+        run.recoverMissing(frame, 3000) { error("second recovery") }
+    }
+    @Test fun unchangedMarketAllowsOneCorrectiveTabClick() {
+        val tab = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
+        val market = WorkflowNode("Märkte","market",false,true,selected=true)
+        val fav = WorkflowNode("Favoriten","fav",false,true)
+        val page = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(market,fav))
+        val run = WorkflowRun(page.app,listOf(tab),0)
+        var count = 0
+        fun tick(at: Long, screen: WorkflowFrame = page) = run.tick(screen,at,true) { _,_ -> count++;true }
+        for(at in listOf(1L,500L,2501L,3000L,6000L,8500L))tick(at)
+        assertEquals(2,count)
+        assertFalse(run.finished)
+        tick(9000,page.copy(nodes=listOf(market.copy(selected=false),fav.copy(selected=true))))
+        assertTrue(run.confirmedTabClick)
+        assertTrue(run.finished)
+    }
     @Test fun verifiedTabNavigationCanPrecedeTheRequestedTarget() {
         val tab = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
         val page = frame.copy(nodes=listOf(WorkflowNode("Favoriten","tab",false,true)))
