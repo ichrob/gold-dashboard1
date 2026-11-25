@@ -13,7 +13,7 @@ import gold_product_research as product
 import gold_opportunity_research as opportunity
 import gold_context_research as context
 
-VERSION = "gold-research-center-v1"
+VERSION = "gold-research-center-v2-biquote"
 MAX_REPORT_BYTES = 65536
 MAX_WINDOWS = 1000
 MIN_REVIEW_CASES = 30
@@ -78,7 +78,8 @@ def run(raw, *, series=None, events=None):
     # Hash source-bearing input too, not just normalized OHLC.
     evidence=dict(bars=len(rows),firstAt=rows[0]["openTime"] if rows else None,
                   lastAt=rows[-1]["openTime"] if rows else None,
-                  sha256=hashlib.sha256(canonical(raw)).hexdigest())
+                  sha256=hashlib.sha256(canonical(raw)).hexdigest(),
+                  source=raw[0].get("source") if raw else None)
     base=dict(version=VERSION,evidence=evidence,productNetValidated=False,
               liveRuleChanged=False,automaticOrder=False,storageWritten=False)
     if len(rows)<2400:
@@ -119,7 +120,7 @@ def from_existing_archive(*, now=None):
     """
     import candle_reliability as archive
     with archive._LOCK:
-        saved=list(archive._ROWS.get("xaus/1m") or [])
-    checked=archive.validated("xaus/1m",saved,now=now)
+        saved=list(archive._ROWS.get("biquote/1m") or [])
+    checked=archive.validated("biquote/1m",saved,now=now)
     raw=[dict(b,openTime=int(b["openTime"])) for b in checked]
     return run(raw)
