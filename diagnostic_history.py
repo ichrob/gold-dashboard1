@@ -153,7 +153,11 @@ def write(conn,event):
             try:
                 with conn.transaction():
                     conn.execute("SET LOCAL statement_timeout='"+_PRUNE_TIMEOUT+"'")
-                    removed=prune(conn)
+                    from diagnostic_archived_catchup import backup_cutoff
+                    cutoff = backup_cutoff(conn)
+                    if cutoff is None:
+                        raise _PruneStageError('archive-proof', ValueError('Fresh restore required'))
+                    removed = prune(conn, archive_cutoff=cutoff)
                 # A completed full batch is the only evidence of backlog; keep
                 # the 7-day/60k retention policy, 500-row cap and 5s budget.
                 _PRUNE_NEXT_INTERVAL_SECONDS = (
