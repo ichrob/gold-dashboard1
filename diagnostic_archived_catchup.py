@@ -6,6 +6,7 @@ database restore* of the full reviewed-evidence export is required first.
 It runs on its own limited DB connection, never during live push delivery.
 """
 from storage_capacity import COMPACTION_MAX_VOLUME_BYTES
+from typing import NamedTuple
 import json
 import os
 import re
@@ -25,6 +26,11 @@ def connect():
     return psycopg.connect(os.environ["DATABASE_URL"], autocommit=True,
         connect_timeout=8, application_name="bob_drive_verified_diag_catchup",
         options="-c statement_timeout=6000 -c lock_timeout=500")
+
+
+class JournalCoverage(NamedTuple):
+    before: datetime
+    row_hashes: tuple[str, ...]
 
 
 def backup_cutoff(conn, now=None):
@@ -76,7 +82,14 @@ def backup_cutoff(conn, now=None):
     start=datetime.combine(day,day_time.min,tzinfo=timezone.utc)
     if start>now:
         return None
-    return start-timedelta(days=1)
+    # A table count and collection date cannot prove a particular row was
+    # restored: its payload may have changed since the archive snapshot.
+    hashes = proof.get("restoredJournalRowSha256")
+    if (not isinstance(hashes, list) or not 1 <= len(hashes) <= 500
+            or any(type(value) is not str or not re.fullmatch("[0-9a-f]{64}", value)
+                   for value in hashes)):
+        return None
+    return JournalCoverage(start-timedelta(days=1), tuple(hashes))
 
 
 def run_once(*,factory=connect,now=None,volume=None):
