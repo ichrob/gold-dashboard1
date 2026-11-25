@@ -1,0 +1,101 @@
+"""Risk-budget comparisons are spot-proxy research, never orders."""
+import unittest
+import copy
+from datetime import datetime, timezone
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import independent_intraday_paper as paper
+
+NOW=int(datetime(2026,11,25,10,0,tzinfo=timezone.utc).timestamp()*1000)
+DAY=datetime.fromtimestamp(NOW/1000,ZoneInfo("Europe/Zurich")).date().isoformat()
+
+
+def previous(loss):
+    study=dict(version=paper.RISK_STUDY_VERSION,startedAt=NOW-120000,
+               checkedAt=None,arms={n:paper._risk_study_seed(NOW-120000)
+                                   for n in paper.RISK_STUDY_CAPS})
+    for state in study["arms"].values():
+        a=state["accounts"]["flex1000"]
+        a.update(day=DAY,dayOpeningEur=1000.,dayRealizedEur=-loss,
+                 balanceEur=1000.-loss,markedEquityEur=1000.-loss)
+    return study
+
+
+def advance(study, now=NOW, spot=3600., valid=True, side="LONG", signal_at=NOW):
+    price=dict(available=valid,estimated=False,at=now,price=spot)
+    signal=dict(direction=side,closedAt=signal_at,
+                signalKind="original-1m-follow-through",atr=4.,
+                referenceClose=3600.)
+    with patch.object(paper.timing,"source",return_value=price), \
+         patch.object(paper,"_signals",return_value=(signal,None)):
+        return paper._advance_risk_study(study,{},{"direction":"NEUTRAL"},now)
+
+
+def account(study,name):
+    return study["arms"][name]["accounts"]["flex1000"]
+
+
+class RiskStudyTests(unittest.TestCase):
+    def test_cap_thresholds_and_fixed_sizing(self):
+        for loss,allowed in ((0,(True,True,True)),
+                             (30,(False,True,True)),
+                             (50,(False,False,True))):
+            for side in ("LONG","SHORT"):
+                with self.subTest(loss=loss,side=side):
+                    old=previous(loss)
+                    snapshot=copy.deepcopy(old)
+                    study=advance(old,side=side)
+                    self.assertEqual(old,snapshot)
+                    positions=[account(study,n)["position"] for n in paper.RISK_STUDY_CAPS]
+                    self.assertEqual(tuple(p is not None for p in positions),allowed)
+                    allocs=[p["allocatedEur"] for p in positions if p]
+                    self.assertTrue(all(x==allocs[0] for x in allocs))
+                    for p in filter(None,positions):
+                        self.assertFalse(p["realOrders"])
+                        self.assertLessEqual(p["allocatedEur"]*(paper.VARIABLE_ROUND_TRIP_COST
+                            +paper.LEVERAGE_PROXY*p["risk"]/p["entrySpot"])
+                            +paper.FIXED_ROUND_TRIP_COST_EUR,10.000001)
+
+    def test_blocked_signal_counted_once_and_matched_exit_measured(self):
+        study=advance(previous(50))
+        self.assertEqual(study["arms"]["control3"]["uniqueDailyCapBlocked"],1)
+        self.assertEqual(study["arms"]["extended5"]["uniqueDailyCapBlocked"],1)
+        study=advance(study,NOW+30000,3600.)
+        self.assertEqual(study["arms"]["control3"]["uniqueDailyCapBlocked"],1)
+        self.assertEqual(paper._risk_study_report(study)["researchAfterCapMatchedClosures"],{})
+        study=advance(study,NOW+60000,3610.)
+        report=paper._risk_study_report(study)
+        for name in ("control3","extended5"):
+            evidence=report["researchAfterCapMatchedClosures"][name]
+            self.assertEqual(evidence["closed"],1)
+            self.assertGreater(evidence["netEur"],0)
+        self.assertFalse(report["continuousFundedAccount"])
+        self.assertFalse(report["strategyWinnerConfirmed"])
+        self.assertFalse(report["automaticPolicyChanges"])
+
+    def test_gap_quarantines_unknown_outcome_without_intraday_reset(self):
+        study=advance(previous(50))
+        study=advance(study,NOW+120000,3610.)
+        a=account(study,"researchOnly")
+        self.assertTrue(a["position"]["unresolved"])
+        self.assertEqual(a["inconclusive"],1)
+        self.assertEqual(a["exits"],0)
+        study=advance(study,NOW+150000,3610.)
+        a=account(study,"researchOnly")
+        self.assertEqual(a["epoch"],1)
+        self.assertEqual(a["lastWait"],"research-gap-quarantine")
+        self.assertEqual(a["balanceEur"],950.)
+        self.assertEqual(paper._risk_study_report(study)["researchAfterCapMatchedClosures"],{})
+
+    def test_no_fresh_source_no_entry_and_initial_tick_not_backfilled(self):
+        study=advance(previous(0),valid=False)
+        self.assertTrue(all(account(study,n)["position"] is None for n in paper.RISK_STUDY_CAPS))
+        study=advance(None)
+        self.assertTrue(all(account(study,n)["position"] is None for n in paper.RISK_STUDY_CAPS))
+        self.assertEqual(paper.DAILY_LOSS_CAP,.03)
+        self.assertEqual(len(paper.PROFILES),5)
+
+
+if __name__=="__main__":
+    unittest.main()
