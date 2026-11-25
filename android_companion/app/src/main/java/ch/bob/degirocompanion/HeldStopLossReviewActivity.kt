@@ -178,7 +178,7 @@ class HeldStopLossReviewActivity : Activity() {
     }
     private fun prepare() {
         val draft=StopLossDraftCodec.parse(payload.text.toString(),System.currentTimeMillis())
-        if (draft==null) { status.text="Ungültiger oder älter als 5 Minuten alter Bob-Entwurf. Neu berechnen und erneut kopieren."; return }
+        if (draft==null || !SeriesEvidence.validIsin(draft.isin)) { status.text="Ungültiger oder älter als 5 Minuten alter Bob-Entwurf. Neu berechnen und erneut kopieren."; return }
         if (!confirmation.isChecked) { status.text="Bestehende Position und Verkaufsmaske müssen lokal bestätigt werden."; return }
         submissionConsent.isChecked=false
         if (!ProductReadDiagnostics.connected ||

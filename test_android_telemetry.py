@@ -16,6 +16,17 @@ def report(at=None):
         **{k:False for k in a.BOOLS})
 
 class Boundary(unittest.TestCase):
+    def test_held_sale_lab_receipt_cannot_claim_execution_or_carry_private_values(self):
+        value=report()
+        event=dict(id=str(uuid.uuid4()), at=value['observedAt'], side='SELL', click='NONE',
+                   stage='DONE', code='LAB_ORDER_READY_NOT_SENT',
+                   trace=['SUBMIT_ORDER/ENTERED', 'DONE/LAB_ORDER_READY_NOT_SENT'])
+        value['formTest']=event
+        self.assertEqual(a.validate_report(value)['formTest']['code'],'LAB_ORDER_READY_NOT_SENT')
+        for key, bad in (('code','ORDER_EXECUTED'), ('trace',['DONE/private broker value'])):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                a.validate_report({**value,'formTest':{**event,key:bad}})
+
     def test_form_trace_distinguishes_tab_image_and_colour_failures(self):
         value=report()
         event=dict(id=str(uuid.uuid4()),at=value['observedAt'],side='BUY',click='ACCEPTED',
