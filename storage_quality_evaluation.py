@@ -90,6 +90,7 @@ def init(conn):
         scope TEXT NOT NULL,bar_at BIGINT NOT NULL,
         processed BIGINT NOT NULL DEFAULT 0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+    __import__("storage_quality_history_replay").init(conn)
 
 
 def capture(conn, now=None):
@@ -251,6 +252,7 @@ def report(conn):
         return {"status":"observed" if n is not None else "warming",
                 "processedRecords":n,"sourceCoverage":"forward-only-not-replayed",
                 "dailyLabels":daily_label_report(conn),
+                "historicalReview":__import__("storage_quality_history_replay").report(conn),
                 "metricPassVerified":False,"fullHistoryVerified":False,
                 "deletionAuthorized":False,"physicalBytesFreed":None}
     except Exception:
@@ -265,7 +267,15 @@ def run_once(factory=None):
     with factory() as conn:
         if not conn.autocommit:
             raise ValueError("Dedicated autocommit connection required")
-        return capture(conn)
+        result = capture(conn)
+        # Use the same worker and connection; a deferred optional page
+        # never changes the successful regular evaluation result.
+        try:
+            history = __import__("storage_quality_history_replay").maybe_capture(conn)
+            result["historicalReviewStatus"] = history["status"]
+        except Exception:
+            result["historicalReviewStatus"] = "deferred"
+        return result
 
 
 def start():
@@ -287,7 +297,7 @@ def start():
                 except Exception:
                     outcome={"status":"deferred"}
                 print("BOB_QUALITY_EVALUATION "+json.dumps({
-                    "status":outcome["status"],"sourceRowsModified":False,
+                    "status":outcome["status"],"historicalReviewStatus":outcome.get("historicalReviewStatus"),"sourceRowsModified":False,
                     "deletionAuthorized":False},sort_keys=True),flush=True)
                 time.sleep(900)
         _THREAD=threading.Thread(target=loop,name="bob-quality-evaluation",
