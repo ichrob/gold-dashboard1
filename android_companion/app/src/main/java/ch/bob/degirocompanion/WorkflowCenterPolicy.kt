@@ -35,6 +35,8 @@ internal object WorkflowCenterPolicy {
     fun invalidateVerification(verifiedAt: Long, stillValid: Boolean) =
         if (stillValid) verifiedAt else 0L
 
-    fun complete(expected: String, actual: String, success: Boolean, confirmed: Int, total: Int) =
-        expected.isNotBlank() && expected == actual && success && total > 0 && confirmed == total
+    fun complete(expected: String, actual: String, stageFingerprint: String, currentFingerprint: String,
+                 success: Boolean, confirmed: Int, total: Int) =
+        expected.isNotBlank() && expected == actual && stageFingerprint == currentFingerprint &&
+            success && total > 0 && confirmed == total
 }
