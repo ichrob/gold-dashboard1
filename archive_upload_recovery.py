@@ -125,7 +125,7 @@ def verify_claim(db, day, original_attempt, request, *, progress):
                      "ON CONFLICT DO NOTHING", (day, key))
         status, state = conn.execute('SELECT status,receipt FROM bob_archive_attempts '
                                      'WHERE day=%s AND attempt=%s FOR UPDATE', (day, key)).fetchone()
-        if status == 'verified':
+        if status in ('verified-existing-upload', 'verified'):
             return dict(status='already-attempted-today', evidenceDeleted=False)
         count = state.get('recoveryAttempts', 0)
         if type(count) is not int or not 0 <= count < 3:
@@ -153,10 +153,12 @@ def verify_claim(db, day, original_attempt, request, *, progress):
                     _save(conn, day, key, 'running', state, count + 1)
             progress('receipt-upload')
             _publish(drive, request, state['reservedReceiptId'], state['pendingReceipt'], root)
-        result = dict(status='verified', evidenceDeleted=False,
+        # Existing 'verified' rows can enable legacy maintenance. This isolated
+        # verification is evidence only and must never authorize compaction.
+        result = dict(status='verified-existing-upload', evidenceDeleted=False,
                       receipt=dict(state['pendingReceipt'], receiptFileId=state['reservedReceiptId']))
         with db() as conn:
-            _save(conn, day, key, 'verified', result, count + 1)
+            _save(conn, day, key, 'verified-existing-upload', result, count + 1)
         return result
     except Exception as error:
         # Keep the reserved ID and exact receipt for repeatable publication.

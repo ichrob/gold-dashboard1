@@ -140,7 +140,8 @@ class ExistingRecoveryTests(unittest.TestCase):
              patch.object(recovery,'_publish',side_effect=[TimeoutError('private'),None]) as publish:
             self.assertEqual(recovery.verify_claim(db,DAY,'scheduled',req,progress=Mock())['status'],'failed')
             final=recovery.verify_claim(db,DAY,'scheduled',req,progress=Mock())
-            self.assertEqual(final['status'],'verified')
+            self.assertEqual(final['status'],'verified-existing-upload')
+            self.assertEqual(db.recovery[0], 'verified-existing-upload')
             self.assertEqual(final['receipt']['receiptFileId'],RESERVED)
             self.assertEqual(recovery.verify_claim(db,DAY,'scheduled',req,progress=Mock())['status'],
                              'already-attempted-today')
@@ -149,6 +150,23 @@ class ExistingRecoveryTests(unittest.TestCase):
             self.assertEqual(publish.call_args_list[0].args[2:4],publish.call_args_list[1].args[2:4])
             self.assertEqual(db.original,('running',START))
             self.assertNotIn('private',str(db.writes))
+
+    def test_recovered_upload_is_private_evidence_but_never_a_writer_receipt(self):
+        import cold_decision_product_writer
+        import storage_brief
+        import storage_budget
+        receipt = dict(restoreVerified=True, remoteDownloadVerified=True, recoveryKeyVerified=True,
+                       restoreTargetPolicy='aiven-uri-validated', originalSnapshotAt=START.isoformat(),
+                       scope='reviewed-evidence-tables-not-full-database-backup', driveFileId='private-file')
+        entry=storage_budget._sanitized_archive_attempt(('verified-existing-upload', START, {'receipt':receipt}))
+        worker={'latestPersistedAttempt': entry}
+        self.assertNotEqual(cold_decision_product_writer._proof_state(worker, START.timestamp()),
+                            'verified-fresh')
+        view = storage_brief.project({'status':'observed','archiveWorker':worker})['archive']['existingUploadRecovery']
+        self.assertEqual(view['originalSnapshotAt'], START.isoformat())
+        self.assertTrue(view['restoreVerified'])
+        self.assertFalse(view['deletionPermitted'])
+        self.assertNotIn('private-file', json.dumps(view))
 
     def test_previous_worker_cannot_overwrite_a_newer_attempt_or_final_result(self):
         db = Records()

@@ -21,11 +21,13 @@ class WorkflowCenterPolicyTest {
         assertEquals(a,WorkflowCenterPolicy.fingerprint("com.example.one","Warte auf \"Suche\""))
         assertNotEquals(a,WorkflowCenterPolicy.fingerprint("com.example.two","Warte auf \"Suche\""))
         assertNotEquals(a,WorkflowCenterPolicy.fingerprint("com.example.one","Warte auf \"Filter\""))
-        assertTrue(WorkflowCenterPolicy.complete("run-1","run-1",true,2,2))
-        assertFalse(WorkflowCenterPolicy.complete("run-1","run-2",true,2,2))
-        assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",false,2,2))
-        assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",true,1,2))
-        assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",true,0,0))
+        val edited = WorkflowCenterPolicy.fingerprint("com.example.one","Warte auf \"Filter\"")
+        assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",a,edited,true,2,2))
+        assertTrue(WorkflowCenterPolicy.complete("run-1","run-1",a,a,true,2,2))
+        assertFalse(WorkflowCenterPolicy.complete("run-1","run-2",a,a,true,2,2))
+        assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",a,a,false,2,2))
+        assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",a,a,true,1,2))
+        assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",a,a,true,0,0))
     }
     @Test fun automaticOnlyForObservationOutsideBroker() {
         val wait = WorkflowStep(WorkflowAction.WAIT,"Suche")
