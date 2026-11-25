@@ -34,6 +34,20 @@ class WorkflowNavigationTest {
             assertFalse(WorkflowAiPolicy.verified(run))
         }
     }
+    @Test fun degiroDestinationNeedsHeadingSearchAndNavigationAfterOneClick() {
+        val source = frame.copy(app=WorkflowAppRoute.DEGIRO)
+        val run = WorkflowRun(source.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        run.tick(source,1,true) { _, _ -> clicks++; true }
+        fun caption(text: String) = WorkflowNode(text,"",false,false)
+        val list = source.nodes + listOf("Favoriten","Portfolio","Märkte").map(::caption)
+        run.tick(source.copy(nodes=list),2,true) { _, _ -> fail("No replay"); false }
+        assertFalse(run.finished)
+        run.tick(source.copy(nodes=list + caption("Produkt suchen")),3,true) { _, _ -> fail("No replay"); false }
+        assertTrue(run.confirmedTabClick)
+        assertEquals(1,clicks)
+        assertFalse(WorkflowNavigation.selected(step,source.copy(nodes=list + caption("Produkt suchen") + caption("Order bestätigen"))))
+    }
     @Test fun unchangedViewTimesOutWithoutClaimingSuccess() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         run.tick(frame,1,true) { _, _ -> true }
