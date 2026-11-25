@@ -470,6 +470,12 @@ def project(storage):
         "deletionAuthorized": False,
         "physicalBytesFreed": None
     }
+    knowledge = storage.get("knowledgeSummaries")
+    knowledge = knowledge.get("areas") if isinstance(knowledge, dict) else None
+    decisions = knowledge.get("decisions") if isinstance(knowledge, dict) else None
+    if isinstance(decisions, dict) and isinstance(decisions.get("decisionOutcomeSample"), dict):
+        from storage_decision_learning import project as decision_learning
+        result["decisionOutcomeSample"] = decision_learning(decisions["decisionOutcomeSample"])
     # Compact gross-model-only paper evaluation state. Never equate signs
     # of model arithmetic to actual realised DEGIRO returns or safe deletion.
     paper_eval = storage.get("paperDailyEvaluations")
