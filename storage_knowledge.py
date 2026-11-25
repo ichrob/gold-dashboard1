@@ -225,7 +225,7 @@ def capture(conn, now):
 
 
 def report(conn):
-    """Read only five latest aggregate receipts, never evidence or IDs."""
+    """Read five latest aggregate receipts and at most 14 decision snapshots."""
     try:
         with conn.transaction():
             rows = conn.execute("""SELECT DISTINCT ON (area) area,slot,summary
@@ -238,6 +238,7 @@ def report(conn):
             "readOnly": True, "coverage": "latest-bounded-sample-per-area",
             "areas": {area: entries.get(area, {"status": "not-observed"})
                       for area in AREAS},
+            "decisionWeeklyComparison": __import__("storage_decision_weekly").report(conn),
             "deletionAuthorized": False, "physicalBytesFreed": None,
             "note": "Sampled classifications are not completed trading, "
                     "repair, or research conclusions. Verified source "
