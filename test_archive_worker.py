@@ -58,6 +58,35 @@ class WorkerTests(unittest.TestCase):
             worker.cycle(db, fail)
             self.assertEqual(len(runs),1)
 
+    def test_incomplete_prior_claim_remains_unchanged_and_never_restarts(self):
+        from unittest.mock import Mock
+        import storage_brief
+
+        class PriorClaim(DB):
+            def execute(self, sql, args=()):
+                if sql.startswith('SELECT status FROM bob_archive_attempts'):
+                    self.calls.append((sql, args))
+                    return Mock(fetchone=Mock(return_value=('running',)))
+                return super().execute(sql, args)
+
+        with self.env():
+            db = PriorClaim()
+            db.claimed = True
+            runner = Mock()
+            result = worker.cycle(db, runner)
+        self.assertEqual(result['status'], 'claim-without-final-receipt')
+        self.assertEqual(storage_brief._current_archive_worker_brief(result)['status'],
+                         result['status'])
+        runner.assert_not_called()
+        self.assertFalse(any('UPDATE' in sql for sql, args in db.calls))
+        self.assertEqual(db.calls[-1][1], db.calls[-2][1])
+
+    def test_concurrent_status_check_preserves_current_progress(self):
+        with self.env(), patch.object(worker, '_STATE', {'status':'running','phase':'export'}):
+            with worker._LOCK:
+                self.assertEqual(worker.cycle(DB()), {'status':'running','phase':'export'})
+            self.assertEqual(worker._STATE['phase'], 'export')
+
     def test_result_write_failure_preserves_primary_error(self):
         class BrokenReceiptDB(DB):
             def execute(self, sql, args=()):

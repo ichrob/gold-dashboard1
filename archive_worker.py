@@ -67,9 +67,12 @@ def cycle(db, runner=None):
     that day. Claim and final receipt are tiny operational metadata, never evidence.
     """
     global _STATE
-    _STATE = readiness()
-    if _STATE['status'] != 'ready' or not _LOCK.acquire(blocking=False):
-        return _STATE
+    ready = readiness()
+    if ready['status'] != 'ready':
+        return ready
+    if not _LOCK.acquire(blocking=False):
+        return dict(_STATE)
+    _STATE = ready
     try:
         attempt = os.environ.get('BOB_ARCHIVE_ATTEMPT', 'scheduled')
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', attempt):
@@ -92,9 +95,16 @@ def cycle(db, runner=None):
             with db() as conn:
                 claimed = conn.execute('''INSERT INTO bob_archive_attempts(day,attempt,status)
                     VALUES(%s,%s,'running') ON CONFLICT DO NOTHING RETURNING day''', (day,attempt)).fetchone()
-            if not claimed:
-                _STATE = dict(status='already-attempted-today', evidenceDeleted=False)
-                return _STATE
+                if not claimed:
+                    # We hold the cross-service lock. A prior 'running' ledger
+                    # row is not a current worker or a verified archive.
+                    previous = conn.execute(
+                        'SELECT status FROM bob_archive_attempts WHERE day=%s AND attempt=%s',
+                        (day, attempt)).fetchone()
+                    _STATE = dict(status=('claim-without-final-receipt'
+                                          if previous == ('running',)
+                                          else 'already-attempted-today'), evidenceDeleted=False)
+                    return _STATE
             try:
                 if runner is None:
                     from drive_evidence_archive import run, GoogleDrive
