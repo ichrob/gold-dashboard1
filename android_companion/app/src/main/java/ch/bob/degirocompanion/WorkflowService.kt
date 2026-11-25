@@ -39,8 +39,35 @@ class WorkflowService : AccessibilityService() {
     private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
     private var learnedRoutes: List<List<WorkflowStep>>? = null
-    private var announcedCorrection = ""
-    private var announcedStep = -1
+    private var progressView: android.widget.TextView? = null
+    private fun showProgress(text: String) {
+        progressView?.let { if (it.text != text) it.text = text; return }
+        val view = android.widget.TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(0xDB263238.toInt())
+            setPadding(12, 5, 12, 5)
+            textSize = 12f
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            this.text = text
+        }
+        val manager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.75f).toInt(),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+            android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply { gravity = android.view.Gravity.TOP or android.view.Gravity.END }
+        runCatching { manager.addView(view, params) }.onSuccess { progressView = view }
+    }
+    private fun clearProgress() {
+        progressView?.let { view ->
+            val manager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+            runCatching { manager.removeViewImmediate(view) }
+        }
+        progressView = null
+    }
     private var selected = ""
     private var ownerLimits = WorkflowOwnerLimits()
     private var ownerSecurity = WorkflowSecurityPreferences()
@@ -192,12 +219,8 @@ class WorkflowService : AccessibilityService() {
                     if (it.correction.isNotBlank()) {
                         message += " · " + it.correction
                     }
-                    if (frame.app == WorkflowAppRoute.DEGIRO && it.steps[it.index].selectsTab &&
-                        (announcedStep != it.index || announcedCorrection != it.correction)) {
-                        announcedStep = it.index
-                        announcedCorrection = it.correction
-                        android.widget.Toast.makeText(this@WorkflowService, message, android.widget.Toast.LENGTH_LONG).show()
-                    }
+                    if (frame.app == WorkflowAppRoute.DEGIRO) showProgress(message)
+
                 }
                 if (frame.app == selected && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Lesen und Bedienung gestoppt"); return }
             }
@@ -390,7 +413,7 @@ class WorkflowService : AccessibilityService() {
                 }
             }
         }
-        learnedRoutes = null; announcedCorrection = ""; announcedStep = -1
+        learnedRoutes = null; clearProgress()
         repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
