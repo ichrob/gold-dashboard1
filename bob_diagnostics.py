@@ -569,10 +569,14 @@ def new_studies_brief(paper, now_ms=None):
     # direction" and intentionally retired shadow studies are never errors.
     health = paper_health
     if health.get('sessionMode') == 'trading' and type(now_ms) in (int,float):
-        for name, at in (('quality',quality.get('checkedAt')),
-                         ('intraday',timing.get('checkedAt')),
-                         ('entry-exit',observation.get('checkedAt'))):
-            if (type(at) in (int,float) and math.isfinite(at)
+        quality_terminal = (
+            quality.get('status') == 'completed-review-required'
+            and modeled.get('status') == 'completed-review-required')
+        for name, at, terminal in (
+                ('quality',quality.get('checkedAt'),quality_terminal),
+                ('intraday',timing.get('checkedAt'),False),
+                ('entry-exit',observation.get('checkedAt'),False)):
+            if (not terminal and type(at) in (int,float) and math.isfinite(at)
                     and 0 <= now_ms-at and now_ms-at > 180000):
                 warn('STUDY_WORKER_OBSERVATION_STALE',name,
                      'Letzte gespeicherte Studienprüfung über 180 Sekunden alt')
