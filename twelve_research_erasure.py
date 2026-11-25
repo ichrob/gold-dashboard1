@@ -59,6 +59,13 @@ def erase_local_research(archive_path, *, confirmed=False):
             db.execute("BEGIN IMMEDIATE")
             names = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
+            if not names.intersection({"td_research_bars", "td_research_depth"}):
+                db.rollback()
+                return _incomplete("RESEARCH_ARCHIVE_NOT_IDENTIFIED")
+            if "twelve_research_originals" in names and db.execute(
+                    "SELECT 1 FROM twelve_research_originals LIMIT 1").fetchone():
+                db.rollback()
+                return _incomplete("BASIC_ORIGINALS_REQUIRE_RETENTION_REVIEW")
             for table in ("td_research_bars", "td_research_depth"):
                 if table in names:
                     db.execute("DELETE FROM " + table)

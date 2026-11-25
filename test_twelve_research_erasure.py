@@ -41,6 +41,21 @@ class ResearchErasureTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM td_research_depth").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM td_credit_ledger").fetchone()[0], 1)
 
+    def test_basic_originals_block_erasure_of_shared_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dbfile = Path(folder) / "research.sqlite"
+            with managed_db(dbfile) as db:
+                db.execute("CREATE TABLE td_research_bars (x TEXT)")
+                db.execute("INSERT INTO td_research_bars VALUES ('synthetic')")
+                db.execute("CREATE TABLE twelve_research_originals (x TEXT)")
+                db.execute("INSERT INTO twelve_research_originals VALUES ('synthetic')")
+            dbfile.chmod(0o600)
+            self.assertEqual(erase_local_research(str(dbfile), confirmed=True)["code"],
+                             "BASIC_ORIGINALS_REQUIRE_RETENTION_REVIEW")
+            with managed_db(dbfile) as db:
+                for table in ("td_research_bars", "twelve_research_originals"):
+                    self.assertEqual(db.execute("SELECT count(*) FROM " + table).fetchone()[0], 1)
+
     def test_wal_mode_is_not_mistaken_for_verified_erasure(self):
         # The WAL mode persists even after the last connection closes.
         # A separate checkpoint/retention review must occur before erasure.
