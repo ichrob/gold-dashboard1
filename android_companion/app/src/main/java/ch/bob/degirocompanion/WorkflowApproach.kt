@@ -17,6 +17,13 @@ internal object WorkflowApproach {
             }
         }.distinct()
         // Multiple learned ways may mean different screens/accounts: do not choose by chance.
-        return if (candidates.isEmpty()) DegiroGuide.approach(steps, frame) else candidates.singleOrNull()
+        if (candidates.isNotEmpty()) return candidates.singleOrNull()
+        DegiroGuide.approach(steps, frame)?.let { return it }
+        // A complete loading screen can precede DEGIRO's navigation bar. WorkflowRun
+        // observes until the normal step deadline and issues at most one verified click.
+        return steps.takeIf {
+            frame.app == WorkflowAppRoute.DEGIRO && steps.size == 1 && target.action == WorkflowAction.CLICK &&
+                target.selectsTab && WorkflowNavigation.isTab(target.target)
+        }
     }
 }
