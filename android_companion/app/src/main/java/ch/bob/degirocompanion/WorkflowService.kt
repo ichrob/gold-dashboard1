@@ -57,6 +57,7 @@ class WorkflowService : AccessibilityService() {
     private var symbolMatchedAt = 0L
     private var symbolIssuedStep = -1
     private var generation = 0
+    private var repairId: String? = null
     private var replaySteps: List<WorkflowStep>? = null
     private var automatic = false
     private var autoCloud = false
@@ -253,10 +254,11 @@ class WorkflowService : AccessibilityService() {
 
     internal fun awaitingReplayResult(request: String) = automatic && displayRequest == request
 
-    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = ""): Boolean {
+    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = "", caseId: String? = null): Boolean {
         val text = WorkflowAiPolicy.commands(steps)
         if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false
         if (title.isNotBlank()) recipeTitle = title
+        repairId = caseId
         replaySteps = steps; displayRequest = request.ifBlank { text }
         return true
     }
@@ -269,7 +271,7 @@ class WorkflowService : AccessibilityService() {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits); healthSource = "LOCAL"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = repairId != null); healthSource = "LOCAL"
             message = if (approached.size > steps.size) "Geprüften Weg zur Zielansicht ausführen · danach deinen Auftrag" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
@@ -334,6 +336,20 @@ class WorkflowService : AccessibilityService() {
         }
         demonstration = null; demonstrationSeen = false
         val notify = automatic && reason != "Neue Sitzung"
+        if (WorkflowRepair.applies(selected, replaySteps)) {
+            val completed = run
+            if (completed != null && WorkflowAiPolicy.verified(completed)) {
+                WorkflowRepair.confirmed(this, repairId, completed.confirmedTabClick)
+            } else if (reason != "Ziel bereits erreicht · keine weitere Aktion nötig") {
+                WorkflowRepair.failed(this, reason)
+                if (completed == null) {
+                    val stopped = WorkflowRun(selected, replaySteps!!, SystemClock.elapsedRealtime(), ownerLimits)
+                    stopped.stop(reason)
+                    WorkflowResultStore.record(this, stopped, reason, displayRequest)
+                }
+            }
+        }
+        repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
