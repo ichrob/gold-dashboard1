@@ -64,6 +64,17 @@ def legacy_section(snapshot):
                    ")<br>"+esc(LEGACY_ACTIONS.get(item.get("recommendation"),"Prüfung erforderlich"))+
                    "</td><td>"+euro(item.get("closedModelNetEur"))+"</td><td>"+esc(position)+"</td></tr>")
     out.append("</tbody></table><p>* Bekannte abgeschlossene Modellwerte. Intraday-Werte über getrennte Perioden, keine durchgehende Kontorendite. Unbekannte Ergebnisse bleiben ungeklärt.</p>")
+    catalog=current.get("studyCatalog") or []
+    if catalog:
+        names={"ema_paired_forward":"EMA-Vergleich","risk_budget":"Risikobudget",
+               "position_size":"Positionsgröße","confirmed_scenarios":"Bestätigte Szenarien",
+               "reaction_and_timing":"Reaktionszeit und Einstieg","source_quality_and_push":"Datenqualität und Push"}
+        out.append("<h3>Weitere Studien</h3><ul>")
+        for item in catalog[:20]:
+            status={"not_integrated":"Noch nicht angebunden","separate_operational_tests":"Separate technische Überwachung",
+                    "collecting":"Sammelt Evidenz","unavailable":"Nicht verfügbar"}.get(item.get("status"),"Status gesondert prüfen")
+            out.append("<li>"+esc(names.get(item.get("id"),"Weitere Studie"))+" · "+esc(status)+"</li>")
+        out.append("</ul>")
     return "".join(out)
 
 
