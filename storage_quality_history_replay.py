@@ -1,6 +1,6 @@
 """Resumable review of retained display/DMI metric labels.
 
-One bounded page in the existing quality worker, outside trading hours and
+One bounded page in the existing quality worker, on weekends only and
 only with fresh DB memory headroom. Checkpoints describe observed retained
 rows; late insertions, cold pointers and original formula replay are separate.
 No source mutation, archive authorization or new scheduler.
@@ -151,13 +151,15 @@ def capture(conn, now=None):
 
 
 def maybe_capture(conn, now=None):
-    """Run only in the current worker's low-load window; never bypass gates."""
+    """Run only in the Zurich weekend window; never bypass resource gates."""
     now = datetime.now(timezone.utc) if now is None else now
     if not isinstance(now, datetime) or now.tzinfo is None:
         return {"status":"clock-unavailable"}
     local = now.astimezone(ZoneInfo("Europe/Zurich"))
-    if local.weekday() < 5 and 8 <= local.hour < 22:
-        return {"status":"market-hours-deferred"}
+    # Align with the existing conservative Zurich weekend maintenance window:
+    # Saturday 00:00 through Sunday before 20:00, leaving Sunday evening free.
+    if not (local.weekday() == 5 or (local.weekday() == 6 and local.hour < 20)):
+        return {"status":"weekend-window-deferred"}
     if __import__("archive_worker").status().get("status") == "running":
         return {"status":"archive-running"}
     if __import__("render_memory_guard").report().get("status") != "memory-headroom-observed":
