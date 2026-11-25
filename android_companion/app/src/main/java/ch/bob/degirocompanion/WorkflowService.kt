@@ -56,6 +56,7 @@ class WorkflowService : AccessibilityService() {
     private var symbolBounds = emptyList<SymbolBox>()
     private var symbolMatchedAt = 0L
     private var symbolIssuedStep = -1
+    private var refreshedIncompleteFrame = false
     private var generation = 0
     private var repairId: String? = null
     private var replaySteps: List<WorkflowStep>? = null
@@ -92,6 +93,13 @@ class WorkflowService : AccessibilityService() {
             }
             if (root != null) {
                 val tree = readTree(root)
+                if (!tree.complete && !refreshedIncompleteFrame) {
+                    refreshedIncompleteFrame = true
+                    if (Build.VERSION.SDK_INT >= 33) clearCache() else root.refresh()
+                    message = "Android hat die Ansicht unvollständig geliefert. Bob liest sie erneut."
+                    handler.postDelayed(this, 350)
+                    return
+                }
                 if (!tree.complete) { finish("Bildschirm nicht vollständig lesbar: " + WorkflowTree.explanation(tree.error)); return }
                 val refs = tree.nodes.filter { it.isVisibleToUser }
                 val frame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
@@ -352,6 +360,7 @@ class WorkflowService : AccessibilityService() {
         repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
+        refreshedIncompleteFrame = false
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
         run?.let {
