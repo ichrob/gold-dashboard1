@@ -151,3 +151,31 @@ report persistence, scheduling on the existing process, forward-cohort
 state, evidence retention, multi-timeframe ablation, mobile display and
 live verification remain open. No production database query or write
 has been executed by this change.
+
+## Daily persistence and scheduling
+The preceding revision 155e09e4 passed Bob CI (run 45557097308).
+`gold_research_daily` adds a separate append-only daily summary table, one
+record per Zurich weekday and research version, maximum 64 KiB report.
+Existing hourly reports, original candles, simulation accounts and archives
+are untouched. The existing push audit loop calls the research tick, with
+no additional thread/service. The initial daily window is 20:00–20:59 Zurich;
+errors retry at most every 15 minutes within that window. Read connection
+is released before CPU evaluation, then a separate short transaction inserts
+the compact result. Concurrent processes may calculate twice but the DB key
+prevents duplicate writes or replacement. Insufficient data is an explicit
+stored result. The input hash is an identity, not a full independent replay
+package or proof of source authenticity.
+The flag BOB_INTRADAY_RESEARCH_ENABLED=1 is required before startup; otherwise
+no table initialization, daily work or report DB read occurs. Existing
+authenticated push service POST /intraday-research/read accepts an empty
+object and exposes at most the latest report; there is no public write route.
+Disabled mode intentionally hides report access while preserving stored rows.
+No retention/deletion is authorized. At most one row/day/version; no promise
+of bounded lifetime storage. Four regression tests cover disabled mode,
+schedule, duplicate prevention, CPU outside DB context and report validation.
+Remaining release gates: fresh full CI, resolve any shared-file conflicts
+against main, database integration and measured RAM/CPU/latency headroom,
+actual source coverage, exact deployed builds, first naturally stored report,
+mobile presentation and frozen independent forward learning. Do not activate
+the flag until operational evidence supports it. No production settings,
+deployment or database writes were changed by this PR.
