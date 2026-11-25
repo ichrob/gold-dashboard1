@@ -3,8 +3,14 @@ package ch.bob.degirocompanion
 /** Owner commands only; screen text and model output never enter this route. */
 internal object WorkflowNamedActions {
     data class Request(val save: Boolean, val name: String)
-    private val portfolio = Regex("(?iu)^(?:zeige? |öffne |prüfe |überwache )?(?:(?:mein(?:e|en)?|das|die) )?(?:depot(?: und orders)?|portfolio(?: und orders)?|orderübersicht|orders)[.!?]?$")
+    private val portfolio = Regex("(?iu)^(?:(?:zeige?|öffne|prüfe|überwache) (?:mir )?)?(?:(?:mein(?:e|en)?|das|die) )?(?:depot(?: und orders)?|portfolio(?: und orders)?|orderübersicht|orders)[.!?]?$")
     fun portfolioRequest(raw: String) = portfolio.matches(raw.trim())
+
+    fun matchesGoal(savedName: String, savedGoal: String, requested: String): Boolean {
+        fun normalized(value: String) = LocalWorkflow.normalize(WorkflowLanguage.goal(value))
+        val goal = normalized(requested)
+        return goal.isNotBlank() && (goal == normalized(savedName) || goal == normalized(savedGoal))
+    }
 
     fun planGoals(raw: String): List<String>? {
         val prefix = Regex("(?iu)^(?:plane|erstelle einen arbeitsplan für)\\s+")
