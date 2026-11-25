@@ -57,15 +57,26 @@ class HistoryFoldTests(unittest.TestCase):
         self.assertEqual(h.project({"status":"observed","beforeMs":BEFORE,"families":groups}),
                          {"status":"not-observed"})
 
-    def test_defer_market_archive_and_memory_before_database_access(self):
-        with patch("archive_worker.status",return_value={"status":"running"}):
-            self.assertEqual(h.maybe_capture(None,NOW)["status"],"market-hours-deferred")
-        night=datetime(2026,11,25,22,tzinfo=timezone.utc)
-        with patch("archive_worker.status",return_value={"status":"running"}):
-            self.assertEqual(h.maybe_capture(None,night)["status"],"archive-running")
-        with patch("archive_worker.status",return_value={"status":"idle"}),\
-             patch("render_memory_guard.report",return_value={"status":"memory-pressure"}):
-            self.assertEqual(h.maybe_capture(None,night)["status"],"memory-headroom-unavailable")
+    def test_weekday_and_sunday_evening_deferred_before_resource_access(self):
+        for clock in (NOW, datetime(2026,11,25,22,tzinfo=timezone.utc),
+                      datetime(2026,11,27,22,59,tzinfo=timezone.utc),
+                      datetime(2026,11,29,19,tzinfo=timezone.utc),
+                      datetime(2026,11,29,23,tzinfo=timezone.utc)):
+            with patch("archive_worker.status") as archive, patch("render_memory_guard.report") as memory:
+                self.assertEqual(h.maybe_capture(None,clock)["status"],"weekend-window-deferred")
+                archive.assert_not_called()
+                memory.assert_not_called()
+
+    def test_weekend_still_requires_archive_and_memory_gates(self):
+        for clock in (datetime(2026,11,27,23,tzinfo=timezone.utc),
+                      datetime(2026,11,29,18,59,tzinfo=timezone.utc)):
+            with patch("archive_worker.status",return_value={"status":"running"}):
+                self.assertEqual(h.maybe_capture(None,clock)["status"],"archive-running")
+            with patch("archive_worker.status",return_value={"status":"idle"}), patch("render_memory_guard.report",return_value={"status":"memory-pressure"}):
+                self.assertEqual(h.maybe_capture(None,clock)["status"],"memory-headroom-unavailable")
+            with patch("archive_worker.status",return_value={"status":"idle"}), patch("render_memory_guard.report",return_value={"status":"memory-headroom-observed"}), patch.object(h,"capture",return_value={"status":"page-recorded"}) as capture:
+                self.assertEqual(h.maybe_capture(None,clock)["status"],"page-recorded")
+                capture.assert_called_once_with(None,clock)
 
 
 @unittest.skipUnless(os.environ.get("BOB_TEST_DATABASE_URL"),"isolated PostgreSQL CI")
