@@ -1,0 +1,50 @@
+# Bob — independent gold intraday research
+
+Research only, no orders, no live policy changes, no existing account changes.
+Owner: independent research integration. This draft is not a production deployment.
+
+## Prototype
+Call `gold_intraday_research.research(raw)` on at most 30,000 ordered closed
+original XAU/USD minute bars with source and instrument metadata. Minimum 2,400
+bars; first two thirds discovery, final third untouched descriptive holdout.
+Costs are assumed reference basis points, not issuer quotes. No profitable
+strategy claim; no automatic ranking or promotion. No new worker or storage.
+Fixed one-factor hypotheses, non-overlapping positions per variant, stop-first
+intrabar convention, gap rejection, UTC hour and market regime attribution.
+The deterministic random control is preliminary, not exposure-matched.
+No-trade control returns zero. Closed-equity drawdown excludes open risk.
+
+## Acceptance checklist before completion
+- [ ] Verify tests and full CI on exact candidate SHA; independently audit
+  intrabar bounds, trailing and partial exits, MFE/MAE and cost assumptions.
+- [ ] Integrate bounded existing original 1m/5m/15m/30m/1h data adapter and
+  causal indicator comparison (EMA, MACD, ADX, Bollinger, ATR, market structure,
+  volatility, confirmation, early/late entry, ablation and matched controls).
+- [ ] Record rejected opportunities prospectively, pair identical timestamps
+  and compare realizable counterfactual outcomes with matched exposure and cost.
+- [ ] Add point-in-time macro news releases and cross-asset gold/USD index,
+  yields, real yields and silver inputs with release timestamps and stale-data
+  checks. Unknown data is unavailable, never fabricated.
+- [ ] Add observed issuer bid/ask, product terms, KO barrier path, FX,
+  financing, fees, execution delays, quote gaps and availability. Separate
+  spot proxy from actual paper-product result. Compare leverage 5/10/15/20/30/40/50
+  at identical simulated risk; include full-loss KO and stop slippage. Never
+  use estimated execution as verified net EUR/CHF returns.
+- [ ] Add purged rolling walk-forward, frozen forward shadow cohorts, day-block
+  Monte Carlo, stressed costs and gaps, parameter robustness, exposure-matched
+  random control and multiplicity-aware uncertainty; pre-register discovery
+  selection and keep final holdout inaccessible until protocol frozen.
+- [ ] Report net returns, expectancy, hit rate, profit factor, marked and closed
+  drawdown, exposure, gain capture, KO counts, unknown outcomes, missed
+  opportunities and sample sizes by strategy, market phase, side, time and costs.
+- [ ] Add read-only mobile research dashboard with evidence status, comparison
+  and persistent bounded summaries, no automatic changes to trading policy.
+- [ ] Run prospective evidence using existing research service and bounded
+  storage, no extra paid infrastructure, no overlapping watchdog. No raw
+  data deletion as a consequence of research.
+- [ ] Verify exact deployed build and first naturally calculated report.
+  Findings must include uncertainty and insufficient-evidence status, not
+  declare winners on small samples or on an optimized holdout.
+
+Current implementation is a stand-alone spot-model prototype with synthetic unit
+fixtures; it is not the complete research platform or a product simulator.
