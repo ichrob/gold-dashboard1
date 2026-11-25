@@ -48,6 +48,7 @@ class DailyTest(unittest.TestCase):
             self.assertFalse(active)
             return original(raw)
         with patch.object(daily,"enabled",return_value=True), patch.object(
+                daily.preflight,"headroom",return_value={"allowed":True}), patch.object(
                 daily.archive,"read_rows",return_value=([],{"ambiguousClocks":0})), patch.object(
                 daily.center,"run",side_effect=calculate):
             self.assertEqual(daily.run_once(db,now=self.now)["status"],"stored")
@@ -55,6 +56,11 @@ class DailyTest(unittest.TestCase):
         self.assertEqual(len(saved),1)
         self.assertEqual(saved[0][3],"insufficient_data")
         self.assertTrue(any("ON CONFLICT(run_day,version) DO NOTHING" in s for s in calls))
+
+    def test_memory_guard_before_db(self):
+        with patch.object(daily,"enabled",return_value=True), patch.object(
+                daily.preflight,"headroom",return_value={"allowed":False}):
+            self.assertEqual(daily.run_once(None,now=self.now)["status"],"deferred_memory")
 
     def test_report_rejects_live_and_large_payload(self):
         report=daily.center.run([])
