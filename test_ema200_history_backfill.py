@@ -117,6 +117,40 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         self.assertEqual(provider.call_count, 1, 'The alternate must be rate-limited')
         self.assertEqual(len(second), 240)
 
+    def test_fresh_97_bar_history_recovers_with_150_real_bars(self):
+        short = candle_series(97, step=900000)
+        full = candle_series(150, step=900000, value=4270)
+        with patch.object(server.technical_candles, 'fetch', return_value=short), \
+             patch.object(server, 'fetch_json', return_value={'points': xaus_points(full)}) as provider:
+            result = server.fetch_technical_history('15m', '5d')
+        self.assertEqual(len(result), 150)
+        self.assertTrue(server._ema_history_sufficient(result, 15, minimum=100))
+        self.assertFalse(server._ema_history_sufficient(result, 15))
+        self.assertEqual({b['source'] for b in result}, {'XAUS · datierte XAU/USD-Historie'})
+        provider.assert_called_once()
+
+    def test_incomplete_fresh_history_retries_after_30_seconds(self):
+        now = time.time()
+        short = candle_series(97, step=900000)
+        with patch.object(server.time, 'time', return_value=now), \
+             patch.object(server, 'fetch_json', return_value={'points': []}) as fetch:
+            self.assertEqual(server._ema200_history_backfill('15m', '5d', short), short)
+            with patch.object(server.time, 'time', return_value=now + 29):
+                server._ema200_history_backfill('15m', '5d', short)
+            self.assertEqual(fetch.call_count, 1)
+            with patch.object(server.time, 'time', return_value=now + 30):
+                server._ema200_history_backfill('15m', '5d', short)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_same_clock_complete_aggregate_recovers_97_bar_native(self):
+        full = candle_series(120, step=900000)
+        short = [dict(b, source='native') for b in full[-97:]]
+        self.assertIs(server.prefer_native_history(short, full, 15), full)
+        self.assertIs(server.prefer_native_history(short, full[-99:], 15), short)
+        mixed = [dict(full[0], source='other'), *full[1:]]
+        self.assertIs(server.prefer_native_history(short, mixed, 15), short)
+        self.assertIs(server.prefer_native_history(short, full[:-1], 15), short)
+
     def test_fresh_195_fifteen_minute_bars_backfill_without_mixing_sources(self):
         step = 900000
         original = candle_series(195, step=step)
