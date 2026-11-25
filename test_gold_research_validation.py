@@ -39,7 +39,7 @@ class ValidationTest(unittest.TestCase):
         self.assertLess(a["trainEndAt"]+v.HOLD*60000,a["testStartAt"])
 
     def test_no_forced_entry(self):
-        with patch.object(v.lab,"evaluate",return_value=dict(trades=0,netPct=0,tradeEvidence=[])):
+        with patch.object(v.lab,"evaluate",side_effect=lambda *a, **k: dict(trades=0,netPct=0,tradeEvidence=[])):
             report = v.validate(bars(6200))
         self.assertTrue(report["folds"])
         self.assertTrue(all(x["selected"]=="no_trade" for x in report["folds"]))
