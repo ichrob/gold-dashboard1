@@ -74,6 +74,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits(), private val requireTabClick: Boolean = false) {
     var steps = steps.toList(); private set
     private var recoveredRoute = false
+    private var extendedVerification = false
     private var repeatedTab = false
     private var marketSeenAt: Long? = null
     var correction = ""; private set
@@ -110,6 +111,14 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     fun tick(frame: WorkflowFrame?, now: Long, unlocked: Boolean, act: (WorkflowStep, Int) -> Boolean) {
         if (finished) return
         if (!unlocked) return stop("Gestoppt: Bildschirm gesperrt")
+        if (!extendedVerification && app == WorkflowAppRoute.DEGIRO && steps.singleOrNull()?.selectsTab == true &&
+            issuedAt != null && now - lastProgress > limits.stepTimeoutMs && now - started <= limits.sessionMs) {
+            extendedVerification = true
+            lastProgress = now
+            marketSeenAt = null
+            correction = "Automatische Nachprüfung · Bob liest die DEGIRO-Ansicht erneut"
+            status = correction
+        }
         if (now - started > limits.sessionMs || now - lastProgress > limits.stepTimeoutMs) {
             val reason = when {
                 !steps[index].selectsTab -> "Ergebnis nicht bestätigt (Schritt ${index + 1})"
@@ -146,18 +155,23 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
             } else if (step.selectsTab && app == WorkflowAppRoute.DEGIRO && !repeatedTab) {
                 // Repeat only this idempotent navigation, after the wrong destination is observed
                 // continuously. Changing prices alone say nothing about the selected register.
-                val market = frame.nodes.filter { it.selected && !it.editable &&
+                val markedMarket = frame.nodes.filter { it.selected && !it.editable &&
                     LocalWorkflow.normalize(it.label) in setOf("markt", "märkte", "markets") }.singleOrNull()
-                if (market == null || frame.window != baseline?.window || LocalWorkflow.target(step, frame) == null) {
+                val marketPage = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
+                    frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
+                if ((markedMarket == null && !marketPage) || frame.window != baseline?.window || LocalWorkflow.target(step, frame) == null) {
                     marketSeenAt = null
                 } else {
                     val since = marketSeenAt ?: now
                     marketSeenAt = since
                     if (now - since >= 2000) {
                         repeatedTab = true
-                        issuedAt = null
+                        baseline = frame
+                        issuedAt = now
                         correction = "Markt weiterhin ausgewählt · Favoriten einmal erneut öffnen"
                         status = correction
+                        val node = LocalWorkflow.target(step,frame) ?: return
+                        if (!act(step,node)) stop("Aktion abgelehnt; kein weiterer Favoriten-Klick")
                     }
                 }
             }

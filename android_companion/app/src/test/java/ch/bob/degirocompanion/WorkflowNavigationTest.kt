@@ -75,6 +75,30 @@ class WorkflowNavigationTest {
         assertEquals(1,clicks)
         assertTrue(run.confirmedTabClick)
     }
+    @Test fun automaticallyRechecksFavoritesWithoutSelectionFlagOrManualRestart() {
+        val tab = frame.nodes.single()
+        val labels = listOf("Märkte", "News", "Terminkalender", "Indizes", "Mit Namen, ISIN oder Symbol suchen")
+        val market = frame.copy(app=WorkflowAppRoute.DEGIRO,nodes=listOf(tab)+labels.map { WorkflowNode(it,"",false,false) })
+        val run = WorkflowRun(market.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        fun tick(view: WorkflowFrame?, t: Long) = run.tick(view,t,true) { _,_ -> clicks++; true }
+        tick(market,1)
+        tick(market,500)
+        tick(market,2600)
+        assertEquals(2, clicks)
+        tick(null,21000)
+        assertFalse(run.finished)
+        tick(market.copy(nodes=listOf(tab.copy(selected=true))),21100)
+        assertTrue(run.confirmedTabClick)
+        assertEquals(2, clicks)
+        val unknown = market.copy(nodes=listOf(tab))
+        val bounded = WorkflowRun(unknown.app,listOf(step),0)
+        var count = 0
+        for (t in listOf(1L,3000L,21000L,42000L,85000L)) bounded.tick(unknown,t,true) { _,_ -> count++; true }
+        assertEquals(1,count)
+        assertTrue(bounded.finished)
+        assertFalse(bounded.confirmedTabClick)
+    }
     @Test fun unchangedViewTimesOutWithoutClaimingSuccess() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         run.tick(frame,1,true) { _, _ -> true }
