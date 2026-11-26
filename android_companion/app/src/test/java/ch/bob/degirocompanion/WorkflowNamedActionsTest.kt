@@ -68,6 +68,21 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,12))
     }
 
+    @Test fun registeredIntegrationTargetsAreStableAndUnambiguous() {
+        val targets = WorkflowIntegrationTargets.all
+        assertEquals(targets.size, targets.map { it.id }.distinct().size)
+        for (target in targets) {
+            assertEquals(target, WorkflowIntegrationTargets.byId(target.id))
+            assertEquals(target, WorkflowIntegrationTargets.resolve(target.title))
+            for (alias in target.aliases) assertEquals(target, WorkflowIntegrationTargets.resolve(alias))
+        }
+        assertEquals("server.research", WorkflowIntegrationTargets.resolve("Forschungszentrale")?.id)
+        assertEquals("server.archive", WorkflowIntegrationTargets.resolve("Archivierung")?.id)
+        assertEquals("phone.morning-reader", WorkflowIntegrationTargets.resolve("Morgendliche Einlesung")?.id)
+        assertNull(WorkflowIntegrationTargets.resolve("Unbekannter Ablauf"))
+        assertNull(WorkflowIntegrationTargets.byId("arbitrary.execution"))
+    }
+
     @Test fun anyNamedRoutineCanBeExtendedWithoutRewritingItsStages() {
         val a = WorkflowRoutines.Stage("A", "a")
         val b = WorkflowRoutines.Stage("B", "b")
