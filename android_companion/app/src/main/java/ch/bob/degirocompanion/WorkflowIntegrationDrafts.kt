@@ -65,6 +65,17 @@ internal object WorkflowIntegrationDrafts {
             else Draft(id, target, stage, d.optBoolean("append"))
         }.getOrNull()
     }
+    /** Resolve only a still verified source. A source's UI result is not product evidence. */
+    fun sourceApp(c: Context, draft: Draft): String? {
+        if (!sourceValid(c, draft.source)) return null
+        val raw = c.getSharedPreferences("local_workflows_v1", Context.MODE_PRIVATE).getString(draft.source.key, null) ?: return null
+        val d = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val app = d.optString("app")
+        return app.takeIf {
+            d.optInt("version") == 1 && d.optLong("verifiedAt") > 0 &&
+                WorkflowCenterPolicy.fingerprint(app, d.optString("commands")) == draft.source.fingerprint
+        }
+    }
     fun sourceAvailable(c: Context, draft: Draft) = sourceValid(c, draft.source)
     @Synchronized fun remove(c: Context, id: String) = prefs(c).edit().remove(id).commit()
 }
