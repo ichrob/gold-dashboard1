@@ -63,7 +63,7 @@ internal object WorkflowNamedActions {
     data class IntegrationRequest(val target: String, val append: Boolean)
     /** Explicit owner instruction, not arbitrary text from a screen. */
     fun integrationRequest(raw: String): IntegrationRequest? {
-        val match = Regex("""(?iu)^speichere\s+(?:das,?\s+was wir gerade entwickelt haben|(?:den |das )?(?:letzten|letzte|neuen|neue) (?:auftrag|ablauf|fähigkeit)),?\s+und\s+(integriere|füge|hänge)\s+(?:es|ihn|sie)\s+(?:in|an)\s+(?:(?:die|den|das|meine[n]?)\s+)?(.+)$""")
+        val match = Regex("""(?iu)^speichere\s+(?:das,?\s+was wir gerade entwickelt haben|(?:den |das |die )?(?:letzten|letzte|neuen|neue) (?:auftrag|ablauf|fähigkeit)),?\s+und\s+(integriere|füge|hänge)\s+(?:es|ihn|sie)\s+(?:in|an)\s+(?:(?:die|den|das|meine[n]?)\s+)?(.+)$""")
             .matchEntire(raw.trim().trimEnd('.', '!')) ?: return null
         val verb = match.groupValues[1].lowercase(java.util.Locale.ROOT)
         val target = match.groupValues[2].trim().let {
