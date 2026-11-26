@@ -28,6 +28,29 @@ class WorkflowNavigationTest {
         }),2,0))
     }
 
+    @Test fun visualRetryUsesTheSameResolvedContainerAsSemanticClick() {
+        val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Orders").map { WorkflowNode(it,"",false,true) } +
+                listOf(WorkflowNode("","tab",false,true), WorkflowNode("Favoriten","caption",false,false)))
+        fun resolve(f: WorkflowFrame) = WorkflowNavigation.favoritesFrame(f) { i ->
+            if (i == 7) listOf(8) else emptyList()
+        }
+        val resolved = resolve(raw)
+        assertEquals(7, LocalWorkflow.target(step,resolved))
+        assertEquals("VISUAL_TARGET_AMBIGUOUS", WorkflowNavigation.visualRetryBlock(raw,raw,2,0))
+        assertNull(WorkflowNavigation.visualRetryBlock(raw,resolved,2,0))
+        assertEquals("VISUAL_TOO_EARLY", WorkflowNavigation.visualRetryBlock(raw,resolved,1,0))
+        assertEquals("VISUAL_LIMIT", WorkflowNavigation.visualRetryBlock(raw,resolved,2,3))
+        val withOrder = raw.copy(nodes=raw.nodes+WorkflowNode("Order bestätigen","order",false,true))
+        assertEquals("VISUAL_SENSITIVE", WorkflowNavigation.visualRetryBlock(withOrder,resolve(withOrder),2,0))
+        val withPassword = raw.copy(nodes=raw.nodes+WorkflowNode("","password",true,false,password=true))
+        assertEquals("VISUAL_PROTECTED", WorkflowNavigation.visualRetryBlock(withPassword,resolve(withPassword),2,0))
+        val withEditor = raw.copy(nodes=raw.nodes+WorkflowNode("Betrag","editor",true,false))
+        assertEquals("VISUAL_SENSITIVE", WorkflowNavigation.visualRetryBlock(withEditor,resolve(withEditor),2,0))
+        assertEquals("VISUAL_CONTEXT", WorkflowNavigation.visualRetryBlock(raw,resolved.copy(window=2),2,0))
+    }
+
     @Test fun visualFavoriteRequiresUniqueCaptionInTheBottomNavigationRow() {
         fun word(text: String,x: Int,y: Int) = WorkflowNavigation.Caption(text,x,y,18)
         val tab = word("Favoriten",212,1410)
@@ -227,6 +250,33 @@ class WorkflowNavigationTest {
         assertTrue(success.finished && success.confirmedTabClick)
         success.tick(market,450000,true) { _,_ -> error("continued after success") }
     }
+    @Test fun waitingForVisualRetryDoesNotRepeatSemanticClickOrPreventSuccess() {
+        val market = frame.copy(app=WorkflowAppRoute.DEGIRO,
+            nodes=frame.nodes+WorkflowNode("Märkte","",false,true,selected=true))
+        val run = WorkflowRun(market.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
+        var clicks = 0
+        fun tick(view: WorkflowFrame,t: Long) = run.tick(view,t,true) { action,_ ->
+            run.dispatchClick(action) { clicks++; true }
+        }
+        tick(market,1)
+        tick(market,1000)
+        run.deferTabRetry = true
+        tick(market,12000)
+        assertEquals(1,clicks)
+        run.deferTabRetry = false
+        tick(market,19000)
+        assertEquals(2,clicks)
+        run.deferTabRetry = true
+        tick(market.copy(nodes=frame.nodes.map { it.copy(selected=true) }),20000)
+        assertTrue(run.finished && run.confirmedTabClick)
+        assertEquals(2,clicks)
+        val expired = WorkflowRun(market.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
+        expired.deferTabRetry = true
+        expired.tick(market,1,true) { _,_ -> true }
+        expired.tick(market,600000,true) { _,_ -> error("late click") }
+        assertTrue(expired.finished && !expired.confirmedTabClick)
+    }
+
     @Test fun countsDispatchedFavoritesClicksIncludingRejectedRequests() {
         val run = WorkflowRun(WorkflowAppRoute.DEGIRO,listOf(step),0)
         assertEquals(0,run.favoritesClickAttempts)

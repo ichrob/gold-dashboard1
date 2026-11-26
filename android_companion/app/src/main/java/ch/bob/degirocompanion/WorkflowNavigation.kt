@@ -13,15 +13,30 @@ internal object WorkflowNavigation {
 
     // An accepted accessibility click is not proof of a destination change. Only the
     // explicitly started favorites repair may try a second, visually corroborated route.
-    fun canRetryVisually(frame: WorkflowFrame, attempts: Int, visualAttempts: Int): Boolean {
-        if (frame.app != WorkflowAppRoute.DEGIRO || attempts < 2 || visualAttempts >= 3 ||
-            LocalWorkflow.protected(frame) || !marketPage(frame) || !frame.contains("Portfolio")) return false
-        if (frame.nodes.any { it.password || it.editable ||
+    // Use raw observations for all safety checks, and the SAME resolved navigation
+    // nodes that are used by the normal click path for target identification.
+    fun visualRetryBlock(raw: WorkflowFrame, resolved: WorkflowFrame,
+        attempts: Int, visualAttempts: Int): String? {
+        if (raw.app != WorkflowAppRoute.DEGIRO || resolved.app != raw.app ||
+            resolved.window != raw.window || resolved.nodes.size != raw.nodes.size) return "VISUAL_CONTEXT"
+        if (attempts < 2) return "VISUAL_TOO_EARLY"
+        if (visualAttempts >= 3) return "VISUAL_LIMIT"
+        if (LocalWorkflow.protected(raw) || LocalWorkflow.protected(resolved)) return "VISUAL_PROTECTED"
+        if (!marketPage(raw) || !raw.contains("Portfolio")) return "VISUAL_MARKET_MISSING"
+        if (raw.nodes.any { it.password || it.editable ||
             (it.label.isNotBlank() && LocalWorkflow.privateCaptureLabel(it.label) &&
-                LocalWorkflow.normalize(it.label) !in setOf("order", "orders")) }) return false
-        val tabs = frame.nodes.filter { isTab(it.label) && it.clickable }
-        return tabs.singleOrNull()?.let { !it.selected && !it.password && !it.editable } == true
+                LocalWorkflow.normalize(it.label) !in setOf("order", "orders")) }) return "VISUAL_SENSITIVE"
+        val tabs = resolved.nodes.withIndex().filter { isTab(it.value.label) && it.value.clickable }
+        val tab = tabs.singleOrNull() ?: return "VISUAL_TARGET_AMBIGUOUS"
+        val original = raw.nodes[tab.index]
+        if (!original.clickable || original.editable || original.password ||
+            tab.value.editable || tab.value.password) return "VISUAL_TARGET_AMBIGUOUS"
+        if (tab.value.selected) return "VISUAL_ALREADY_SELECTED"
+        return null
     }
+    fun canRetryVisually(frame: WorkflowFrame, attempts: Int, visualAttempts: Int): Boolean =
+        visualRetryBlock(frame, frame, attempts, visualAttempts) == null
+
 
     fun blockedEvidence(frame: WorkflowFrame): Set<String> = LocalWorkflow.protectionEvidence(frame)
 
