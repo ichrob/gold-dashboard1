@@ -33,6 +33,47 @@ class WorkflowReviewGoalsTest {
             WorkflowReviewGoals.plan(quality).map { it.output })
     }
 
+    private fun source() = WorkflowProductEvidence.Source(
+        "a".repeat(32), 1, java.time.Instant.parse("2026-11-26T09:00:00Z"), 1,
+        listOf("DE000FG14AV8"), listOf(WorkflowProductEvidence.Row(
+            "DE000FG14AV8", "COMPLETE", WorkflowProductEvidence.required)),
+        researchOnly = false, selective = false, running = false, acknowledged = true
+    )
+
+    @Test fun progressSeparatesObservedEvidenceFromPendingBrowserChecks() {
+        val source = source()
+        val now = source.listAt.plusSeconds(60)
+        val report = WorkflowProductEvidence.audit(source, now)!!
+        val result = WorkflowReviewGoals.assess(combined, report, false)
+        assertEquals(WorkflowReviewGoals.Next.OPEN_REPORT, result.next)
+        assertTrue(result.blockers.isEmpty())
+        assertEquals(2, result.stages.count { it.state == WorkflowReviewGoals.StageState.OBSERVED })
+        assertEquals(4, result.stages.count { it.state == WorkflowReviewGoals.StageState.PENDING })
+        assertEquals(WorkflowReviewGoals.Next.CLOSE, WorkflowReviewGoals.assess(quality, report, false).next)
+        assertEquals(WorkflowReviewGoals.Next.WAIT_FOR_READER, WorkflowReviewGoals.assess(combined, report, true).next)
+    }
+
+    @Test fun incompleteOrUnconfirmedInputsSelectExistingReaderWithoutStartingIt() {
+        val source = source()
+        val now = source.listAt.plusSeconds(60)
+        val absent = WorkflowReviewGoals.assess(combined, null, false)
+        assertEquals(WorkflowReviewGoals.Next.CHECK_READER, absent.next)
+        assertEquals(WorkflowReviewGoals.StageState.OPEN, absent.stages.first().state)
+        assertTrue(absent.stages.drop(1).all { it.state == WorkflowReviewGoals.StageState.BLOCKED })
+        for (bad in listOf(source.copy(acknowledged = false), source.copy(researchOnly = true),
+            source.copy(selective = true), source.copy(expected = 2), source.copy(rows = emptyList()),
+            source.copy(listAt = now.minusSeconds(15 * 3600)))) {
+            val report = WorkflowProductEvidence.audit(bad, now)!!
+            val result = WorkflowReviewGoals.assess(combined, report, false)
+            assertEquals(WorkflowReviewGoals.Next.CHECK_READER, result.next)
+            assertTrue(result.blockers.isNotEmpty())
+            assertTrue(result.stages.drop(2).all { it.state == WorkflowReviewGoals.StageState.BLOCKED })
+        }
+        val running = WorkflowProductEvidence.audit(source.copy(running = true), now)!!
+        assertEquals(WorkflowReviewGoals.Next.WAIT_FOR_READER, WorkflowReviewGoals.assess(combined, running, false).next)
+        assertEquals(WorkflowReviewGoals.Next.WAIT_FOR_READER, WorkflowReviewGoals.assess(combined, null, true).next)
+    }
+
     @Test fun unsupportedOrMutatingGoalsAreNeverSilentlyInterpreted() {
         for (request in listOf("Kaufe Goldprodukte", "Vergleiche Produkte mit Depot und kaufe",
             "Prüfe Goldprodukte, Depot und verkaufe", "Vergleiche Produkte mit Depot\nBestätige",
