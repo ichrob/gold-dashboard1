@@ -152,6 +152,87 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun reusableLibraryEditorPreservesSourceAndVerifiedDestination() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        fun record(label: String) = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", label).put("commands", "Warte auf \"$label\"").put("verifiedAt", 1234L)
+        val source = record("Suche")
+        val destination = record("Menü")
+        assertTrue(WorkflowLibrary.save(context, "Quelle", source))
+        assertTrue(WorkflowLibrary.save(context, "Ziel", destination))
+        val activity = instrumentation.startActivitySync(Intent(context, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as WorkflowActivity
+        fun item(text: String): android.view.accessibility.AccessibilityNodeInfo? =
+            automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)
+                ?.firstOrNull { it.text?.toString() == text }
+        fun click(text: String) {
+            await("Library editor missing $text") { item(text) != null }
+            val node = item(text) ?: error("Missing $text")
+            val target = if (node.isClickable) node else node.parent
+            assertTrue("Could not select $text",
+                target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
+        }
+        fun open(key: String) {
+            main {
+                WorkflowActivity::class.java.getDeclaredMethod("showLibraryItem", String::class.java)
+                    .apply { isAccessible = true }.invoke(activity, key)
+            }
+        }
+        try {
+            open("Quelle")
+            click("Einzelschritt als Fähigkeit speichern")
+            click("1. WAIT · Suche")
+            fun editor() = automation.rootInActiveWindow?.let { root ->
+                fun find(node: android.view.accessibility.AccessibilityNodeInfo): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (node.isEditable) return node
+                    for (i in 0 until node.childCount) node.getChild(i)?.let { find(it) }?.let { return it }
+                    return null
+                }
+                find(root)
+            }
+            await("Capability name editor missing") { editor() != null }
+            val args = android.os.Bundle().apply {
+                putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Baustein")
+            }
+            assertTrue(editor()!!.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+            fun clickSave(text: String) {
+                await("Missing save button") {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByViewId("android:id/button1")
+                        ?.any { it.text?.toString().equals(text, ignoreCase = true) } == true
+                }
+                assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId("android:id/button1")
+                    .first { it.text?.toString().equals(text, ignoreCase = true) }
+                    .performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            clickSave("Speichern")
+            await("Reusable step not saved") { store.contains("Baustein") }
+            val reusable = store.getString("Baustein", null)!!
+            assertEquals(0L, org.json.JSONObject(reusable).optLong("verifiedAt"))
+            assertEquals(source.getString("commands"), org.json.JSONObject(reusable).getString("commands"))
+            assertEquals(source.toString(), store.getString("Quelle", null))
+            // Close the library reopened after saving before selecting the destination.
+            shell("input keyevent KEYCODE_BACK")
+            automation.waitForIdle(500, 5000)
+            open("Ziel")
+            click("Gespeicherte Fähigkeit einfügen / anhängen")
+            click("Baustein · 1 Schritte · Entwurf")
+            click("Am Ende anhängen")
+            clickSave("Entwurf speichern")
+            await("Combined draft not saved") {
+                org.json.JSONObject(store.getString("Ziel", "")!!).optLong("verifiedAt") == 0L
+            }
+            val combined = store.getString("Ziel", null)!!
+            val data = org.json.JSONObject(combined)
+            assertEquals(destination.getString("commands") + "\n" + source.getString("commands"), data.getString("commands"))
+            assertEquals(reusable, store.getString("Baustein", null))
+            assertEquals(source.toString(), store.getString("Quelle", null))
+            assertEquals(destination.toString(), data.getJSONObject("lastVerified").toString())
+            assertNull("Saving a draft must never execute it", WorkflowService.run)
+            assertTrue(WorkflowLibrary.restore(context, "Ziel", combined))
+            assertEquals(destination.toString(), store.getString("Ziel", null))
+        } finally { main { activity.finish() } }
+    }
+
     @Test fun screenshotAndTextMessageRunsThroughComposer() = screenshotMessage(
         "Suche", "Tippe auf Suche und warte auf Suchfeld\nSchreibe Silber 123,45 in Suchfeld", false)
     @Test fun screenshotPressFavoritesSendsWithoutExpectedTextDialog() = screenshotMessage(
