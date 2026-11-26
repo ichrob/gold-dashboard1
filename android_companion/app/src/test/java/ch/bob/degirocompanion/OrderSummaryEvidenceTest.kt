@@ -6,6 +6,9 @@ import org.junit.Test
 
 class OrderSummaryEvidenceTest {
     @Test fun requiresSeparateFooterWithoutOrderPlacement() {
+        assertTrue(OrderSummaryEvidence.budgetSummary(listOf("Gesamtbetrag der Order","Orderdauer")))
+        assertFalse(OrderSummaryEvidence.budgetSummary(listOf("Order bestätigen")))
+        assertFalse(OrderSummaryEvidence.budgetSummary(listOf("Bestätigen","Abbrechen")))
         assertTrue(OrderSummaryEvidence.footerVisible(listOf("Abbrechen","Bestätigen")))
         assertFalse(OrderSummaryEvidence.footerVisible(listOf("Bestätigen")))
         assertFalse(OrderSummaryEvidence.footerVisible(listOf("Order platzieren","Bestätigen","Abbrechen")))
