@@ -13,6 +13,35 @@ def _number(v):
     return v if type(v) in (int,float) and math.isfinite(v) else None
 
 
+def transition_preflight(family, account, position):
+    """Read-only missing-proof checklist; never issues a retirement receipt."""
+    from paper_research_transition import CANDIDATES, COMPLETED_LEGACY
+    profile=account.get("profile")
+    if family!="regular" or profile not in CANDIDATES | COMPLETED_LEGACY:
+        return dict(state="retain_unique_or_non_candidate",missing=[],ready=False)
+    if profile in COMPLETED_LEGACY:
+        state="completed_preservation_review"
+    else:
+        state="active_transition_review"
+    missing=["original_archive_restore","central_scope_equivalence",
+             "verified_transition_receipt"]
+    if profile in CANDIDATES:
+        missing.append("central_daily_report_live_acceptance")
+    if position is not False:
+        missing.append("unsettled_case_reconciliation" if position is True
+                       else "open_case_evidence")
+    start=_number(account.get("startAt"))
+    end=_number(account.get("endAt"))
+    checked=_number(account.get("checkedAt"))
+    if not (start is not None and end is not None and checked is not None
+            and 0<start<=end and checked>=start):
+        missing.append("control_time_evidence")
+    if any(_number(account.get(k)) is None for k in
+           ("initialCapitalEur","realizedModelProfitEur","exampleCostsDebitedEur")):
+        missing.append("capital_cost_evidence")
+    return dict(state=state,missing=missing,ready=False)
+
+
 def review(areas, *, observed_at):
     if not isinstance(areas,dict) or not isinstance(observed_at,str) or not observed_at:
         raise ValueError("dated diagnostics required")
@@ -64,7 +93,9 @@ def review(areas, *, observed_at):
                 openVirtualPosition=position,unknownOutcomes=unknown,
                 continuousAccountReturnVerified=False,
                 productNetVerified=False,recommendation=recommendation,
-                archiveVerified=False,stopAuthorized=False))
+                archiveVerified=False,stopAuthorized=False,
+                startAt=_number(a.get("startAt")),endAt=_number(a.get("endAt")),
+                transitionPreflight=transition_preflight(family,a,position)))
     return dict(version=VERSION,observedAt=observed_at,readOnly=True,
                 actualOrders=False,liveRuleChanged=False,retirementPerformed=False,
                 fullHistoryVerified=False,rows=rows,
