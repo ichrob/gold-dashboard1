@@ -291,7 +291,7 @@ def maintain_known_workers():
     bob_self_healing.restart_worker(
         "research-worker-stopped",
         bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN and not research_state.get("running")),
-        lambda: strategy_lab_background.start(fetch_technical_history, mark_bar_state))
+        lambda: strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state))
     bob_self_healing.restart_worker(
         "background-worker-stopped",
         bool(FIB_MONITOR_HEALTH["configured"] and
@@ -883,6 +883,50 @@ def fetch_technical_history(interval, range_value):
         if primary:
             return primary
         raise
+
+
+
+def fetch_research_hourly_history(interval, range_value):
+    """Bounded long-history fallback for the independent research worker only.
+
+    EMA200 readiness is not walk-forward coverage. Do not replace live caches,
+    mix sources, relax freshness, or manufacture historical observations.
+    """
+    direct = fetch_technical_history(interval, range_value)
+    if interval != '1h' or range_value != '3mo':
+        return direct
+    closed = [b for b in mark_bar_state([dict(b) for b in direct], 60)
+              if b.get('isOpen') is False and not b.get('providerIsOpen')]
+    required = (strategy_lab.TRAIN_END + strategy_lab.HORIZON +
+                strategy_lab.VALIDATION + strategy_lab.HORIZON + strategy_lab.TEST)
+    if len(closed) >= required:
+        return direct
+    archived = strategy_lab_background.verified_hourly_research_archive(closed)
+    if archived is not None:
+        return archived
+    # The research worker already retries insufficient reports at 30-minute
+    # intervals. One existing-provider request, no extra live-loop fetches.
+    try:
+        payload = fetch_json(
+            f"https://xaus.com/api/v1/chart?symbol=xau&range=3mo&interval=1h&fresh={int(time.time() // 60) * 60000}",
+            retries=0, user_agent="Bob/1.4", timeout=8)
+        points = payload.get('points') if isinstance(payload, dict) else None
+        if not isinstance(points, list):
+            return direct
+        rows = normalize_chart_points(points, 60)
+        for row in rows:
+            row['source'] = 'XAUS · datierte XAU/USD-Historie'
+        rows = [b for b in mark_bar_state(rows, 60) if b.get('isOpen') is False]
+        now = time.time()
+        checked = candle_reliability.validated('xaus/1h', rows[-2000:], now=now)
+        from market_review import frame_health
+        if len(checked) < required or frame_health(checked, '1h', now*1000)['state'] != 'ok':
+            return direct
+        if closed and checked[-1]['openTime'] < max(b['openTime'] for b in closed) - 3600000:
+            return direct
+        return checked
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return direct
 
 
 def live_cache_reusable(now=None):
@@ -2828,7 +2872,7 @@ if __name__ == "__main__":
     ensure_fibonacci_monitor()
     auto_collection.start()
     degiro_catalog.start()
-    strategy_lab_background.start(fetch_technical_history, mark_bar_state)
+    strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state)
     gold_research.start()
     start_healing_watch()
     start_agentmail_recovery()
