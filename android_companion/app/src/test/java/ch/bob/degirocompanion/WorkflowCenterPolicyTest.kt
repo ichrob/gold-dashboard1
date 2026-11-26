@@ -29,6 +29,28 @@ class WorkflowCenterPolicyTest {
         assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",a,a,true,1,2))
         assertFalse(WorkflowCenterPolicy.complete("run-1","run-1",a,a,true,0,0))
     }
+    @Test fun failedRouteInvalidationIsExactAndNeverGrantsVerification() {
+        val app = "com.example.reader"
+        val goal = "Suche öffnen"
+        val commands = "Warte auf \"Suche\""
+        val failed = LocalWorkflow.parse(commands)!!
+        val alternative = "Warte auf \"Filter\""
+        fun matches(saved: String = commands, savedApp: String = app, savedGoal: String = goal,
+                    version: Int = 1, verifiedAt: Long = 25L,
+                    failedSteps: List<WorkflowStep> = failed, failedGoal: String = goal) =
+            WorkflowCenterPolicy.failedRouteMatches(version, verifiedAt, savedApp, savedGoal,
+                saved, app, failedGoal, failedSteps)
+        assertTrue(matches())
+        assertFalse(matches(saved = alternative))
+        assertFalse(matches(savedApp = "com.example.other"))
+        assertFalse(matches(savedGoal = "Depot anzeigen"))
+        assertFalse(matches(version = 2))
+        assertFalse(matches(verifiedAt = 0))
+        assertFalse(matches(saved = "invalid"))
+        assertFalse(matches(failedSteps = emptyList()))
+        assertFalse(matches(failedGoal = ""))
+    }
+
     @Test fun automaticOnlyForObservationOutsideBroker() {
         val wait = WorkflowStep(WorkflowAction.WAIT,"Suche")
         val write = WorkflowStep(WorkflowAction.WRITE,"Suchfeld","Gold")
