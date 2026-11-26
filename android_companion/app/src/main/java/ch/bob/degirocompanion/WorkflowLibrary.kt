@@ -159,6 +159,19 @@ internal object WorkflowLibrary {
         }
         if (changed) edit.commit()
     }
+    /** An explicitly tested named recipe may receive proof even with automatic learning disabled.
+     * Never mark a modified, shortened or recovered route as the original recipe. */
+    @Synchronized fun confirmNamed(c: Context, run: WorkflowRun, title: String): String {
+        if (!WorkflowAiPolicy.verified(run) || !WorkflowNamedActions.validName(title)) return ""
+        val p = prefs(c)
+        val raw = p.getString(title, null) ?: return ""
+        val d = runCatching { JSONObject(raw) }.getOrNull() ?: return ""
+        if (d.optInt("version") != 1 || d.optString("app") != run.app ||
+            LocalWorkflow.parse(d.optString("commands"), WorkflowOwnerLimits.MAX_STEPS) != run.steps) return ""
+        d.put("verifiedAt", System.currentTimeMillis())
+        return if (save(c, title, d)) " · Ablauf bestätigt: $title" else " · Speichern fehlgeschlagen"
+    }
+
     @Synchronized fun record(c: Context, run: WorkflowRun, goal: String, title: String): String {
         if (!WorkflowAiPolicy.verified(run) || goal.isBlank()) return ""
         val p = prefs(c)
