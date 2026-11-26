@@ -292,7 +292,7 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Integrationsentwürfe", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
@@ -301,6 +301,7 @@ class WorkflowActivity : Activity() {
                 "Produktdaten prüfen" -> showProductEvidence()
                 "Gemeinsamer Prüfauftrag" -> showProductEvidence(WorkflowReviewGoals.Goal.COMBINED_REVIEW)
                 "Arbeitsabläufe" -> showLibrary()
+                "Integrationsentwürfe" -> showIntegrationDrafts()
                 "Arbeitsgedächtnis" -> {
                     val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
                     AlertDialog.Builder(this).setTitle("Erfolgreiche Aufträge")
@@ -794,6 +795,50 @@ class WorkflowActivity : Activity() {
         }
     }
 
+    private fun reviewNativeIntegration(text: String, target: WorkflowIntegrationTargets.Target, append: Boolean) {
+        val entry = WorkflowResultStore.latest(this)
+        val app = entry?.optString("app").orEmpty()
+        val verified = entry?.let { WorkflowNamedActions.verifiedPlan(app, app, it.optBoolean("success"),
+            it.optInt("confirmed"), it.optInt("total"), it.optString("commands"), WorkflowOwnerSettings.load(this).maxSteps) }
+        if (entry == null || verified == null || entry.optLong("at") <= 0) {
+            status.text = "Zuerst den neuen Auftrag vollständig prüfen"; return
+        }
+        val snapshot = entry.toString()
+        val token = imageGeneration
+        AlertDialog.Builder(this).setTitle("Integrationsauftrag · ${target.title}")
+            .setMessage("Baustein: ${entry.optString("request")}\nZiel: ${target.domain} · ${target.title}\n\nDie konkrete Schnittstelle ist noch nicht freigegeben. Speichert den Baustein und einen lokalen Integrationsentwurf. Keine Ausführung, kein Serverauftrag.")
+            .setPositiveButton("Entwurf speichern") { _, _ ->
+                if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text) {
+                    status.text = "Auftrag geändert · nichts gespeichert"; return@setPositiveButton
+                }
+                val source = WorkflowLibrary.saveLatestSource(this, snapshot)
+                val ok = source != null && WorkflowIntegrationDrafts.save(this, target.id, source, append)
+                status.text = if (ok) "Baustein gespeichert · Integrationsentwurf für ${target.title} offen"
+                    else if (source != null) "Baustein gespeichert · Integrationsentwurf nicht gespeichert"
+                    else "Baustein nicht gespeichert · Quelle oder Speichergrenze prüfen"
+            }.setNegativeButton("Abbrechen", null).show()
+    }
+
+    private fun showIntegrationDrafts() {
+        val drafts = WorkflowIntegrationDrafts.all(this)
+        if (drafts.isEmpty()) { status.text = "Keine offenen Integrationsentwürfe"; return }
+        val labels = drafts.map { draft ->
+            draft.target.title + " · " + draft.source.key + "\n" +
+                if (WorkflowIntegrationDrafts.sourceAvailable(this, draft)) "Schnittstelle noch offen" else "Quelle geändert oder fehlt"
+        }
+        AlertDialog.Builder(this).setTitle("Offene Integrationsentwürfe")
+            .setItems(labels.toTypedArray()) { _, i ->
+                val draft = drafts[i]
+                AlertDialog.Builder(this).setTitle(draft.target.title)
+                    .setMessage("Baustein: ${draft.source.key}\nZiel: ${draft.target.domain}\n" +
+                        if (draft.append) "Gewünscht: anhängen" else "Gewünscht: passende Anschlussstelle ermitteln")
+                    .setNeutralButton("Entwurf entfernen") { _, _ ->
+                        status.text = if (WorkflowIntegrationDrafts.remove(this, draft.id)) "Entwurf entfernt · Baustein bleibt erhalten"
+                            else "Entwurf nicht entfernt"
+                    }.setPositiveButton("Schließen", null).show()
+            }.setNegativeButton("Zurück", null).show()
+    }
+
     private fun handleIntegrationRequest(text: String): Boolean {
         val request = WorkflowNamedActions.integrationRequest(text) ?: return false
         val candidates = saved.all.keys.sorted().mapNotNull { key ->
@@ -802,8 +847,9 @@ class WorkflowActivity : Activity() {
         }
         val routineMatches = WorkflowNamedActions.matches(WorkflowRoutines.keys(this), request.target)
         val candidate = candidates.singleOrNull()
+        val integrationTarget = WorkflowIntegrationTargets.resolve(request.target)
         val nativeTarget = WorkflowAppRoute.capability(request.target)
-        val targetCount = candidates.size + routineMatches.size + if (nativeTarget != null) 1 else 0
+        val targetCount = candidates.size + routineMatches.size + if (integrationTarget != null || nativeTarget != null) 1 else 0
         if (targetCount > 1) {
             status.text = "Ziel mehrdeutig · eindeutigen Bibliotheksnamen verwenden"
             return true
@@ -813,6 +859,7 @@ class WorkflowActivity : Activity() {
             return true
         }
         if (candidate == null) {
+            if (integrationTarget != null) { reviewNativeIntegration(text, integrationTarget, request.append); return true }
             status.text = if (nativeTarget != null) "Fest programmierte Funktion erkannt: ${nativeTarget.title} · Integrationsschnittstelle fehlt"
                 else "Kein passender Arbeitsablauf gefunden · Namen in Arbeitszentrale prüfen"
             return true
