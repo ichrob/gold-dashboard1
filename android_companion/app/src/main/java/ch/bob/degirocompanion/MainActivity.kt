@@ -258,6 +258,7 @@ class MainActivity : Activity() {
         button("Mit Gemini an Bob arbeiten") {
             startActivity(Intent(this, GeminiChatActivity::class.java))
         }
+        button("Favoriten-Testberichte") { FavoritesTestReport.show(this) }
         button("Meine Aufträge · Screenshots, Sprache und Abläufe") {
             startActivity(Intent(this, WorkflowActivity::class.java))
         }
