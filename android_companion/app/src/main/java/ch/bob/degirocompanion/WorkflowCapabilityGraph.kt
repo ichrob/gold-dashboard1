@@ -20,7 +20,7 @@ internal object WorkflowCapabilityGraph {
             LocalWorkflow.parse(WorkflowAiPolicy.commands(listOf(step))) == listOf(step)
 
     fun find(frame: WorkflowFrame, target: WorkflowStep, routes: List<List<WorkflowStep>>, budget: Int): Result {
-        if (budget < 2 || !LocalWorkflow.allowedApp(frame.app) || LocalWorkflow.protected(frame) ||
+        if (budget < 1 || !LocalWorkflow.allowedApp(frame.app) || LocalWorkflow.protected(frame) ||
             target.action == WorkflowAction.WAIT || !LocalWorkflow.safeText(target.target)) return Result()
         // Never extract navigation from recipes that depend on previously entered data.
         val edges = routes.asSequence().filter { r -> r.isNotEmpty() && r.all { it.action == WorkflowAction.CLICK } }
@@ -37,7 +37,7 @@ internal object WorkflowCapabilityGraph {
             if (++expansions > MAX_EXPANSIONS) { exhausted = true; return }
             val at = label(path.last().expected)
             if (at == wanted) {
-                if (path.size >= 2 && path !in found) found.add(path)
+                if (path !in found) found.add(path)
                 return
             }
             if (path.size >= minOf(MAX_HOPS, budget) || at in seen) return
