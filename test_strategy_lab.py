@@ -136,6 +136,7 @@ class ResearchHourlyFallbackTests(unittest.TestCase):
                 self.subTest(name=name),
                 patch.object(server, 'fetch_technical_history', return_value=direct),
                 patch.object(server.strategy_lab_background, 'verified_hourly_research_archive', return_value=None),
+                patch.object(server.candle_reliability, 'request', return_value={'rows': []}),
                 patch.object(server, 'fetch_json', return_value=payload) as fetch,
                 patch('market_review.frame_health', return_value={'state': health}),
                 patch.object(server.candle_reliability, 'observe') as observe,
@@ -173,6 +174,39 @@ class ResearchHourlyFallbackTests(unittest.TestCase):
             self.assertIs(server.fetch_research_hourly_history('1h', '3mo'), archive)
             fetch.assert_not_called()
 
+
+
+    def test_durable_biquote_archive_is_research_only_and_must_be_current(self):
+        import time
+        from unittest.mock import patch
+        import server
+        end = int(time.time() // 3600) * 3600 * 1000
+        def rows(count, shift=0):
+            return [dict(openTime=end-(count-i+shift)*3600000,
+                         open=2000., high=2001., low=1999., close=2000.,
+                         isOpen=False, providerIsOpen=False, instrument='XAU/USD',
+                         source='biquote · XAU/USD Broker/MT5') for i in range(count)]
+        direct = rows(168)
+        for candidate, usable in ((rows(600), True), (rows(600, 5), False),
+                                  (rows(300), False)):
+            with (
+                self.subTest(usable=usable, count=len(candidate)),
+                patch.object(server, 'fetch_technical_history', return_value=direct),
+                patch.object(server.strategy_lab_background, 'verified_hourly_research_archive', return_value=None),
+                patch.object(server.candle_reliability, 'request', return_value={'rows': candidate}) as read,
+                patch('market_review.frame_health', return_value={'state': 'ok'}),
+                patch.object(server, 'fetch_json', return_value={}) as external,
+                patch.object(server, 'retain_technical_history') as retain,
+            ):
+                selected = server.fetch_research_hourly_history('1h', '3mo')
+                read.assert_called_once_with('read', {'key': 'biquote/1h', 'purpose': 'hourly-research'})
+                retain.assert_not_called()
+                if usable:
+                    self.assertEqual(selected, candidate)
+                    external.assert_not_called()
+                else:
+                    self.assertIs(selected, direct)
+                    external.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()
