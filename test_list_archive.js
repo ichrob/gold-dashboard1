@@ -34,7 +34,7 @@ function restart(){const ctx={Date:Clock,window:{},indexedDB,localStorage:{getIt
   const agedNow=Date.parse(firstTime)+age;
   assert(!b.listExpired('2026-10-05',agedNow),'Product identities must remain active after '+label);
   const evidence=b.renderDegiroListEvidence({isin:oldIsin},agedNow,records.get('list'));
-  assert.match(evidence,/Gespeicherte DEGIRO-Liste aktiv · zuletzt eingelesen:/);
+  assert.match(evidence,/✓ In deiner DEGIRO-Liste vorhanden · gespeichert seit:/);
   assert(!evidence.includes('heutige Liste fehlt'),'Age must not turn a retained list into a missing-list message');
  }
  // A new screenshot *replaces* rather than merging old products, evidence, and images.
