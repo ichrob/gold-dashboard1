@@ -4,7 +4,7 @@ import java.util.Locale
 
 /** User-authored local plans only. Screen/OCR/file contents never enter this parser. */
 internal enum class WorkflowAction { CLICK, WRITE, WAIT }
-internal data class WorkflowStep(val action: WorkflowAction, val target: String, val value: String = "", val expected: String = "", val opensSearch: Boolean = false, val selectsTab: Boolean = false)
+internal data class WorkflowStep(val action: WorkflowAction, val target: String, val value: String = "", val expected: String = "", val opensSearch: Boolean = false, val selectsTab: Boolean = false, val namedClick: Boolean = false)
 internal data class WorkflowNode(val label: String, val id: String, val editable: Boolean, val clickable: Boolean, val password: Boolean = false, val inputValue: String? = null, val selected: Boolean = false)
 internal data class WorkflowFrame(val app: String, val window: Int, val nodes: List<WorkflowNode>) {
     fun contains(text: String) = nodes.any { LocalWorkflow.normalize(it.label) == LocalWorkflow.normalize(text) }
@@ -37,7 +37,9 @@ internal object LocalWorkflow {
             val openSearch = Regex("""Öffne Suchfeld über "([^"]+)"""", RegexOption.IGNORE_CASE).matchEntire(raw)
             val dynamicWrite = Regex("""Schreibe "([^"]+)" in das erkannte Suchfeld""", RegexOption.IGNORE_CASE).matchEntire(raw)
             val selectTab = Regex("""Wähle Register "([^"]+)"""", RegexOption.IGNORE_CASE).matchEntire(raw)
+            val named = Regex("""Suche Schaltfläche "([^"]+)"""", RegexOption.IGNORE_CASE).matchEntire(raw)
             val step = when {
+                named != null -> WorkflowStep(WorkflowAction.CLICK, named.groupValues[1], namedClick=true)
                 selectTab != null && WorkflowNavigation.isTab(selectTab.groupValues[1]) ->
                     WorkflowStep(WorkflowAction.CLICK, selectTab.groupValues[1], selectsTab=true)
                 openSearch != null && WorkflowSearch.safeButton(openSearch.groupValues[1]) ->
@@ -61,7 +63,8 @@ internal object LocalWorkflow {
         if (step.selectsTab && !WorkflowNavigation.isTab(step.target)) return emptyList()
         return frame.nodes.indices.filter { i ->
             val n = frame.nodes[i]
-            (normalize(n.label) == normalize(step.target) || n.id == step.target) &&
+            (normalize(n.label) == normalize(step.target) || n.id == step.target ||
+                (step.selectsTab && WorkflowNavigation.isTab(n.label) && WorkflowNavigation.isTab(step.target))) &&
                 when (step.action) { WorkflowAction.WRITE -> n.editable && n.id.isNotBlank(); WorkflowAction.CLICK -> n.clickable; WorkflowAction.WAIT -> true }
         }
     }
@@ -147,9 +150,18 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
         val step = steps[index]
         if (issuedAt != null) {
             val verified = when (step.action) {
-                WorkflowAction.CLICK -> frame != baseline && when {
+                WorkflowAction.CLICK -> (frame != baseline || (requireTabClick && step.selectsTab && now > issuedAt!!)) && when {
                     step.selectsTab -> WorkflowNavigation.selected(step, frame)
                     step.opensSearch -> WorkflowSearch.fields(frame).size == 1
+                    step.namedClick -> {
+                        val previous = baseline
+                        val target = LocalWorkflow.target(step,frame)
+                        val selectedNow = target != null && frame.nodes[target].selected &&
+                            previous?.nodes?.getOrNull(expectedIndex)?.selected == false
+                        selectedNow || (target == null && previous != null &&
+                            frame.nodes.any { !it.editable && it.label.isNotBlank() && !previous.contains(it.label) } &&
+                            frame.nodes.none { LocalWorkflow.normalize(it.label) == LocalWorkflow.normalize(step.target) || it.id == step.target })
+                    }
                     else -> frame.contains(step.expected)
                 }
                 WorkflowAction.WRITE -> {
@@ -190,16 +202,15 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
             if (frame.contains(step.target)) advance(now)
             return
         }
-        if (step.selectsTab && WorkflowNavigation.selected(step, frame)) {
-            if (requireTabClick) stop("Favoriten bereits geöffnet. Für den Korrekturtest zuerst Märkte öffnen.")
-            else advance(now)
+        if (step.selectsTab && !requireTabClick && WorkflowNavigation.selected(step, frame)) {
+            advance(now)
             return
         }
         val matches = LocalWorkflow.candidates(step, frame)
         if (matches.isEmpty()) { status = "Warte auf eindeutiges Ziel: ${step.target}"; return }
         val node = matches.singleOrNull() ?: return stop("Ziel ist mehrdeutig: ${step.target}")
         // A click needs a NEW expected observation, not text already present beforehand.
-        if (step.action == WorkflowAction.CLICK && !step.selectsTab && (if (step.opensSearch)
+        if (step.action == WorkflowAction.CLICK && !step.selectsTab && !step.namedClick && (if (step.opensSearch)
             WorkflowSearch.fields(frame).isNotEmpty() else frame.contains(step.expected)))
             return stop("Ergebnis schon sichtbar: Bitte ein eindeutiges neues Klick-Ergebnis angeben")
         baseline = frame; expectedId = frame.nodes[node].id; expectedIndex = node

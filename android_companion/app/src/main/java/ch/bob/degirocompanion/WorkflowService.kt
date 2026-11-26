@@ -174,9 +174,17 @@ class WorkflowService : AccessibilityService() {
                     WorkflowNode(WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
+                val navigationFrame = if (resolveFavoritesTab) WorkflowNavigation.favoritesFrame(rawFrame) else rawFrame
+                if (resolveFavoritesTab && automatic && LocalWorkflow.protected(navigationFrame)) {
+                    autoObservation?.interruptStability()
+                    run?.resumeAfterCapture(0L)
+                    message = "Favoriten-Auftrag aktiv · warte auf die DEGIRO-Navigation"
+                    handler.postDelayed(this, 500)
+                    return
+                }
                 val frame = if (resolveFavoritesTab) {
                     val indices = refs.withIndex().associate { it.value to it.index }
-                    WorkflowNavigation.resolveContainers(rawFrame) { index ->
+                    WorkflowNavigation.resolveContainers(navigationFrame) { index ->
                         val parent = refs[index]
                         if (parent.childCount > 4) null else (0 until parent.childCount).map { child ->
                             indices[parent.getChild(child)] ?: return@resolveContainers null
@@ -317,13 +325,21 @@ class WorkflowService : AccessibilityService() {
         if (!WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) {
             stop(); message = "Besitzer-Hochschutz: Nur lesen aktiviert"; return false
         }
-        if (!LocalWorkflow.allowedApp(app) || (LocalWorkflow.parse(goal, WorkflowOwnerSettings.load(this).maxSteps) == null && !WorkflowAiPolicy.safe(goal, 500))) { stop(); return false }
-        if (!begin(app, null, goal=goal, title=goal.take(60))) return false
+        val explicit = LocalWorkflow.parse(goal, WorkflowOwnerSettings.load(this).maxSteps)
+        val named = if (explicit == null) WorkflowLanguage.namedButton(goal) else null
+        if (!LocalWorkflow.allowedApp(app) || (named == null && explicit == null && !WorkflowAiPolicy.safe(goal, 500))) { stop(); return false }
+        val learned = if (named != null && !WorkflowNavigation.isTab(named)) WorkflowSymbols.plan(this,app,"Tippe auf $named") else null
+        val command = learned?.let(WorkflowAiPolicy::commands) ?: named?.let {
+            val tab = WorkflowNavigation.isTab(it)
+            WorkflowAiPolicy.commands(listOf(WorkflowStep(WorkflowAction.CLICK, it, selectsTab=tab, namedClick=!tab)))
+        } ?: goal
+        if (!begin(app, null, goal=command, title=goal.take(60), request=goal)) return false
         automatic = true; autoCloud = cloud && WorkflowSecuritySettings.permitsCloud(ownerSecurity)
         healthActive = true
         WorkflowHealth.record(this,"STARTED","NONE",0,0)
         until = SystemClock.elapsedRealtime() + ownerLimits.sessionMs
-        val plan = LocalWorkflow.parse(goal, ownerLimits.maxSteps)
+        val plan = LocalWorkflow.parse(command, ownerLimits.maxSteps)
+        if (named != null) replaySteps = plan
         resolveFavoritesTab = WorkflowRepair.applies(app, plan)
         autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime(), plan?.singleOrNull())
         message = "Automatisch: öffne App und lese den Bildschirm"
@@ -371,14 +387,16 @@ class WorkflowService : AccessibilityService() {
     }
     private fun prepareAutomatic(frame: WorkflowFrame) {
         replaySteps?.let {
-            val steps = WorkflowReplay.prepare(it, frame, requireTabClick = repairId != null)
+            val mustPressTab = repairId != null || (resolveFavoritesTab && WorkflowLanguage.namedButton(displayRequest) != null)
+            val steps = WorkflowReplay.prepare(it, frame, requireTabClick = mustPressTab)
             if (steps.isEmpty()) { finish("Ziel bereits erreicht · keine weitere Aktion nötig"); return }
             val approached = WorkflowApproach.prepare(steps, frame, WorkflowLibrary.verifiedRoutes(this, selected))
+                ?: steps.takeIf { it.singleOrNull()?.namedClick == true }
             if (approached == null) {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = repairId != null || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = mustPressTab || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
             message = if (approached.size > steps.size) "Bob prüft den Navigationsweg und anschließend die Zielansicht" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
