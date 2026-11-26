@@ -96,6 +96,28 @@ class ReliabilityTests(unittest.TestCase):
         self.assertIs(c._read_ema_prefix(conn, 'biquote/1m', current), current)
         conn.execute.assert_not_called()
 
+    def test_hourly_research_prefix_is_separate_bounded_and_unambiguous(self):
+        conn = MagicMock()
+        key = 'biquote/1h'
+        rows = candle_series(600, step=3600000)
+        for bar in rows:
+            bar['source'] = c.SOURCES['biquote']
+        current = c.validated(key, rows[-168:])
+        records = [(bar['openTime'], bar) for bar in reversed(rows[:-168])]
+        conn.execute.return_value.fetchall.return_value = records[:405]
+        actual = c._read_ema_prefix(conn, key, current, research=True)
+        self.assertEqual(actual, c.validated(key, rows[-572:]))
+        self.assertEqual(conn.execute.call_args.args[1], (key, current[0]['openTime'], 405))
+        conn.reset_mock()
+        conn.execute.return_value.fetchall.return_value = records[:33]
+        self.assertEqual(len(c._read_ema_prefix(conn, key, current)), 200)
+        self.assertEqual(conn.execute.call_args.args[1][-1], 33)
+        conn.execute.return_value.fetchall.return_value = records[:403] + [records[403], records[403]]
+        self.assertEqual(len(c._read_ema_prefix(conn, key, current, research=True)), 571)
+        conn.reset_mock()
+        self.assertIs(c._read_ema_prefix(conn, 'biquote/4h', current, research=True), current)
+        conn.execute.assert_not_called()
+
     def test_standby_warms_while_primary_is_healthy(self):
         rows=self.rows()
         for b in rows:b['source']=c.SOURCES['xaus']

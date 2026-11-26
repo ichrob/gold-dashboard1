@@ -143,12 +143,14 @@ def init(conn):
         saved_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
 
 
-def _read_ema_prefix(conn, key, rows):
+def _read_ema_prefix(conn, key, rows, *, research=False):
     # biquote's H1/H4 rolling windows end at 168/180 closed bars. Only look
     # up an older prefix when restoring a short checkpoint from those feeds.
-    if key not in ('biquote/1h', 'biquote/4h') or not 0 < len(rows) < 200:
+    target = 572 if research else 200
+    allowed = ('biquote/1h',) if research else ('biquote/1h', 'biquote/4h')
+    if key not in allowed or not 0 < len(rows) < target:
         return rows
-    needed = 200 - len(rows)
+    needed = target - len(rows)
     # The primary key starts with (source_key, open_time). Read one extra
     # revision to verify uniqueness at the cut-off, without a large scan.
     import psycopg
@@ -187,7 +189,10 @@ def handle(conn,action,payload):
             return {'statistics':row[0] if row else {}}
         if key not in KEYS:raise ValueError('Invalid checkpoint key')
         row=conn.execute('SELECT payload FROM bob_candle_checkpoints WHERE key=%s',(key,)).fetchone()
-        return {'rows':_read_ema_prefix(conn, key, row[0]) if row else []}
+        research = payload.get('purpose') == 'hourly-research'
+        if research and key != 'biquote/1h':
+            raise ValueError('Invalid research checkpoint key')
+        return {'rows':_read_ema_prefix(conn, key, row[0], research=research) if row else []}
     if action!='write':raise ValueError('Invalid checkpoint action')
     key=payload.get('key')
     if key=='statistics':
