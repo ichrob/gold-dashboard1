@@ -26,10 +26,25 @@ internal object WorkflowCenterPolicy {
         "USER_STOP" -> "Vom Besitzer beendet. Kein Reparaturversuch."
         else -> "Letzten bestätigten Schritt prüfen und bei Bedarf neu vormachen."
     }
+    // Fixed, local-only capability for the non-exported offline self-test.
+    // No caller-selected app, target, result or financial action.
+    const val LOCAL_CONFIRM_LABEL = "Bestätigen"
+    const val LOCAL_CONFIRM_RESULT = "Übungsdialog bestätigt"
+    fun localConfirmationStep() = WorkflowStep(WorkflowAction.CLICK, LOCAL_CONFIRM_LABEL,
+        expected = LOCAL_CONFIRM_RESULT)
+
     /** Automatic app transitions are limited to observation-only, non-broker stages. */
     fun automaticStage(app: String, steps: List<WorkflowStep>): Boolean =
         app != WorkflowAppRoute.DEGIRO && LocalWorkflow.allowedApp(app) &&
             steps.isNotEmpty() && steps.all { it.action == WorkflowAction.WAIT && LocalWorkflow.safeText(it.target) }
+
+    /** Invalidate only evidence for the exact failed route, not another recipe for the same goal. */
+    fun failedRouteMatches(version: Int, verifiedAt: Long, savedApp: String, savedGoal: String,
+                           savedCommands: String, failedApp: String, failedGoal: String,
+                           failedSteps: List<WorkflowStep>): Boolean =
+        version == 1 && verifiedAt > 0 && savedApp == failedApp && failedGoal.isNotBlank() &&
+            WorkflowAiPolicy.sameGoal(savedGoal, failedGoal) && failedSteps.isNotEmpty() &&
+            LocalWorkflow.parse(savedCommands, WorkflowOwnerLimits.MAX_STEPS) == failedSteps
 
     /** A failed observation never grants authority for a new click or write. */
     fun invalidateVerification(verifiedAt: Long, stillValid: Boolean) =

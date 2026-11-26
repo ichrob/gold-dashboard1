@@ -34,6 +34,9 @@ class WorkflowActivity : Activity() {
     private lateinit var settingsPanel: LinearLayout
     private lateinit var attachmentRemove: Button
     private var revisionBase: List<WorkflowStep>? = null
+    private var reviewTicket: WorkflowReviewGoals.Continuation? = null
+    private var reviewReturned = false
+    private var reviewAutoVersion: WorkflowReviewGoals.EvidenceVersion? = null
     private var panelDialog: AlertDialog? = null
     private var shownDemonstration: Pair<String,List<WorkflowStep>>? = null
     private var expectedPrompt: WorkflowExpectedResultDialog? = null
@@ -292,7 +295,7 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Integrationsentwürfe", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Werkzeugbibliothek", "Integrationsentwürfe", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
@@ -325,9 +328,32 @@ class WorkflowActivity : Activity() {
                     }
                     list.setNegativeButton("Zurück", null).show()
                 }
+                "Werkzeugbibliothek" -> showToolLibrary()
                 "Fehlerzentrale" -> showWorkflowErrors()
             }
         }.setNegativeButton("Zurück", null).show()
+    }
+
+    private fun showToolLibrary() {
+        val tools = WorkflowToolCatalog.tools
+        val options = listOf("Lernbewertung · lokal bestätigte Ergebnisse", "Ressourcen · aktueller Gerätestand") +
+            tools.map { "${it.number}. ${it.name} · ${it.status}" }
+        AlertDialog.Builder(this).setTitle("Bob · Werkzeugbibliothek")
+            .setItems(options.toTypedArray()) { _, i ->
+                when (i) {
+                    0 -> AlertDialog.Builder(this).setTitle("Lernbewertung")
+                        .setMessage(WorkflowResultStore.learningSummary(this))
+                        .setPositiveButton("Schließen",null).show()
+                    1 -> AlertDialog.Builder(this).setTitle("Ressourcen · Momentaufnahme")
+                        .setMessage(WorkflowToolResources.summary(this))
+                        .setPositiveButton("Schließen",null).show()
+                    else -> tools.getOrNull(i-2)?.let { tool ->
+                        AlertDialog.Builder(this).setTitle(tool.name)
+                            .setMessage(tool.status + "\n\n" + tool.detail)
+                            .setPositiveButton("Schließen",null).show()
+                    }
+                }
+            }.setNegativeButton("Zurück",null).show()
     }
 
     private fun learningMenu() {
@@ -435,7 +461,7 @@ class WorkflowActivity : Activity() {
         if (::output.isInitialized) {
             WorkflowService.endDemonstration(); refresh()
             updateRoutineResult()
-            showRecordedDemonstration(false)
+            if (reviewReturned) resumeReview() else showRecordedDemonstration(false)
         }
     }
     private fun showRecordedDemonstration(force: Boolean) {
@@ -547,6 +573,7 @@ class WorkflowActivity : Activity() {
         beginAfterDegiroLogin(intent) { service.beginAutomatic(app, task, cloud) }
     }
     private fun ownerOverride(preserveRoutine: Boolean = false) {
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         if (!preserveRoutine) routineRun = null
         expectedPrompt?.dismiss(); expectedPrompt = null
         aiGeneration++; imageGeneration++; aiBusy = false
@@ -621,12 +648,63 @@ class WorkflowActivity : Activity() {
             }.setNegativeButton("Abbrechen", null).show()
     }
 
+    private fun reviewReaderActive(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        return MorningReadRun.running || GoldSearchRun.running || PhoneRemote.active() ||
+            ProductReadRequest.active(now) || PinReadinessProbe.running ||
+            LoginToReadHandoff.pending(now) || MorningListDelivery.waiting
+    }
+
+    private fun openReviewReport(report: WorkflowProductEvidence.Report): Boolean {
+        val current = MorningReadRun.workflowEvidence(this)
+        if (reviewReaderActive() || current == null || !current.readyForFurtherReview || current.source != report.source) {
+            status.text = "Produktstand verändert · bitte erneut prüfen"
+            return false
+        }
+        val at = current.source.listAt.toEpochMilli()
+        val ids = current.source.ids.joinToString(",")
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://bob-private-scanner.onrender.com/#bob-product-depot=$at:$ids")))
+            true
+        } catch (_: android.content.ActivityNotFoundException) {
+            status.text = "Kein Browser für den Depotabgleich verfügbar"
+            false
+        }
+    }
+
+    private fun resumeReview() {
+        val ticket = reviewTicket
+        val automaticVersion = reviewAutoVersion
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
+        val report = MorningReadRun.workflowEvidence(this)
+        if (automaticVersion != null) {
+            val power = getSystemService(POWER_SERVICE) as android.os.PowerManager
+            val keyguard = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+            if (!power.isInteractive || keyguard.isKeyguardLocked ||
+                WorkflowReviewGoals.version(report) != automaticVersion) {
+                status.text = "Automatischer Prüfauftrag nicht fortgesetzt · Stand oder Entsperrung geändert."
+                return
+            }
+        }
+        val action = WorkflowReviewGoals.returned(ticket, true, android.os.SystemClock.elapsedRealtime(),
+            report, reviewReaderActive())
+        when (action) {
+            WorkflowReviewGoals.ReturnAction.CANCEL -> status.text = "Prüfauftrag abgelaufen · bei Bedarf neu starten"
+            WorkflowReviewGoals.ReturnAction.OPEN_REPORT -> {
+                if (report == null || !openReviewReport(report)) showProductEvidence(ticket!!.goal)
+            }
+            WorkflowReviewGoals.ReturnAction.SHOW_PROGRESS -> showProductEvidence(ticket!!.goal)
+        }
+    }
+
     private fun showProductEvidence(reviewGoal: WorkflowReviewGoals.Goal = WorkflowReviewGoals.Goal.PRODUCT_QUALITY) {
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         val report = MorningReadRun.workflowEvidence(this)
         val message = report?.let(WorkflowProductEvidence::text)
             ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
         val combined = reviewGoal == WorkflowReviewGoals.Goal.COMBINED_REVIEW
-        val assessment = WorkflowReviewGoals.assess(reviewGoal, report, MorningReadRun.running)
+        val assessment = WorkflowReviewGoals.assess(reviewGoal, report, reviewReaderActive())
         val plan = WorkflowReviewGoals.describe(assessment)
         val reportText = if (combined) {
             "Arbeitsfortschritt (noch kein Gesamtergebnis):\n$plan\n\nLokaler Produktstand:\n$message"
@@ -635,30 +713,21 @@ class WorkflowActivity : Activity() {
             .setMessage(reportText).setPositiveButton("Schließen", null)
         if (report?.readyForFurtherReview == true && assessment.next != WorkflowReviewGoals.Next.WAIT_FOR_READER) {
             dialog.setNeutralButton(if (combined) "Prüfbericht öffnen" else "Mit Depot abgleichen") { _, _ ->
-                val current = MorningReadRun.workflowEvidence(this)
-                if (MorningReadRun.running || current == null || !current.readyForFurtherReview || current.source != report.source) {
-                    status.text = "Produktstand verändert · bitte erneut prüfen"
-                } else {
-                    val at = current.source.listAt.toEpochMilli()
-                    val ids = current.source.ids.joinToString(",")
-                    val uri = Uri.parse("https://bob-private-scanner.onrender.com/#bob-product-depot=$at:$ids")
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        status.text = "Kein Browser für den Depotabgleich verfügbar"
-                    }
-                }
+                openReviewReport(report)
             }
         }
         if (assessment.next == WorkflowReviewGoals.Next.WAIT_FOR_READER) {
             dialog.setNeutralButton("Stand erneut prüfen") { _, _ -> showProductEvidence(reviewGoal) }
         } else if (combined && assessment.next == WorkflowReviewGoals.Next.CHECK_READER) {
-            dialog.setNeutralButton("Produktlesestand prüfen") { _, _ ->
-                if (MorningReadRun.running) showProductEvidence(reviewGoal)
+            dialog.setNeutralButton("Leser öffnen und Prüfauftrag fortsetzen") { _, _ ->
+                if (reviewReaderActive()) showProductEvidence(reviewGoal)
                 else {
                     try {
-                        startActivity(Intent(this, ProductReadActivity::class.java))
+                        reviewTicket = WorkflowReviewGoals.Continuation(reviewGoal, android.os.SystemClock.elapsedRealtime())
+                        startActivityForResult(Intent(this, ProductReadActivity::class.java)
+                            .putExtra(ProductReadActivity.EXTRA_REVIEW_RETURN, true), 108)
                     } catch (_: android.content.ActivityNotFoundException) {
+                        reviewTicket = null
                         status.text = "Produktleser konnte nicht geöffnet werden."
                     }
                 }
@@ -1615,6 +1684,16 @@ class WorkflowActivity : Activity() {
     }
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == 108) {
+            val batch = data?.getStringExtra(ProductReadActivity.EXTRA_REVIEW_BATCH)
+            val revision = data?.getIntExtra(ProductReadActivity.EXTRA_REVIEW_REVISION, -1) ?: -1
+            reviewAutoVersion = batch?.takeIf { it.matches(Regex("[a-f0-9]{32}")) && revision > 0 }
+                ?.let { WorkflowReviewGoals.EvidenceVersion(it, revision, true) }
+            reviewReturned = result == RESULT_OK && reviewTicket != null &&
+                (data == null || reviewAutoVersion != null)
+            if (!reviewReturned) { reviewTicket = null; reviewAutoVersion = null }
+            return
+        }
         if (result != RESULT_OK) return
         when (request) {
             105 -> data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
@@ -1892,6 +1971,7 @@ class WorkflowActivity : Activity() {
         attachmentStatus.visibility = android.view.View.GONE; attachmentRemove.visibility = android.view.View.GONE
     }
     private fun sendMessage() {
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         val text = goal.text.toString().trim()
         // A report is observation only; do not cancel an active reader to show it.
         if (attachmentUri == null) {

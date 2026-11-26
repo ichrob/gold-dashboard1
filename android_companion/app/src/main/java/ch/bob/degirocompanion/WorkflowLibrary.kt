@@ -141,17 +141,25 @@ internal object WorkflowLibrary {
                 LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(c).maxSteps) else null
         }.getOrNull()
     }
-    fun failed(c: Context, run: WorkflowRun, goal: String) {
-        val key = match(c, run.app, goal)?.first ?: return
+    @Synchronized fun failed(c: Context, run: WorkflowRun, goal: String) {
+        if (goal.isBlank() || WorkflowAiPolicy.verified(run)) return
         val p = prefs(c)
-        runCatching {
-            val d = JSONObject(p.getString(key, "")!!)
-            if (LocalWorkflow.parse(d.optString("commands"), WorkflowOwnerLimits.MAX_STEPS) != run.steps) return
+        val edit = p.edit()
+        var changed = false
+        for ((key, raw) in p.all) {
+            val d = runCatching { JSONObject(raw as String) }.getOrNull() ?: continue
+            if (!WorkflowCenterPolicy.failedRouteMatches(d.optInt("version"), d.optLong("verifiedAt"),
+                    d.optString("app"), d.optString("goal"), d.optString("commands"),
+                    run.app, goal, run.steps)) continue
+            // Retain instructions and prior backup; only withdraw the failed route's proof.
+            if (p.getString(key, null) != raw) continue
             d.put("verifiedAt", 0)
-            p.edit().putString(key, d.toString()).commit()
+            edit.putString(key, d.toString())
+            changed = true
         }
+        if (changed) edit.commit()
     }
-    fun record(c: Context, run: WorkflowRun, goal: String, title: String): String {
+    @Synchronized fun record(c: Context, run: WorkflowRun, goal: String, title: String): String {
         if (!WorkflowAiPolicy.verified(run) || goal.isBlank()) return ""
         val p = prefs(c)
         val named = title.takeIf { WorkflowNamedActions.validName(it) }?.let { p.getString(it, null) }

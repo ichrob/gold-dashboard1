@@ -73,6 +73,44 @@ class WorkflowDeviceTest {
         assertEquals("Gold",field.text.toString())
         assertEquals("SUCCEEDED",WorkflowHealth.diagnostic(context)!!.getString("state"))
     }
+    @Test fun reviewReaderReturnsItselfOnlyAfterChangedAcknowledgedFixture() {
+        // Disposable emulator: local synthetic observations, no broker, no network order.
+        val prefs = context.getSharedPreferences("morning_reader_v1", 0)
+        val previousCurrent = prefs.getString(RunOutbox.CURRENT, null)
+        val previousResume = prefs.getString(RunOutbox.RESUME, null)
+        val isin = "DE000FG14AV8"
+        val at = java.time.Instant.now().toString()
+        fun checkpoint(revision: Int, complete: Boolean): String {
+            val fields = if (complete) WorkflowProductEvidence.required else emptySet()
+            val draft = (listOf("ISIN: $isin") + fields.map { "$it (Anzeige ungeprüft): fixture" }).joinToString("\n")
+            val row = org.json.JSONObject().put("isin", isin)
+                .put("code", if (complete) "COMPLETE" else "PARTIAL").put("draft", draft)
+                .put("missingFields", org.json.JSONArray((WorkflowProductEvidence.required - fields).toList()))
+            return org.json.JSONObject().put("batchId", "a".repeat(32)).put("revision", revision)
+                .put("listUploadedAt", at).put("requestedCount", 1)
+                .put("isins", org.json.JSONArray(listOf(isin)))
+                .put("results", org.json.JSONArray(listOf(row))).put("events", org.json.JSONArray()).toString()
+        }
+        var reader: ProductReadActivity? = null
+        try {
+            assertTrue(prefs.edit().remove(RunOutbox.CURRENT).putString(RunOutbox.RESUME, checkpoint(1, true)).commit())
+            val opened = instrumentation.startActivitySync(Intent(context, ProductReadActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(ProductReadActivity.EXTRA_REVIEW_RETURN, true)) as ProductReadActivity
+            reader = opened
+            await("Review reader did not acquire foreground focus") { opened.hasWindowFocus() }
+            SystemClock.sleep(1500)
+            main { assertFalse("Old complete checkpoint must not trigger a return", opened.isFinishing) }
+            assertTrue(prefs.edit().putString(RunOutbox.CURRENT, checkpoint(2, false)).commit())
+            SystemClock.sleep(1500)
+            main { assertFalse("Incomplete unacknowledged checkpoint must not return", opened.isFinishing) }
+            assertTrue(prefs.edit().remove(RunOutbox.CURRENT).putString(RunOutbox.RESUME, checkpoint(3, true)).commit())
+            await("Reader did not return automatically on new acknowledged evidence") { opened.isFinishing || opened.isDestroyed }
+        } finally {
+            main { reader?.let { if (!it.isFinishing) it.finish() } }
+            prefs.edit().putString(RunOutbox.CURRENT, previousCurrent).putString(RunOutbox.RESUME, previousResume).commit()
+        }
+    }
+
     @Test fun repairKeepsFirstCauseAndRequiresMatchingDeviceClick() {
         context.getSharedPreferences("workflow_repair_v1",0).edit().clear().commit()
         WorkflowRepair.failed(context, "DEGIRO-Anmeldung: LOCAL_PIN_TIMEOUT", 0)
@@ -769,14 +807,14 @@ class WorkflowDeviceTest {
             context.getSharedPreferences("workflow_auto_v1",0).edit().clear().commit()
         }
     }
-    @Test fun builtInSelfTestChecksClickWriteAndScreenshot() {
+    @Test fun builtInSelfTestChecksClickWriteConfirmationAndScreenshot() {
         context.getSharedPreferences("workflow_selftest",0).edit().clear().commit()
         context.startActivity(Intent(context,WorkflowSelfTestActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         await("Built-in self-test failed") {
             context.getSharedPreferences("workflow_selftest",0).getBoolean("success",false)
         }
-        assertEquals(3,WorkflowHealth.diagnostic(context)!!.getInt("confirmed"))
+        assertEquals(4,WorkflowHealth.diagnostic(context)!!.getInt("confirmed"))
         assertFalse(LocalWorkflow.allowedApp(context.packageName))
         main { assertFalse(WorkflowService.instance!!.begin(context.packageName,null)) }
     }

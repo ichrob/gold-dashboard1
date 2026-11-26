@@ -32,12 +32,12 @@ class WorkflowSelfTestActivity : Activity() {
                     phase = 1
                     surface.removeAllViews()
                     surface.addView(TextView(this@WorkflowSelfTestActivity).apply { text=marker; textSize=30f })
-                    addStatus("Klicken und Eingabe bestätigt. Bildtext wird geprüft.")
+                    addStatus("Klicken, Eingabe und Bestätigen geprüft. Bildtext wird geprüft.")
                     addStop()
                     if (WorkflowService.instance?.beginSelfTest(true) != true) { complete(false,"Lesedienst nicht verfügbar"); return }
                 }
             } else if (WorkflowService.screenshotText.contains(marker)) {
-                complete(true,"Selbsttest bestanden: Klicken, Texteingabe, Ergebnisprüfung und Screenshot-Lesen bestätigt."); return
+                complete(true,"Selbsttest bestanden: Klicken, Texteingabe, Bestätigen, Ergebnisprüfung und Screenshot-Lesen bestätigt."); return
             }
             handler.postDelayed(this,250)
         }
@@ -54,6 +54,14 @@ class WorkflowSelfTestActivity : Activity() {
                 surface.removeView(this)
                 surface.addView(EditText(this@WorkflowSelfTestActivity).apply {
                     id=R.id.selftest_search; hint="Suchfeld"; showSoftInputOnFocus=false
+                })
+                surface.addView(Button(this@WorkflowSelfTestActivity).apply {
+                    text = WorkflowCenterPolicy.LOCAL_CONFIRM_LABEL; isAllCaps = false
+                    setOnClickListener {
+                        isEnabled = false
+                        surface.removeView(this)
+                        status.text = WorkflowCenterPolicy.LOCAL_CONFIRM_RESULT
+                    }
                 })
             }
         })
@@ -77,10 +85,10 @@ class WorkflowSelfTestActivity : Activity() {
         }
     }
     private fun complete(success: Boolean, detail: String) {
-        val confirmed = if (success) 3 else if (phase == 1) 2 else WorkflowService.run?.index ?: 0
+        val confirmed = if (success) 4 else if (phase == 1) 3 else WorkflowService.run?.index ?: 0
         phase=2; handler.removeCallbacks(check); WorkflowService.stop()
         WorkflowHealth.record(this,if(success) "SUCCEEDED" else "STOPPED","LOCAL",
-            confirmed.coerceIn(0,3),3,if(success) "NONE" else WorkflowFailure.code(detail))
+            confirmed.coerceIn(0,4),4,if(success) "NONE" else WorkflowFailure.code(detail))
         status.text=detail
         getSharedPreferences("workflow_selftest",0).edit()
             .putBoolean("success",success).putString("at",java.time.Instant.now().toString()).putString("detail",detail).apply()

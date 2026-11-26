@@ -116,6 +116,9 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
         if (countsFavorites && step.selectsTab && WorkflowNavigation.isTab(step.target)) favoritesClickAttempts++
         return click()
     }
+    // The device service can briefly defer a repeat while its independent visual
+    // target is being verified. Destination checks and overall timeout still run.
+    var deferTabRetry = false
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
     private var baseline: WorkflowFrame? = null
@@ -198,6 +201,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
                     val since = marketSeenAt ?: now
                     marketSeenAt = since
                     if (now - since >= 2000 && (!testingTab || now - issuedAt!! >= 10_000L)) {
+                        if (testingTab && deferTabRetry) return
                         repeatedTab = true
                         baseline = frame
                         issuedAt = now

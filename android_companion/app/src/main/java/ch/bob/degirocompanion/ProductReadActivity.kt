@@ -20,10 +20,20 @@ import android.widget.TextView
 class ProductReadActivity : Activity() {
     companion object {
         // Only our non-exported activity may receive this from a local UI tap.
+        internal const val EXTRA_REVIEW_RETURN = "ch.bob.degirocompanion.REVIEW_RETURN"
+        internal const val EXTRA_REVIEW_BATCH = "ch.bob.degirocompanion.REVIEW_BATCH"
+        internal const val EXTRA_REVIEW_REVISION = "ch.bob.degirocompanion.REVIEW_REVISION"
         internal const val EXTRA_GOAL_QUERY = "ch.bob.degirocompanion.GOAL_QUERY"
         internal const val EXTRA_CAPABILITY = "ch.bob.degirocompanion.LOCAL_CAPABILITY"
         internal const val EXTRA_START_GOLD_READ = "ch.bob.degirocompanion.START_GOLD_READ"
         internal const val EXTRA_START_COMPLETE_FLOW = "ch.bob.degirocompanion.START_COMPLETE_FLOW"
+        private var reviewOwner: java.lang.ref.WeakReference<ProductReadActivity>? = null
+        internal fun pendingReviewReturn(): Boolean {
+            val owner = reviewOwner?.get() ?: return false
+            val ticket = owner.reviewAutoReturn ?: return false
+            val age = SystemClock.elapsedRealtime() - ticket.started
+            return !owner.isDestroyed && !owner.isFinishing && age in 0..20 * 60 * 1000L
+        }
     }
     private var startCompleteFlowOnFirstResume = false
     private val refreshTickets=ReadPreparationTickets()
@@ -33,6 +43,7 @@ class ProductReadActivity : Activity() {
     private var pendingGoalQuery: String? = null
     private val capabilityActions = mutableMapOf<String, () -> Unit>()
     private var displayedRequestActive = false
+    private var reviewAutoReturn: WorkflowReviewGoals.AutoReturn? = null
     // Tracks only our own request to open Samsung settings. The Android back
     // stack itself belongs to Samsung and cannot be closed by Bob.
     private var readerSettingsOpened = false
@@ -40,7 +51,7 @@ class ProductReadActivity : Activity() {
     private val statusTick = object : Runnable {
         override fun run() {
             if (PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running || displayedRequestActive != ProductReadRequest.active(SystemClock.elapsedRealtime())) refresh()
-            statusHandler.postDelayed(this, 1000)
+            if (!checkReviewAutoReturn()) statusHandler.postDelayed(this, 1000)
         }
     }
     private lateinit var result: TextView
@@ -52,6 +63,11 @@ class ProductReadActivity : Activity() {
     private val preferences by lazy { getSharedPreferences("product_reader", MODE_PRIVATE) }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)) {
+            reviewAutoReturn = WorkflowReviewGoals.AutoReturn(SystemClock.elapsedRealtime(),
+                WorkflowReviewGoals.version(MorningReadRun.workflowEvidence(this)))
+            reviewOwner = java.lang.ref.WeakReference(this)
+        }
         // Consume the one-shot local request before launching the broker.
         // A recreation, notification, or return from DEGIRO must not login again.
         startCompleteFlowOnFirstResume = savedInstanceState == null &&
@@ -71,6 +87,16 @@ class ProductReadActivity : Activity() {
             container.addView(Button(this).apply { text = title; isAllCaps = false; setOnClickListener { action() } })
         }
         container.addView(TextView(this).apply { text = "DEGIRO lesen · Produkt und Morgenliste"; textSize = 21f })
+        if (intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)) {
+            container.addView(Button(this).apply {
+                text = "Zum Prüfauftrag zurück"; isAllCaps = false
+                setOnClickListener {
+                    reviewAutoReturn = null
+                    setResult(if (intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)) RESULT_OK else RESULT_CANCELED)
+                    finish()
+                }
+            })
+        }
         primary=Button(this).apply { text="Bob starten";isAllCaps=false;setOnClickListener { startAutomaticTest() } }
         container.addView(primary)
         // A rejected one-tap start must remain visible even when onResume() or
@@ -492,6 +518,54 @@ class ProductReadActivity : Activity() {
             startAutomaticTest()
         }
     }
+    /** Runs only on the existing foreground status tick; never starts a read or wakes the device. */
+    private fun checkReviewAutoReturn(): Boolean {
+        val ticket = reviewAutoReturn ?: return false
+        val now = SystemClock.elapsedRealtime()
+        val power = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val unlocked = hasWindowFocus() && power.isInteractive && !keyguard.isKeyguardLocked &&
+            !isFinishing && !isDestroyed
+        val active = PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running ||
+            ProductReadRequest.active(now) || PinReadinessProbe.running ||
+            LoginToReadHandoff.pending(now) || MorningListDelivery.waiting || refreshPreparing
+        val report = if (unlocked && !active) MorningReadRun.workflowEvidence(this) else null
+        return when (WorkflowReviewGoals.automaticReturn(ticket, now, report, active, unlocked)) {
+            WorkflowReviewGoals.AutoAction.RETURN -> {
+                reviewAutoReturn = null
+                intent.removeExtra(EXTRA_REVIEW_RETURN)
+                val version = WorkflowReviewGoals.version(report) ?: return false
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_REVIEW_BATCH, version.batch)
+                    .putExtra(EXTRA_REVIEW_REVISION, version.revision))
+                finish()
+                true
+            }
+            WorkflowReviewGoals.AutoAction.EXPIRED -> {
+                reviewAutoReturn = null
+                intent.removeExtra(EXTRA_REVIEW_RETURN)
+                startFeedback.text = "Automatische Fortsetzung abgelaufen · Prüfauftrag bei Bedarf neu starten."
+                false
+            }
+            WorkflowReviewGoals.AutoAction.WAIT -> false
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasExtra(EXTRA_GOAL_QUERY) || intent.hasExtra(EXTRA_CAPABILITY) ||
+            intent.getBooleanExtra(EXTRA_START_GOLD_READ, false) ||
+            intent.getBooleanExtra(EXTRA_START_COMPLETE_FLOW, false)) {
+            reviewAutoReturn = null
+            this.intent.removeExtra(EXTRA_REVIEW_RETURN)
+        }
+    }
+
+    override fun onDestroy() {
+        if (reviewOwner?.get() === this) reviewOwner = null
+        reviewAutoReturn = null
+        super.onDestroy()
+    }
+
     override fun onPause() { refreshTickets.cancel();refreshPreparing=false;statusHandler.removeCallbacks(statusTick); super.onPause() }
     /** Explicit local button: reuse the verified login, then wait for remote read commands. */
     /** Use the established complete reader, including its local login and
@@ -853,7 +927,11 @@ class ProductReadActivity : Activity() {
             LoginToReadHandoff.pending(SystemClock.elapsedRealtime()),
             MorningListDelivery.waiting)
         if(!active) {
-            result.text="Kein aktiver Bob-Leselauf zum Stoppen. Gespeicherte Diagnosen und Produktbelege bleiben erhalten."
+            val pendingReview = reviewAutoReturn != null || intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)
+            reviewAutoReturn = null
+            intent.removeExtra(EXTRA_REVIEW_RETURN)
+            result.text=if (pendingReview) "Prüfauftrag gestoppt. Gespeicherte Produktbelege bleiben erhalten."
+                else "Kein aktiver Bob-Leselauf zum Stoppen. Gespeicherte Diagnosen und Produktbelege bleiben erhalten."
             return
         }
         AlertDialog.Builder(this)
@@ -872,6 +950,8 @@ class ProductReadActivity : Activity() {
     }
 
     private fun stopAndResetCurrentTest() {
+        reviewAutoReturn = null
+        intent.removeExtra(EXTRA_REVIEW_RETURN)
         refreshTickets.cancel()
         refreshPreparing=false
         LoginToReadHandoff.clear()

@@ -7,7 +7,7 @@ import org.json.JSONArray
 /** Last result and repeat context stay on the phone; no contents enter diagnostics. */
 internal object WorkflowResultStore {
     private fun prefs(c: Context) = c.getSharedPreferences("workflow_result_v1", Context.MODE_PRIVATE)
-    fun record(c: Context, run: WorkflowRun, reason: String, request: String = "", retryPlan: List<WorkflowStep>? = null, favoritesReport: String = "") {
+    @Synchronized fun record(c: Context, run: WorkflowRun, reason: String, request: String = "", retryPlan: List<WorkflowStep>? = null, favoritesReport: String = "") {
         val verified = WorkflowAiPolicy.verified(run)
         val json = JSONObject().put("app", run.app).put("confirmed",run.index).put("total",run.steps.size)
             .put("commands", WorkflowAiPolicy.commands(run.steps)).put("success",verified).put("reason",reason.take(500))
@@ -19,7 +19,45 @@ internal object WorkflowResultStore {
         val items = history(c, "").takeLast(19) + json
         val edit = prefs(c).edit().putString("last",json.toString()).putString("history",JSONArray(items).toString())
         if (verified) edit.putString("verified",json.toString())
+        val version = json.optInt("version")
+        // Keep only bounded counters for the installed build. No extra raw actions,
+        // screen labels, account details or individual input values.
+        if (version > 0 && run.finished && run.steps.isNotEmpty()) {
+            val key = WorkflowLearning.kind(run.steps)
+            val previous = learningCounters(c,version)
+            val outcome = WorkflowLearning.outcome(verified,run.index,run.steps.size,WorkflowFailure.code(reason))
+            val updated = previous + (key to (previous[key] ?: WorkflowLearning.Counts()).add(outcome))
+            val counts = JSONObject()
+            updated.forEach { (k,v) -> counts.put(k.name,JSONObject().put("verified",v.verified)
+                .put("failed",v.failed).put("interrupted",v.interrupted)) }
+            edit.putString("learning",JSONObject().put("version",version).put("counts",counts).toString())
+        }
         edit.commit()
+    }
+    private fun learningCounters(c: Context, version: Int): Map<WorkflowLearning.Kind, WorkflowLearning.Counts> {
+        val saved = read(c,"learning") ?: return emptyMap()
+        if (saved.optInt("version") != version) return emptyMap()
+        val counts = saved.optJSONObject("counts") ?: return emptyMap()
+        return WorkflowLearning.Kind.values().mapNotNull { kind ->
+            val value = counts.optJSONObject(kind.name) ?: return@mapNotNull null
+            kind to WorkflowLearning.Counts(
+                value.optInt("verified").coerceIn(0,WorkflowLearning.MAX_COUNT),
+                value.optInt("failed").coerceIn(0,WorkflowLearning.MAX_COUNT),
+                value.optInt("interrupted").coerceIn(0,WorkflowLearning.MAX_COUNT))
+        }.toMap()
+    }
+    fun learningSummary(c: Context): String {
+        val version = c.packageManager.getPackageInfo(c.packageName,0).versionCode
+        val counts = learningCounters(c,version)
+        return "Version $version · nur neue, lokal beendete Aufträge dieser Version.\n" +
+            "Gruppierung nach Auftragsart, nicht nach tatsächlich verwendeter Klickmethode.\n\n" +
+            if (counts.isEmpty()) "Noch keine auswertbaren Aufträge seit Einführung der Zählung."
+            else WorkflowLearning.Kind.values().mapNotNull { kind ->
+                counts[kind]?.let { v ->
+                    "${kind.label}: ${v.verified} bestätigt · ${v.failed} nicht bestätigt · ${v.interrupted} unterbrochen"
+                }
+            }.joinToString("\n") +
+                "\n\nKeine automatische Freigabe aus Erfolgszahlen. Vor jeder Wiederverwendung wird die Ansicht erneut geprüft."
     }
     private fun read(c: Context, key: String): JSONObject? { return runCatching { JSONObject(prefs(c).getString(key,null) ?: return null) }.getOrNull() }
     /** Do not silently fall back to an older success when the most recent run failed. */
