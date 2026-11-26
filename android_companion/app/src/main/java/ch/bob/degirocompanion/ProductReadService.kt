@@ -716,7 +716,7 @@ class ProductReadService : AccessibilityService() {
                 if(previewAttempt===draft) {
                     val captions=refs.flatMap { listOf(it.text,it.contentDescription) }
                     val confirmation=refs.none { it.isEditable } && OrderSummaryEvidence.visible(captions)
-                    if(draft.budgetCents!=null && confirmation && summaryWindowId==null) {
+                    if(draft.budgetCents!=null && confirmation && OrderSummaryEvidence.budgetSummary(captions) && summaryWindowId==null) {
                         summaryWindowId=root.windowId
                         StopLossPrefillSession.checkpoint("SUMMARY_RECOGNIZED")
                     }
@@ -740,6 +740,7 @@ class ProductReadService : AccessibilityService() {
                     }
                     if(complete || now>=previewDeadline) {
                         if(!complete) {
+                            if(summaryWindowId!=null) StopLossPrefillSession.checkpoint("SUMMARY_FOOTER_NOT_VISIBLE")
                             val originalButton=refs.any { node ->
                                 !node.isEditable && listOf(node.text,node.contentDescription).any {
                                     it?.toString()?.trim()?.equals("Order platzieren",ignoreCase=true)==true
