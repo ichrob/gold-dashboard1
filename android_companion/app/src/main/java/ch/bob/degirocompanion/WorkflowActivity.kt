@@ -842,6 +842,13 @@ class WorkflowActivity : Activity() {
                 status.text = "Fähigkeit nicht gespeichert · Quelle oder Speichergrenze prüfen"; return
             }
             val combined = WorkflowNamedActions.extendRoutine(stages, source, currentFingerprints(), at)
+            val existing = combined?.let { plan -> WorkflowRoutines.keys(this).firstOrNull { other ->
+                other != key && WorkflowRoutines.load(this, other) == plan
+            } }
+            if (existing != null) {
+                status.text = "Fähigkeit und erweiterte Routine bereits gespeichert: $existing · vor Nutzung prüfen"
+                return
+            }
             val ok = combined != null && WorkflowRoutines.load(this, key) == stages &&
                 WorkflowRoutines.save(this, name, combined)
             status.text = if (ok) "Fähigkeit gespeichert · neue Routine: $name · vor Nutzung testen"
