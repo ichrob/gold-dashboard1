@@ -544,11 +544,38 @@ class DirectTests(unittest.TestCase):
         product=dict(self.product,Isin=isin,Id=123456,
             AssetNMP='C_CMX_GOLD_F_G27',AssetRic='GCG27',
             AssetIsin='XC0009656924',AssetName='Gold Future Feb 2027')
-        with patch.object(q,'issuer_json',side_effect=[product,TimeoutError()]):
+        with patch.dict(sg._EIGHT_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.dict(sg._PRIOR_CLOSE_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.object(q,'issuer_json',side_effect=[product,TimeoutError()]):
             result=sg.get_quote(isin)
+            self.assertNotIn(isin,sg._EIGHT_REFERENCES)
+            self.assertNotIn(isin,sg._PRIOR_CLOSE_REFERENCES)
         self.assertEqual(result['lastSourceFailureStage'],'properties')
         self.assertFalse(result['productVerified'])
         self.assertNotIn('chartEvidence',result)
+        self.assertFalse(result['eligible'])
+
+    def test_successful_future_rollover_resets_old_comparison_references(self):
+        isin='DE000FG7N6Z2'
+        old=dict(productVerified=True, isin=isin, found=False, eligible=False,
+                 metadata=dict(status=1,contract='GCZ26',underlyingType='FUTURE'),
+                 chartEvidence=dict(bid=10,ask=10.01,pointAt=self.at))
+        sg._CACHE[isin]=(-1000000,old)
+        product=dict(self.product,Isin=isin,Id=123456,
+            AssetNMP='C_CMX_GOLD_F_G27',AssetRic='GCG27',
+            AssetIsin='XC0009656924',AssetName='Gold Future Feb 2027')
+        props=[dict(p,Value=isin) if p['Name']=='Isin' else dict(p) for p in self.props]
+        with patch.dict(sg._EIGHT_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.dict(sg._PRIOR_CLOSE_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.object(q,'issuer_json',side_effect=[product,props,self.points]), \
+             patch.object(q,'sg_change_since_eight',return_value=None) as eight, \
+             patch('product_prior_close.evaluate',return_value={'dailyChange':None,'lateReference':None}) as prior:
+            result=sg.get_quote(isin)
+            self.assertNotIn(isin,sg._EIGHT_REFERENCES)
+            self.assertNotIn(isin,sg._PRIOR_CLOSE_REFERENCES)
+            self.assertIsNone(eight.call_args.kwargs['reference'])
+            self.assertIsNone(prior.call_args.kwargs['reference'])
+        self.assertEqual(result['metadata']['contract'],'GCG27')
         self.assertFalse(result['eligible'])
 
     def test_classic_fixed_terms_keep_expiry_without_fabricated_date(self):
