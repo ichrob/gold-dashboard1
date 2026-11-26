@@ -64,7 +64,7 @@ class MorningReadPolicyTest {
         assertFalse(MorningListEndPolicy.needsFooterRecapture(
             listOf(MorningReadPolicy.Node("Produktliste")),3,seen,visible,collect))
         for(unsafe in listOf(MorningReadPolicy.Node("Order bestätigen"),
-                MorningReadPolicy.Node("Passwort",password=true),
+                MorningReadPolicy.Node("Fingerabdruck",password=true),
                 MorningReadPolicy.Node("",editable=true),
                 MorningReadPolicy.Node("",sensitive=true))) {
             assertFalse(MorningListEndPolicy.needsFooterRecapture(
@@ -126,7 +126,7 @@ class MorningReadPolicyTest {
         assertFalse(MorningReadPolicy.returnAfterRead(page,isin,7,8,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("DE000SX7PE82"),isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Order bestätigen"),isin,7,7,"INVALID_QUOTES"))
-        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Passwort"),isin,7,7,"INVALID_QUOTES"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Fingerabdruck"),isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("",editable=true,id="order-quantity"),isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(listOf(MorningReadPolicy.Node(isin)),isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page,isin,7,8,"RETURN_FAILED"))
@@ -135,7 +135,7 @@ class MorningReadPolicyTest {
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("DE000SX7PE82"),isin,7,7,"RETURN_FAILED"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Order bestätigen"),isin,7,7,"RETURN_FAILED"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Limitpreis"),isin,7,7,"RETURN_FAILED"))
-        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Passwort"),isin,7,7,"RETURN_FAILED"))
+        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Fingerabdruck"),isin,7,7,"RETURN_FAILED"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("",editable=true,id="order-quantity"),isin,7,7,"RETURN_FAILED"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("",sensitive=true),isin,7,7,"RETURN_FAILED"))
         assertFalse(MorningReadPolicy.returnAfterRead(listOf(MorningReadPolicy.Node(isin)),isin,7,7,"RETURN_FAILED"))
@@ -152,7 +152,7 @@ class MorningReadPolicyTest {
         assertFalse(MorningReadPolicy.safeStatusReturn(listOf(node("Übersicht")),isin))
         assertFalse(MorningReadPolicy.safeStatusReturn(product+node("DE000SX7PE82"),isin))
         assertFalse(MorningReadPolicy.safeStatusReturn(markets+node("Order bestätigen"),isin))
-        assertFalse(MorningReadPolicy.safeStatusReturn(product+node("Passwort"),isin))
+        assertFalse(MorningReadPolicy.safeStatusReturn(product+node("Fingerabdruck"),isin))
         assertFalse(MorningReadPolicy.safeStatusReturn(markets+
             MorningReadPolicy.Node("",editable=true,id="order-quantity"),isin))
         assertFalse(MorningReadPolicy.safeStatusReturn(product+
@@ -177,7 +177,7 @@ class MorningReadPolicyTest {
                 MorningReadPolicy.Node("",editable=true,hint="Suche"),
                 MorningReadPolicy.Node("",editable=true,description="Search products"))) {
             assertEquals(MorningReadPolicy.Kind.QUERY,MorningReadPolicy.discoverGold(listOf(launcher,input)).kind)
-            for(extra in listOf(node("Order bestätigen"),node("Limitpreis"),node("Stückzahl"),node("Passwort"),
+            for(extra in listOf(node("Order bestätigen"),node("Limitpreis"),node("Stückzahl"),node("Fingerabdruck"),
                     node("").copy(editable=true),node("").copy(sensitive=true)))
                 assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.discoverGold(listOf(launcher,input,extra)).kind)
         }
@@ -315,11 +315,11 @@ class MorningReadPolicyTest {
         assertFalse(MorningReadPolicy.isSearchInput("amount","","Search orders"))
         assertEquals(MorningReadPolicy.Kind.QUERY,MorningReadPolicy.decide(listOf(input),isin).kind)
         assertEquals(MorningReadPolicy.Kind.RESULT,MorningReadPolicy.decide(listOf(input.copy(text=isin),node(isin,true)),isin).kind)
-        for(bad in listOf(icon.copy(description="Order bestätigen"),icon.copy(hint="Passwort"),input.copy(hint="Search orders")))
+        for(bad in listOf(icon.copy(description="Order bestätigen"),icon.copy(hint="Fingerabdruck"),input.copy(hint="Search orders")))
             assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.decide(listOf(bad),isin).kind)
     }
     @Test fun protectedLoginAndOrderViewsAlwaysStop() {
-        for(n in listOf(node("Passwort"),node("Orderart"),node("Anmelden"),node("Gold").copy(sensitive=true)))
+        for(n in listOf(node("Fingerabdruck"),node("Orderart"),node("Fingerabdruck"),node("Gold").copy(sensitive=true)))
             assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.decide(listOf(node(isin),node("Übersicht"),n),isin).kind)
     }
     @Test fun markedSearchPlaceholderCanIdentifyInputWithoutViewId() {
@@ -329,7 +329,7 @@ class MorningReadPolicyTest {
             assertEquals(MorningReadPolicy.Kind.QUERY,MorningReadPolicy.decide(listOf(input),isin).kind)
             assertEquals(if(label=="Mit Namen, ISIN oder Symbol suchen") label else "",MorningReadPolicy.inputHint("",label,false))
         }
-        for(label in listOf("Passwort", "Limitpreis", "Search orders", "ISIN", isin)) {
+        for(label in listOf("Fingerabdruck", "Limitpreis", "Search orders", "ISIN", isin)) {
             assertEquals("",MorningReadPolicy.inputHint("",label,true))
             assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.decide(listOf(node("").copy(editable=true)),isin).kind)
         }
@@ -346,14 +346,14 @@ class MorningReadPolicyTest {
         assertEquals(MorningReadPolicy.Kind.RESULT,MorningReadPolicy.decide(listOf(input.copy(text=isin),node(isin,true)),isin).kind)
         assertEquals(MorningReadPolicy.Kind.WAIT,MorningReadPolicy.decide(listOf(node("Andere "+label,true)),isin).kind)
         assertEquals("PROTECTED_ORDER_PRICE",MorningReadPolicy.decide(listOf(input,node("Limitpreis")),isin).code)
-        assertEquals("PROTECTED_LOGIN",MorningReadPolicy.decide(listOf(input,node("Anmelden")),isin).code)
+        assertEquals("PROTECTED_LOGIN",MorningReadPolicy.decide(listOf(input,node("Fingerabdruck")),isin).code)
     }
     @Test fun protectionCausesAreDistinctWithoutExportingScreenText() {
         val cases=listOf(
             node("").copy(password=true,sensitive=true,editable=true) to "PROTECTED_PASSWORD",
             node("").copy(sensitive=true,editable=true) to "PROTECTED_SENSITIVE_INPUT",
             node("").copy(sensitive=true) to "PROTECTED_SENSITIVE_CONTENT",
-            node("Anmelden") to "PROTECTED_LOGIN",
+            node("Fingerabdruck") to "PROTECTED_LOGIN",
             node("Orderart") to "PROTECTED_ORDER_TYPE",
             node("").copy(editable=true) to "UNRECOGNIZED_INPUT")
         for((blocked,code) in cases) {
@@ -388,7 +388,7 @@ class MorningReadPolicyTest {
             home+node("Order bestätigen",true), home+node("Confirm order",true),
             home+node("Orderart"),home+node("Limitpreis"),home+node("Stückzahl"),
             home+node("").copy(editable=true),home+node("").copy(password=true),
-            home+node("").copy(sensitive=true),home+node("Anmelden"),
+            home+node("").copy(sensitive=true),home+node("Fingerabdruck"),
             home+search,home+launcher,
             home.filterNot { it.text=="Indizes" },home.filterNot { it.text=="Märkte" },
             home.take(3)+launcher.copy(clickable=false),
@@ -510,7 +510,7 @@ class MorningReadPolicyTest {
         assertEquals(2,MorningReadPolicy.decide(listOf(launcher,input.copy(text=isin),row),isin).index)
         assertEquals("GOLD_IDENTITIES_MISSING",MorningReadPolicy.discoverGold(results.take(2)).code)
         for(extra in listOf(node("Order bestätigen",true),node("Orderart"),node("Limitpreis"),
-                node("Stückzahl"),node("Anmelden"),node("").copy(password=true),
+                node("Stückzahl"),node("Fingerabdruck"),node("").copy(password=true),
                 node("").copy(sensitive=true),node("").copy(editable=true)))
             assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.discoverGold(page+extra).kind)
         for(bad in listOf(
@@ -551,7 +551,7 @@ class MorningReadPolicyTest {
             assertEquals(MorningReadPolicy.Kind.BACK,MorningReadPolicy.decide(page,isin) { stored }.kind)
         for (extra in listOf(node("DE000FG77MY4"),node("87654321 • Societe Generale OTC | R")))
             assertEquals(MorningReadPolicy.Kind.BACK,MorningReadPolicy.decide(page+extra,isin,lookup).kind)
-        for (extra in listOf(node("Anmelden"),node("Order bestätigen"),node("Limitpreis"),node("").copy(sensitive=true)))
+        for (extra in listOf(node("Fingerabdruck"),node("Order bestätigen"),node("Limitpreis"),node("").copy(sensitive=true)))
             assertEquals(MorningReadPolicy.Kind.BLOCK,MorningReadPolicy.decide(page+extra,isin,lookup).kind)
         assertEquals(MorningReadPolicy.Kind.WAIT,MorningReadPolicy.decide(listOf(header),isin,lookup).kind)
         assertEquals(MorningReadPolicy.Kind.BACK,MorningReadPolicy.decide(listOf(header.copy(text="",row=header.text),node("Übersicht")),isin,lookup).kind)
@@ -640,8 +640,8 @@ class MorningReadPolicyTest {
             MorningReadPolicy.Node("Stückzahl"),
             MorningReadPolicy.Node("Orderdetails"),
             MorningReadPolicy.Node("Kursdaten"),
-            MorningReadPolicy.Node("Anmelden"),
-            MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("Biometric"),
+            MorningReadPolicy.Node("Fingerabdruck",password=true),
             MorningReadPolicy.Node("",sensitive=true),
             MorningReadPolicy.Node("",row="Order bestätigen"),
             MorningReadPolicy.Node("Order platzieren",clickable=true))) {
@@ -1054,7 +1054,7 @@ class MorningReadPolicyTest {
             MorningReadPolicy.Node("K",clickable=true),
             MorningReadPolicy.Node("V",clickable=true))
         assertEquals(2,MorningReadPolicy.resultTapIndex(view,target))
-        assertNull(MorningReadPolicy.resultTapIndex(view+MorningReadPolicy.Node("Passwort"),target))
+        assertNull(MorningReadPolicy.resultTapIndex(view+MorningReadPolicy.Node("Fingerabdruck"),target))
         assertNull(MorningReadPolicy.resultTapIndex(view+MorningReadPolicy.Node("Limitpreis"),target))
     }
     private fun degiroFd0InlineIsinResult():List<MorningReadPolicy.Node> {
@@ -1249,7 +1249,7 @@ class MorningReadPolicyTest {
         assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
             verified+field.copy(text=""),captured))
         assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
-            verified+MorningReadPolicy.Node("Passwort",password=true),captured))
+            verified+MorningReadPolicy.Node("Fingerabdruck",password=true),captured))
         assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
             verified+MorningReadPolicy.Node("Stückzahl",editable=true),captured))
         assertNull(MorningReadPolicy.postCaptureGoldSearchFocusIndex(
@@ -1300,7 +1300,7 @@ class MorningReadPolicyTest {
             MorningReadPolicy.Node("Limitpreis"),
             MorningReadPolicy.Node("Stückzahl"),
             MorningReadPolicy.Node("Orderart"),
-            MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("Fingerabdruck",password=true),
             MorningReadPolicy.Node("Konto",sensitive=true),
             MorningReadPolicy.Node("",editable=true,hint="Limit"))) {
             assertEquals("Must BLOCK $unsafe",MorningReadPolicy.Kind.BLOCK,
@@ -1412,7 +1412,7 @@ class MorningReadPolicyTest {
         for(bad in listOf(
             MorningReadPolicy.Node("Order bestätigen"),
             MorningReadPolicy.Node("Limitpreis"),
-            MorningReadPolicy.Node("Passwort",password=true),
+            MorningReadPolicy.Node("Fingerabdruck",password=true),
             MorningReadPolicy.Node("Stückzahl",editable=true),
             MorningReadPolicy.Node("",sensitive=true))) {
             assertEquals(MorningReadPolicy.Kind.BLOCK,
@@ -1562,7 +1562,7 @@ class MorningReadPolicyTest {
         val safe=base+launcher
         assertEquals(2,MorningReadPolicy.fullGoldResultsLink(safe))
         for(unsafe in listOf("Order bestätigen","Orderart","Limitpreis",
-                "Stückzahl","Passwort","Anmelden")) {
+                "Stückzahl","Fingerabdruck","Biometric")) {
             assertNull(MorningReadPolicy.fullGoldResultsLink(safe+
                 MorningReadPolicy.Node(unsafe)))
         }

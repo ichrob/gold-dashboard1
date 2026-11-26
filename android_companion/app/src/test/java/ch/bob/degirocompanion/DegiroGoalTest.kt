@@ -43,7 +43,7 @@ class DegiroGoalTest {
         assertNull(MorningReadPolicy.resultTapIndex(nodes,isin)) // Gold importer unchanged.
         assertNull(MorningReadPolicy.resultTapIndex(nodes+title,isin,true))
         assertNull(MorningReadPolicy.resultTapIndex(nodes, "DE000FD0S0G4",true))
-        for (word in listOf("Passwort", "Limitpreis", "Order bestätigen"))
+        for (word in listOf("Fingerabdruck", "Limitpreis", "Order bestätigen"))
             assertNull(MorningReadPolicy.resultTapIndex(nodes+MorningReadPolicy.Node(word),isin,true))
         val detail = listOf(title, MorningReadPolicy.Node("Übersicht"), MorningReadPolicy.Node("Order platzieren",clickable=true))
         assertEquals(MorningReadPolicy.Kind.READ, MorningReadPolicy.ownerProductDecision(detail,isin).kind)

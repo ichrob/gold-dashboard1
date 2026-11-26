@@ -256,7 +256,7 @@ class WorkflowService : AccessibilityService() {
                     if (recorder.error.isNotEmpty()) { finish(recorder.error); return }
                     message = "Vormachen aktiv · ${recorder.steps.size} Schritte · zurück zu Bob beendet die Aufzeichnung"
                 }
-                if (ConnectionErrorPolicy.detected(frame.nodes.map { it.label })) {
+                if (ConnectionErrorPolicy.errorPage(frame.nodes.map { it.label })) {
                     finish("Verbindungsfehler: Auftrag angehalten"); return
                 }
                 if (automatic && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Auftrag gestoppt"); return }
@@ -670,7 +670,7 @@ class WorkflowService : AccessibilityService() {
         if (!tree.complete) return false
         return tree.nodes.all { node ->
             val text = node.text?.toString().orEmpty() + " " + node.contentDescription?.toString().orEmpty() + " " + node.hintText?.toString().orEmpty()
-            !node.isPassword && !LocalWorkflow.protected(WorkflowFrame(app,window,listOf(WorkflowNode(text,"",false,false))))
+            !node.isPassword && !LocalWorkflow.privateCaptureLabel(text)
         }
     }
 

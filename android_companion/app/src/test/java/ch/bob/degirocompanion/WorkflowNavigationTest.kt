@@ -20,8 +20,20 @@ class WorkflowNavigationTest {
             WorkflowNode("Order 123456","",false,false),
             WorkflowNode("PIN 1234","",true,false,password=true),
             WorkflowNode("Log-in","",false,true)))
-        assertEquals(setOf("WORD_PIN","PASSWORD_FIELD","WORD_LOGIN","NO_NAV_ANCHOR"),
+        assertEquals(setOf("PASSWORD_FIELD"),
             WorkflowNavigation.blockedEvidence(view))
+    }
+    @Test fun ordinaryLabelsAllowTheSameNavigationAcrossWorkflowApps() {
+        for (app in listOf(WorkflowAppRoute.DEGIRO,"org.example.notes")) {
+            for (word in listOf("PIN","TAN","Passwort","Login","Kaufen","Order bestätigen","Löschen","Berechtigung")) {
+                val frame = WorkflowFrame(app, 1, listOf(WorkflowNode(word,"",false,false), WorkflowNode("Favoriten","tab",false,true)))
+                assertFalse(LocalWorkflow.protected(frame))
+                assertEquals(1,LocalWorkflow.target(step,frame))
+            }
+            for (word in listOf("Fingerabdruck","BIOMETRIC")) {
+                assertTrue(LocalWorkflow.protected(WorkflowFrame(app,1,listOf(WorkflowNode(word,"",false,false)))))
+            }
+        }
     }
     @Test fun emptyHintPreservesAccessibilityDescription() {
         assertEquals("Favoriten",WorkflowNavigation.nodeLabel("", "  ", "Favoriten"))
@@ -60,7 +72,7 @@ class WorkflowNavigationTest {
     @Test fun marketOrderListLinkDoesNotBlockTheFavoritesControl() {
         val labels = listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen","Portfolio","Orders","Favorites")
         val overview = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,labels.map { WorkflowNode(it,"",false,true) })
-        assertTrue(LocalWorkflow.protected(overview))
+        assertFalse(LocalWorkflow.protected(overview))
         assertEquals(labels.lastIndex,LocalWorkflow.target(step,WorkflowNavigation.favoritesFrame(overview)))
         val orderForm = overview.copy(nodes=overview.nodes+WorkflowNode("Order bestätigen","",false,true))
         val scoped = WorkflowNavigation.favoritesFrame(orderForm)
@@ -92,7 +104,7 @@ class WorkflowNavigationTest {
         run.tick(view,1,true) { action, index -> run.dispatchClick(action) { clicks++; index == 1 } }
         assertEquals(1,clicks)
         assertEquals(1,run.favoritesClickAttempts)
-        for (prompt in listOf("PIN eingeben","Passwort")) {
+        for (prompt in listOf("Fingerabdruck","Biometric")) {
             val dialog = raw.copy(nodes=raw.nodes + WorkflowNode(prompt,"",false,false))
             assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(dialog)))
         }
@@ -123,7 +135,7 @@ class WorkflowNavigationTest {
         repair.tick(alreadyOpen,501,true) { _, _ -> fail("Duplicate request"); false }
         assertTrue(WorkflowAiPolicy.verified(repair))
         assertTrue(repair.confirmedTabClick)
-        for (view in listOf(frame.copy(nodes=frame.nodes+frame.nodes),frame.copy(nodes=frame.nodes+WorkflowNode("Passwort","",false,false)))) {
+        for (view in listOf(frame.copy(nodes=frame.nodes+frame.nodes),frame.copy(nodes=frame.nodes+WorkflowNode("Biometric","",false,false)))) {
             val run = WorkflowRun(frame.app,listOf(step),0)
             run.tick(view,1,true) { _, _ -> fail("Unsafe click"); false }
             assertFalse(WorkflowAiPolicy.verified(run))
@@ -141,7 +153,7 @@ class WorkflowNavigationTest {
         run.tick(source.copy(nodes=list + caption("Produkt suchen")),3,true) { _, _ -> fail("No replay"); false }
         assertTrue(run.confirmedTabClick)
         assertEquals(1,clicks)
-        assertFalse(WorkflowNavigation.selected(step,source.copy(nodes=list + caption("Produkt suchen") + caption("Order bestätigen"))))
+        assertTrue(WorkflowNavigation.selected(step,source.copy(nodes=list + caption("Produkt suchen") + caption("Order bestätigen"))))
     }
     @Test fun verifiesPendingClickAfterCaptureWithoutAnotherClick() {
         val source = frame.copy(app=WorkflowAppRoute.DEGIRO)

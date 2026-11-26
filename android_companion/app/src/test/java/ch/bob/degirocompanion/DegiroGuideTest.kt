@@ -35,7 +35,7 @@ class DegiroGuideTest {
     @Test fun manualNeverCreatesBlindCoordinatesOrAuthorizesFinancialActions() {
         val write = WorkflowStep(WorkflowAction.WRITE,WorkflowSearch.FIELD,"Silber")
         assertNull(DegiroGuide.approach(listOf(write),frame(WorkflowNode("","icon",false,true))))
-        assertNull(DegiroGuide.approach(listOf(write),frame(WorkflowNode("Suche","search",false,true),WorkflowNode("Kaufen","buy",false,true))))
+        assertTrue(DegiroGuide.approach(listOf(write),frame(WorkflowNode("Suche","search",false,true),WorkflowNode("Kaufen","buy",false,true)))!!.none { it.target == "Kaufen" })
         assertTrue(DegiroGuide.requested("DEGIRO-Anleitung"))
         assertFalse(DegiroGuide.requested("Kaufe ein Produkt"))
     }
