@@ -6,6 +6,15 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun visualFavoriteRequiresUniqueCaptionInTheBottomNavigationRow() {
+        fun word(text: String,x: Int,y: Int) = WorkflowNavigation.Caption(text,x,y,18)
+        val tab = word("Favoriten",212,1410)
+        val row = listOf(word("Märkte",71,1410),tab,word("Portfolio",497,1410),word("Inbox",638,1410))
+        assertEquals(tab,WorkflowNavigation.visualTab(row,709,1536))
+        assertNull(WorkflowNavigation.visualTab(row.drop(1),709,1536))
+        assertNull(WorkflowNavigation.visualTab(row + tab.copy(x=330),709,1536))
+        assertNull(WorkflowNavigation.visualTab(row.map { it.copy(y=230) },709,1536))
+    }
     @Test fun emptyHintPreservesAccessibilityDescription() {
         assertEquals("Favoriten",WorkflowNavigation.nodeLabel("", "  ", "Favoriten"))
         assertEquals("Produkt suchen",WorkflowNavigation.nodeLabel(null, "Produkt suchen", "Eingabe"))
