@@ -1079,11 +1079,14 @@ def handset_reconciliation(item):
     # product reading. Retain the original spot-audit codes unchanged.
     future_scope = "future" in missing
     scope_codes = [code for code in missing if future_scope and code in ("future", "underlying")]
-    underlying = (item.get("fieldRecovery") or {}).get("observations", {}).get("underlying", {})
+    recovery = item.get("fieldRecovery") or {}
+    observations = recovery.get("observations") or {} if isinstance(recovery, dict) else {}
+    underlying = observations.get("underlying") or {} if isinstance(observations, dict) else {}
+    underlying = underlying if isinstance(underlying, dict) else {}
     future_name = underlying.get("value") if (
         future_scope and underlying.get("conditionVerified") is True
         and isinstance(underlying.get("value"), str)
-        and (item.get("fieldRecovery") or {}).get("isin") == item.get("isin")) else None
+        and isinstance(recovery, dict) and recovery.get("isin") == item.get("isin")) else None
     # The source-time gates remain independent even if Anzeigezeit is present.
     complete = (receipt.get("code") == "COMPLETE" and
                 receipt.get("hasObservation") is True and bool(fields))
