@@ -655,7 +655,7 @@ class WorkflowActivity : Activity() {
                 if (fused == null) startRoutine("Arbeitsplan", stages)
                 else {
                     val fresh = fusedPlan(stages)
-                    if (fresh != fused) { status.text = "Ablauf geändert · Plan neu erstellen"; return@setPositiveButton }
+                    if (fresh == null || fresh != fused) { status.text = "Ablauf geändert · Plan neu erstellen"; return@setPositiveButton }
                     ownerOverride()
                     selectedApp = fresh.first
                     clearAttachment(); revisionBase = null; updateAppLabel(); updateCloud()
