@@ -8,7 +8,7 @@ internal object ProductScreenEvidence {
         ISIN_MISSING, ISIN_AMBIGUOUS, ISIN_INVALID, CURRENCY_AMBIGUOUS, QUOTES_MISSING, QUOTES_INVALID }
     data class Result(val draft: String = "", val message: String, val reason: Reason = Reason.NONE)
     fun read(packageName: String, lines: List<QuoteLayout.Line>, observedAt: String,
-             sensitive: Boolean = false, allowTermsOnly: Boolean = false): Result {
+             sensitive: Boolean = false, allowTermsOnly: Boolean = false, requiresSourceCheck: Boolean = false): Result {
         if (packageName != PACKAGE) return Result(message = "Nur eine sichtbare DEGIRO-Produktseite wird gelesen.", reason = Reason.OTHER_APP)
         if (sensitive) return Result(message = "Eingabe-, Login- oder geschützte Ansicht: nichts übernommen.", reason = Reason.PROTECTED)
         if (lines.size > 500 || lines.sumOf { it.text.length } > 20000)
@@ -18,6 +18,8 @@ internal object ProductScreenEvidence {
             return Result(message = "Sicherheitsabfrage erkannt: bitte selbst in DEGIRO prüfen. Nichts übernommen.", reason = Reason.PROTECTED)
         if (LocalWorkflow.biometricWord.containsMatchIn(text))
             return Result(message = "Biometrische Abfrage sichtbar.", reason = Reason.PROTECTED)
+        if (requiresSourceCheck && Regex("(?i)passwort|password|anmelden|einloggen|login|bestätigungscode|verification code|order platzieren|order bestätigen|place order|confirm order|orderart|ordertyp|order type|limitpreis|limit price|stückzahl|anzahl kaufen").containsMatchIn(text))
+            return Result(message = "Login oder Orderansicht erkannt: nichts übernommen.", reason = Reason.LOGIN_OR_ORDER)
         val ids = Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(text.uppercase()).map { it.value }.distinct().toList()
         if (ids.isEmpty()) return Result(message = "ISIN fehlt im sichtbaren Ausschnitt. Kurse ohne Produktkennung werden nicht zugeordnet.", reason = Reason.ISIN_MISSING)
         if (ids.size != 1) return Result(message = "Mehrere ISINs sichtbar; bitte ein einzelnes Produkt öffnen.", reason = Reason.ISIN_AMBIGUOUS)
