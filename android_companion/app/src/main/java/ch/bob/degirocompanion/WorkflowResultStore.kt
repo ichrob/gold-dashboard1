@@ -13,6 +13,7 @@ internal object WorkflowResultStore {
             .put("commands", WorkflowAiPolicy.commands(run.steps)).put("success",verified).put("reason",reason.take(500))
             .put("version", c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("at",System.currentTimeMillis()).put("request",request.ifBlank { WorkflowAiPolicy.commands(run.steps) }.take(5000))
+        if (run.countsFavorites) json.put("favoritesClickAttempts",run.favoritesClickAttempts)
         if (!verified && retryPlan != null) json.put("retryCommands", WorkflowAiPolicy.commands(retryPlan))
         val items = history(c, "").takeLast(19) + json
         val edit = prefs(c).edit().putString("last",json.toString()).putString("history",JSONArray(items).toString())
@@ -39,8 +40,9 @@ internal object WorkflowResultStore {
             "\n\nBeim nächsten Korrekturtest sucht Bob den Favoriten-Reiter. Bleibt er eine Sekunde eindeutig erkennbar, tippt Bob einmal und prüft die Auswahl." else ""
         val at = j.optLong("at")
         val stamp = if (at > 0) java.text.SimpleDateFormat("dd.MM.yyyy · HH:mm:ss", java.util.Locale.GERMAN).format(java.util.Date(at)) else "Zeit unbekannt"
-        return if (j.optBoolean("success")) "Erledigt · ${j.optInt("confirmed")} Schritte am Bildschirm bestätigt · $stamp"
-            else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt · $stamp\n$reason$plan"
+        val clicks = if (j.has("favoritesClickAttempts")) "\nFavoriten-Klickversuche: ${j.getInt("favoritesClickAttempts")}" else ""
+        return if (j.optBoolean("success")) "Erledigt · ${j.optInt("confirmed")} Schritte am Bildschirm bestätigt · $stamp$clicks"
+            else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt · $stamp$clicks\n$reason$plan"
     }
     fun detail(c: Context): String = read(c,"last")?.let { detail(it) } ?: summary(c)
     fun detail(j: JSONObject): String {

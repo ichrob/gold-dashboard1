@@ -95,6 +95,12 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     var index = 0; private set
     var status = "Warte auf die gewählte App"; private set
     var finished = false; private set
+    val countsFavorites = app == WorkflowAppRoute.DEGIRO && steps.any { it.selectsTab && WorkflowNavigation.isTab(it.target) }
+    var favoritesClickAttempts = 0; private set
+    fun dispatchClick(step: WorkflowStep, click: () -> Boolean): Boolean {
+        if (countsFavorites && step.selectsTab && WorkflowNavigation.isTab(step.target)) favoritesClickAttempts++
+        return click()
+    }
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
     private var baseline: WorkflowFrame? = null

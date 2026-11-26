@@ -64,7 +64,11 @@ class Boundary(unittest.TestCase):
         valid={'state':'SUCCEEDED','source':'LOCAL','confirmed':2,'total':2,'at':NOW.isoformat()}
         p=report();p['workflow']=valid
         self.assertEqual(a.validate_report(p)['workflow'],valid)
-        for bad in [dict(valid,goal='private goal'),dict(valid,app='private.app'),
+        for count in (0, 1, 60):
+            p['workflow'] = dict(valid, favoritesClickAttempts=count)
+            self.assertEqual(a.validate_report(p)['workflow']['favoritesClickAttempts'], count)
+        for bad in [dict(valid,favoritesClickAttempts=True),dict(valid,favoritesClickAttempts=-1),
+                    dict(valid,favoritesClickAttempts=1001),dict(valid,goal='private goal'),dict(valid,app='private.app'),
                     dict(valid,state='raw error'),dict(valid,source='provider key'),
                     dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=49,confirmed=49),
                     dict(valid,confirmed=0,total=0),dict(valid,at=(NOW+timedelta(minutes=5)).isoformat())]:

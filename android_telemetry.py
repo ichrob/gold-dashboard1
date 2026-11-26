@@ -179,8 +179,13 @@ def validate_detail_transfer(value, now):
 WORKFLOW_REASONS = {'NONE','USER_STOP','SCREEN_LOCKED','USER_INTERRUPTED','APP_CHANGED','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET','ACTION_REJECTED','SERVICE_INTERRUPTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','OTHER'}
 
 def validate_workflow(value, now):
-    if not isinstance(value, dict) or set(value) not in ({'state', 'source', 'confirmed', 'total', 'at'}, {'state', 'source', 'confirmed', 'total', 'at', 'reason'}):
+    required = {'state', 'source', 'confirmed', 'total', 'at'}
+    if not isinstance(value, dict) or not required <= set(value) <= required | {'reason', 'favoritesClickAttempts'}:
         raise ValueError('Invalid workflow fields')
+    if 'favoritesClickAttempts' in value:
+        attempts = value['favoritesClickAttempts']
+        if type(attempts) is not int or not 0 <= attempts <= 1000:
+            raise ValueError('Invalid favorites click count')
     if not isinstance(value.get('reason', 'NONE'), str) or value.get('reason', 'NONE') not in WORKFLOW_REASONS:
         raise ValueError('Invalid workflow reason')
     if value['state'] not in ('STARTED', 'SUCCEEDED', 'STOPPED') or value['source'] not in ('NONE', 'LOCAL', 'CACHE', 'AI'):
