@@ -68,10 +68,14 @@ class WorkflowNavigationTest {
         assertTrue(WorkflowAiPolicy.verified(selected))
         assertFalse(selected.confirmedTabClick)
         val repair = WorkflowRun(frame.app,listOf(step),0,requireTabClick=true)
-        repair.tick(frame.copy(nodes=frame.nodes.map { it.copy(selected=true) }),1,true) { _, _ -> fail("Unexpected click"); false }
-        assertTrue(repair.finished)
-        assertFalse(WorkflowAiPolicy.verified(repair))
-        assertFalse(repair.confirmedTabClick)
+        val alreadyOpen = frame.copy(nodes=frame.nodes.map { it.copy(selected=true) })
+        var requests = 0
+        repair.tick(alreadyOpen,1,true) { _, _ -> requests++; true }
+        assertEquals(1,requests)
+        assertFalse(repair.finished)
+        repair.tick(alreadyOpen,501,true) { _, _ -> fail("Duplicate request"); false }
+        assertTrue(WorkflowAiPolicy.verified(repair))
+        assertTrue(repair.confirmedTabClick)
         for (view in listOf(frame.copy(nodes=frame.nodes+frame.nodes),frame.copy(nodes=frame.nodes+WorkflowNode("Passwort","",false,false)))) {
             val run = WorkflowRun(frame.app,listOf(step),0)
             run.tick(view,1,true) { _, _ -> fail("Unsafe click"); false }
