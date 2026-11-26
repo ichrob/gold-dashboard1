@@ -155,14 +155,20 @@ class WorkflowService : AccessibilityService() {
             }
             if (root != null) {
                 val tree = readTree(root)
-                if (!tree.complete && !refreshedIncompleteFrame) {
+                if (!tree.complete) {
+                    val delay = WorkflowTree.retryDelay(tree.error, refreshedIncompleteFrame, repairId != null && resolveFavoritesTab)
+                    if (delay == null) { finish("Bildschirm nicht vollständig lesbar: " + WorkflowTree.explanation(tree.error)); return }
+                    if (!refreshedIncompleteFrame) {
+                        if (Build.VERSION.SDK_INT >= 33) clearCache() else root.refresh()
+                    }
                     refreshedIncompleteFrame = true
-                    if (Build.VERSION.SDK_INT >= 33) clearCache() else root.refresh()
+                    autoObservation?.interruptStability()
+                    run?.resumeAfterCapture(0L)
                     message = "Android hat die Ansicht unvollständig geliefert. Bob liest sie erneut."
-                    handler.postDelayed(this, 350)
+                    handler.postDelayed(this, delay)
                     return
                 }
-                if (!tree.complete) { finish("Bildschirm nicht vollständig lesbar: " + WorkflowTree.explanation(tree.error)); return }
+                refreshedIncompleteFrame = false
                 val refs = tree.nodes.filter { it.isVisibleToUser }
                 val rawFrame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
                     WorkflowNode(it.text?.toString()?.takeIf { text -> text.isNotBlank() }?.take(500) ?: it.hintText?.toString()?.take(500) ?: it.contentDescription?.toString()?.take(500).orEmpty(),
