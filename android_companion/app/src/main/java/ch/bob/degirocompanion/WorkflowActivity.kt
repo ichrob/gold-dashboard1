@@ -1092,7 +1092,7 @@ class WorkflowActivity : Activity() {
     private fun showLibraryItem(key: String) {
         val d = savedRecord(key) ?: return
         val plan = LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(this).maxSteps) ?: return
-        val options = mutableListOf("Starten", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
+        val options = mutableListOf(if (d.optLong("verifiedAt") > 0) "Starten" else "Entwurf testen", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
         if (d.has("lastVerified")) options.add("Geprüfte Version wiederherstellen")
         val extractIndex = options.size
         options.add("Einzelschritt als Fähigkeit speichern")
