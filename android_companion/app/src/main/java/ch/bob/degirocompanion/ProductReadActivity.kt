@@ -27,6 +27,13 @@ class ProductReadActivity : Activity() {
         internal const val EXTRA_CAPABILITY = "ch.bob.degirocompanion.LOCAL_CAPABILITY"
         internal const val EXTRA_START_GOLD_READ = "ch.bob.degirocompanion.START_GOLD_READ"
         internal const val EXTRA_START_COMPLETE_FLOW = "ch.bob.degirocompanion.START_COMPLETE_FLOW"
+        private var reviewOwner: java.lang.ref.WeakReference<ProductReadActivity>? = null
+        internal fun pendingReviewReturn(): Boolean {
+            val owner = reviewOwner?.get() ?: return false
+            val ticket = owner.reviewAutoReturn ?: return false
+            val age = SystemClock.elapsedRealtime() - ticket.started
+            return !owner.isDestroyed && !owner.isFinishing && age in 0..20 * 60 * 1000L
+        }
     }
     private var startCompleteFlowOnFirstResume = false
     private val refreshTickets=ReadPreparationTickets()
@@ -59,6 +66,7 @@ class ProductReadActivity : Activity() {
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)) {
             reviewAutoReturn = WorkflowReviewGoals.AutoReturn(SystemClock.elapsedRealtime(),
                 WorkflowReviewGoals.version(MorningReadRun.workflowEvidence(this)))
+            reviewOwner = java.lang.ref.WeakReference(this)
         }
         // Consume the one-shot local request before launching the broker.
         // A recreation, notification, or return from DEGIRO must not login again.
@@ -540,6 +548,22 @@ class ProductReadActivity : Activity() {
             }
             WorkflowReviewGoals.AutoAction.WAIT -> false
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasExtra(EXTRA_GOAL_QUERY) || intent.hasExtra(EXTRA_CAPABILITY) ||
+            intent.getBooleanExtra(EXTRA_START_GOLD_READ, false) ||
+            intent.getBooleanExtra(EXTRA_START_COMPLETE_FLOW, false)) {
+            reviewAutoReturn = null
+            this.intent.removeExtra(EXTRA_REVIEW_RETURN)
+        }
+    }
+
+    override fun onDestroy() {
+        if (reviewOwner?.get() === this) reviewOwner = null
+        reviewAutoReturn = null
+        super.onDestroy()
     }
 
     override fun onPause() { refreshTickets.cancel();refreshPreparing=false;statusHandler.removeCallbacks(statusTick); super.onPause() }
