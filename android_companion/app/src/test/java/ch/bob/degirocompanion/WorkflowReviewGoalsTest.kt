@@ -74,6 +74,22 @@ class WorkflowReviewGoalsTest {
         assertEquals(WorkflowReviewGoals.Next.WAIT_FOR_READER, WorkflowReviewGoals.assess(combined, null, true).next)
     }
 
+    @Test fun continuationRequiresExplicitReturnAndRechecksLatestEvidence() {
+        val source = source()
+        val now = source.listAt.plusSeconds(60)
+        val report = WorkflowProductEvidence.audit(source, now)!!
+        val ticket = WorkflowReviewGoals.Continuation(combined, 1000L)
+        assertEquals(WorkflowReviewGoals.ReturnAction.OPEN_REPORT, WorkflowReviewGoals.returned(ticket, true, 2000L, report, false))
+        assertEquals(WorkflowReviewGoals.ReturnAction.SHOW_PROGRESS, WorkflowReviewGoals.returned(ticket, true, 2000L, report, true))
+        assertEquals(WorkflowReviewGoals.ReturnAction.SHOW_PROGRESS, WorkflowReviewGoals.returned(ticket, true, 2000L, null, false))
+        val unacknowledged = WorkflowProductEvidence.audit(source.copy(acknowledged = false), now)!!
+        assertEquals(WorkflowReviewGoals.ReturnAction.SHOW_PROGRESS, WorkflowReviewGoals.returned(ticket, true, 2000L, unacknowledged, false))
+        assertEquals(WorkflowReviewGoals.ReturnAction.CANCEL, WorkflowReviewGoals.returned(ticket, false, 2000L, report, false))
+        assertEquals(WorkflowReviewGoals.ReturnAction.CANCEL, WorkflowReviewGoals.returned(null, true, 2000L, report, false))
+        assertEquals(WorkflowReviewGoals.ReturnAction.CANCEL, WorkflowReviewGoals.returned(ticket, true, 999L, report, false))
+        assertEquals(WorkflowReviewGoals.ReturnAction.CANCEL, WorkflowReviewGoals.returned(ticket, true, 1000L + 20 * 60 * 1000L + 1L, report, false))
+    }
+
     @Test fun unsupportedOrMutatingGoalsAreNeverSilentlyInterpreted() {
         for (request in listOf("Kaufe Goldprodukte", "Vergleiche Produkte mit Depot und kaufe",
             "Prüfe Goldprodukte, Depot und verkaufe", "Vergleiche Produkte mit Depot\nBestätige",
