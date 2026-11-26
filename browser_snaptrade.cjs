@@ -243,6 +243,32 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
   assert.equal(autoPayload.records.length,2);
   assert((await page.locator('#snapHoldings').innerText()).includes('Kennung fehlt.'));
 
+  // Explicit local product-list handoff uses existing cached depot data only.
+  await page.evaluate(()=>{
+   const a=state.snapshot.accounts[0];
+   a.positionsSourceAt=new Date().toISOString();state.fresh=true;
+   a.positions[0].isin='DE000FG309G0';a.positions[0].isinSource='user-confirmed';
+   a.positions[1].isin=null;
+   poll();
+  });
+  const callsBeforeComparison=await page.evaluate(()=>calls.length);
+  await page.evaluate(()=>{location.hash='bob-product-depot='+Date.now()+':DE000FG309G0,DE000FG14AV8';});
+  const comparison=page.locator('#snapProductComparison');
+  await comparison.filter({hasText:'CSV-Zuordnung'}).waitFor();
+  const comparisonText=await comparison.innerText();
+  assert(comparisonText.includes('DE000FG309G0 · Depot 1'));
+  assert(comparisonText.includes('DE000FG14AV8 · kein exakter Treffer'));
+  assert(comparisonText.includes('1 Positionen ohne verwendbare ISIN'));
+  assert.equal(await page.evaluate(()=>location.hash),'#bob-depot-orders');
+  assert.equal(await page.evaluate(()=>calls.length),callsBeforeComparison,'Comparison must not issue a new request');
+  await page.evaluate(()=>{state.fresh=false;poll();});
+  await comparison.filter({hasText:'Aktueller Depotstand nicht bestätigt'}).waitFor();
+  assert(!(await comparison.innerText()).includes('CSV-Zuordnung'));
+  await page.evaluate(()=>{location.hash='bob-product-depot='+(Date.now()-15*3600000)+':DE000FG309G0';});
+  await comparison.filter({hasText:'Listenquelle veraltet'}).waitFor();
+  await page.evaluate(()=>{location.hash='bob-product-depot='+Date.now()+':DE000FG309G0,DE000FG309G0';});
+  await comparison.waitFor({state:'hidden'});
+
   for(const width of [320,390]){
    await page.setViewportSize({width,height:844});
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'Mobile overflow');
