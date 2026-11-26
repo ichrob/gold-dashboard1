@@ -222,6 +222,61 @@ class ProductQuoteTests(unittest.TestCase):
             result = q.get_quote(ISIN)
         self.assertEqual(result['metadata']['status'], 2); self.assertFalse(result['eligible'])
 
+    def test_public_sg_identity_routes_correct_channel_without_bnp(self):
+        cases = {'DE000SJ0QN03':('CBSW','CHF'), 'DE000SX8A3X6':('CBSW','CHF'),
+                 'DE000FH0ZH84':('CBDE','EUR'), 'DE000FH0S6S7':('CBDE','EUR')}
+        for isin, channel in cases.items():
+            with self.subTest(isin=isin):
+                self.assertEqual(q.sg_market(isin)[1:], channel)
+                failed = dict(isin=isin, found=False, eligible=False,
+                              productVerified=False, quoteFailureCode='SG_SOURCE_UNAVAILABLE')
+                with patch.object(q, 'get_sg_quote', return_value=failed) as sg, \
+                        patch.object(q, 'get_bnp_quote') as bnp:
+                    self.assertEqual(q.get_issuer_quote(isin), failed)
+                    sg.assert_called_once_with(isin)
+                    bnp.assert_not_called()
+                self.assertFalse(failed['eligible'])
+
+    def test_double_lookup_failure_preserves_issuer_provider_for_audit(self):
+        import degiro_product_audit
+        issuer = dict(isin=ISIN, found=False, eligible=False, fresh=False,
+                      productVerified=False, source='BNP Paribas · öffentliche Produktrecherche',
+                      quoteFailureCode='HTTP_404', reason='BNP HTTP 404')
+        exchange = dict(isin=ISIN, productVerified=False,
+                        source='Öffentliche Produktrecherche', reason='Identität offen')
+        with patch.object(q, 'get_issuer_quote', return_value=issuer), \
+                patch('public_product_terms.get_product', return_value=exchange):
+            result = q._get_quote_primary(ISIN)
+        self.assertEqual(result['source'], exchange['source'])
+        self.assertEqual(result['issuerResearch'], issuer)
+        self.assertEqual(result['exchangeResearch'], exchange)
+        self.assertFalse(result['eligible'])
+        self.assertFalse(result['productVerified'])
+        self.assertNotIn('bidAt', result)
+        report = degiro_product_audit.examine(
+            dict(isin=ISIN, productDirection='LONG'), result, NOW.timestamp()*1000)
+        self.assertEqual(report['sourceStatusEvidence']['issuerQuoteFailureProvider'], 'BNP')
+        self.assertEqual(report['sourceStatusEvidence']['issuerQuoteFailureCode'], 'HTTP_404')
+        self.assertFalse(report['tradeApproved'])
+
+    def test_missing_optional_failure_text_does_not_break_quote_recovery(self):
+        for verified in (False, True):
+            for code_field in ('quoteFailureCode', 'sourceFailureCode'):
+                with self.subTest(verified=verified, code_field=code_field):
+                    issuer = dict(isin=ISIN, found=False, eligible=False,
+                                  productVerified=False, source='BNP Paribas',
+                                  **{code_field:'HTTP_404'})
+                    terms = dict(isin=ISIN, productVerified=verified,
+                                 eligible=False, metadata={'status':1})
+                    with patch.object(q, 'get_issuer_quote', return_value=issuer), \
+                            patch('public_product_terms.get_product', return_value=terms):
+                        result = q._get_quote_primary(ISIN)
+                    self.assertEqual(result['issuerResearch'], issuer)
+                    self.assertEqual(result[code_field], 'HTTP_404')
+                    self.assertIn('Emittentenabruf nicht bestätigt', result['reason'])
+                    self.assertFalse(result['eligible'])
+                    self.assertNotIn('bidAt', result)
+
     def test_bnp_network_diagnostics_do_not_expose_raw_error(self):
         error = HTTPError('https://private.invalid/?secret=x', 429, 'private', {}, None)
         with patch.object(q, 'urlopen', side_effect=error):
