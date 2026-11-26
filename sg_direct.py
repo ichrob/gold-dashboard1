@@ -318,6 +318,7 @@ def get_quote(isin, terms_only=False):
                       importActive=True, refreshIntervalSeconds=INTERVAL, analysisMaxAgeSeconds=300,
                       checkedAt=datetime.now(timezone.utc).isoformat())
         stage = 'identity'
+        product = None
         try:
             terms = _TERMS.get(isin)
             if terms and time.monotonic()-terms[0] < INTERVAL:
@@ -416,7 +417,18 @@ def get_quote(isin, terms_only=False):
                           quoteFailureCode='SG_SOURCE_UNAVAILABLE',
                           lastSourceFailureStage=stage,
                           reason=q.sg_source_error(exc, stage))
-            result = retain_last_verified_observation(cached[1] if cached else None, result, stage)
+            previous = cached[1] if cached else None
+            # A newly observed, changed underlying RIC invalidates carry-over
+            # for a rolling future even when the new properties cannot parse.
+            # Never reattach the old contract's chart/terms to the new month.
+            old_contract = (previous or {}).get('metadata', {}).get('contract')
+            if (old_contract and isinstance(product, dict)
+                    and product.get('Isin') == isin
+                    and product.get('AssetRic') != old_contract):
+                previous = None
+                _EIGHT_REFERENCES.pop(isin, None)
+                _PRIOR_CLOSE_REFERENCES.pop(isin, None)
+            result = retain_last_verified_observation(previous, result, stage)
         # Time starts after completion; errors are also rate-limited.
         # User-supplied ISINs can change daily. Bound cached failed searches
         # and discovered terms; original observation clocks are preserved.
