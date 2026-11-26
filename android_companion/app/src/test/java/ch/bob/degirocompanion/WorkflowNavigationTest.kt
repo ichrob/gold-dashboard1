@@ -50,6 +50,22 @@ class WorkflowNavigationTest {
         assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(overview.copy(nodes=overview.nodes+
             WorkflowNode("","pin",true,false,password=true)))))
     }
+    @Test fun unrelatedActionsDoNotVetoAnExplicitFavoritesClick() {
+        val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO, 4, listOf(
+            WorkflowNode("Verkaufen","trade",false,true), WorkflowNode("","tab",false,true),
+            WorkflowNode("Favoriten","caption",false,false)))
+        val view = WorkflowNavigation.favoritesFrame(raw) { if (it == 1) listOf(2) else emptyList() }
+        assertEquals(listOf(1),view.nodes.indices.filter { view.nodes[it].clickable })
+        val run = WorkflowRun(raw.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        run.tick(view,1,true) { action, index -> run.dispatchClick(action) { clicks++; index == 1 } }
+        assertEquals(1,clicks)
+        assertEquals(1,run.favoritesClickAttempts)
+        for (prompt in listOf("PIN eingeben","Passwort","Order bestätigen")) {
+            val dialog = raw.copy(nodes=raw.nodes + WorkflowNode(prompt,"",false,false))
+            assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(dialog)))
+        }
+    }
     @Test fun selectionNeedsActualStateChangeAndOnlyOneClick() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         var clicks = 0

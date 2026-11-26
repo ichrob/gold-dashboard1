@@ -11,16 +11,33 @@ internal object WorkflowNavigation {
     fun marketPage(frame: WorkflowFrame) = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
         frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
 
-    // The ordinary market overview can include a link to the order list.
-    // Exclude only that menu label when resolving the explicitly requested Favorites tab.
-    fun favoritesFrame(frame: WorkflowFrame): WorkflowFrame {
-        if (frame.app != WorkflowAppRoute.DEGIRO || !marketPage(frame) || !frame.contains("Portfolio") ||
-            frame.nodes.none { isTab(it.label) } || !LocalWorkflow.protected(frame)) return frame
-        val nodes = frame.nodes.map { node ->
-            if (!node.password && !node.editable && LocalWorkflow.normalize(node.label) in setOf("orders","orderübersicht"))
-                node.copy(label="", clickable=false) else node
-        }
-        return frame.copy(nodes=nodes)
+    private val credentialPrompt = Regex(
+        """(?iu)\b(?:passwort|password|passcode|pin|tan|fingerabdruck|biometric|anmelden|login|log in|sign in)\b"""
+    )
+    private val bindingOrder = Regex("""(?iu)\b(?:order (?:bestätigen|platzieren)|(?:confirm|place) order)\b""")
+
+    // Preserve node indices for Android dispatch. Only a resolved Favorites control
+    // is actionable in this view, regardless of unrelated labels in the window.
+    fun favoritesFrame(frame: WorkflowFrame, children: (Int) -> List<Int>? = { emptyList() }): WorkflowFrame {
+        if (frame.app != WorkflowAppRoute.DEGIRO) return frame
+        if (!LocalWorkflow.protected(frame)) return resolveContainers(frame, children)
+        if (frame.nodes.none { isTab(it.label) } || frame.nodes.any {
+            it.password || credentialPrompt.containsMatchIn(it.label) || VerificationChallenge.detected(it.label) ||
+                bindingOrder.containsMatchIn(it.label)
+        }) return frame
+        val markers = setOf("märkte", "portfolio", "news", "terminkalender", "indizes", "mit namen, isin oder symbol suchen", "produkt suchen")
+        val structural = frame.copy(nodes = frame.nodes.map { node ->
+            val label = when {
+                isTab(node.label) || LocalWorkflow.normalize(node.label) in markers -> node.label
+                node.label.isBlank() -> ""
+                else -> "·"
+            }
+            node.copy(label=label, id="", inputValue=null)
+        })
+        val resolved = resolveContainers(structural, children)
+        return resolved.copy(nodes = resolved.nodes.map { node ->
+            node.copy(clickable=node.clickable && !node.editable && isTab(node.label), editable=false)
+        })
     }
 
     fun isTab(label: String) = LocalWorkflow.normalize(label) in setOf("favoriten", "favorites", "watchlist")
@@ -28,8 +45,7 @@ internal object WorkflowNavigation {
     // Some Android tab bars expose the caption and the clickable container as separate nodes.
     // Only transfer the caption within a fully visible, unambiguous tab in DEGIRO's navigation.
     fun resolveContainers(frame: WorkflowFrame, children: (Int) -> List<Int>?): WorkflowFrame {
-        if (frame.app != WorkflowAppRoute.DEGIRO || !frame.contains("Märkte") ||
-            !frame.contains("Portfolio") || LocalWorkflow.protected(frame)) return frame
+        if (frame.app != WorkflowAppRoute.DEGIRO || frame.nodes.none { isTab(it.label) } || LocalWorkflow.protected(frame)) return frame
         val nodes = frame.nodes.toMutableList()
         for ((index, control) in frame.nodes.withIndex()) {
             if (!control.clickable || (control.label.isNotBlank() && !isTab(control.label)) || control.editable || control.password) continue
