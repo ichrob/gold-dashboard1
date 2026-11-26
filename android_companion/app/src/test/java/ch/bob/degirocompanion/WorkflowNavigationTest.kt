@@ -105,7 +105,7 @@ class WorkflowNavigationTest {
             })
             assertFalse(resolved.nodes[idx].clickable)
             assertEquals(6,LocalWorkflow.target(step,resolved))
-            val evidence=WorkflowNavigation.actionEvidence(raw) { region(outside) }
+            val evidence=WorkflowNavigation.actionEvidence(raw,includeAllowed=true) { region(outside) }
             assertTrue(evidence.contains("VISUAL_ACTION_REGION_OUTSIDE"))
             assertTrue(evidence.any { it in setOf("VISUAL_ACTION_TRADE","VISUAL_ACTION_LAUNCHER","VISUAL_ACTION_CLEAR") })
         }
