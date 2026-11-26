@@ -181,8 +181,16 @@ class WorkflowService : AccessibilityService() {
                     WorkflowNode(WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
-                val navigationFrame = if (resolveFavoritesTab) WorkflowNavigation.favoritesFrame(rawFrame) else rawFrame
-                if (resolveFavoritesTab && automatic && LocalWorkflow.protected(navigationFrame)) {
+                val frame = if (resolveFavoritesTab) {
+                    val indices = refs.withIndex().associate { it.value to it.index }
+                    WorkflowNavigation.favoritesFrame(rawFrame) { index ->
+                        val parent = refs[index]
+                        if (parent.childCount > 4) null else (0 until parent.childCount).map { child ->
+                            indices[parent.getChild(child)] ?: return@favoritesFrame null
+                        }
+                    }
+                } else rawFrame
+                if (resolveFavoritesTab && automatic && LocalWorkflow.protected(frame)) {
                     autoObservation?.interruptStability()
                     run?.resumeAfterCapture(0L)
                     noteFavorites("PROTECTED_FRAME")
@@ -190,15 +198,6 @@ class WorkflowService : AccessibilityService() {
                     handler.postDelayed(this, 500)
                     return
                 }
-                val frame = if (resolveFavoritesTab) {
-                    val indices = refs.withIndex().associate { it.value to it.index }
-                    WorkflowNavigation.resolveContainers(navigationFrame) { index ->
-                        val parent = refs[index]
-                        if (parent.childCount > 4) null else (0 until parent.childCount).map { child ->
-                            indices[parent.getChild(child)] ?: return@resolveContainers null
-                        }
-                    }
-                } else rawFrame
                 if (resolveFavoritesTab) {
                     val tabs = frame.nodes.filter { WorkflowNavigation.isTab(it.label) }
                     val actionable = tabs.count { it.clickable }
