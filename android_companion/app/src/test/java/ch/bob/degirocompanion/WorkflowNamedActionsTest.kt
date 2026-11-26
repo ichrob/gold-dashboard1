@@ -34,6 +34,9 @@ class WorkflowNamedActionsTest {
     }
 
     @Test fun explicitOwnerCommands() {
+        assertEquals(WorkflowNamedActions.request("Starte Ablauf Morgenroutine"),
+            WorkflowNamedActions.request("Teste den Ablauf Morgenroutine"))
+        assertNull(WorkflowNamedActions.request("Schreibe Teste den Ablauf Morgenroutine in Suchfeld"))
         assertEquals("Morgenroutine", WorkflowNamedActions.insertionName("Füge diesen neuen Schritt in meine Morgenroutine ein"))
         assertNull(WorkflowNamedActions.insertionName("Tippe auf Morgenroutine"))
         assertEquals(WorkflowNamedActions.Request(true, "Morgenroutine"),
