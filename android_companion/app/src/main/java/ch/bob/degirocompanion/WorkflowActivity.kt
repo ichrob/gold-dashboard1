@@ -36,6 +36,7 @@ class WorkflowActivity : Activity() {
     private var revisionBase: List<WorkflowStep>? = null
     private var reviewTicket: WorkflowReviewGoals.Continuation? = null
     private var reviewReturned = false
+    private var reviewAutoVersion: WorkflowReviewGoals.EvidenceVersion? = null
     private var panelDialog: AlertDialog? = null
     private var shownDemonstration: Pair<String,List<WorkflowStep>>? = null
     private var expectedPrompt: WorkflowExpectedResultDialog? = null
@@ -547,7 +548,7 @@ class WorkflowActivity : Activity() {
         beginAfterDegiroLogin(intent) { service.beginAutomatic(app, task, cloud) }
     }
     private fun ownerOverride(preserveRoutine: Boolean = false) {
-        reviewTicket = null; reviewReturned = false
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         if (!preserveRoutine) routineRun = null
         expectedPrompt?.dismiss(); expectedPrompt = null
         aiGeneration++; imageGeneration++; aiBusy = false
@@ -649,8 +650,18 @@ class WorkflowActivity : Activity() {
 
     private fun resumeReview() {
         val ticket = reviewTicket
-        reviewTicket = null; reviewReturned = false
+        val automaticVersion = reviewAutoVersion
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         val report = MorningReadRun.workflowEvidence(this)
+        if (automaticVersion != null) {
+            val power = getSystemService(POWER_SERVICE) as android.os.PowerManager
+            val keyguard = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+            if (!power.isInteractive || keyguard.isKeyguardLocked ||
+                WorkflowReviewGoals.version(report) != automaticVersion) {
+                status.text = "Automatischer Prüfauftrag nicht fortgesetzt · Stand oder Entsperrung geändert."
+                return
+            }
+        }
         val action = WorkflowReviewGoals.returned(ticket, true, android.os.SystemClock.elapsedRealtime(),
             report, reviewReaderActive())
         when (action) {
@@ -663,7 +674,7 @@ class WorkflowActivity : Activity() {
     }
 
     private fun showProductEvidence(reviewGoal: WorkflowReviewGoals.Goal = WorkflowReviewGoals.Goal.PRODUCT_QUALITY) {
-        reviewTicket = null; reviewReturned = false
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         val report = MorningReadRun.workflowEvidence(this)
         val message = report?.let(WorkflowProductEvidence::text)
             ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
@@ -1375,8 +1386,13 @@ class WorkflowActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
         if (request == 108) {
-            reviewReturned = result == RESULT_OK && reviewTicket != null
-            if (!reviewReturned) reviewTicket = null
+            val batch = data?.getStringExtra(ProductReadActivity.EXTRA_REVIEW_BATCH)
+            val revision = data?.getIntExtra(ProductReadActivity.EXTRA_REVIEW_REVISION, -1) ?: -1
+            reviewAutoVersion = batch?.takeIf { it.matches(Regex("[a-f0-9]{32}")) && revision > 0 }
+                ?.let { WorkflowReviewGoals.EvidenceVersion(it, revision, true) }
+            reviewReturned = result == RESULT_OK && reviewTicket != null &&
+                (data == null || reviewAutoVersion != null)
+            if (!reviewReturned) { reviewTicket = null; reviewAutoVersion = null }
             return
         }
         if (result != RESULT_OK) return
@@ -1656,7 +1672,7 @@ class WorkflowActivity : Activity() {
         attachmentStatus.visibility = android.view.View.GONE; attachmentRemove.visibility = android.view.View.GONE
     }
     private fun sendMessage() {
-        reviewTicket = null; reviewReturned = false
+        reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         val text = goal.text.toString().trim()
         // A report is observation only; do not cancel an active reader to show it.
         if (attachmentUri == null) {
