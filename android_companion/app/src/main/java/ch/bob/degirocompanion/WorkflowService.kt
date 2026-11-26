@@ -235,12 +235,12 @@ class WorkflowService : AccessibilityService() {
                 if (!WorkflowSecuritySettings.permitsExecution(ownerSecurity) && run?.finished == false) {
                     finish("Besitzer-Hochschutz: Allgemeine Bedienung auf Nur lesen gestellt"); return
                 }
-                run?.tick(actionFrame, SystemClock.elapsedRealtime(), unlocked) { step, index ->
+                active?.tick(actionFrame, SystemClock.elapsedRealtime(), unlocked) { step, index ->
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
                     val currentRoot = rootInActiveWindow
                     if (n == null || currentRoot?.windowId != frame.window || currentRoot.packageName?.toString() != selected) false
-                    else if (step.action == WorkflowAction.CLICK) active!!.dispatchClick(step) { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.also { success ->
+                    else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.also { success ->
                         if (success && step.target.startsWith("Symbol: ")) { symbolIssuedStep = run?.index ?: -1; symbolMatch = null }
                     }
                     else n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
@@ -484,6 +484,7 @@ class WorkflowService : AccessibilityService() {
                 if (current != null && WorkflowAiPolicy.verified(current)) "NONE" else WorkflowFailure.code(reason),
                 current?.takeIf { it.countsFavorites }?.favoritesClickAttempts ?: if (retryPlan?.any { it.selectsTab } == true) 0 else null)
         }
+        run?.takeIf { it.countsFavorites }?.let { message += "\nFavoriten-Klickversuche: ${it.favoritesClickAttempts}" }
         if (notify) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         serviceInfo?.let { serviceInfo = it.apply { packageNames = arrayOf(packageName); notificationTimeout = 150 } }
         if (chainSuccess && chain != null) {
