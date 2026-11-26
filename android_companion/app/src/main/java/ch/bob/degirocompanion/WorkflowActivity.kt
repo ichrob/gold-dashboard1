@@ -887,23 +887,38 @@ class WorkflowActivity : Activity() {
             else "Baustein nicht gespeichert · Quelle oder Speichergrenze prüfen"
     }
 
+    private fun integrationReview(draft: WorkflowIntegrationDrafts.Draft) =
+        WorkflowIntegrationReview.assess(draft.target.id, WorkflowIntegrationDrafts.sourceApp(this, draft),
+            MorningReadRun.workflowEvidence(this), reviewReaderActive())
+
     private fun showIntegrationDrafts() {
         val drafts = WorkflowIntegrationDrafts.all(this)
         if (drafts.isEmpty()) { status.text = "Keine offenen Integrationsentwürfe"; return }
         val labels = drafts.map { draft ->
             draft.target.title + " · " + draft.source.key + "\n" +
-                if (WorkflowIntegrationDrafts.sourceAvailable(this, draft)) "Schnittstelle noch offen" else "Quelle geändert oder fehlt"
+                if (!WorkflowIntegrationDrafts.sourceAvailable(this, draft)) "Quelle geändert oder fehlt"
+                else WorkflowIntegrationReview.label(integrationReview(draft).state)
         }
         AlertDialog.Builder(this).setTitle("Offene Integrationsentwürfe")
             .setItems(labels.toTypedArray()) { _, i ->
                 val draft = drafts[i]
-                AlertDialog.Builder(this).setTitle(draft.target.title)
+                val review = integrationReview(draft)
+                val dialog = AlertDialog.Builder(this).setTitle(draft.target.title)
                     .setMessage("Baustein: ${draft.source.key}\nZiel: ${draft.target.domain}\n" +
-                        if (draft.append) "Gewünscht: anhängen" else "Gewünscht: passende Anschlussstelle ermitteln")
+                        (if (draft.append) "Gewünscht: anhängen" else "Gewünscht: passende Anschlussstelle ermitteln") +
+                        "\n\n" + WorkflowIntegrationReview.label(review.state) +
+                        "\nDer vorhandene Prüfbericht wird separat geprüft. Keine aktive Verknüpfung installiert.")
                     .setNeutralButton("Entwurf entfernen") { _, _ ->
                         status.text = if (WorkflowIntegrationDrafts.remove(this, draft.id)) "Entwurf entfernt · Baustein bleibt erhalten"
                             else "Entwurf nicht entfernt"
-                    }.setPositiveButton("Schließen", null).show()
+                    }.setNegativeButton("Schließen", null)
+                if (review.goal != null) dialog.setPositiveButton("Prüfpfad öffnen") { _, _ ->
+                    val current = integrationReview(draft)
+                    if (WorkflowIntegrationDrafts.all(this).none { it == draft } || current.goal != review.goal) {
+                        status.text = "Entwurf oder Quelle geändert · bitte erneut prüfen"
+                    } else showProductEvidence(current.goal!!)
+                }
+                dialog.show()
             }.setNegativeButton("Zurück", null).show()
     }
 
