@@ -20,6 +20,19 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowNamedActions.planGoals("Schreibe Plane Gold suchen"))
     }
 
+    @Test fun combinedOwnerIntegrationRecognizesSpokenRequest() {
+        val request = WorkflowNamedActions.IntegrationRequest("morgendliche Einlesung", false)
+        assertEquals(request, WorkflowNamedActions.integrationRequest(
+            "Speichere das, was wir gerade entwickelt haben, und integriere es in die morgendliche Einlesung."))
+        assertEquals(request, WorkflowNamedActions.integrationRequest(
+            "Speichere den letzten Auftrag und füge ihn in die morgendliche Einlesung ein"))
+        assertEquals(WorkflowNamedActions.IntegrationRequest("Morgenliste", true),
+            WorkflowNamedActions.integrationRequest("Speichere die neue Fähigkeit und hänge sie an Morgenliste an"))
+        assertNull(WorkflowNamedActions.integrationRequest("Schreibe Speichere den letzten Auftrag und integriere ihn in Morgenliste"))
+        assertNull(WorkflowNamedActions.integrationRequest("Speichere den letzten Auftrag und füge ihn in Morgenliste"))
+        assertNull(WorkflowNamedActions.integrationRequest("Speichere den letzten Auftrag als Morgenliste"))
+    }
+
     @Test fun explicitOwnerCommands() {
         assertEquals("Morgenroutine", WorkflowNamedActions.insertionName("Füge diesen neuen Schritt in meine Morgenroutine ein"))
         assertNull(WorkflowNamedActions.insertionName("Tippe auf Morgenroutine"))
