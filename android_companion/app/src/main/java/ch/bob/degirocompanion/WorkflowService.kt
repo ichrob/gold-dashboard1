@@ -670,7 +670,7 @@ class WorkflowService : AccessibilityService() {
         if (!tree.complete) return false
         return tree.nodes.all { node ->
             val text = node.text?.toString().orEmpty() + " " + node.contentDescription?.toString().orEmpty() + " " + node.hintText?.toString().orEmpty()
-            !node.isPassword && !LocalWorkflow.protected(WorkflowFrame(app,window,listOf(WorkflowNode(text,"",false,false))))
+            !node.isPassword && !LocalWorkflow.privateCaptureLabel(text)
         }
     }
 
