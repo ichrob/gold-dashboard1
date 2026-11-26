@@ -65,6 +65,16 @@ class WorkflowNavigationTest {
         assertEquals(1,clicks)
         assertFalse(WorkflowNavigation.selected(step,source.copy(nodes=list + caption("Produkt suchen") + caption("Order bestätigen"))))
     }
+    @Test fun verifiesPendingClickAfterCaptureWithoutAnotherClick() {
+        val source = frame.copy(app=WorkflowAppRoute.DEGIRO)
+        val run = WorkflowRun(source.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        run.tick(source,1,true) { _, _ -> clicks++;true }
+        run.resumeAfterCapture(8000)
+        run.tick(source.copy(nodes=source.nodes.map { it.copy(selected=true) }),9000,true) { _, _ -> clicks++;true }
+        assertEquals(1,clicks)
+        assertTrue(run.confirmedTabClick)
+    }
     @Test fun unchangedViewTimesOutWithoutClaimingSuccess() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         run.tick(frame,1,true) { _, _ -> true }

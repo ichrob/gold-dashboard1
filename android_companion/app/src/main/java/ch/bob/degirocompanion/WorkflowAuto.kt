@@ -95,9 +95,12 @@ internal class WorkflowAutoObservation(val app: String, val started: Long, priva
 /** Pause on a transient Android window without reading its contents or dispatching an action. */
 internal class WorkflowForegroundWait {
     private var since: Long? = null
-    fun expired(now: Long): Boolean {
+    private var captureOnly = true
+    fun expired(now: Long, favoritesCapture: Boolean = false): Boolean {
+        captureOnly = captureOnly && favoritesCapture
         val start = since ?: now.also { since = it }
-        return now - start >= 2500L
+        return now - start >= (if (captureOnly) 12_000L else 2500L)
     }
-    fun reset() { since = null }
+    fun captureDuration(now: Long): Long = if (captureOnly) since?.let { now - it } ?: 0L else 0L
+    fun reset() { since = null; captureOnly = true }
 }

@@ -103,6 +103,10 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     private var expectedIndex = -1
     init { if (steps.size !in 1..limits.maxSteps) stop("Auftrag über eingestellter Schrittgrenze") }
     fun stop(reason: String) { finished = true; status = reason }
+    fun resumeAfterCapture(paused: Long) {
+        lastProgress += paused
+        marketSeenAt = null
+    }
     fun tick(frame: WorkflowFrame?, now: Long, unlocked: Boolean, act: (WorkflowStep, Int) -> Boolean) {
         if (finished) return
         if (!unlocked) return stop("Gestoppt: Bildschirm gesperrt")

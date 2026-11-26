@@ -117,7 +117,9 @@ class WorkflowService : AccessibilityService() {
                         clearProgress()
                     }
                     autoObservation?.interruptStability()
-                    if (foregroundWait.expired(SystemClock.elapsedRealtime())) {
+                    val favoritesCapture = resolveFavoritesTab && run != null &&
+                        observed == "com.samsung.android.app.smartcapture"
+                    if (foregroundWait.expired(SystemClock.elapsedRealtime(), favoritesCapture)) {
                         val label = if (observed.isBlank()) null else runCatching {
                             packageManager.getApplicationLabel(packageManager.getApplicationInfo(observed, 0)).toString()
                         }.getOrNull()
@@ -126,10 +128,13 @@ class WorkflowService : AccessibilityService() {
                         finish("Gestoppt: DEGIRO-Fenster nicht bestätigt. Android meldete zuletzt: $source")
                         return
                     }
-                    message = "Fensterwechsel · Bob wartet auf DEGIRO"
+                    message = if (favoritesCapture) "Samsung Smart-Aufnahme aktiv · Bob wartet auf die Rückkehr zu DEGIRO"
+                        else "Fensterwechsel · Bob wartet auf DEGIRO"
                     handler.postDelayed(this, 250)
                     return
                 }
+                val paused = foregroundWait.captureDuration(SystemClock.elapsedRealtime())
+                if (paused > 0) run?.resumeAfterCapture(paused)
                 foregroundWait.reset()
             }
             autoObservation?.let {
