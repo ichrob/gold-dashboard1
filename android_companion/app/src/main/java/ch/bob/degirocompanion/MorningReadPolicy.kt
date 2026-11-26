@@ -123,7 +123,10 @@ internal object MorningReadPolicy {
         val hasUnknownEditor = nodes.any { it.editable && !search(it) }
         val opaqueEditor = nodes.none { it.editable } && nodes.any { it.containsInput }
         val orderGroups = orderMarkers.count { (_, marker) -> labels.any(marker::containsMatchIn) }
-        if (!hasUnknownEditor && !opaqueEditor && orderGroups <= 1 && !LoginDialogPolicy.modalEvidence(labels.toSet())) {
+        val operationalOrderControl = nodes.any { n -> canClick(n) && orderMarkers.any { (_, marker) ->
+            listOf(n.text,n.hint,n.description).any(marker::containsMatchIn)
+        } }
+        if (!operationalOrderControl && !hasUnknownEditor && !opaqueEditor && orderGroups <= 1 && !LoginDialogPolicy.modalEvidence(labels.toSet())) {
             val market = LoginDialogPolicy.verifiedMarkets(labels.toSet(), false)
             val product = labels.any { it.trim() == "Kursdaten" || it.trim() == "Produktdetails" } &&
                 ProductScreenEvidence.productSurface(labels, labels.flatMap { ids.findAll(it.uppercase()).map { m -> m.value }.toList() }.distinct().singleOrNull())
