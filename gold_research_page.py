@@ -114,6 +114,28 @@ def risk_section(risk):
     return "".join(out)
 
 
+def transition_preflight_text(item):
+    preflight=item.get("transitionPreflight")
+    if not isinstance(preflight,dict):
+        return ""
+    state=preflight.get("state")
+    if state=="retain_unique_or_non_candidate":
+        return "<br><small>Eigenständige Studie beibehalten</small>"
+    labels={"original_archive_restore":"Originalarchiv und Wiederherstellung",
+            "central_scope_equivalence":"Gleichwertigkeit der zentralen Forschung",
+            "verified_transition_receipt":"Geprüfter Übergangsbeleg",
+            "central_daily_report_live_acceptance":"Produktive Tagesbericht-Abnahme",
+            "unsettled_case_reconciliation":"Offenen Fall abschließen",
+            "open_case_evidence":"Nachweis offener Fälle",
+            "control_time_evidence":"Kontolaufzeit",
+            "capital_cost_evidence":"Kapital- und Kostennachweis"}
+    missing=preflight.get("missing")
+    if not isinstance(missing,list):
+        return ""
+    safe=[labels[k] for k in missing if isinstance(k,str) and k in labels]
+    return "<br><small>Übergang offen: "+esc("; ".join(safe) or "Prüfung erforderlich")+"</small>"
+
+
 def legacy_section(snapshot):
     current=snapshot.get("legacyReview") or {}
     saved=((snapshot.get("latestReport") or {}).get("report") or {}).get("legacyReview") or {}
@@ -133,6 +155,7 @@ def legacy_section(snapshot):
         out.append("<tr><td>"+esc(item.get("profile","—"))+
                    " ("+esc({"regular":"Regulär","independent":"Intraday"}.get(item.get("family"),"Unbekannt"))+
                    ")<br>"+esc(LEGACY_ACTIONS.get(item.get("recommendation"),"Prüfung erforderlich"))+
+                   transition_preflight_text(item)+
                    "</td><td>"+euro(item.get("closedModelNetEur"))+"</td><td>"+esc(position)+"</td></tr>")
     out.append("</tbody></table><p>* Bekannte abgeschlossene Modellwerte. Intraday-Werte über getrennte Perioden, keine durchgehende Kontorendite. Unbekannte Ergebnisse bleiben ungeklärt.</p>")
     out.append(risk_section(current.get("riskStudy")))
