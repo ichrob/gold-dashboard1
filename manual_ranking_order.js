@@ -813,7 +813,7 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
  };
  const canRefresh=!!root.BobProductAuditReadPool?.read;
  refresh.disabled=!!cost.blocked||(!quote&&!canRefresh);
- refresh.textContent=quote?'Go · Budgettest mit Bob Handy starten':'Briefkurs aktualisieren';
+ refresh.textContent=quote?'Go · Budget-Kontrollseite mit Bob Handy öffnen':'Briefkurs aktualisieren';
  function openBudgetTest(input,current){
   const time=Date.now(),latest=lowestPreviewQuote(input,time,current);
   const check=previewCost(panel,latest,input,current,time);
@@ -833,14 +833,14 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   handoff.querySelector('[data-budget-count]').onclick=()=>copyRunValue(String(check.quantity),'Stückzahl');
   feedback.textContent=message;
   // A budget draft is proposed to Bob Handy, not DEGIRO. The existing
-  // local confirmation authorizes the bounded login and form-only test.
+  // local confirmation authorizes the bounded login and preview only; never final confirmation.
   if(/Android/i.test(navigator.userAgent||'')){
    const cap=buyCapCents(panel.querySelector('[data-buy-cap]').value);
    if(!Number.isSafeInteger(cap)||cap<1||!Number.isSafeInteger(check.quantity)||check.quantity>1000000||latest.limitCents*check.quantity>cap){
     feedback.textContent='Budgetentwurf ungültig. Keine Bedienung gestartet.';return true;
    }
-   const draft=['BOB-BUDGET-FORM/1',latest.isin,'EUR',check.quantity,(latest.limitCents/100).toFixed(2),stamp(latest.askAt),cap];
-   feedback.textContent=message+' Bob Handy: lokalen Start bestätigen; danach Anmeldung und Formularprüfung.';
+   const draft=['BOB-BUDGET-PREVIEW/1',latest.isin,'EUR',check.quantity,(latest.limitCents/100).toFixed(2),stamp(latest.askAt),cap];
+   feedback.textContent=message+' Bob Handy: lokalen Start bestätigen; danach Anmeldung und Kontrollseite ohne Orderbestätigung.';
    root.location.href='bobhandy://form-test?draft='+encodeURIComponent(draft.join('|'));
    return true;
   }
