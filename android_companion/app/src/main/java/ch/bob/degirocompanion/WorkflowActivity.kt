@@ -291,13 +291,14 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                     .showSoftInput(goal, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
                 "Depot und Orders" -> openPortfolio()
                 "Produktdaten prüfen" -> showProductEvidence()
+                "Gemeinsamer Prüfauftrag" -> showProductEvidence(WorkflowReviewGoals.Goal.COMBINED_REVIEW)
                 "Arbeitsabläufe" -> showLibrary()
                 "Arbeitsgedächtnis" -> {
                     val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
@@ -618,14 +619,21 @@ class WorkflowActivity : Activity() {
             }.setNegativeButton("Abbrechen", null).show()
     }
 
-    private fun showProductEvidence() {
+    private fun showProductEvidence(reviewGoal: WorkflowReviewGoals.Goal = WorkflowReviewGoals.Goal.PRODUCT_QUALITY) {
         val report = MorningReadRun.workflowEvidence(this)
         val message = report?.let(WorkflowProductEvidence::text)
             ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
-        val dialog = AlertDialog.Builder(this).setTitle("Produktleser → Datenprüfung → Ergebnis")
-            .setMessage(message).setPositiveButton("Schließen", null)
+        val combined = reviewGoal == WorkflowReviewGoals.Goal.COMBINED_REVIEW
+        val plan = WorkflowReviewGoals.plan(reviewGoal).mapIndexed { index, step ->
+            "${index + 1}. ${step.label}"
+        }.joinToString("\n")
+        val reportText = if (combined) {
+            "Ausgewählter Arbeitsplan (noch kein Gesamtergebnis):\n$plan\n\nLokaler Produktstand:\n$message"
+        } else message
+        val dialog = AlertDialog.Builder(this).setTitle(if (combined) "Bob · Gemeinsamer Prüfauftrag" else "Produktleser → Datenprüfung → Ergebnis")
+            .setMessage(reportText).setPositiveButton("Schließen", null)
         if (report?.readyForFurtherReview == true) {
-            dialog.setNeutralButton("Mit Depot abgleichen") { _, _ ->
+            dialog.setNeutralButton(if (combined) "Prüfbericht öffnen" else "Mit Depot abgleichen") { _, _ ->
                 val current = MorningReadRun.workflowEvidence(this)
                 if (current == null || !current.readyForFurtherReview || current.source != report.source) {
                     status.text = "Produktstand verändert · bitte erneut prüfen"
@@ -1597,11 +1605,12 @@ class WorkflowActivity : Activity() {
     private fun sendMessage() {
         val text = goal.text.toString().trim()
         // A report is observation only; do not cancel an active reader to show it.
-        if (attachmentUri == null && LocalWorkflow.normalize(text).trimEnd('.', '!', '?') in setOf(
-                "produktdaten prüfen", "prüfe produktdaten", "prüfe produktdaten und zeige lücken",
-                "produktlücken anzeigen", "zeige fehlende produktdaten")) {
-            showProductEvidence()
-            return
+        if (attachmentUri == null) {
+            val reviewGoal = WorkflowReviewGoals.resolve(text)
+            if (reviewGoal != null) {
+                showProductEvidence(reviewGoal)
+                return
+            }
         }
         val editing = revisionBase; revisionBase = null
         panelDialog?.dismiss()
