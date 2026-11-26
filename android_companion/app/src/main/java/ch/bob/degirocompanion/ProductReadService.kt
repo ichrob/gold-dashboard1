@@ -1329,7 +1329,7 @@ class ProductReadService : AccessibilityService() {
                         pageReader.reset()
                         return
                     }
-                    if (MorningReadRun.running && (sensitive || lines.any { Regex("(?i)passwort|login|orderart|ordertyp|order bestätigen").containsMatchIn(it.text) })) {
+                    if (MorningReadRun.running && (sensitive || lines.any { LocalWorkflow.biometricWord.containsMatchIn(it.text) })) {
                         MorningReadRun.stop(this,"PROTECTED_VIEW");ProductReadRequest.cancel();return
                     }
                     if(MorningReadRun.running) {
