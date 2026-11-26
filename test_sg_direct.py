@@ -535,6 +535,22 @@ class DirectTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 q.parse_sg(wrong,props,isin)
 
+    def test_future_rollover_failure_does_not_carry_old_contract_chart(self):
+        isin='DE000FG7N6Z2'
+        old=dict(productVerified=True, isin=isin, found=False, eligible=False,
+                 metadata=dict(status=1,contract='GCZ26',underlyingType='FUTURE'),
+                 chartEvidence=dict(bid=10,ask=10.01,pointAt=self.at))
+        sg._CACHE[isin]=(-1000000,old)
+        product=dict(self.product,Isin=isin,Id=123456,
+            AssetNMP='C_CMX_GOLD_F_G27',AssetRic='GCG27',
+            AssetIsin='XC0009656924',AssetName='Gold Future Feb 2027')
+        with patch.object(q,'issuer_json',side_effect=[product,TimeoutError()]):
+            result=sg.get_quote(isin)
+        self.assertEqual(result['lastSourceFailureStage'],'properties')
+        self.assertFalse(result['productVerified'])
+        self.assertNotIn('chartEvidence',result)
+        self.assertFalse(result['eligible'])
+
     def test_classic_fixed_terms_keep_expiry_without_fabricated_date(self):
         expiry=(datetime.now(timezone.utc)+timedelta(days=60)).strftime('%Y-%m-%d')
         product=dict(self.product,ProductClassificationId=43,MaturityDate=expiry+'T00:00:00')
