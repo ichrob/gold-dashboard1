@@ -171,7 +171,7 @@ class WorkflowService : AccessibilityService() {
                 refreshedIncompleteFrame = false
                 val refs = tree.nodes.filter { it.isVisibleToUser }
                 val rawFrame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
-                    WorkflowNode(it.text?.toString()?.takeIf { text -> text.isNotBlank() }?.take(500) ?: it.hintText?.toString()?.take(500) ?: it.contentDescription?.toString()?.take(500).orEmpty(),
+                    WorkflowNode(WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
                 val frame = if (resolveFavoritesTab) {
