@@ -44,7 +44,7 @@ class UnlimitedGoldListTest {
             if(i==2) n.copy(captureComplete=false) else n
         }
         assertTrue(MorningReadPolicy.captureGoldList(partial,true).isins.isEmpty())
-        for (marker in listOf("Order bestätigen", "Limitpreis", "Stückzahl", "Passwort")) {
+        for (marker in listOf("Order bestätigen", "Limitpreis", "Stückzahl", "Fingerabdruck")) {
             assertEquals(MorningReadPolicy.Kind.BLOCK,
                 MorningReadPolicy.captureGoldList(page(title())+MorningReadPolicy.Node(marker),true).kind)
         }
