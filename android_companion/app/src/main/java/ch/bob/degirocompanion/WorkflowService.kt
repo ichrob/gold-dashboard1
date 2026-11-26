@@ -387,7 +387,8 @@ class WorkflowService : AccessibilityService() {
     }
     private fun prepareAutomatic(frame: WorkflowFrame) {
         replaySteps?.let {
-            val steps = WorkflowReplay.prepare(it, frame, requireTabClick = repairId != null)
+            val mustPressTab = repairId != null || (resolveFavoritesTab && WorkflowLanguage.namedButton(displayRequest) != null)
+            val steps = WorkflowReplay.prepare(it, frame, requireTabClick = mustPressTab)
             if (steps.isEmpty()) { finish("Ziel bereits erreicht · keine weitere Aktion nötig"); return }
             val approached = WorkflowApproach.prepare(steps, frame, WorkflowLibrary.verifiedRoutes(this, selected))
                 ?: steps.takeIf { it.singleOrNull()?.namedClick == true }
@@ -395,7 +396,7 @@ class WorkflowService : AccessibilityService() {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = repairId != null || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = mustPressTab || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
             message = if (approached.size > steps.size) "Bob prüft den Navigationsweg und anschließend die Zielansicht" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
