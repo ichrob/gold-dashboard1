@@ -282,7 +282,7 @@ class WorkflowService : AccessibilityService() {
                         }
                     } else if (!visualPending && now - visualRequestAt >= 2500L) {
                         noteFavorites("VISUAL_CAPTURE_REQUESTED")
-                        readVisualTab(root, bounds)
+                        readVisualTab(root, bounds, rawFrame)
                     }
                 } else visualTab = null
                 if (resolveFavoritesTab) {
@@ -879,8 +879,30 @@ class WorkflowService : AccessibilityService() {
                 android.graphics.Rect().also { refs[i].getBoundsInScreen(it) }.contains(x,y)
         }
 
+    private fun visualCaptureStillSafe(expected: WorkflowFrame, bounds: android.graphics.Rect): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.windowId != expected.window || root.packageName?.toString() != expected.app ||
+            (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return false
+        val tree = readTree(root)
+        if (!tree.complete) return false
+        val refs = tree.nodes.filter { it.isVisibleToUser }
+        val frame = WorkflowFrame(expected.app, root.windowId, refs.map {
+            WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
+                it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword,
+                if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null,
+                selected=it.isSelected || it.isChecked)
+        })
+        val currentBounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
+        return frame == expected && currentBounds == bounds &&
+            WorkflowNavigation.marketVisualBlock(frame) == null && visualRegionSafe(frame, refs, bounds)
+    }
+
     @android.annotation.TargetApi(34)
-    private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect) {
+    private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect, expected: WorkflowFrame) {
+        if (!visualCaptureStillSafe(expected,bounds)) {
+            noteFavorites("VISUAL_FRAME_CHANGED")
+            return
+        }
         val token = generation
         val window = root.windowId
         val local = android.graphics.Rect().also { root.getBoundsInWindow(it) }
@@ -898,14 +920,17 @@ class WorkflowService : AccessibilityService() {
                 val capturedAt = SystemClock.elapsedRealtime()
                 val h = wrapped?.height ?: 0
                 val crop = try {
-                    if (generation != token || wrapped == null) null else {
+                    if (generation != token || wrapped == null || !visualCaptureStillSafe(expected,bounds)) null else {
                         val top = wrapped.height * 3 / 4
                         Bitmap.createBitmap(wrapped, 0, top, wrapped.width, wrapped.height - top).let { strip ->
                             try { strip.copy(Bitmap.Config.ARGB_8888, false) } finally { if (strip !== wrapped) strip.recycle() }
                         }
                     }
                 } finally { wrapped?.recycle(); buffer.close() }
-                if (crop == null) { if (generation == token) visualPending = false; return }
+                if (crop == null) {
+                    if (generation == token) { visualPending = false; noteFavorites("VISUAL_FRAME_CHANGED") }
+                    return
+                }
                 val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                 val top = h - crop.height
                 reader.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { resultText ->
