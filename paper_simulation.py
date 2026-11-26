@@ -380,6 +380,18 @@ def advance_case(original, market, quote, now):
     if c['status']!='open':return c
     at=market.get('dataAt');last=c['lastAt']
     if not finite(at) or not 0<=now-at<=60000 or not market.get('priceFresh') or not finite(market.get('price')):
+        shared_at=market.get('paperSharedFreshDataAt')
+        shared_completed=market.get('paperSharedFreshAnalysisCompletedAt')
+        if (market.get('paperSharedFreshAnalysisPending') is True
+                and finite(shared_at) and shared_at>last
+                and 0<=now-shared_at<=60000
+                and finite(shared_completed)
+                and shared_at<=shared_completed
+                and 0<=now-shared_completed<=90000):
+            # Do not import the other process' price or advance any clock.  The
+            # replacement instance will evaluate its own authenticated bundle
+            # after this transaction releases the advisory lock.
+            return c
         if now-last>90000:
             c.update(status='inconclusive',closedAt=now,productReturnKnown=False,productGrossPct=None)
             defer_remaining()
@@ -548,11 +560,15 @@ def paper_entry_reason_code(reason):
     rewritten and no live/paper entry or risk gate is changed.
     """
     text = str(reason or '')
-    if 'Preis über 1,5 ATR von EMA20' in text and 'älter als 15 Minuten' in text:
+    ema_stretch = any(f'Preis über {threshold} ATR von EMA20' in text
+                      for threshold in ('1,5', '2,5'))
+    signal_age = any(f'älter als {minutes} Minuten' in text
+                     for minutes in (15, 30))
+    if ema_stretch and signal_age:
         return 'ema-stretch-and-signal-age'
-    if 'Preis über 1,5 ATR von EMA20' in text:
+    if ema_stretch:
         return 'ema-stretch'
-    if 'älter als 15 Minuten' in text:
+    if signal_age:
         return 'signal-age'
     if text.startswith('Goldkurs nicht aktuell'):
         return 'gold-stale'
@@ -870,6 +886,12 @@ def ranked_entry_candidate(candidates, quotes, market, now, budget, cost_model=N
 def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
     row=conn.execute('SELECT payload FROM bob_paper_control WHERE id=1 FOR UPDATE').fetchone()
     control=row[0]
+    import paper_research_transition as research_transition
+    if (research_transition.completed_candidate(control,profile_policy,now)
+            and research_transition.no_unsettled_case(conn)):
+        # The control is already locked. Preserve the original final values and
+        # clocks without rewriting a completed ledger on every market tick.
+        return 'terminal-preserved'
     control.setdefault('initialCapital',100.);control.setdefault('cash',100.);control.setdefault('equity',100.);control.setdefault('realizedProfit',0.)
     local=datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Zurich'));day=local.date().isoformat()
     if control.get('ledgerDay')!=day:
@@ -954,6 +976,11 @@ def run_once(conn,bundle,market,selection,quotes,now,profile_policy=None):
                 control.update(status='completed' if finished else 'ending-pending-quotes',
                     reason='Vergleich beendet' if finished else 'Vergleich beendet · unbelegte Ausstiegsbewertung bleibt offen',endAt=campaign_end)
             day_update(conn,day,now=now,capital=control)
+        elif __import__('paper_research_transition').no_new_entries(control,profile_policy,now):
+            # No unsettled row: do not enter again. Existing active rows above
+            # always retain normal monitoring, deadlines and settlement.
+            control.update(status='running',reason='Forschungsübergang: keine neuen virtuellen Einstiege',
+                           researchTransitionProgress='drained-awaiting-retirement')
         else:
             capital_snapshot(control,None,None,now)
             cost_model=paper_ledger_costs.MODEL if profile_policy and now>=paper_ledger_costs.START else None

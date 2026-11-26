@@ -3,6 +3,52 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowAutoTest {
+    @Test fun foregroundWaitResetsOnlyOnReturnAndExpiresForPersistentMismatch() {
+        val wait = WorkflowForegroundWait()
+        assertFalse(wait.expired(100))
+        assertFalse(wait.expired(2400))
+        wait.reset()
+        assertFalse(wait.expired(3000))
+        assertTrue(wait.expired(5500))
+        assertEquals("APP_CHANGED", WorkflowFailure.code("Gestoppt: DEGIRO-Fenster nicht bestätigt. Android meldete zuletzt: Test"))
+    }
+
+    @Test fun captureCanOutlastFiveSecondsButOtherWindowsKeepTheirDeadline() {
+        val wait = WorkflowForegroundWait()
+        assertFalse(wait.expired(100,true))
+        assertFalse(wait.expired(5200,true))
+        assertEquals(5100L, wait.captureDuration(5200))
+        assertTrue(wait.expired(12100,true))
+        wait.reset()
+        assertFalse(wait.expired(0,true))
+        assertTrue(wait.expired(5000,false))
+        assertEquals(0L, wait.captureDuration(5000))
+    }
+
+    @Test fun favoritesObservationUsesStableTabAndReturnsFreshFrame() {
+        val app = WorkflowAppRoute.DEGIRO
+        val step = WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true)
+        val tab = WorkflowNode("Favoriten", "tab", false, true)
+        fun page(quote: String, window: Int = 1) = WorkflowFrame(app, window, listOf(tab, WorkflowNode(quote, "", false, false)))
+        val observer = WorkflowAutoObservation(app, 0, step)
+        assertNull(observer.next(page("101"), 0, true))
+        assertNull(observer.next(page("102", 2), 700, true))
+        assertNull(observer.next(page("103", 2), 1400, true))
+        assertEquals(page("104", 2), observer.next(page("104", 2), 1800, true))
+        val guarded = WorkflowAutoObservation(app, 0, step)
+        assertNull(guarded.next(page("101"), 0, true))
+        assertNull(guarded.next(page("Passwort"), 1100, true))
+        assertTrue(guarded.reason.isNotEmpty())
+    }
+
+    @Test fun varyingQuotesWithoutTabAllowLocalSearchToStart() {
+        val app = WorkflowAppRoute.DEGIRO
+        val observer = WorkflowAutoObservation(app, 0, WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true))
+        fun quote(label: String) = WorkflowFrame(app, 1, listOf(WorkflowNode(label, "", false, false)))
+        assertNull(observer.next(quote("100"), 0, true))
+        assertEquals(quote("101"), observer.next(quote("101"), 1100, true))
+    }
+
     private val app = "org.example.notes"
     private fun frame(vararg nodes: WorkflowNode) = WorkflowFrame(app, 1, nodes.toList())
     private fun field(id: String = "org.example.notes:id/search_src_text", value: String = "") =

@@ -5,6 +5,7 @@ on:
     workflows:
       - Bob CI
       - Bob live smoke test
+      - Bob post-deploy verification (independent)
       - Bob collection health
       - Bob independent self-healing escalation
     types: [completed]

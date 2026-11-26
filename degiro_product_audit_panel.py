@@ -252,6 +252,16 @@ PANEL = r'''<section id="bobProductAudit" class="card">
    intro.textContent=observed.length?
     observed.length+' Produktbeobachtungen gespeichert · kein verifizierter Live-Kurs. Werte bleiben vom Emittenten-Nachweis getrennt.':
     'Noch keine passenden Handy-Lesedaten zur aktuellen DEGIRO-Liste nachgewiesen.';
+   const reconciliation=r.handsetReconciliation;
+   if(good&&reconciliation?.researchOnly===true&&
+      ['eligible','readerComplete','readerPartialOrFailed','readerNotObserved','independentComplete','independentOpen']
+       .every(k=>Number.isInteger(reconciliation[k])&&reconciliation[k]>=0)){
+    intro.textContent='Handy-Einlesung: '+reconciliation.readerComplete+'/'+reconciliation.eligible+
+     ' vollständig · '+reconciliation.readerPartialOrFailed+' teilweise/fehlgeschlagen · '+
+     reconciliation.readerNotObserved+' noch nicht beobachtet. Unabhängige Produktprüfung: '+
+     reconciliation.independentComplete+' vollständig · '+reconciliation.independentOpen+
+     ' mit offenen Nachweisen. Gelesene Werte sind keine verifizierten Live-Kurse.';
+   }
    handset.append(intro);
    for(const item of observed){
     const read=item.handsetObservation;
@@ -285,6 +295,28 @@ PANEL = r'''<section id="bobProductAudit" class="card">
      const stamp=evidence.at?'Quellenzeit '+fmt(evidence.at):'Originalzeit offen';
      display.textContent+='\n'+label+' '+evidence.value+' · '+safe(evidence.source||'Produktrecherche')+' · '+stamp+
       (evidence.conditionVerified===true?' · bestätigt':' · Gültigkeit offen');
+    }
+    const comparison=item.handsetReconciliation;
+    if(good&&comparison?.researchOnly===true){
+     const names={currency:'Währung',quote:'Geld/Brief',leverage:'Hebel',ko:'KO-Schwelle',
+      strike:'Basispreis',ratio:'Bezugsverhältnis'};
+     const visible=Array.isArray(comparison.visibleButUnverified)?
+      comparison.visibleButUnverified.filter(k=>Object.prototype.hasOwnProperty.call(names,k)).map(k=>names[k]):[];
+     if(visible.length)display.textContent+='\nBereits gelesen, unabhängiger Nachweis offen: '+visible.join(', ')+'.';
+     if(comparison.displayedTimePresent===true&&comparison.sourceTimeConfirmed===false)
+      display.textContent+='\nAnzeigezeit gelesen; unabhängige Quellenuhr weiterhin offen.';
+     if(comparison.analysisScope==='future-research-only'){
+      display.textContent+='\nBasiswert: '+safe(comparison.observedUnderlying||'Gold-Future')+
+       ' · separat erfassen; nicht für Gold-Spot-Rangliste.';
+      if(Array.isArray(comparison.openFieldEvidence))
+       display.textContent+='\nOffene unabhängige Feldnachweise: '+comparison.openFieldEvidence.length+'.';
+     }else if(Array.isArray(comparison.independentEvidenceMissing))
+      display.textContent+=comparison.independentEvidenceMissing.length?
+       '\nOffene unabhängige Nachweise: '+comparison.independentEvidenceMissing.length+'.':'\nKeine offenen unabhängigen Nachweise im aktuellen Prüfergebnis.';
+     const stage=item.sourceStatusEvidence?.sgLastFailureStage;
+     const stageLabels={identity:'Produktidentität',properties:'Produkteigenschaften / Basiswert', 'dated-quotes':'datierte Kurse'};
+     if(Object.prototype.hasOwnProperty.call(stageLabels,stage))
+      display.textContent+='\nSG-Abruf fehlgeschlagen bei: '+stageLabels[stage]+'.';
     }
     row.append(display);handset.append(row);
    }

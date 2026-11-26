@@ -38,6 +38,39 @@ class WorkflowService : AccessibilityService() {
     private data class ObservationChain(val stages: List<ObservationStage>, val index: Int, val deadline: Long)
     private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var learnedRoutes: List<List<WorkflowStep>>? = null
+    private val foregroundWait = WorkflowForegroundWait()
+    private var suppressProgress = false
+    private var progressView: android.widget.TextView? = null
+    private fun showProgress(text: String) {
+        if (suppressProgress) return
+        progressView?.let { if (it.text != text) it.text = text; return }
+        val view = android.widget.TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(0xDB263238.toInt())
+            setPadding(12, 5, 12, 5)
+            textSize = 12f
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            this.text = text
+        }
+        val manager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+        val params = android.view.WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.75f).toInt(),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+            android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply { gravity = android.view.Gravity.TOP or android.view.Gravity.END }
+        runCatching { manager.addView(view, params) }.onSuccess { progressView = view }
+    }
+    private fun clearProgress() {
+        progressView?.let { view ->
+            val manager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+            runCatching { manager.removeViewImmediate(view) }
+        }
+        progressView = null
+    }
     private var selected = ""
     private var ownerLimits = WorkflowOwnerLimits()
     private var ownerSecurity = WorkflowSecurityPreferences()
@@ -56,7 +89,21 @@ class WorkflowService : AccessibilityService() {
     private var symbolBounds = emptyList<SymbolBox>()
     private var symbolMatchedAt = 0L
     private var symbolIssuedStep = -1
+    private data class VisualTab(val generation: Int, val window: Int, val bounds: android.graphics.Rect,
+        val x: Int, val y: Int, val at: Long)
+    private var visualTab: VisualTab? = null
+    private var visualRequestAt = -10000L
+    private var visualPending = false
+    private var refreshedIncompleteFrame = false
+    private var resolveFavoritesTab = false
+    private var testReport: FavoritesTestReport? = null
+    private val favoritesObservations = linkedMapOf<String, Int>()
+    private fun noteFavorites(code: String) {
+        testReport?.event(FavoritesTestReport.label(code))
+        if (resolveFavoritesTab) favoritesObservations[code] = ((favoritesObservations[code] ?: 0) + 1).coerceAtMost(65535)
+    }
     private var generation = 0
+    private var repairId: String? = null
     private var replaySteps: List<WorkflowStep>? = null
     private var automatic = false
     private var autoCloud = false
@@ -69,9 +116,43 @@ class WorkflowService : AccessibilityService() {
         override fun run() {
             if (selected.isEmpty()) return
             if (selected == packageName && !WorkflowSelfTestActivity.active) { finish("Gestoppt: andere App im Vordergrund"); return }
-            if (SystemClock.elapsedRealtime() > until) { finish("Sitzung beendet"); return }
+            if (SystemClock.elapsedRealtime() >= until) { finish(if (repairId != null && resolveFavoritesTab) "Zeitlimit: Zehn Minuten beendet · Favoriten nicht bestätigt" else "Sitzung beendet"); return }
             val unlocked = !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
+            val root = rootInActiveWindow
+            if (root == null) noteFavorites("NO_WINDOW")
+            else if (root.packageName?.toString() != selected) {
+                noteFavorites("OTHER_WINDOW")
+                testReport?.event("Fensterpaket · ${root.packageName}")
+            }
+            if (automatic && selected == WorkflowAppRoute.DEGIRO && (autoObservation?.seen == true || planning)) {
+                if (root?.packageName?.toString() != selected) {
+                    val observed = root?.packageName?.toString().orEmpty()
+                    if (observed == packageName && progressView != null) {
+                        suppressProgress = true
+                        clearProgress()
+                    }
+                    autoObservation?.interruptStability()
+                    val favoritesCapture = resolveFavoritesTab && run != null &&
+                        observed == "com.samsung.android.app.smartcapture"
+                    if (foregroundWait.expired(SystemClock.elapsedRealtime(), favoritesCapture)) {
+                        val label = if (observed.isBlank()) null else runCatching {
+                            packageManager.getApplicationLabel(packageManager.getApplicationInfo(observed, 0)).toString()
+                        }.getOrNull()
+                        val source = if (observed.isBlank()) "kein Fensterpaket gemeldet" else
+                            listOfNotNull(label?.takeIf { it.isNotBlank() && it != observed }, observed).joinToString(" · ")
+                        finish("Gestoppt: DEGIRO-Fenster nicht bestätigt. Android meldete zuletzt: $source")
+                        return
+                    }
+                    message = if (favoritesCapture) "Samsung Smart-Aufnahme aktiv · Bob wartet auf die Rückkehr zu DEGIRO"
+                        else "Fensterwechsel · Bob wartet auf DEGIRO"
+                    handler.postDelayed(this, 250)
+                    return
+                }
+                val paused = foregroundWait.captureDuration(SystemClock.elapsedRealtime())
+                if (paused > 0) run?.resumeAfterCapture(paused)
+                foregroundWait.reset()
+            }
             autoObservation?.let {
                 it.next(null, SystemClock.elapsedRealtime(), unlocked)
                 if (it.reason.isNotEmpty()) { finish("Gestoppt: " + it.reason); return }
@@ -81,7 +162,6 @@ class WorkflowService : AccessibilityService() {
             }
             run?.tick(null, SystemClock.elapsedRealtime(), unlocked) { _, _ -> false }
             run?.let { if (it.finished) { finish(it.status); return } }
-            val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() != selected) {
                 if (demonstration != null && demonstrationSeen) { finish("Vormachen beendet: andere App geöffnet"); return }
                 if (automatic && (autoObservation?.seen == true || planning)) { finish("Gestoppt: andere App im Vordergrund"); return }
@@ -91,12 +171,76 @@ class WorkflowService : AccessibilityService() {
             }
             if (root != null) {
                 val tree = readTree(root)
-                if (!tree.complete) { finish("Bildschirm nicht vollständig lesbar: " + WorkflowTree.explanation(tree.error)); return }
+                if (!tree.complete) {
+                    noteFavorites("TREE_" + tree.error)
+                    val delay = WorkflowTree.retryDelay(tree.error, refreshedIncompleteFrame, repairId != null && resolveFavoritesTab)
+                    if (delay == null) { finish("Bildschirm nicht vollständig lesbar: " + WorkflowTree.explanation(tree.error)); return }
+                    if (!refreshedIncompleteFrame) {
+                        if (Build.VERSION.SDK_INT >= 33) clearCache() else root.refresh()
+                    }
+                    refreshedIncompleteFrame = true
+                    autoObservation?.interruptStability()
+                    run?.resumeAfterCapture(0L)
+                    message = "Android hat die Ansicht unvollständig geliefert. Bob liest sie erneut."
+                    handler.postDelayed(this, delay)
+                    return
+                }
+                refreshedIncompleteFrame = false
                 val refs = tree.nodes.filter { it.isVisibleToUser }
-                val frame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
-                    WorkflowNode(it.text?.toString()?.takeIf { text -> text.isNotBlank() }?.take(500) ?: it.hintText?.toString()?.take(500) ?: it.contentDescription?.toString()?.take(500).orEmpty(),
+                val rawFrame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
+                    WorkflowNode(WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
+                testReport?.event("DEGIRO-Fenster ${rawFrame.window} · ${rawFrame.nodes.size} sichtbare Elemente · Favoriten-Beschriftung ${rawFrame.nodes.count { WorkflowNavigation.isTab(it.label) }}")
+                var frame = if (resolveFavoritesTab) {
+                    val indices = refs.withIndex().associate { it.value to it.index }
+                    WorkflowNavigation.favoritesFrame(rawFrame) { index ->
+                        val parent = refs[index]
+                        if (parent.childCount > 4) null else (0 until parent.childCount).map { child ->
+                            indices[parent.getChild(child)] ?: return@favoritesFrame null
+                        }
+                    }
+                } else rawFrame
+                if (resolveFavoritesTab && automatic && LocalWorkflow.protected(frame)) {
+                    autoObservation?.interruptStability()
+                    run?.resumeAfterCapture(0L)
+                    noteFavorites("PROTECTED_FRAME")
+                    WorkflowNavigation.blockedEvidence(rawFrame).forEach(::noteFavorites)
+                    message = "Favoriten-Auftrag aktiv · warte auf die DEGIRO-Navigation"
+                    handler.postDelayed(this, 500)
+                    return
+                }
+                var visual: VisualTab? = null
+                if (resolveFavoritesTab && automatic && Build.VERSION.SDK_INT >= 34 &&
+                    frame.nodes.none { WorkflowNavigation.isTab(it.label) && it.clickable }) {
+                    val now = SystemClock.elapsedRealtime()
+                    val bounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
+                    val match = visualTab?.takeIf { it.generation == generation && it.window == frame.window &&
+                        it.bounds == bounds && now - it.at <= 2200L }
+                    if (match != null) {
+                        visual = match
+                        val nodes = frame.nodes.mapIndexed { index, node ->
+                            if (WorkflowNavigation.isTab(node.label) && android.graphics.Rect().also {
+                                    refs[index].getBoundsInScreen(it)
+                                }.contains(match.x, match.y)) node.copy(label="", selected=false) else node
+                        }
+                        frame = frame.copy(nodes = nodes + WorkflowNode("Favoriten", "bob:visual-tab", false, true))
+                    } else if (!visualPending && now - visualRequestAt >= 2500L) {
+                        testReport?.event("Bildaufnahme für lokale Texterkennung angefordert")
+                        readVisualTab(root, bounds)
+                    }
+                } else visualTab = null
+                if (resolveFavoritesTab) {
+                    val tabs = frame.nodes.filter { WorkflowNavigation.isTab(it.label) }
+                    val actionable = tabs.count { it.clickable }
+                    noteFavorites(when {
+                        frame.nodes.isEmpty() -> "EMPTY_FRAME"
+                        tabs.isEmpty() -> "LABEL_MISSING"
+                        actionable == 0 -> "LABEL_PASSIVE"
+                        actionable > 1 -> "AMBIGUOUS"
+                        else -> "TARGET_READY"
+                    })
+                }
                 if (frame.app == selected && !LocalWorkflow.protected(frame)) {
                     observation = frame; observationAt = SystemClock.elapsedRealtime()
                     // A new window can expose its tree before the app has drawn it.
@@ -118,12 +262,16 @@ class WorkflowService : AccessibilityService() {
                 if (automatic && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Auftrag gestoppt"); return }
                 if (automatic && run == null && !planning) {
                     val ready = autoObservation?.next(frame, SystemClock.elapsedRealtime(), unlocked)
+                    testReport?.event(if (ready == null) "Warte auf stabilen Bildschirm" else "Bildschirm stabil · lokalen Ablauf vorbereiten")
                     if (ready != null) prepareAutomatic(ready)
                     if (autoObservation?.reason?.isNotEmpty() == true) { finish("Gestoppt: " + autoObservation?.reason); return }
                     if (selected.isEmpty()) return
                 }
                 if (planning && proposalContext != WorkflowAuto.context(frame)) {
                     finish("Ansicht während KI-Anfrage geändert; nichts ausgeführt"); return
+                }
+                run?.recoverMissing(frame, SystemClock.elapsedRealtime()) {
+                    learnedRoutes ?: WorkflowLibrary.verifiedRoutes(this@WorkflowService, selected).also { learnedRoutes = it }
                 }
                 var actionFrame = frame
                 val active = run
@@ -146,19 +294,49 @@ class WorkflowService : AccessibilityService() {
                 if (!WorkflowSecuritySettings.permitsExecution(ownerSecurity) && run?.finished == false) {
                     finish("Besitzer-Hochschutz: Allgemeine Bedienung auf Nur lesen gestellt"); return
                 }
-                run?.tick(actionFrame, SystemClock.elapsedRealtime(), unlocked) { step, index ->
+                active?.tick(actionFrame, SystemClock.elapsedRealtime(), unlocked) { step, index ->
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
                     val currentRoot = rootInActiveWindow
-                    if (n == null || currentRoot?.windowId != frame.window || currentRoot.packageName?.toString() != selected) false
-                    else if (step.action == WorkflowAction.CLICK) n.performAction(AccessibilityNodeInfo.ACTION_CLICK).also { success ->
+                    if (visual != null && index == refs.size && step.selectsTab && currentRoot?.windowId == frame.window &&
+                        currentRoot.packageName?.toString() == selected) {
+                        testReport?.event("Tipp auf visuell erkanntes Ziel angefordert")
+                        val target = visual
+                        visualTab = null
+                        active.dispatchClick(step) {
+                            val path = android.graphics.Path().apply { moveTo(target.x.toFloat(), target.y.toFloat()) }
+                            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 80)
+                            dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(), null, null)
+                        }.also { noteFavorites(if (it) "CLICK_ACCEPTED" else "CLICK_REJECTED") }
+                    } else if (n == null || currentRoot?.windowId != frame.window || currentRoot.packageName?.toString() != selected) {
+                        noteFavorites("WINDOW_CHANGED_BEFORE_ACTION")
+                        false
+                    }
+                    else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
+                        if (step.selectsTab) testReport?.event("Android-Klick auf Favoriten angefordert")
+                        n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }.also { success ->
+                        if (step.selectsTab) noteFavorites(if (success) "CLICK_ACCEPTED" else "CLICK_REJECTED")
                         if (success && step.target.startsWith("Symbol: ")) { symbolIssuedStep = run?.index ?: -1; symbolMatch = null }
                     }
                     else n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.value)
                     })
                 }
-                run?.let { message = it.status; if (it.finished) { finish(it.status); return } }
+                run?.let {
+                    testReport?.event("Schritt ${it.index + 1} · ${it.status}")
+                    if (it.finished) { finish(it.status); return }
+                    val next = it.steps.getOrNull(it.index)?.target.orEmpty()
+                    val view = if (frame.app == WorkflowAppRoute.DEGIRO) DegiroGuide.screen(frame) else "gewählte App"
+                    message = "Ziel: " + it.steps.last().target + " · Ansicht: " + view +
+                        " · Schritt " + (it.index + 1) + "/" + it.steps.size + " · " + next + " · " + it.status
+                    if (it.countsFavorites) message = "Favoriten-Klickversuche: ${it.favoritesClickAttempts}\n" + message
+                    if (it.correction.isNotBlank()) {
+                        message += " · " + it.correction
+                    }
+                    if (frame.app == WorkflowAppRoute.DEGIRO) showProgress(message)
+
+                }
                 if (frame.app == selected && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Lesen und Bedienung gestoppt"); return }
             }
             handler.postDelayed(this, 500)
@@ -216,13 +394,24 @@ class WorkflowService : AccessibilityService() {
         if (!WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) {
             stop(); message = "Besitzer-Hochschutz: Nur lesen aktiviert"; return false
         }
-        if (!LocalWorkflow.allowedApp(app) || (LocalWorkflow.parse(goal, WorkflowOwnerSettings.load(this).maxSteps) == null && !WorkflowAiPolicy.safe(goal, 500))) { stop(); return false }
-        if (!begin(app, null, goal=goal, title=goal.take(60))) return false
+        val explicit = LocalWorkflow.parse(goal, WorkflowOwnerSettings.load(this).maxSteps)
+        val named = if (explicit == null) WorkflowLanguage.namedButton(goal) else null
+        if (!LocalWorkflow.allowedApp(app) || (named == null && explicit == null && !WorkflowAiPolicy.safe(goal, 500))) { stop(); return false }
+        val learned = if (named != null && !WorkflowNavigation.isTab(named)) WorkflowSymbols.plan(this,app,"Tippe auf $named") else null
+        val command = learned?.let(WorkflowAiPolicy::commands) ?: named?.let {
+            val tab = WorkflowNavigation.isTab(it)
+            WorkflowAiPolicy.commands(listOf(WorkflowStep(WorkflowAction.CLICK, it, selectsTab=tab, namedClick=!tab)))
+        } ?: goal
+        if (!begin(app, null, goal=command, title=goal.take(60), request=goal)) return false
         automatic = true; autoCloud = cloud && WorkflowSecuritySettings.permitsCloud(ownerSecurity)
         healthActive = true
-        WorkflowHealth.record(this,"STARTED","NONE",0,0)
         until = SystemClock.elapsedRealtime() + ownerLimits.sessionMs
-        autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime())
+        val plan = LocalWorkflow.parse(command, ownerLimits.maxSteps)
+        if (named != null || WorkflowRepair.applies(app, plan)) replaySteps = plan
+        resolveFavoritesTab = WorkflowRepair.applies(app, plan)
+        if (resolveFavoritesTab) testReport = FavoritesTestReport.start(this)
+        WorkflowHealth.record(this,"STARTED","NONE",0,0)
+        autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime(), plan?.singleOrNull())
         message = "Automatisch: öffne App und lese den Bildschirm"
         return true
     }
@@ -253,24 +442,32 @@ class WorkflowService : AccessibilityService() {
 
     internal fun awaitingReplayResult(request: String) = automatic && displayRequest == request
 
-    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = ""): Boolean {
+    internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = "", caseId: String? = null): Boolean {
         val text = WorkflowAiPolicy.commands(steps)
         if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false
         if (title.isNotBlank()) recipeTitle = title
+        repairId = caseId
+        if (caseId != null && resolveFavoritesTab) {
+            val now = SystemClock.elapsedRealtime()
+            until = now + WorkflowNavigation.TEST_DURATION_MS
+            autoObservation = WorkflowAutoObservation(app, now, steps.single(), WorkflowNavigation.TEST_DURATION_MS)
+        }
         replaySteps = steps; displayRequest = request.ifBlank { text }
         return true
     }
     private fun prepareAutomatic(frame: WorkflowFrame) {
         replaySteps?.let {
-            val steps = WorkflowReplay.prepare(it,frame)
+            val mustPressTab = resolveFavoritesTab || repairId != null
+            val steps = WorkflowReplay.prepare(it, frame, requireTabClick = mustPressTab)
             if (steps.isEmpty()) { finish("Ziel bereits erreicht · keine weitere Aktion nötig"); return }
             val approached = WorkflowApproach.prepare(steps, frame, WorkflowLibrary.verifiedRoutes(this, selected))
+                ?: steps.takeIf { resolveFavoritesTab || it.singleOrNull()?.namedClick == true }
             if (approached == null) {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits); healthSource = "LOCAL"
-            message = if (approached.size > steps.size) "Geprüften Weg zur Zielansicht ausführen · danach deinen Auftrag" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = mustPressTab || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
+            message = if (approached.size > steps.size) "Bob prüft den Navigationsweg und anschließend die Zielansicht" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
         WorkflowSymbols.plan(this, selected, recipeGoal)?.let {
@@ -280,8 +477,8 @@ class WorkflowService : AccessibilityService() {
         LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps)?.let { requested ->
             val approached = WorkflowApproach.prepare(requested, frame, WorkflowLibrary.verifiedRoutes(this, selected))
             if (approached != null && approached.size > requested.size) {
-                run = WorkflowRun(selected, approached, SystemClock.elapsedRealtime(), ownerLimits); healthSource = "LOCAL"
-                message = "Geprüften Weg zur Zielansicht ausführen · danach deinen Auftrag"
+                run = WorkflowRun(selected, approached, SystemClock.elapsedRealtime(), ownerLimits, requireTabClick=resolveFavoritesTab); healthSource = "LOCAL"
+                message = "Bob prüft den Navigationsweg und anschließend die Zielansicht"
                 return
             }
         }
@@ -322,6 +519,8 @@ class WorkflowService : AccessibilityService() {
         }.start()
     }
     private fun finish(reason: String) {
+        testReport?.close("Abschluss · ${WorkflowFailure.code(reason)} · ${run?.favoritesClickAttempts ?: 0} Tippversuche · ${run?.index ?: 0} Schritte bestätigt")
+        testReport = null
         val chain = observationChain
         observationChain = null
         val chainSuccess = chain != null && reason.startsWith("Erfolgreich:") && run?.let(WorkflowAiPolicy::verified) == true
@@ -333,18 +532,64 @@ class WorkflowService : AccessibilityService() {
             WorkflowDraftStore.save(this)
         }
         demonstration = null; demonstrationSeen = false
+        val favoritesReport = if (resolveFavoritesTab) favoritesObservations.toMap() else null
+        val localReport = favoritesReport?.entries?.joinToString("\n") { (code, count) ->
+            val label = when (code) {
+                "NO_WINDOW" -> "Kein aktives Fenster"
+                "OTHER_WINDOW" -> "Andere App im Vordergrund"
+                "TREE_CHANGED" -> "Ansicht beim Lesen verändert"
+                "TREE_DEPTH_LIMIT" -> "Ansicht zu tief verschachtelt"
+                "TREE_CHILD_LIMIT" -> "Zu viele direkte Unterelemente"
+                "TREE_NODE_LIMIT" -> "Zu viele Bildschirmelemente"
+                "PROTECTED_FRAME" -> "Geschützte Ansicht"
+                "EMPTY_FRAME" -> "Keine sichtbaren Elemente"
+                "LABEL_MISSING" -> "Favoriten-Beschriftung fehlt"
+                "LABEL_PASSIVE" -> "Favoriten sichtbar, ohne bedienbaren Knopf"
+                "AMBIGUOUS" -> "Mehrere bedienbare Favoriten-Knöpfe"
+                "OCR_TAB_FOUND" -> "Favoriten in der unteren Leiste per Texterkennung gefunden"
+                "OCR_TAB_MISSING" -> "Favoriten-Leiste im Bild nicht eindeutig"
+                "OCR_UNAVAILABLE" -> "Lokale Bildschirmaufnahme oder Texterkennung nicht verfügbar"
+                "TARGET_READY" -> "Eindeutiger Favoriten-Knopf sichtbar"
+                "WINDOW_CHANGED_BEFORE_ACTION" -> "Fenster vor Ausführung gewechselt oder Ziel veraltet"
+                "CLICK_ACCEPTED" -> "Android hat den Tipp angenommen"
+                "CLICK_REJECTED" -> "Android hat den Tipp abgelehnt"
+                else -> FavoritesTestReport.label(code)
+            }
+            "$label: $count"
+        }?.ifEmpty { "Keine Bildschirmprüfung erfasst" }.orEmpty()
         val notify = automatic && reason != "Neue Sitzung"
+        if (WorkflowRepair.applies(selected, replaySteps)) {
+            val completed = run
+            if (completed != null && WorkflowAiPolicy.verified(completed)) {
+                WorkflowRepair.confirmed(this, repairId, completed.confirmedTabClick)
+            } else if (reason != "Ziel bereits erreicht · keine weitere Aktion nötig") {
+                WorkflowRepair.failed(this, reason)
+                if (completed == null) {
+                    val stopped = WorkflowRun(selected, replaySteps!!, SystemClock.elapsedRealtime(), ownerLimits)
+                    stopped.stop(reason)
+                    WorkflowResultStore.record(this, stopped, reason, displayRequest, favoritesReport=localReport)
+                }
+            }
+        }
+        favoritesObservations.clear()
+        val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
+        learnedRoutes = null; clearProgress()
+        foregroundWait.reset(); suppressProgress = false
+        repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
+        refreshedIncompleteFrame = false
+        resolveFavoritesTab = false
+        visualTab = null; visualPending = false; visualRequestAt = -10000L
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
         run?.let {
             if (!recorded) {
                 recorded = true
-                WorkflowResultStore.record(this, it, reason, displayRequest)
+                WorkflowResultStore.record(this, it, reason, displayRequest, retryPlan, localReport)
                 if (WorkflowAiPolicy.verified(it)) it.steps.filter { step -> step.target.startsWith("Symbol: ") }.forEach { step -> WorkflowSymbols.verified(this, it.app, step.target) }
                 if (healthSource == "CACHE" && !WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it, recipeGoal)
-                if (rememberRun) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
+                if (rememberRun && (retryPlan == null || it.confirmedTabClick)) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
                     .getOrDefault(" · Speichern fehlgeschlagen")
             }
         }
@@ -353,7 +598,13 @@ class WorkflowService : AccessibilityService() {
             val current = run
             WorkflowHealth.record(this, if (current != null && WorkflowAiPolicy.verified(current)) "SUCCEEDED" else "STOPPED",
                 healthSource, current?.index ?: 0, current?.steps?.size ?: 0,
-                if (current != null && WorkflowAiPolicy.verified(current)) "NONE" else WorkflowFailure.code(reason))
+                if (current != null && WorkflowAiPolicy.verified(current)) "NONE" else WorkflowFailure.code(reason),
+                current?.takeIf { it.countsFavorites }?.favoritesClickAttempts ?: if (retryPlan?.any { it.selectsTab } == true) 0 else null,
+                favoritesReport)
+        }
+        if (favoritesReport != null) {
+            message += "\nFavoriten-Klickversuche: ${run?.favoritesClickAttempts ?: 0}"
+            message += "\nDiagnose: " + localReport
         }
         if (notify) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         serviceInfo?.let { serviceInfo = it.apply { packageNames = arrayOf(packageName); notificationTimeout = 150 } }
@@ -463,6 +714,51 @@ class WorkflowService : AccessibilityService() {
             }
         })
     }
+    @android.annotation.TargetApi(34)
+    private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect) {
+        val token = generation
+        val window = root.windowId
+        val local = android.graphics.Rect().also { root.getBoundsInWindow(it) }
+        val dx = bounds.left - local.left
+        val dy = bounds.top - local.top
+        visualPending = true
+        visualRequestAt = SystemClock.elapsedRealtime()
+        takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
+            override fun onFailure(errorCode: Int) {
+                if (generation == token) { visualPending = false; testReport?.event("Android-Bildaufnahme abgelehnt · Fehlercode $errorCode"); noteFavorites("OCR_UNAVAILABLE") }
+            }
+            override fun onSuccess(result: ScreenshotResult) {
+                val buffer = result.hardwareBuffer
+                val wrapped = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                val capturedAt = SystemClock.elapsedRealtime()
+                val h = wrapped?.height ?: 0
+                val crop = try {
+                    if (generation != token || wrapped == null) null else {
+                        val top = wrapped.height * 3 / 4
+                        Bitmap.createBitmap(wrapped, 0, top, wrapped.width, wrapped.height - top).let { strip ->
+                            try { strip.copy(Bitmap.Config.ARGB_8888, false) } finally { if (strip !== wrapped) strip.recycle() }
+                        }
+                    }
+                } finally { wrapped?.recycle(); buffer.close() }
+                if (crop == null) { if (generation == token) visualPending = false; return }
+                val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                val top = h - crop.height
+                reader.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { resultText ->
+                    if (generation != token || rootInActiveWindow?.windowId != window) return@addOnSuccessListener
+                    val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
+                        word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
+                    }
+                    val hit = WorkflowNavigation.visualTab(words, crop.width, h)
+                    if (hit != null && bounds.contains(dx + hit.x, dy + hit.y)) {
+                        visualTab = VisualTab(token,window,bounds,dx + hit.x,dy + hit.y,capturedAt)
+                        noteFavorites("OCR_TAB_FOUND")
+                    } else noteFavorites("OCR_TAB_MISSING")
+                }.addOnFailureListener { if (generation == token) noteFavorites("OCR_UNAVAILABLE") }
+                    .addOnCompleteListener { reader.close(); crop.recycle(); if (generation == token) visualPending = false }
+            }
+        })
+    }
+
     private fun captureScreen(token: Int, window: Int) {
         if (Build.VERSION.SDK_INT < 30) { message = "Direkte Screenshots benötigen Android 11; Bildauswahl verwenden"; return }
         val app = selected

@@ -16,7 +16,7 @@ def checked_frames(value):
         if isinstance(at,bool) or not isinstance(at,(float,int)) or not math.isfinite(at) or not 0<=at<=86400:raise ValueError('Ungültige Videoposition')
         if not isinstance(url,str) or not re.fullmatch(r'data:image/jpeg;base64,[A-Za-z0-9+/=]{100,140000}',url):raise ValueError('Ungültiges JPEG')
         raw=base64.b64decode(url.split(',')[1],validate=True)
-        with Image.open(io.BytesIO(raw)) as im:
+        with Image.open(io.BytesIO(raw), formats=('JPEG',)) as im:
             if im.format!='JPEG' or im.width*im.height>500000 or im.width<200 or im.height<100:raise ValueError('Ungültige Bildgröße')
             im.load();clean=io.BytesIO();im.convert('RGB').save(clean,'JPEG',quality=82)
         data='data:image/jpeg;base64,'+base64.b64encode(clean.getvalue()).decode()

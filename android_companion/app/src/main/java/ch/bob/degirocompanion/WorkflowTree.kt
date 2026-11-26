@@ -27,6 +27,13 @@ internal object WorkflowTree {
         }
         return Result(nodes)
     }
+    fun retryDelay(error: String, refreshed: Boolean, favoritesTest: Boolean): Long? = when {
+        error.isEmpty() -> null
+        !refreshed -> 350L
+        favoritesTest && error == "CHANGED" -> 1000L
+        else -> null
+    }
+
     fun explanation(error: String) = when(error) {
         "DEPTH_LIMIT" -> "Ansicht zu tief verschachtelt (mehr als $MAX_DEPTH Ebenen)"
         "CHILD_LIMIT" -> "Ansicht hat zu viele direkte Unterelemente (mehr als $MAX_CHILDREN)"

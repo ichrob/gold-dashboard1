@@ -8,6 +8,18 @@ class WorkflowNamedActionsTest {
     private val first = "Warte auf \"Suche\""
     private val second = "Schreibe \"Gold\" in \"Suchfeld\""
 
+    @Test fun localGoalRequests() {
+        assertTrue(WorkflowNamedActions.portfolioRequest("Prüfe mein Depot."))
+        assertTrue(WorkflowNamedActions.portfolioRequest("Zeige mir mein Portfolio"))
+        assertTrue(WorkflowNamedActions.matchesGoal("Morgenliste", "Öffne Favoriten", "Gehe zu Favoriten"))
+        assertFalse(WorkflowNamedActions.matchesGoal("Gold", "Suche Gold", "Suche Silber"))
+        assertFalse(WorkflowNamedActions.portfolioRequest("Öffne Orders und verkaufe"))
+        assertEquals(listOf("Gold suchen", "Favoriten prüfen"),
+            WorkflowNamedActions.planGoals("Plane Gold suchen, und dann Favoriten prüfen."))
+        assertEquals(emptyList<String>(), WorkflowNamedActions.planGoals("Plane zuerst dann"))
+        assertNull(WorkflowNamedActions.planGoals("Schreibe Plane Gold suchen"))
+    }
+
     @Test fun explicitOwnerCommands() {
         assertEquals("Morgenroutine", WorkflowNamedActions.insertionName("Füge diesen neuen Schritt in meine Morgenroutine ein"))
         assertNull(WorkflowNamedActions.insertionName("Tippe auf Morgenroutine"))
@@ -41,6 +53,34 @@ class WorkflowNamedActionsTest {
         val longer = List(13) { first }.joinToString("\n")
         assertNotNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,48))
         assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,12))
+    }
+
+    @Test fun wholeRoutinesCanBeComposedWithIndividualRecipes() {
+        val a = WorkflowRoutines.Stage("Suche", "a")
+        val b = WorkflowRoutines.Stage("Lesen", "b")
+        val c = WorkflowRoutines.Stage("Filter", "c")
+        val modules = listOf(
+            WorkflowNamedActions.Module("Morgenroutine", "", listOf(a,b)),
+            WorkflowNamedActions.Module("Filter", "", listOf(c)))
+        val current = mapOf("Suche" to "a", "Lesen" to "b", "Filter" to "c")
+        val goals = WorkflowNamedActions.planGoals("Kombiniere Morgenroutine, danach Filter")!!
+        assertEquals(listOf(a,b,c), WorkflowNamedActions.compose(goals,modules,current).stages)
+        assertEquals(goals, WorkflowNamedActions.sequenceGoals("Morgenroutine, danach Filter"))
+        assertTrue(WorkflowNamedActions.compose(goals,modules,current - "Lesen").stages.isEmpty())
+        assertTrue(WorkflowNamedActions.compose(goals,modules,current + ("Lesen" to "changed")).error.isNotBlank())
+        assertTrue(WorkflowNamedActions.compose(goals,modules + modules.first(),current).error.isNotBlank())
+        assertTrue(WorkflowNamedActions.compose(listOf("Morgenroutine","Unbekannt"),modules,current).stages.isEmpty())
+        assertTrue(WorkflowNamedActions.compose(List(7) { "Morgenroutine" },modules,current).error.isNotBlank())
+    }
+
+    @Test fun fusionUsesOriginalParserAndPreservesAllSteps() {
+        val parts = listOf(app to first, app to second)
+        val merged = WorkflowNamedActions.fuse(app,parts,12)!!
+        assertEquals(LocalWorkflow.parse(first)!! + LocalWorkflow.parse(second)!!,LocalWorkflow.parse(merged))
+        assertNull(WorkflowNamedActions.fuse(app,parts,1))
+        assertNull(WorkflowNamedActions.fuse(app,listOf(app to first,"com.other.reader" to second),12))
+        assertNull(WorkflowNamedActions.fuse(app,listOf(app to first,app to "Tippe auf \"Order\" -> \"Erfolg\""),12))
+        assertNull(WorkflowNamedActions.fuse(app,emptyList(),12))
     }
 
     @Test fun screenshotInsertionAtBeginningMiddleAndEnd() {

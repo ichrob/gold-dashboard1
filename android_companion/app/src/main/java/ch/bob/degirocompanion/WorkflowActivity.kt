@@ -84,6 +84,7 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Arbeitsabläufe") { showLibrary() })
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
+        button(root, "Favoriten-Testberichte") { FavoritesTestReport.show(this) }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
         button(root, "DEGIRO für manuelle Order öffnen") {
             ownerOverride()
@@ -291,11 +292,14 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                     .showSoftInput(goal, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
+                "Depot und Orders" -> openPortfolio()
+                "Produktdaten prüfen" -> showProductEvidence()
+                "Gemeinsamer Prüfauftrag" -> showProductEvidence(WorkflowReviewGoals.Goal.COMBINED_REVIEW)
                 "Arbeitsabläufe" -> showLibrary()
                 "Arbeitsgedächtnis" -> {
                     val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
@@ -380,18 +384,35 @@ class WorkflowActivity : Activity() {
         entries.takeLast(10).forEach { entry ->
             val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16,16,16,24) }
             card.addView(TextView(this).apply { text = "Du · ${entry.optString("request",entry.optString("commands"))}"; textSize = 17f; setTextIsSelectable(true) })
-            card.addView(TextView(this).apply {
-                text = "Bob · " + WorkflowResultStore.summary(entry); textSize = 16f; setPadding(0,12,0,8)
-                setOnClickListener { AlertDialog.Builder(this@WorkflowActivity).setTitle("Auftragsergebnis").setMessage(WorkflowResultStore.detail(entry)).setPositiveButton("Schließen",null).show() }
-            })
+            val resultView = TextView(this).apply {
+                text = (if (entry === entries.last()) "Letzter Versuch · " else "Bob · ") + WorkflowResultStore.summary(entry); textSize = 16f; setPadding(0,12,0,8)
+                fun details() = AlertDialog.Builder(this@WorkflowActivity).setTitle("Auftragsergebnis").setMessage(WorkflowResultStore.detail(entry)).setPositiveButton("Schließen",null).show()
+                setOnClickListener { details() }
+                setOnLongClickListener { details(); true }
+            }
+            card.addView(resultView)
             val row = LinearLayout(this); card.addView(row)
             fun action(title: String, block: () -> Unit) = Button(this).also { it.text = title; it.isAllCaps = false; it.setOnClickListener { block() }; row.addView(it,LinearLayout.LayoutParams(0,-2,1f)) }
-            action("Wiederholen") {
+            val retryCommands = entry.optString("retryCommands",entry.optString("commands"))
+            val failedPlan = LocalWorkflow.parse(retryCommands, WorkflowOwnerSettings.load(this).maxSteps)
+            val safeTest = failedPlan?.singleOrNull()?.let {
+                it.action == WorkflowAction.WAIT || (it.selectsTab && WorkflowNavigation.isTab(it.target))
+            } == true
+            val repairable = !entry.optBoolean("success") && WorkflowRepair.applies(selectedApp, failedPlan)
+            val retry = action(if (repairable) "Favoriten testen · 10 Min." else if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
                 if (entry.optString("app") == selectedApp) {
-                    commands.setText(entry.optString("commands")); clearAttachment(); revisionBase = null
-                    launch(false,false,entry.optString("request",entry.optString("commands")),true)
+                    if (repairable && WorkflowRepair.report(this)?.optString("state") != "OPEN")
+                        WorkflowRepair.failed(this, entry.optString("reason"), entry.optInt("version", 0))
+                    val caseId = if (repairable) WorkflowRepair.report(this)?.optString("id") else null
+                    commands.setText(retryCommands); clearAttachment(); revisionBase = null
+                    launch(false,false,entry.optString("request",entry.optString("commands")),true, repairId = caseId)
                 }
-            }.isEnabled = entry.optBoolean("success")
+            }
+            retry.isEnabled = entry.optBoolean("success") || safeTest
+            if (repairable && retry.isEnabled) {
+                resultView.append("\nUnter „Favoriten testen“ kann der Test erneut gestartet werden.")
+                // Result text opens the report. The separate retry button starts a test.
+            }
             action("Ändern") {
                 if (entry.optString("app") == selectedApp) {
                     clearAttachment(); revisionBase = LocalWorkflow.parse(entry.optString("commands"), WorkflowOwnerSettings.load(this).maxSteps)
@@ -515,7 +536,7 @@ class WorkflowActivity : Activity() {
         }
         if (!LocalWorkflow.allowedApp(selectedApp)) { status.text = "Bitte zuerst eine App auswählen"; return }
         val task = goal.text.toString().trim()
-        if (LocalWorkflow.parse(task, WorkflowOwnerSettings.load(this).maxSteps) == null && !WorkflowAiPolicy.safe(task, 500)) { status.text = "Bitte einen kurzen Auftrag ohne private Daten eingeben"; return }
+        if (WorkflowLanguage.namedButton(task) == null && LocalWorkflow.parse(task, WorkflowOwnerSettings.load(this).maxSteps) == null && !WorkflowAiPolicy.safe(task, 500)) { status.text = "Bitte einen kurzen Auftrag ohne private Daten eingeben"; return }
         val service = WorkflowService.instance ?: run { status.text = "Einmalig die Auftrags-Bedienungshilfe über Einrichtung aktivieren"; return }
         val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { status.text = "App nicht mehr installiert oder nicht startbar"; return }
         stopProductReader()
@@ -597,6 +618,115 @@ class WorkflowActivity : Activity() {
                         }.setNegativeButton("Abbrechen", null).show()
                 }
             }.setNegativeButton("Abbrechen", null).show()
+    }
+
+    private fun showProductEvidence(reviewGoal: WorkflowReviewGoals.Goal = WorkflowReviewGoals.Goal.PRODUCT_QUALITY) {
+        val report = MorningReadRun.workflowEvidence(this)
+        val message = report?.let(WorkflowProductEvidence::text)
+            ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
+        val combined = reviewGoal == WorkflowReviewGoals.Goal.COMBINED_REVIEW
+        val assessment = WorkflowReviewGoals.assess(reviewGoal, report, MorningReadRun.running)
+        val plan = WorkflowReviewGoals.describe(assessment)
+        val reportText = if (combined) {
+            "Arbeitsfortschritt (noch kein Gesamtergebnis):\n$plan\n\nLokaler Produktstand:\n$message"
+        } else message
+        val dialog = AlertDialog.Builder(this).setTitle(if (combined) "Bob · Gemeinsamer Prüfauftrag" else "Produktleser → Datenprüfung → Ergebnis")
+            .setMessage(reportText).setPositiveButton("Schließen", null)
+        if (report?.readyForFurtherReview == true && assessment.next != WorkflowReviewGoals.Next.WAIT_FOR_READER) {
+            dialog.setNeutralButton(if (combined) "Prüfbericht öffnen" else "Mit Depot abgleichen") { _, _ ->
+                val current = MorningReadRun.workflowEvidence(this)
+                if (MorningReadRun.running || current == null || !current.readyForFurtherReview || current.source != report.source) {
+                    status.text = "Produktstand verändert · bitte erneut prüfen"
+                } else {
+                    val at = current.source.listAt.toEpochMilli()
+                    val ids = current.source.ids.joinToString(",")
+                    val uri = Uri.parse("https://bob-private-scanner.onrender.com/#bob-product-depot=$at:$ids")
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        status.text = "Kein Browser für den Depotabgleich verfügbar"
+                    }
+                }
+            }
+        }
+        if (assessment.next == WorkflowReviewGoals.Next.WAIT_FOR_READER) {
+            dialog.setNeutralButton("Stand erneut prüfen") { _, _ -> showProductEvidence(reviewGoal) }
+        } else if (combined && assessment.next == WorkflowReviewGoals.Next.CHECK_READER) {
+            dialog.setNeutralButton("Produktlesestand prüfen") { _, _ ->
+                if (MorningReadRun.running) showProductEvidence(reviewGoal)
+                else {
+                    try {
+                        startActivity(Intent(this, ProductReadActivity::class.java))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        status.text = "Produktleser konnte nicht geöffnet werden."
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun openPortfolio() {
+        val uri = Uri.parse("https://bob-private-scanner.onrender.com/#bob-depot-orders")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: android.content.ActivityNotFoundException) {
+            status.text = "Kein Browser für die private Bob-Depotansicht verfügbar"
+        }
+    }
+
+    private fun planLocalRoutine(text: String): Boolean {
+        val explicit = WorkflowNamedActions.planGoals(text)
+        val goals = explicit ?: WorkflowNamedActions.sequenceGoals(text)
+        if (explicit == null && goals.size < 2) return false
+        val records = saved.all.keys.mapNotNull { key -> savedRecord(key)?.let { key to it } }
+        val fingerprints = records.associate { (key, record) ->
+            key to WorkflowCenterPolicy.fingerprint(record.getString("app"), record.getString("commands"))
+        }
+        val modules = records.map { (key, record) ->
+            WorkflowNamedActions.Module(key, record.optString("goal"),
+                listOf(WorkflowRoutines.Stage(key, fingerprints.getValue(key))))
+        } + WorkflowRoutines.keys(this).map { key ->
+            WorkflowNamedActions.Module(key, "", WorkflowRoutines.load(this, key).orEmpty())
+        }
+        // Implicit chains are routed here only if at least one local module is recognized.
+        if (explicit == null && goals.none { part -> modules.any {
+                WorkflowNamedActions.matchesGoal(it.name, it.goal, part) } }) return false
+        val composition = WorkflowNamedActions.compose(goals, modules, fingerprints)
+        if (composition.error.isNotBlank()) { status.text = composition.error; return true }
+        val stages = composition.stages.toMutableList()
+        val fused = fusedPlan(stages)
+        val dialog = AlertDialog.Builder(this).setTitle("Zusammengesetzter Arbeitsplan")
+            .setMessage(stages.mapIndexed { index, stage -> "${index + 1}. ${stage.key}" }.joinToString("\n") +
+                if (fused != null) "\n\nGleiche App: zusammenhängender Test möglich. Der neue Weg gilt erst nach bestätigtem Ergebnis als geprüft."
+                else "\n\nAbschnitte bleiben getrennt; bestehende Freigaben und Ergebnisprüfungen gelten.")
+            .setPositiveButton(if (fused != null) "Gemeinsam testen" else "Plan starten") { _, _ ->
+                if (fused == null) startRoutine("Arbeitsplan", stages)
+                else {
+                    val fresh = fusedPlan(stages)
+                    if (fresh == null || fresh != fused) { status.text = "Ablauf geändert · Plan neu erstellen"; return@setPositiveButton }
+                    ownerOverride()
+                    selectedApp = fresh.first
+                    clearAttachment(); revisionBase = null; updateAppLabel(); updateCloud()
+                    commands.setText(fresh.second); name.setText(""); goal.setText(text)
+                    launch(false, false, text, true)
+                }
+            }.setNegativeButton("Zurück", null)
+        if (stages.size >= 2) dialog.setNeutralButton("Als Routine speichern") { _, _ -> buildRoutine(stages) }
+        dialog.show()
+        return true
+    }
+
+    private fun fusedPlan(stages: List<WorkflowRoutines.Stage>): Pair<String, String>? {
+        val parts = stages.map { stage ->
+            val record = savedRecord(stage.key) ?: return null
+            val app = record.getString("app"); val raw = record.getString("commands")
+            if (WorkflowCenterPolicy.fingerprint(app, raw) != stage.fingerprint) return null
+            app to raw
+        }
+        val app = parts.firstOrNull()?.first ?: return null
+        val commands = WorkflowNamedActions.fuse(app, parts, WorkflowOwnerSettings.load(this).maxSteps) ?: return null
+        return app to commands
     }
 
     private fun handleLibraryRequest(text: String): Boolean {
@@ -864,7 +994,7 @@ class WorkflowActivity : Activity() {
         }
         if (resolved.size != stages.size) { status.text = "Routine geändert · bitte neu zusammenstellen"; return }
         ownerOverride()
-        if (resolved.all { WorkflowCenterPolicy.automaticStage(it.app,it.steps) } &&
+        if (resolved.size >= 2 && resolved.all { WorkflowCenterPolicy.automaticStage(it.app,it.steps) } &&
             resolved.sumOf { it.steps.size } <= WorkflowOwnerSettings.load(this).maxSteps) {
             val service = WorkflowService.instance
             status.text = if (service != null && service.beginObservationRoutine(resolved))
@@ -936,18 +1066,44 @@ class WorkflowActivity : Activity() {
             val code = e.optString("reason")
             "Letzter technischer Status: " + e.optString("state") + " · $code\n" + WorkflowCenterPolicy.suggestion(code)
         } ?: "Noch keine technische Diagnose"
-        val overview = "$headline\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
+        val repair = WorkflowRepair.report(this)?.let {
+            val first = it.optInt("firstVersion").takeIf { v -> v > 0 }?.toString() ?: "unbekannt"
+            val result = if (it.optString("state") == "DEVICE_CONFIRMED") "Bobs Klick am Gerät bestätigt" else "Geräteprüfung offen"
+            "\nFavoriten: ${it.optString("firstReason")} (Version $first) → $result · ${it.optString("lastReason")} (Version ${it.optInt("lastVersion")})"
+        }.orEmpty()
+        val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview).setPositiveButton("OK",null).show(); return
         }
-        AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
+        val dialog = AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
             .setItems((listOf(overview) + failures.map { appName(it.optString("app")) + " · " + WorkflowFailure.code(it.optString("reason")) }).toTypedArray()) { _, i ->
                 if (i == 0) return@setItems
                 val e = failures[i-1]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
                     .setMessage(WorkflowResultStore.detail(e) + "\n\n" + WorkflowCenterPolicy.suggestion(WorkflowFailure.code(e.optString("reason"))))
-                    .setPositiveButton("Schließen",null).show()
-            }.setNegativeButton("Zurück",null).show()
+                    .setPositiveButton("Korrektur vormachen") { _, _ ->
+                        val app = e.optString("app")
+                        if (WorkflowAppRoute.selectable(app)) {
+                            ownerOverride()
+                            clearAttachment()
+                            selectedApp = app
+                            revisionBase = null
+                            updateAppLabel()
+                            renderHistory()
+                            updateCloud()
+                            startDemonstration()
+                        }
+                    }.setNegativeButton("Schließen",null).show()
+            }.setNegativeButton("Zurück",null)
+        if (WorkflowRepair.image(this).isFile) dialog.setNeutralButton("Letztes Favoriten-Lernbild") { _, _ ->
+            val preview = android.widget.ImageView(this).apply {
+                adjustViewBounds = true
+                setImageBitmap(android.graphics.BitmapFactory.decodeFile(WorkflowRepair.image(context).path))
+            }
+            AlertDialog.Builder(this).setTitle("Letztes Favoriten-Lernbild").setView(preview)
+                .setPositiveButton("Schließen",null).show()
+        }
+        dialog.show()
     }
 
     private fun chooseSaved(delete: Boolean) {
@@ -969,7 +1125,7 @@ class WorkflowActivity : Activity() {
         commands.setText(data.getString("commands")); goal.setText(data.optString("goal")); name.setText(key); status.text = "Geladen · noch nicht gestartet"; showPanel("Gespeicherten Ablauf prüfen",detailsPanel)
         true
     }.getOrElse { status.text = "Gespeicherter Auftrag ungültig; keine Ausführung"; false }
-    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false) {
+    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false, repairId: String? = null) {
         panelDialog?.dismiss()
         ownerOverride(preserveRoutine)
         if (!observe && PhoneTaskPlanParser.isStop(commands.text.toString())) { refresh(); return }
@@ -979,13 +1135,27 @@ class WorkflowActivity : Activity() {
         val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { status.text = "App nicht startbar"; return }
         stopProductReader()
         val app = selectedApp; val title = name.text.toString()
-        beginAfterDegiroLogin(intent) {
-            if (plan != null) service.beginReplay(app,plan,displayRequest,title)
+        if (WorkflowRepair.applies(app, plan) && attachmentBitmap != null) {
+            if (!WorkflowRepair.rememberImage(this, attachmentBitmap!!)) {
+                status.text = "Lernbild konnte nicht lokal gespeichert werden."
+                return
+            }
+        }
+        beginAfterDegiroLogin(intent, onFailure = { reason ->
+            if (plan != null) {
+                val stopped = WorkflowRun(app, plan, android.os.SystemClock.elapsedRealtime())
+                stopped.stop(reason)
+                if (WorkflowRepair.applies(app, plan)) WorkflowRepair.failed(this, reason)
+                WorkflowResultStore.record(this, stopped, reason, displayRequest)
+                renderHistory()
+            }
+        }) {
+            if (plan != null) service.beginReplay(app,plan,displayRequest,title,repairId)
             else service.begin(app, plan, screenshot, plan?.let { WorkflowAiPolicy.commands(it) }.orEmpty(), title, displayRequest)
         }
     }
     /** Generic text, screenshot and replay tasks share the same local login prerequisite. */
-    private fun beginAfterDegiroLogin(intent: Intent, begin: () -> Boolean) {
+    private fun beginAfterDegiroLogin(intent: Intent, onFailure: ((String) -> Unit)? = null, begin: () -> Boolean) {
         fun continueTask(openApp: Boolean) {
             if (isDestroyed) return
             if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; return }
@@ -1006,7 +1176,7 @@ class WorkflowActivity : Activity() {
             check(PhoneDiagnostics.keypadTestVerified(this)) { "Lokale PIN-Einrichtung: Tastaturtest unter Einrichtung abschließen." }
             check(LocalPinVault.available(this)) { "Handy entsperren, damit die gespeicherte DEGIRO-PIN lokal verwendet werden kann." }
             secret = LocalPinVault.load(this)
-            WorkflowLoginHandoff.arm(android.os.SystemClock.elapsedRealtime()) { continueTask(false) }
+            WorkflowLoginHandoff.arm(android.os.SystemClock.elapsedRealtime(), onFailure) { continueTask(false) }
             PinReadinessProbe.startLocalLogin(secret)
             WorkflowService.message = "DEGIRO-Anmeldung prüfen · danach Auftrag automatisch fortsetzen"
             status.text = WorkflowService.message
@@ -1016,6 +1186,7 @@ class WorkflowActivity : Activity() {
             if (PinReadinessProbe.running) PinReadinessProbe.stop("Start der lokalen Anmeldung abgebrochen.")
             WorkflowService.message = "DEGIRO-Anmeldung konnte nicht gestartet werden. Lesedienst, lokale PIN und Tastaturtest unter Einrichtung prüfen."
             status.text = WorkflowService.message
+            onFailure?.invoke(WorkflowService.message)
         } finally { secret?.fill(0) }
     }
     private fun aiStatus(code: String): String = when (code) {
@@ -1447,13 +1618,27 @@ class WorkflowActivity : Activity() {
     }
     private fun sendMessage() {
         val text = goal.text.toString().trim()
+        // A report is observation only; do not cancel an active reader to show it.
+        if (attachmentUri == null) {
+            val reviewGoal = WorkflowReviewGoals.resolve(text)
+            if (reviewGoal != null) {
+                showProductEvidence(reviewGoal)
+                return
+            }
+        }
         val editing = revisionBase; revisionBase = null
         panelDialog?.dismiss()
         ownerOverride()
         if (PhoneTaskPlanParser.isStop(text)) { refresh(); return }
         if (text.isBlank()) { status.text = "Was soll Bob mit dem Screenshot tun? Bitte einen Auftrag eingeben."; return }
         if (attachmentUri != null) { prepareScreenshotInstruction(text); return }
-        if (handleLibraryRequest(text)) return
+        if (WorkflowNamedActions.portfolioRequest(text) || LocalWorkflow.normalize(text).trimEnd('?', '.') in setOf("was hat sich seit meiner letzten prüfung geändert", "was hat sich in meinem depot geändert")) { openPortfolio(); return }
+        if (planLocalRoutine(text) || handleLibraryRequest(text)) return
+        val productCheck = WorkflowAppRoute.capability(text)
+        if (productCheck?.title == "Zehn Goldprodukte prüfen") {
+            startActivity(Intent(this, ProductReadActivity::class.java).putExtra(ProductReadActivity.EXTRA_CAPABILITY, productCheck.title))
+            return
+        }
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             DegiroGoal.productIsin(text)?.let { isin ->
                 startActivity(Intent(this, ProductReadActivity::class.java)

@@ -51,6 +51,18 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request.isForMainFrame() && request.hasGesture() && NavigationPolicy.internal(view.getUrl())
+                        && "bobhandy://open-degiro".equals(request.getUrl().toString())) {
+                    android.content.Intent launch = getPackageManager().getLaunchIntentForPackage("nl.degiro.trader");
+                    try {
+                        if (launch == null) throw new android.content.ActivityNotFoundException();
+                        startActivity(launch);
+                    } catch (android.content.ActivityNotFoundException e) {
+                        message.setText("DEGIRO-App auf diesem Gerät nicht startbar.");
+                        message.setVisibility(View.VISIBLE);
+                    }
+                    return true;
+                }
                 if (NavigationPolicy.internal(request.getUrl().toString())) return false;
                 message.setText("Dieser Link gehört nicht zur Bob Zentrale und wurde nicht geöffnet.");
                 message.setVisibility(View.VISIBLE); return true;

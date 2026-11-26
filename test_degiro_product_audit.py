@@ -119,9 +119,68 @@ class ProductAuditTests(unittest.TestCase):
         self.assertFalse(byisin[active]['handsetObservation']['terminalAtAudit'])
         self.assertNotIn('handsetObservation',byisin[factor])
         self.assertEqual(report['handsetReadCount'],3)
+        self.assertEqual(report['handsetReconciliation']['eligible'],1)
+        self.assertEqual(report['handsetReconciliation']['readerComplete'],0)
+        self.assertEqual(report['handsetReconciliation']['readerPartialOrFailed'],1)
+        self.assertEqual(report['handsetReconciliation']['independentOpen'],1)
+        self.assertEqual(byisin[active]['handsetReconciliation']['visibleButUnverified'],['quote'])
+        self.assertNotIn('handsetReconciliation',byisin[factor])
+        self.assertNotIn('handsetReconciliation',ended)
         # No persistent source record may be silently mutated by this read.
         self.assertNotIn('handsetObservation',original_terminal)
         self.assertEqual(original_terminal['missing'],['terminated','venue'])
+
+    def test_future_reconciliation_separates_scope_from_field_gaps(self):
+        item = dict(isin=ISIN, missing=['future','underlying','quote','quote-time'],
+                    fieldRecovery=dict(isin=ISIN, observations=dict(underlying=dict(
+                        value='Gold Future 12/2026 (COMEX) USD',conditionVerified=True))),
+                    handsetObservation=dict(fields={'Geld':'12,34','Brief':'12,35','Währung':'EUR'},
+                       latestReadReceipt=dict(code='COMPLETE',hasObservation=True)))
+        out = audit.handset_reconciliation(item)
+        self.assertEqual(out['readerState'],'complete')
+        self.assertEqual(out['analysisScope'],'future-research-only')
+        self.assertEqual(out['scopeExclusions'],['future','underlying'])
+        self.assertEqual(out['openFieldEvidence'],['quote','quote-time'])
+        self.assertEqual(out['observedUnderlying'],'Gold Future 12/2026 (COMEX) USD')
+        self.assertEqual(out['independentEvidenceMissing'],item['missing'])
+        self.assertFalse(out['tradeApproved'])
+        self.assertFalse(out['sourceTimeConfirmed'])
+        item['fieldRecovery']['isin']='WRONG'
+        self.assertIsNone(audit.handset_reconciliation(item)['observedUnderlying'])
+
+    def test_nested_sg_stage_survives_portal_metadata(self):
+        q = provider()
+        q.update(source='comdirect Informer',found=False,
+                 issuerResearch=dict(source='Société Générale · Direktimport',
+                    quoteFailureCode='SG_SOURCE_UNAVAILABLE',lastSourceFailureStage='properties'))
+        out = audit.examine(feed()['products'][0],q,NOW)
+        self.assertEqual(out['sourceStatusEvidence']['sgLastFailureStage'],'properties')
+        q['issuerResearch']['lastSourceFailureStage']='unrecognised'
+        self.assertIsNone(audit.examine(feed()['products'][0],q,NOW)['sourceStatusEvidence']['sgLastFailureStage'])
+
+    def test_handset_reconciliation_does_not_promote_screen_fields(self):
+        from copy import deepcopy
+        item = {'state':'incomplete',
+                'missing':['quote','quote-time','leverage','leverage-time','ko','ko-time','identity'],
+                'handsetObservation':{
+                    'fields':{'Geld':'1,00','Brief':'1,01','Währung':'EUR',
+                              'Hebel':'12','KO-Schwelle':'4000','Anzeigezeit':'13/10/2026 09:05'},
+                    'latestReadReceipt':{'code':'COMPLETE','hasObservation':True},
+                    'sourceTime':None}}
+        original=deepcopy(item)
+        result=audit.handset_reconciliation(item)
+        self.assertEqual(result['readerState'],'complete')
+        self.assertEqual(result['visibleButUnverified'],['quote','leverage','ko'])
+        self.assertEqual(result['independentEvidenceMissing'],item['missing'])
+        self.assertTrue(result['displayedTimePresent'])
+        self.assertFalse(result['sourceTimeConfirmed'])
+        self.assertFalse(result['tradeApproved'])
+        self.assertEqual(item,original)
+        item['handsetObservation']['latestReadReceipt']={'code':'READ_TIMEOUT','hasObservation':False}
+        result=audit.handset_reconciliation(item)
+        self.assertEqual(result['readerState'],'partial-or-failed')
+        self.assertEqual(result['visibleButUnverified'],['quote','leverage','ko'])
+        self.assertEqual(audit.handset_reconciliation({'missing':[]})['readerState'],'not-observed')
 
     def test_optional_handset_timeout_leaves_price_study_transaction_usable(self):
         from contextlib import contextmanager

@@ -59,17 +59,18 @@ internal object WorkflowAuto {
 }
 
 /** Stable-screen detector, bounded even when frames never settle. */
-internal class WorkflowAutoObservation(val app: String, val started: Long) {
+internal class WorkflowAutoObservation(val app: String, val started: Long, private val tab: WorkflowStep? = null, private val timeoutMs: Long = 20_000L) {
     var seen = false; private set
     var done = false; private set
     var reason = ""; private set
     private var previous: WorkflowFrame? = null
     private var since = started
+    fun interruptStability() { previous = null }
     fun stop(why: String) { done = true; reason = why }
     fun next(frame: WorkflowFrame?, now: Long, unlocked: Boolean): WorkflowFrame? {
         if (done) return null
         if (!unlocked) { stop("Bildschirm gesperrt"); return null }
-        if (now - started > 20_000) { stop("Kein stabiler, lesbarer Bildschirm erkannt"); return null }
+        if (now - started > timeoutMs) { stop("Kein stabiler, lesbarer Bildschirm erkannt"); return null }
         if (frame == null) return null
         if (frame.app != app) {
             if (seen) stop("Andere App im Vordergrund")
@@ -77,10 +78,33 @@ internal class WorkflowAutoObservation(val app: String, val started: Long) {
         }
         seen = true
         if (LocalWorkflow.protected(frame)) { stop("Geschützte Ansicht"); return null }
-        if (frame.nodes.isEmpty()) return null
-        if (previous != frame) { previous = frame; since = now; return null }
+        if (frame.nodes.isEmpty()) { previous = null; return null }
+        // A live quote may change on every poll while the requested navigation control stays put.
+        // Compare its identity in the same window, then return the complete current frame for execution.
+        val target = tab?.takeIf { it.namedClick || (frame.app == WorkflowAppRoute.DEGIRO && it.selectsTab &&
+            it.action == WorkflowAction.CLICK && WorkflowNavigation.isTab(it.target)) }
+        val index = target?.let { LocalWorkflow.target(it, frame) ?: WorkflowApproach.menuStep(it, frame)?.let { menu -> LocalWorkflow.target(menu, frame) } }
+        val observed = when {
+            index != null -> frame.copy(nodes = listOf(frame.nodes[index]))
+            target?.selectsTab == true -> frame.copy(nodes = emptyList())
+            else -> frame
+        }
+        if (previous != observed) { previous = observed; since = now; return null }
         if (now - since < 1_000) return null
         done = true
         return frame
     }
+}
+
+/** Pause on a transient Android window without reading its contents or dispatching an action. */
+internal class WorkflowForegroundWait {
+    private var since: Long? = null
+    private var captureOnly = true
+    fun expired(now: Long, favoritesCapture: Boolean = false): Boolean {
+        captureOnly = captureOnly && favoritesCapture
+        val start = since ?: now.also { since = it }
+        return now - start >= (if (captureOnly) 12_000L else 2500L)
+    }
+    fun captureDuration(now: Long): Long = if (captureOnly) since?.let { now - it } ?: 0L else 0L
+    fun reset() { since = null; captureOnly = true }
 }

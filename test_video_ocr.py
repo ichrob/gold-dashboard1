@@ -15,6 +15,24 @@ class OcrTests(unittest.TestCase):
         with patch.object(o.subprocess,'run',side_effect=o.subprocess.TimeoutExpired('ocr',35)) as run:
             r=o.run([]);self.assertEqual(r['status'],'error');self.assertEqual(run.call_count,1)
             self.assertNotIn('GEMINI_API_KEY',run.call_args.kwargs['env']);self.assertEqual(run.call_args.kwargs['timeout'],35)
+    def test_video_ocr_explicitly_selects_jpeg_decoder(self):
+        try:
+            from PIL import Image
+            import cv2  # noqa: F401
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest('OCR image dependencies not installed')
+        image=Image.new('RGB',(400,200),'white')
+        buffer=io.BytesIO();image.save(buffer,'JPEG');image.close()
+        frame=dict(at=30,dataUrl='data:image/jpeg;base64,'+
+                   base64.b64encode(buffer.getvalue()).decode())
+        engine=lambda *args,**kwargs:([],None)
+        with patch.object(o,'offline_engine',return_value=engine), \
+             patch.object(Image,'open',wraps=Image.open) as opened:
+            result=o.recognize([frame])
+        self.assertEqual(result['status'],'complete')
+        self.assertEqual(opened.call_args.kwargs['formats'],('JPEG',))
+
     def test_real_offline_image(self):
         from importlib.util import find_spec
         if find_spec('rapidocr_onnxruntime') is None:

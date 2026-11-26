@@ -464,6 +464,12 @@ def project(storage):
         drive_quota_available=result["archive"]["driveQuotaAvailableAtArchive"],
         now=storage.get("observedAt"),
     )
+    outlook = worker.get("driveForecast")
+    if isinstance(outlook, dict):
+        result["earlyWarning"]["driveForecastState"] = _choice(outlook.get("state"), frozenset((
+            "unavailable", "insufficient", "stale", "below-upload-headroom",
+            "no-net-growth", "reserve-approaching", "observed")), "unavailable")
+        result["earlyWarning"]["driveDaysToGuard"] = _number(outlook.get("daysToGuard"), integer=True)
     preview = storage.get("decisionProductsPreview")
     preview = preview if isinstance(preview, dict) else {}
     result["referencePreview"] = {
@@ -538,6 +544,19 @@ def project(storage):
         "deletionAuthorized": False,
         "physicalBytesFreed": None
     }
+    knowledge = storage.get("knowledgeSummaries")
+    if isinstance(knowledge, dict) and isinstance(knowledge.get("decisionWeeklyComparison"), dict):
+        from storage_decision_weekly import project as weekly_decisions
+        result["decisionWeeklyComparison"] = weekly_decisions(knowledge["decisionWeeklyComparison"])
+    knowledge = knowledge.get("areas") if isinstance(knowledge, dict) else None
+    decisions = knowledge.get("decisions") if isinstance(knowledge, dict) else None
+    if isinstance(decisions, dict) and isinstance(decisions.get("decisionOutcomeSample"), dict):
+        from storage_decision_learning import project as decision_learning
+        result["decisionOutcomeSample"] = decision_learning(decisions["decisionOutcomeSample"])
+    quality_knowledge = knowledge.get("quality") if isinstance(knowledge, dict) else None
+    if isinstance(quality_knowledge, dict) and isinstance(quality_knowledge.get("historicalQualityRecheck"), dict):
+        from storage_quality_recheck import project as quality_recheck
+        result["historicalQualityRecheck"] = quality_recheck(quality_knowledge["historicalQualityRecheck"])
     # Compact gross-model-only paper evaluation state. Never equate signs
     # of model arithmetic to actual realised DEGIRO returns or safe deletion.
     paper_eval = storage.get("paperDailyEvaluations")
@@ -567,6 +586,13 @@ def project(storage):
         "deletionAuthorized": False,
         "physicalBytesFreed": None
     }
+    if type(quality_eval.get("dailyLabels")) is dict:
+        from storage_quality_evaluation import project_daily_labels
+        result["qualityEvaluations"]["dailyLabels"] = project_daily_labels(
+            quality_eval["dailyLabels"])
+    if type(quality_eval.get("historicalReview")) is dict:
+        from storage_quality_history_replay import project as quality_history
+        result["qualityEvaluations"]["historicalReview"] = quality_history(quality_eval["historicalReview"])
     # Forward-only improvement labels are not verified strategy learning.
     improvement_eval = storage.get("improvementEvaluations")
     improvement_eval = improvement_eval if type(improvement_eval) is dict else {}

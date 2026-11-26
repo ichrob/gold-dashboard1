@@ -48,6 +48,32 @@ class QualityFoldTests(unittest.TestCase):
                              self.limit)
         self.assertEqual(quality.fold([],self.limit),{})
 
+    def test_daily_label_summary_preserves_unknowns_and_scope(self):
+        result=quality.summarize_daily_labels([
+            ("2026-11-01","dmi",3,{"matched":1,"mismatch":1,"unavailable":1}),
+            ("2026-11-02","dmi",2,{"archived-original-not-inline":2}),
+            ("2026-11-01","trade",1,{"individual-metrics-no-overall-status":1}),
+        ],"2026-11-01","2026-11-08")
+        dmi=result["families"]["dmi"]
+        self.assertEqual(dmi["records"],5)
+        self.assertEqual(dmi["observedDays"],2)
+        self.assertEqual(dmi["counts"]["matched"],1)
+        self.assertEqual(dmi["counts"]["archived-original-not-inline"],2)
+        self.assertFalse(result["metricPassVerified"])
+        self.assertEqual(quality.project_daily_labels(result),result)
+        result["deletionAuthorized"]=True
+        self.assertFalse(quality.project_daily_labels(result)["deletionAuthorized"])
+        result["families"]["dmi"]["counts"]["matched"]=4
+        self.assertEqual(quality.project_daily_labels(result)["status"],"not-observed")
+
+    def test_daily_summary_rejects_duplicate_and_inconsistent_counts(self):
+        row=("2026-11-01","dmi",1,{"matched":1})
+        for rows in ([row,row],[("2026-11-01","dmi",2,{"matched":1})]):
+            with self.assertRaises(ValueError):
+                quality.summarize_daily_labels(rows,"2026-11-01","2026-11-08")
+        self.assertEqual(quality.summarize_daily_labels(
+            [],"2026-11-01","2026-11-08")["status"],"not-observed")
+
     def test_source_query_reads_status_only_with_exact_cursor(self):
         self.assertIn("ORDER BY checked_at,version,scope,bar_at LIMIT %s",quality._SQL)
         self.assertIn("payload ? '_bobColdMetricV2'",quality._SQL)
@@ -98,7 +124,17 @@ class QualityPostgresTests(unittest.TestCase):
                     ("trade",1,{"individual-metrics-no-overall-status":1})])
                 self.assertEqual(conn.execute(
                     "SELECT count(*) FROM bob_metric_checks").fetchone()[0],5)
-                progress=quality.report(conn)
+                with conn.transaction():
+                    conn.execute("SET LOCAL statement_timeout='4s'")
+                    conn.execute("SET LOCAL lock_timeout='2s'")
+                    labels=quality.daily_label_report(conn, now)
+                    progress=quality.report(conn)
+                    self.assertEqual(conn.execute(
+                        "SELECT current_setting('statement_timeout'), "
+                        "current_setting('lock_timeout')").fetchone(), ("4s", "2s"))
+                self.assertEqual(labels["families"]["dmi"]["counts"]["mismatch"],1)
+                self.assertEqual(labels["families"]["product"]["counts"]["archived-original-not-inline"],1)
+                self.assertEqual(quality.project_daily_labels(labels),labels)
                 self.assertEqual(progress["processedRecords"],4)
                 self.assertFalse(progress["metricPassVerified"])
                 self.assertFalse(progress["deletionAuthorized"])

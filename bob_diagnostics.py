@@ -569,10 +569,14 @@ def new_studies_brief(paper, now_ms=None):
     # direction" and intentionally retired shadow studies are never errors.
     health = paper_health
     if health.get('sessionMode') == 'trading' and type(now_ms) in (int,float):
-        for name, at in (('quality',quality.get('checkedAt')),
-                         ('intraday',timing.get('checkedAt')),
-                         ('entry-exit',observation.get('checkedAt'))):
-            if (type(at) in (int,float) and math.isfinite(at)
+        quality_terminal = (
+            quality.get('status') == 'completed-review-required'
+            and modeled.get('status') == 'completed-review-required')
+        for name, at, terminal in (
+                ('quality',quality.get('checkedAt'),quality_terminal),
+                ('intraday',timing.get('checkedAt'),False),
+                ('entry-exit',observation.get('checkedAt'),False)):
+            if (not terminal and type(at) in (int,float) and math.isfinite(at)
                     and 0 <= now_ms-at and now_ms-at > 180000):
                 warn('STUDY_WORKER_OBSERVATION_STALE',name,
                      'Letzte gespeicherte Studienprüfung über 180 Sekunden alt')
@@ -949,6 +953,9 @@ def collect(readers):
         experiment = paper_for_experiments.get('independentIntradayPaper')
         if isinstance(experiment, dict):
             areas['independentIntradayPaper'] = experiment
+            brief = risk_study_brief(experiment)
+            if brief is not None:
+                areas['riskStudyBrief'] = brief
     if isinstance(paper_for_experiments, dict):
         comparison = paper_for_experiments.get('confirmedScenarioShadow')
         if isinstance(comparison, dict):
@@ -2153,6 +2160,10 @@ def summary(areas):
     brief = areas.get('storageBrief') if isinstance(areas, dict) else None
     early = brief.get('earlyWarning') if isinstance(brief, dict) else None
     if isinstance(early, dict) and early.get('readOnly') is True:
+        drive_state = early.get('driveForecastState')
+        if drive_state in ('below-upload-headroom', 'reserve-approaching', 'stale', 'unavailable'):
+            findings.insert(0, {'area': 'storageBrief.earlyWarning', 'state': drive_state,
+                                'severity': 'warning', 'meaning': 'drive-archive-capacity'})
         level = early.get('severity')
         growth = early.get('logicalGrowthState')
         if level in ('caution', 'action', 'high', 'emergency'):
@@ -2204,7 +2215,7 @@ DIAGNOSTIC_FOCUS = ('overview', 'simulation', 'trades', 'signals',
                     'storage')
 _FOCUS_AREAS = {
     'storage': ('storageBrief',),
-    'simulation': ('confirmedScenarioShadow', 'independentIntradayPaper', 'modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
+    'simulation': ('riskStudyBrief', 'confirmedScenarioShadow', 'independentIntradayPaper', 'modelPaperTrials', 'modelPlanAudit', 'newStudiesBrief', 'paperProfitEvidence', 'simulationRuntimeBrief', 'simulationEvidence', 'simulationAndPush', 'riskPaper', 'comparisonEvidence',
                    'comparisonHealth', 'entryBlockEvidence', 'background', 'collection',
                    'gapEvidence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'sources': ('signalFreshness', 'market', 'sourceReliability', 'collection', 'background', 'analysis'),
@@ -2357,6 +2368,68 @@ def read_access_coverage(manifest):
                 'reason':'read-access-manifest-missing-or-inconsistent'}
 
 
+def risk_study_brief(independent):
+    """Preserve current study observations when detailed accounts exceed the cap."""
+    import math
+    if not isinstance(independent, dict):
+        return None
+    risk = independent.get('riskBudgetStudy')
+    if not isinstance(risk, dict):
+        return None
+    allowed = {'collecting', 'descriptive-review-required', 'observed',
+               'awaiting-first-live-check', 'awaiting-first-eligible-entry',
+               'awaiting-first-instrumented-check', 'unavailable',
+               'unavailable-optional-study-error',
+               'unavailable-optional-daily-evidence-error'}
+    def status(source):
+        value = source.get('status')
+        return value if isinstance(value, str) and value in allowed else 'unavailable'
+    def numbers(source, keys):
+        return {k: source[k] for k in keys if type(source.get(k)) in (int,float)
+                and math.isfinite(source[k])}
+    def arms(source, names, keys):
+        raw = source.get('arms')
+        if not isinstance(raw, list):
+            return []
+        out = []
+        for name in names:
+            matches = [a for a in raw if isinstance(a,dict) and a.get('arm') == name]
+            if len(matches) == 1:
+                out.append(dict(arm=name, **numbers(matches[0], keys)))
+        return out
+    out = dict(status=status(risk), readOnly=True, realOrders=False,
+               modelOnly=True, strategyWinnerConfirmed=False,
+               productProfitVerified=False, automaticPolicyChanges=False,
+               scope='bounded-existing-risk-study-observations',
+               **numbers(risk, ('startedAt','checkedAt')))
+    out['arms'] = arms(risk, ('control3','extended5','researchOnly'),
+        ('closed','wins','losses','unknown','knownNetAcrossIsolatedEpochsEur',
+         'uniqueDailyCapBlocked'))
+    for name, keys in (
+        ('positionSizing', ('pairedClosed','unknown','startedAt')),
+        ('dailyEvidence', ()),
+        ('costImprovement', ('startedAt','entries','closed','unknown','pending',
+            'baselineNetEur','entryFilterNetEur','profitProtectionNetEur',
+            'combinedNetEur','filteredClosed','filteredBaselineNetEur',
+            'filteredWins','filteredLosses','earlierProtectedExit',
+            'improvedProtection','worsenedProtection'))):
+        item = risk.get(name)
+        if not isinstance(item,dict):
+            out[name] = {'status':'unavailable'}
+            continue
+        part = dict(status=status(item), **numbers(item,keys))
+        if name == 'positionSizing':
+            part['arms'] = arms(item, ('half','threeQuarter','control'),
+                ('plannedStopRiskPct','netEur','costEur','averageAllocationEur'))
+        if name == 'dailyEvidence':
+            current = item.get('current')
+            if isinstance(current,dict):
+                part['current'] = numbers(current,('firstObservedAt','lastObservedAt',
+                                                    'checks','gapsOver90s'))
+        out[name] = part
+    return out
+
+
 def focused_report(report, focus='overview'):
     """Select only fixed sanitized diagnostics; invalid focus is rejected."""
     if focus not in DIAGNOSTIC_FOCUS:
@@ -2366,6 +2439,10 @@ def focused_report(report, focus='overview'):
     original = report.get('areas') or {}
     areas = {name: original[name] for name in _FOCUS_AREAS[focus]
              if name in original}
+    if focus == 'simulation' and 'riskStudyBrief' not in areas:
+        brief = risk_study_brief(original.get('independentIntradayPaper'))
+        if brief is not None:
+            areas['riskStudyBrief'] = brief
     if focus == 'storage' and 'storageBrief' not in areas:
         from storage_brief import project
         areas['storageBrief'] = project(original.get('storage'))
@@ -2677,7 +2754,7 @@ def bounded_report(report, max_bytes):
     # Preserve core evidence as long as it fits; a truly too-small response
     # still reports an explicit omission rather than pretending it was read.
     core = ('storageBrief', 'simulationAndPush', 'paperProfitEvidence',
-            'simulationRuntimeBrief', 'entryBlockEvidence',
+            'simulationRuntimeBrief', 'entryBlockEvidence', 'riskStudyBrief',
             # The stored research summary is a separate compact section
             # projected from the original simulation source; never discard
             # that small proof merely because the account body is oversized.

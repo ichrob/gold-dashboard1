@@ -16,6 +16,17 @@ def report(at=None):
         **{k:False for k in a.BOOLS})
 
 class Boundary(unittest.TestCase):
+    def test_workflow_repair_evidence(self):
+        data = report()
+        case = dict(id=str(uuid.uuid4()), state='OPEN', firstReason='UNKNOWN_EDITOR',
+                    lastReason='LOGIN_TIMEOUT', firstVersion=0, lastVersion=data['appVersionCode'])
+        self.assertEqual(a.validate_report(dict(data, workflowRepair=case))['workflowRepair'], case)
+        a.validate_report(dict(data, workflowRepair=dict(case, state='DEVICE_CONFIRMED', lastReason='NONE')))
+        for change in [dict(state='DEVICE_CONFIRMED'), dict(label='private'), dict(firstVersion=True),
+                       dict(id='private'), dict(lastVersion=0), dict(lastReason='NONE')]:
+            with self.assertRaises(ValueError):
+                a.validate_report(dict(data, workflowRepair=dict(case, **change)))
+
     def test_form_trace_distinguishes_tab_image_and_colour_failures(self):
         value=report()
         event=dict(id=str(uuid.uuid4()),at=value['observedAt'],side='BUY',click='ACCEPTED',
@@ -53,7 +64,16 @@ class Boundary(unittest.TestCase):
         valid={'state':'SUCCEEDED','source':'LOCAL','confirmed':2,'total':2,'at':NOW.isoformat()}
         p=report();p['workflow']=valid
         self.assertEqual(a.validate_report(p)['workflow'],valid)
-        for bad in [dict(valid,goal='private goal'),dict(valid,app='private.app'),
+        p['workflow'] = dict(valid, favoritesObservations={'LABEL_PASSIVE': 16, 'TARGET_READY': 1, 'WORD_ORDER': 7, 'NO_NAV_ANCHOR': 5})
+        self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
+        for counts in ({'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):
+            with self.assertRaises(ValueError):
+                a.validate_report(dict(p, workflow=dict(valid, favoritesObservations=counts)))
+        for count in (0, 1, 60):
+            p['workflow'] = dict(valid, favoritesClickAttempts=count)
+            self.assertEqual(a.validate_report(p)['workflow']['favoritesClickAttempts'], count)
+        for bad in [dict(valid,favoritesClickAttempts=True),dict(valid,favoritesClickAttempts=-1),
+                    dict(valid,favoritesClickAttempts=1001),dict(valid,goal='private goal'),dict(valid,app='private.app'),
                     dict(valid,state='raw error'),dict(valid,source='provider key'),
                     dict(valid,confirmed=True),dict(valid,confirmed=1),dict(valid,total=49,confirmed=49),
                     dict(valid,confirmed=0,total=0),dict(valid,at=(NOW+timedelta(minutes=5)).isoformat())]:

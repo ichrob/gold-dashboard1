@@ -279,6 +279,9 @@ def _init_db_once():
         bob_market_store.init(conn)
         candle_reliability.init(conn)
         strategy_lab_store.init(conn)
+        import gold_research_daily
+        if gold_research_daily.enabled():
+            gold_research_daily.init(conn)
         weekend_archive.init(conn)
         youtube_feed_archive.init(conn)
         research_transcript_provider.init(conn)
@@ -744,6 +747,9 @@ def audit_outcome_loop():
             # Lock admission/connectivity failure is visible but cannot stop the
             # daemon thread or trigger an unsafe immediate retry loop.
             print('BOB_AUDIT_CYCLE error='+type(exc).__name__, flush=True)
+        # Research runs after the existing audit, never in the price path.
+        import gold_research_daily
+        gold_research_daily.tick(db)
         time.sleep(120)
 
 
@@ -1539,6 +1545,38 @@ class Handler(BaseHTTPRequestHandler):
                     conn.commit()
                 send_json(self,200,result)
                 return
+            if path == "/intraday-research/read":
+                supplied=self.headers.get("X-Bob-Push-Token","")
+                if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
+                    send_json(self,401,{"error":"Unauthorized"});return
+                payload=json_body(self)
+                if payload!={}:
+                    raise ValueError("Invalid intraday research read")
+                import gold_research_daily
+                import gold_legacy_research_review
+                from datetime import datetime, timezone
+                def research_read(conn):
+                    conn.execute("SET TRANSACTION READ ONLY")
+                    conn.execute("SET LOCAL statement_timeout='1500ms'")
+                    conn.execute("SET LOCAL lock_timeout='200ms'")
+                    result={"mode":"RESEARCH_ONLY","enabled":False,
+                        "latestReport":None,"automaticOrder":False,"liveRuleChanged":False}
+                    if gold_research_daily.enabled():
+                        try:
+                            with conn.transaction():
+                                result=gold_research_daily.read(conn)
+                        except Exception:
+                            result.update(enabled=True,reportStatus="unavailable")
+                    try:
+                        with conn.transaction():
+                            result["legacyReview"]=gold_legacy_research_review.read_controls(
+                                conn,observed_at=datetime.now(timezone.utc).isoformat())
+                    except Exception:
+                        result["legacyReview"]={"status":"unavailable","retirementPerformed":False}
+                    return result
+                result=read_db_report("intraday-research",research_read)
+                send_json(self,200,result)
+                return
             if path in ("/strategy-lab/read", "/strategy-lab/write"):
                 supplied=self.headers.get("X-Bob-Push-Token","")
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
@@ -1594,6 +1632,12 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {'error': 'Unauthorized'}); return
                 try:
                     payload = json_body(self)
+                    if path == '/archive-connection/storage':
+                        from archive_capacity import dashboard
+                        with db() as conn:
+                            result = dashboard(conn)
+                        send_json(self, 200, result)
+                        return
                     with db(auth=True) as conn:
                         result = archive_connection.handle(conn, path.rsplit('/', 1)[-1], payload)
                         conn.commit()

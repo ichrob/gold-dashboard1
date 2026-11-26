@@ -182,6 +182,37 @@ def capture(conn, now):
                 else:
                     rows = conn.execute(QUERIES[area], (SAMPLE_CAP,)).fetchall()
                 summary = fold(area, rows)
+                if area == "decisions":
+                    # Preserve a completed daily result; no new worker and no
+                    # repeated raw source read on every half-hour observation.
+                    try:
+                        from storage_decision_learning import capture as decision_capture, project
+                        # Discard SELECT-local settings even inside a caller-owned transaction.
+                        with conn.transaction(force_rollback=True):
+                            conn.execute("SET LOCAL statement_timeout='500ms'")
+                            old = conn.execute("""SELECT summary->'decisionOutcomeSample'
+                                FROM bob_knowledge_snapshots WHERE area=%s AND slot=%s""",
+                                (area, slot)).fetchone()
+                        previous = project(old[0]) if old else {"status": "not-observed"}
+                        evaluated = previous if previous["status"] == "observed" else decision_capture(conn, slot)
+                        if evaluated["status"] == "observed":
+                            summary["decisionOutcomeSample"] = evaluated
+                    except Exception:
+                        pass
+                if area == "quality":
+                    try:
+                        from storage_quality_recheck import capture as quality_capture, project
+                        with conn.transaction(force_rollback=True):
+                            conn.execute("SET LOCAL statement_timeout='500ms'")
+                            old = conn.execute("""SELECT summary->'historicalQualityRecheck'
+                                FROM bob_knowledge_snapshots WHERE area=%s AND slot=%s""",
+                                (area, slot)).fetchone()
+                        previous = project(old[0]) if old else {"status": "not-observed"}
+                        evaluated = previous if previous["status"] == "observed" else quality_capture(conn, slot)
+                        if evaluated["status"] == "observed":
+                            summary["historicalQualityRecheck"] = evaluated
+                    except Exception:
+                        pass
                 if area == "simulations":
                     summary["simulationCoverage"] = coverage
                     summary["moreSourceRowsMayExist"] = (
@@ -189,9 +220,15 @@ def capture(conn, now):
                 conn.execute("""INSERT INTO bob_knowledge_snapshots(area,slot,summary)
                     VALUES(%s,%s,%s::jsonb)
                     ON CONFLICT(area,slot) DO UPDATE SET
-                        captured_at=now(),summary=excluded.summary
+                        captured_at=now(),summary=jsonb_strip_nulls(jsonb_build_object(
+                            'decisionOutcomeSample', bob_knowledge_snapshots.summary->'decisionOutcomeSample',
+                            'historicalQualityRecheck', bob_knowledge_snapshots.summary->'historicalQualityRecheck'))
+                            || excluded.summary
                     WHERE bob_knowledge_snapshots.summary IS DISTINCT
-                        FROM excluded.summary""",
+                        FROM (jsonb_strip_nulls(jsonb_build_object(
+                            'decisionOutcomeSample', bob_knowledge_snapshots.summary->'decisionOutcomeSample',
+                            'historicalQualityRecheck', bob_knowledge_snapshots.summary->'historicalQualityRecheck'))
+                            || excluded.summary)""",
                     (area, slot, json.dumps(summary, sort_keys=True)))
                 statuses[area] = summary["status"]
         except Exception:
@@ -200,7 +237,7 @@ def capture(conn, now):
 
 
 def report(conn):
-    """Read only five latest aggregate receipts, never evidence or IDs."""
+    """Read five latest aggregate receipts and at most 14 decision snapshots."""
     try:
         with conn.transaction():
             rows = conn.execute("""SELECT DISTINCT ON (area) area,slot,summary
@@ -213,6 +250,7 @@ def report(conn):
             "readOnly": True, "coverage": "latest-bounded-sample-per-area",
             "areas": {area: entries.get(area, {"status": "not-observed"})
                       for area in AREAS},
+            "decisionWeeklyComparison": __import__("storage_decision_weekly").report(conn),
             "deletionAuthorized": False, "physicalBytesFreed": None,
             "note": "Sampled classifications are not completed trading, "
                     "repair, or research conclusions. Verified source "

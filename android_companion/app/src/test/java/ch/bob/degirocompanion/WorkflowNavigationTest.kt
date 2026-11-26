@@ -6,6 +6,83 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun visualFavoriteRequiresUniqueCaptionInTheBottomNavigationRow() {
+        fun word(text: String,x: Int,y: Int) = WorkflowNavigation.Caption(text,x,y,18)
+        val tab = word("Favoriten",212,1410)
+        val row = listOf(word("Märkte",71,1410),tab,word("Portfolio",497,1410),word("Inbox",638,1410))
+        assertEquals(tab,WorkflowNavigation.visualTab(row,709,1536))
+        assertNull(WorkflowNavigation.visualTab(row.drop(1),709,1536))
+        assertNull(WorkflowNavigation.visualTab(row + tab.copy(x=330),709,1536))
+        assertNull(WorkflowNavigation.visualTab(row.map { it.copy(y=230) },709,1536))
+    }
+    @Test fun protectionReportIdentifiesActualRulesWithoutStoringPrivateText() {
+        val view = WorkflowFrame(WorkflowAppRoute.DEGIRO,2,listOf(
+            WorkflowNode("Order 123456","",false,false),
+            WorkflowNode("PIN 1234","",true,false,password=true),
+            WorkflowNode("Log-in","",false,true)))
+        assertEquals(setOf("WORD_ORDER","WORD_PIN","PASSWORD_FIELD","WORD_LOGIN","NO_NAV_ANCHOR"),
+            WorkflowNavigation.blockedEvidence(view))
+    }
+    @Test fun emptyHintPreservesAccessibilityDescription() {
+        assertEquals("Favoriten",WorkflowNavigation.nodeLabel("", "  ", "Favoriten"))
+        assertEquals("Produkt suchen",WorkflowNavigation.nodeLabel(null, "Produkt suchen", "Eingabe"))
+        assertEquals("Portfolio",WorkflowNavigation.nodeLabel("Portfolio", "", "Favoriten"))
+    }
+    @Test fun captionInsideAlreadyNamedButtonCannotProveDestination() {
+        fun caption(text: String) = WorkflowNode(text,"",false,false)
+        val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(caption("Märkte"),caption("Portfolio"),
+            frame.nodes.single(),caption("Favoriten"),caption("Produkt suchen")))
+        fun resolve(page: WorkflowFrame) = WorkflowNavigation.resolveContainers(page) {
+            if (it == 2) listOf(3) else emptyList()
+        }
+        assertEquals(2,LocalWorkflow.target(step,resolve(raw)))
+        assertFalse(WorkflowNavigation.selected(step,resolve(raw)))
+        assertTrue(WorkflowNavigation.selected(step,resolve(raw.copy(nodes=raw.nodes+caption("Favoriten")))))
+    }
+
+    @Test fun resolvesSplitCaptionOnceAndVerifiesTheRealSelection() {
+        fun caption(text: String) = WorkflowNode(text,"",false,false)
+        val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(caption("Märkte"),caption("Portfolio"),
+            WorkflowNode("", "tab",false,true),caption("Favoriten"),caption("")))
+        fun resolve(f: WorkflowFrame) = WorkflowNavigation.resolveContainers(f) { if (it == 2) listOf(3,4) else emptyList() }
+        val source = resolve(raw)
+        assertEquals(2,LocalWorkflow.target(step,source))
+        assertFalse(WorkflowNavigation.selected(step,source.copy(nodes=source.nodes+caption("Produkt suchen"))))
+        val run = WorkflowRun(source.app,listOf(step),0,requireTabClick=true)
+        run.tick(source,1,true) { _, index -> index == 2 }
+        val changed = raw.nodes.mapIndexed { index,node -> if (index == 2) node.copy(selected=true) else node }
+        run.tick(resolve(raw.copy(nodes=changed+caption("Favoriten"))),2,true) { _, _ -> fail("Second click"); false }
+        assertTrue(run.confirmedTabClick)
+        for (other in listOf("Order bestätigen","Sonstiges")) {
+            assertNull(LocalWorkflow.target(step,resolve(raw.copy(nodes=raw.nodes.dropLast(1)+caption(other)))))
+        }
+    }
+    @Test fun marketOrderListLinkDoesNotBlockTheFavoritesControl() {
+        val labels = listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen","Portfolio","Orders","Favorites")
+        val overview = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,labels.map { WorkflowNode(it,"",false,true) })
+        assertTrue(LocalWorkflow.protected(overview))
+        assertEquals(labels.lastIndex,LocalWorkflow.target(step,WorkflowNavigation.favoritesFrame(overview)))
+        val orderForm = overview.copy(nodes=overview.nodes+WorkflowNode("Order bestätigen","",false,true))
+        assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(orderForm)))
+        assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(overview.copy(nodes=overview.nodes+
+            WorkflowNode("","pin",true,false,password=true)))))
+    }
+    @Test fun unrelatedActionsDoNotVetoAnExplicitFavoritesClick() {
+        val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO, 4, listOf(
+            WorkflowNode("Verkaufen","trade",false,true), WorkflowNode("","tab",false,true),
+            WorkflowNode("Favoriten","caption",false,false)))
+        val view = WorkflowNavigation.favoritesFrame(raw) { if (it == 1) listOf(2) else emptyList() }
+        assertEquals(listOf(1),view.nodes.indices.filter { view.nodes[it].clickable })
+        val run = WorkflowRun(raw.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        run.tick(view,1,true) { action, index -> run.dispatchClick(action) { clicks++; index == 1 } }
+        assertEquals(1,clicks)
+        assertEquals(1,run.favoritesClickAttempts)
+        for (prompt in listOf("PIN eingeben","Passwort","Order bestätigen")) {
+            val dialog = raw.copy(nodes=raw.nodes + WorkflowNode(prompt,"",false,false))
+            assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(dialog)))
+        }
+    }
     @Test fun selectionNeedsActualStateChangeAndOnlyOneClick() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         var clicks = 0
@@ -15,17 +92,102 @@ class WorkflowNavigationTest {
         assertEquals(1,clicks)
         run.tick(frame.copy(nodes=frame.nodes.map { it.copy(selected=true) }),3,true) { _, _ -> clicks++; true }
         assertTrue(WorkflowAiPolicy.verified(run))
+        assertTrue(run.confirmedTabClick)
         assertEquals(1,clicks)
     }
     @Test fun alreadySelectedDoesNotToggleAndAmbiguousOrProtectedViewsDoNotClick() {
         val selected = WorkflowRun(frame.app,listOf(step),0)
         selected.tick(frame.copy(nodes=frame.nodes.map { it.copy(selected=true) }),1,true) { _, _ -> fail("Unnecessary click"); false }
         assertTrue(WorkflowAiPolicy.verified(selected))
+        assertFalse(selected.confirmedTabClick)
+        val repair = WorkflowRun(frame.app,listOf(step),0,requireTabClick=true)
+        val alreadyOpen = frame.copy(nodes=frame.nodes.map { it.copy(selected=true) })
+        var requests = 0
+        repair.tick(alreadyOpen,1,true) { _, _ -> requests++; true }
+        assertEquals(1,requests)
+        assertFalse(repair.finished)
+        repair.tick(alreadyOpen,501,true) { _, _ -> fail("Duplicate request"); false }
+        assertTrue(WorkflowAiPolicy.verified(repair))
+        assertTrue(repair.confirmedTabClick)
         for (view in listOf(frame.copy(nodes=frame.nodes+frame.nodes),frame.copy(nodes=frame.nodes+WorkflowNode("Passwort","",false,false)))) {
             val run = WorkflowRun(frame.app,listOf(step),0)
             run.tick(view,1,true) { _, _ -> fail("Unsafe click"); false }
             assertFalse(WorkflowAiPolicy.verified(run))
         }
+    }
+    @Test fun degiroDestinationNeedsHeadingSearchAndNavigationAfterOneClick() {
+        val source = frame.copy(app=WorkflowAppRoute.DEGIRO)
+        val run = WorkflowRun(source.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        run.tick(source,1,true) { _, _ -> clicks++; true }
+        fun caption(text: String) = WorkflowNode(text,"",false,false)
+        val list = source.nodes + listOf("Favoriten","Portfolio","Märkte").map(::caption)
+        run.tick(source.copy(nodes=list),2,true) { _, _ -> fail("No replay"); false }
+        assertFalse(run.finished)
+        run.tick(source.copy(nodes=list + caption("Produkt suchen")),3,true) { _, _ -> fail("No replay"); false }
+        assertTrue(run.confirmedTabClick)
+        assertEquals(1,clicks)
+        assertFalse(WorkflowNavigation.selected(step,source.copy(nodes=list + caption("Produkt suchen") + caption("Order bestätigen"))))
+    }
+    @Test fun verifiesPendingClickAfterCaptureWithoutAnotherClick() {
+        val source = frame.copy(app=WorkflowAppRoute.DEGIRO)
+        val run = WorkflowRun(source.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        run.tick(source,1,true) { _, _ -> clicks++;true }
+        run.resumeAfterCapture(8000)
+        run.tick(source.copy(nodes=source.nodes.map { it.copy(selected=true) }),9000,true) { _, _ -> clicks++;true }
+        assertEquals(1,clicks)
+        assertTrue(run.confirmedTabClick)
+    }
+    @Test fun automaticallyRechecksFavoritesWithoutSelectionFlagOrManualRestart() {
+        val tab = frame.nodes.single()
+        val labels = listOf("Märkte", "News", "Terminkalender", "Indizes", "Mit Namen, ISIN oder Symbol suchen")
+        val market = frame.copy(app=WorkflowAppRoute.DEGIRO,nodes=listOf(tab)+labels.map { WorkflowNode(it,"",false,false) })
+        val run = WorkflowRun(market.app,listOf(step),0,requireTabClick=true)
+        var clicks = 0
+        fun tick(view: WorkflowFrame?, t: Long) = run.tick(view,t,true) { _,_ -> clicks++; true }
+        tick(market,1)
+        tick(market,500)
+        tick(market,2600)
+        assertEquals(2, clicks)
+        tick(null,21000)
+        assertFalse(run.finished)
+        tick(market.copy(nodes=listOf(tab.copy(selected=true))),21100)
+        assertTrue(run.confirmedTabClick)
+        assertEquals(2, clicks)
+        val unknown = market.copy(nodes=listOf(tab))
+        val bounded = WorkflowRun(unknown.app,listOf(step),0)
+        var count = 0
+        for (t in listOf(1L,3000L,21000L,42000L,85000L)) bounded.tick(unknown,t,true) { _,_ -> count++; true }
+        assertEquals(1,count)
+        assertTrue(bounded.finished)
+        assertFalse(bounded.confirmedTabClick)
+    }
+    @Test fun tenMinuteTestStopsAtSuccessOrDeadlineAndSpacesItsRetries() {
+        val market = frame.copy(app=WorkflowAppRoute.DEGIRO,nodes=frame.nodes+WorkflowNode("Märkte","",false,true,selected=true))
+        fun run() = WorkflowRun(market.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
+        val test = run()
+        val clicks = mutableListOf<Long>()
+        for (t in 0L..601000L step 500L) test.tick(market,t,true) { action,_ -> test.dispatchClick(action) { clicks.add(t) } }
+        assertTrue(test.finished && !test.confirmedTabClick)
+        assertEquals(clicks.size, test.favoritesClickAttempts)
+        assertTrue(clicks.size > 2 && clicks.last() in 580000L until 600000L)
+        assertTrue(clicks.zipWithNext().all { (a,b) -> b-a >= 10000L })
+        val success = run()
+        success.tick(market,1,true) { _,_ -> true }
+        success.tick(frame.copy(app=market.app,nodes=frame.nodes.map { it.copy(selected=true) }),400000,true) { _,_ -> error("duplicate") }
+        assertTrue(success.finished && success.confirmedTabClick)
+        success.tick(market,450000,true) { _,_ -> error("continued after success") }
+    }
+    @Test fun countsDispatchedFavoritesClicksIncludingRejectedRequests() {
+        val run = WorkflowRun(WorkflowAppRoute.DEGIRO,listOf(step),0)
+        assertEquals(0,run.favoritesClickAttempts)
+        run.dispatchClick(WorkflowStep(WorkflowAction.CLICK,"Menü",expected="Favoriten")) { true }
+        assertEquals(0,run.favoritesClickAttempts)
+        assertTrue(run.dispatchClick(step) { true })
+        assertFalse(run.dispatchClick(step) { false })
+        assertEquals(2,run.favoritesClickAttempts)
+        assertFalse(run.confirmedTabClick)
     }
     @Test fun unchangedViewTimesOutWithoutClaimingSuccess() {
         val run = WorkflowRun(frame.app,listOf(step),0)

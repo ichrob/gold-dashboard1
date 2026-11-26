@@ -73,6 +73,20 @@ class WorkflowDeviceTest {
         assertEquals("Gold",field.text.toString())
         assertEquals("SUCCEEDED",WorkflowHealth.diagnostic(context)!!.getString("state"))
     }
+    @Test fun repairKeepsFirstCauseAndRequiresMatchingDeviceClick() {
+        context.getSharedPreferences("workflow_repair_v1",0).edit().clear().commit()
+        WorkflowRepair.failed(context, "DEGIRO-Anmeldung: LOCAL_PIN_TIMEOUT", 0)
+        val id = WorkflowRepair.report(context)!!.getString("id")
+        WorkflowRepair.failed(context, "Eingabefeld nicht zuordnen")
+        assertEquals("LOGIN_TIMEOUT", WorkflowRepair.report(context)!!.getString("firstReason"))
+        assertEquals("UNKNOWN_EDITOR", WorkflowRepair.report(context)!!.getString("lastReason"))
+        WorkflowRepair.confirmed(context, id, false)
+        WorkflowRepair.confirmed(context, "other", true)
+        assertEquals("OPEN", WorkflowRepair.report(context)!!.getString("state"))
+        WorkflowRepair.confirmed(context, id, true)
+        assertEquals("DEVICE_CONFIRMED", WorkflowRepair.report(context)!!.getString("state"))
+        assertEquals(id, WorkflowRepair.report(context)!!.getString("id"))
+    }
     @Test fun opensSearchWritesChecksAndAdaptsSavedWorkflowToAlreadyOpenField() {
         launch("closed")
         verified()

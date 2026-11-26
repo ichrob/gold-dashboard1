@@ -49,8 +49,19 @@ def ocr_strips(height):
         yield top,bottom,lower,upper
 
 
-def recognize(images, enhanced=False):
+def decode_png(encoded):
+    """Decode only an actual PNG; never invoke unrelated Pillow decoders."""
     from PIL import Image
+    raw = base64.b64decode(encoded, validate=True)
+    if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        raise ValueError('Image format')
+    with Image.open(io.BytesIO(raw), formats=('PNG',)) as source:
+        if source.format != 'PNG' or source.width * source.height > 16000000:
+            raise ValueError('Image bounds')
+        return source.convert('RGB')
+
+
+def recognize(images, enhanced=False):
     import cv2
     from handset_ocr_engine import offline_engine
     cv2.setNumThreads(1)
@@ -62,9 +73,7 @@ def recognize(images, enhanced=False):
     detector.get_preprocess=lambda _:DetPreProcess(448,'max',detector.mean,detector.std)
     result=[]
     for item in images:
-        with Image.open(io.BytesIO(base64.b64decode(item['png'],validate=True))) as source:
-            if source.format!='PNG' or source.width*source.height>16000000:raise ValueError('Image bounds')
-            original=source.convert('RGB')
+        original=decode_png(item['png'])
         try:
             result.append(recognize_image(original,engine,enhanced))
         finally:

@@ -52,6 +52,12 @@ class EventGuards(unittest.TestCase):
             with self.subTest(case=row):
                 self.assertIsNone(failures.verified_failure(row))
 
+    def test_post_deploy_failure_uses_existing_smoke_case(self):
+        record = failures.verified_failure(payload("Bob post-deploy verification (independent)",
+                                                   event="deployment_status"))
+        self.assertEqual(record["code"], "smoke-main-failed")
+        self.assertIsNone(failures.verified_failure(payload("Bob CI", event="deployment_status")))
+
     def test_unknown_and_malformed_are_not_events(self):
         self.assertIsNone(failures.verified_failure(None))
         self.assertIsNone(failures.verified_failure([]))

@@ -120,7 +120,7 @@ class CaptureTests(unittest.TestCase):
         def __init__(self, bad=None):
             self.bad = bad
             self.writes = []
-        def transaction(self):
+        def transaction(self, *, force_rollback=False):
             return nullcontext()
         def execute(self, sql, params=None):
             self.last = sql
@@ -242,7 +242,19 @@ class PostgresKnowledgeTests(unittest.TestCase):
                     for table in ("bob_diagnostic_history", "bob_decision_audit",
                                   "bob_improvement_observations", "bob_paper_cases",
                                   "bob_metric_checks")]
-                statuses = k.capture(conn, 1793645640)
+                conn.execute("""CREATE TABLE bob_decision_outcomes (
+                    decision_id TEXT, horizon INTEGER, truth JSONB,
+                    PRIMARY KEY(decision_id, horizon))""")
+                with conn.transaction():
+                    conn.execute("SET LOCAL statement_timeout='4s'")
+                    conn.execute("SET LOCAL lock_timeout='2s'")
+                    import storage_decision_learning
+                    empty = storage_decision_learning.capture(conn, 1793645640)
+                    self.assertEqual(empty["observedHours"], 0)
+                    statuses = k.capture(conn, 1793645640)
+                    self.assertEqual(conn.execute(
+                        "SELECT current_setting('statement_timeout'), "
+                        "current_setting('lock_timeout')").fetchone(), ("4s", "2s"))
                 self.assertEqual(set(statuses.values()), {"sampled"})
                 self.assertEqual(conn.execute(
                     "SELECT count(*) FROM bob_knowledge_snapshots").fetchone()[0], 5)
@@ -272,6 +284,23 @@ class PostgresKnowledgeTests(unittest.TestCase):
                 self.assertEqual(report["areas"]["quality"]["sampledRows"], 4)
                 self.assertFalse(report["deletionAuthorized"])
                 conn.execute("ROLLBACK")
+                # Historical consistency evidence is stored once in the
+                # existing quality snapshot and retained if later reads fail.
+                import storage_quality_recheck as recheck
+                slot=1793645640//86400*86400
+                checked=(slot-3600)*1000
+                conn.execute("INSERT INTO bob_metric_checks VALUES (%s,%s,%s,%s,%s::jsonb)",
+                    (recheck.VERSION,"dmi:5m",checked,checked,
+                     json.dumps({"status":"matched","metrics":{"adx":{"status":"unavailable"}}})))
+                k.capture(conn,1793645640)
+                stored=conn.execute("""SELECT summary->'historicalQualityRecheck'
+                    FROM bob_knowledge_snapshots WHERE area='quality' AND slot=%s""",(slot,)).fetchone()[0]
+                self.assertEqual(stored["families"]["dmi"]["storedMatchedWithMissing"],1)
+                with patch.object(recheck,"capture",side_effect=AssertionError("must reuse result")) as capture:
+                    k.capture(conn,1793645640)
+                    capture.assert_not_called()
+                self.assertEqual(conn.execute("""SELECT summary->'historicalQualityRecheck'
+                    FROM bob_knowledge_snapshots WHERE area='quality' AND slot=%s""",(slot,)).fetchone()[0],stored)
             finally:
                 conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 

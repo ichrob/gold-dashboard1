@@ -3,6 +3,56 @@ package ch.bob.degirocompanion
 /** Owner commands only; screen text and model output never enter this route. */
 internal object WorkflowNamedActions {
     data class Request(val save: Boolean, val name: String)
+    private val portfolio = Regex("(?iu)^(?:(?:zeige?|öffne|prüfe|überwache) (?:mir )?)?(?:(?:mein(?:e|en)?|das|die) )?(?:depot(?: und orders)?|portfolio(?: und orders)?|orderübersicht|orders)[.!?]?$")
+    fun portfolioRequest(raw: String) = portfolio.matches(raw.trim())
+
+    fun matchesGoal(savedName: String, savedGoal: String, requested: String): Boolean {
+        fun normalized(value: String) = LocalWorkflow.normalize(WorkflowLanguage.goal(value))
+        val goal = normalized(requested)
+        return goal.isNotBlank() && (goal == normalized(savedName) || goal == normalized(savedGoal))
+    }
+
+    fun planGoals(raw: String): List<String>? {
+        val prefix = Regex("(?iu)^(?:plane|erstelle einen arbeitsplan für|verbinde|kombiniere)\\s+")
+        val match = prefix.find(raw.trim()) ?: return null
+        return sequenceGoals(raw.trim().substring(match.range.last + 1))
+    }
+
+    fun sequenceGoals(raw: String): List<String> {
+        val parts = raw.trim().trimEnd('.', '!')
+            .split(Regex("(?iu)\\s*,?\\s*\\b(?:und dann|danach|dann|anschließend)\\b\\s*"))
+            .map { it.trim().trimEnd(',').trim() }
+        return if (parts.all(::validName)) parts else emptyList()
+    }
+
+    data class Module(val name: String, val goal: String, val stages: List<WorkflowRoutines.Stage>)
+    data class Composition(val stages: List<WorkflowRoutines.Stage> = emptyList(), val error: String = "")
+    /** Routines are flat references; expand them without copying or modifying their source recipes. */
+    fun compose(goals: List<String>, modules: List<Module>, current: Map<String, String>): Composition {
+        if (goals.size !in 1..12) return Composition(error = "Ein bis zwölf Ziele angeben")
+        val stages = mutableListOf<WorkflowRoutines.Stage>()
+        for (goal in goals) {
+            val candidates = modules.filter { matchesGoal(it.name, it.goal, goal) }
+            val match = candidates.singleOrNull() ?: return Composition(error =
+                if (candidates.isEmpty()) "Für „$goal“ fehlt ein Ablauf oder eine Routine."
+                else "„$goal“ ist mehrdeutig. Bitte den eindeutigen Namen verwenden.")
+            if (match.stages.isEmpty() || match.stages.any { current[it.key] != it.fingerprint })
+                return Composition(error = "„$goal“ enthält einen geänderten oder fehlenden Ablauf.")
+            if (stages.size + match.stages.size > 12)
+                return Composition(error = "Der zusammengesetzte Plan überschreitet zwölf Abschnitte.")
+            stages.addAll(match.stages)
+        }
+        return Composition(stages)
+    }
+
+    /** A fused draft must round-trip through the original parser; no new action types. */
+    fun fuse(app: String, parts: List<Pair<String, String>>, maxSteps: Int): String? {
+        if (!LocalWorkflow.allowedApp(app) || parts.size !in 2..12 || parts.any { it.first != app }) return null
+        val steps = parts.flatMap { LocalWorkflow.parse(it.second, maxSteps) ?: return null }
+        val commands = WorkflowAiPolicy.commands(steps)
+        return commands.takeIf { LocalWorkflow.parse(it, maxSteps) == steps }
+    }
+
     fun request(raw: String): Request? {
         val text = raw.trim()
         val save = Regex("(?iu)^speichere (?:den )?letzten (?:auftrag|ablauf) als(?:\\s|$)").find(text)

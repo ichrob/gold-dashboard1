@@ -358,6 +358,11 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
     sg_discovery = issuer_attempt.get("sgDiscovery") or quote.get("sgDiscovery")
     sg_discovery = sg_discovery if isinstance(sg_discovery, dict) else {}
     sg_failure_code = failure_code if failure_provider == "SG" else None
+    # The issuer may be nested when a portal supplies the visible metadata.
+    # Report only the fixed stages of the original SG attempt.
+    sg_stage = issuer_attempt.get("lastSourceFailureStage") if failure_provider == "SG" else None
+    if sg_stage not in ("identity", "properties", "dated-quotes"):
+        sg_stage = None
     if sg_failure_code is None and sg_discovery.get("attempted") is True:
         sg_failure_code = str(sg_discovery.get("failureCode") or "")[:60] or None
     missing = []
@@ -616,7 +621,7 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
             "sgFailureCode": sg_failure_code,
             "issuerQuoteFailureProvider": failure_provider,
             "issuerQuoteFailureCode": failure_code,
-            "sgLastFailureStage": str(quote.get("lastSourceFailureStage") or "")[:32] or None,
+            "sgLastFailureStage": sg_stage,
             "swissquoteState": (quote.get("swissquoteBackup") or {}).get("state"),
             "swissquoteReasonCode": str((quote.get("swissquoteBackup") or {}).get("reasonCode") or "")[:60] or None,
         },
@@ -1049,6 +1054,57 @@ def research_compatibility_view(stored, now_ms, listed_products=()):
     return view
 
 
+# Device-screen coverage and independent audit coverage describe different
+# facts. In particular a visible minute is not an independently dated quote.
+_HANDSET_SCREEN_FIELDS = {
+    "currency": ("Währung",),
+    "quote": ("Geld", "Brief", "Währung"),
+    "leverage": ("Hebel",),
+    "ko": ("KO-Schwelle",),
+    "strike": ("Basispreis",),
+    "ratio": ("Bv",),
+}
+
+
+def handset_reconciliation(item):
+    """Project a targeted, read-only follow-up without promoting screen data."""
+    observation = item.get("handsetObservation") or {}
+    fields = observation.get("fields") or {}
+    receipt = observation.get("latestReadReceipt") or {}
+    missing = item.get("missing") or []
+    visible = [code for code in missing
+               if code in _HANDSET_SCREEN_FIELDS and
+               all(fields.get(name) for name in _HANDSET_SCREEN_FIELDS[code])]
+    # A known Future is an intentional scope exclusion, not an absent
+    # product reading. Retain the original spot-audit codes unchanged.
+    future_scope = "future" in missing
+    scope_codes = [code for code in missing if future_scope and code in ("future", "underlying")]
+    recovery = item.get("fieldRecovery") or {}
+    observations = recovery.get("observations") or {} if isinstance(recovery, dict) else {}
+    underlying = observations.get("underlying") or {} if isinstance(observations, dict) else {}
+    underlying = underlying if isinstance(underlying, dict) else {}
+    future_name = underlying.get("value") if (
+        future_scope and underlying.get("conditionVerified") is True
+        and isinstance(underlying.get("value"), str)
+        and isinstance(recovery, dict) and recovery.get("isin") == item.get("isin")) else None
+    # The source-time gates remain independent even if Anzeigezeit is present.
+    complete = (receipt.get("code") == "COMPLETE" and
+                receipt.get("hasObservation") is True and bool(fields))
+    return dict(
+        readerState="complete" if complete else
+            "partial-or-failed" if observation else "not-observed",
+        visibleButUnverified=visible,
+        independentEvidenceMissing=list(missing),
+        analysisScope="future-research-only" if future_scope else "spot-audit",
+        scopeExclusions=scope_codes,
+        openFieldEvidence=[code for code in missing if code not in scope_codes],
+        observedUnderlying=future_name[:120] if future_name else None,
+        displayedTimePresent=bool(fields.get("Anzeigezeit")),
+        sourceTimeConfirmed=False,
+        researchOnly=True, tradeApproved=False,
+    )
+
+
 def read(conn, now_ms=None):
     now_ms = now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp()*1000
     # Check against current list generation, not an old audit after a fresh upload.
@@ -1091,6 +1147,27 @@ def read(conn, now_ms=None):
             ]
             report['handsetResearchOnly'] = True
             report['handsetReadCount'] = len(handset)
+        # Count only current, non-excluded, non-terminal rows. Keep legacy
+        # handsetReadCount intact for callers that use historical observations.
+        eligible = [item for item in report.get('items', [])
+                    if item.get('state') not in ('excluded-factor', 'terminated')]
+        summaries = [handset_reconciliation(item) for item in eligible]
+        report['items'] = [
+            dict(item, handsetReconciliation=handset_reconciliation(item))
+            if item.get('state') not in ('excluded-factor', 'terminated') else item
+            for item in report.get('items', [])
+        ]
+        report['handsetReconciliation'] = dict(
+            eligible=len(eligible),
+            readerComplete=sum(s['readerState']=='complete' for s in summaries),
+            readerPartialOrFailed=sum(s['readerState']=='partial-or-failed' for s in summaries),
+            readerNotObserved=sum(s['readerState']=='not-observed' for s in summaries),
+            independentComplete=sum(
+                item.get('state') in ('analysis-evidence-complete', 'issuer-evidence-complete')
+                and not item.get('missing') for item in eligible),
+            independentOpen=sum(bool(s['independentEvidenceMissing']) for s in summaries),
+            researchOnly=True, tradeApproved=False,
+        )
     except Exception:
         # Missing read-only diagnostics may never block the genuine audit.
         report['handsetResearchUnavailable'] = True

@@ -52,22 +52,35 @@ class GoogleDrive:
         # uploads use it as progress acknowledgement without a Location header.
         http = build_http()
         http.timeout = 30
+        self.request_count = 0
+        transport_request = http.request
+
+        def counted_request(uri, *args, **kwargs):
+            from urllib.parse import urlsplit
+            if urlsplit(uri).hostname in ('www.googleapis.com', 'content.googleapis.com', 'drive.googleapis.com'):
+                self.request_count += 1
+            return transport_request(uri, *args, **kwargs)
+
+        http.request = counted_request
         self.api = build('drive', 'v3', http=AuthorizedHttp(credentials, http=http), cache_discovery=False)
 
     def preflight(self, required_bytes):
         if not self.folder_id:
             raise ValueError('Private archive folder is not configured')
         folder = self.api.files().get(fileId=self.folder_id,
-            fields='id,mimeType,trashed,shared,parents,capabilities(canAddChildren)').execute()
+            fields='id,mimeType,trashed,shared,parents,capabilities(canAddChildren)').execute(num_retries=2)
         if (folder.get('trashed') or folder.get('shared') is not False or
             folder.get('mimeType') != 'application/vnd.google-apps.folder' or
             not folder.get('capabilities', {}).get('canAddChildren')):
             raise ValueError('Private writable archive folder not verified')
         if self.parent_id is not None and (not self.parent_id or folder.get('parents') != [self.parent_id]):
             raise ValueError('Archive parent placement not verified')
-        quota = self.api.about().get(fields='storageQuota').execute()['storageQuota']
+        quota = self.api.about().get(fields='storageQuota').execute(num_retries=2)['storageQuota']
         if 'limit' not in quota or 'usage' not in quota:
             raise ValueError('Drive quota unknown; no upload permitted')
+        if any(not str(quota[key]).isascii() or not str(quota[key]).isdecimal()
+               for key in ('limit', 'usage')):
+            raise ValueError('Invalid Drive quota')
         available = int(quota['limit']) - int(quota['usage'])
         if available < required_bytes + RESERVE_BYTES:
             raise ValueError('Drive reserve reached; no upgrade or deletion permitted')
@@ -212,7 +225,7 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
     # Database originals and the durable Drive archive remain untouched.
     downloaded.unlink()
     path.unlink(missing_ok=True)
-    return dict(**receipt, receiptFileId=receipt_id)
+    return dict(**receipt, receiptFileId=receipt_id, driveHttpRequests=getattr(drive, 'request_count', None))
 
 
 if __name__ == '__main__':

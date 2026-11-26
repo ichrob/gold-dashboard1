@@ -513,10 +513,10 @@ function ensurePanel(){
  panel.className='card';
  panel.style.cssText='border:1px solid #dbe4f0;padding:14px;margin-top:12px;background:#f8fbff';
  panel.innerHTML='<h3>Stückzahl für dein EUR-Budget</h3>'+
-   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><button type="button" data-preview-refresh>Go · Budgetlauf starten</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p><button type="button" data-copy-quantity hidden>Stückzahl kopieren</button><p data-copy-feedback role="status"></p></section><details><summary>Separater Formulartest mit 1 Stück</summary><button type="button" data-preview-practice disabled>Ordervorschau mit 1 Stück testen</button></details>'+
+   '<section><label>Maximaler Kaufbetrag inkl. Gebühren (EUR)<input data-buy-cap inputmode="decimal" type="text" value="50,00"></label><button type="button" data-preview-refresh>Go · Budget testen und DEGIRO öffnen</button><p data-sub-euro-status>Bob prüft die Briefkurse.</p><button type="button" data-copy-quantity hidden>Stückzahl kopieren</button><p data-copy-feedback role="status"></p><div data-budget-handoff hidden><strong>Letzter gestarteter Budgetlauf</strong><p data-budget-values></p><button type="button" data-budget-isin>ISIN kopieren</button><button type="button" data-budget-count>Stückzahl dieses Laufs kopieren</button></div></section><details><summary>Weitere Formulartests</summary><button type="button" data-preview-practice disabled>Ordervorschau mit 1 Stück testen</button>'+
   '<section><button type="button" data-long-practice>Nur Eingabe üben · ohne Vorschauklick</button>'+
   '<p>DE000SJ4GZ72 · 1 Stück · fiktives Kauflimit 37,48 EUR. Der Test endet im Formular.</p></section>'+
-  '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
+  '<section><h4>Günstiges Produkt mit Briefkurs testen</h4><p data-budget-preview></p><button type="button" data-budget-start disabled>Formulartest mit Bob Handy öffnen</button></section><div data-form-test-controls><button type="button" disabled>Kauf-Eingabe testen</button><p>Bob prüft die Rangliste.</p></div></details><h3>Top 3 · Werte zum manuellen Eintragen</h3>'+
   '<p class="small">Bob verwendet exakt die bestehende LONG-/SHORT-Auswahl. Kein GO, keine Order und kein Klick auf DEGIRO. Aktualisierung mit Bobs bestehender Marktprüfung (im Handelsfenster etwa 30 Sek.); Quellenzeiten bestimmen die Gültigkeit, nicht das Neuladen der Anzeige.</p>'+
   '<div class="grid">'+
    '<div><label for="bobManualBudget">Maximaler Einsatz (CHF)</label><input id="bobManualBudget" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="selbst festlegen"></div>'+
@@ -811,9 +811,42 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    feedback.textContent=checked.quantity+' kopiert. In DEGIRO im Feld „Anzahl“ einfügen.';
   }catch(_){feedback.textContent='Manuell in „Anzahl“ eintragen: '+checked.quantity;}
  };
- refresh.disabled=!root.BobProductAuditReadPool?.read||buyCapCents(panel.querySelector('[data-buy-cap]').value)===null;
- refresh.onclick=async ()=>{
+ const canRefresh=!!root.BobProductAuditReadPool?.read;
+ refresh.disabled=!!cost.blocked||(!quote&&!canRefresh);
+ refresh.textContent=quote?'Go · Budget testen und DEGIRO öffnen':'Briefkurs aktualisieren';
+ function openBudgetTest(input,current){
+  const time=Date.now(),latest=lowestPreviewQuote(input,time,current);
+  const check=previewCost(panel,latest,input,current,time);
+  if(!latest||!check.quantity)return false;
+  const handoff=panel.querySelector('[data-budget-handoff]');
+  const message=latest.isin+' · '+check.note;
+  handoff.hidden=false;
+  handoff.querySelector('[data-budget-values]').textContent=seenAt(new Date(time).toISOString())+' · '+latest.isin+
+   ' · Kauf · '+check.quantity+' Stück · Limit '+fmt(latest.limitCents/100)+' EUR · '+check.note;
+  const copyRunValue=async (value,label)=>{
+   try{
+    await navigator.clipboard.writeText(value);
+    feedback.textContent=label+' kopiert.';
+   }catch(_){feedback.textContent=label+' zum Eintragen: '+value;}
+  };
+  handoff.querySelector('[data-budget-isin]').onclick=()=>copyRunValue(latest.isin,'ISIN');
+  handoff.querySelector('[data-budget-count]').onclick=()=>copyRunValue(String(check.quantity),'Stückzahl');
+  feedback.textContent=message;
+  // Keep the launch within the user gesture when a current report is already visible.
+  // Only the app launcher URL is passed to DEGIRO. Quantity stays on the device.
+  const trader='https://trader.degiro.nl/';
+  if(navigator.clipboard?.writeText){
+   navigator.clipboard.writeText(String(check.quantity)).then(()=>{
+    feedback.textContent=message+' Anzahl kopiert.';
+   },()=>{feedback.textContent=message+' Anzahl manuell eintragen.';});
+  }
+  root.location.href=/Android/i.test(navigator.userAgent||'')?
+   'bobhandy://open-degiro':trader;
+  return true;
+ }
+ async function refreshReport(){
   if(panel.dataset.previewLoading==='yes')return;
+  panel.dataset.budgetReadAt=String(Date.now());
   panel.dataset.previewLoading='yes';
   refresh.disabled=true;button.disabled=true;copy.hidden=true;
   feedback.textContent='';
@@ -828,8 +861,16 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    root.BobProductAuditReport=updated;
   }
   refreshSubEuroTest(panel,session.last||snapshot,updated);
-  if(!updated)status.textContent='Budgetlauf gestoppt. Produktbericht nicht erreichbar. Go erneut starten.';
+  if(!updated)status.textContent='Budgetlauf gestoppt. Produktbericht nicht erreichbar. Briefkurs erneut aktualisieren.';
+
+ }
+ refresh.onclick=()=>{
+  if(!openBudgetTest(session.last||snapshot,root.BobProductAuditReport||report))void refreshReport();
  };
+ if(!quote&&canRefresh&&!cost.blocked&&now-Number(panel.dataset.budgetReadAt||0)>60000){
+  void refreshReport();
+  return;
+ }
 
  if(cost.blocked){
   button.disabled=true;button.onclick=null;button.textContent='Ordervorschau';
@@ -843,7 +884,7 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
   'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.';
  button.onclick=async ()=>{
-  if(!quote){await refresh.onclick();return;}
+  if(!quote){await refreshReport();return;}
   const current=root.BobProductAuditReport;
   const newest=current&&stamp(current.lastCheckedAt)>=stamp(report.lastCheckedAt)?current:report;
   const latest=lowestPreviewQuote(session.last||snapshot,Date.now(),newest);

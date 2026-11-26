@@ -176,10 +176,26 @@ def validate_detail_transfer(value, now):
         raise ValueError('Stale detail transfer status')
     return dict(value)
 
+WORKFLOW_REASONS = {'NONE','USER_STOP','SCREEN_LOCKED','USER_INTERRUPTED','APP_CHANGED','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET','ACTION_REJECTED','SERVICE_INTERRUPTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','OTHER'}
+
 def validate_workflow(value, now):
-    if not isinstance(value, dict) or set(value) not in ({'state', 'source', 'confirmed', 'total', 'at'}, {'state', 'source', 'confirmed', 'total', 'at', 'reason'}):
+    required = {'state', 'source', 'confirmed', 'total', 'at'}
+    if not isinstance(value, dict) or not required <= set(value) <= required | {'reason', 'favoritesClickAttempts', 'favoritesObservations'}:
         raise ValueError('Invalid workflow fields')
-    if not isinstance(value.get('reason', 'NONE'), str) or value.get('reason', 'NONE') not in {'NONE','USER_STOP','SCREEN_LOCKED','USER_INTERRUPTED','APP_CHANGED','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET','ACTION_REJECTED','SERVICE_INTERRUPTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','OTHER'}:
+    if 'favoritesObservations' in value:
+        counts = value['favoritesObservations']
+        allowed = {'NO_WINDOW', 'OTHER_WINDOW', 'TREE_CHANGED', 'TREE_DEPTH_LIMIT', 'TREE_CHILD_LIMIT',
+                   'TREE_NODE_LIMIT', 'PROTECTED_FRAME', 'EMPTY_FRAME', 'LABEL_MISSING', 'LABEL_PASSIVE',
+                   'OCR_TAB_FOUND', 'OCR_TAB_MISSING', 'OCR_UNAVAILABLE', 'AMBIGUOUS', 'TARGET_READY', 'WINDOW_CHANGED_BEFORE_ACTION', 'CLICK_ACCEPTED', 'CLICK_REJECTED'}
+        allowed.update({'WORD_PASSWORT', 'WORD_PASSWORD', 'WORD_PASSCODE', 'WORD_PIN', 'WORD_TAN', 'WORD_FINGERABDRUCK', 'WORD_BIOMETRIC', 'WORD_ANMELDEN', 'WORD_KAUFEN', 'WORD_VERKAUFEN', 'WORD_BUY', 'WORD_SELL', 'WORD_ORDER', 'WORD_ÜBERWEISEN', 'WORD_BEZAHLEN', 'WORD_LÖSCHEN', 'WORD_DELETE', 'WORD_UNINSTALL', 'WORD_DEINSTALLIEREN', 'WORD_BERECHTIGUNG', 'WORD_PERMISSION', 'WORD_INSTALLIEREN', 'WORD_SIGN_IN', 'WORD_TRANSFER_MONEY', 'WORD_PAY_NOW', 'WORD_LOGIN', 'PASSWORD_FIELD', 'VERIFICATION_CHALLENGE', 'BINDING_ORDER', 'NO_NAV_ANCHOR'})
+        if not isinstance(counts, dict) or not counts.keys() <= allowed or any(
+                type(n) is not int or not 1 <= n <= 65535 for n in counts.values()):
+            raise ValueError('Invalid favorites observations')
+    if 'favoritesClickAttempts' in value:
+        attempts = value['favoritesClickAttempts']
+        if type(attempts) is not int or not 0 <= attempts <= 1000:
+            raise ValueError('Invalid favorites click count')
+    if not isinstance(value.get('reason', 'NONE'), str) or value.get('reason', 'NONE') not in WORKFLOW_REASONS:
         raise ValueError('Invalid workflow reason')
     if value['state'] not in ('STARTED', 'SUCCEEDED', 'STOPPED') or value['source'] not in ('NONE', 'LOCAL', 'CACHE', 'AI'):
         raise ValueError('Invalid workflow state')
@@ -234,7 +250,7 @@ def validate_degiro_ram(value, now):
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','degiroRam','runDelivery','formTest'}
+    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -281,6 +297,20 @@ def validate_report(value, now=None):
             raise ValueError('Invalid run delivery summary')
         if value['pendingRun'] != (delivery['currentPending'] or delivery['archivedPending']>0):
             raise ValueError('Inconsistent run delivery summary')
+    if 'workflowRepair' in value:
+        repair = value['workflowRepair']
+        keys = {'id', 'state', 'firstReason', 'lastReason', 'firstVersion', 'lastVersion'}
+        reasons = (WORKFLOW_REASONS - {'NONE'}) | {'UNKNOWN_EDITOR', 'LOGIN_TIMEOUT'}
+        if (not isinstance(repair, dict) or set(repair) != keys or
+                not isinstance(repair['id'], str) or not re.fullmatch(
+                    r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', repair['id']) or
+                any(type(repair[k]) is not int for k in ('firstVersion', 'lastVersion')) or
+                not 0 <= repair['firstVersion'] <= repair['lastVersion'] <= version or repair['lastVersion'] == 0 or
+                not isinstance(repair['firstReason'], str) or repair['firstReason'] not in reasons or
+                not isinstance(repair['lastReason'], str) or
+                not ((repair['state'] == 'DEVICE_CONFIRMED' and repair['lastReason'] == 'NONE') or
+                     (repair['state'] == 'OPEN' and repair['lastReason'] in reasons))):
+            raise ValueError('Invalid workflow repair evidence')
     if 'workflow' in value:
         validate_workflow(value['workflow'],now)
     if 'pinProbe' in value:
