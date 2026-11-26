@@ -19,8 +19,9 @@ class FormTestLinkActivity : Activity() {
         }
         val ending=if(draft.preview) "Bob tippt einmal auf Order platzieren und endet vor der Bestätigung." else "Der Test endet im Formular."
         val side=if(draft.buyLimit) "Kauf-Limit" else "Verkauf-Stop"
-        AlertDialog.Builder(this).setTitle("Fiktiven Eingabetest starten?")
-            .setMessage("${draft.isin} · ${draft.quantity} Stück · $side ${draft.stopText} EUR. Bob sucht das Produkt und prüft die Eingaben. $ending")
+        val budgetInfo=if(draft.budgetCents!=null) "\nBudgetobergrenze: ${draft.budgetCents / 100},${(draft.budgetCents % 100).toString().padStart(2, '0')} EUR. Warenwert ohne noch offene Gebühren. Bob verwendet nach diesem lokalen Start die bereits eingerichtete, bestätigte PIN höchstens einmal und setzt erst nach bestätigter Anmeldung fort. Keine Orderausführung." else ""
+        AlertDialog.Builder(this).setTitle(if(draft.budgetCents!=null) "Budgettest lokal starten?" else "Fiktiven Eingabetest starten?")
+            .setMessage("${draft.isin} · ${draft.quantity} Stück · $side ${draft.stopText} EUR. Bob sucht das Produkt und prüft die Eingaben. $ending$budgetInfo")
             .setPositiveButton("Test starten"){_,_->
                 startActivity(Intent(this,ProductReadActivity::class.java).putExtra("localFormTest",raw));finish()
             }.setNegativeButton("Abbrechen"){_,_->finish()}.setOnCancelListener{finish()}.show()
