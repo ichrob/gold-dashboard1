@@ -33,7 +33,7 @@ PANEL = r'''
 <button id="snapCsvPrepare" type="button">CSV automatisch prüfen und zuordnen</button>
 <details><summary>Nur bei Bedarf selbst zuordnen</summary><button id="snapCsvManual" type="button">Manuelle Zuordnung öffnen</button></details>
 <div id="snapCsvReview"></div><p id="snapCsvFeedback" role="status" aria-live="polite"></p>
-</details><div id="snapHoldings"></div>
+</details><div id="snapProductComparison" role="status" aria-live="polite" hidden></div><div id="snapHoldings"></div>
 <p class="small">Die Daten zeigen nur den vom Anbieter gelieferten Depotstand. Bewertungskurse können verzögert sein; die Bestandsabrufzeit ist keine Originalkurszeit. Produktfreigabe, Hebel- und KO-Nachweise werden weiterhin separat geprüft. Das Journal bleibt getrennt von Top 3 und aktiven Trades. Keine Orders. CSV-Import und bisherige Produktquellen bleiben verfügbar.</p>
 </section>
 <script>
@@ -41,18 +41,61 @@ PANEL = r'''
 function mount(){
  const panel=document.getElementById('bobSnapTrade'),target=document.getElementById('bob-view-degiro');if(!panel||!target)return;
  target.prepend(panel);
+ let productComparison=null;
+ const comparison=document.getElementById('snapProductComparison');
+ function validIsin(value){
+  if(typeof value!=='string'||!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(value))return false;
+  const digits=Array.from(value,c=>c>='A'&&c<='Z'?String(c.charCodeAt(0)-55):c).join('');
+  return Array.from(digits).reverse().reduce((sum,c,i)=>{const n=Number(c)*(i%2?2:1);return sum+Math.floor(n/10)+n%10;},0)%10===0;
+ }
+ function renderProductComparison(data){
+  comparison.replaceChildren();comparison.hidden=!productComparison;
+  if(!productComparison)return;
+  const add=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;comparison.append(el);};
+  add('h4','Produktleser → Depotabgleich');
+  const {at,ids}=productComparison,age=Date.now()-at;
+  add('p','Listenquelle: '+new Date(at).toLocaleString('de-CH')+' · '+ids.length+' ISINs. Nur Identitätsabgleich.');
+  if(age<0||age>14*3600000){add('p','Listenquelle veraltet oder Zeit unplausibel. Kein aktueller Abgleich.');return;}
+  if(data?.code!=='READ_OK'||data.fresh!==true||!Array.isArray(data.snapshot?.accounts)||!data.snapshot.accounts.length){
+   add('p','Aktueller Depotstand nicht bestätigt. Kein Abgleich möglich.');return;
+  }
+  const accounts=data.snapshot.accounts;
+  const matches=new Map(ids.map(id=>[id,[]]));
+  let unknown=0,usable=0;
+  for(const [i,a] of accounts.entries()){
+   const t=Date.parse(a.positionsSourceAt),delta=Date.now()-t;
+   if(!Number.isFinite(t)||delta<0||delta>10*60000||!Array.isArray(a.positions))continue;
+   usable++;
+   for(const row of a.positions){
+    if(!validIsin(row.isin)||row.csvLinkConflict){unknown++;continue;}
+    if(matches.has(row.isin))matches.get(row.isin).push('Depot '+(i+1)+' · '+(row.isinSource==='user-confirmed'?'CSV-Zuordnung': 'gemeldete/zugeordnete ISIN')+' · Bestandsquelle '+new Date(t).toLocaleString('de-CH'));
+   }
+  }
+  if(!usable){add('p','Keine hinreichend aktuelle Bestandsquelle verfügbar.');return;}
+  for(const [id,rows] of matches)add('p',id+' · '+(rows.length?rows.join('; '):'kein exakter Treffer im geprüften Bestandsausschnitt'));
+  add('p',usable+' von '+accounts.length+' Depots zeitlich prüfbar; '+unknown+' Positionen ohne verwendbare ISIN. Fehlender Treffer beweist keinen fehlenden Bestand. Keine Kauf-/Verkaufsempfehlung.');
+ }
  function openPortfolio(){
-  if(window.location.hash!=='#bob-depot-orders')return;
+  const hash=window.location.hash;
+  if(hash.startsWith('#bob-product-depot=')){
+   const raw=hash.slice('#bob-product-depot='.length);
+   const parts=raw.split(':');
+   const at=Number(parts[0]),ids=(parts[1]||'').split(',');
+   productComparison=raw.length<=200&&parts.length===2&&/^\d{13}$/.test(parts[0])&&Number.isSafeInteger(at)&&ids.length>=1&&ids.length<=12&&new Set(ids).size===ids.length&&ids.every(validIsin)?{at,ids}:null;
+   // Consume the local handoff; no persistent browser storage and no network payload.
+   try{history.replaceState(null,'',window.location.pathname+window.location.search+'#bob-depot-orders');}catch(_){}
+   renderProductComparison(lastData);
+  }else if(hash!=='#bob-depot-orders'){productComparison=null;renderProductComparison(null);return;}
   const tab=document.querySelector('#bob-view-more [data-view="degiro"]')||document.querySelector('[data-view="degiro"]');
   if(tab){tab.click();panel.scrollIntoView({block:'start'});}
  }
  window.addEventListener('hashchange',openPortfolio);
- if(document.readyState==='complete')openPortfolio();else window.addEventListener('load',openPortfolio,{once:true});
  const status=document.getElementById('snapStatus'),clock=document.getElementById('snapClock'),list=document.getElementById('snapHoldings');
  const client=document.getElementById('snapClient'),key=document.getElementById('snapKey'),free=document.getElementById('snapFree');
  const save=document.getElementById('snapSave'),check=document.getElementById('snapCheck'),remove=document.getElementById('snapRemove');
  const catalogButton=document.getElementById('snapCatalogProbe'),catalogStatus=document.getElementById('snapCatalogProbeStatus');
  let busy=false,lastData=null,lastHoldings=null,csvReviewData=null,lastVisibleReadRequestAt=Date.now();
+ if(document.readyState==='complete')openPortfolio();else window.addEventListener('load',openPortfolio,{once:true});
  function feedback(message){const inline=document.getElementById('snapFormStatus'),outside=document.getElementById('snapFeedback');inline.textContent=message;outside.textContent=message;(document.getElementById('snapSetup').open?inline:outside).scrollIntoView({block:'nearest'});}
  function controls(){check.disabled=busy||!lastData?.configured||lastData.nextCheckSeconds>0;remove.disabled=busy||!lastData?.configured;catalogButton.disabled=busy||!lastData?.configured;}
  const messages={INVALID_CSV_LINK:'CSV-Zuordnung nicht gespeichert: Depot, Währung, stabile Anbieterkennung und Bestätigungen prüfen.',CSV_CONNECTION_REQUIRED:'Für die CSV-Zuordnung zuerst einen erfolgreichen Depotabruf abwarten.',CSV_RETRY_REQUIRED:'Depotabruf läuft oder wurde erneuert. CSV-Vergleich erneut öffnen.',HISTORY_STORE_UNAVAILABLE:'Verschlüsselte CSV-Speicherung nicht bestätigt.',SETUP_REQUIRED:'Noch nicht verbunden. Einmalige Einrichtung oben durchführen.',READY:'Schlüssel gespeichert. Lesetest wird gestartet.',CHECKING:'Depot-Lesetest läuft …',READ_OK:'✓ Depotdaten empfangen. Goldprodukt-Abdeckung noch nicht bestätigt.',CONNECT_DEGIRO:'Personal-Zugang erreichbar. DEGIRO im SnapTrade-Dashboard verbinden.',READ_CONNECTION_REQUIRED:'DEGIRO-Verbindung bei SnapTrade muss auf Lesen stehen.',AUTH_REQUIRED:'Anmeldung nicht bestätigt oder Verbindung abgelaufen. Im SnapTrade-Dashboard prüfen.',ACCESS_DENIED:'Anbieter verweigert den Zugriff. Personal-Zugang und Berechtigungen prüfen.',PLAN_REQUIRED:'Anbieter verlangt einen anderen Tarif. Kein kostenpflichtiger Abruf wird ausgelöst.',RATE_LIMITED:'Anbieter begrenzt die Abrufe. Nächster Versuch frühestens nach zehn Minuten.',PROVIDER_UNAVAILABLE:'Anbieter momentan nicht erreichbar. Letzter Stand ist nicht als aktuell bestätigt.',INVALID_RESPONSE:'Datenformat nicht vollständig erkannt. Kein vollständiger Abgleich bestätigt.',STORE_UNAVAILABLE:'Geschützter Schlüsselspeicher momentan nicht erreichbar.',SETTINGS_UNREADABLE:'Gespeicherter Schlüssel kann nicht gelesen werden. Personal-Schlüssel erneut speichern.',NO_ACCOUNTS:'Noch kein lesbares DEGIRO-Depot gefunden.',TOO_MANY_ACCOUNTS:'Mehr als drei DEGIRO-Depots/Verbindungen. Abgleich zur Prüfung angehalten.'};
@@ -124,6 +167,7 @@ function mount(){
  }
  function render(data){
   lastData=data;
+  renderProductComparison(data);
   if(data.configured===false){observations.clear();forgetComparison();remember.checked=false;}
   status.textContent=messages[data.code]||'Verbindung nicht bestätigt.';
   controls();
@@ -475,7 +519,7 @@ function mount(){
    throw error;
   }finally{clearTimeout(timer);}
  }
- async function refresh(){if(busy)return;try{const r=await fetch('/api/snaptrade/status',{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error();render(await r.json());}catch(_){status.textContent='Einrichtungsstatus nicht erreichbar.';}}
+ async function refresh(){if(busy)return;try{const r=await fetch('/api/snaptrade/status',{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error();render(await r.json());}catch(_){status.textContent='Einrichtungsstatus nicht erreichbar.';renderProductComparison(null);}}
  catalogButton.addEventListener('click',async()=>{
   if(busy)return;busy=true;controls();catalogStatus.textContent='Einmalige SnapTrade-Verzeichnisabfrage wird geprüft …';
   try{await call('catalog-probe',{});}
