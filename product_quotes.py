@@ -30,13 +30,16 @@ SG_DISCOVERY_PRODUCTS = frozenset((
     # The official Products/<ISIN> JSON reply must STILL establish ID/terms.
     'DE000FA9UFD4',
 ))
-SG_CH_MARKET = frozenset((*SG_CH_PRODUCTS, 'DE000FG8NHQ3'))
+# Exact public product identities (no trade or broker-venue proof).
+# Swiss product pages indicate a CHF issuer channel, not DEGIRO availability.
+SG_CH_DISCOVERY_PRODUCTS = frozenset(('DE000SJ0QN03', 'DE000SX8A3X6'))
+SG_CH_MARKET = frozenset((*SG_CH_PRODUCTS, 'DE000FG8NHQ3', *SG_CH_DISCOVERY_PRODUCTS))
 # Exact 03-Nov-2026 DEGIRO-listed EUR Gold products whose identity was
 # independently observed on comdirect. SG still MUST confirm its own exact
 # product ID, EUR/CBDE channel, knockout type and terms before any issuer
 # market data can be accepted. A missing SG record is not proof of delisting.
 SG_EUR_DEGIRO_CANDIDATES = frozenset(('DE000SX7PE82', 'DE000FA94U71',
-                                      'DE000FA9V5S0'))
+                                      'DE000FA9V5S0', 'DE000FH0ZH84', 'DE000FH0S6S7'))
 
 def sg_on_demand_candidate(isin):
     """Exact, checksum-valid SG issuer lookup for user-supplied SG-family ISINs.
@@ -48,6 +51,7 @@ def sg_on_demand_candidate(isin):
     """
     return (isinstance(isin, str) and len(isin) == 12 and valid_isin(isin)
             and (isin in SG_EUR_DEGIRO_CANDIDATES
+                or isin in SG_CH_DISCOVERY_PRODUCTS
                 or isin.startswith(('DE000FB', 'DE000FC', 'DE000FD', 'DE000FE', 'DE000FG', 'DE000SQ'))))
 
 
