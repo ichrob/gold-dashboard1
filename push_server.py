@@ -1632,6 +1632,12 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {'error': 'Unauthorized'}); return
                 try:
                     payload = json_body(self)
+                    if path == '/archive-connection/storage':
+                        from archive_capacity import dashboard
+                        with db() as conn:
+                            result = dashboard(conn)
+                        send_json(self, 200, result)
+                        return
                     with db(auth=True) as conn:
                         result = archive_connection.handle(conn, path.rsplit('/', 1)[-1], payload)
                         conn.commit()

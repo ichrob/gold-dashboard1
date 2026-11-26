@@ -185,6 +185,8 @@ def _sanitized_archive_attempt(row):
                 and type(proof['driveQuotaBefore'].get('availableBytes')) is int
                 and 0 <= proof['driveQuotaBefore']['availableBytes'] <= 10**13
                 else None),
+            'driveHttpRequests': (proof.get('driveHttpRequests') if
+                type(proof.get('driveHttpRequests')) is int and 0 <= proof['driveHttpRequests'] <= 10**7 else None),
             'restoreIsolation': (proof.get('restoreIsolation') if
                                  proof.get('restoreIsolation') ==
                                  'separate-database-instance' else None),
@@ -219,6 +221,12 @@ def archive_status(conn):
               'latestPersistedAttempt':_sanitized_archive_attempt(latest)}
     if verified:
         output['latestVerifiedAttempt'] = _sanitized_archive_attempt(verified)
+    try:
+        from archive_capacity import quota_history
+        with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
+            output['driveForecast'] = quota_history(conn)
+    except Exception:
+        output['driveForecast'] = {'state': 'unavailable'}
     if latest[0] == 'running':
         # An old 'running' claim can mean a rolling service deploy interrupted
         # the process. Only mark it as a *review candidate*, not a proven error.
