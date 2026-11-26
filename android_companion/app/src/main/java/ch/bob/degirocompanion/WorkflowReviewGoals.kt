@@ -31,6 +31,63 @@ internal object WorkflowReviewGoals {
         return result
     }
 
+    enum class StageState { OBSERVED, OPEN, BLOCKED, PENDING }
+    enum class Next { WAIT_FOR_READER, CHECK_READER, OPEN_REPORT, CLOSE }
+    data class Progress(val capability: Capability, val state: StageState)
+    data class Assessment(val stages: List<Progress>, val blockers: List<String>, val next: Next)
+
+    /** Derive the next existing action from actual local evidence, not from the requested goal alone.
+     * Opening a browser has not yet established any market/depot facts. */
+    fun assess(goal: Goal, report: WorkflowProductEvidence.Report?, readerRunning: Boolean): Assessment {
+        val source = report?.source
+        val active = readerRunning || source?.running == true
+        val blockers = buildList {
+            if (active) add("Produktleser läuft noch.")
+            if (report == null) add("Kein auswertbarer lokaler Lesestand vorhanden.")
+            else {
+                if (!report.sourceCurrent) add("Listenquelle veraltet oder Zeit unplausibel.")
+                if (source?.researchOnly == true) add("Nur lokale Forschungsbeobachtung vorhanden.")
+                if (source?.selective == true) add("Teilabruf statt vollständiger Produktprüfung.")
+                if (source != null && source.ids.size != source.expected) add("ISIN-Liste unvollständig: ${source.ids.size}/${source.expected}.")
+                if (source != null && report.completeCount != source.expected) add("Anzeigefelder unvollständig: ${report.completeCount}/${source.expected}.")
+                if (source?.acknowledged != true) add("Übertragungsquittung für diesen Stand fehlt.")
+            }
+        }
+        val ready = !active && report?.readyForFurtherReview == true && blockers.isEmpty()
+        val stages = plan(goal).map { capability ->
+            val state = when (capability.output) {
+                Fact.PRODUCT_SNAPSHOT -> if (report != null) StageState.OBSERVED else StageState.OPEN
+                Fact.PRODUCT_QUALITY -> if (report != null) StageState.OBSERVED else StageState.BLOCKED
+                else -> if (ready) StageState.PENDING else StageState.BLOCKED
+            }
+            Progress(capability, state)
+        }
+        val next = when {
+            active -> Next.WAIT_FOR_READER
+            !ready -> Next.CHECK_READER
+            goal == Goal.COMBINED_REVIEW -> Next.OPEN_REPORT
+            else -> Next.CLOSE
+        }
+        return Assessment(stages, blockers, next)
+    }
+
+    fun describe(assessment: Assessment): String = buildString {
+        for ((index, stage) in assessment.stages.withIndex()) {
+            if (index > 0) append('\n')
+            append(index + 1).append(". ").append(stage.capability.label).append(" · ")
+            append(when (stage.state) {
+                StageState.OBSERVED -> "ausgewertet"
+                StageState.OPEN -> "Nachweis fehlt"
+                StageState.BLOCKED -> "Voraussetzung fehlt"
+                StageState.PENDING -> "im Browser noch zu prüfen"
+            })
+        }
+        if (assessment.blockers.isNotEmpty()) {
+            append("\n\nOffene Voraussetzungen:\n")
+            assessment.blockers.forEach { append("• ").append(it).append('\n') }
+        }
+    }
+
     private val product = "(?:meine |die )?(?:bereits )?(?:gelesenen |eingelesenen )?(?:goldprodukte|produktdaten|produkte)"
     private val depot = "(?:mein(?:em)? |das |dem )?(?:depot|portfolio)"
     private val market = "(?:die |der |dem |den )?(?:marktanalyse|marktrichtung|markt)"
