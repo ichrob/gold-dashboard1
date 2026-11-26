@@ -243,7 +243,7 @@ class WorkflowService : AccessibilityService() {
                 if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
                     noteFavorites(effectiveVisualBlock ?: "VISUAL_READY")
                     if (effectiveVisualBlock == "VISUAL_ACTION_BLOCK" || retryVisual)
-                        WorkflowNavigation.actionEvidence(rawFrame,region).forEach(::noteFavorites)
+                        WorkflowNavigation.actionEvidence(rawFrame,includeAllowed=retryVisual,region=region).forEach(::noteFavorites)
                     if (effectiveVisualBlock in setOf("VISUAL_INPUT_BLOCK","VISUAL_ACTION_BLOCK","VISUAL_LABEL_BLOCK","VISUAL_FORM_BLOCK","VISUAL_REGION_BLOCK"))
                         noteFavorites("VISUAL_SENSITIVE")
                     if (retryVisual) noteFavorites("VISUAL_CONTEXT_ALLOWED")
