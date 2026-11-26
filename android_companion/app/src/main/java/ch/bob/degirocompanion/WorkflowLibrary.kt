@@ -67,6 +67,32 @@ internal object WorkflowLibrary {
         return edit.putString(key, next.toString()).commit()
     }
 
+    /** Save or reuse a fully observed latest result without modifying another recipe. */
+    @Synchronized fun saveLatestSource(c: Context, resultSnapshot: String): WorkflowRoutines.Stage? {
+        val result = WorkflowResultStore.latest(c) ?: return null
+        if (result.toString() != resultSnapshot || result.optLong("at") <= 0) return null
+        val app = result.optString("app")
+        val limits = WorkflowOwnerSettings.load(c)
+        val steps = WorkflowNamedActions.verifiedPlan(app, app, result.optBoolean("success"),
+            result.optInt("confirmed"), result.optInt("total"), result.optString("commands"), limits.maxSteps) ?: return null
+        val p = prefs(c)
+        for (key in p.all.keys.sorted()) {
+            val d = runCatching { JSONObject(p.getString(key, null) ?: "") }.getOrNull() ?: continue
+            if (d.optInt("version") == 1 && d.optString("app") == app && d.optLong("verifiedAt") > 0 &&
+                LocalWorkflow.parse(d.optString("commands"), limits.maxSteps) == steps)
+                return WorkflowRoutines.Stage(key, WorkflowCenterPolicy.fingerprint(app, d.getString("commands")))
+        }
+        if (p.all.size >= limits.maxSavedWorkflows) return null
+        val base = result.optString("request").trim().take(48).takeIf(WorkflowNamedActions::validName) ?: "Erlernter Baustein"
+        val names = p.all.keys + WorkflowRoutines.keys(c)
+        val key = (sequenceOf(base) + (1..WorkflowOwnerLimits.MAX_SAVED_WORKFLOWS).asSequence().map { "$base ($it)" })
+            .firstOrNull { WorkflowNamedActions.matches(names, it).isEmpty() } ?: return null
+        val commands = WorkflowAiPolicy.commands(steps)
+        val data = JSONObject().put("version", 1).put("app", app).put("goal", base)
+            .put("commands", commands).put("verifiedAt", result.optLong("at"))
+        return if (save(c, key, data)) WorkflowRoutines.Stage(key, WorkflowCenterPolicy.fingerprint(app, commands)) else null
+    }
+
     @Synchronized fun restore(c: Context, key: String, expected: String): Boolean {
         if (prefs(c).getString(key, null) != expected) return false
         val old = JSONObject(expected).optJSONObject("lastVerified") ?: return false
