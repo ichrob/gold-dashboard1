@@ -64,13 +64,15 @@ internal class WorkflowAutoObservation(val app: String, val started: Long, priva
     var done = false; private set
     var reason = ""; private set
     private var previous: WorkflowFrame? = null
+    private var pausedMs = 0L
+    fun resumeAfterPrompt(duration: Long) { pausedMs += duration; interruptStability() }
     private var since = started
     fun interruptStability() { previous = null }
     fun stop(why: String) { done = true; reason = why }
     fun next(frame: WorkflowFrame?, now: Long, unlocked: Boolean): WorkflowFrame? {
         if (done) return null
         if (!unlocked) { stop("Bildschirm gesperrt"); return null }
-        if (now - started > timeoutMs) { stop("Kein stabiler, lesbarer Bildschirm erkannt"); return null }
+        if (now - started - pausedMs > timeoutMs) { stop("Kein stabiler, lesbarer Bildschirm erkannt"); return null }
         if (frame == null) return null
         if (frame.app != app) {
             if (seen) stop("Andere App im Vordergrund")
