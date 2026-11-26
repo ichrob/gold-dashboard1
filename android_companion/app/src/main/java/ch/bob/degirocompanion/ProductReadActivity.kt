@@ -927,7 +927,11 @@ class ProductReadActivity : Activity() {
             LoginToReadHandoff.pending(SystemClock.elapsedRealtime()),
             MorningListDelivery.waiting)
         if(!active) {
-            result.text="Kein aktiver Bob-Leselauf zum Stoppen. Gespeicherte Diagnosen und Produktbelege bleiben erhalten."
+            val pendingReview = reviewAutoReturn != null || intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)
+            reviewAutoReturn = null
+            intent.removeExtra(EXTRA_REVIEW_RETURN)
+            result.text=if (pendingReview) "Prüfauftrag gestoppt. Gespeicherte Produktbelege bleiben erhalten."
+                else "Kein aktiver Bob-Leselauf zum Stoppen. Gespeicherte Diagnosen und Produktbelege bleiben erhalten."
             return
         }
         AlertDialog.Builder(this)
