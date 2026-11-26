@@ -509,6 +509,32 @@ class DirectTests(unittest.TestCase):
         self.assertIn('chartEvidence',out)
         self.assertFalse(out['eligible'])
 
+    def test_new_future_month_is_read_only_without_external_reference_mapping(self):
+        isin='DE000FG7N6Z2'
+        product=dict(self.product, Isin=isin, Id=123456,
+            AssetNMP='C_CMX_GOLD_F_G27', AssetRic='GCG27',
+            AssetIsin='XC0009656924', AssetName='Gold Future February 2027')
+        props=[dict(p,Value=isin) if p['Name']=='Isin' else dict(p) for p in self.props]
+        with patch.object(q,'issuer_json',side_effect=[product,props,self.points]) as fetch:
+            out=sg.get_quote(isin)
+        self.assertEqual(fetch.call_count,3)
+        self.assertTrue(out['productVerified'])
+        self.assertEqual(out['metadata']['underlyingType'],'FUTURE')
+        self.assertEqual(out['metadata']['contract'],'GCG27')
+        self.assertFalse(out['metadata']['futureContractIdentity']['independentReferenceMapped'])
+        self.assertIsNone(q.sg_future_contract(product,isin))
+        self.assertIn('chartEvidence',out)
+        self.assertFalse(out['found'])
+        self.assertFalse(out['eligible'])
+        self.assertFalse(q.freshness(out)['eligible'])
+        for k,v in [('AssetRic','GCZ26'),('AssetIsin','WRONG'),
+                    ('AssetName','Gold Future Dec 2026'),('AssetCurrency','EUR'),
+                    ('AssetNMP','C_CMX_GOLD_F_Z26')]:
+            wrong=dict(product,**{k:v})
+            self.assertIsNone(q.sg_issuer_future_identity(wrong,isin))
+            with self.assertRaises(ValueError):
+                q.parse_sg(wrong,props,isin)
+
     def test_classic_fixed_terms_keep_expiry_without_fabricated_date(self):
         expiry=(datetime.now(timezone.utc)+timedelta(days=60)).strftime('%Y-%m-%d')
         product=dict(self.product,ProductClassificationId=43,MaturityDate=expiry+'T00:00:00')
