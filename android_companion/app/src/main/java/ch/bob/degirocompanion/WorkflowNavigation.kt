@@ -16,6 +16,11 @@ internal object WorkflowNavigation {
     )
     private val bindingOrder = Regex("""(?iu)\b(?:order (?:bestätigen|platzieren)|(?:confirm|place) order)\b""")
 
+    fun blockedEvidence(frame: WorkflowFrame): Set<String> = LocalWorkflow.protectionEvidence(frame) + buildSet {
+        if (frame.nodes.none { isTab(it.label) } && !marketPage(frame)) add("NO_NAV_ANCHOR")
+        if (frame.nodes.any { bindingOrder.containsMatchIn(it.label) }) add("BINDING_ORDER")
+    }
+
     // Preserve node indices for Android dispatch. Only a resolved Favorites control
     // is actionable in this view, regardless of unrelated labels in the window.
     fun favoritesFrame(frame: WorkflowFrame, children: (Int) -> List<Int>? = { emptyList() }): WorkflowFrame {

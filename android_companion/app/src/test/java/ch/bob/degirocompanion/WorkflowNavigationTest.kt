@@ -15,6 +15,14 @@ class WorkflowNavigationTest {
         assertNull(WorkflowNavigation.visualTab(row + tab.copy(x=330),709,1536))
         assertNull(WorkflowNavigation.visualTab(row.map { it.copy(y=230) },709,1536))
     }
+    @Test fun protectionReportIdentifiesActualRulesWithoutStoringPrivateText() {
+        val view = WorkflowFrame(WorkflowAppRoute.DEGIRO,2,listOf(
+            WorkflowNode("Order 123456","",false,false),
+            WorkflowNode("PIN 1234","",true,false,password=true),
+            WorkflowNode("Log-in","",false,true)))
+        assertEquals(setOf("WORD_ORDER","WORD_PIN","PASSWORD_FIELD","WORD_LOGIN","NO_NAV_ANCHOR"),
+            WorkflowNavigation.blockedEvidence(view))
+    }
     @Test fun emptyHintPreservesAccessibilityDescription() {
         assertEquals("Favoriten",WorkflowNavigation.nodeLabel("", "  ", "Favoriten"))
         assertEquals("Produkt suchen",WorkflowNavigation.nodeLabel(null, "Produkt suchen", "Eingabe"))

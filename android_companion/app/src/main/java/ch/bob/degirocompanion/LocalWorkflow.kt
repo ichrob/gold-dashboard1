@@ -12,6 +12,16 @@ internal data class WorkflowFrame(val app: String, val window: Int, val nodes: L
 internal object LocalWorkflow {
     fun normalize(s: String) = s.trim().lowercase(Locale.GERMAN).replace(Regex("\\s+"), " ")
     private val sensitive = Regex("(?i)(passwort|password|passcode|\\bpin\\b|\\btan\\b|fingerabdruck|biometric|anmelden|sign in|log.?in|kaufen|verkaufen|buy|sell|order|überweisen|transfer money|bezahlen|pay now|löschen|delete|uninstall|deinstallieren|berechtigung|permission|installieren)")
+    fun protectionEvidence(frame: WorkflowFrame): Set<String> = buildSet {
+        for (node in frame.nodes) {
+            if (node.password) add("PASSWORD_FIELD")
+            if (VerificationChallenge.detected(node.label)) add("VERIFICATION_CHALLENGE")
+            for (match in sensitive.findAll(node.label)) {
+                val word = match.value.lowercase(Locale.ROOT)
+                add(if (word.startsWith("log")) "WORD_LOGIN" else "WORD_" + word.uppercase(Locale.ROOT).replace(' ', '_'))
+            }
+        }
+    }
     fun safeText(text: String) = text.length in 1..300 && !sensitive.containsMatchIn(text) && !VerificationChallenge.detected(text) && text.none { it.isISOControl() }
     fun allowedApp(app: String): Boolean = (app == "nl.degiro.trader") || Regex("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+").matches(app) &&
         !listOf("nl.degiro", "com.termux", "com.android.settings", "com.android.systemui", "com.android.packageinstaller", "com.google.android.packageinstaller", "com.samsung.android.biometrics", "ch.bob.degirocompanion").any { app.startsWith(it) }

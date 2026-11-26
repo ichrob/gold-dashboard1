@@ -64,7 +64,7 @@ class Boundary(unittest.TestCase):
         valid={'state':'SUCCEEDED','source':'LOCAL','confirmed':2,'total':2,'at':NOW.isoformat()}
         p=report();p['workflow']=valid
         self.assertEqual(a.validate_report(p)['workflow'],valid)
-        p['workflow'] = dict(valid, favoritesObservations={'LABEL_PASSIVE': 16, 'TARGET_READY': 1})
+        p['workflow'] = dict(valid, favoritesObservations={'LABEL_PASSIVE': 16, 'TARGET_READY': 1, 'WORD_ORDER': 7, 'NO_NAV_ANCHOR': 5})
         self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
         for counts in ({'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):
             with self.assertRaises(ValueError):

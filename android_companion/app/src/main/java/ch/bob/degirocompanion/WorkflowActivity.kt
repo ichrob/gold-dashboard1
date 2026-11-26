@@ -84,6 +84,7 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Arbeitsabläufe") { showLibrary() })
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
+        button(root, "Favoriten-Testberichte") { FavoritesTestReport.show(this) }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
         button(root, "DEGIRO für manuelle Order öffnen") {
             ownerOverride()
@@ -409,8 +410,8 @@ class WorkflowActivity : Activity() {
             }
             retry.isEnabled = entry.optBoolean("success") || safeTest
             if (repairable && retry.isEnabled) {
-                resultView.append("\nEinmal antippen: Bob prüft bis zu zehn Minuten und beendet den Test, sobald er die Auswahl bestätigt.")
-                resultView.setOnClickListener { retry.performClick() }
+                resultView.append("\nUnter „Favoriten testen“ kann der Test erneut gestartet werden.")
+                // Result text opens the report. The separate retry button starts a test.
             }
             action("Ändern") {
                 if (entry.optString("app") == selectedApp) {
