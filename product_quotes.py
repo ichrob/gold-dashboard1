@@ -721,6 +721,9 @@ def _get_quote_primary(isin):
             return dict(issuer, found=False, eligible=False)
         return issuer
     terms = get_product(isin)
+    # Optional diagnostic text is not a prerequisite for preserving failure evidence.
+    issuer_reason = issuer.get('reason') or 'Emittentenabruf nicht bestätigt'
+    terms_reason = terms.get('reason') or 'Produktrecherche nicht verfügbar'
     if terms.get('productVerified') and terms.get('metadata', {}).get('status') == 2:
         return terms
     if issuer.get('productVerified') and issuer.get('metadata', {}).get('status') == 2:
@@ -734,8 +737,8 @@ def _get_quote_primary(isin):
         # switches to exchange research. Never promote a failed observation.
         return dict(issuer, issuerResearch=issuer, exchangeResearch=terms, sourceDisabled=False,
                     sourceFailure=True, source=terms.get('source', 'Öffentliche Produktrecherche'),
-                    reason=terms.get('reason', 'Produktrecherche nicht verfügbar')+
-                    (' · '+issuer['reason'] if issuer.get('quoteFailureCode') or issuer.get('sourceFailureCode') else ''))
+                    reason=terms_reason+
+                    (' · '+issuer_reason if issuer.get('quoteFailureCode') or issuer.get('sourceFailureCode') else ''))
     if not issuer.get('found'):
         # Preserve the working terms source and the reason the independent
         # quote attempt failed. Previously both layers discarded this evidence.
@@ -744,10 +747,10 @@ def _get_quote_primary(isin):
         result = dict(terms, issuerResearch=issuer)
         if issuer.get('quoteFailureCode'):
             result.update(quoteFailureCode=issuer['quoteFailureCode'],
-                          reason=terms['reason']+' · '+issuer['reason'])
+                          reason=terms_reason+' · '+issuer_reason)
         elif issuer.get('sourceFailureCode'):
             result.update(sourceFailureCode=issuer['sourceFailureCode'],
-                          reason=terms['reason']+' · '+issuer['reason'])
+                          reason=terms_reason+' · '+issuer_reason)
         return result
     result = dict(issuer, productVerified=True, metadata=terms['metadata'],
                   conditions=terms['conditions'], observedTerms=terms['observedTerms'],
