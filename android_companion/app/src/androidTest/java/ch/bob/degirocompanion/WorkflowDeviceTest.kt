@@ -190,6 +190,43 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun explicitIntegrationCommandSavesWithoutAdditionalDialog() {
+        val results = context.getSharedPreferences("workflow_result_v1", 0)
+        val drafts = context.getSharedPreferences("workflow_integration_drafts_v1", 0)
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val target = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", "Tippe auf \"Menü\" -> \"Suche\"").put("verifiedAt", 1234L)
+        val result = org.json.JSONObject().put("app", app).put("success", true).put("confirmed", 1)
+            .put("total", 1).put("commands", "Warte auf \"Suche\"").put("request", "Suche beobachten").put("at", 5678L)
+        assertTrue(WorkflowLibrary.save(context, "Tagesroutine", target))
+        assertTrue(results.edit().putString("last", result.toString()).commit())
+        drafts.edit().clear().commit()
+        val activity = instrumentation.startActivitySync(Intent(context, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as WorkflowActivity
+        fun send(text: String) {
+            main {
+                val goal = WorkflowActivity::class.java.getDeclaredField("goal").apply { isAccessible = true }
+                    .get(activity) as android.widget.EditText
+                goal.setText(text)
+                WorkflowActivity::class.java.getDeclaredMethod("sendMessage").apply { isAccessible = true }.invoke(activity)
+            }
+        }
+        try {
+            send("Speichere das Gelernte und integriere es in die Tagesroutine.")
+            val data = org.json.JSONObject(store.getString("Tagesroutine", null)!!)
+            assertEquals(target.getString("commands") + "\n" + result.getString("commands"), data.getString("commands"))
+            assertEquals(0L, data.optLong("verifiedAt"))
+            assertEquals(target.toString(), data.getJSONObject("lastVerified").toString())
+            send("Speichere das Gelernte und integriere es in das Forschungszentrum.")
+            assertEquals("server.research", WorkflowIntegrationDrafts.all(context).single().target.id)
+            assertNull("Integration must not launch a workflow", WorkflowService.run)
+        } finally {
+            main { activity.finish() }
+            results.edit().clear().commit()
+            drafts.edit().clear().commit()
+        }
+    }
+
     @Test fun nativeIntegrationDraftIsLocalIdempotentAndDetectsChangedSource() {
         val drafts = context.getSharedPreferences("workflow_integration_drafts_v1", 0)
         val commands = "Warte auf \"Suche\""
