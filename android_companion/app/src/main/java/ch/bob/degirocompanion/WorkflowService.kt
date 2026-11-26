@@ -256,7 +256,7 @@ class WorkflowService : AccessibilityService() {
                     if (recorder.error.isNotEmpty()) { finish(recorder.error); return }
                     message = "Vormachen aktiv · ${recorder.steps.size} Schritte · zurück zu Bob beendet die Aufzeichnung"
                 }
-                if (ConnectionErrorPolicy.detected(frame.nodes.map { it.label })) {
+                if (ConnectionErrorPolicy.errorPage(frame.nodes.map { it.label })) {
                     finish("Verbindungsfehler: Auftrag angehalten"); return
                 }
                 if (automatic && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Auftrag gestoppt"); return }
