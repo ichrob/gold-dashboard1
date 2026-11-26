@@ -237,6 +237,8 @@ internal object MorningReadPolicy {
             orderMarkers.first().second.containsMatchIn(it) || normalized(it).equals("Order abschließen",true)
         } }
         val index=marked.firstOrNull() ?: return reject(DetailIssue.MARKER_COUNT)
+        if (nodes.any { n -> values(n).any { value -> orderMarkers.drop(1).any { (_, marker) -> marker.containsMatchIn(value) } } })
+            return reject(DetailIssue.PROTECTED_CONTENT)
         val labels=mutableSetOf<String>()
         for (i in marked) {
             val action=nodes[i]
