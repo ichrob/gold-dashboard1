@@ -43,7 +43,7 @@ internal object WorkflowNavigation {
     }
     // A closed diagnostic vocabulary, never the original label, identifier or coordinates.
     // Report blockers, not every unrelated action that happens to be visible.
-    fun actionEvidence(raw:WorkflowFrame, region:(Int)->Region, includeAllowed:Boolean=false):Set<String> = buildSet {
+    fun actionEvidence(raw:WorkflowFrame, includeAllowed:Boolean=false, region:(Int)->Region):Set<String> = buildSet {
         for ((i,node) in raw.nodes.withIndex()) {
             if (!node.clickable || !LocalWorkflow.privateCaptureLabel(node.label)) continue
             val label=LocalWorkflow.normalize(node.label)
