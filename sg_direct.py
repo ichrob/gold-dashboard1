@@ -364,6 +364,13 @@ def get_quote(isin, terms_only=False):
                 observed_at = datetime.now(timezone.utc).isoformat()
                 _TERMS[isin] = (time.monotonic(), product, properties, observed_at, market)
             result.update(q.parse_sg(product, properties, isin, market=market))
+            # A successful rollover must invalidate comparison references too;
+            # the same product ISIN can now reference a different contract.
+            old_contract = ((cached[1] if cached else {}).get('metadata') or {}).get('contract')
+            new_contract = result['metadata'].get('contract')
+            if old_contract != new_contract and (old_contract or new_contract):
+                _EIGHT_REFERENCES.pop(isin, None)
+                _PRIOR_CLOSE_REFERENCES.pop(isin, None)
             # UI uses normalized 1=active / 2=ended, not SG's bit flags (65).
             result['metadata']['sgStatus'] = product['Status']
             result['metadata']['status'] = (2 if product['Status'] & (2|8|16|32)
