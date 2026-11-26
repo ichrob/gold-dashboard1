@@ -6,6 +6,28 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun visualRetryRequiresRepeatedFailureAndUnambiguousPassiveMarket() {
+        val market = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Orders","Favoriten").map { WorkflowNode(it,"",false,true) })
+        assertFalse(WorkflowNavigation.canRetryVisually(market,1,0))
+        assertTrue(WorkflowNavigation.canRetryVisually(market,2,0))
+        assertFalse(WorkflowNavigation.canRetryVisually(market,2,3))
+        assertFalse(WorkflowNavigation.canRetryVisually(market.copy(app="org.example.app"),2,0))
+        for (extra in listOf(
+            WorkflowNode("Favoriten","other",false,true),
+            WorkflowNode("Order bestätigen","order",false,true),
+            WorkflowNode("PIN","pin",true,false,password=true),
+            WorkflowNode("Betrag","amount",true,false),
+            WorkflowNode("Produkt suchen","search",false,false),
+            WorkflowNode("Biometric","verify",false,false))) {
+            assertFalse(WorkflowNavigation.canRetryVisually(market.copy(nodes=market.nodes+extra),2,0))
+        }
+        assertFalse(WorkflowNavigation.canRetryVisually(market.copy(nodes=market.nodes.map {
+            if (WorkflowNavigation.isTab(it.label)) it.copy(selected=true) else it
+        }),2,0))
+    }
+
     @Test fun visualFavoriteRequiresUniqueCaptionInTheBottomNavigationRow() {
         fun word(text: String,x: Int,y: Int) = WorkflowNavigation.Caption(text,x,y,18)
         val tab = word("Favoriten",212,1410)
