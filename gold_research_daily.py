@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -64,6 +65,17 @@ def validate_report(result):
     return digest,data.decode("utf-8")
 
 
+@contextmanager
+def report_stage(name):
+    """Identify the failed stage without logging query text or private data."""
+    try:
+        yield
+    except Exception as exc:
+        print("BOB_INTRADAY_RESEARCH_STAGE stage="+name+
+              " error="+type(exc).__name__,flush=True)
+        raise
+
+
 def run_once(db, *, now=None):
     """Use short transactions; release the archive connection before CPU work."""
     if not enabled():
@@ -80,7 +92,7 @@ def run_once(db, *, now=None):
     with _lock:
         if not preflight.headroom()["allowed"]:
             return dict(status="deferred_memory")
-        with db() as conn:
+        with report_stage('lookup'), db() as conn:
             found=conn.execute("""SELECT 1 FROM bob_intraday_research_daily
                 WHERE run_day=%s AND version=%s""",(day,center.VERSION)).fetchone()
             previous=conn.execute("""SELECT report FROM bob_intraday_research_daily
@@ -88,14 +100,15 @@ def run_once(db, *, now=None):
                 (day,center.VERSION)).fetchone() if not found else None
         if found:
             return dict(status="already_stored",day=day.isoformat())
-        with db() as conn:
+        with report_stage('archive'), db() as conn:
             raw,provenance=archive.read_rows(conn,as_of=now)
         if not preflight.headroom()["allowed"]:
             return dict(status="deferred_memory")
         started=time.monotonic()
-        result=center.run(raw)
-        result["archiveEvidence"]=provenance
-        result["forwardReview"]=forward.advance(raw,result,previous[0] if previous else None,now=now)
+        with report_stage('calculation'):
+            result=center.run(raw)
+            result["archiveEvidence"]=provenance
+            result["forwardReview"]=forward.advance(raw,result,previous[0] if previous else None,now=now)
         elapsed=time.monotonic()-started
         after=preflight.headroom()
         result["operatingSample"]=dict(calculationSeconds=round(elapsed,3),
@@ -114,8 +127,9 @@ def run_once(db, *, now=None):
                     result["legacyReview"]=legacy.read_controls(conn,observed_at=now.isoformat())
         except Exception:
             result["legacyReview"]={"status":"unavailable","retirementPerformed":False}
-        digest,data=validate_report(result)
-        with db() as conn:
+        with report_stage('validation'):
+            digest,data=validate_report(result)
+        with report_stage('persist'), db() as conn:
             conn.execute("SET LOCAL statement_timeout='1500ms'")
             conn.execute("SET LOCAL lock_timeout='200ms'")
             stored=conn.execute("""INSERT INTO bob_intraday_research_daily
@@ -123,7 +137,8 @@ def run_once(db, *, now=None):
                 ON CONFLICT(run_day,version) DO NOTHING RETURNING run_day""",
                 (day,center.VERSION,digest,result["status"],data)).fetchone()
         return dict(status="stored" if stored else "already_stored",
-                    day=day.isoformat(),reportStatus=result["status"])
+                    day=day.isoformat(),reportStatus=result["status"],
+                    calculationSeconds=round(elapsed,3),archiveRows=len(raw))
 
 
 def tick(db, *, now=None):
@@ -153,7 +168,9 @@ def tick(db, *, now=None):
         else:
             _retry_at=time.monotonic()+900
         print("BOB_INTRADAY_RESEARCH status="+result["status"]+
-              (" calculationSeconds="+str(result["calculationSeconds"]) if "calculationSeconds" in result else ""),flush=True)
+              (" calculationSeconds="+str(result["calculationSeconds"]) if "calculationSeconds" in result else "")+
+              (" reportStatus="+result["reportStatus"]+" archiveRows="+str(result["archiveRows"])
+               if result["status"]=="stored" else ""),flush=True)
     except Exception as exc:
         _retry_at=time.monotonic()+900
         print("BOB_INTRADAY_RESEARCH error="+type(exc).__name__,flush=True)
