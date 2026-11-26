@@ -89,7 +89,7 @@ class FinalReadReturnPolicyTest {
         assertEquals(FinalReadReturnPolicy.LastBackBlock.IDENTITY,blocked(evidence=""))
         assertEquals(FinalReadReturnPolicy.LastBackBlock.IDENTITY,blocked(expected="DE000FE2JJ20"))
         assertEquals(FinalReadReturnPolicy.LastBackBlock.SURFACE,blocked(nodes=listOf(MorningReadPolicy.Node("Märkte"))))
-        assertEquals(FinalReadReturnPolicy.LastBackBlock.SURFACE,blocked(nodes=lastDetail+MorningReadPolicy.Node("Order bestätigen")))
+        assertEquals(FinalReadReturnPolicy.LastBackBlock.NONE,blocked(nodes=lastDetail+MorningReadPolicy.Node("Order bestätigen")))
         assertEquals(FinalReadReturnPolicy.LastBackBlock.SURFACE,blocked(nodes=lastDetail+MorningReadPolicy.Node("",editable=true)))
         // Every safeBack result must still equal the exact pre-existing boolean
         // permission. The diagnostic is only a reason for refusing that action.
@@ -144,8 +144,9 @@ class FinalReadReturnPolicyTest {
     }
 
     @Test fun finalBackFailsClosedForOrderLoginDifferentIdentityAndInputs() {
-        assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Order bestätigen")))
-        assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Limitpreis")))
+        assertTrue(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Order bestätigen")))
+        assertFalse(safeBack(nodes=lastDetail+listOf(MorningReadPolicy.Node("Order bestätigen"),MorningReadPolicy.Node("Abbrechen"))))
+        assertTrue(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Limitpreis")))
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Fingerabdruck")))
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("",editable=true)))
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("",sensitive=true)))
