@@ -292,7 +292,7 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Werkzeugbibliothek", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
@@ -324,9 +324,32 @@ class WorkflowActivity : Activity() {
                     }
                     list.setNegativeButton("Zurück", null).show()
                 }
+                "Werkzeugbibliothek" -> showToolLibrary()
                 "Fehlerzentrale" -> showWorkflowErrors()
             }
         }.setNegativeButton("Zurück", null).show()
+    }
+
+    private fun showToolLibrary() {
+        val tools = WorkflowToolCatalog.tools
+        val options = listOf("Lernbewertung · lokal bestätigte Ergebnisse", "Ressourcen · aktueller Gerätestand") +
+            tools.map { "${it.number}. ${it.name} · ${it.status}" }
+        AlertDialog.Builder(this).setTitle("Bob · Werkzeugbibliothek")
+            .setItems(options.toTypedArray()) { _, i ->
+                when (i) {
+                    0 -> AlertDialog.Builder(this).setTitle("Lernbewertung")
+                        .setMessage(WorkflowResultStore.learningSummary(this))
+                        .setPositiveButton("Schließen",null).show()
+                    1 -> AlertDialog.Builder(this).setTitle("Ressourcen · Momentaufnahme")
+                        .setMessage(WorkflowToolResources.summary(this))
+                        .setPositiveButton("Schließen",null).show()
+                    else -> tools.getOrNull(i-2)?.let { tool ->
+                        AlertDialog.Builder(this).setTitle(tool.name)
+                            .setMessage(tool.status + "\n\n" + tool.detail)
+                            .setPositiveButton("Schließen",null).show()
+                    }
+                }
+            }.setNegativeButton("Zurück",null).show()
     }
 
     private fun learningMenu() {
