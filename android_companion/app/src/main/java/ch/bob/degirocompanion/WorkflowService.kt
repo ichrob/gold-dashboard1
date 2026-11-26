@@ -348,8 +348,20 @@ class WorkflowService : AccessibilityService() {
                                         it.viewIdResourceName.orEmpty(), it.isEditable, it.isClickable && it.isEnabled, it.isPassword,
                                         selected=it.isSelected || it.isChecked)
                                 })
+                            val freshRefs = freshTree.nodes.filter { it.isVisibleToUser }
+                            val freshButton = freshRefs.getOrNull(index)?.let { node ->
+                                android.graphics.Rect().also { node.getBoundsInScreen(it) }
+                            }
+                            val freshBounds = android.graphics.Rect().also { currentRoot.getBoundsInScreen(it) }
+                            val freshWindow = rootInActiveWindow
                             if (!WorkflowNavigation.canRetryVisually(freshFrame, active.favoritesClickAttempts, visualRetryAttempts) ||
-                                freshFrame != rawFrame.copy(nodes=rawFrame.nodes.map { it.copy(inputValue=null) })) {
+                                freshFrame != rawFrame.copy(nodes=rawFrame.nodes.map { it.copy(inputValue=null) }) ||
+                                freshBounds != visualTarget.bounds || freshButton == null ||
+                                !freshButton.contains(visualTarget.x, visualTarget.y) || !freshBounds.contains(freshButton) ||
+                                freshButton.top < freshBounds.top + freshBounds.height() * 2 / 3 ||
+                                freshButton.width() > freshBounds.width() / 2 || freshButton.height() > freshBounds.height() / 3 ||
+                                freshWindow?.windowId != currentRoot.windowId || freshWindow.packageName?.toString() != selected ||
+                                SystemClock.elapsedRealtime() - visualTarget.at !in 0L..2200L) {
                                 testReport?.event("Visueller Alternativweg verworfen · Ansicht geändert")
                                 return@tick false
                             }
