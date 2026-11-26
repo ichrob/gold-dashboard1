@@ -846,6 +846,10 @@ class WorkflowActivity : Activity() {
         val plan = LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(this).maxSteps) ?: return
         val options = mutableListOf("Starten", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
         if (d.has("lastVerified")) options.add("Geprüfte Version wiederherstellen")
+        val extractIndex = options.size
+        options.add("Einzelschritt als Fähigkeit speichern")
+        val insertIndex = options.size
+        options.add("Gespeicherte Fähigkeit einfügen / anhängen")
         AlertDialog.Builder(this).setTitle(key).setItems(options.toTypedArray()) { _, i ->
             when (i) {
                 0 -> if (loadSaved(key)) launch(false,false,"Starte Ablauf $key",true)
@@ -880,6 +884,8 @@ class WorkflowActivity : Activity() {
                 2 -> { loadSaved(key) }
                 3 -> remindWorkflow(key)
                 4 -> status.text = if (WorkflowReminders.remove(this,key)) "Erinnerung entfernt" else "Entfernen fehlgeschlagen"
+                extractIndex -> saveReusableStep(key, d, plan)
+                insertIndex -> insertReusableDraft(key, d, plan)
                 5 -> AlertDialog.Builder(this).setTitle("Geprüfte Version wiederherstellen?")
                     .setMessage(d.getJSONObject("lastVerified").getString("commands"))
                     .setPositiveButton("Wiederherstellen") { _, _ ->
@@ -888,6 +894,91 @@ class WorkflowActivity : Activity() {
                     }.setNegativeButton("Zurück", null).show()
             }
         }.setNegativeButton("Zurück",null).show()
+    }
+
+    /** Library editing only. Extracted or combined commands never inherit verification. */
+    private fun saveReusableStep(key: String, source: JSONObject, plan: List<WorkflowStep>) {
+        if (source.optLong("verifiedAt") <= 0) {
+            status.text = "Bitte zuerst den Quellablauf vollständig prüfen"; return
+        }
+        val labels = plan.mapIndexed { i, step -> "${i + 1}. ${step.action} · ${step.target}" }
+        AlertDialog.Builder(this).setTitle("Einzelschritt auswählen").setItems(labels.toTypedArray()) { _, i ->
+            val input = EditText(this).apply { setSingleLine(); hint = "Name der Fähigkeit" }
+            val commandsText = WorkflowAiPolicy.commands(listOf(plan[i]))
+            val dialog = AlertDialog.Builder(this).setTitle("Fähigkeit als neuen Entwurf speichern")
+                .setMessage(commandsText + "\n\nEinzelschritt benötigt eine eigene Funktionsprüfung.")
+                .setView(input).setPositiveButton("Speichern", null).setNegativeButton("Abbrechen", null).create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val newKey = input.text.toString().trim()
+                    if (!WorkflowNamedActions.validName(newKey)) {
+                        input.error = "Name mit 1–60 Zeichen eingeben"; return@setOnClickListener
+                    }
+                    val limits = WorkflowOwnerSettings.load(this)
+                    val success = synchronized(WorkflowLibrary) {
+                        if (saved.getString(key, null) != source.toString() ||
+                            WorkflowNamedActions.matches(saved.all.keys + WorkflowRoutines.keys(this), newKey).isNotEmpty() ||
+                            saved.all.size >= limits.maxSavedWorkflows ||
+                            LocalWorkflow.parse(commandsText, limits.maxSteps) != listOf(plan[i])) false
+                        else WorkflowLibrary.save(this, newKey, JSONObject().put("version", 1)
+                            .put("app", source.getString("app")).put("goal", newKey)
+                            .put("commands", commandsText).put("verifiedAt", 0))
+                    }
+                    if (!success) { input.error = "Name belegt, Bibliothek voll oder Quelle geändert"; return@setOnClickListener }
+                    dialog.dismiss()
+                    status.text = "Fähigkeit gespeichert: $newKey · Entwurf"
+                    showLibrary()
+                }
+            }
+            dialog.show()
+        }.setNegativeButton("Abbrechen", null).show()
+    }
+
+    private fun insertReusableDraft(key: String, destination: JSONObject, original: List<WorkflowStep>) {
+        val app = destination.getString("app")
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val sources = saved.all.keys.sorted().filter { it != key }.mapNotNull { sourceKey ->
+            val record = savedRecord(sourceKey) ?: return@mapNotNull null
+            if (record.optString("app") != app) return@mapNotNull null
+            val steps = LocalWorkflow.parse(record.getString("commands"), limit) ?: return@mapNotNull null
+            if (WorkflowNamedActions.insert(app, app, destination.getString("commands"), steps, original.size, limit) == null)
+                return@mapNotNull null
+            Triple(sourceKey, record, steps)
+        }
+        if (sources.isEmpty()) { status.text = "Keine passende gespeicherte Fähigkeit derselben App"; return }
+        val labels = sources.map { (sourceKey, record, steps) ->
+            "$sourceKey · ${steps.size} Schritte · " + if (record.optLong("verifiedAt") > 0) "geprüft" else "Entwurf"
+        }
+        AlertDialog.Builder(this).setTitle("Fähigkeit oder Ablauf auswählen").setItems(labels.toTypedArray()) { _, selected ->
+            val (sourceKey, source, addition) = sources[selected]
+            val suggested = WorkflowNamedActions.suggestedInsertion(original, addition)
+            val positions = (0..original.size).map { at ->
+                val label = when (at) {
+                    0 -> "Ganz am Anfang"
+                    original.size -> "Am Ende anhängen"
+                    else -> "Nach Schritt $at · ${original[at - 1].target}"
+                }
+                if (at == suggested) "$label (Vorschlag)" else label
+            }
+            AlertDialog.Builder(this).setTitle("Einfügeposition wählen").setItems(positions.toTypedArray()) { _, at ->
+                val combined = WorkflowNamedActions.insert(app, app, destination.getString("commands"), addition, at,
+                    WorkflowOwnerSettings.load(this).maxSteps)
+                if (combined == null) { status.text = "Schrittgrenze oder Prüfung fehlgeschlagen"; return@setItems }
+                AlertDialog.Builder(this).setTitle("Zusammengefügten Ablauf prüfen")
+                    .setMessage(combined + "\n\nDer ursprüngliche Baustein bleibt erhalten. Der erweiterte Ablauf wird als Entwurf gespeichert, nicht ausgeführt.")
+                    .setPositiveButton("Entwurf speichern") { _, _ ->
+                        val success = synchronized(WorkflowLibrary) {
+                            if (saved.getString(key, null) != destination.toString() ||
+                                saved.getString(sourceKey, null) != source.toString() ||
+                                LocalWorkflow.parse(combined, WorkflowOwnerSettings.load(this).maxSteps) == null) false
+                            else WorkflowLibrary.save(this, key, JSONObject().put("version", 1).put("app", app)
+                                .put("goal", destination.optString("goal")).put("commands", combined).put("verifiedAt", 0))
+                        }
+                        status.text = if (success) "Ablauf erweitert · vor Nutzung erneut prüfen" else "Quelle oder Ziel geändert · nichts gespeichert"
+                        if (success) showLibrary()
+                    }.setNegativeButton("Abbrechen", null).show()
+            }.setNegativeButton("Abbrechen", null).show()
+        }.setNegativeButton("Abbrechen", null).show()
     }
 
     private fun remindWorkflow(key: String) {
