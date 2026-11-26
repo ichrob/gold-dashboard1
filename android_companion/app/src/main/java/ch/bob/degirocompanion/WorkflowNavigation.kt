@@ -14,11 +14,9 @@ internal object WorkflowNavigation {
     private val credentialPrompt = Regex(
         """(?iu)\b(?:passwort|password|passcode|pin|tan|fingerabdruck|biometric|anmelden|login|log in|sign in)\b"""
     )
-    private val bindingOrder = Regex("""(?iu)\b(?:order (?:bestätigen|platzieren)|(?:confirm|place) order)\b""")
 
-    fun blockedEvidence(frame: WorkflowFrame): Set<String> = LocalWorkflow.protectionEvidence(frame) + buildSet {
+    fun blockedEvidence(frame: WorkflowFrame): Set<String> = (LocalWorkflow.protectionEvidence(frame) - "WORD_ORDER") + buildSet {
         if (frame.nodes.none { isTab(it.label) } && !marketPage(frame)) add("NO_NAV_ANCHOR")
-        if (frame.nodes.any { bindingOrder.containsMatchIn(it.label) }) add("BINDING_ORDER")
     }
 
     // Preserve node indices for Android dispatch. Only a resolved Favorites control
@@ -26,9 +24,9 @@ internal object WorkflowNavigation {
     fun favoritesFrame(frame: WorkflowFrame, children: (Int) -> List<Int>? = { emptyList() }): WorkflowFrame {
         if (frame.app != WorkflowAppRoute.DEGIRO) return frame
         if (!LocalWorkflow.protected(frame)) return resolveContainers(frame, children)
-        if ((frame.nodes.none { isTab(it.label) } && !marketPage(frame)) || frame.nodes.any {
-            it.password || credentialPrompt.containsMatchIn(it.label) || VerificationChallenge.detected(it.label) ||
-                bindingOrder.containsMatchIn(it.label)
+        if ((frame.nodes.none { isTab(it.label) } && !marketPage(frame) &&
+                LocalWorkflow.protectionEvidence(frame).any { it != "WORD_ORDER" }) || frame.nodes.any {
+            it.password || credentialPrompt.containsMatchIn(it.label) || VerificationChallenge.detected(it.label)
         }) return frame
         val markers = setOf("märkte", "portfolio", "news", "terminkalender", "indizes", "mit namen, isin oder symbol suchen", "produkt suchen")
         val structural = frame.copy(nodes = frame.nodes.map { node ->
