@@ -130,7 +130,9 @@ internal object MorningReadPolicy {
             // Passive captions do not accumulate into an order form on an independently
             // verified Markets landing. Actionable order controls, unknown inputs and
             // actual dialogs retain the existing protection.
-            if (LoginDialogPolicy.verifiedMarkets(labels.toSet(), false)) return null
+            val passiveFieldCaptionsOnly = labels.none(orderMarkers.first().second::containsMatchIn)
+            if ((orderGroups <= 1 || passiveFieldCaptionsOnly) &&
+                LoginDialogPolicy.verifiedMarkets(labels.toSet(), false)) return null
             val product = orderGroups <= 1 && labels.any { it.trim() == "Kursdaten" || it.trim() == "Produktdetails" } &&
                 ProductScreenEvidence.productSurface(labels, labels.flatMap { ids.findAll(it.uppercase()).map { m -> m.value }.toList() }.distinct().singleOrNull())
             if (product) return null
