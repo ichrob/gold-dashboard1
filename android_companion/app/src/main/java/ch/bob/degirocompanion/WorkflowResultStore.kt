@@ -39,8 +39,8 @@ internal object WorkflowResultStore {
             "\n\nBeim nächsten Korrekturtest sucht Bob den Favoriten-Reiter. Bleibt er eine Sekunde eindeutig erkennbar, tippt Bob einmal und prüft die Auswahl." else ""
         val at = j.optLong("at")
         val stamp = if (at > 0) java.text.SimpleDateFormat("dd.MM.yyyy · HH:mm:ss", java.util.Locale.GERMAN).format(java.util.Date(at)) else "Zeit unbekannt"
-        return "$stamp\n" + if (j.optBoolean("success")) "Erledigt · ${j.optInt("confirmed")} Schritte am Bildschirm bestätigt"
-            else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt. $reason$plan"
+        return if (j.optBoolean("success")) "Erledigt · ${j.optInt("confirmed")} Schritte am Bildschirm bestätigt · $stamp"
+            else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt · $stamp\n$reason$plan"
     }
     fun detail(c: Context): String = read(c,"last")?.let { detail(it) } ?: summary(c)
     fun detail(j: JSONObject): String {
