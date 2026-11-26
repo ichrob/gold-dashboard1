@@ -135,7 +135,12 @@ internal object PhoneDiagnostics {
         if(!enabled(c))return "Automatische Diagnose ausgeschaltet."
         return "Automatische Diagnose: "+p.getString("delivery","Freigabe im Browser ausstehend")+
             "\nVergleichscode: "+p.getString("comparison","")+
-            (p.getString("lastAck",null)?.let { "\nLetzte Serverbestätigung: $it" } ?: "")
+            (p.getString("lastAck",null)?.let { "\nLetzte Serverbestätigung: $it" } ?: "") +
+            (WorkflowHealth.diagnostic(c)?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
+                if(event.optString("at")==p.getString("lastAckWorkflowAt",null))
+                    "\nLetztes Auftragsergebnis: Serverempfang bestätigt"
+                else "\nLetztes Auftragsergebnis: Empfang noch nicht bestätigt"
+            } ?: "")
     }
     /** Local capability evidence only; no PIN or remote trigger. Migrates the completed 10338 test. */
     fun keypadTestVerified(c: Context): Boolean {
@@ -312,6 +317,12 @@ internal object PhoneDiagnostics {
             if(!enabled(c) || p.getString("secret",null)!=session)return false
             val edit=p.edit().putBoolean("paired",true).putString("delivery","Verbunden · Status bei Bob gespeichert")
                 .putString("lastAck",Instant.now().toString()).putString("lastAckId",sent.getString("reportId"))
+            sent.optJSONObject("workflow")?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
+                val at=event.optString("at")
+                if(at.isNotBlank() && (p.getString("lastAckWorkflowAt",null)?.let { previous ->
+                    runCatching { !Instant.parse(at).isBefore(Instant.parse(previous)) }.getOrDefault(false)
+                } ?: true)) edit.putString("lastAckWorkflowAt",at)
+            }
             if(p.getString("outbox",null)==report)edit.remove("outbox")
             edit.commit();false
         } catch(_:Exception) {
