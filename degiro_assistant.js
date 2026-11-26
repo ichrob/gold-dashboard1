@@ -2243,9 +2243,9 @@ function renderDegiroListEvidence(p,now=Date.now(),archive=listArchive){
  if(!proof.observed)return '';
  const row=observedDegiroListRow(p?.isin,archive,now);
  const uploaded=new Date(proof.uploadedAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich',hour12:false});
- return '<div class="small" data-degiro-list-evidence><b'+(proof.currentDay?' style="color:#15803d"':'')+'>'+
-  (proof.currentDay?'✓ In deiner DEGIRO-Liste vorhanden':'In älterer DEGIRO-Liste vorhanden · heutige Liste fehlt')+
-  '</b> · hochgeladen '+esc(uploaded)+' (Zürich).'+(row?'<br><b>DEGIRO-Listennachweis: '+esc(row.venue)+' · '+esc(row.currency)+'</b><br>BAR/SL (Barriere): '+esc(row.ko)+' · BP/STR (Basispreis): '+esc(row.strike)+' · Bv/R: '+esc(row.ratioDivisor)+' (Bezugsverhältnis '+esc(row.ratio)+')'+(row.maturity?' · Laufzeit: '+esc(row.maturity):'')+'<br>'+(row.reviewMethod==='exact-original-sha256-visual-review'?'Originalbild per SHA-256 exakt geprüft':row.reviewMethod==='samsung-image-size-and-sha256-prefix-reviewed'?'Samsung-Bild anhand Größe und SHA-256-Präfix abgeglichen (kein ausführbarer Brokerkurs)':'Produktzeile zweifach gelesen')+' · '+esc(row.imageReference)+'. Listenansicht, kein ausführbarer Brokerkurs.':'')+'</div>';
+ return '<div class="small" data-degiro-list-evidence><b style="color:#15803d">'+
+  'Gespeicherte DEGIRO-Liste aktiv · zuletzt eingelesen: '+esc(uploaded)+' (Zürich).</b>'+
+  (row?'<br><b>DEGIRO-Listennachweis: '+esc(row.venue)+' · '+esc(row.currency)+'</b><br>BAR/SL (Barriere): '+esc(row.ko)+' · BP/STR (Basispreis): '+esc(row.strike)+' · Bv/R: '+esc(row.ratioDivisor)+' (Bezugsverhältnis '+esc(row.ratio)+')'+(row.maturity?' · Laufzeit: '+esc(row.maturity):'')+'<br>'+(row.reviewMethod==='exact-original-sha256-visual-review'?'Originalbild per SHA-256 exakt geprüft':row.reviewMethod==='samsung-image-size-and-sha256-prefix-reviewed'?'Samsung-Bild anhand Größe und SHA-256-Präfix abgeglichen (kein ausführbarer Brokerkurs)':'Produktzeile zweifach gelesen')+' · '+esc(row.imageReference)+'. Listenansicht, kein ausführbarer Brokerkurs.':'')+'</div>';
 }
 // A real DEGIRO product-detail *display* is more evidence than list membership,
 // but less than an executable order quote, order acknowledgement or fill.
