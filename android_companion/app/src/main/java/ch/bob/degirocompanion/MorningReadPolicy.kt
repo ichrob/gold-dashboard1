@@ -126,11 +126,14 @@ internal object MorningReadPolicy {
         val operationalOrderControl = nodes.any { n -> canClick(n) && orderMarkers.any { (_, marker) ->
             listOf(n.text,n.hint,n.description).any(marker::containsMatchIn)
         } }
-        if (!operationalOrderControl && !hasUnknownEditor && !opaqueEditor && orderGroups <= 1 && !LoginDialogPolicy.modalEvidence(labels.toSet())) {
-            val market = LoginDialogPolicy.verifiedMarkets(labels.toSet(), false)
-            val product = labels.any { it.trim() == "Kursdaten" || it.trim() == "Produktdetails" } &&
+        if (!operationalOrderControl && !hasUnknownEditor && !opaqueEditor && !LoginDialogPolicy.modalEvidence(labels.toSet())) {
+            // Passive captions do not accumulate into an order form on an independently
+            // verified Markets landing. Actionable order controls, unknown inputs and
+            // actual dialogs retain the existing protection.
+            if (LoginDialogPolicy.verifiedMarkets(labels.toSet(), false)) return null
+            val product = orderGroups <= 1 && labels.any { it.trim() == "Kursdaten" || it.trim() == "Produktdetails" } &&
                 ProductScreenEvidence.productSurface(labels, labels.flatMap { ids.findAll(it.uppercase()).map { m -> m.value }.toList() }.distinct().singleOrNull())
-            if (market || product) return null
+            if (product) return null
         }
         if (nodes.any { n -> (n.editable || n.clickable || n.containsInput) && listOf(n.text,n.description,n.hint).any(login::containsMatchIn) }) return "PROTECTED_LOGIN"
         // Export only a fixed cause code, never the matching screen text.
