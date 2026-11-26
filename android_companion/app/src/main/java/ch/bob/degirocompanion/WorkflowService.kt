@@ -234,9 +234,9 @@ class WorkflowService : AccessibilityService() {
                         else -> WorkflowNavigation.visualRetryBlock(rawFrame, frame, retryRun.favoritesClickAttempts, visualRetryAttempts)
                     }
                 } else "VISUAL_CONTEXT"
-                val regionBounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
-                val regionSafe = visualRegionSafe(rawFrame, refs, regionBounds)
-                val contextBlock = WorkflowNavigation.marketVisualBlock(rawFrame)
+                val regionBounds = android.graphics.Rect().also { if (resolveFavoritesTab) root.getBoundsInScreen(it) }
+                val regionSafe = resolveFavoritesTab && visualRegionSafe(rawFrame, refs, regionBounds)
+                val contextBlock = if (resolveFavoritesTab) WorkflowNavigation.marketVisualBlock(rawFrame) else "VISUAL_CONTEXT"
                 val effectiveVisualBlock = visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
                 val retryVisual = effectiveVisualBlock == null
                 if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
@@ -248,7 +248,10 @@ class WorkflowService : AccessibilityService() {
                 val semanticTab = frame.nodes.withIndex().filter { WorkflowNavigation.isTab(it.value.label) && it.value.clickable }.singleOrNull()
                 if (resolveFavoritesTab && automatic && repairId != null && Build.VERSION.SDK_INT >= 34 &&
                     contextBlock == null && regionSafe &&
-                    (semanticTab == null && frame.nodes.none { WorkflowNavigation.isTab(it.label) && it.clickable } || retryVisual && semanticTab != null)) {
+                    (semanticTab == null && frame.nodes.none { WorkflowNavigation.isTab(it.label) && it.clickable } &&
+                        rawFrame.nodes.none { it.editable || (LocalWorkflow.privateCaptureLabel(it.label) &&
+                            LocalWorkflow.normalize(it.label) !in setOf("order","orders")) } ||
+                        retryVisual && semanticTab != null)) {
                     val now = SystemClock.elapsedRealtime()
                     val bounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
                     val match = visualTab?.takeIf { it.generation == generation && it.window == frame.window &&
@@ -259,6 +262,7 @@ class WorkflowService : AccessibilityService() {
                             // A second independent observation must point inside the SAME
                             // small bottom-navigation control, never an arbitrary screen position.
                             if (button.contains(match.x, match.y) && bounds.contains(button) &&
+                                visualPointClear(rawFrame, refs, match.x, match.y) &&
                                 button.top >= bounds.top + bounds.height() * 2 / 3 &&
                                 button.width() <= bounds.width() / 2 && button.height() <= bounds.height() / 3) {
                                 visual = match
@@ -404,6 +408,7 @@ class WorkflowService : AccessibilityService() {
                             if (freshBlock != null ||
                                 freshFrame != rawFrame ||
                                 !visualRegionSafe(freshFrame, freshRefs, freshBounds) ||
+                                !visualPointClear(freshFrame, freshRefs, visualTarget.x, visualTarget.y) ||
                                 freshResolved.nodes.getOrNull(index)?.let { !it.clickable || !WorkflowNavigation.isTab(it.label) } != false ||
                                 freshBounds != visualTarget.bounds || freshButton == null ||
                                 !freshButton.contains(visualTarget.x, visualTarget.y) || !freshBounds.contains(freshButton) ||
@@ -866,6 +871,13 @@ class WorkflowService : AccessibilityService() {
             }
         }
     }
+
+    private fun visualPointClear(frame: WorkflowFrame, refs: List<AccessibilityNodeInfo>, x: Int, y: Int): Boolean =
+        frame.nodes.size == refs.size && frame.nodes.indices.none { i ->
+            val n = frame.nodes[i]
+            (n.editable || n.password || LocalWorkflow.privateCaptureLabel(n.label)) &&
+                android.graphics.Rect().also { refs[i].getBoundsInScreen(it) }.contains(x,y)
+        }
 
     @android.annotation.TargetApi(34)
     private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect) {
