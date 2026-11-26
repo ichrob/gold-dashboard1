@@ -28,6 +28,28 @@ assert.equal(a.analyzeInputs({...base,analysisReady:false},now).analysis.ok,fals
 assert.equal(a.analyzeInputs({...base,spotError:'provider-outage'},now).spot.ok,false);
 assert.equal(a.analyzeInputs({...base,reason:'Zeitstempel fehlt'},now).analysis.ok,false);
 assert.equal(a.analyzeInputs({...base,productCount:null},now).products.ok,false);
+// Composition uses the original market context and exact existing product evidence only.
+const marketIds=['DE000FG14AV8','DE000FG309G0'];
+const marketProducts=[{isin:marketIds[0],direction:'LONG'},{isin:marketIds[1],direction:'SHORT'}];
+const marketContext={at:base.spotAt,fresh:true,direction:'LONG'};
+const market=a.marketProductContext(marketContext,true,false,marketIds,marketProducts,now);
+assert.equal(market.usable,true);
+assert.deepEqual(market.items.map(x=>x.relation),['same-direction','opposite-direction']);
+assert.equal(market.tradeable,false);assert.equal(market.automaticOrder,false);
+for(const invalid of [
+ a.marketProductContext({...marketContext,fresh:false},true,false,marketIds,marketProducts,now),
+ a.marketProductContext({...marketContext,at:'2026-10-22T04:18:00Z'},true,false,marketIds,marketProducts,now),
+ a.marketProductContext({...marketContext,at:'2026-10-22T04:21:00Z'},true,false,marketIds,marketProducts,now),
+ a.marketProductContext(marketContext,false,false,marketIds,marketProducts,now),
+ a.marketProductContext(marketContext,true,true,marketIds,marketProducts,now)]){
+ assert.equal(invalid.usable,false);assert.equal(invalid.direction,'UNKNOWN');
+ assert(invalid.items.every(x=>x.relation==='unknown'));
+}
+assert(a.marketProductContext({...marketContext,direction:'NEUTRAL'},true,false,marketIds,marketProducts,now).items.every(x=>x.relation==='unknown'));
+assert.equal(a.marketProductContext(marketContext,true,false,marketIds,[...marketProducts,marketProducts[0]],now).items[0].relation,'unknown');
+assert.equal(a.marketProductContext(marketContext,true,false,marketIds,[{...marketProducts[0],auditState:'terminated'}],now).items[0].relation,'unknown');
+assert.equal(a.marketProductContext(marketContext,true,false,marketIds,[{...marketProducts[0],reference:{isin:marketIds[0],direction:'SHORT'}}],now).items[0].relation,'unknown');
+assert.equal(a.marketProductContext(marketContext,true,false,[marketIds[0],marketIds[0]],marketProducts,now).items.length,0);
 const initial=a.visibleChange(null,['DE000FG14AV8','DE000FG14AV8']);
 assert.equal(initial.known,false);assert.equal(initial.current.length,1);
 const changed=a.visibleChange(['DE000FG14AV8','US0378331005'],['DE000FG309G0','US0378331005']);
