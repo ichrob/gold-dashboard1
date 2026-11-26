@@ -2,6 +2,27 @@ package ch.bob.degirocompanion
 import org.junit.Assert.*
 import org.junit.Test
 class MorningReadPolicyTest {
+    @Test fun passiveFieldCaptionsDoNotBlockVerifiedMarketNavigation() {
+        fun node(t:String)=MorningReadPolicy.Node(t)
+        val market=listOf(node("Märkte"),node("Indizes"),node("Favoriten"),
+            node("Portfolio"),node("Nach Produkttyp durchsuchen"),
+            MorningReadPolicy.Node("Mit Namen, ISIN oder Symbol suchen",clickable=true))
+        val fields=listOf(node("Orderart"),node("Limitpreis"),node("Stückzahl"))
+        val target="DE000FG4JXV7"
+        assertTrue(MorningReadPolicy.safeStatusReturn(market+fields,target))
+        val decision=MorningReadPolicy.discoverGold(market+fields)
+        assertEquals(MorningReadPolicy.Kind.SEARCH,decision.kind)
+        assertEquals(5,decision.index)
+        for (unsafe in listOf(
+            market+fields+MorningReadPolicy.Node("Order platzieren",clickable=true),
+            market+fields+node("Order bestätigen")+node("Abbrechen"),
+            market+fields+MorningReadPolicy.Node("Limitpreis",editable=true),
+            market+fields+MorningReadPolicy.Node("",password=true),
+            market+fields+MorningReadPolicy.Node("",sensitive=true),
+            market.filterNot { it.text=="Indizes" }+fields
+        )) assertFalse(MorningReadPolicy.safeStatusReturn(unsafe,target))
+    }
+
     @Test fun samsungGoldCategoryScrollRequiresKeyboardDismissalBeforeAttempt() {
         val kinds=MorningReadPolicy.Kind.values().toList()
         for(kind in kinds) {
