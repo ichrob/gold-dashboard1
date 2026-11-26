@@ -134,7 +134,7 @@ class ProductAuditTests(unittest.TestCase):
         item = dict(isin=ISIN, missing=['future','underlying','quote','quote-time'],
                     fieldRecovery=dict(isin=ISIN, observations=dict(underlying=dict(
                         value='Gold Future 12/2026 (COMEX) USD',conditionVerified=True))),
-                    handsetObservation=dict(fields={'Geld':'28,49','Brief':'28,50','Währung':'EUR'},
+                    handsetObservation=dict(fields={'Geld':'12,34','Brief':'12,35','Währung':'EUR'},
                        latestReadReceipt=dict(code='COMPLETE',hasObservation=True)))
         out = audit.handset_reconciliation(item)
         self.assertEqual(out['readerState'],'complete')
