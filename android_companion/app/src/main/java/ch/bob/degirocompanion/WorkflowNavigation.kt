@@ -2,6 +2,10 @@ package ch.bob.degirocompanion
 
 /** Confirm the named register by its selected control or by the DEGIRO destination view. */
 internal object WorkflowNavigation {
+    const val TEST_DURATION_MS = 600_000L
+    fun marketPage(frame: WorkflowFrame) = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
+        frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
+
     fun isTab(label: String) = LocalWorkflow.normalize(label) in setOf("favoriten", "favorites", "watchlist")
 
     // Some Android tab bars expose the caption and the clickable container as separate nodes.
