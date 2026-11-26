@@ -53,6 +53,7 @@ function mount(){
   if(!productComparison)return;
   const add=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;comparison.append(el);};
   add('h4','Produktleser → Depotabgleich');
+  const close=document.createElement('button');close.type='button';close.textContent='Abgleich schließen';close.addEventListener('click',()=>{productComparison=null;renderProductComparison(null);});comparison.append(close);
   const {at,ids}=productComparison,age=Date.now()-at;
   add('p','Listenquelle: '+new Date(at).toLocaleString('de-CH')+' · '+ids.length+' ISINs. Nur Identitätsabgleich.');
   if(age<0||age>14*3600000){add('p','Listenquelle veraltet oder Zeit unplausibel. Kein aktueller Abgleich.');return;}
