@@ -16,8 +16,8 @@ internal object ProductScreenEvidence {
         val text = lines.joinToString("\n") { it.text }
         if (VerificationChallenge.detected(text))
             return Result(message = "Sicherheitsabfrage erkannt: bitte selbst in DEGIRO prüfen. Nichts übernommen.", reason = Reason.PROTECTED)
-        if (Regex("(?i)passwort|password|anmelden|einloggen|login|bestätigungscode|verification code|order platzieren|order bestätigen|place order|confirm order|orderart|ordertyp|order type|limitpreis|limit price|stückzahl|anzahl kaufen").containsMatchIn(text))
-            return Result(message = "Login oder Orderansicht erkannt: nichts übernommen.", reason = Reason.LOGIN_OR_ORDER)
+        if (LocalWorkflow.biometricWord.containsMatchIn(text))
+            return Result(message = "Biometrische Abfrage sichtbar.", reason = Reason.PROTECTED)
         val ids = Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(text.uppercase()).map { it.value }.distinct().toList()
         if (ids.isEmpty()) return Result(message = "ISIN fehlt im sichtbaren Ausschnitt. Kurse ohne Produktkennung werden nicht zugeordnet.", reason = Reason.ISIN_MISSING)
         if (ids.size != 1) return Result(message = "Mehrere ISINs sichtbar; bitte ein einzelnes Produkt öffnen.", reason = Reason.ISIN_AMBIGUOUS)
