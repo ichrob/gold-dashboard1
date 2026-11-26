@@ -244,7 +244,13 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
   assert((await page.locator('#snapHoldings').innerText()).includes('Kennung fehlt.'));
 
   // Explicit local product-list handoff uses existing cached depot data only.
+  await page.addScriptTag({content:fs.readFileSync('product_evidence_contract.js','utf8')});
+  await page.addScriptTag({content:fs.readFileSync('bob_unified_workspace.js','utf8')});
   await page.evaluate(()=>{
+   window.A={ready:true};
+   window.marketContext={at:new Date().toISOString(),fresh:true,direction:'LONG'};
+   window.BobResearchContext=()=>window.marketContext;
+   window.BobDegiro={tradeTestProducts:()=>[{isin:'DE000FG309G0',direction:'LONG'},{isin:'DE000FG14AV8',direction:'SHORT'}]};
    const a=state.snapshot.accounts[0];
    a.positionsSourceAt=new Date().toISOString();state.fresh=true;
    a.positions[0].isin='DE000FG309G0';a.positions[0].isinSource='user-confirmed';
@@ -259,11 +265,16 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
   assert(comparisonText.includes('DE000FG309G0 · Depot 1'));
   assert(comparisonText.includes('DE000FG14AV8 · kein exakter Treffer'));
   assert(comparisonText.includes('1 Positionen ohne verwendbare ISIN'));
+  assert(comparisonText.includes('Marktanalyse: LONG'));
+  assert(comparisonText.includes('DE000FG309G0 · Produkt: LONG · gleiche Richtung'));
+  assert(comparisonText.includes('DE000FG14AV8 · Produkt: SHORT · entgegengesetzte Richtung'));
   assert.equal(await page.evaluate(()=>location.hash),'#bob-depot-orders');
   assert.equal(await page.evaluate(()=>calls.length),callsBeforeComparison,'Comparison must not issue a new request');
-  await page.evaluate(()=>{state.fresh=false;poll();});
+  await page.evaluate(()=>{state.fresh=false;window.marketContext.fresh=false;poll();});
   await comparison.filter({hasText:'Aktueller Depotstand nicht bestätigt'}).waitFor();
   assert(!(await comparison.innerText()).includes('CSV-Zuordnung'));
+  assert((await comparison.innerText()).includes('Marktanalyse: nicht aktuell bestätigt'));
+  assert(!(await comparison.innerText()).includes('gleiche Richtung'));
   await page.evaluate(()=>{location.hash='bob-product-depot='+(Date.now()-15*3600000)+':DE000FG309G0';});
   await comparison.filter({hasText:'Listenquelle veraltet'}).waitFor();
   await page.evaluate(()=>{location.hash='bob-product-depot='+Date.now()+':DE000FG309G0,DE000FG309G0';});
