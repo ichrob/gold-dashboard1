@@ -11,6 +11,18 @@ internal object WorkflowNavigation {
     fun marketPage(frame: WorkflowFrame) = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
         frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
 
+    // The ordinary market overview can include a link to the order list.
+    // Exclude only that menu label when resolving the explicitly requested Favorites tab.
+    fun favoritesFrame(frame: WorkflowFrame): WorkflowFrame {
+        if (frame.app != WorkflowAppRoute.DEGIRO || !marketPage(frame) || !frame.contains("Portfolio") ||
+            frame.nodes.none { isTab(it.label) } || !LocalWorkflow.protected(frame)) return frame
+        val nodes = frame.nodes.map { node ->
+            if (!node.password && !node.editable && LocalWorkflow.normalize(node.label) in setOf("orders","orderübersicht"))
+                node.copy(label="", clickable=false) else node
+        }
+        return frame.copy(nodes=nodes)
+    }
+
     fun isTab(label: String) = LocalWorkflow.normalize(label) in setOf("favoriten", "favorites", "watchlist")
 
     // Some Android tab bars expose the caption and the clickable container as separate nodes.
@@ -57,7 +69,7 @@ internal object WorkflowNavigation {
     fun selected(step: WorkflowStep, frame: WorkflowFrame): Boolean {
         if (!isTab(step.target) || LocalWorkflow.protected(frame)) return false
         val matches = frame.nodes.filter {
-            LocalWorkflow.normalize(it.label) == LocalWorkflow.normalize(step.target) || it.id == step.target
+            isTab(it.label) || it.id == step.target
         }
         if (matches.singleOrNull()?.let { it.selected && !it.editable && !it.password } == true) return true
         val tab = matches.filter { it.clickable && !it.editable }.singleOrNull() ?: return false
