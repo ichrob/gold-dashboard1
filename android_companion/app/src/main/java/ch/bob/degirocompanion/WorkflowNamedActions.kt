@@ -63,7 +63,7 @@ internal object WorkflowNamedActions {
     data class IntegrationRequest(val target: String, val append: Boolean)
     /** Explicit owner instruction, not arbitrary text from a screen. */
     fun integrationRequest(raw: String): IntegrationRequest? {
-        val match = Regex("""(?iu)^speichere\s+(?:das,?\s+was wir gerade entwickelt haben|(?:den |das |die )?(?:letzten|letzte|neuen|neue) (?:auftrag|ablauf|fähigkeit)),?\s+und\s+(integriere|füge|hänge)\s+(?:es|ihn|sie)\s+(?:in|an)\s+(?:(?:die|den|das|meine[n]?)\s+)?(.+)$""")
+        val match = Regex("""(?iu)^speichere\s+(?:das,?\s+was wir gerade entwickelt haben|das gelernte|(?:den |das |die )?(?:letzten|letzte|neuen|neue) (?:auftrag|ablauf|fähigkeit)),?\s+und\s+(integriere|füge|hänge)\s+(?:es|ihn|sie)\s+(?:in|an)\s+(?:(?:die|den|das|meine[n]?)\s+)?(.+)$""")
             .matchEntire(raw.trim().trimEnd('.', '!')) ?: return null
         val verb = match.groupValues[1].lowercase(java.util.Locale.ROOT)
         val target = match.groupValues[2].trim().let {
@@ -106,6 +106,15 @@ internal object WorkflowNamedActions {
         return original.mapIndexedNotNull { index, step ->
             val result = if (step.action == WorkflowAction.WAIT) step.target else step.expected
             (index + 1).takeIf { result.isNotBlank() && LocalWorkflow.normalize(result) == target }
+        }.singleOrNull()
+    }
+
+    /** Only a verified boundary at the end of a stage suggests a routine insertion. */
+    fun suggestedRoutineInsertion(stages: List<List<WorkflowStep>>, addition: List<WorkflowStep>): Int? {
+        val first = addition.firstOrNull() ?: return null
+        return stages.mapIndexedNotNull { index, steps ->
+            val last = steps.lastOrNull() ?: return@mapIndexedNotNull null
+            (index + 1).takeIf { suggestedInsertion(listOf(last), listOf(first)) == 1 }
         }.singleOrNull()
     }
 
