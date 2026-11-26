@@ -642,7 +642,18 @@ def prefer_native_history(native, derived, minutes, now=None):
     as closed. Existing downstream freshness and indicator gates still apply.
     """
     now = time.time() if now is None else now
-    if not native or not technical_history_fresh(native, minutes, now):
+    if not native:
+        return derived
+    if not technical_history_fresh(native, minutes, now):
+        # When both series are stale, a shorter aggregate with the same or
+        # older original clock must not erase the available native context.
+        # This preserves observations, not freshness or analysis admission.
+        if (not technical_history_fresh(derived, minutes, now)
+                and technical_history_latest(native, minutes, now) > 0
+                and technical_history_latest(native, minutes, now) >=
+                    technical_history_latest(derived, minutes, now)
+                and len(native) >= len(derived)):
+            return native
         return derived
     sources = {b.get('source') for b in derived}
     if (len(sources) == 1 and None not in sources and '' not in sources
