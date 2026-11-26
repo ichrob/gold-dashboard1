@@ -1134,3 +1134,24 @@ class FastSimulationStatusTests(unittest.TestCase):
 WHERE stage='paper-input' AND recorded_at >= now() - interval '7 days'
 ORDER BY recorded_at DESC LIMIT 1"""])
         self.assertIn('paperInputLatest',result['gapEvidence'])
+
+
+class IntradayTerminalDiagnosticsTests(unittest.TestCase):
+    def test_terminal_intraday_is_not_stale_but_other_states_and_entry_exit_are(self):
+        now = 1_800_000_000_000
+        old = now - 181000
+        for status in ('completed-review-required', 'collecting', 'draining', 'unknown', None):
+            with self.subTest(status=status):
+                paper = {
+                    'paper': {'sessionMode': 'trading'},
+                    'intradayTimingStudy': {'status': status, 'checkedAt': old},
+                    'shadowStudies': {'entryExitComparison': {
+                        'inputObservation': {'checkedAt': old}}},
+                }
+                brief = diagnostics.new_studies_brief(paper, now_ms=now)
+                stale = {x['study'] for x in brief['attention']
+                         if x['code'] == 'STUDY_WORKER_OBSERVATION_STALE'}
+                self.assertEqual('intraday' in stale, status != 'completed-review-required')
+                self.assertIn('entry-exit', stale)
+                self.assertEqual(brief['intraday']['checkedAt'], old)
+                self.assertFalse(brief['strategyWinnerConfirmed'])

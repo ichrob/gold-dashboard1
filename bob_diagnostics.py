@@ -574,7 +574,8 @@ def new_studies_brief(paper, now_ms=None):
             and modeled.get('status') == 'completed-review-required')
         for name, at, terminal in (
                 ('quality',quality.get('checkedAt'),quality_terminal),
-                ('intraday',timing.get('checkedAt'),False),
+                ('intraday',timing.get('checkedAt'),
+                 timing.get('status') == 'completed-review-required'),
                 ('entry-exit',observation.get('checkedAt'),False)):
             if (not terminal and type(at) in (int,float) and math.isfinite(at)
                     and 0 <= now_ms-at and now_ms-at > 180000):
