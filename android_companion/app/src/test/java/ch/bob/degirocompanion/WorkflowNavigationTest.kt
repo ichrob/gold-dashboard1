@@ -20,7 +20,7 @@ class WorkflowNavigationTest {
             WorkflowNode("Order 123456","",false,false),
             WorkflowNode("PIN 1234","",true,false,password=true),
             WorkflowNode("Log-in","",false,true)))
-        assertEquals(setOf("WORD_ORDER","WORD_PIN","PASSWORD_FIELD","WORD_LOGIN","NO_NAV_ANCHOR"),
+        assertEquals(setOf("WORD_PIN","PASSWORD_FIELD","WORD_LOGIN","NO_NAV_ANCHOR"),
             WorkflowNavigation.blockedEvidence(view))
     }
     @Test fun emptyHintPreservesAccessibilityDescription() {
@@ -63,7 +63,21 @@ class WorkflowNavigationTest {
         assertTrue(LocalWorkflow.protected(overview))
         assertEquals(labels.lastIndex,LocalWorkflow.target(step,WorkflowNavigation.favoritesFrame(overview)))
         val orderForm = overview.copy(nodes=overview.nodes+WorkflowNode("Order bestätigen","",false,true))
-        assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(orderForm)))
+        val scoped = WorkflowNavigation.favoritesFrame(orderForm)
+        assertEquals(listOf(labels.lastIndex), scoped.nodes.indices.filter { scoped.nodes[it].clickable })
+        for (label in listOf("Order", "Order platzieren", "Order bestätigen", "Confirm order")) {
+            val frame = overview.copy(nodes=listOf(WorkflowNode(label,"",false,true)))
+            val search = WorkflowNavigation.favoritesFrame(frame)
+            assertFalse(LocalWorkflow.protected(search))
+            assertTrue(search.nodes.none { it.clickable })
+            val withTab = frame.copy(nodes=frame.nodes + WorkflowNode("Favoriten","tab",false,true))
+            val run = WorkflowRun(frame.app,listOf(step),0,requireTabClick=true)
+            run.tick(WorkflowNavigation.favoritesFrame(withTab),1,true) { action,index ->
+                assertEquals(1,index)
+                run.dispatchClick(action) { true }
+            }
+            assertEquals(1,run.favoritesClickAttempts)
+        }
         assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(overview.copy(nodes=overview.nodes+
             WorkflowNode("","pin",true,false,password=true)))))
     }
@@ -78,7 +92,7 @@ class WorkflowNavigationTest {
         run.tick(view,1,true) { action, index -> run.dispatchClick(action) { clicks++; index == 1 } }
         assertEquals(1,clicks)
         assertEquals(1,run.favoritesClickAttempts)
-        for (prompt in listOf("PIN eingeben","Passwort","Order bestätigen")) {
+        for (prompt in listOf("PIN eingeben","Passwort")) {
             val dialog = raw.copy(nodes=raw.nodes + WorkflowNode(prompt,"",false,false))
             assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(dialog)))
         }
