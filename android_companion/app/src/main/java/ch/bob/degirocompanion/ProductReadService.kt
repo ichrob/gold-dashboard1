@@ -668,6 +668,46 @@ class ProductReadService : AccessibilityService() {
     private var previewAttempt: StopLossPrefillDraft? = null
     private var previewDeadline = 0L
     private var previewFocusChecked: StopLossPrefillDraft? = null
+    private var prefillWindowDraft: StopLossPrefillDraft? = null
+    private var prefillBrokerWindow = -1
+    private var prefillKeyboardHideUntil = 0L
+
+    // Samsung IME may own the active root. Only recover the same broker
+    // window of this local draft, without traversing the keyboard itself.
+    private fun prefillFormRoot(draft:StopLossPrefillDraft):AccessibilityNodeInfo? {
+        val direct=rootInActiveWindow ?: return null
+        if(direct.packageName?.toString()==ProductScreenEvidence.PACKAGE) return direct
+        if(prefillWindowDraft!==draft || StopLossPrefillSession.stage!=StopLossPrefillPolicy.Stage.VERIFY_QUANTITY ||
+            (!draft.preview && draft.budgetCents==null) || previewAttempt===draft) return direct
+        val visible=windows
+        try {
+            val ime=visible.singleOrNull { it.id==direct.windowId && it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val app=visible.singleOrNull { it.id==prefillBrokerWindow && it.type==AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused) }
+            if(ime!=null && app!=null && ime.layer>app.layer &&
+                visible.none { it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.layer>app.layer }) {
+                val broker=app.root
+                if(broker!=null && broker.packageName?.toString()==ProductScreenEvidence.PACKAGE) {
+                    direct.recycle()
+                    StopLossPrefillSession.checkpoint("KEYBOARD_BROKER_WINDOW_RECOVERED")
+                    return broker
+                }
+                broker?.recycle()
+            }
+        } finally { visible.forEach { it.recycle() } }
+        return direct
+    }
+
+    private fun verifiedPrefillKeyboard(windowId:Int):Boolean {
+        val visible=windows
+        try {
+            val app=visible.singleOrNull { it.id==windowId && it.type==AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused) } ?: return false
+            val ime=visible.singleOrNull { it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && it.layer>app.layer } ?: return false
+            if(visible.any { it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.layer>app.layer }) return false
+            val foreground=rootInActiveWindow ?: return false
+            return try { (foreground.windowId==app.id && foreground.packageName?.toString()==ProductScreenEvidence.PACKAGE) || foreground.windowId==ime.id }
+            finally { foreground.recycle() }
+        } finally { visible.forEach { it.recycle() } }
+    }
     private var summaryWindowId: Int? = null
     private var summaryScrolls = 0
     private val stopLossPrefillTick = object : Runnable {
@@ -675,6 +715,9 @@ class ProductReadService : AccessibilityService() {
             stopLossPrefillQueued=false
             val now=SystemClock.elapsedRealtime()
             val draft=StopLossPrefillSession.current(now) ?: return
+            if(prefillWindowDraft!==draft) {
+                prefillWindowDraft=draft; prefillBrokerWindow=-1; prefillKeyboardHideUntil=0L
+            }
             if((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked ||
                 (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isDeviceLocked ||
                 !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) {
@@ -684,8 +727,9 @@ class ProductReadService : AccessibilityService() {
                 GoldSearchRun.running || ProductReadRequest.active(now)) {
                 StopLossPrefillSession.finish("PARALLELER_AUFTRAG"); return
             }
-            val root=rootInActiveWindow ?: run {
-                if(StopLossPrefillSession.waitingForBrokerLaunch(now) || StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(450)
+            val root=prefillFormRoot(draft) ?: run {
+                if(now<prefillKeyboardHideUntil) queueStopLossPrefill(300)
+                else if(StopLossPrefillSession.waitingForBrokerLaunch(now) || StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(450)
                 else StopLossPrefillSession.finish("FENSTER_FEHLT")
                 return
             }
@@ -695,6 +739,7 @@ class ProductReadService : AccessibilityService() {
                     else StopLossPrefillSession.finish("APP_WECHSEL")
                     return
                 }
+                prefillBrokerWindow=root.windowId
                 val tree=WorkflowTree.read(root,{ it.childCount },{ node,index -> node.getChild(index) })
                 if(!tree.complete) {
                     StopLossPrefillSession.checkpoint("TREE_"+tree.error)
@@ -806,17 +851,32 @@ class ProductReadService : AccessibilityService() {
                         else StopLossPrefillSession.finish(decision.code)
                     }
                     StopLossPrefillPolicy.Kind.DONE -> {
-                        if(draft.preview && stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY) {
+                        // Close the numeric keyboard also in the old budget form-only
+                        // mode. It does not grant any additional form or order action.
+                        if(stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY &&
+                            (draft.preview || draft.budgetCents!=null)) {
                             if(keyboardVisible()) {
                                 if(StopLossPrefillSession.previewKeyboardDismissed) {
-                                    StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                    if(now<prefillKeyboardHideUntil) queueStopLossPrefill(300)
+                                    else StopLossPrefillSession.finish("KEYBOARD_STILL_VISIBLE")
+                                    return
+                                }
+                                if(!verifiedPrefillKeyboard(root.windowId)) {
+                                    StopLossPrefillSession.finish("KEYBOARD_CONTEXT_UNVERIFIED")
                                     return
                                 }
                                 StopLossPrefillSession.markPreviewKeyboardDismissed()
-                                if(performGlobalAction(GLOBAL_ACTION_BACK)) queueStopLossPrefill(750)
-                                else StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                prefillKeyboardHideUntil=now+3500L
+                                StopLossPrefillSession.checkpoint("KEYBOARD_HIDE_REQUESTED")
+                                if(performGlobalAction(GLOBAL_ACTION_BACK)) queueStopLossPrefill(450)
+                                else StopLossPrefillSession.finish("KEYBOARD_HIDE_REJECTED")
                                 return
                             }
+                            if(StopLossPrefillSession.previewKeyboardDismissed)
+                                StopLossPrefillSession.checkpoint("KEYBOARD_HIDDEN")
+                            else StopLossPrefillSession.checkpoint("KEYBOARD_ALREADY_HIDDEN")
+                        }
+                        if(draft.preview && stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY) {
                             // Leave the verified numeric editor before activating the WebView button.
                             // Re-read price, side and quantity on the next tick after the blur event.
                             if(previewFocusChecked!==draft) {
