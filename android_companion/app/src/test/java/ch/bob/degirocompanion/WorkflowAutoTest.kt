@@ -41,6 +41,14 @@ class WorkflowAutoTest {
         assertTrue(guarded.reason.isNotEmpty())
     }
 
+    @Test fun varyingQuotesWithoutTabAllowLocalSearchToStart() {
+        val app = WorkflowAppRoute.DEGIRO
+        val observer = WorkflowAutoObservation(app, 0, WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true))
+        fun quote(label: String) = WorkflowFrame(app, 1, listOf(WorkflowNode(label, "", false, false)))
+        assertNull(observer.next(quote("100"), 0, true))
+        assertEquals(quote("101"), observer.next(quote("101"), 1100, true))
+    }
+
     private val app = "org.example.notes"
     private fun frame(vararg nodes: WorkflowNode) = WorkflowFrame(app, 1, nodes.toList())
     private fun field(id: String = "org.example.notes:id/search_src_text", value: String = "") =
