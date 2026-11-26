@@ -29,6 +29,8 @@ SG_DISCOVERY_PRODUCTS = frozenset((
     # Exact SG issuer product webpage shows FA9UFD as a Gold BEST Turbo Call.
     # The official Products/<ISIN> JSON reply must STILL establish ID/terms.
     'DE000FA9UFD4',
+    # Exact public SG Germany product pages establish issuer routing only.
+    'DE000FH0ZH84', 'DE000FH0S6S7',
 ))
 # Exact public product identities (no trade or broker-venue proof).
 # Swiss product pages indicate a CHF issuer channel, not DEGIRO availability.
@@ -39,7 +41,7 @@ SG_CH_MARKET = frozenset((*SG_CH_PRODUCTS, 'DE000FG8NHQ3', *SG_CH_DISCOVERY_PROD
 # product ID, EUR/CBDE channel, knockout type and terms before any issuer
 # market data can be accepted. A missing SG record is not proof of delisting.
 SG_EUR_DEGIRO_CANDIDATES = frozenset(('DE000SX7PE82', 'DE000FA94U71',
-                                      'DE000FA9V5S0', 'DE000FH0ZH84', 'DE000FH0S6S7'))
+                                      'DE000FA9V5S0'))
 
 def sg_on_demand_candidate(isin):
     """Exact, checksum-valid SG issuer lookup for user-supplied SG-family ISINs.
@@ -607,7 +609,8 @@ def get_issuer_quote(isin):
     # Known SG identities are local routing information, not verified terms.
     # Check before cache: an earlier SG response must never be reused as live.
     from sg_quotes import PRODUCT_IDS
-    if isin in PRODUCT_IDS or isin in SG_GOLD_FUTURES or isin in SG_DIRECT_PRODUCTS or isin in SG_DISCOVERY_PRODUCTS:
+    if (isin in PRODUCT_IDS or isin in SG_GOLD_FUTURES or isin in SG_DIRECT_PRODUCTS
+            or isin in SG_DISCOVERY_PRODUCTS or isin in SG_CH_DISCOVERY_PRODUCTS):
         return get_sg_quote(isin)
     # New FC/FG codes from a DEGIRO screenshot previously fell through to
     # BNP-only lookup. Verify the exact requested ISIN at SG first; an
