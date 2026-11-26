@@ -259,6 +259,24 @@ class ProductQuoteTests(unittest.TestCase):
         self.assertEqual(report['sourceStatusEvidence']['issuerQuoteFailureCode'], 'HTTP_404')
         self.assertFalse(report['tradeApproved'])
 
+    def test_missing_optional_failure_text_does_not_break_quote_recovery(self):
+        for verified in (False, True):
+            for code_field in ('quoteFailureCode', 'sourceFailureCode'):
+                with self.subTest(verified=verified, code_field=code_field):
+                    issuer = dict(isin=ISIN, found=False, eligible=False,
+                                  productVerified=False, source='BNP Paribas',
+                                  **{code_field:'HTTP_404'})
+                    terms = dict(isin=ISIN, productVerified=verified,
+                                 eligible=False, metadata={'status':1})
+                    with patch.object(q, 'get_issuer_quote', return_value=issuer), \
+                            patch('public_product_terms.get_product', return_value=terms):
+                        result = q._get_quote_primary(ISIN)
+                    self.assertEqual(result['issuerResearch'], issuer)
+                    self.assertEqual(result[code_field], 'HTTP_404')
+                    self.assertIn('Emittentenabruf nicht bestätigt', result['reason'])
+                    self.assertFalse(result['eligible'])
+                    self.assertNotIn('bidAt', result)
+
     def test_bnp_network_diagnostics_do_not_expose_raw_error(self):
         error = HTTPError('https://private.invalid/?secret=x', 429, 'private', {}, None)
         with patch.object(q, 'urlopen', side_effect=error):
