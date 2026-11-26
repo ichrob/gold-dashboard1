@@ -508,13 +508,21 @@ class WorkflowDeviceTest {
     @Test fun ambiguousOrProtectedFieldsNeverWriteOrCacheSuccess() {
         for (mode in listOf("ambiguous","protected")) {
             launch(mode)
-            await("Unsafe screen did not stop") { WorkflowHealth.diagnostic(context)?.optString("state") == "STOPPED" }
+            if (mode == "protected") {
+                await("Password field did not pause the task") { WorkflowService.message.contains("warte auf die Rückkehr") }
+                assertEquals("STARTED",WorkflowHealth.diagnostic(context)!!.getString("state"))
+            } else await("Ambiguous screen did not stop") { WorkflowHealth.diagnostic(context)?.optString("state") == "STOPPED" }
             assertNull(WorkflowLibrary.match(context,app,goal))
             val root = automation.rootInActiveWindow
             val fields = root.findAccessibilityNodeInfosByViewId(app + ":id/search_src_text")
             assertEquals(1,fields.size)
             assertTrue(fields.all { it.isShowingHintText || it.text.isNullOrBlank() })
             assertEquals(0,WorkflowHealth.diagnostic(context)!!.getInt("confirmed"))
+            if (mode == "protected") {
+                context.startActivity(Intent().setClassName(app,app + ".MainActivity").putExtra("mode","open")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                verified()
+            }
         }
     }
     @Test fun screenshotTextIsReadLocallyWithoutStartingActions() {
