@@ -118,7 +118,8 @@ internal object MorningReadPolicy {
         if (nodes.any { it.password }) return "PROTECTED_PASSWORD"
         if (nodes.any { it.sensitive && it.editable }) return "PROTECTED_SENSITIVE_INPUT"
         if (nodes.any { it.sensitive }) return "PROTECTED_SENSITIVE_CONTENT"
-        if (nodes.any { n -> listOf(n.text,n.description,n.hint).any(login::containsMatchIn) }) return "PROTECTED_LOGIN"
+        if (nodes.any { n -> listOf(n.text,n.description,n.hint).any(LocalWorkflow.biometricWord::containsMatchIn) }) return "PROTECTED_LOGIN"
+        if (nodes.any { n -> (n.editable || n.clickable || n.containsInput) && listOf(n.text,n.description,n.hint).any(login::containsMatchIn) }) return "PROTECTED_LOGIN"
         // Export only a fixed cause code, never the matching screen text.
         for ((code, marker) in orderMarkers)
             if (nodes.any { n -> listOf(n.text,n.description,n.hint).any(marker::containsMatchIn) }) return code
