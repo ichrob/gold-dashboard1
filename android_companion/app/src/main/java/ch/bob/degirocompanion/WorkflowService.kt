@@ -681,6 +681,7 @@ class WorkflowService : AccessibilityService() {
         }
         favoritesObservations.clear()
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
+        val explicitReplay = replaySteps
         learnedRoutes = null; clearProgress()
         foregroundWait.reset(); suppressProgress = false
         repairId = null
@@ -699,8 +700,14 @@ class WorkflowService : AccessibilityService() {
                 WorkflowResultStore.record(this, it, reason, displayRequest, retryPlan, localReport)
                 if (WorkflowAiPolicy.verified(it)) it.steps.filter { step -> step.target.startsWith("Symbol: ") }.forEach { step -> WorkflowSymbols.verified(this, it.app, step.target) }
                 if (healthSource == "CACHE" && !WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it, recipeGoal)
-                if (rememberRun && (retryPlan == null || it.confirmedTabClick)) message += runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }
-                    .getOrDefault(" · Speichern fehlgeschlagen")
+                if (retryPlan == null || it.confirmedTabClick) {
+                    val confirmed = if (explicitReplay == it.steps && recipeTitle.isNotBlank())
+                        runCatching { WorkflowLibrary.confirmNamed(this, it, recipeTitle) }.getOrDefault(" · Speichern fehlgeschlagen")
+                    else ""
+                    message += confirmed
+                    if (confirmed.isEmpty() && rememberRun) message +=
+                        runCatching { WorkflowLibrary.record(this, it, recipeGoal, recipeTitle) }.getOrDefault(" · Speichern fehlgeschlagen")
+                }
             }
         }
         if (healthActive) {

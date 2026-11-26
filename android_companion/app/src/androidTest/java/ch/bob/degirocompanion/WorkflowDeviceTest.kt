@@ -159,6 +159,31 @@ class WorkflowDeviceTest {
         assertEquals(2,WorkflowService.run!!.index)
         assertEquals(1,automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId(app + ":id/search_src_text").size)
     }
+    @Test fun explicitNamedTestVerifiesDraftEvenWithoutAutomaticLearning() {
+        val memory = context.getSharedPreferences("workflow_memory", 0)
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val oldRemember = memory.getBoolean("remember", true)
+        val key = "Geplanter Test"
+        val plan = LocalWorkflow.parse("Tippe auf \"Suche\" -> \"Suchfeld\"\nSchreibe \"Silber\" in \"Suchfeld\"")!!
+        val record = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", key).put("commands", WorkflowAiPolicy.commands(plan)).put("verifiedAt", 0)
+        try {
+            assertTrue(memory.edit().putBoolean("remember", false).commit())
+            assertTrue(WorkflowLibrary.save(context, key, record))
+            main { assertTrue(WorkflowService.instance!!.beginReplay(app, plan, "Starte Ablauf $key", key)) }
+            context.startActivity(Intent().setClassName(app, app + ".MainActivity").putExtra("mode", "closed")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            await("Explicit named draft proof was not stored") {
+                org.json.JSONObject(store.getString(key, null)!!).optLong("verifiedAt") > 0
+            }
+            assertEquals(1, store.all.size)
+            assertEquals(WorkflowAiPolicy.commands(plan), org.json.JSONObject(store.getString(key, null)!!).getString("commands"))
+            assertFalse(memory.getBoolean("remember", true))
+        } finally {
+            memory.edit().putBoolean("remember", oldRemember).commit()
+        }
+    }
+
     @Test fun localWorkflowRevisionAndReminderUpgrade() {
         val store = context.getSharedPreferences("local_workflows_v1", 0)
         val key = "Testablauf"
@@ -188,6 +213,180 @@ class WorkflowDeviceTest {
         } finally {
             WorkflowReminders.remove(context, key)
         }
+    }
+
+    @Test fun explicitIntegrationCommandSavesWithoutAdditionalDialog() {
+        val results = context.getSharedPreferences("workflow_result_v1", 0)
+        val drafts = context.getSharedPreferences("workflow_integration_drafts_v1", 0)
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val target = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", "Tippe auf \"Menü\" -> \"Suche\"").put("verifiedAt", 1234L)
+        val result = org.json.JSONObject().put("app", app).put("success", true).put("confirmed", 1)
+            .put("total", 1).put("commands", "Warte auf \"Suche\"").put("request", "Suche beobachten").put("at", 5678L)
+        assertTrue(WorkflowLibrary.save(context, "Tagesroutine", target))
+        assertTrue(results.edit().putString("last", result.toString()).commit())
+        drafts.edit().clear().commit()
+        val activity = instrumentation.startActivitySync(Intent(context, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as WorkflowActivity
+        fun send(text: String) {
+            main {
+                val goal = WorkflowActivity::class.java.getDeclaredField("goal").apply { isAccessible = true }
+                    .get(activity) as android.widget.EditText
+                goal.setText(text)
+                WorkflowActivity::class.java.getDeclaredMethod("sendMessage").apply { isAccessible = true }.invoke(activity)
+            }
+        }
+        try {
+            send("Speichere das Gelernte und integriere es in die Tagesroutine.")
+            val data = org.json.JSONObject(store.getString("Tagesroutine", null)!!)
+            assertEquals(target.getString("commands") + "\n" + result.getString("commands"), data.getString("commands"))
+            assertEquals(0L, data.optLong("verifiedAt"))
+            assertEquals(target.toString(), data.getJSONObject("lastVerified").toString())
+            send("Speichere das Gelernte und integriere es in das Forschungszentrum.")
+            assertEquals("server.research", WorkflowIntegrationDrafts.all(context).single().target.id)
+            assertNull("Integration must not launch a workflow", WorkflowService.run)
+        } finally {
+            main { activity.finish() }
+            results.edit().clear().commit()
+            drafts.edit().clear().commit()
+        }
+    }
+
+    @Test fun nativeIntegrationDraftIsLocalIdempotentAndDetectsChangedSource() {
+        val drafts = context.getSharedPreferences("workflow_integration_drafts_v1", 0)
+        val commands = "Warte auf \"Suche\""
+        val source = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", commands).put("verifiedAt", 1234L)
+        val stage = WorkflowRoutines.Stage("Quelle", WorkflowCenterPolicy.fingerprint(app, commands))
+        try {
+            drafts.edit().clear().commit()
+            assertFalse(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            assertTrue(WorkflowLibrary.save(context, "Quelle", source))
+            assertFalse(WorkflowIntegrationDrafts.save(context, "unknown.target", stage, false))
+            assertTrue(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            assertTrue(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            val draft = WorkflowIntegrationDrafts.all(context).single()
+            assertEquals("server.research", draft.target.id)
+            assertTrue(WorkflowIntegrationDrafts.sourceAvailable(context, draft))
+            assertTrue(WorkflowLibrary.save(context, "Quelle", org.json.JSONObject(source.toString()).put("verifiedAt", 0)))
+            assertFalse(WorkflowIntegrationDrafts.sourceAvailable(context, draft))
+            assertTrue(WorkflowIntegrationDrafts.remove(context, draft.id))
+            assertTrue(WorkflowIntegrationDrafts.all(context).isEmpty())
+            assertTrue(context.getSharedPreferences("local_workflows_v1", 0).contains("Quelle"))
+            assertNull(WorkflowService.run)
+        } finally { drafts.edit().clear().commit() }
+    }
+
+    @Test fun combinedIntegrationPersistsBothRecordsAndRejectsStaleOrDuplicateSource() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val results = context.getSharedPreferences("workflow_result_v1", 0)
+        val target = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", "Morgendliche Einlesung").put("commands", "Warte auf \"Menü\"").put("verifiedAt", 1234L)
+        val result = org.json.JSONObject().put("app", app).put("success", true).put("confirmed", 1)
+            .put("total", 1).put("commands", "Warte auf \"Suche\"").put("request", "Suche beobachten").put("at", 5678L)
+        try {
+            assertTrue(WorkflowLibrary.save(context, "Morgendliche Einlesung", target))
+            assertTrue(results.edit().putString("last", result.toString()).commit())
+            val failed = org.json.JSONObject(result.toString()).put("success", false)
+            assertTrue(results.edit().putString("last", failed.toString()).commit())
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), failed.toString(), 1))
+            assertEquals(1, store.all.size)
+            assertTrue(results.edit().putString("last", result.toString()).commit())
+            assertTrue(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            val saved = store.getString("Morgendliche Einlesung", null)!!
+            val draft = org.json.JSONObject(saved)
+            assertEquals(2, store.all.size)
+            assertEquals(0L, draft.optLong("verifiedAt"))
+            assertEquals(target.toString(), draft.getJSONObject("lastVerified").toString())
+            assertEquals(target.getString("commands") + "\n" + result.getString("commands"), draft.getString("commands"))
+            assertEquals(5678L, org.json.JSONObject(store.getString("Suche beobachten", null)!!).optLong("verifiedAt"))
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", saved, result.toString(), 2))
+            assertTrue(WorkflowLibrary.restore(context, "Morgendliche Einlesung", saved))
+            assertTrue(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            assertEquals(2, store.all.size) // existing verified source reused
+        } finally { results.edit().clear().commit() }
+    }
+
+    @Test fun reusableLibraryEditorPreservesSourceAndVerifiedDestination() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        fun record(label: String) = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", label).put("commands", "Warte auf \"$label\"").put("verifiedAt", 1234L)
+        val source = record("Suche")
+        val destination = record("Menü")
+        assertTrue(WorkflowLibrary.save(context, "Quelle", source))
+        assertTrue(WorkflowLibrary.save(context, "Ziel", destination))
+        val activity = instrumentation.startActivitySync(Intent(context, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as WorkflowActivity
+        fun item(text: String): android.view.accessibility.AccessibilityNodeInfo? =
+            automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)
+                ?.firstOrNull { it.text?.toString() == text }
+        fun click(text: String) {
+            await("Library editor missing $text") { item(text) != null }
+            val node = item(text) ?: error("Missing $text")
+            val target = if (node.isClickable) node else node.parent
+            assertTrue("Could not select $text",
+                target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
+        }
+        fun open(key: String) {
+            main {
+                WorkflowActivity::class.java.getDeclaredMethod("showLibraryItem", String::class.java)
+                    .apply { isAccessible = true }.invoke(activity, key)
+            }
+        }
+        try {
+            open("Quelle")
+            click("Einzelschritt als Fähigkeit speichern")
+            click("1. WAIT · Suche")
+            fun editor() = automation.rootInActiveWindow?.let { root ->
+                fun find(node: android.view.accessibility.AccessibilityNodeInfo): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (node.isEditable) return node
+                    for (i in 0 until node.childCount) node.getChild(i)?.let { find(it) }?.let { return it }
+                    return null
+                }
+                find(root)
+            }
+            await("Capability name editor missing") { editor() != null }
+            val args = android.os.Bundle().apply {
+                putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Baustein")
+            }
+            assertTrue(editor()!!.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+            fun clickSave(text: String) {
+                await("Missing save button") {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByViewId("android:id/button1")
+                        ?.any { it.text?.toString().equals(text, ignoreCase = true) } == true
+                }
+                assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId("android:id/button1")
+                    .first { it.text?.toString().equals(text, ignoreCase = true) }
+                    .performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            clickSave("Speichern")
+            await("Reusable step not saved") { store.contains("Baustein") }
+            val reusable = store.getString("Baustein", null)!!
+            assertEquals(0L, org.json.JSONObject(reusable).optLong("verifiedAt"))
+            assertEquals(source.getString("commands"), org.json.JSONObject(reusable).getString("commands"))
+            assertEquals(source.toString(), store.getString("Quelle", null))
+            // Close the library reopened after saving before selecting the destination.
+            shell("input keyevent KEYCODE_BACK")
+            automation.waitForIdle(500, 5000)
+            open("Ziel")
+            click("Gespeicherte Fähigkeit einfügen / anhängen")
+            click("Baustein · 1 Schritte · Entwurf")
+            click("Am Ende anhängen")
+            clickSave("Entwurf speichern")
+            await("Combined draft not saved") {
+                org.json.JSONObject(store.getString("Ziel", "")!!).optLong("verifiedAt") == 0L
+            }
+            val combined = store.getString("Ziel", null)!!
+            val data = org.json.JSONObject(combined)
+            assertEquals(destination.getString("commands") + "\n" + source.getString("commands"), data.getString("commands"))
+            assertEquals(reusable, store.getString("Baustein", null))
+            assertEquals(source.toString(), store.getString("Quelle", null))
+            assertEquals(destination.toString(), data.getJSONObject("lastVerified").toString())
+            assertNull("Saving a draft must never execute it", WorkflowService.run)
+            assertTrue(WorkflowLibrary.restore(context, "Ziel", combined))
+            assertEquals(destination.toString(), store.getString("Ziel", null))
+        } finally { main { activity.finish() } }
     }
 
     @Test fun screenshotAndTextMessageRunsThroughComposer() = screenshotMessage(

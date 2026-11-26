@@ -295,7 +295,7 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Werkzeugbibliothek", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Werkzeugbibliothek", "Integrationsentwürfe", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
@@ -304,6 +304,7 @@ class WorkflowActivity : Activity() {
                 "Produktdaten prüfen" -> showProductEvidence()
                 "Gemeinsamer Prüfauftrag" -> showProductEvidence(WorkflowReviewGoals.Goal.COMBINED_REVIEW)
                 "Arbeitsabläufe" -> showLibrary()
+                "Integrationsentwürfe" -> showIntegrationDrafts()
                 "Arbeitsgedächtnis" -> {
                     val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
                     AlertDialog.Builder(this).setTitle("Erfolgreiche Aufträge")
@@ -798,6 +799,184 @@ class WorkflowActivity : Activity() {
         return app to commands
     }
 
+    private fun reviewRoutineIntegration(text: String, key: String, append: Boolean) {
+        val stages = WorkflowRoutines.load(this, key)
+        val entry = WorkflowResultStore.latest(this)
+        val app = entry?.optString("app").orEmpty()
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val addition = entry?.let { WorkflowNamedActions.verifiedPlan(app, app, it.optBoolean("success"),
+            it.optInt("confirmed"), it.optInt("total"), it.optString("commands"), limit) }
+        if (stages == null || stages.size >= 12 || entry == null || addition == null || entry.optLong("at") <= 0) {
+            status.text = "Routine oder letzter bestätigter Auftrag nicht geeignet · maximal zwölf Abschnitte"
+            return
+        }
+        fun currentFingerprints() = saved.all.keys.mapNotNull { name ->
+            savedRecord(name)?.let { name to WorkflowCenterPolicy.fingerprint(it.getString("app"), it.getString("commands")) }
+        }.toMap()
+        if (stages.any { currentFingerprints()[it.key] != it.fingerprint }) {
+            status.text = "Routine enthält geänderte oder fehlende Abschnitte · zuerst prüfen"; return
+        }
+        if (stages.any { stage ->
+            val d = savedRecord(stage.key)
+            d != null && d.optString("app") == app && LocalWorkflow.parse(d.optString("commands"), limit) == addition
+        }) {
+            status.text = "Fähigkeit bereits in der Routine enthalten"; return
+        }
+        val snapshot = entry.toString()
+        val token = imageGeneration
+        fun storeDraft(at: Int) {
+            if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text ||
+                WorkflowRoutines.load(this, key) != stages || WorkflowResultStore.latest(this)?.toString() != snapshot ||
+                stages.any { currentFingerprints()[it.key] != it.fingerprint }) {
+                status.text = "Quelle oder Routine geändert · nichts gespeichert"; return
+            }
+            val names = saved.all.keys + WorkflowRoutines.keys(this)
+            val base = key.take(46) + " erweitert"
+            val name = (sequenceOf(base) + (1..100).asSequence().map { "$base ($it)" })
+                .firstOrNull { WorkflowNamedActions.matches(names, it).isEmpty() }
+            if (name == null || WorkflowRoutines.keys(this).size >= 100) {
+                status.text = "Routinenspeicher voll · nichts gespeichert"; return
+            }
+            val source = WorkflowLibrary.saveLatestSource(this, snapshot)
+            if (source == null) {
+                status.text = "Fähigkeit nicht gespeichert · Quelle oder Speichergrenze prüfen"; return
+            }
+            val combined = WorkflowNamedActions.extendRoutine(stages, source, currentFingerprints(), at)
+            val existing = combined?.let { plan -> WorkflowRoutines.keys(this).firstOrNull { other ->
+                other != key && WorkflowRoutines.load(this, other) == plan
+            } }
+            if (existing != null) {
+                status.text = "Fähigkeit und erweiterte Routine bereits gespeichert: $existing · vor Nutzung prüfen"
+                return
+            }
+            val ok = combined != null && WorkflowRoutines.load(this, key) == stages &&
+                WorkflowRoutines.save(this, name, combined)
+            status.text = if (ok) "Fähigkeit gespeichert · neue Routine: $name · vor Nutzung testen"
+                else "Fähigkeit gespeichert · Routine nicht geändert · erneut prüfen"
+        }
+        val stagePlans = stages.map { stage ->
+            val d = savedRecord(stage.key)
+            if (d != null && d.optString("app") == app)
+                LocalWorkflow.parse(d.optString("commands"), limit).orEmpty() else emptyList()
+        }
+        val suggested = if (append) stages.size else WorkflowNamedActions.suggestedRoutineInsertion(stagePlans, addition)
+        if (suggested != null) storeDraft(suggested)
+        else {
+            val positions = (0..stages.size).map { at ->
+                if (at == 0) "Am Anfang" else if (at == stages.size) "Am Ende anhängen" else "Nach " + stages[at - 1].key
+            }
+            AlertDialog.Builder(this).setTitle("Position in der Routine wählen").setItems(positions.toTypedArray()) { _, at ->
+                storeDraft(at)
+            }.setNegativeButton("Abbrechen", null).show()
+        }
+    }
+
+    private fun reviewNativeIntegration(text: String, target: WorkflowIntegrationTargets.Target, append: Boolean) {
+        val entry = WorkflowResultStore.latest(this)
+        val app = entry?.optString("app").orEmpty()
+        val verified = entry?.let { WorkflowNamedActions.verifiedPlan(app, app, it.optBoolean("success"),
+            it.optInt("confirmed"), it.optInt("total"), it.optString("commands"), WorkflowOwnerSettings.load(this).maxSteps) }
+        if (entry == null || verified == null || entry.optLong("at") <= 0) {
+            status.text = "Zuerst den neuen Auftrag vollständig prüfen"; return
+        }
+        if (isDestroyed || goal.text.toString().trim() != text) return
+        val source = WorkflowLibrary.saveLatestSource(this, entry.toString())
+        val ok = source != null && WorkflowIntegrationDrafts.save(this, target.id, source, append)
+        status.text = if (ok) "Baustein gespeichert · Integrationsentwurf für ${target.title} offen · noch nicht verbunden"
+            else if (source != null) "Baustein gespeichert · Integrationsentwurf nicht gespeichert"
+            else "Baustein nicht gespeichert · Quelle oder Speichergrenze prüfen"
+    }
+
+    private fun showIntegrationDrafts() {
+        val drafts = WorkflowIntegrationDrafts.all(this)
+        if (drafts.isEmpty()) { status.text = "Keine offenen Integrationsentwürfe"; return }
+        val labels = drafts.map { draft ->
+            draft.target.title + " · " + draft.source.key + "\n" +
+                if (WorkflowIntegrationDrafts.sourceAvailable(this, draft)) "Schnittstelle noch offen" else "Quelle geändert oder fehlt"
+        }
+        AlertDialog.Builder(this).setTitle("Offene Integrationsentwürfe")
+            .setItems(labels.toTypedArray()) { _, i ->
+                val draft = drafts[i]
+                AlertDialog.Builder(this).setTitle(draft.target.title)
+                    .setMessage("Baustein: ${draft.source.key}\nZiel: ${draft.target.domain}\n" +
+                        if (draft.append) "Gewünscht: anhängen" else "Gewünscht: passende Anschlussstelle ermitteln")
+                    .setNeutralButton("Entwurf entfernen") { _, _ ->
+                        status.text = if (WorkflowIntegrationDrafts.remove(this, draft.id)) "Entwurf entfernt · Baustein bleibt erhalten"
+                            else "Entwurf nicht entfernt"
+                    }.setPositiveButton("Schließen", null).show()
+            }.setNegativeButton("Zurück", null).show()
+    }
+
+    private fun handleIntegrationRequest(text: String): Boolean {
+        val request = WorkflowNamedActions.integrationRequest(text) ?: return false
+        val candidates = saved.all.keys.sorted().mapNotNull { key ->
+            val record = savedRecord(key) ?: return@mapNotNull null
+            if (WorkflowNamedActions.matchesGoal(key, record.optString("goal"), request.target)) key to record else null
+        }
+        val routineMatches = WorkflowNamedActions.matches(WorkflowRoutines.keys(this), request.target)
+        val candidate = candidates.singleOrNull()
+        val integrationTarget = WorkflowIntegrationTargets.resolve(request.target)
+        val nativeTarget = WorkflowAppRoute.capability(request.target)
+        val targetCount = candidates.size + routineMatches.size + if (integrationTarget != null || nativeTarget != null) 1 else 0
+        if (targetCount > 1) {
+            status.text = "Ziel mehrdeutig · eindeutigen Bibliotheksnamen verwenden"
+            return true
+        }
+        if (routineMatches.size == 1) {
+            reviewRoutineIntegration(text, routineMatches.single(), request.append)
+            return true
+        }
+        if (candidate == null) {
+            if (integrationTarget != null) { reviewNativeIntegration(text, integrationTarget, request.append); return true }
+            status.text = if (nativeTarget != null) "Fest programmierte Funktion erkannt: ${nativeTarget.title} · Integrationsschnittstelle fehlt"
+                else "Kein passender Arbeitsablauf gefunden · Namen in Arbeitszentrale prüfen"
+            return true
+        }
+        val (key, destination) = candidate
+        val app = destination.getString("app")
+        val entry = WorkflowResultStore.latest(this)
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val addition = entry?.let { WorkflowNamedActions.verifiedPlan(app, it.optString("app"), it.optBoolean("success"),
+            it.optInt("confirmed"), it.optInt("total"), it.optString("commands"), limit) }
+        val original = LocalWorkflow.parse(destination.getString("commands"), limit)
+        if (entry == null || addition == null || original == null) {
+            status.text = "Der letzte Auftrag muss vollständig bestätigt sein und zur App des Zielablaufs gehören"
+            return true
+        }
+        if (original.windowed(addition.size).any { it == addition }) {
+            status.text = "Diese Fähigkeit ist bereits im Zielablauf enthalten"; return true
+        }
+        val expected = destination.toString()
+        val resultSnapshot = entry.toString()
+        val token = imageGeneration
+        val suggested = if (request.append) original.size else WorkflowNamedActions.suggestedInsertion(original, addition)
+        fun storeDraft(at: Int) {
+            if (WorkflowNamedActions.insert(app, app, destination.getString("commands"), addition, at,
+                    WorkflowOwnerSettings.load(this).maxSteps) == null) {
+                status.text = "Integration überschreitet die Schrittgrenze oder ist ungültig"; return
+            }
+            if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text) {
+                status.text = "Auftrag inzwischen geändert · nichts gespeichert"; return
+            }
+            val ok = WorkflowLibrary.integrateLatest(this, key, expected, resultSnapshot, at)
+            status.text = if (ok) "Fähigkeit gespeichert · $key erweitert · Entwurf, vor Nutzung testen"
+                else "Integration nicht gespeichert · Quelle, Ziel oder Speichergrenze prüfen"
+        }
+        if (suggested != null) storeDraft(suggested)
+        else {
+            val positions = (0..original.size).map { at ->
+                when (at) {
+                    0 -> "Am Anfang"
+                    original.size -> "Am Ende anhängen"
+                    else -> "Nach Schritt $at · ${original[at - 1].target}"
+                }
+            }
+            AlertDialog.Builder(this).setTitle("Keine eindeutige Anschlussstelle · Position wählen")
+                .setItems(positions.toTypedArray()) { _, i -> storeDraft(i) }.setNegativeButton("Abbrechen", null).show()
+        }
+        return true
+    }
+
     private fun handleLibraryRequest(text: String): Boolean {
         WorkflowNamedActions.insertionName(text)?.let { target ->
             val key = WorkflowNamedActions.matches(saved.all.keys, target).singleOrNull()
@@ -913,8 +1092,12 @@ class WorkflowActivity : Activity() {
     private fun showLibraryItem(key: String) {
         val d = savedRecord(key) ?: return
         val plan = LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(this).maxSteps) ?: return
-        val options = mutableListOf("Starten", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
+        val options = mutableListOf(if (d.optLong("verifiedAt") > 0) "Starten" else "Entwurf testen", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
         if (d.has("lastVerified")) options.add("Geprüfte Version wiederherstellen")
+        val extractIndex = options.size
+        options.add("Einzelschritt als Fähigkeit speichern")
+        val insertIndex = options.size
+        options.add("Gespeicherte Fähigkeit einfügen / anhängen")
         AlertDialog.Builder(this).setTitle(key).setItems(options.toTypedArray()) { _, i ->
             when (i) {
                 0 -> if (loadSaved(key)) launch(false,false,"Starte Ablauf $key",true)
@@ -949,6 +1132,8 @@ class WorkflowActivity : Activity() {
                 2 -> { loadSaved(key) }
                 3 -> remindWorkflow(key)
                 4 -> status.text = if (WorkflowReminders.remove(this,key)) "Erinnerung entfernt" else "Entfernen fehlgeschlagen"
+                extractIndex -> saveReusableStep(key, d, plan)
+                insertIndex -> insertReusableDraft(key, d, plan)
                 5 -> AlertDialog.Builder(this).setTitle("Geprüfte Version wiederherstellen?")
                     .setMessage(d.getJSONObject("lastVerified").getString("commands"))
                     .setPositiveButton("Wiederherstellen") { _, _ ->
@@ -957,6 +1142,91 @@ class WorkflowActivity : Activity() {
                     }.setNegativeButton("Zurück", null).show()
             }
         }.setNegativeButton("Zurück",null).show()
+    }
+
+    /** Library editing only. Extracted or combined commands never inherit verification. */
+    private fun saveReusableStep(key: String, source: JSONObject, plan: List<WorkflowStep>) {
+        if (source.optLong("verifiedAt") <= 0) {
+            status.text = "Bitte zuerst den Quellablauf vollständig prüfen"; return
+        }
+        val labels = plan.mapIndexed { i, step -> "${i + 1}. ${step.action} · ${step.target}" }
+        AlertDialog.Builder(this).setTitle("Einzelschritt auswählen").setItems(labels.toTypedArray()) { _, i ->
+            val input = EditText(this).apply { setSingleLine(); hint = "Name der Fähigkeit" }
+            val commandsText = WorkflowAiPolicy.commands(listOf(plan[i]))
+            val dialog = AlertDialog.Builder(this).setTitle("Fähigkeit als neuen Entwurf speichern")
+                .setMessage(commandsText + "\n\nEinzelschritt benötigt eine eigene Funktionsprüfung.")
+                .setView(input).setPositiveButton("Speichern", null).setNegativeButton("Abbrechen", null).create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val newKey = input.text.toString().trim()
+                    if (!WorkflowNamedActions.validName(newKey)) {
+                        input.error = "Name mit 1–60 Zeichen eingeben"; return@setOnClickListener
+                    }
+                    val limits = WorkflowOwnerSettings.load(this)
+                    val success = synchronized(WorkflowLibrary) {
+                        if (saved.getString(key, null) != source.toString() ||
+                            WorkflowNamedActions.matches(saved.all.keys + WorkflowRoutines.keys(this), newKey).isNotEmpty() ||
+                            saved.all.size >= limits.maxSavedWorkflows ||
+                            LocalWorkflow.parse(commandsText, limits.maxSteps) != listOf(plan[i])) false
+                        else WorkflowLibrary.save(this, newKey, JSONObject().put("version", 1)
+                            .put("app", source.getString("app")).put("goal", newKey)
+                            .put("commands", commandsText).put("verifiedAt", 0))
+                    }
+                    if (!success) { input.error = "Name belegt, Bibliothek voll oder Quelle geändert"; return@setOnClickListener }
+                    dialog.dismiss()
+                    status.text = "Fähigkeit gespeichert: $newKey · Entwurf"
+                    showLibrary()
+                }
+            }
+            dialog.show()
+        }.setNegativeButton("Abbrechen", null).show()
+    }
+
+    private fun insertReusableDraft(key: String, destination: JSONObject, original: List<WorkflowStep>) {
+        val app = destination.getString("app")
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val sources = saved.all.keys.sorted().filter { it != key }.mapNotNull { sourceKey ->
+            val record = savedRecord(sourceKey) ?: return@mapNotNull null
+            if (record.optString("app") != app) return@mapNotNull null
+            val steps = LocalWorkflow.parse(record.getString("commands"), limit) ?: return@mapNotNull null
+            if (WorkflowNamedActions.insert(app, app, destination.getString("commands"), steps, original.size, limit) == null)
+                return@mapNotNull null
+            Triple(sourceKey, record, steps)
+        }
+        if (sources.isEmpty()) { status.text = "Keine passende gespeicherte Fähigkeit derselben App"; return }
+        val labels = sources.map { (sourceKey, record, steps) ->
+            "$sourceKey · ${steps.size} Schritte · " + if (record.optLong("verifiedAt") > 0) "geprüft" else "Entwurf"
+        }
+        AlertDialog.Builder(this).setTitle("Fähigkeit oder Ablauf auswählen").setItems(labels.toTypedArray()) { _, selected ->
+            val (sourceKey, source, addition) = sources[selected]
+            val suggested = WorkflowNamedActions.suggestedInsertion(original, addition)
+            val positions = (0..original.size).map { at ->
+                val label = when (at) {
+                    0 -> "Ganz am Anfang"
+                    original.size -> "Am Ende anhängen"
+                    else -> "Nach Schritt $at · ${original[at - 1].target}"
+                }
+                if (at == suggested) "$label (Vorschlag)" else label
+            }
+            AlertDialog.Builder(this).setTitle("Einfügeposition wählen").setItems(positions.toTypedArray()) { _, at ->
+                val combined = WorkflowNamedActions.insert(app, app, destination.getString("commands"), addition, at,
+                    WorkflowOwnerSettings.load(this).maxSteps)
+                if (combined == null) { status.text = "Schrittgrenze oder Prüfung fehlgeschlagen"; return@setItems }
+                AlertDialog.Builder(this).setTitle("Zusammengefügten Ablauf prüfen")
+                    .setMessage(combined + "\n\nDer ursprüngliche Baustein bleibt erhalten. Der erweiterte Ablauf wird als Entwurf gespeichert, nicht ausgeführt.")
+                    .setPositiveButton("Entwurf speichern") { _, _ ->
+                        val success = synchronized(WorkflowLibrary) {
+                            if (saved.getString(key, null) != destination.toString() ||
+                                saved.getString(sourceKey, null) != source.toString() ||
+                                LocalWorkflow.parse(combined, WorkflowOwnerSettings.load(this).maxSteps) == null) false
+                            else WorkflowLibrary.save(this, key, JSONObject().put("version", 1).put("app", app)
+                                .put("goal", destination.optString("goal")).put("commands", combined).put("verifiedAt", 0))
+                        }
+                        status.text = if (success) "Ablauf erweitert · vor Nutzung erneut prüfen" else "Quelle oder Ziel geändert · nichts gespeichert"
+                        if (success) showLibrary()
+                    }.setNegativeButton("Abbrechen", null).show()
+            }.setNegativeButton("Abbrechen", null).show()
+        }.setNegativeButton("Abbrechen", null).show()
     }
 
     private fun remindWorkflow(key: String) {
@@ -1713,7 +1983,7 @@ class WorkflowActivity : Activity() {
         if (text.isBlank()) { status.text = "Was soll Bob mit dem Screenshot tun? Bitte einen Auftrag eingeben."; return }
         if (attachmentUri != null) { prepareScreenshotInstruction(text); return }
         if (WorkflowNamedActions.portfolioRequest(text) || LocalWorkflow.normalize(text).trimEnd('?', '.') in setOf("was hat sich seit meiner letzten prüfung geändert", "was hat sich in meinem depot geändert")) { openPortfolio(); return }
-        if (planLocalRoutine(text) || handleLibraryRequest(text)) return
+        if (handleIntegrationRequest(text) || planLocalRoutine(text) || handleLibraryRequest(text)) return
         val productCheck = WorkflowAppRoute.capability(text)
         if (productCheck?.title == "Zehn Goldprodukte prüfen") {
             startActivity(Intent(this, ProductReadActivity::class.java).putExtra(ProductReadActivity.EXTRA_CAPABILITY, productCheck.title))
