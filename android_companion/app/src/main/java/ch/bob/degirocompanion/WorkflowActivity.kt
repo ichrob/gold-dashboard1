@@ -291,12 +291,13 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                     .showSoftInput(goal, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
                 "Depot und Orders" -> openPortfolio()
+                "Produktdaten prüfen" -> showProductEvidence()
                 "Arbeitsabläufe" -> showLibrary()
                 "Arbeitsgedächtnis" -> {
                     val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
@@ -615,6 +616,14 @@ class WorkflowActivity : Activity() {
                         }.setNegativeButton("Abbrechen", null).show()
                 }
             }.setNegativeButton("Abbrechen", null).show()
+    }
+
+    private fun showProductEvidence() {
+        val report = MorningReadRun.workflowEvidence(this)
+        val message = report?.let(WorkflowProductEvidence::text)
+            ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
+        AlertDialog.Builder(this).setTitle("Produktleser → Datenprüfung → Ergebnis")
+            .setMessage(message).setPositiveButton("Schließen", null).show()
     }
 
     private fun openPortfolio() {
@@ -1569,6 +1578,13 @@ class WorkflowActivity : Activity() {
     }
     private fun sendMessage() {
         val text = goal.text.toString().trim()
+        // A report is observation only; do not cancel an active reader to show it.
+        if (attachmentUri == null && LocalWorkflow.normalize(text).trimEnd('.', '!', '?') in setOf(
+                "produktdaten prüfen", "prüfe produktdaten", "prüfe produktdaten und zeige lücken",
+                "produktlücken anzeigen", "zeige fehlende produktdaten")) {
+            showProductEvidence()
+            return
+        }
         val editing = revisionBase; revisionBase = null
         panelDialog?.dismiss()
         ownerOverride()
