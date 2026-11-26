@@ -1192,19 +1192,22 @@ class ProductReadService : AccessibilityService() {
         PhoneDiagnostics.queue(this)
     }
     private fun connectionErrorVisible(root: AccessibilityNodeInfo): Boolean {
-        var visited=0
-        fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
-            if (++visited>500 || depth>30 || !node.isVisibleToUser || node.isPassword || node.isEditable ||
-                node.packageName?.toString()!=ProductScreenEvidence.PACKAGE ||
-                (android.os.Build.VERSION.SDK_INT>=34 && node.isAccessibilityDataSensitive)) return false
-            if(ConnectionErrorPolicy.detected(listOf(node.text?.toString().orEmpty(),node.contentDescription?.toString().orEmpty()))) return true
-            for(i in 0 until node.childCount.coerceAtMost(100)) {
-                val child=node.getChild(i) ?: continue
-                try { if(visit(child,depth+1)) return true } finally { child.recycle() }
+        var visited = 0
+        val labels = mutableListOf<String>()
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (++visited > 500 || depth > 30 || !node.isVisibleToUser || node.isPassword || node.isEditable ||
+                node.packageName?.toString() != ProductScreenEvidence.PACKAGE ||
+                (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)) return
+            node.text?.toString()?.let(labels::add)
+            node.contentDescription?.toString()?.let(labels::add)
+            for (i in 0 until node.childCount.coerceAtMost(100)) {
+                if (visited >= 500) break
+                val child = node.getChild(i) ?: continue
+                try { visit(child, depth + 1) } finally { child.recycle() }
             }
-            return false
         }
-        return visit(root,0)
+        visit(root, 0)
+        return ConnectionErrorPolicy.errorPage(labels)
     }
     private fun readOnce(automatic: Boolean = false) {
         if (!automatic) { ProductReadRequest.cancel(); ProductReadDiagnostics.reset(SystemClock.elapsedRealtime()) }
