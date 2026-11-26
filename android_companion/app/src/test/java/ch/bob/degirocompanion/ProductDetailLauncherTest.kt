@@ -32,7 +32,7 @@ class ProductDetailLauncherTest {
         val bad=listOf(MorningReadPolicy.Node("Order bestätigen"),MorningReadPolicy.Node("confirm order"),
             MorningReadPolicy.Node("Limitpreis"),MorningReadPolicy.Node("order type"),
             MorningReadPolicy.Node("",editable=true,id="quantity"),MorningReadPolicy.Node("",password=true),
-            MorningReadPolicy.Node("",sensitive=true),MorningReadPolicy.Node("Login"))
+            MorningReadPolicy.Node("",sensitive=true),MorningReadPolicy.Node("Login",password=true))
         for(extra in bad) {
             val nodes=header+extra
             assertNull(MorningReadPolicy.detailLauncherIndex(nodes,target,true))
@@ -61,7 +61,7 @@ class ProductDetailLauncherTest {
         val at="2026-10-30T08:00:00Z"
         val raw=lines(header)
         assertEquals(ProductScreenEvidence.Reason.LOGIN_OR_ORDER,
-            ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,raw,at).reason)
+            ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,raw,at,requiresSourceCheck=true).reason)
         val top=MorningReadPolicy.detailReadLines(header,raw,target)
         assertEquals(ProductPageReader.Move.FORWARD,reader.inspect(1,top,at,false,true,true,requireParameters=true).move)
         val quotes=listOf(MorningReadPolicy.Node("Kursdaten"),MorningReadPolicy.Node("Geld EUR 10,20"),
@@ -78,7 +78,7 @@ class ProductDetailLauncherTest {
         // A compound label appearing during traversal is never stripped.
         val changed=raw+QuoteLayout.Line("Order platzieren jetzt bestätigen",0,900,500,930)
         assertEquals(ProductScreenEvidence.Reason.LOGIN_OR_ORDER,ProductScreenEvidence.read(
-            ProductScreenEvidence.PACKAGE,MorningReadPolicy.detailReadLines(header,changed,target),at).reason)
+            ProductScreenEvidence.PACKAGE,MorningReadPolicy.detailReadLines(header,changed,target),at,requiresSourceCheck=true).reason)
     }
     @Test fun footerRequiresExistingAnchorAndKeepsEveryProtection() {
         val footers=listOf(listOf("Übersicht", "Notizen", "Notiz hinzufügen", target),
