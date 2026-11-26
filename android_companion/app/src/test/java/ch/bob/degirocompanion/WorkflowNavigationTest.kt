@@ -99,6 +99,21 @@ class WorkflowNavigationTest {
         assertTrue(bounded.finished)
         assertFalse(bounded.confirmedTabClick)
     }
+    @Test fun tenMinuteTestStopsAtSuccessOrDeadlineAndSpacesItsRetries() {
+        val market = frame.copy(app=WorkflowAppRoute.DEGIRO,nodes=frame.nodes+WorkflowNode("Märkte","",false,true,selected=true))
+        fun run() = WorkflowRun(market.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
+        val test = run()
+        val clicks = mutableListOf<Long>()
+        for (t in 0L..601000L step 500L) test.tick(market,t,true) { _,_ -> clicks.add(t) }
+        assertTrue(test.finished && !test.confirmedTabClick)
+        assertTrue(clicks.size > 2 && clicks.last() in 580000L until 600000L)
+        assertTrue(clicks.zipWithNext().all { (a,b) -> b-a >= 10000L })
+        val success = run()
+        success.tick(market,1,true) { _,_ -> true }
+        success.tick(frame.copy(app=market.app,nodes=frame.nodes.map { it.copy(selected=true) }),400000,true) { _,_ -> error("duplicate") }
+        assertTrue(success.finished && success.confirmedTabClick)
+        success.tick(market,450000,true) { _,_ -> error("continued after success") }
+    }
     @Test fun unchangedViewTimesOutWithoutClaimingSuccess() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         run.tick(frame,1,true) { _, _ -> true }

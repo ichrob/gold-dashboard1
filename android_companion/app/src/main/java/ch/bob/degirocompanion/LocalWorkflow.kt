@@ -71,7 +71,7 @@ internal object LocalWorkflow {
 
 /** Exactly-once actions; only observation is retried. Failed/uncertain clicks are never replayed. */
 internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val started: Long,
-    private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits(), private val requireTabClick: Boolean = false) {
+    private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits(), private val requireTabClick: Boolean = false, private val favoritesDeadline: Long? = null) {
     var steps = steps.toList(); private set
     private var recoveredRoute = false
     private var extendedVerification = false
@@ -111,7 +111,11 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     fun tick(frame: WorkflowFrame?, now: Long, unlocked: Boolean, act: (WorkflowStep, Int) -> Boolean) {
         if (finished) return
         if (!unlocked) return stop("Gestoppt: Bildschirm gesperrt")
-        if (!extendedVerification && app == WorkflowAppRoute.DEGIRO && steps.singleOrNull()?.selectsTab == true &&
+        val timedFavorites = favoritesDeadline != null && app == WorkflowAppRoute.DEGIRO &&
+            steps.last().selectsTab && WorkflowNavigation.isTab(steps.last().target)
+        if (timedFavorites && now >= favoritesDeadline!!) return stop("Zeitlimit: Zehn Minuten beendet · Favoriten nicht bestätigt")
+        val testingTab = timedFavorites && steps[index].selectsTab
+        if (!testingTab && !extendedVerification && app == WorkflowAppRoute.DEGIRO && steps.singleOrNull()?.selectsTab == true &&
             issuedAt != null && now - lastProgress > limits.stepTimeoutMs && now - started <= limits.sessionMs) {
             extendedVerification = true
             lastProgress = now
@@ -119,7 +123,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
             correction = "Automatische Nachprüfung · Bob liest die DEGIRO-Ansicht erneut"
             status = correction
         }
-        if (now - started > limits.sessionMs || now - lastProgress > limits.stepTimeoutMs) {
+        if ((!timedFavorites && now - started > limits.sessionMs) || (!testingTab && now - lastProgress > limits.stepTimeoutMs)) {
             val reason = when {
                 !steps[index].selectsTab -> "Ergebnis nicht bestätigt (Schritt ${index + 1})"
                 issuedAt == null -> "Favoriten nicht als bedienbaren Reiter erkannt. Bob hat keinen Klick ausgelöst."
@@ -152,23 +156,22 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
             if (verified) {
                 if (step.selectsTab) confirmedTabClick = true
                 advance(now)
-            } else if (step.selectsTab && app == WorkflowAppRoute.DEGIRO && !repeatedTab) {
+            } else if (step.selectsTab && app == WorkflowAppRoute.DEGIRO && (!repeatedTab || testingTab)) {
                 // Repeat only this idempotent navigation, after the wrong destination is observed
                 // continuously. Changing prices alone say nothing about the selected register.
                 val markedMarket = frame.nodes.filter { it.selected && !it.editable &&
                     LocalWorkflow.normalize(it.label) in setOf("markt", "märkte", "markets") }.singleOrNull()
-                val marketPage = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
-                    frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
+                val marketPage = WorkflowNavigation.marketPage(frame)
                 if ((markedMarket == null && !marketPage) || frame.window != baseline?.window || LocalWorkflow.target(step, frame) == null) {
                     marketSeenAt = null
                 } else {
                     val since = marketSeenAt ?: now
                     marketSeenAt = since
-                    if (now - since >= 2000) {
+                    if (now - since >= 2000 && (!testingTab || now - issuedAt!! >= 10_000L)) {
                         repeatedTab = true
                         baseline = frame
                         issuedAt = now
-                        correction = "Markt weiterhin ausgewählt · Favoriten einmal erneut öffnen"
+                        correction = "Markt weiterhin ausgewählt · Favoriten erneut öffnen"
                         status = correction
                         val node = LocalWorkflow.target(step,frame) ?: return
                         if (!act(step,node)) stop("Aktion abgelehnt; kein weiterer Favoriten-Klick")

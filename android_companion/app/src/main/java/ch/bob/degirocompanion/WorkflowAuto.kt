@@ -59,7 +59,7 @@ internal object WorkflowAuto {
 }
 
 /** Stable-screen detector, bounded even when frames never settle. */
-internal class WorkflowAutoObservation(val app: String, val started: Long, private val tab: WorkflowStep? = null) {
+internal class WorkflowAutoObservation(val app: String, val started: Long, private val tab: WorkflowStep? = null, private val timeoutMs: Long = 20_000L) {
     var seen = false; private set
     var done = false; private set
     var reason = ""; private set
@@ -70,7 +70,7 @@ internal class WorkflowAutoObservation(val app: String, val started: Long, priva
     fun next(frame: WorkflowFrame?, now: Long, unlocked: Boolean): WorkflowFrame? {
         if (done) return null
         if (!unlocked) { stop("Bildschirm gesperrt"); return null }
-        if (now - started > 20_000) { stop("Kein stabiler, lesbarer Bildschirm erkannt"); return null }
+        if (now - started > timeoutMs) { stop("Kein stabiler, lesbarer Bildschirm erkannt"); return null }
         if (frame == null) return null
         if (frame.app != app) {
             if (seen) stop("Andere App im Vordergrund")

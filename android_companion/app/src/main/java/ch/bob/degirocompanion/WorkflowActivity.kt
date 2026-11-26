@@ -397,7 +397,7 @@ class WorkflowActivity : Activity() {
                 it.action == WorkflowAction.WAIT || (it.selectsTab && WorkflowNavigation.isTab(it.target))
             } == true
             val repairable = !entry.optBoolean("success") && WorkflowRepair.applies(selectedApp, failedPlan)
-            val retry = action(if (repairable) "Neuen Weg suchen" else if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
+            val retry = action(if (repairable) "Favoriten testen · 10 Min." else if (entry.optBoolean("success")) "Wiederholen" else "Test wiederholen") {
                 if (entry.optString("app") == selectedApp) {
                     if (repairable && WorkflowRepair.report(this)?.optString("state") != "OPEN")
                         WorkflowRepair.failed(this, entry.optString("reason"), entry.optInt("version", 0))
@@ -408,7 +408,7 @@ class WorkflowActivity : Activity() {
             }
             retry.isEnabled = entry.optBoolean("success") || safeTest
             if (repairable && retry.isEnabled) {
-                resultView.append("\nAntippen, damit Bob einen Weg sucht und das Ergebnis prüft.")
+                resultView.append("\nEinmal antippen: Bob prüft bis zu zehn Minuten und beendet den Test, sobald er die Auswahl bestätigt.")
                 resultView.setOnClickListener { retry.performClick() }
             }
             action("Ändern") {

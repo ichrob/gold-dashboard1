@@ -21,6 +21,7 @@ internal object DegiroGuide {
         if (LocalWorkflow.protected(frame)) return "Geschützte Ansicht · keine allgemeine Bedienung"
         val labels = frame.nodes.map { LocalWorkflow.normalize(it.label) }
         if (labels.any { it == "connection error" || it == "verbindungsfehler" }) return "Verbindungsfehler"
+        if (WorkflowNavigation.marketPage(frame)) return "Märkte · Marktübersicht erkannt"
         val fields = WorkflowSearch.fields(frame)
         if (fields.size > 1) return "Mehrdeutige Suchansicht"
         if (fields.size == 1) return "Suche · Eingabefeld erkannt"

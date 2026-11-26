@@ -105,7 +105,7 @@ class WorkflowService : AccessibilityService() {
         override fun run() {
             if (selected.isEmpty()) return
             if (selected == packageName && !WorkflowSelfTestActivity.active) { finish("Gestoppt: andere App im Vordergrund"); return }
-            if (SystemClock.elapsedRealtime() > until) { finish("Sitzung beendet"); return }
+            if (SystemClock.elapsedRealtime() >= until) { finish(if (repairId != null && resolveFavoritesTab) "Zeitlimit: Zehn Minuten beendet · Favoriten nicht bestätigt" else "Sitzung beendet"); return }
             val unlocked = !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
@@ -354,6 +354,11 @@ class WorkflowService : AccessibilityService() {
         if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false
         if (title.isNotBlank()) recipeTitle = title
         repairId = caseId
+        if (caseId != null && resolveFavoritesTab) {
+            val now = SystemClock.elapsedRealtime()
+            until = now + WorkflowNavigation.TEST_DURATION_MS
+            autoObservation = WorkflowAutoObservation(app, now, steps.single(), WorkflowNavigation.TEST_DURATION_MS)
+        }
         replaySteps = steps; displayRequest = request.ifBlank { text }
         return true
     }
@@ -366,7 +371,7 @@ class WorkflowService : AccessibilityService() {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = repairId != null || (resolveFavoritesTab && approached.size > steps.size)); healthSource = "LOCAL"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = repairId != null || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
             message = if (approached.size > steps.size) "Bob prüft den Navigationsweg und anschließend die Zielansicht" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
