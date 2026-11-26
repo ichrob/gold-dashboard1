@@ -83,6 +83,17 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowNamedActions.fuse(app,emptyList(),12))
     }
 
+    @Test fun insertionSuggestionRequiresUniqueExactObservedBoundary() {
+        val a = LocalWorkflow.parse("Tippe auf \"Menü\" -> \"Suche\"")!!
+        val b = LocalWorkflow.parse("Warte auf \"Suche\"")!!
+        val c = LocalWorkflow.parse("Schreibe \"Gold\" in \"Suche\"")!!
+        assertEquals(1, WorkflowNamedActions.suggestedInsertion(a, c))
+        assertEquals(1, WorkflowNamedActions.suggestedInsertion(b, c))
+        assertNull(WorkflowNamedActions.suggestedInsertion(a + b, c))
+        assertNull(WorkflowNamedActions.suggestedInsertion(a, LocalWorkflow.parse(second)!!))
+        assertNull(WorkflowNamedActions.suggestedInsertion(a, emptyList()))
+    }
+
     @Test fun screenshotInsertionAtBeginningMiddleAndEnd() {
         val base = "$first\nWarte auf \"Ergebnis\""
         val original = LocalWorkflow.parse(base)!!
