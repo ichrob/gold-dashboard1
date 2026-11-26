@@ -358,6 +358,11 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
     sg_discovery = issuer_attempt.get("sgDiscovery") or quote.get("sgDiscovery")
     sg_discovery = sg_discovery if isinstance(sg_discovery, dict) else {}
     sg_failure_code = failure_code if failure_provider == "SG" else None
+    # The issuer may be nested when a portal supplies the visible metadata.
+    # Report only the fixed stages of the original SG attempt.
+    sg_stage = issuer_attempt.get("lastSourceFailureStage") if failure_provider == "SG" else None
+    if sg_stage not in ("identity", "properties", "dated-quotes"):
+        sg_stage = None
     if sg_failure_code is None and sg_discovery.get("attempted") is True:
         sg_failure_code = str(sg_discovery.get("failureCode") or "")[:60] or None
     missing = []
@@ -616,7 +621,7 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
             "sgFailureCode": sg_failure_code,
             "issuerQuoteFailureProvider": failure_provider,
             "issuerQuoteFailureCode": failure_code,
-            "sgLastFailureStage": str(quote.get("lastSourceFailureStage") or "")[:32] or None,
+            "sgLastFailureStage": sg_stage,
             "swissquoteState": (quote.get("swissquoteBackup") or {}).get("state"),
             "swissquoteReasonCode": str((quote.get("swissquoteBackup") or {}).get("reasonCode") or "")[:60] or None,
         },
@@ -1070,6 +1075,15 @@ def handset_reconciliation(item):
     visible = [code for code in missing
                if code in _HANDSET_SCREEN_FIELDS and
                all(fields.get(name) for name in _HANDSET_SCREEN_FIELDS[code])]
+    # A known Future is an intentional scope exclusion, not an absent
+    # product reading. Retain the original spot-audit codes unchanged.
+    future_scope = "future" in missing
+    scope_codes = [code for code in missing if future_scope and code in ("future", "underlying")]
+    underlying = (item.get("fieldRecovery") or {}).get("observations", {}).get("underlying", {})
+    future_name = underlying.get("value") if (
+        future_scope and underlying.get("conditionVerified") is True
+        and isinstance(underlying.get("value"), str)
+        and (item.get("fieldRecovery") or {}).get("isin") == item.get("isin")) else None
     # The source-time gates remain independent even if Anzeigezeit is present.
     complete = (receipt.get("code") == "COMPLETE" and
                 receipt.get("hasObservation") is True and bool(fields))
@@ -1078,6 +1092,10 @@ def handset_reconciliation(item):
             "partial-or-failed" if observation else "not-observed",
         visibleButUnverified=visible,
         independentEvidenceMissing=list(missing),
+        analysisScope="future-research-only" if future_scope else "spot-audit",
+        scopeExclusions=scope_codes,
+        openFieldEvidence=[code for code in missing if code not in scope_codes],
+        observedUnderlying=future_name[:120] if future_name else None,
         displayedTimePresent=bool(fields.get("Anzeigezeit")),
         sourceTimeConfirmed=False,
         researchOnly=True, tradeApproved=False,
