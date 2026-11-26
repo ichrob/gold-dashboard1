@@ -17,6 +17,17 @@ class StopLossPrefillPolicyTest {
         assertNull(StopLossDraftCodec.parse("$raw|5000",now,false,true))
         assertNull(StopLossDraftCodec.parse("$raw|5000",now+300001,true,true))
     }
+    @Test fun budgetPreviewRequiresExplicitModeAndEnforcesCap() {
+        val raw="BOB-BUDGET-PREVIEW/1|DE000FH0ZH84|EUR|40|1.24|$now"
+        val draft=requireNotNull(StopLossDraftCodec.parse("$raw|5000",now,true,true))
+        assertTrue(draft.preview && draft.buyLimit)
+        assertEquals(40,draft.quantity)
+        assertNotNull(StopLossDraftCodec.parse("$raw|4960",now,true,true))
+        assertNull(StopLossDraftCodec.parse("$raw|4959",now,true,true))
+        assertNull(StopLossDraftCodec.parse("$raw|5000",now,true,false))
+        assertNull(StopLossDraftCodec.parse(raw,now,true,true))
+        assertNull(StopLossDraftCodec.parse("$raw|5000",now+300001,true,true))
+    }
     private val draft = StopLossPrefillDraft("DE000FB0A490",3,2690,now)
     private fun frame(selectedSell:Boolean=true, otherIsin:Boolean=false, modal:Boolean=false,
                       stop:String="", quantity:String="", type:String="Limit"): StopLossPrefillPolicy.Frame {
