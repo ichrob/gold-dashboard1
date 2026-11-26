@@ -11,6 +11,18 @@ internal object WorkflowNavigation {
     fun marketPage(frame: WorkflowFrame) = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
         frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
 
+    // An accepted accessibility click is not proof of a destination change. Only the
+    // explicitly started favorites repair may try a second, visually corroborated route.
+    fun canRetryVisually(frame: WorkflowFrame, attempts: Int, visualAttempts: Int): Boolean {
+        if (frame.app != WorkflowAppRoute.DEGIRO || attempts < 2 || visualAttempts >= 3 ||
+            LocalWorkflow.protected(frame) || !marketPage(frame) || !frame.contains("Portfolio")) return false
+        if (frame.nodes.any { it.password || it.editable ||
+            (it.label.isNotBlank() && LocalWorkflow.privateCaptureLabel(it.label) &&
+                LocalWorkflow.normalize(it.label) !in setOf("order", "orders")) }) return false
+        val tabs = frame.nodes.filter { isTab(it.label) && it.clickable }
+        return tabs.singleOrNull()?.let { !it.selected && !it.password && !it.editable } == true
+    }
+
     fun blockedEvidence(frame: WorkflowFrame): Set<String> = LocalWorkflow.protectionEvidence(frame)
 
     // Only the requested tab may receive an action in this DEGIRO view.
