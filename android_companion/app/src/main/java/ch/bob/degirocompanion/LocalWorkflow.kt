@@ -150,7 +150,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
         val step = steps[index]
         if (issuedAt != null) {
             val verified = when (step.action) {
-                WorkflowAction.CLICK -> frame != baseline && when {
+                WorkflowAction.CLICK -> (frame != baseline || (requireTabClick && step.selectsTab && now > issuedAt!!)) && when {
                     step.selectsTab -> WorkflowNavigation.selected(step, frame)
                     step.opensSearch -> WorkflowSearch.fields(frame).size == 1
                     step.namedClick -> {
@@ -202,9 +202,8 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
             if (frame.contains(step.target)) advance(now)
             return
         }
-        if (step.selectsTab && WorkflowNavigation.selected(step, frame)) {
-            if (requireTabClick) stop("Favoriten bereits geöffnet. Für den Korrekturtest zuerst Märkte öffnen.")
-            else advance(now)
+        if (step.selectsTab && !requireTabClick && WorkflowNavigation.selected(step, frame)) {
+            advance(now)
             return
         }
         val matches = LocalWorkflow.candidates(step, frame)
