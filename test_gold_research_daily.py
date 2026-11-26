@@ -51,11 +51,25 @@ class DailyTest(unittest.TestCase):
                 daily.preflight,"headroom",return_value={"allowed":True}), patch.object(
                 daily.archive,"read_rows",return_value=([],{"ambiguousClocks":0})), patch.object(
                 daily.center,"run",side_effect=calculate):
-            self.assertEqual(daily.run_once(db,now=self.now)["status"],"stored")
+            report=daily.run_once(db,now=self.now)
+            self.assertEqual(report['status'],'stored')
+            self.assertEqual(report['archiveRows'],0)
+            self.assertEqual(report['reportStatus'],'insufficient_data')
+            self.assertGreaterEqual(report['calculationSeconds'],0)
             self.assertEqual(daily.run_once(db,now=self.now)["status"],"already_stored")
         self.assertEqual(len(saved),1)
         self.assertEqual(saved[0][3],"insufficient_data")
         self.assertTrue(any("ON CONFLICT(run_day,version) DO NOTHING" in s for s in calls))
+
+    def test_failed_stage_rethrows_without_logging_private_error_text(self):
+        for stage in ('lookup','archive','calculation','validation','persist'):
+            with self.subTest(stage=stage), patch('builtins.print') as log:
+                with self.assertRaisesRegex(RuntimeError,'private query details'):
+                    with daily.report_stage(stage):
+                        raise RuntimeError('private query details')
+                log.assert_called_once_with(
+                    'BOB_INTRADAY_RESEARCH_STAGE stage='+stage+' error=RuntimeError',
+                    flush=True)
 
     def test_memory_guard_before_db(self):
         with patch.object(daily,"enabled",return_value=True), patch.object(
