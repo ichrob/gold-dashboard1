@@ -3,6 +3,11 @@ package ch.bob.degirocompanion
 /** Confirm the named register by its selected control or by the DEGIRO destination view. */
 internal object WorkflowNavigation {
     const val TEST_DURATION_MS = 600_000L
+    fun nodeLabel(text: CharSequence?, hint: CharSequence?, description: CharSequence?): String {
+        val label = text?.takeUnless { it.isBlank() } ?: hint?.takeUnless { it.isBlank() } ?: description
+        return label?.take(500)?.toString().orEmpty()
+    }
+
     fun marketPage(frame: WorkflowFrame) = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
         frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
 
@@ -15,7 +20,7 @@ internal object WorkflowNavigation {
             !frame.contains("Portfolio") || LocalWorkflow.protected(frame)) return frame
         val nodes = frame.nodes.toMutableList()
         for ((index, control) in frame.nodes.withIndex()) {
-            if (!control.clickable || control.label.isNotBlank() || control.editable || control.password) continue
+            if (!control.clickable || (control.label.isNotBlank() && !isTab(control.label)) || control.editable || control.password) continue
             // Discover the actual nesting at runtime. Reject the whole branch if any
             // descendant is hidden, interactive, ambiguous or outside the search budget.
             val pending = java.util.ArrayDeque<Pair<Int,Int>>()
@@ -40,7 +45,8 @@ internal object WorkflowNavigation {
             }
             if (!valid || caption == null) continue
             val label = frame.nodes[caption]
-            if (!isTab(label.label)) continue
+            if (!isTab(label.label) || (control.label.isNotBlank() &&
+                LocalWorkflow.normalize(control.label) != LocalWorkflow.normalize(label.label))) continue
             nodes[index] = control.copy(label=label.label, selected=control.selected || label.selected)
             // The caption belongs to the control. It is not a separate page heading.
             nodes[caption] = label.copy(label="", selected=false)
