@@ -723,7 +723,9 @@ def _get_quote_primary(isin):
     if not terms.get('productVerified'):
         if issuer.get('found') or issuer.get('productVerified'):
             return dict(issuer, exchangeResearch=terms)
-        return dict(issuer, exchangeResearch=terms, sourceDisabled=False,
+        # Keep the failed provider identity even when the display source
+        # switches to exchange research. Never promote a failed observation.
+        return dict(issuer, issuerResearch=issuer, exchangeResearch=terms, sourceDisabled=False,
                     sourceFailure=True, source=terms.get('source', 'Öffentliche Produktrecherche'),
                     reason=terms.get('reason', 'Produktrecherche nicht verfügbar')+
                     (' · '+issuer['reason'] if issuer.get('quoteFailureCode') or issuer.get('sourceFailureCode') else ''))
