@@ -29,12 +29,25 @@ internal object WorkflowNavigation {
         return if (control.intersects(strip)) Region.OVERLAP else Region.OUTSIDE
     }
     private val isolatedMarketControls=setOf("kaufen","verkaufen","buy","sell","order platzieren","place order","alle löschen","clear all")
+    private fun ordinaryMarketAction(raw:WorkflowFrame,node:WorkflowNode,area:Region):Boolean {
+        val label=LocalWorkflow.normalize(node.label)
+        if (node.editable || node.password) return false
+        val recent=raw.contains("Nach Produkttyp durchsuchen") || (raw.contains("Zuletzt") && raw.contains("Alle löschen"))
+        val launcher=label in setOf("order platzieren","place order")
+        val launcherCount=if(launcher) raw.nodes.count { LocalWorkflow.normalize(it.label) in setOf("order platzieren","place order") } else 0
+        return label in setOf("order","orders") ||
+            (recent && label=="alle löschen") ||
+            (recent && launcher && launcherCount==1) ||
+            (!node.clickable && label in setOf("kaufen","verkaufen","buy","sell")) ||
+            (node.clickable && label in isolatedMarketControls && area==Region.OUTSIDE && (!launcher || launcherCount==1))
+    }
     // A closed diagnostic vocabulary, never the original label, identifier or coordinates.
-    fun actionEvidence(raw:WorkflowFrame, region:(Int)->Region):Set<String> = buildSet {
+    // Report blockers, not every unrelated action that happens to be visible.
+    fun actionEvidence(raw:WorkflowFrame, region:(Int)->Region, includeAllowed:Boolean=false):Set<String> = buildSet {
         for ((i,node) in raw.nodes.withIndex()) {
             if (!node.clickable || !LocalWorkflow.privateCaptureLabel(node.label)) continue
             val label=LocalWorkflow.normalize(node.label)
-            if (label in setOf("order","orders")) continue
+            if (label in setOf("order","orders") || (!includeAllowed && ordinaryMarketAction(raw,node,region(i)))) continue
             val family=when {
                 identityMarker.containsMatchIn(label) -> "IDENTITY"
                 formMarker.containsMatchIn(label) -> "FORM"
@@ -58,23 +71,11 @@ internal object WorkflowNavigation {
         // The device service additionally requires it to be unfocused and outside the OCR strip.
         if (raw.nodes.any { it.editable && (LocalWorkflow.normalize(it.label) != "mit namen, isin oder symbol suchen" ||
                 it.inputValue != "") }) return "VISUAL_INPUT_BLOCK"
-        val recent = raw.contains("Nach Produkttyp durchsuchen") || (raw.contains("Zuletzt") && raw.contains("Alle löschen"))
-        val orderLauncher = raw.nodes.filter { LocalWorkflow.normalize(it.label) in setOf("order platzieren","place order") }
         for ((i,node) in raw.nodes.withIndex()) {
             if (!LocalWorkflow.privateCaptureLabel(node.label)) continue
-            val label = LocalWorkflow.normalize(node.label)
-            if (label in setOf("order","orders")) continue
-            // Exact ordinary navigation-adjacent controls in the independently identified
-            // Markets landing; never click these, never ignore a form/credential marker.
-            if (recent && !node.editable && label == "alle löschen") continue
-            if (recent && !node.editable && orderLauncher.size == 1 && label in setOf("order platzieren","place order")) continue
-            if (!node.editable && !node.clickable && label in setOf("kaufen","verkaufen","buy","sell")) continue
-            // A known action elsewhere on the verified market page is NOT a target
-            // for this task. It may coexist with a strictly separate bottom strip.
-            // A duplicated launcher or any unclassified action remains blocked.
-            if (node.clickable && !node.editable && !node.password &&
-                label in isolatedMarketControls && region(i)==Region.OUTSIDE &&
-                (label !in setOf("order platzieren","place order") || orderLauncher.size==1)) continue
+            // Recognized independent market controls may coexist with the bottom
+            // navigation; none becomes a target of the Favorites task.
+            if (ordinaryMarketAction(raw,node,region(i))) continue
             return if (node.clickable) "VISUAL_ACTION_BLOCK" else "VISUAL_LABEL_BLOCK"
         }
         return null
