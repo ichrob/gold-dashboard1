@@ -31,7 +31,7 @@ class ProductAttemptRecoveryTest {
     }
     @Test fun recoveryNeverLeavesOrClicksAnOrderLoginOrChangedProduct() {
         for(extra in listOf(MorningReadPolicy.Node("Order bestätigen"),
-            MorningReadPolicy.Node("Limitpreis"),MorningReadPolicy.Node("Passwort"),
+            MorningReadPolicy.Node("Limitpreis"),MorningReadPolicy.Node("Fingerabdruck"),
             MorningReadPolicy.Node("",editable=true),MorningReadPolicy.Node("",sensitive=true),
             MorningReadPolicy.Node("DE000FE2JJ20"))) {
             assertFalse(MorningReadPolicy.returnAfterRead(footer+extra,isin,7,7,"RETURN_FAILED"))
