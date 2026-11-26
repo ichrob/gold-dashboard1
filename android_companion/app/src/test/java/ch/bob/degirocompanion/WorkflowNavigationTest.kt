@@ -109,7 +109,7 @@ class WorkflowNavigationTest {
             assertTrue(evidence.contains("VISUAL_ACTION_REGION_OUTSIDE"))
             assertTrue(evidence.any { it in setOf("VISUAL_ACTION_TRADE","VISUAL_ACTION_LAUNCHER","VISUAL_ACTION_CLEAR") })
         }
-        for (label in listOf("Order bestätigen","Login","Stückzahl","Unbekannte Order-Aktion","Bezahle jetzt")) {
+        for (label in listOf("Order bestätigen","Login","Stückzahl","Unbekannte Order-Aktion","Bezahlen")) {
             val raw=market.copy(nodes=market.nodes+WorkflowNode(label,"action",false,true))
             assertNotNull(WorkflowNavigation.marketVisualBlock(raw) { region(outside) })
         }
