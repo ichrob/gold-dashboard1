@@ -56,7 +56,7 @@ internal object WorkflowNamedActions {
     fun request(raw: String): Request? {
         val text = raw.trim()
         val save = Regex("(?iu)^speichere (?:den )?letzten (?:auftrag|ablauf) als(?:\\s|$)").find(text)
-        val start = Regex("(?iu)^starte (?:den )?ablauf(?:\\s|$)").find(text)
+        val start = Regex("(?iu)^(?:starte|teste) (?:den )?ablauf(?:\\s|$)").find(text)
         val prefix = save ?: start ?: return null
         return Request(save != null, text.substring(prefix.range.last + 1).trim().removeSurrounding("\""))
     }
