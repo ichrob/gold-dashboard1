@@ -15,7 +15,39 @@ internal object WorkflowNavigation {
     // It never makes a different button, order, credential or destructive action executable.
     private val formMarker = Regex("(?iu)order bestätigen|confirm order|orderzusammenfassung|orderdetails|orderübersicht|orderart|ordertyp|limitpreis|stückzahl|anzahl kaufen|order summary")
     private val identityMarker = Regex("(?iu)passwort|password|passcode|\\bpin\\b|\\btan\\b|anmelden|sign in|log.?in|fingerabdruck|biometric")
-    fun marketVisualBlock(raw: WorkflowFrame): String? {
+    enum class Region { OUTSIDE, OVERLAP, UNKNOWN }
+    data class NavigationBox(val left:Int,val top:Int,val right:Int,val bottom:Int) {
+        val valid get() = left < right && top < bottom
+        fun contains(other:NavigationBox) = valid && other.valid && left<=other.left &&
+            top<=other.top && right>=other.right && bottom>=other.bottom
+        fun intersects(other:NavigationBox) = valid && other.valid && left<other.right &&
+            other.left<right && top<other.bottom && other.top<bottom
+    }
+    fun navigationRegion(window:NavigationBox, control:NavigationBox, focused:Boolean):Region {
+        if (focused || !window.contains(control)) return Region.UNKNOWN
+        val strip=window.copy(top=window.top+(window.bottom-window.top)*3/4)
+        return if (control.intersects(strip)) Region.OVERLAP else Region.OUTSIDE
+    }
+    private val isolatedMarketControls=setOf("kaufen","verkaufen","buy","sell","order platzieren","place order","alle löschen","clear all")
+    // A closed diagnostic vocabulary, never the original label, identifier or coordinates.
+    fun actionEvidence(raw:WorkflowFrame, region:(Int)->Region):Set<String> = buildSet {
+        for ((i,node) in raw.nodes.withIndex()) {
+            if (!node.clickable || !LocalWorkflow.privateCaptureLabel(node.label)) continue
+            val label=LocalWorkflow.normalize(node.label)
+            if (label in setOf("order","orders")) continue
+            val family=when {
+                identityMarker.containsMatchIn(label) -> "IDENTITY"
+                formMarker.containsMatchIn(label) -> "FORM"
+                label in setOf("kaufen","verkaufen","buy","sell") -> "TRADE"
+                label in setOf("order platzieren","place order") -> "LAUNCHER"
+                label in setOf("alle löschen","clear all") -> "CLEAR"
+                else -> "OTHER"
+            }
+            add("VISUAL_ACTION_"+family)
+            add("VISUAL_ACTION_REGION_"+region(i).name)
+        }
+    }
+    fun marketVisualBlock(raw: WorkflowFrame, region:(Int)->Region = { Region.UNKNOWN }): String? {
         if (raw.app != WorkflowAppRoute.DEGIRO || !marketPage(raw) || !raw.contains("Portfolio"))
             return "VISUAL_MARKET_MISSING"
         if (LocalWorkflow.protected(raw)) return "VISUAL_PROTECTED"
@@ -28,7 +60,7 @@ internal object WorkflowNavigation {
                 it.inputValue != "") }) return "VISUAL_INPUT_BLOCK"
         val recent = raw.contains("Nach Produkttyp durchsuchen") || (raw.contains("Zuletzt") && raw.contains("Alle löschen"))
         val orderLauncher = raw.nodes.filter { LocalWorkflow.normalize(it.label) in setOf("order platzieren","place order") }
-        for (node in raw.nodes) {
+        for ((i,node) in raw.nodes.withIndex()) {
             if (!LocalWorkflow.privateCaptureLabel(node.label)) continue
             val label = LocalWorkflow.normalize(node.label)
             if (label in setOf("order","orders")) continue
@@ -37,6 +69,12 @@ internal object WorkflowNavigation {
             if (recent && !node.editable && label == "alle löschen") continue
             if (recent && !node.editable && orderLauncher.size == 1 && label in setOf("order platzieren","place order")) continue
             if (!node.editable && !node.clickable && label in setOf("kaufen","verkaufen","buy","sell")) continue
+            // A known action elsewhere on the verified market page is NOT a target
+            // for this task. It may coexist with a strictly separate bottom strip.
+            // A duplicated launcher or any unclassified action remains blocked.
+            if (node.clickable && !node.editable && !node.password &&
+                label in isolatedMarketControls && region(i)==Region.OUTSIDE &&
+                (label !in setOf("order platzieren","place order") || orderLauncher.size==1)) continue
             return if (node.clickable) "VISUAL_ACTION_BLOCK" else "VISUAL_LABEL_BLOCK"
         }
         return null
@@ -47,13 +85,13 @@ internal object WorkflowNavigation {
     // Use raw observations for all safety checks, and the SAME resolved navigation
     // nodes that are used by the normal click path for target identification.
     fun visualRetryBlock(raw: WorkflowFrame, resolved: WorkflowFrame,
-        attempts: Int, visualAttempts: Int): String? {
+        attempts: Int, visualAttempts: Int, region:(Int)->Region = { Region.UNKNOWN }): String? {
         if (raw.app != WorkflowAppRoute.DEGIRO || resolved.app != raw.app ||
             resolved.window != raw.window || resolved.nodes.size != raw.nodes.size) return "VISUAL_CONTEXT"
         if (attempts < 2) return "VISUAL_TOO_EARLY"
         if (visualAttempts >= 3) return "VISUAL_LIMIT"
         if (LocalWorkflow.protected(raw) || LocalWorkflow.protected(resolved)) return "VISUAL_PROTECTED"
-        marketVisualBlock(raw)?.let { return it }
+        marketVisualBlock(raw,region)?.let { return it }
         val tabs = resolved.nodes.withIndex().filter { isTab(it.value.label) && it.value.clickable }
         val tab = tabs.singleOrNull() ?: return "VISUAL_TARGET_AMBIGUOUS"
         val original = raw.nodes[tab.index]

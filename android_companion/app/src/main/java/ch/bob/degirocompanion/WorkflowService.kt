@@ -226,21 +226,24 @@ class WorkflowService : AccessibilityService() {
                 var visual: VisualTab? = null
                 var visualRetryIndex: Int? = null
                 val retryRun = run
+                val regionBounds = android.graphics.Rect().also { if (resolveFavoritesTab) root.getBoundsInScreen(it) }
+                val region: (Int)->WorkflowNavigation.Region = { visualNavigationRegion(refs,regionBounds,it) }
                 val visualBlock = if (resolveFavoritesTab && retryRun != null &&
                     retryRun.steps.getOrNull(retryRun.index)?.selectsTab == true) {
                     when {
                         repairId == null || !automatic -> "VISUAL_CONTEXT"
                         Build.VERSION.SDK_INT < 34 -> "VISUAL_API_UNSUPPORTED"
-                        else -> WorkflowNavigation.visualRetryBlock(rawFrame, frame, retryRun.favoritesClickAttempts, visualRetryAttempts)
+                        else -> WorkflowNavigation.visualRetryBlock(rawFrame, frame, retryRun.favoritesClickAttempts, visualRetryAttempts,region)
                     }
                 } else "VISUAL_CONTEXT"
-                val regionBounds = android.graphics.Rect().also { if (resolveFavoritesTab) root.getBoundsInScreen(it) }
                 val regionSafe = resolveFavoritesTab && visualRegionSafe(rawFrame, refs, regionBounds)
-                val contextBlock = if (resolveFavoritesTab) WorkflowNavigation.marketVisualBlock(rawFrame) else "VISUAL_CONTEXT"
+                val contextBlock = if (resolveFavoritesTab) WorkflowNavigation.marketVisualBlock(rawFrame,region) else "VISUAL_CONTEXT"
                 val effectiveVisualBlock = visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
                 val retryVisual = effectiveVisualBlock == null
                 if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
                     noteFavorites(effectiveVisualBlock ?: "VISUAL_READY")
+                    if (effectiveVisualBlock == "VISUAL_ACTION_BLOCK" || retryVisual)
+                        WorkflowNavigation.actionEvidence(rawFrame,region).forEach(::noteFavorites)
                     if (effectiveVisualBlock in setOf("VISUAL_INPUT_BLOCK","VISUAL_ACTION_BLOCK","VISUAL_LABEL_BLOCK","VISUAL_FORM_BLOCK","VISUAL_REGION_BLOCK"))
                         noteFavorites("VISUAL_SENSITIVE")
                     if (retryVisual) noteFavorites("VISUAL_CONTEXT_ALLOWED")
@@ -404,7 +407,7 @@ class WorkflowService : AccessibilityService() {
                                 }
                             }
                             val freshBlock = WorkflowNavigation.visualRetryBlock(freshFrame, freshResolved,
-                                active.favoritesClickAttempts, visualRetryAttempts)
+                                active.favoritesClickAttempts, visualRetryAttempts) { visualNavigationRegion(freshRefs,freshBounds,it) }
                             if (freshBlock != null ||
                                 freshFrame != rawFrame ||
                                 !visualRegionSafe(freshFrame, freshRefs, freshBounds) ||
@@ -860,6 +863,13 @@ class WorkflowService : AccessibilityService() {
     }
     // No typed input is captured or interpreted. The only permitted empty search
     // editor must be outside the local bottom strip, with no focus.
+    private fun visualNavigationRegion(refs:List<AccessibilityNodeInfo>, bounds:android.graphics.Rect, index:Int):WorkflowNavigation.Region {
+        val node=refs.getOrNull(index) ?: return WorkflowNavigation.Region.UNKNOWN
+        val rect=android.graphics.Rect().also { node.getBoundsInScreen(it) }
+        fun box(r:android.graphics.Rect)=WorkflowNavigation.NavigationBox(r.left,r.top,r.right,r.bottom)
+        return WorkflowNavigation.navigationRegion(box(bounds),box(rect),node.isFocused || node.isAccessibilityFocused)
+    }
+
     private fun visualRegionSafe(frame: WorkflowFrame, refs: List<AccessibilityNodeInfo>,
         bounds: android.graphics.Rect): Boolean {
         if (frame.nodes.size != refs.size || bounds.isEmpty) return false
@@ -894,7 +904,8 @@ class WorkflowService : AccessibilityService() {
         })
         val currentBounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
         return frame == expected && currentBounds == bounds &&
-            WorkflowNavigation.marketVisualBlock(frame) == null && visualRegionSafe(frame, refs, bounds)
+            WorkflowNavigation.marketVisualBlock(frame) { visualNavigationRegion(refs,bounds,it) } == null &&
+            visualRegionSafe(frame, refs, bounds)
     }
 
     @android.annotation.TargetApi(34)

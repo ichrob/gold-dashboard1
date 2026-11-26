@@ -79,6 +79,44 @@ class WorkflowNavigationTest {
             WorkflowNode("Order platzieren","second",false,true))))
     }
 
+    @Test fun spatialContextSeparatesKnownMarketActionsWithoutAuthorizingThem() {
+        val market = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten").map { WorkflowNode(it,"",false,true) })
+        val window=WorkflowNavigation.NavigationBox(0,0,800,1600)
+        val outside=WorkflowNavigation.NavigationBox(30,400,240,500)
+        val overlap=WorkflowNavigation.NavigationBox(30,1150,240,1300)
+        val bad=WorkflowNavigation.NavigationBox(0,0,0,0)
+        fun region(box:WorkflowNavigation.NavigationBox,focused:Boolean=false)=WorkflowNavigation.navigationRegion(window,box,focused)
+        assertEquals(WorkflowNavigation.Region.OUTSIDE,region(outside))
+        assertEquals(WorkflowNavigation.Region.OVERLAP,region(overlap))
+        assertEquals(WorkflowNavigation.Region.UNKNOWN,region(bad))
+        assertEquals(WorkflowNavigation.Region.UNKNOWN,region(outside,true))
+        for (label in listOf("Kaufen","Verkaufen","Order platzieren","Alle löschen")) {
+            val raw=market.copy(nodes=market.nodes+WorkflowNode(label,"action",false,true))
+            val resolved=WorkflowNavigation.favoritesFrame(raw)
+            val idx=raw.nodes.lastIndex
+            assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.visualRetryBlock(raw,resolved,2,0))
+            assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.visualRetryBlock(raw,resolved,2,0) {
+                if(it==idx) region(overlap) else WorkflowNavigation.Region.UNKNOWN
+            })
+            assertNull(WorkflowNavigation.visualRetryBlock(raw,resolved,2,0) {
+                if(it==idx) region(outside) else WorkflowNavigation.Region.UNKNOWN
+            })
+            assertFalse(resolved.nodes[idx].clickable)
+            assertEquals(6,LocalWorkflow.target(step,resolved))
+            val evidence=WorkflowNavigation.actionEvidence(raw) { region(outside) }
+            assertTrue(evidence.contains("VISUAL_ACTION_REGION_OUTSIDE"))
+            assertTrue(evidence.any { it in setOf("VISUAL_ACTION_TRADE","VISUAL_ACTION_LAUNCHER","VISUAL_ACTION_CLEAR") })
+        }
+        for (label in listOf("Order bestätigen","Login","Stückzahl","Unbekannte Order-Aktion","Bezahle jetzt")) {
+            val raw=market.copy(nodes=market.nodes+WorkflowNode(label,"action",false,true))
+            assertNotNull(WorkflowNavigation.marketVisualBlock(raw) { region(outside) })
+        }
+        val duplicate=market.copy(nodes=market.nodes+List(2){ WorkflowNode("Order platzieren","",false,true) })
+        assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.marketVisualBlock(duplicate) { region(outside) })
+    }
+
     @Test fun visualFavoriteRequiresUniqueCaptionInTheBottomNavigationRow() {
         fun word(text: String,x: Int,y: Int) = WorkflowNavigation.Caption(text,x,y,18)
         val tab = word("Favoriten",212,1410)
