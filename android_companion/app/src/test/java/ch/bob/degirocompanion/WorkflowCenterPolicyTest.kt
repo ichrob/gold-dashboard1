@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowCenterPolicyTest {
+    @Test fun localConfirmationRequiresUniqueTargetAndNewResult() {
+        val step = WorkflowCenterPolicy.localConfirmationStep()
+        assertEquals(WorkflowAction.CLICK, step.action)
+        assertEquals("Bestätigen", step.target)
+        assertEquals("Übungsdialog bestätigt", step.expected)
+        val node = WorkflowNode(step.target, "local_test", false, true)
+        val frame = WorkflowFrame("ch.bob.degirocompanion", 1, listOf(node))
+        assertEquals(0, LocalWorkflow.target(step, frame))
+        assertNull(LocalWorkflow.target(step, frame.copy(nodes = listOf(node, node))))
+        assertFalse(WorkflowCenterPolicy.automaticStage(WorkflowAppRoute.DEGIRO, listOf(step)))
+        assertFalse(WorkflowCenterPolicy.automaticStage("com.example.app", listOf(step)))
+        assertFalse(LocalWorkflow.allowedApp(frame.app))
+    }
+
     @Test fun variableChangesOnlyOneWriteAndDoesNotAlterOriginal() {
         val original = LocalWorkflow.parse("Warte auf \"Suche\"\nSchreibe \"Gold\" in \"Suchfeld\"")!!
         val changed = WorkflowCenterPolicy.replaceValue(original,1,"Silber",12)!!
