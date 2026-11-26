@@ -80,6 +80,16 @@ def capacity_page(status):
         ('Drive frei vor dem letzten belegten Upload', size(forecast.get('availableBytes'))),
         ('Zeit des zugehörigen Belegs (Zürich)', clock(forecast.get('receiptAt'))),
         ('Entwicklung des Drive-Kontos', trend),
+        ('Letzter Vergleich von Vollsicherungen', {
+            'covered-backup-removed':'Ältere Vollkopie durch geprüfte Rekonstruktion ersetzt',
+            'unique-history-retained':'Ältere Vollkopie für historische Daten erhalten',
+            'no-storage-gain':'Kein Platzgewinn', 'historical-revisions-retained':'Drive-Versionen erhalten',
+            'scratch-insufficient':'Temporärer Speicher knapp',
+            'verification-incomplete':'Wiederherstellungsprüfung offen',
+            'version-precondition-unavailable':'Versionsprüfung ausstehend',
+            'proof-incomplete':'Sicherungsnachweis unvollständig',
+            'drive-version-changed':'Dateiversion geändert'
+        }.get(status.get('rotationState'), 'Noch kein Vergleich belegt')),
         ('Render-Volume belegt / gebucht', size(status.get('renderUsed')) + ' / ' + size(status.get('renderLimit'))),
         ('Aiven-Datenbank · logische Größe', size(status.get('aivenDatabase'))),
         ('Drive-HTTP-Aufrufe im letzten erfolgreichen Archivlauf', str(count) if type(count) is int else 'unbekannt'),
