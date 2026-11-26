@@ -110,6 +110,7 @@ class WorkflowService : AccessibilityService() {
     private var autoObservation: WorkflowAutoObservation? = null
     private var healthActive = false
     private var healthSource = "NONE"
+    private var promptWaitAt: Long? = null
     private var planning = false
     private var proposalContext: List<WorkflowNode>? = null
     private val poll = object : Runnable {
@@ -153,6 +154,12 @@ class WorkflowService : AccessibilityService() {
                 if (paused > 0) run?.resumeAfterCapture(paused)
                 foregroundWait.reset()
             }
+            val now = SystemClock.elapsedRealtime()
+            promptWaitAt?.let { last ->
+                autoObservation?.resumeAfterPrompt(now - last)
+                run?.resumeAfterCapture(now - last)
+            }
+            promptWaitAt = null
             autoObservation?.let {
                 it.next(null, SystemClock.elapsedRealtime(), unlocked)
                 if (it.reason.isNotEmpty()) { finish("Gestoppt: " + it.reason); return }
@@ -207,6 +214,7 @@ class WorkflowService : AccessibilityService() {
                     run?.resumeAfterCapture(0L)
                     noteFavorites("PROTECTED_FRAME")
                     WorkflowNavigation.blockedEvidence(rawFrame).forEach(::noteFavorites)
+                    promptWaitAt = SystemClock.elapsedRealtime()
                     observation = null; visualTab = null
                     message = "Auftrag aktiv · warte auf die Rückkehr zur bedienbaren Ansicht"
                     handler.postDelayed(this, 500)
@@ -582,6 +590,7 @@ class WorkflowService : AccessibilityService() {
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
         refreshedIncompleteFrame = false
         resolveFavoritesTab = false
+        promptWaitAt = null
         visualTab = null; visualPending = false; visualRequestAt = -10000L
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
