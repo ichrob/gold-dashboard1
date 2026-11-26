@@ -73,6 +73,16 @@ internal object WorkflowNamedActions {
         val plan = LocalWorkflow.parse(commands, maxSteps) ?: return null
         return plan.takeIf { total == it.size && confirmed == total }
     }
+    /** A unique exact result-to-target match suggests a position, never executes or saves. */
+    fun suggestedInsertion(original: List<WorkflowStep>, addition: List<WorkflowStep>): Int? {
+        val target = addition.firstOrNull()?.target?.let(LocalWorkflow::normalize) ?: return null
+        if (target.isBlank()) return null
+        return original.mapIndexedNotNull { index, step ->
+            val result = if (step.action == WorkflowAction.WAIT) step.target else step.expected
+            (index + 1).takeIf { result.isNotBlank() && LocalWorkflow.normalize(result) == target }
+        }.singleOrNull()
+    }
+
     fun append(app: String, otherApp: String, first: String, second: List<WorkflowStep>,
                maxSteps: Int): String? {
         if (app != otherApp || !LocalWorkflow.allowedApp(app)) return null
