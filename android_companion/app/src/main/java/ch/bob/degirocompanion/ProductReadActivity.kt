@@ -20,6 +20,7 @@ import android.widget.TextView
 class ProductReadActivity : Activity() {
     companion object {
         // Only our non-exported activity may receive this from a local UI tap.
+        internal const val EXTRA_REVIEW_RETURN = "ch.bob.degirocompanion.REVIEW_RETURN"
         internal const val EXTRA_GOAL_QUERY = "ch.bob.degirocompanion.GOAL_QUERY"
         internal const val EXTRA_CAPABILITY = "ch.bob.degirocompanion.LOCAL_CAPABILITY"
         internal const val EXTRA_START_GOLD_READ = "ch.bob.degirocompanion.START_GOLD_READ"
@@ -71,6 +72,15 @@ class ProductReadActivity : Activity() {
             container.addView(Button(this).apply { text = title; isAllCaps = false; setOnClickListener { action() } })
         }
         container.addView(TextView(this).apply { text = "DEGIRO lesen · Produkt und Morgenliste"; textSize = 21f })
+        if (intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)) {
+            container.addView(Button(this).apply {
+                text = "Zum Prüfauftrag zurück"; isAllCaps = false
+                setOnClickListener {
+                    setResult(if (intent.getBooleanExtra(EXTRA_REVIEW_RETURN, false)) RESULT_OK else RESULT_CANCELED)
+                    finish()
+                }
+            })
+        }
         primary=Button(this).apply { text="Bob starten";isAllCaps=false;setOnClickListener { startAutomaticTest() } }
         container.addView(primary)
         // A rejected one-tap start must remain visible even when onResume() or
@@ -872,6 +882,7 @@ class ProductReadActivity : Activity() {
     }
 
     private fun stopAndResetCurrentTest() {
+        intent.removeExtra(EXTRA_REVIEW_RETURN)
         refreshTickets.cancel()
         refreshPreparing=false
         LoginToReadHandoff.clear()
