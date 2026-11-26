@@ -71,6 +71,18 @@ internal object WorkflowReviewGoals {
         return Assessment(stages, blockers, next)
     }
 
+    /** A single, explicitly opened reader round-trip. No stored trading authority,
+     * no background callback, and no automatic continuation after a cancelled return. */
+    data class Continuation(val goal: Goal, val started: Long)
+    enum class ReturnAction { CANCEL, SHOW_PROGRESS, OPEN_REPORT }
+    fun returned(ticket: Continuation?, confirmed: Boolean, now: Long,
+                 report: WorkflowProductEvidence.Report?, readerRunning: Boolean): ReturnAction {
+        if (ticket == null || !confirmed || now < ticket.started ||
+            now - ticket.started > 20 * 60 * 1000L) return ReturnAction.CANCEL
+        return if (assess(ticket.goal, report, readerRunning).next == Next.OPEN_REPORT)
+            ReturnAction.OPEN_REPORT else ReturnAction.SHOW_PROGRESS
+    }
+
     fun describe(assessment: Assessment): String = buildString {
         for ((index, stage) in assessment.stages.withIndex()) {
             if (index > 0) append('\n')
