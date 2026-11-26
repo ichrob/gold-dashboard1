@@ -668,6 +668,8 @@ class ProductReadService : AccessibilityService() {
     private var previewAttempt: StopLossPrefillDraft? = null
     private var previewDeadline = 0L
     private var previewFocusChecked: StopLossPrefillDraft? = null
+    private var summaryWindowId: Int? = null
+    private var summaryScrolls = 0
     private val stopLossPrefillTick = object : Runnable {
         override fun run() {
             stopLossPrefillQueued=false
@@ -712,11 +714,32 @@ class ProductReadService : AccessibilityService() {
                     it.isPassword || (android.os.Build.VERSION.SDK_INT>=34 && it.isAccessibilityDataSensitive)
                 }) { StopLossPrefillSession.finish("ANSICHT_GESCHUETZT"); return }
                 if(previewAttempt===draft) {
-                    val confirmation=refs.none { it.isEditable } && OrderSummaryEvidence.visible(
-                        refs.flatMap { listOf(it.text,it.contentDescription) }
-                    )
-                    if(confirmation || now>=previewDeadline) {
-                        if(!confirmation) {
+                    val captions=refs.flatMap { listOf(it.text,it.contentDescription) }
+                    val confirmation=refs.none { it.isEditable } && OrderSummaryEvidence.visible(captions)
+                    if(draft.budgetCents!=null && confirmation && summaryWindowId==null) {
+                        summaryWindowId=root.windowId
+                        StopLossPrefillSession.checkpoint("SUMMARY_RECOGNIZED")
+                    }
+                    val sameSummary=draft.budgetCents!=null && summaryWindowId==root.windowId &&
+                        refs.none { it.isEditable } && OrderSummaryEvidence.safeSummaryViewport(captions)
+                    val footer=sameSummary && OrderSummaryEvidence.footerVisible(captions)
+                    val complete=if(draft.budgetCents!=null) footer else confirmation
+                    if(sameSummary && !footer && now<previewDeadline && summaryScrolls<4) {
+                        // Scroll only a uniquely identified scroll container on the known read-only summary.
+                        // Never dispatch a gesture or invoke CLICK here, including on Bestätigen.
+                        val scroller=refs.filter { node -> node.isScrollable && node.isEnabled &&
+                            !node.isEditable && node.actionList.any { it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD } }.singleOrNull()
+                        if(scroller!=null && scroller.refresh() && scroller.isVisibleToUser && scroller.windowId==root.windowId &&
+                            scroller.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+                            scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                            summaryScrolls++
+                            StopLossPrefillSession.checkpoint("SUMMARY_SCROLL_"+summaryScrolls)
+                            queueStopLossPrefill(550)
+                            return
+                        }
+                    }
+                    if(complete || now>=previewDeadline) {
+                        if(!complete) {
                             val originalButton=refs.any { node ->
                                 !node.isEditable && listOf(node.text,node.contentDescription).any {
                                     it?.toString()?.trim()?.equals("Order platzieren",ignoreCase=true)==true
@@ -729,7 +752,8 @@ class ProductReadService : AccessibilityService() {
                                 else -> "PREVIEW_SCREEN_UNCLASSIFIED"
                             })
                         }
-                        StopLossPrefillSession.finish(if(confirmation) "VORSCHAU_SICHTBAR" else "VORSCHAU_NICHT_ERREICHT")
+                        if(footer) StopLossPrefillSession.checkpoint("SUMMARY_CONFIRM_BUTTON_VISIBLE")
+                        StopLossPrefillSession.finish(if(complete) "VORSCHAU_SICHTBAR" else "VORSCHAU_NICHT_ERREICHT")
                         previewAttempt=null
                         Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
                     } else queueStopLossPrefill(300)
@@ -811,7 +835,9 @@ class ProductReadService : AccessibilityService() {
                                 foreground.windowId==root.windowId
                             foreground?.recycle()
                             previewAttempt=draft
-                            previewDeadline=now+6000L
+                            summaryWindowId=null
+                            summaryScrolls=0
+                            previewDeadline=now+if(draft.budgetCents!=null) 12000L else 6000L
                             if(same && button!=null && tapVerifiedFormControl(root,button,frame,draft,preview=true)) {
                                 StopLossPrefillSession.checkpoint("VORSCHAU_KLICK")
                                 queueStopLossPrefill(300)
@@ -978,7 +1004,7 @@ class ProductReadService : AccessibilityService() {
         val y=rect.centerY()
         if(rect.isEmpty || !screen.contains(rect) || magnificationController.scale!=1f) return false
         if(preview) {
-            if(frame.nodes.any { it.label.trim().equals("Order bestätigen",true) } ||
+            if(frame.nodes.any { it.label.trim().equals("Order bestätigen",true) || it.label.trim().equals("Bestätigen",true) } ||
                 !StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)) return false
         } else if(x>=screen.centerX() || y<screen.top+screen.height()*2/3) return false
         val manager=getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
