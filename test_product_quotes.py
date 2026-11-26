@@ -222,6 +222,21 @@ class ProductQuoteTests(unittest.TestCase):
             result = q.get_quote(ISIN)
         self.assertEqual(result['metadata']['status'], 2); self.assertFalse(result['eligible'])
 
+    def test_public_sg_identity_routes_correct_channel_without_bnp(self):
+        cases = {'DE000SJ0QN03':('CBSW','CHF'), 'DE000SX8A3X6':('CBSW','CHF'),
+                 'DE000FH0ZH84':('CBDE','EUR'), 'DE000FH0S6S7':('CBDE','EUR')}
+        for isin, channel in cases.items():
+            with self.subTest(isin=isin):
+                self.assertEqual(q.sg_market(isin)[1:], channel)
+                failed = dict(isin=isin, found=False, eligible=False,
+                              productVerified=False, quoteFailureCode='SG_SOURCE_UNAVAILABLE')
+                with patch.object(q, 'get_sg_quote', return_value=failed) as sg, \
+                        patch.object(q, 'get_bnp_quote') as bnp:
+                    self.assertEqual(q.get_issuer_quote(isin), failed)
+                    sg.assert_called_once_with(isin)
+                    bnp.assert_not_called()
+                self.assertFalse(failed['eligible'])
+
     def test_double_lookup_failure_preserves_issuer_provider_for_audit(self):
         import degiro_product_audit
         issuer = dict(isin=ISIN, found=False, eligible=False, fresh=False,
