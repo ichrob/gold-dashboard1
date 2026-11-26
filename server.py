@@ -904,6 +904,24 @@ def fetch_research_hourly_history(interval, range_value):
     archived = strategy_lab_background.verified_hourly_research_archive(closed)
     if archived is not None:
         return archived
+    # The existing durable archive may retain older original BiQuote hours
+    # beyond the short provider window. Request only a bounded research read;
+    # never change the normal EMA restore limit, live cache or stored rows.
+    try:
+        now = time.time()
+        stored = candle_reliability.request('read', {
+            'key': 'biquote/1h', 'purpose': 'hourly-research'}).get('rows', [])
+        checked = candle_reliability.validated('biquote/1h', stored, now=now)
+        from market_review import frame_health
+        current_enough = (not closed or checked and
+                          checked[-1]['openTime'] >= max(b['openTime'] for b in closed) - 3600000)
+        if (len(checked) >= required and current_enough and
+                frame_health(checked, '1h', now*1000)['state'] == 'ok'):
+            print(f"BOB_RESEARCH_HOURLY source=biquote-archive rows={len(checked)} state=selected", flush=True)
+            return checked
+        print(f"BOB_RESEARCH_HOURLY source=biquote-archive rows={len(checked)} state=insufficient-or-stale", flush=True)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        print("BOB_RESEARCH_HOURLY source=biquote-archive state=unavailable", flush=True)
     # The research worker already retries insufficient reports at 30-minute
     # intervals. One existing-provider request, no extra live-loop fetches.
     try:
