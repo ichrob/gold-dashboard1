@@ -21,7 +21,7 @@ internal object WorkflowNavigation {
     fun favoritesFrame(frame: WorkflowFrame, children: (Int) -> List<Int>? = { emptyList() }): WorkflowFrame {
         if (frame.app != WorkflowAppRoute.DEGIRO) return frame
         if (!LocalWorkflow.protected(frame)) return resolveContainers(frame, children)
-        if (frame.nodes.none { isTab(it.label) } || frame.nodes.any {
+        if ((frame.nodes.none { isTab(it.label) } && !marketPage(frame)) || frame.nodes.any {
             it.password || credentialPrompt.containsMatchIn(it.label) || VerificationChallenge.detected(it.label) ||
                 bindingOrder.containsMatchIn(it.label)
         }) return frame
@@ -38,6 +38,16 @@ internal object WorkflowNavigation {
         return resolved.copy(nodes = resolved.nodes.map { node ->
             node.copy(clickable=node.clickable && !node.editable && isTab(node.label), editable=false)
         })
+    }
+
+    data class Caption(val text: String, val x: Int, val y: Int, val height: Int)
+    fun visualTab(words: List<Caption>, width: Int, height: Int): Caption? {
+        val row = words.filter { it.x in 0 until width && it.y in height * 3 / 4 until height && it.height > 0 }
+        val tab = row.singleOrNull { isTab(it.text) } ?: return null
+        fun aligned(word: Caption) = kotlin.math.abs(word.y - tab.y) <= maxOf(word.height, tab.height)
+        val left = row.any { aligned(it) && it.x < tab.x && LocalWorkflow.normalize(it.text) in setOf("märkte","markte","markets") }
+        val right = row.any { aligned(it) && it.x > tab.x && LocalWorkflow.normalize(it.text) in setOf("portfolio","inbox") }
+        return tab.takeIf { left && right }
     }
 
     fun isTab(label: String) = LocalWorkflow.normalize(label) in setOf("favoriten", "favorites", "watchlist")
