@@ -26,6 +26,40 @@ class ReviewTest(unittest.TestCase):
         self.assertTrue(all(not row["stopAuthorized"] for row in result["rows"]))
         self.assertFalse(result["retirementPerformed"])
 
+    def test_transition_preflight_distinguishes_open_unknown_and_unique(self):
+        base={"profile":"trend800nov","status":"running","startAt":1,
+              "endAt":3,"checkedAt":2,"initialCapitalEur":800,
+              "realizedModelProfitEur":0,"exampleCostsDebitedEur":0}
+        for position,missing in ((True,"unsettled_case_reconciliation"),
+                                 (None,"open_case_evidence")):
+            p=review.transition_preflight("regular",base,position)
+            self.assertIn(missing,p["missing"])
+            self.assertIn("central_scope_equivalence",p["missing"])
+            self.assertIn("central_daily_report_live_acceptance",p["missing"])
+            self.assertFalse(p["ready"])
+        closed=review.transition_preflight("regular",base,False)
+        self.assertNotIn("open_case_evidence",closed["missing"])
+        self.assertNotIn("capital_cost_evidence",closed["missing"])
+        self.assertFalse(closed["ready"])
+        self.assertEqual(review.transition_preflight("regular",
+            dict(base,profile="early5m1000nov"),False)["state"],
+            "retain_unique_or_non_candidate")
+        self.assertEqual(review.transition_preflight("independent",base,False)["state"],
+            "retain_unique_or_non_candidate")
+        self.assertIn("capital_cost_evidence",
+            review.transition_preflight("regular",dict(base,exampleCostsDebitedEur=None),False)["missing"])
+
+    def test_transition_checklist_is_visible_without_authorization(self):
+        import gold_research_page
+        result=review.review({"paperProfitEvidence":{"rows":[
+            {"profile":"trend800nov","status":"running","positionOpen":True}]}},
+            observed_at="2026-11-26")
+        page=gold_research_page.render({"enabled":False,"legacyReview":result}).decode()
+        self.assertIn("Originalarchiv und Wiederherstellung",page)
+        self.assertIn("Offenen Fall abschließen",page)
+        self.assertIn("Keine Stilllegung freigegeben",page)
+        self.assertFalse(result["rows"][0]["stopAuthorized"])
+
     def test_incomplete_inventory(self):
         result=review.review({"simulationRuntimeBrief":{"profilesObserved":15}},
                              observed_at="2026-11-25T07:38:00+00:00")
