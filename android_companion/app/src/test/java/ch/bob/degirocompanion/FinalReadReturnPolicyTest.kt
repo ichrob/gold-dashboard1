@@ -94,8 +94,8 @@ class FinalReadReturnPolicyTest {
         // Every safeBack result must still equal the exact pre-existing boolean
         // permission. The diagnostic is only a reason for refusing that action.
         assertEquals(blocked()==FinalReadReturnPolicy.LastBackBlock.NONE,safeBack())
-        assertEquals(blocked(nodes=lastDetail+MorningReadPolicy.Node("Passwort"))==FinalReadReturnPolicy.LastBackBlock.NONE,
-                     safeBack(nodes=lastDetail+MorningReadPolicy.Node("Passwort")))
+        assertEquals(blocked(nodes=lastDetail+MorningReadPolicy.Node("Fingerabdruck"))==FinalReadReturnPolicy.LastBackBlock.NONE,
+                     safeBack(nodes=lastDetail+MorningReadPolicy.Node("Fingerabdruck")))
     }
 
     @Test fun verifiedLastProductMaySendOneNativeBack() {
@@ -129,7 +129,7 @@ class FinalReadReturnPolicyTest {
                 MorningReadPolicy.Node("Orderart"),
                 MorningReadPolicy.Node("Limitpreis"),
                 MorningReadPolicy.Node("Stückzahl"),
-                MorningReadPolicy.Node("Passwort"),
+                MorningReadPolicy.Node("Fingerabdruck"),
                 MorningReadPolicy.Node("",editable=true,id="order_quantity"),
                 MorningReadPolicy.Node("",password=true),
                 MorningReadPolicy.Node("",sensitive=true),
@@ -146,7 +146,7 @@ class FinalReadReturnPolicyTest {
     @Test fun finalBackFailsClosedForOrderLoginDifferentIdentityAndInputs() {
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Order bestätigen")))
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Limitpreis")))
-        assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Passwort")))
+        assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("Fingerabdruck")))
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("",editable=true)))
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("",sensitive=true)))
         assertFalse(safeBack(nodes=lastDetail+MorningReadPolicy.Node("DE000FE2JJ20")))
