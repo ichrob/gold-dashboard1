@@ -76,6 +76,16 @@ internal object WorkflowNamedActions {
         return IntegrationRequest(target, verb == "hänge")
     }
 
+    /** Routine revisions preserve the old routine and immutable stage fingerprints. */
+    fun extendRoutine(stages: List<WorkflowRoutines.Stage>, source: WorkflowRoutines.Stage,
+                      current: Map<String, String>, position: Int): List<WorkflowRoutines.Stage>? {
+        if (stages.size !in 2..11 || position !in 0..stages.size ||
+            stages.any { current[it.key] != it.fingerprint } ||
+            current[source.key] != source.fingerprint ||
+            stages.any { it.key == source.key || it.fingerprint == source.fingerprint }) return null
+        return stages.take(position) + source + stages.drop(position)
+    }
+
     fun insertionName(raw: String): String? =
         Regex("(?iu)^füge (?:diesen |den )?(?:neuen |letzten )?schritt in (?:meine[n]? |den ablauf )?(.+) ein$")
             .matchEntire(raw.trim())?.groupValues?.get(1)?.trim()?.removeSurrounding("\"")?.takeIf(::validName)
