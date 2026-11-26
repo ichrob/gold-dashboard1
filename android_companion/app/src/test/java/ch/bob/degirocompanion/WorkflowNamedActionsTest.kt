@@ -83,6 +83,20 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowIntegrationTargets.byId("arbitrary.execution"))
     }
 
+    @Test fun routineInsertionIsAutomaticOnlyForUniqueStageEnd() {
+        val route = LocalWorkflow.parse("Tippe auf \"Menü\" -> \"Suche\"")!!
+        val unrelated = LocalWorkflow.parse("Warte auf \"Ergebnis\"")!!
+        val addition = LocalWorkflow.parse("Schreibe \"Gold\" in \"Suche\"")!!
+        assertEquals(1, WorkflowNamedActions.suggestedRoutineInsertion(listOf(route, unrelated), addition))
+        assertEquals(2, WorkflowNamedActions.suggestedRoutineInsertion(listOf(emptyList(), route), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(route, route), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(route + unrelated), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(unrelated), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(route), emptyList()))
+        assertEquals(WorkflowNamedActions.IntegrationRequest("Abendroutine", false),
+            WorkflowNamedActions.integrationRequest("Speichere das Gelernte und integriere es in die Abendroutine."))
+    }
+
     @Test fun anyNamedRoutineCanBeExtendedWithoutRewritingItsStages() {
         val a = WorkflowRoutines.Stage("A", "a")
         val b = WorkflowRoutines.Stage("B", "b")
