@@ -110,6 +110,7 @@ class WorkflowService : AccessibilityService() {
     private var autoObservation: WorkflowAutoObservation? = null
     private var healthActive = false
     private var healthSource = "NONE"
+    private var promptWaitAt: Long? = null
     private var planning = false
     private var proposalContext: List<WorkflowNode>? = null
     private val poll = object : Runnable {
@@ -153,6 +154,12 @@ class WorkflowService : AccessibilityService() {
                 if (paused > 0) run?.resumeAfterCapture(paused)
                 foregroundWait.reset()
             }
+            val now = SystemClock.elapsedRealtime()
+            promptWaitAt?.let { last ->
+                autoObservation?.resumeAfterPrompt(now - last)
+                run?.resumeAfterCapture(now - last)
+            }
+            promptWaitAt = null
             autoObservation?.let {
                 it.next(null, SystemClock.elapsedRealtime(), unlocked)
                 if (it.reason.isNotEmpty()) { finish("Gestoppt: " + it.reason); return }
@@ -188,8 +195,8 @@ class WorkflowService : AccessibilityService() {
                 refreshedIncompleteFrame = false
                 val refs = tree.nodes.filter { it.isVisibleToUser }
                 val rawFrame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
-                    WorkflowNode(WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
-                        it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
+                    WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
+                        it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
                 testReport?.event("DEGIRO-Fenster ${rawFrame.window} · ${rawFrame.nodes.size} sichtbare Elemente · Favoriten-Beschriftung ${rawFrame.nodes.count { WorkflowNavigation.isTab(it.label) }}")
                 var frame = if (resolveFavoritesTab) {
@@ -201,12 +208,15 @@ class WorkflowService : AccessibilityService() {
                         }
                     }
                 } else rawFrame
-                if (resolveFavoritesTab && automatic && LocalWorkflow.protected(frame)) {
+                if ((automatic || run?.finished == false) && LocalWorkflow.protected(frame) && (resolveFavoritesTab ||
+                    frame.nodes.any { it.password || VerificationChallenge.detected(it.label) })) {
                     autoObservation?.interruptStability()
                     run?.resumeAfterCapture(0L)
                     noteFavorites("PROTECTED_FRAME")
                     WorkflowNavigation.blockedEvidence(rawFrame).forEach(::noteFavorites)
-                    message = "Favoriten-Auftrag aktiv · warte auf die DEGIRO-Navigation"
+                    promptWaitAt = SystemClock.elapsedRealtime()
+                    observation = null; visualTab = null
+                    message = "Auftrag aktiv · warte auf die Rückkehr zur bedienbaren Ansicht"
                     handler.postDelayed(this, 500)
                     return
                 }
@@ -580,6 +590,7 @@ class WorkflowService : AccessibilityService() {
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
         refreshedIncompleteFrame = false
         resolveFavoritesTab = false
+        promptWaitAt = null
         visualTab = null; visualPending = false; visualRequestAt = -10000L
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
@@ -652,7 +663,7 @@ class WorkflowService : AccessibilityService() {
             return
         }
         // User touch aborts execution; observation mode permits the owner to navigate.
-        if (event?.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START && (run?.finished == false || (automatic && autoObservation?.seen == true)))
+        if (promptWaitAt == null && event?.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START && (run?.finished == false || (automatic && autoObservation?.seen == true)))
             finish("Gestoppt: eigene Bildschirmbedienung")
     }
     override fun onInterrupt() { WorkflowLoginHandoff.clear(); finish("Dienst unterbrochen") }

@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProductScreenEvidenceTest {
+    @Test fun checkedSourceUsesIdentityAndQuotesDespiteAnIsolatedCaption() {
+        val source = listOf("Kursdaten","Geld EUR 1,00","Brief EUR 1,01","DE000FD0S0G4","Order bestätigen")
+        val page = source.mapIndexed { index, text -> QuoteLayout.Line(text,0,40*index,500,40*index+30) }
+        assertEquals(ProductScreenEvidence.Reason.NONE,ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,page,
+            "2026-11-26T12:00:00Z",requiresSourceCheck=true).reason)
+        assertFalse(ProductScreenEvidence.productSurface(source + "Abbrechen","DE000FD0S0G4"))
+        assertFalse(ProductScreenEvidence.productSurface(source,null))
+    }
+
     private val at = "2026-10-27T14:00:00Z"
     private fun lines(vararg text: String) = text.mapIndexed { i, value -> QuoteLayout.Line(value, 0, i * 50, 500, i * 50 + 30) }
     private val product get() = lines("ISIN DE000FD0S0G4", "EUR", "Geld 10,20", "Brief 10,30", "27/10/2026 14:59")

@@ -119,6 +119,19 @@ internal object MorningReadPolicy {
         if (nodes.any { it.sensitive && it.editable }) return "PROTECTED_SENSITIVE_INPUT"
         if (nodes.any { it.sensitive }) return "PROTECTED_SENSITIVE_CONTENT"
         if (nodes.any { n -> listOf(n.text,n.description,n.hint).any(LocalWorkflow.biometricWord::containsMatchIn) }) return "PROTECTED_LOGIN"
+        val labels = nodes.flatMap { listOf(it.text,it.description,it.hint) }.filter(String::isNotBlank)
+        val hasUnknownEditor = nodes.any { it.editable && !search(it) }
+        val opaqueEditor = nodes.none { it.editable } && nodes.any { it.containsInput }
+        val orderGroups = orderMarkers.count { (_, marker) -> labels.any(marker::containsMatchIn) }
+        val operationalOrderControl = nodes.any { n -> canClick(n) && orderMarkers.any { (_, marker) ->
+            listOf(n.text,n.hint,n.description).any(marker::containsMatchIn)
+        } }
+        if (!operationalOrderControl && !hasUnknownEditor && !opaqueEditor && orderGroups <= 1 && !LoginDialogPolicy.modalEvidence(labels.toSet())) {
+            val market = LoginDialogPolicy.verifiedMarkets(labels.toSet(), false)
+            val product = labels.any { it.trim() == "Kursdaten" || it.trim() == "Produktdetails" } &&
+                ProductScreenEvidence.productSurface(labels, labels.flatMap { ids.findAll(it.uppercase()).map { m -> m.value }.toList() }.distinct().singleOrNull())
+            if (market || product) return null
+        }
         if (nodes.any { n -> (n.editable || n.clickable || n.containsInput) && listOf(n.text,n.description,n.hint).any(login::containsMatchIn) }) return "PROTECTED_LOGIN"
         // Export only a fixed cause code, never the matching screen text.
         for ((code, marker) in orderMarkers)
@@ -224,6 +237,8 @@ internal object MorningReadPolicy {
             orderMarkers.first().second.containsMatchIn(it) || normalized(it).equals("Order abschließen",true)
         } }
         val index=marked.firstOrNull() ?: return reject(DetailIssue.MARKER_COUNT)
+        if (nodes.any { n -> values(n).any { value -> orderMarkers.drop(1).any { (_, marker) -> marker.containsMatchIn(value) } } })
+            return reject(DetailIssue.PROTECTED_CONTENT)
         val labels=mutableSetOf<String>()
         for (i in marked) {
             val action=nodes[i]
