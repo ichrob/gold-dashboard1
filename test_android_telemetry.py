@@ -64,6 +64,11 @@ class Boundary(unittest.TestCase):
         valid={'state':'SUCCEEDED','source':'LOCAL','confirmed':2,'total':2,'at':NOW.isoformat()}
         p=report();p['workflow']=valid
         self.assertEqual(a.validate_report(p)['workflow'],valid)
+        p['workflow'] = dict(valid, favoritesObservations={'LABEL_PASSIVE': 16, 'TARGET_READY': 1})
+        self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
+        for counts in ({'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):
+            with self.assertRaises(ValueError):
+                a.validate_report(dict(p, workflow=dict(valid, favoritesObservations=counts)))
         for count in (0, 1, 60):
             p['workflow'] = dict(valid, favoritesClickAttempts=count)
             self.assertEqual(a.validate_report(p)['workflow']['favoritesClickAttempts'], count)
