@@ -729,6 +729,71 @@ class WorkflowActivity : Activity() {
         return app to commands
     }
 
+    private fun reviewRoutineIntegration(text: String, key: String, append: Boolean) {
+        val stages = WorkflowRoutines.load(this, key)
+        val entry = WorkflowResultStore.latest(this)
+        val app = entry?.optString("app").orEmpty()
+        val limit = WorkflowOwnerSettings.load(this).maxSteps
+        val addition = entry?.let { WorkflowNamedActions.verifiedPlan(app, app, it.optBoolean("success"),
+            it.optInt("confirmed"), it.optInt("total"), it.optString("commands"), limit) }
+        if (stages == null || stages.size >= 12 || entry == null || addition == null || entry.optLong("at") <= 0) {
+            status.text = "Routine oder letzter bestätigter Auftrag nicht geeignet · maximal zwölf Abschnitte"
+            return
+        }
+        fun currentFingerprints() = saved.all.keys.mapNotNull { name ->
+            savedRecord(name)?.let { name to WorkflowCenterPolicy.fingerprint(it.getString("app"), it.getString("commands")) }
+        }.toMap()
+        if (stages.any { currentFingerprints()[it.key] != it.fingerprint }) {
+            status.text = "Routine enthält geänderte oder fehlende Abschnitte · zuerst prüfen"; return
+        }
+        if (stages.any { stage ->
+            val d = savedRecord(stage.key)
+            d != null && d.optString("app") == app && LocalWorkflow.parse(d.optString("commands"), limit) == addition
+        }) {
+            status.text = "Fähigkeit bereits in der Routine enthalten"; return
+        }
+        val snapshot = entry.toString()
+        val token = imageGeneration
+        fun review(at: Int) {
+            val labels = stages.map { it.key }.toMutableList().apply { add(at, "Neu: " + entry.optString("request")) }
+            AlertDialog.Builder(this).setTitle("Erweiterte Routine speichern")
+                .setMessage(labels.mapIndexed { index, label -> "${index + 1}. $label" }.joinToString("\n") +
+                    "\n\nSpeichert eine neue Routine zur Prüfung. Das Original und sein Zeitplan bleiben unverändert.")
+                .setPositiveButton("Speichern und integrieren") { _, _ ->
+                    if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text ||
+                        WorkflowRoutines.load(this, key) != stages || WorkflowResultStore.latest(this)?.toString() != snapshot ||
+                        stages.any { currentFingerprints()[it.key] != it.fingerprint }) {
+                        status.text = "Quelle oder Routine geändert · nichts gespeichert"; return@setPositiveButton
+                    }
+                    val names = saved.all.keys + WorkflowRoutines.keys(this)
+                    val base = key.take(46) + " erweitert"
+                    val name = (sequenceOf(base) + (1..100).asSequence().map { "$base ($it)" })
+                        .firstOrNull { WorkflowNamedActions.matches(names, it).isEmpty() }
+                    if (name == null || WorkflowRoutines.keys(this).size >= 100) {
+                        status.text = "Routinenspeicher voll · nichts gespeichert"; return@setPositiveButton
+                    }
+                    val source = WorkflowLibrary.saveLatestSource(this, snapshot)
+                    if (source == null) {
+                        status.text = "Fähigkeit nicht gespeichert · Quelle oder Speichergrenze prüfen"; return@setPositiveButton
+                    }
+                    val combined = WorkflowNamedActions.extendRoutine(stages, source, currentFingerprints(), at)
+                    val ok = combined != null && WorkflowRoutines.load(this, key) == stages &&
+                        WorkflowRoutines.save(this, name, combined)
+                    status.text = if (ok) "Fähigkeit gespeichert · neue Routine: $name · vor Nutzung testen"
+                        else "Fähigkeit gespeichert · Routine nicht geändert · erneut prüfen"
+                }.setNegativeButton("Abbrechen", null).show()
+        }
+        if (append) review(stages.size)
+        else {
+            val positions = (0..stages.size).map { at ->
+                if (at == 0) "Am Anfang" else if (at == stages.size) "Am Ende anhängen" else "Nach " + stages[at - 1].key
+            }
+            AlertDialog.Builder(this).setTitle("Position in der Routine wählen").setItems(positions.toTypedArray()) { _, at ->
+                review(at)
+            }.setNegativeButton("Abbrechen", null).show()
+        }
+    }
+
     private fun handleIntegrationRequest(text: String): Boolean {
         val request = WorkflowNamedActions.integrationRequest(text) ?: return false
         val candidates = saved.all.keys.sorted().mapNotNull { key ->
@@ -737,9 +802,19 @@ class WorkflowActivity : Activity() {
         }
         val routineMatches = WorkflowNamedActions.matches(WorkflowRoutines.keys(this), request.target)
         val candidate = candidates.singleOrNull()
-        if (candidate == null || routineMatches.isNotEmpty()) {
-            status.text = if (candidates.size + routineMatches.size > 1) "Ziel mehrdeutig · eindeutigen Bibliotheksnamen verwenden"
-                else "Kein eindeutiger gespeicherter Einzelablauf · fest programmierte Leser und Routinen hier nicht änderbar"
+        val nativeTarget = WorkflowAppRoute.capability(request.target)
+        val targetCount = candidates.size + routineMatches.size + if (nativeTarget != null) 1 else 0
+        if (targetCount > 1) {
+            status.text = "Ziel mehrdeutig · eindeutigen Bibliotheksnamen verwenden"
+            return true
+        }
+        if (routineMatches.size == 1) {
+            reviewRoutineIntegration(text, routineMatches.single(), request.append)
+            return true
+        }
+        if (candidate == null) {
+            status.text = if (nativeTarget != null) "Fest programmierte Funktion erkannt: ${nativeTarget.title} · Integrationsschnittstelle fehlt"
+                else "Kein passender Arbeitsablauf gefunden · Namen in Arbeitszentrale prüfen"
             return true
         }
         val (key, destination) = candidate
