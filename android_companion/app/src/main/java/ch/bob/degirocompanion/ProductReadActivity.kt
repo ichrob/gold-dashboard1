@@ -21,6 +21,8 @@ class ProductReadActivity : Activity() {
     companion object {
         // Only our non-exported activity may receive this from a local UI tap.
         internal const val EXTRA_REVIEW_RETURN = "ch.bob.degirocompanion.REVIEW_RETURN"
+        internal const val EXTRA_REVIEW_BATCH = "ch.bob.degirocompanion.REVIEW_BATCH"
+        internal const val EXTRA_REVIEW_REVISION = "ch.bob.degirocompanion.REVIEW_REVISION"
         internal const val EXTRA_GOAL_QUERY = "ch.bob.degirocompanion.GOAL_QUERY"
         internal const val EXTRA_CAPABILITY = "ch.bob.degirocompanion.LOCAL_CAPABILITY"
         internal const val EXTRA_START_GOLD_READ = "ch.bob.degirocompanion.START_GOLD_READ"
@@ -524,7 +526,9 @@ class ProductReadActivity : Activity() {
             WorkflowReviewGoals.AutoAction.RETURN -> {
                 reviewAutoReturn = null
                 intent.removeExtra(EXTRA_REVIEW_RETURN)
-                setResult(RESULT_OK)
+                val version = WorkflowReviewGoals.version(report) ?: return false
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_REVIEW_BATCH, version.batch)
+                    .putExtra(EXTRA_REVIEW_REVISION, version.revision))
                 finish()
                 true
             }
