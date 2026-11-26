@@ -172,6 +172,34 @@ class BackgroundRules(unittest.TestCase):
         self.assertEqual(state['dataStatus'], 'unavailable')
         self.assertFalse(state['continuedCalculation']['marketClosed'])
 
+    def test_holiday_candle_warning_keeps_unavailable_status_and_source_time(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        for day, expected_holiday, analysis_error, price_fresh in (
+                (26, True, False, True), (27, True, False, True),
+                (25, False, False, True), (26, False, True, True),
+                (26, False, False, False)):
+            with self.subTest(day=day, analysis_error=analysis_error, price_fresh=price_fresh):
+                now = int(datetime(2026, 11, day, 20, 50,
+                                   tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000)
+                market = {**self.market, 'ready': False, 'priceFresh': price_fresh,
+                          'analysisError': analysis_error, 'dataAt': now,
+                          'analysisBarAt': now-1800000, 'decisionReason': '5m: veraltet'}
+                state = {}
+                for delta in (0, 30000, 60000):
+                    state, events = b.advance(state, self.settings, market,
+                                              True, False, now=now+delta, log=False)
+                warning = next(e for e in events if e['data']['eventKind']=='data-unavailable')
+                self.assertEqual('Feiertag' in warning['title'], expected_holiday)
+                if expected_holiday:
+                    self.assertIn('Sonderhandelszeiten möglich', warning['body'])
+                    self.assertIn('nicht bestätigt', warning['body'])
+                    self.assertIn('5m: veraltet', warning['body'])
+                self.assertEqual(warning['data']['dataAt'], now)
+                self.assertEqual(state['dataStatus'], 'unavailable')
+                self.assertFalse(state['healthy'])
+                self.assertFalse(state['continuedCalculation']['marketClosed'])
+
     def test_stop_once_per_trade(self):
         m={**self.market,'price':89}
         s,e=b.advance({},self.settings,m,False,True);self.assertIn('stop-hit',self.kinds(e))

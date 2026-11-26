@@ -474,7 +474,21 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
                         reason = ('Gold-Spot aktuell; technische Analyse eingeschränkt: '
                                   + ' '.join(detail.split())[:240]
                                   + '. Berechnung mit vorhandenen Werten läuft weiter.')
-                add('data-unavailable', 'DATENSTATUS · Berechnung mit veralteten Werten', reason, channel)
+                title = 'DATENSTATUS · Berechnung mit veralteten Werten'
+                # An exchange holiday is contextual evidence, not proof that
+                # this broker's candle feed is closed. Preserve stale status,
+                # alert delivery, original clocks and all analysis gates.
+                if (market.get('analysisError') is not True
+                        and market.get('priceFresh') is True and market.get('ready') is not True
+                        and isinstance(market.get('decisionReason'), str)
+                        and 'veraltet' in market['decisionReason'].casefold()):
+                    from market_session_calendar import advisory
+                    holiday = advisory(datetime.fromtimestamp(now / 1000, ZoneInfo('Europe/Zurich')))
+                    if holiday:
+                        title = 'DATENSTATUS · Kerzen veraltet / Feiertag'
+                        reason = (holiday['name'] + ': Sonderhandelszeiten möglich; '
+                                  'Handelsschluss der Kerzenquelle nicht bestätigt. ' + reason)
+                add('data-unavailable', title, reason, channel)
             else:
                 # A recovered data feed is a state transition, not an actionable push.
                 # Preserve the durable health state and audit trail silently.
