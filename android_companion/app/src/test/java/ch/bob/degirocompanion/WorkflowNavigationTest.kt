@@ -131,6 +131,16 @@ class WorkflowNavigationTest {
         assertTrue(success.finished && success.confirmedTabClick)
         success.tick(market,450000,true) { _,_ -> error("continued after success") }
     }
+    @Test fun countsDispatchedFavoritesClicksIncludingRejectedRequests() {
+        val run = WorkflowRun(WorkflowAppRoute.DEGIRO,listOf(step),0)
+        assertEquals(0,run.favoritesClickAttempts)
+        run.dispatchClick(WorkflowStep(WorkflowAction.CLICK,"Menü",expected="Favoriten")) { true }
+        assertEquals(0,run.favoritesClickAttempts)
+        assertTrue(run.dispatchClick(step) { true })
+        assertFalse(run.dispatchClick(step) { false })
+        assertEquals(2,run.favoritesClickAttempts)
+        assertFalse(run.confirmedTabClick)
+    }
     @Test fun unchangedViewTimesOutWithoutClaimingSuccess() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         run.tick(frame,1,true) { _, _ -> true }
