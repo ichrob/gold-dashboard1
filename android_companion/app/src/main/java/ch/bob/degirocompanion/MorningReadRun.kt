@@ -86,6 +86,35 @@ internal object MorningReadRun {
         it == RunOutbox.CURRENT || it == RunOutbox.RESUME || it.startsWith(RunOutbox.PREFIX)
     }.mapValues { it.value as String }
     fun pending(c: Context): String? = entries(c).let { it[RunOutbox.pendingKey(it)] }
+    /** Single immutable outbox snapshot for the work center, without copying or uploading drafts. */
+    fun workflowEvidence(c: Context): WorkflowProductEvidence.Report? = runCatching {
+        val saved = entries(c)
+        val d = JSONObject(RunOutbox.resumable(saved) ?: return null)
+        val ids = d.getJSONArray("isins").let { a -> (0 until a.length()).map { a.getString(it) } }
+        val research = d.optBoolean("researchOnly", false)
+        val results = d.getJSONArray("results")
+        require(ids.size in 1..12 && results.length() <= ids.size)
+        val rows = (0 until results.length()).map { i ->
+            val row = results.getJSONObject(i)
+            val isin = row.getString("isin")
+            val draft = row.optString("draft")
+            val missing = row.getJSONArray("missingFields").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
+            val fields = if (draft.lineSequence().none { it == "ISIN: $isin" }) emptySet()
+                else WorkflowProductEvidence.required.filter { field ->
+                    field !in missing && draft.lineSequence().any { line ->
+                        line.startsWith("$field (Anzeige ungeprüft): ") &&
+                            line.substringAfter(": ").isNotBlank()
+                    }
+                }.toSet()
+            WorkflowProductEvidence.Row(isin, row.getString("code"), fields)
+        }
+        val source = WorkflowProductEvidence.Source(d.getString("batchId"), d.getInt("revision"),
+            Instant.parse(d.getString("listUploadedAt")), d.optInt("requestedCount", if (research) 10 else ids.size),
+            ids, rows, research, d.has("requestedFields"), running,
+            RunOutbox.currentConfirmed(saved) && !research)
+        WorkflowProductEvidence.audit(source, Instant.now())
+    }.getOrNull()
+
     fun deliveryDiagnostic(c: Context): JSONObject {
         val saved=entries(c)
         return JSONObject().put("currentPending",RunOutbox.currentPending(saved))
