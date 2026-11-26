@@ -7,12 +7,13 @@ import org.json.JSONArray
 /** Last result and repeat context stay on the phone; no contents enter diagnostics. */
 internal object WorkflowResultStore {
     private fun prefs(c: Context) = c.getSharedPreferences("workflow_result_v1", Context.MODE_PRIVATE)
-    fun record(c: Context, run: WorkflowRun, reason: String, request: String = "", retryPlan: List<WorkflowStep>? = null) {
+    fun record(c: Context, run: WorkflowRun, reason: String, request: String = "", retryPlan: List<WorkflowStep>? = null, favoritesReport: String = "") {
         val verified = WorkflowAiPolicy.verified(run)
         val json = JSONObject().put("app", run.app).put("confirmed",run.index).put("total",run.steps.size)
             .put("commands", WorkflowAiPolicy.commands(run.steps)).put("success",verified).put("reason",reason.take(500))
             .put("version", c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("at",System.currentTimeMillis()).put("request",request.ifBlank { WorkflowAiPolicy.commands(run.steps) }.take(5000))
+        if (favoritesReport.isNotBlank()) json.put("favoritesReport", favoritesReport)
         if (run.countsFavorites) json.put("favoritesClickAttempts",run.favoritesClickAttempts)
         if (!verified && retryPlan != null) json.put("retryCommands", WorkflowAiPolicy.commands(retryPlan))
         val items = history(c, "").takeLast(19) + json
@@ -47,7 +48,8 @@ internal object WorkflowResultStore {
     fun detail(c: Context): String = read(c,"last")?.let { detail(it) } ?: summary(c)
     fun detail(j: JSONObject): String {
         val steps = LocalWorkflow.parse(j.optString("commands"), WorkflowOwnerLimits.MAX_STEPS) ?: return summary(j)
-        return summary(j) + "\n\n" + steps.mapIndexed { i, step ->
+        val report = j.optString("favoritesReport").let { if (it.isBlank()) "" else "\n\n$it" }
+        return summary(j) + report + "\n\n" + steps.mapIndexed { i, step ->
             (if (i < j.optInt("confirmed")) "✓ " else "Offen: ") + when(step.action) {
                 WorkflowAction.CLICK -> "${step.target} antippen → ${step.expected}"
                 WorkflowAction.WRITE -> "${step.value} in ${step.target} eintragen"
