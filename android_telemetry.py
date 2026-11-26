@@ -186,7 +186,7 @@ def validate_workflow(value, now):
         counts = value['favoritesObservations']
         allowed = {'NO_WINDOW', 'OTHER_WINDOW', 'TREE_CHANGED', 'TREE_DEPTH_LIMIT', 'TREE_CHILD_LIMIT',
                    'TREE_NODE_LIMIT', 'PROTECTED_FRAME', 'EMPTY_FRAME', 'LABEL_MISSING', 'LABEL_PASSIVE',
-                   'AMBIGUOUS', 'TARGET_READY', 'WINDOW_CHANGED_BEFORE_ACTION', 'CLICK_ACCEPTED', 'CLICK_REJECTED'}
+                   'OCR_TAB_FOUND', 'OCR_TAB_MISSING', 'OCR_UNAVAILABLE', 'AMBIGUOUS', 'TARGET_READY', 'WINDOW_CHANGED_BEFORE_ACTION', 'CLICK_ACCEPTED', 'CLICK_REJECTED'}
         if not isinstance(counts, dict) or not counts.keys() <= allowed or any(
                 type(n) is not int or not 1 <= n <= 65535 for n in counts.values()):
             raise ValueError('Invalid favorites observations')

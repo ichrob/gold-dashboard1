@@ -89,6 +89,11 @@ class WorkflowService : AccessibilityService() {
     private var symbolBounds = emptyList<SymbolBox>()
     private var symbolMatchedAt = 0L
     private var symbolIssuedStep = -1
+    private data class VisualTab(val generation: Int, val window: Int, val bounds: android.graphics.Rect,
+        val x: Int, val y: Int, val at: Long)
+    private var visualTab: VisualTab? = null
+    private var visualRequestAt = -10000L
+    private var visualPending = false
     private var refreshedIncompleteFrame = false
     private var resolveFavoritesTab = false
     private val favoritesObservations = linkedMapOf<String, Int>()
@@ -181,7 +186,7 @@ class WorkflowService : AccessibilityService() {
                     WorkflowNode(WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
-                val frame = if (resolveFavoritesTab) {
+                var frame = if (resolveFavoritesTab) {
                     val indices = refs.withIndex().associate { it.value to it.index }
                     WorkflowNavigation.favoritesFrame(rawFrame) { index ->
                         val parent = refs[index]
@@ -198,6 +203,25 @@ class WorkflowService : AccessibilityService() {
                     handler.postDelayed(this, 500)
                     return
                 }
+                var visual: VisualTab? = null
+                if (resolveFavoritesTab && automatic && Build.VERSION.SDK_INT >= 34 &&
+                    frame.nodes.none { WorkflowNavigation.isTab(it.label) && it.clickable }) {
+                    val now = SystemClock.elapsedRealtime()
+                    val bounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
+                    val match = visualTab?.takeIf { it.generation == generation && it.window == frame.window &&
+                        it.bounds == bounds && now - it.at <= 2200L }
+                    if (match != null) {
+                        visual = match
+                        val nodes = frame.nodes.mapIndexed { index, node ->
+                            if (WorkflowNavigation.isTab(node.label) && android.graphics.Rect().also {
+                                    refs[index].getBoundsInScreen(it)
+                                }.contains(match.x, match.y)) node.copy(label="", selected=false) else node
+                        }
+                        frame = frame.copy(nodes = nodes + WorkflowNode("Favoriten", "bob:visual-tab", false, true))
+                    } else if (!visualPending && now - visualRequestAt >= 2500L) {
+                        readVisualTab(root, bounds)
+                    }
+                } else visualTab = null
                 if (resolveFavoritesTab) {
                     val tabs = frame.nodes.filter { WorkflowNavigation.isTab(it.label) }
                     val actionable = tabs.count { it.clickable }
@@ -265,7 +289,16 @@ class WorkflowService : AccessibilityService() {
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
                     val currentRoot = rootInActiveWindow
-                    if (n == null || currentRoot?.windowId != frame.window || currentRoot.packageName?.toString() != selected) {
+                    if (visual != null && index == refs.size && step.selectsTab && currentRoot?.windowId == frame.window &&
+                        currentRoot.packageName?.toString() == selected) {
+                        val target = visual
+                        visualTab = null
+                        active.dispatchClick(step) {
+                            val path = android.graphics.Path().apply { moveTo(target.x.toFloat(), target.y.toFloat()) }
+                            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 80)
+                            dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(), null, null)
+                        }.also { noteFavorites(if (it) "CLICK_ACCEPTED" else "CLICK_REJECTED") }
+                    } else if (n == null || currentRoot?.windowId != frame.window || currentRoot.packageName?.toString() != selected) {
                         noteFavorites("WINDOW_CHANGED_BEFORE_ACTION")
                         false
                     }
@@ -496,6 +529,9 @@ class WorkflowService : AccessibilityService() {
                 "LABEL_MISSING" -> "Favoriten-Beschriftung fehlt"
                 "LABEL_PASSIVE" -> "Favoriten sichtbar, ohne bedienbaren Knopf"
                 "AMBIGUOUS" -> "Mehrere bedienbare Favoriten-Knöpfe"
+                "OCR_TAB_FOUND" -> "Favoriten in der unteren Leiste per Texterkennung gefunden"
+                "OCR_TAB_MISSING" -> "Favoriten-Leiste im Bild nicht eindeutig"
+                "OCR_UNAVAILABLE" -> "Lokale Bildschirmaufnahme oder Texterkennung nicht verfügbar"
                 "TARGET_READY" -> "Eindeutiger Favoriten-Knopf sichtbar"
                 "WINDOW_CHANGED_BEFORE_ACTION" -> "Fenster vor Ausführung gewechselt oder Ziel veraltet"
                 "CLICK_ACCEPTED" -> "Android hat den Tipp angenommen"
@@ -527,6 +563,7 @@ class WorkflowService : AccessibilityService() {
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1
         refreshedIncompleteFrame = false
         resolveFavoritesTab = false
+        visualTab = null; visualPending = false; visualRequestAt = -10000L
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
         run?.let {
@@ -660,6 +697,51 @@ class WorkflowService : AccessibilityService() {
             }
         })
     }
+    @android.annotation.TargetApi(34)
+    private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect) {
+        val token = generation
+        val window = root.windowId
+        val local = android.graphics.Rect().also { root.getBoundsInWindow(it) }
+        val dx = bounds.left - local.left
+        val dy = bounds.top - local.top
+        visualPending = true
+        visualRequestAt = SystemClock.elapsedRealtime()
+        takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
+            override fun onFailure(errorCode: Int) {
+                if (generation == token) { visualPending = false; noteFavorites("OCR_UNAVAILABLE") }
+            }
+            override fun onSuccess(result: ScreenshotResult) {
+                val buffer = result.hardwareBuffer
+                val wrapped = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                val capturedAt = SystemClock.elapsedRealtime()
+                val h = wrapped?.height ?: 0
+                val crop = try {
+                    if (generation != token || wrapped == null) null else {
+                        val top = wrapped.height * 3 / 4
+                        Bitmap.createBitmap(wrapped, 0, top, wrapped.width, wrapped.height - top).let { strip ->
+                            try { strip.copy(Bitmap.Config.ARGB_8888, false) } finally { if (strip !== wrapped) strip.recycle() }
+                        }
+                    }
+                } finally { wrapped?.recycle(); buffer.close() }
+                if (crop == null) { if (generation == token) visualPending = false; return }
+                val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                val top = h - crop.height
+                reader.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { resultText ->
+                    if (generation != token || rootInActiveWindow?.windowId != window) return@addOnSuccessListener
+                    val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
+                        word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
+                    }
+                    val hit = WorkflowNavigation.visualTab(words, crop.width, h)
+                    if (hit != null && bounds.contains(dx + hit.x, dy + hit.y)) {
+                        visualTab = VisualTab(token,window,bounds,dx + hit.x,dy + hit.y,capturedAt)
+                        noteFavorites("OCR_TAB_FOUND")
+                    } else noteFavorites("OCR_TAB_MISSING")
+                }.addOnFailureListener { if (generation == token) noteFavorites("OCR_UNAVAILABLE") }
+                    .addOnCompleteListener { reader.close(); crop.recycle(); if (generation == token) visualPending = false }
+            }
+        })
+    }
+
     private fun captureScreen(token: Int, window: Int) {
         if (Build.VERSION.SDK_INT < 30) { message = "Direkte Screenshots benötigen Android 11; Bildauswahl verwenden"; return }
         val app = selected
