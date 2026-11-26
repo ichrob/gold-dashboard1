@@ -11,35 +11,17 @@ internal object WorkflowNavigation {
     fun marketPage(frame: WorkflowFrame) = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
         frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
 
-    private val credentialPrompt = Regex(
-        """(?iu)\b(?:passwort|password|passcode|pin|tan|fingerabdruck|biometric|anmelden|login|log in|sign in)\b"""
-    )
+    fun blockedEvidence(frame: WorkflowFrame): Set<String> = LocalWorkflow.protectionEvidence(frame)
 
-    fun blockedEvidence(frame: WorkflowFrame): Set<String> = (LocalWorkflow.protectionEvidence(frame) - "WORD_ORDER") + buildSet {
-        if (frame.nodes.none { isTab(it.label) } && !marketPage(frame)) add("NO_NAV_ANCHOR")
-    }
-
-    // Preserve node indices for Android dispatch. Only a resolved Favorites control
-    // is actionable in this view, regardless of unrelated labels in the window.
+    // Only the requested tab may receive an action in this DEGIRO view.
     fun favoritesFrame(frame: WorkflowFrame, children: (Int) -> List<Int>? = { emptyList() }): WorkflowFrame {
-        if (frame.app != WorkflowAppRoute.DEGIRO) return frame
-        if (!LocalWorkflow.protected(frame)) return resolveContainers(frame, children)
-        if ((frame.nodes.none { isTab(it.label) } && !marketPage(frame) &&
-                LocalWorkflow.protectionEvidence(frame).any { it != "WORD_ORDER" }) || frame.nodes.any {
-            it.password || credentialPrompt.containsMatchIn(it.label) || VerificationChallenge.detected(it.label)
-        }) return frame
-        val markers = setOf("märkte", "portfolio", "news", "terminkalender", "indizes", "mit namen, isin oder symbol suchen", "produkt suchen")
-        val structural = frame.copy(nodes = frame.nodes.map { node ->
-            val label = when {
-                isTab(node.label) || LocalWorkflow.normalize(node.label) in markers -> node.label
-                node.label.isBlank() -> ""
-                else -> "·"
-            }
-            node.copy(label=label, id="", inputValue=null)
-        })
-        val resolved = resolveContainers(structural, children)
+        if (frame.app != WorkflowAppRoute.DEGIRO || LocalWorkflow.protected(frame)) return frame
+        val resolved = resolveContainers(frame, children)
+        if (frame.nodes.none { it.label.isNotBlank() && !LocalWorkflow.safeText(it.label) }) return resolved
         return resolved.copy(nodes = resolved.nodes.map { node ->
-            node.copy(clickable=node.clickable && !node.editable && isTab(node.label), editable=false)
+            if (node.editable || (node.clickable && !isTab(node.label)))
+                node.copy(clickable=false, editable=false, inputValue=null)
+            else node
         })
     }
 
