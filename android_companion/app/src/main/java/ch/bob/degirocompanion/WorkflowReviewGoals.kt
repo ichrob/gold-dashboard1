@@ -33,7 +33,7 @@ internal object WorkflowReviewGoals {
 
     private val product = "(?:meine |die )?(?:bereits )?(?:gelesenen |eingelesenen )?(?:goldprodukte|produktdaten|produkte)"
     private val depot = "(?:mein(?:em)? |das |dem )?(?:depot|portfolio)"
-    private val market = "(?:die |der )?(?:marktanalyse|marktrichtung|markt)"
+    private val market = "(?:die |der |dem |den )?(?:marktanalyse|marktrichtung|markt)"
     private val calculations = "(?:die )?(?:positionsberechnungen|positionswerte|gewinn- und verlustberechnungen)"
     private val compare = Regex("^(?:vergleiche|gleiche|prüfe) $product mit ($depot|$market)(?: und ($depot|$market|$calculations))?(?: und ($calculations))?(?: ab| gemeinsam)?$")
     private val together = Regex("^(?:prüfe|vergleiche) $product,? (?:und )?($depot|$market)(?:,? und ($depot|$market|$calculations))?(?: gemeinsam)?$")
