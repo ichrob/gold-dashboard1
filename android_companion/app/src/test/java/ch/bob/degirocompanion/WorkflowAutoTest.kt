@@ -3,6 +3,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowAutoTest {
+    @Test fun foregroundWaitResetsOnlyOnReturnAndExpiresForPersistentMismatch() {
+        val wait = WorkflowForegroundWait()
+        assertFalse(wait.expired(100))
+        assertFalse(wait.expired(2400))
+        wait.reset()
+        assertFalse(wait.expired(3000))
+        assertTrue(wait.expired(5500))
+        assertEquals("APP_CHANGED", WorkflowFailure.code("Gestoppt: DEGIRO-Fenster nicht bestätigt. Android meldete zuletzt: Test"))
+    }
+
     @Test fun favoritesObservationUsesStableTabAndReturnsFreshFrame() {
         val app = WorkflowAppRoute.DEGIRO
         val step = WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true)

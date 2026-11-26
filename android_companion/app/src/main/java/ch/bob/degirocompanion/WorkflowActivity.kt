@@ -382,7 +382,7 @@ class WorkflowActivity : Activity() {
             val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16,16,16,24) }
             card.addView(TextView(this).apply { text = "Du · ${entry.optString("request",entry.optString("commands"))}"; textSize = 17f; setTextIsSelectable(true) })
             val resultView = TextView(this).apply {
-                text = "Bob · " + WorkflowResultStore.summary(entry); textSize = 16f; setPadding(0,12,0,8)
+                text = (if (entry === entries.last()) "Letzter Versuch · " else "Bob · ") + WorkflowResultStore.summary(entry); textSize = 16f; setPadding(0,12,0,8)
                 fun details() = AlertDialog.Builder(this@WorkflowActivity).setTitle("Auftragsergebnis").setMessage(WorkflowResultStore.detail(entry)).setPositiveButton("Schließen",null).show()
                 setOnClickListener { details() }
                 setOnLongClickListener { details(); true }
