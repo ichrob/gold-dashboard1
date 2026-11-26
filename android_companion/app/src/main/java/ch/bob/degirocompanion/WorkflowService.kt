@@ -188,8 +188,8 @@ class WorkflowService : AccessibilityService() {
                 refreshedIncompleteFrame = false
                 val refs = tree.nodes.filter { it.isVisibleToUser }
                 val rawFrame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
-                    WorkflowNode(WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
-                        it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
+                    WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
+                        it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
                 testReport?.event("DEGIRO-Fenster ${rawFrame.window} · ${rawFrame.nodes.size} sichtbare Elemente · Favoriten-Beschriftung ${rawFrame.nodes.count { WorkflowNavigation.isTab(it.label) }}")
                 var frame = if (resolveFavoritesTab) {
@@ -201,12 +201,14 @@ class WorkflowService : AccessibilityService() {
                         }
                     }
                 } else rawFrame
-                if (resolveFavoritesTab && automatic && LocalWorkflow.protected(frame)) {
+                if (automatic && LocalWorkflow.protected(frame) && (resolveFavoritesTab ||
+                    frame.nodes.any { it.password || VerificationChallenge.detected(it.label) })) {
                     autoObservation?.interruptStability()
                     run?.resumeAfterCapture(0L)
                     noteFavorites("PROTECTED_FRAME")
                     WorkflowNavigation.blockedEvidence(rawFrame).forEach(::noteFavorites)
-                    message = "Favoriten-Auftrag aktiv · warte auf die DEGIRO-Navigation"
+                    observation = null; visualTab = null
+                    message = "Auftrag aktiv · warte auf die Rückkehr zur bedienbaren Ansicht"
                     handler.postDelayed(this, 500)
                     return
                 }
