@@ -13,6 +13,13 @@ class WorkflowTreeTest {
         assertEquals(61,read(deep).nodes.size)
         assertEquals("leaf",read(deep).nodes.last().name)
     }
+    @Test fun retriesTransientTreeChangesOnlyWithinTheOwnerStartedFavoritesTest() {
+        assertEquals(350L, WorkflowTree.retryDelay("CHANGED", false, true))
+        assertEquals(1000L, WorkflowTree.retryDelay("CHANGED", true, true))
+        assertNull(WorkflowTree.retryDelay("CHANGED", true, false))
+        assertNull(WorkflowTree.retryDelay("NODE_LIMIT", true, true))
+        assertNull(WorkflowTree.retryDelay("", false, true))
+    }
     @Test fun limitsNeverReturnAnActionablePartialTree() {
         val branch = Node("branch",(1..1000).map { Node("leaf") })
         val over = read(Node("root",List(5) { branch }))
