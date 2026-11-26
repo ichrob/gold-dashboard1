@@ -6,6 +6,23 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun emptyHintPreservesAccessibilityDescription() {
+        assertEquals("Favoriten",WorkflowNavigation.nodeLabel("", "  ", "Favoriten"))
+        assertEquals("Produkt suchen",WorkflowNavigation.nodeLabel(null, "Produkt suchen", "Eingabe"))
+        assertEquals("Portfolio",WorkflowNavigation.nodeLabel("Portfolio", "", "Favoriten"))
+    }
+    @Test fun captionInsideAlreadyNamedButtonCannotProveDestination() {
+        fun caption(text: String) = WorkflowNode(text,"",false,false)
+        val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(caption("Märkte"),caption("Portfolio"),
+            frame.nodes.single(),caption("Favoriten"),caption("Produkt suchen")))
+        fun resolve(page: WorkflowFrame) = WorkflowNavigation.resolveContainers(page) {
+            if (it == 2) listOf(3) else emptyList()
+        }
+        assertEquals(2,LocalWorkflow.target(step,resolve(raw)))
+        assertFalse(WorkflowNavigation.selected(step,resolve(raw)))
+        assertTrue(WorkflowNavigation.selected(step,resolve(raw.copy(nodes=raw.nodes+caption("Favoriten")))))
+    }
+
     @Test fun resolvesSplitCaptionOnceAndVerifiesTheRealSelection() {
         fun caption(text: String) = WorkflowNode(text,"",false,false)
         val raw = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(caption("Märkte"),caption("Portfolio"),
