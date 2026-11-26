@@ -26,6 +26,13 @@ internal object WorkflowApproach {
         }.distinct()
         // Multiple learned ways may mean different screens/accounts: do not choose by chance.
         if (candidates.isNotEmpty()) return candidates.singleOrNull()
+        // Combine separate learned navigation capabilities when no single stored route suffices.
+        val graph = WorkflowCapabilityGraph.find(frame, target, routes, 12 - steps.size)
+        if (graph.ambiguous) return null
+        graph.prefix?.let { prefix ->
+            val combined = prefix + steps
+            if (LocalWorkflow.parse(WorkflowAiPolicy.commands(combined)) == combined) return combined
+        }
         DegiroGuide.approach(steps, frame)?.let { return it }
         if (steps.size == 1) menuStep(target, frame)?.let { return listOf(it, target) }
         // A complete loading screen can precede DEGIRO's navigation bar. WorkflowRun

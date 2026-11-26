@@ -243,6 +243,53 @@ const panel=cp.execFileSync('python',['-c','from snaptrade_panel import PANEL;pr
   assert.equal(autoPayload.records.length,2);
   assert((await page.locator('#snapHoldings').innerText()).includes('Kennung fehlt.'));
 
+  // Explicit local product-list handoff uses existing cached depot data only.
+  await page.addScriptTag({content:fs.readFileSync('product_evidence_contract.js','utf8')});
+  await page.addScriptTag({content:fs.readFileSync('bob_unified_workspace.js','utf8')});
+  await page.evaluate(()=>{
+   window.A={ready:true};
+   window.marketContext={at:new Date().toISOString(),fresh:true,direction:'LONG'};
+   window.BobResearchContext=()=>window.marketContext;
+   window.BobDegiro={tradeTestProducts:()=>[{isin:'DE000FG309G0',direction:'LONG'},{isin:'DE000FG14AV8',direction:'SHORT'}]};
+   const a=state.snapshot.accounts[0];
+   a.positionsSourceAt=new Date().toISOString();state.fresh=true;
+   a.positions[0].isin='DE000FG309G0';a.positions[0].isinSource='user-confirmed';
+   Object.assign(a.positions[0],{currency:'CHF',units:'2',costBasis:'12',
+    observedPositionValue:'20',observedUnrealizedPnl:'-4',
+    issuerObservation:{isin:'DE000FG309G0',currency:'CHF',current:true,identityVerified:true,
+     ended:false,code:'CURRENT',kind:'issuer-bid-ask',bidAt:new Date().toISOString(),askAt:new Date().toISOString()}});
+
+   a.positions[1].isin=null;
+   poll();
+  });
+  const callsBeforeComparison=await page.evaluate(()=>calls.length);
+  await page.evaluate(()=>{location.hash='bob-product-depot='+Date.now()+':DE000FG309G0,DE000FG14AV8';});
+  const comparison=page.locator('#snapProductComparison');
+  await comparison.filter({hasText:'CSV-Zuordnung'}).waitFor();
+  const comparisonText=await comparison.innerText();
+  assert(comparisonText.includes('DE000FG309G0 · Depot 1'));
+  assert(comparisonText.includes('DE000FG14AV8 · kein exakter Treffer'));
+  assert(comparisonText.includes('1 Positionen ohne verwendbare ISIN'));
+  assert(comparisonText.includes('Marktanalyse: LONG'));
+  assert(comparisonText.includes('berechneter Positionswert 20 CHF'));
+  assert(comparisonText.includes('offener Gewinn/Verlust -4 CHF vor separaten Gebühren'));
+  assert(comparisonText.includes('DE000FG309G0 · Produkt: LONG · gleiche Richtung'));
+  assert(comparisonText.includes('DE000FG14AV8 · Produkt: SHORT · entgegengesetzte Richtung'));
+  assert.equal(await page.evaluate(()=>location.hash),'#bob-depot-orders');
+  assert.equal(await page.evaluate(()=>calls.length),callsBeforeComparison,'Comparison must not issue a new request');
+  await page.evaluate(()=>{state.snapshot.accounts[0].positions[0].issuerObservation.current=false;poll();});
+  await comparison.filter({hasText:'aktuelle Positionsberechnung nicht bestätigt'}).waitFor();
+  assert(!(await comparison.innerText()).includes('berechneter Positionswert 20 CHF'));
+  await page.evaluate(()=>{state.fresh=false;window.marketContext.fresh=false;poll();});
+  await comparison.filter({hasText:'Aktueller Depotstand nicht bestätigt'}).waitFor();
+  assert(!(await comparison.innerText()).includes('CSV-Zuordnung'));
+  assert((await comparison.innerText()).includes('Marktanalyse: nicht aktuell bestätigt'));
+  assert(!(await comparison.innerText()).includes('gleiche Richtung'));
+  await page.evaluate(()=>{location.hash='bob-product-depot='+(Date.now()-15*3600000)+':DE000FG309G0';});
+  await comparison.filter({hasText:'Listenquelle veraltet'}).waitFor();
+  await page.evaluate(()=>{location.hash='bob-product-depot='+Date.now()+':DE000FG309G0,DE000FG309G0';});
+  await comparison.waitFor({state:'hidden'});
+
   for(const width of [320,390]){
    await page.setViewportSize({width,height:844});
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'Mobile overflow');

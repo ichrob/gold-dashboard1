@@ -28,6 +28,51 @@ assert.equal(a.analyzeInputs({...base,analysisReady:false},now).analysis.ok,fals
 assert.equal(a.analyzeInputs({...base,spotError:'provider-outage'},now).spot.ok,false);
 assert.equal(a.analyzeInputs({...base,reason:'Zeitstempel fehlt'},now).analysis.ok,false);
 assert.equal(a.analyzeInputs({...base,productCount:null},now).products.ok,false);
+// Composition uses the original market context and exact existing product evidence only.
+const marketIds=['DE000FG14AV8','DE000FG309G0'];
+const marketProducts=[{isin:marketIds[0],direction:'LONG'},{isin:marketIds[1],direction:'SHORT'}];
+const marketContext={at:base.spotAt,fresh:true,direction:'LONG'};
+const market=a.marketProductContext(marketContext,true,false,marketIds,marketProducts,now);
+assert.equal(market.usable,true);
+assert.deepEqual(market.items.map(x=>x.relation),['same-direction','opposite-direction']);
+assert.equal(market.tradeable,false);assert.equal(market.automaticOrder,false);
+for(const invalid of [
+ a.marketProductContext({...marketContext,fresh:false},true,false,marketIds,marketProducts,now),
+ a.marketProductContext({...marketContext,at:'2026-10-22T04:18:00Z'},true,false,marketIds,marketProducts,now),
+ a.marketProductContext({...marketContext,at:'2026-10-22T04:21:00Z'},true,false,marketIds,marketProducts,now),
+ a.marketProductContext(marketContext,false,false,marketIds,marketProducts,now),
+ a.marketProductContext(marketContext,true,true,marketIds,marketProducts,now)]){
+ assert.equal(invalid.usable,false);assert.equal(invalid.direction,'UNKNOWN');
+ assert(invalid.items.every(x=>x.relation==='unknown'));
+}
+assert(a.marketProductContext({...marketContext,direction:'NEUTRAL'},true,false,marketIds,marketProducts,now).items.every(x=>x.relation==='unknown'));
+assert.equal(a.marketProductContext(marketContext,true,false,marketIds,[...marketProducts,marketProducts[0]],now).items[0].relation,'unknown');
+assert.equal(a.marketProductContext(marketContext,true,false,marketIds,[{...marketProducts[0],auditState:'terminated'}],now).items[0].relation,'unknown');
+assert.equal(a.marketProductContext(marketContext,true,false,marketIds,[{...marketProducts[0],reference:{isin:marketIds[0],direction:'SHORT'}}],now).items[0].relation,'unknown');
+assert.equal(a.marketProductContext(marketContext,true,false,[marketIds[0],marketIds[0]],marketProducts,now).items.length,0);
+// Only existing position calculations, matched to the same holding and original quote.
+const calculationRow={isin:marketIds[0],currency:'CHF',units:'2',costBasis:'12',
+ observedPositionValue:'20',observedUnrealizedPnl:'-4',
+ issuerObservation:{isin:marketIds[0],currency:'CHF',current:true,identityVerified:true,
+ ended:false,code:'CURRENT',kind:'issuer-bid-ask',bidAt:base.spotAt,askAt:base.spotAt}};
+const positionResult=a.positionCalculationContext(calculationRow,base.spotAt,now);
+assert.equal(positionResult.available,true);
+assert.equal(positionResult.value,'20');assert.equal(positionResult.pnl,'-4');
+assert.equal(a.positionCalculationContext({...calculationRow,costBasis:null},base.spotAt,now).pnl,null);
+for(const row of [
+ {...calculationRow,csvLinkConflict:true},
+ {...calculationRow,cashEquivalent:true},
+ {...calculationRow,units:'-1'},
+ {...calculationRow,observedPositionValue:null},
+ {...calculationRow,issuerObservation:{...calculationRow.issuerObservation,isin:marketIds[1]}},
+ {...calculationRow,issuerObservation:{...calculationRow.issuerObservation,currency:'EUR'}},
+ {...calculationRow,issuerObservation:{...calculationRow.issuerObservation,bidAt:'2026-10-22T04:18:00Z'}},
+ {...calculationRow,issuerObservation:{...calculationRow.issuerObservation,current:false}},
+ {...calculationRow,issuerObservation:{...calculationRow.issuerObservation,ended:true}}
+])assert.equal(a.positionCalculationContext(row,base.spotAt,now).available,false);
+assert.equal(a.positionCalculationContext(calculationRow,'2026-10-22T04:09:00Z',now).available,false);
+assert.equal(a.positionCalculationContext(calculationRow,'2026-10-22T04:21:00Z',now).available,false);
+assert.equal(a.positionCalculationContext({...calculationRow,issuerObservation:{...calculationRow.issuerObservation,kind:'issuer-chart'}},base.spotAt,now).kind,'issuer-chart');
 const initial=a.visibleChange(null,['DE000FG14AV8','DE000FG14AV8']);
 assert.equal(initial.known,false);assert.equal(initial.current.length,1);
 const changed=a.visibleChange(['DE000FG14AV8','US0378331005'],['DE000FG309G0','US0378331005']);

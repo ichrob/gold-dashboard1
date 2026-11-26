@@ -291,12 +291,13 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Einstellungen", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                     .showSoftInput(goal, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
                 "Depot und Orders" -> openPortfolio()
+                "Produktdaten prüfen" -> showProductEvidence()
                 "Arbeitsabläufe" -> showLibrary()
                 "Arbeitsgedächtnis" -> {
                     val memory = getSharedPreferences("workflow_memory", MODE_PRIVATE)
@@ -617,6 +618,32 @@ class WorkflowActivity : Activity() {
             }.setNegativeButton("Abbrechen", null).show()
     }
 
+    private fun showProductEvidence() {
+        val report = MorningReadRun.workflowEvidence(this)
+        val message = report?.let(WorkflowProductEvidence::text)
+            ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
+        val dialog = AlertDialog.Builder(this).setTitle("Produktleser → Datenprüfung → Ergebnis")
+            .setMessage(message).setPositiveButton("Schließen", null)
+        if (report?.readyForFurtherReview == true) {
+            dialog.setNeutralButton("Mit Depot abgleichen") { _, _ ->
+                val current = MorningReadRun.workflowEvidence(this)
+                if (current == null || !current.readyForFurtherReview || current.source != report.source) {
+                    status.text = "Produktstand verändert · bitte erneut prüfen"
+                } else {
+                    val at = current.source.listAt.toEpochMilli()
+                    val ids = current.source.ids.joinToString(",")
+                    val uri = Uri.parse("https://bob-private-scanner.onrender.com/#bob-product-depot=$at:$ids")
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        status.text = "Kein Browser für den Depotabgleich verfügbar"
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
     private fun openPortfolio() {
         val uri = Uri.parse("https://bob-private-scanner.onrender.com/#bob-depot-orders")
         try {
@@ -627,33 +654,57 @@ class WorkflowActivity : Activity() {
     }
 
     private fun planLocalRoutine(text: String): Boolean {
-        val goals = WorkflowNamedActions.planGoals(text) ?: return false
-        if (goals.size !in 1..12) {
-            status.text = "Bitte ein bis zwölf Ziele mit „dann“ verbinden"
-            return true
-        }
+        val explicit = WorkflowNamedActions.planGoals(text)
+        val goals = explicit ?: WorkflowNamedActions.sequenceGoals(text)
+        if (explicit == null && goals.size < 2) return false
         val records = saved.all.keys.mapNotNull { key -> savedRecord(key)?.let { key to it } }
-        val stages = mutableListOf<WorkflowRoutines.Stage>()
-        for (part in goals) {
-            val candidates = records.filter { (key, record) ->
-                WorkflowNamedActions.matchesGoal(key, record.optString("goal"), part)
-            }
-            val match = candidates.singleOrNull()
-            if (match == null) {
-                status.text = if (candidates.isEmpty()) "Für „$part“ fehlt ein Ablauf. Unter Lernen vormachen und mit diesem Namen speichern."
-                    else "Für „$part“ gibt es mehrere Abläufe. Bitte den eindeutigen Namen verwenden."
-                return true
-            }
-            val (key, record) = match
-            stages.add(WorkflowRoutines.Stage(key, WorkflowCenterPolicy.fingerprint(record.getString("app"), record.getString("commands"))))
+        val fingerprints = records.associate { (key, record) ->
+            key to WorkflowCenterPolicy.fingerprint(record.getString("app"), record.getString("commands"))
         }
-        val dialog = AlertDialog.Builder(this).setTitle("Arbeitsplan")
-            .setMessage(stages.mapIndexed { index, stage -> "${index + 1}. ${stage.key}" }.joinToString("\n"))
-            .setPositiveButton("Plan starten") { _, _ -> startRoutine("Arbeitsplan", stages) }
-            .setNegativeButton("Zurück", null)
+        val modules = records.map { (key, record) ->
+            WorkflowNamedActions.Module(key, record.optString("goal"),
+                listOf(WorkflowRoutines.Stage(key, fingerprints.getValue(key))))
+        } + WorkflowRoutines.keys(this).map { key ->
+            WorkflowNamedActions.Module(key, "", WorkflowRoutines.load(this, key).orEmpty())
+        }
+        // Implicit chains are routed here only if at least one local module is recognized.
+        if (explicit == null && goals.none { part -> modules.any {
+                WorkflowNamedActions.matchesGoal(it.name, it.goal, part) } }) return false
+        val composition = WorkflowNamedActions.compose(goals, modules, fingerprints)
+        if (composition.error.isNotBlank()) { status.text = composition.error; return true }
+        val stages = composition.stages.toMutableList()
+        val fused = fusedPlan(stages)
+        val dialog = AlertDialog.Builder(this).setTitle("Zusammengesetzter Arbeitsplan")
+            .setMessage(stages.mapIndexed { index, stage -> "${index + 1}. ${stage.key}" }.joinToString("\n") +
+                if (fused != null) "\n\nGleiche App: zusammenhängender Test möglich. Der neue Weg gilt erst nach bestätigtem Ergebnis als geprüft."
+                else "\n\nAbschnitte bleiben getrennt; bestehende Freigaben und Ergebnisprüfungen gelten.")
+            .setPositiveButton(if (fused != null) "Gemeinsam testen" else "Plan starten") { _, _ ->
+                if (fused == null) startRoutine("Arbeitsplan", stages)
+                else {
+                    val fresh = fusedPlan(stages)
+                    if (fresh == null || fresh != fused) { status.text = "Ablauf geändert · Plan neu erstellen"; return@setPositiveButton }
+                    ownerOverride()
+                    selectedApp = fresh.first
+                    clearAttachment(); revisionBase = null; updateAppLabel(); updateCloud()
+                    commands.setText(fresh.second); name.setText(""); goal.setText(text)
+                    launch(false, false, text, true)
+                }
+            }.setNegativeButton("Zurück", null)
         if (stages.size >= 2) dialog.setNeutralButton("Als Routine speichern") { _, _ -> buildRoutine(stages) }
         dialog.show()
         return true
+    }
+
+    private fun fusedPlan(stages: List<WorkflowRoutines.Stage>): Pair<String, String>? {
+        val parts = stages.map { stage ->
+            val record = savedRecord(stage.key) ?: return null
+            val app = record.getString("app"); val raw = record.getString("commands")
+            if (WorkflowCenterPolicy.fingerprint(app, raw) != stage.fingerprint) return null
+            app to raw
+        }
+        val app = parts.firstOrNull()?.first ?: return null
+        val commands = WorkflowNamedActions.fuse(app, parts, WorkflowOwnerSettings.load(this).maxSteps) ?: return null
+        return app to commands
     }
 
     private fun handleLibraryRequest(text: String): Boolean {
@@ -1545,6 +1596,13 @@ class WorkflowActivity : Activity() {
     }
     private fun sendMessage() {
         val text = goal.text.toString().trim()
+        // A report is observation only; do not cancel an active reader to show it.
+        if (attachmentUri == null && LocalWorkflow.normalize(text).trimEnd('.', '!', '?') in setOf(
+                "produktdaten prüfen", "prüfe produktdaten", "prüfe produktdaten und zeige lücken",
+                "produktlücken anzeigen", "zeige fehlende produktdaten")) {
+            showProductEvidence()
+            return
+        }
         val editing = revisionBase; revisionBase = null
         panelDialog?.dismiss()
         ownerOverride()
