@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Bob – isolierter Dialogtest</title>
+<style>
+body{margin:0;font:18px system-ui,sans-serif;color:#18232b;background:#f5f7f8}
+main{max-width:36rem;margin:auto;min-height:100dvh;display:flex;flex-direction:column;box-sizing:border-box;padding:1.5rem;gap:1rem}
+h1{font-size:1.4rem} .notice{font-weight:700} .actions{margin-top:auto;display:grid;gap:.65rem}
+button{font:inherit;min-height:56px;border-radius:28px;padding:.7rem;border:1px solid #18232b;background:#fff;color:#18232b}
+#confirm{background:#006d91;color:white;border-color:#006d91} button:disabled{opacity:.55}
+</style>
+</head>
+<body>
+<main>
+<h1>Bob – Dialogtest</h1>
+<p class="notice">Nur lokale Übung. Keine Order, kein Konto, kein Broker.</p>
+<p>Bestätige den rein fiktiven Dialog oder brich ihn ab. Jede Runde endet nach genau einer Auswahl.</p>
+<p role="status" aria-live="polite" id="result">Bereit – noch keine Aktion.</p>
+<p>Bestätigungen in dieser Runde: <output id="count">0</output></p>
+<div class="actions">
+<button type="button" id="cancel">Abbrechen</button>
+<button type="button" id="confirm">Bestätigen</button>
+<button type="button" id="reset">Neue Übungsrunde</button>
+</div>
+</main>
+<script>
+"use strict";
+const confirmButton=document.getElementById("confirm");
+const cancelButton=document.getElementById("cancel");
+const result=document.getElementById("result");
+const count=document.getElementById("count");
+let done=false;
+function finish(confirmed){
+  if(done)return;
+  done=true;
+  count.textContent=confirmed?"1":"0";
+  result.textContent=confirmed?"Übungsdialog bestätigt – Test erfolgreich.":"Übungsdialog abgebrochen.";
+  confirmButton.disabled=true;
+  cancelButton.disabled=true;
+}
+confirmButton.addEventListener("click",()=>finish(true));
+cancelButton.addEventListener("click",()=>finish(false));
+document.getElementById("reset").addEventListener("click",()=>{
+  done=false;count.textContent="0";result.textContent="Bereit – noch keine Aktion.";
+  confirmButton.disabled=false;cancelButton.disabled=false;
+});
+</script>
+</body>
+</html>

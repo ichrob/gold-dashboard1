@@ -26,6 +26,13 @@ internal object WorkflowCenterPolicy {
         "USER_STOP" -> "Vom Besitzer beendet. Kein Reparaturversuch."
         else -> "Letzten bestätigten Schritt prüfen und bei Bedarf neu vormachen."
     }
+    // Fixed, local-only capability for the non-exported offline self-test.
+    // No caller-selected app, target, result or financial action.
+    const val LOCAL_CONFIRM_LABEL = "Bestätigen"
+    const val LOCAL_CONFIRM_RESULT = "Übungsdialog bestätigt"
+    fun localConfirmationStep() = WorkflowStep(WorkflowAction.CLICK, LOCAL_CONFIRM_LABEL,
+        expected = LOCAL_CONFIRM_RESULT)
+
     /** Automatic app transitions are limited to observation-only, non-broker stages. */
     fun automaticStage(app: String, steps: List<WorkflowStep>): Boolean =
         app != WorkflowAppRoute.DEGIRO && LocalWorkflow.allowedApp(app) &&
