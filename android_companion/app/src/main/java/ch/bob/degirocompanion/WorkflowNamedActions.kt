@@ -60,6 +60,22 @@ internal object WorkflowNamedActions {
         val prefix = save ?: start ?: return null
         return Request(save != null, text.substring(prefix.range.last + 1).trim().removeSurrounding("\""))
     }
+    data class IntegrationRequest(val target: String, val append: Boolean)
+    /** Explicit owner instruction, not arbitrary text from a screen. */
+    fun integrationRequest(raw: String): IntegrationRequest? {
+        val match = Regex("""(?iu)^speichere\s+(?:das,?\s+was wir gerade entwickelt haben|(?:den |das )?(?:letzten|letzte|neuen|neue) (?:auftrag|ablauf|fähigkeit)),?\s+und\s+(integriere|füge|hänge)\s+(?:es|ihn|sie)\s+(?:in|an)\s+(?:(?:die|den|das|meine[n]?)\s+)?(.+)$""")
+            .matchEntire(raw.trim().trimEnd('.', '!')) ?: return null
+        val verb = match.groupValues[1].lowercase(java.util.Locale.ROOT)
+        val target = match.groupValues[2].trim().let {
+            when (verb) {
+                "füge" -> if (it.endsWith(" ein", true)) it.dropLast(4) else return null
+                "hänge" -> if (it.endsWith(" an", true)) it.dropLast(3) else return null
+                else -> it
+            }
+        }.trim().removeSurrounding("\"").takeIf(::validName) ?: return null
+        return IntegrationRequest(target, verb == "hänge")
+    }
+
     fun insertionName(raw: String): String? =
         Regex("(?iu)^füge (?:diesen |den )?(?:neuen |letzten )?schritt in (?:meine[n]? |den ablauf )?(.+) ein$")
             .matchEntire(raw.trim())?.groupValues?.get(1)?.trim()?.removeSurrounding("\"")?.takeIf(::validName)
