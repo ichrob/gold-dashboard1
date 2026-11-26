@@ -730,10 +730,10 @@ class ProductReadService : AccessibilityService() {
                         val scroller=refs.filter { node -> node.isScrollable && node.isEnabled &&
                             !node.isEditable && node.actionList.any { it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD } }.singleOrNull()
                         if(scroller!=null && scroller.refresh() && scroller.isVisibleToUser && scroller.windowId==root.windowId &&
-                            scroller.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
-                            scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                            scroller.packageName?.toString()==ProductScreenEvidence.PACKAGE) {
                             summaryScrolls++
-                            StopLossPrefillSession.checkpoint("SUMMARY_SCROLL_"+summaryScrolls)
+                            val accepted=scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                            StopLossPrefillSession.checkpoint(if(accepted) "SUMMARY_SCROLL_"+summaryScrolls else "SUMMARY_SCROLL_REJECTED")
                             queueStopLossPrefill(550)
                             return
                         }
