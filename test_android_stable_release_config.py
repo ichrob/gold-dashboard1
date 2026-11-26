@@ -127,6 +127,17 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertEqual(service.count('performAction('), 15)
         self.assertEqual(service.count('performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)'), 1)
         self.assertIn('if(previewFocusChecked!==draft)', service)
+        self.assertIn('draft.preview || draft.budgetCents!=null', service)
+        self.assertIn('prefillFormRoot(draft)', service)
+        self.assertIn('if(!verifiedPrefillKeyboard(root.windowId))', service)
+        self.assertIn('prefillKeyboardHideUntil=now+3500L', service)
+        self.assertIn('if(now<prefillKeyboardHideUntil) queueStopLossPrefill(300)', service)
+        self.assertIn('KEYBOARD_STILL_VISIBLE', service)
+        keyboard = service.split('private fun verifiedPrefillKeyboard(', 1)[1].split('private var summaryWindowId', 1)[0]
+        self.assertIn('TYPE_INPUT_METHOD', keyboard)
+        self.assertIn('TYPE_APPLICATION', keyboard)
+        self.assertNotIn('performAction(', keyboard)
+        self.assertNotIn('dispatchGesture(', keyboard)
         observe = service.split('if(previewAttempt===draft)', 1)[1].split('val frame=', 1)[0]
         self.assertIn('OrderSummaryEvidence.visible(', observe)
         self.assertIn('now>=previewDeadline', observe)
