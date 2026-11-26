@@ -130,6 +130,34 @@ class ProductAuditTests(unittest.TestCase):
         self.assertNotIn('handsetObservation',original_terminal)
         self.assertEqual(original_terminal['missing'],['terminated','venue'])
 
+    def test_future_reconciliation_separates_scope_from_field_gaps(self):
+        item = dict(isin=ISIN, missing=['future','underlying','quote','quote-time'],
+                    fieldRecovery=dict(isin=ISIN, observations=dict(underlying=dict(
+                        value='Gold Future 12/2026 (COMEX) USD',conditionVerified=True))),
+                    handsetObservation=dict(fields={'Geld':'12,34','Brief':'12,35','Währung':'EUR'},
+                       latestReadReceipt=dict(code='COMPLETE',hasObservation=True)))
+        out = audit.handset_reconciliation(item)
+        self.assertEqual(out['readerState'],'complete')
+        self.assertEqual(out['analysisScope'],'future-research-only')
+        self.assertEqual(out['scopeExclusions'],['future','underlying'])
+        self.assertEqual(out['openFieldEvidence'],['quote','quote-time'])
+        self.assertEqual(out['observedUnderlying'],'Gold Future 12/2026 (COMEX) USD')
+        self.assertEqual(out['independentEvidenceMissing'],item['missing'])
+        self.assertFalse(out['tradeApproved'])
+        self.assertFalse(out['sourceTimeConfirmed'])
+        item['fieldRecovery']['isin']='WRONG'
+        self.assertIsNone(audit.handset_reconciliation(item)['observedUnderlying'])
+
+    def test_nested_sg_stage_survives_portal_metadata(self):
+        q = provider()
+        q.update(source='comdirect Informer',found=False,
+                 issuerResearch=dict(source='Société Générale · Direktimport',
+                    quoteFailureCode='SG_SOURCE_UNAVAILABLE',lastSourceFailureStage='properties'))
+        out = audit.examine(feed()['products'][0],q,NOW)
+        self.assertEqual(out['sourceStatusEvidence']['sgLastFailureStage'],'properties')
+        q['issuerResearch']['lastSourceFailureStage']='unrecognised'
+        self.assertIsNone(audit.examine(feed()['products'][0],q,NOW)['sourceStatusEvidence']['sgLastFailureStage'])
+
     def test_handset_reconciliation_does_not_promote_screen_fields(self):
         from copy import deepcopy
         item = {'state':'incomplete',

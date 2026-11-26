@@ -413,7 +413,9 @@ def get_quote(isin, terms_only=False):
                     _PRIOR_CLOSE_REFERENCES[isin] = comparison['lateReference']
         except Exception as exc:
             result.update(sourceFailure=not result['productVerified'],
-                          quoteFailureCode='SG_SOURCE_UNAVAILABLE', reason=q.sg_source_error(exc, stage))
+                          quoteFailureCode='SG_SOURCE_UNAVAILABLE',
+                          lastSourceFailureStage=stage,
+                          reason=q.sg_source_error(exc, stage))
             result = retain_last_verified_observation(cached[1] if cached else None, result, stage)
         # Time starts after completion; errors are also rate-limited.
         # User-supplied ISINs can change daily. Bound cached failed searches

@@ -305,9 +305,18 @@ PANEL = r'''<section id="bobProductAudit" class="card">
      if(visible.length)display.textContent+='\nBereits gelesen, unabhängiger Nachweis offen: '+visible.join(', ')+'.';
      if(comparison.displayedTimePresent===true&&comparison.sourceTimeConfirmed===false)
       display.textContent+='\nAnzeigezeit gelesen; unabhängige Quellenuhr weiterhin offen.';
-     if(Array.isArray(comparison.independentEvidenceMissing))
+     if(comparison.analysisScope==='future-research-only'){
+      display.textContent+='\nBasiswert: '+safe(comparison.observedUnderlying||'Gold-Future')+
+       ' · separat erfassen; nicht für Gold-Spot-Rangliste.';
+      if(Array.isArray(comparison.openFieldEvidence))
+       display.textContent+='\nOffene unabhängige Feldnachweise: '+comparison.openFieldEvidence.length+'.';
+     }else if(Array.isArray(comparison.independentEvidenceMissing))
       display.textContent+=comparison.independentEvidenceMissing.length?
        '\nOffene unabhängige Nachweise: '+comparison.independentEvidenceMissing.length+'.':'\nKeine offenen unabhängigen Nachweise im aktuellen Prüfergebnis.';
+     const stage=item.sourceStatusEvidence?.sgLastFailureStage;
+     const stageLabels={identity:'Produktidentität',properties:'Produkteigenschaften / Basiswert', 'dated-quotes':'datierte Kurse'};
+     if(Object.prototype.hasOwnProperty.call(stageLabels,stage))
+      display.textContent+='\nSG-Abruf fehlgeschlagen bei: '+stageLabels[stage]+'.';
     }
     row.append(display);handset.append(row);
    }

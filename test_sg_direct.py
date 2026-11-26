@@ -427,11 +427,22 @@ class DirectTests(unittest.TestCase):
         with patch.object(q,'issuer_json',return_value=self.product) as fetch:
             out=sg.get_quote(ISIN); sg.get_quote(ISIN)
         self.assertEqual(fetch.call_count,1); self.assertFalse(out['productVerified'])
+        self.assertEqual(out['lastSourceFailureStage'],'identity')
+
+    def test_first_properties_failure_reports_exact_stage_without_quote(self):
+        with patch.object(q,'issuer_json',side_effect=[self.product,TimeoutError()]):
+            out=sg.get_quote(ISIN)
+        self.assertEqual(out['lastSourceFailureStage'],'properties')
+        self.assertFalse(out['productVerified'])
+        self.assertFalse(out['eligible'])
+        self.assertNotIn('chartEvidence',out)
+
     def test_bad_chart_keeps_verified_terms(self):
         with patch.object(q,'issuer_json',side_effect=[self.product,self.props,TimeoutError()]):
             out=sg.get_quote(ISIN)
         self.assertTrue(out['productVerified']); self.assertIn('ratio',out['conditions'])
         self.assertFalse(out['eligible']); self.assertNotIn('chartEvidence',out)
+        self.assertEqual(out['lastSourceFailureStage'],'dated-quotes')
     def test_inactive_product_never_requests_chart(self):
         self.product['Status']=8
         with patch.object(q,'issuer_json',side_effect=[self.product,self.props]) as fetch:
