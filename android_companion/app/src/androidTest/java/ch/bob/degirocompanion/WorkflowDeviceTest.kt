@@ -159,6 +159,31 @@ class WorkflowDeviceTest {
         assertEquals(2,WorkflowService.run!!.index)
         assertEquals(1,automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId(app + ":id/search_src_text").size)
     }
+    @Test fun explicitNamedTestVerifiesDraftEvenWithoutAutomaticLearning() {
+        val memory = context.getSharedPreferences("workflow_memory", 0)
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val oldRemember = memory.getBoolean("remember", true)
+        val key = "Geplanter Test"
+        val plan = LocalWorkflow.parse("Tippe auf \"Suche\" -> \"Suchfeld\"\nSchreibe \"Silber\" in \"Suchfeld\"")!!
+        val record = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", key).put("commands", WorkflowAiPolicy.commands(plan)).put("verifiedAt", 0)
+        try {
+            assertTrue(memory.edit().putBoolean("remember", false).commit())
+            assertTrue(WorkflowLibrary.save(context, key, record))
+            main { assertTrue(WorkflowService.instance!!.beginReplay(app, plan, "Starte Ablauf $key", key)) }
+            context.startActivity(Intent().setClassName(app, app + ".MainActivity").putExtra("mode", "closed")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            await("Explicit named draft proof was not stored") {
+                org.json.JSONObject(store.getString(key, null)!!).optLong("verifiedAt") > 0
+            }
+            assertEquals(1, store.all.size)
+            assertEquals(WorkflowAiPolicy.commands(plan), org.json.JSONObject(store.getString(key, null)!!).getString("commands"))
+            assertFalse(memory.getBoolean("remember", true))
+        } finally {
+            memory.edit().putBoolean("remember", oldRemember).commit()
+        }
+    }
+
     @Test fun localWorkflowRevisionAndReminderUpgrade() {
         val store = context.getSharedPreferences("local_workflows_v1", 0)
         val key = "Testablauf"
