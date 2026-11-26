@@ -121,8 +121,9 @@ class WorkflowNavigationTest {
         fun run() = WorkflowRun(market.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
         val test = run()
         val clicks = mutableListOf<Long>()
-        for (t in 0L..601000L step 500L) test.tick(market,t,true) { _,_ -> clicks.add(t) }
+        for (t in 0L..601000L step 500L) test.tick(market,t,true) { action,_ -> test.dispatchClick(action) { clicks.add(t) } }
         assertTrue(test.finished && !test.confirmedTabClick)
+        assertEquals(clicks.size, test.favoritesClickAttempts)
         assertTrue(clicks.size > 2 && clicks.last() in 580000L until 600000L)
         assertTrue(clicks.zipWithNext().all { (a,b) -> b-a >= 10000L })
         val success = run()
