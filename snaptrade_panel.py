@@ -57,6 +57,14 @@ function mount(){
   const {at,ids}=productComparison,age=Date.now()-at;
   add('p','Listenquelle: '+new Date(at).toLocaleString('de-CH')+' · '+ids.length+' ISINs. Nur Identitätsabgleich.');
   if(age<0||age>14*3600000){add('p','Listenquelle veraltet oder Zeit unplausibel. Kein aktueller Abgleich.');return;}
+  // The existing market and product modules provide their cached context, never a new signal.
+  const market=window.BobUnifiedWorkspace?.currentMarketProductContext?.(ids);
+  add('p','Marktanalyse: '+(market?.usable?(market.direction==='NEUTRAL'?'ABWARTEN':market.direction)+' · Originalzeit '+market.sourceAt:'nicht aktuell bestätigt'));
+  if(market?.usable){
+   const relations={'same-direction':'gleiche Richtung','opposite-direction':'entgegengesetzte Richtung',unknown:'Richtungsbezug offen'};
+   for(const item of market.items||[])add('p',item.isin+' · Produkt: '+(item.direction||'unbekannt')+' · '+relations[item.relation]);
+  }
+  add('p','Nur fachlicher Kontext. Kein Ranking, keine Kurs-/KO-Freigabe und keine Order.');
   if(data?.code!=='READ_OK'||data.fresh!==true||!Array.isArray(data.snapshot?.accounts)||!data.snapshot.accounts.length){
    add('p','Aktueller Depotstand nicht bestätigt. Kein Abgleich möglich.');return;
   }
