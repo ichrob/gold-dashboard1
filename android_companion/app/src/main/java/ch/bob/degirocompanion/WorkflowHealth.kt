@@ -16,7 +16,7 @@ internal object WorkflowHealth {
         if (favoritesClickAttempts != null) event.put("favoritesClickAttempts", favoritesClickAttempts)
         if (favoritesObservations != null) event.put("favoritesObservations", JSONObject(favoritesObservations))
         c.getSharedPreferences("workflow_health", Context.MODE_PRIVATE).edit().putString("event",event.toString()).commit()
-        PhoneDiagnostics.queue(c)
+        PhoneDiagnostics.queue(c, workflowResult=state!="STARTED" && favoritesClickAttempts!=null)
     }
     fun diagnostic(c: Context): JSONObject? = runCatching {
         val raw = c.getSharedPreferences("workflow_health", Context.MODE_PRIVATE).getString("event",null) ?: return null

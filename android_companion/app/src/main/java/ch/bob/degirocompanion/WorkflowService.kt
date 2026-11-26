@@ -234,11 +234,20 @@ class WorkflowService : AccessibilityService() {
                         else -> WorkflowNavigation.visualRetryBlock(rawFrame, frame, retryRun.favoritesClickAttempts, visualRetryAttempts)
                     }
                 } else "VISUAL_CONTEXT"
-                val retryVisual = visualBlock == null
-                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2)
-                    noteFavorites(visualBlock ?: "VISUAL_READY")
+                val regionBounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
+                val regionSafe = visualRegionSafe(rawFrame, refs, regionBounds)
+                val contextBlock = WorkflowNavigation.marketVisualBlock(rawFrame)
+                val effectiveVisualBlock = visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
+                val retryVisual = effectiveVisualBlock == null
+                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
+                    noteFavorites(effectiveVisualBlock ?: "VISUAL_READY")
+                    if (effectiveVisualBlock in setOf("VISUAL_INPUT_BLOCK","VISUAL_ACTION_BLOCK","VISUAL_LABEL_BLOCK","VISUAL_FORM_BLOCK","VISUAL_REGION_BLOCK"))
+                        noteFavorites("VISUAL_SENSITIVE")
+                    if (retryVisual) noteFavorites("VISUAL_CONTEXT_ALLOWED")
+                }
                 val semanticTab = frame.nodes.withIndex().filter { WorkflowNavigation.isTab(it.value.label) && it.value.clickable }.singleOrNull()
-                if (resolveFavoritesTab && automatic && Build.VERSION.SDK_INT >= 34 &&
+                if (resolveFavoritesTab && automatic && repairId != null && Build.VERSION.SDK_INT >= 34 &&
+                    contextBlock == null && regionSafe &&
                     (semanticTab == null && frame.nodes.none { WorkflowNavigation.isTab(it.label) && it.clickable } || retryVisual && semanticTab != null)) {
                     val now = SystemClock.elapsedRealtime()
                     val bounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
@@ -343,9 +352,16 @@ class WorkflowService : AccessibilityService() {
                     visualWaitAttempt = active.favoritesClickAttempts
                     visualWaitSince = nowForRetry
                 }
-                active?.deferTabRetry = retryVisual && visualRetryIndex == null &&
+                val semanticAttempts = favoritesObservations["SEMANTIC_CLICK_ATTEMPT"] ?: 0
+                val preparingVisual = retryVisual && visualRetryIndex == null &&
                     nowForRetry - visualWaitSince in 0L..18_000L
-                if (active?.deferTabRetry == true) noteFavorites("VISUAL_WAITING")
+                // No more than three identical semantic attempts. If visual proof is
+                // blocked, observe for a change rather than hammering the same control.
+                val pauseMethod = resolveFavoritesTab && repairId != null && visualRetryIndex == null &&
+                    (semanticAttempts >= 3 || (semanticAttempts >= 2 && !retryVisual))
+                active?.deferTabRetry = preparingVisual || pauseMethod
+                if (preparingVisual) noteFavorites("VISUAL_WAITING")
+                if (pauseMethod) noteFavorites("VISUAL_METHOD_PAUSED")
                 active?.tick(actionFrame, nowForRetry, unlocked) { step, index ->
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
@@ -366,7 +382,8 @@ class WorkflowService : AccessibilityService() {
                             val freshFrame = WorkflowFrame(selected, currentRoot.windowId,
                                 freshTree.nodes.filter { it.isVisibleToUser }.map {
                                     WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
-                                        it.viewIdResourceName.orEmpty(), it.isEditable, it.isClickable && it.isEnabled, it.isPassword,
+                                        it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword,
+                                        if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null,
                                         selected=it.isSelected || it.isChecked)
                                 })
                             val freshRefs = freshTree.nodes.filter { it.isVisibleToUser }
@@ -385,7 +402,8 @@ class WorkflowService : AccessibilityService() {
                             val freshBlock = WorkflowNavigation.visualRetryBlock(freshFrame, freshResolved,
                                 active.favoritesClickAttempts, visualRetryAttempts)
                             if (freshBlock != null ||
-                                freshFrame != rawFrame.copy(nodes=rawFrame.nodes.map { it.copy(inputValue=null) }) ||
+                                freshFrame != rawFrame ||
+                                !visualRegionSafe(freshFrame, freshRefs, freshBounds) ||
                                 freshResolved.nodes.getOrNull(index)?.let { !it.clickable || !WorkflowNavigation.isTab(it.label) } != false ||
                                 freshBounds != visualTarget.bounds || freshButton == null ||
                                 !freshButton.contains(visualTarget.x, visualTarget.y) || !freshBounds.contains(freshButton) ||
@@ -432,7 +450,11 @@ class WorkflowService : AccessibilityService() {
                 }
                 run?.let {
                     testReport?.event("Schritt ${it.index + 1} · ${it.status}")
-                    if (it.finished) { finish(it.status); return }
+                    if (it.finished) {
+                        if (it.confirmedTabClick && (favoritesObservations["VISUAL_CLICK_ATTEMPT"] ?: 0) > 0)
+                            noteFavorites("VISUAL_DESTINATION_CONFIRMED")
+                        finish(it.status); return
+                    }
                     val next = it.steps.getOrNull(it.index)?.target.orEmpty()
                     val view = if (frame.app == WorkflowAppRoute.DEGIRO) DegiroGuide.screen(frame) else "gewählte App"
                     message = "Ziel: " + it.steps.last().target + " · Ansicht: " + view +
@@ -831,6 +853,20 @@ class WorkflowService : AccessibilityService() {
             }
         })
     }
+    // No typed input is captured or interpreted. The only permitted empty search
+    // editor must be outside the local bottom strip, with no focus.
+    private fun visualRegionSafe(frame: WorkflowFrame, refs: List<AccessibilityNodeInfo>,
+        bounds: android.graphics.Rect): Boolean {
+        if (frame.nodes.size != refs.size || bounds.isEmpty) return false
+        val strip = android.graphics.Rect(bounds.left, bounds.top + bounds.height()*3/4, bounds.right, bounds.bottom)
+        return frame.nodes.indices.all { i ->
+            if (!frame.nodes[i].editable) true else {
+                val r = android.graphics.Rect().also { refs[i].getBoundsInScreen(it) }
+                !r.isEmpty && !refs[i].isFocused && !android.graphics.Rect.intersects(r,strip)
+            }
+        }
+    }
+
     @android.annotation.TargetApi(34)
     private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect) {
         val token = generation
@@ -862,7 +898,9 @@ class WorkflowService : AccessibilityService() {
                 val top = h - crop.height
                 reader.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { resultText ->
                     if (generation != token) return@addOnSuccessListener
-                    if (rootInActiveWindow?.windowId != window) {
+                    val current = rootInActiveWindow
+                    if (current?.windowId != window || current.packageName?.toString() != selected ||
+                        (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) {
                         noteFavorites("VISUAL_FRAME_CHANGED")
                         return@addOnSuccessListener
                     }
