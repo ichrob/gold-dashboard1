@@ -21,6 +21,52 @@ internal object WorkflowLibrary {
         return store.edit().putString(key, next.toString()).commit()
     }
 
+    /** Save the confirmed source and the proposed destination in one local transaction. */
+    @Synchronized fun integrateLatest(c: Context, key: String, expected: String,
+                                      resultSnapshot: String, position: Int): Boolean {
+        val p = prefs(c)
+        if (p.getString(key, null) != expected ||
+            WorkflowResultStore.latest(c)?.toString() != resultSnapshot) return false
+        val target = runCatching { JSONObject(expected) }.getOrNull() ?: return false
+        val result = runCatching { JSONObject(resultSnapshot) }.getOrNull() ?: return false
+        if (target.optInt("version") != 1) return false
+        val app = target.optString("app")
+        val limits = WorkflowOwnerSettings.load(c)
+        val addition = WorkflowNamedActions.verifiedPlan(app, result.optString("app"), result.optBoolean("success"),
+            result.optInt("confirmed"), result.optInt("total"), result.optString("commands"), limits.maxSteps) ?: return false
+        val original = LocalWorkflow.parse(target.optString("commands"), limits.maxSteps) ?: return false
+        // Prevent repeated save requests from inserting the same complete source twice.
+        if (original.windowed(addition.size).any { it == addition }) return false
+        val combined = WorkflowNamedActions.insert(app, app, target.optString("commands"), addition,
+            position, limits.maxSteps) ?: return false
+        val canonical = WorkflowAiPolicy.commands(addition)
+        val existing = p.all.keys.sorted().firstOrNull { other ->
+            other != key && runCatching {
+                val item = JSONObject(p.getString(other, null) ?: "")
+                item.optInt("version") == 1 && item.optString("app") == app && item.optLong("verifiedAt") > 0 &&
+                    LocalWorkflow.parse(item.optString("commands"), limits.maxSteps) == addition
+            }.getOrDefault(false)
+        }
+        val edit = p.edit()
+        if (existing == null) {
+            if (p.all.size >= limits.maxSavedWorkflows || result.optLong("at") <= 0) return false
+            val base = result.optString("request").trim().take(48).takeIf(WorkflowNamedActions::validName)
+                ?: "Erlernter Baustein"
+            val names = p.all.keys + WorkflowRoutines.keys(c)
+            val sourceName = sequenceOf(base) + (1..WorkflowOwnerLimits.MAX_SAVED_WORKFLOWS).asSequence().map { "$base ($it)" }
+            val newKey = sourceName.firstOrNull { WorkflowNamedActions.matches(names, it).isEmpty() } ?: return false
+            val source = JSONObject().put("version", 1).put("app", app).put("goal", base)
+                .put("commands", canonical).put("verifiedAt", result.optLong("at"))
+            edit.putString(newKey, source.toString())
+        }
+        val next = JSONObject().put("version", 1).put("app", app).put("goal", target.optString("goal"))
+            .put("commands", combined).put("verifiedAt", 0)
+        val backup = if (target.optLong("verifiedAt") > 0) JSONObject(expected).apply { remove("lastVerified") }
+            else target.optJSONObject("lastVerified")
+        if (backup != null) next.put("lastVerified", backup)
+        return edit.putString(key, next.toString()).commit()
+    }
+
     @Synchronized fun restore(c: Context, key: String, expected: String): Boolean {
         if (prefs(c).getString(key, null) != expected) return false
         val old = JSONObject(expected).optJSONObject("lastVerified") ?: return false
