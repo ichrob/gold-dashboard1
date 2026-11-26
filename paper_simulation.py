@@ -560,11 +560,15 @@ def paper_entry_reason_code(reason):
     rewritten and no live/paper entry or risk gate is changed.
     """
     text = str(reason or '')
-    if 'Preis über 1,5 ATR von EMA20' in text and 'älter als 15 Minuten' in text:
+    ema_stretch = any(f'Preis über {threshold} ATR von EMA20' in text
+                      for threshold in ('1,5', '2,5'))
+    signal_age = any(f'älter als {minutes} Minuten' in text
+                     for minutes in (15, 30))
+    if ema_stretch and signal_age:
         return 'ema-stretch-and-signal-age'
-    if 'Preis über 1,5 ATR von EMA20' in text:
+    if ema_stretch:
         return 'ema-stretch'
-    if 'älter als 15 Minuten' in text:
+    if signal_age:
         return 'signal-age'
     if text.startswith('Goldkurs nicht aktuell'):
         return 'gold-stale'
