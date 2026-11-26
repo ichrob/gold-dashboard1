@@ -373,6 +373,11 @@ def project(storage):
     verified = worker.get("latestVerifiedAttempt")
     verified = verified if isinstance(verified, dict) else {}
     result["archive"] = {
+        "rotationState": _choice(worker.get("rotationState"), frozenset((
+            "covered-backup-removed", "unique-history-retained", "no-storage-gain",
+            "historical-revisions-retained", "version-precondition-unavailable",
+            "drive-version-changed", "proof-incomplete", "scratch-insufficient",
+            "verification-incomplete")), "not-observed"),
         "latestVerifiedState": ("verified" if verified.get("status") == "verified"
                                 else "not-observed"),
         "verifiedAt": _clock(verified.get("updatedAt")),

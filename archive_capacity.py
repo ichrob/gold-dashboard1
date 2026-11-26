@@ -64,7 +64,7 @@ def dashboard(conn):
     proof = worker.get('latestVerifiedAttempt') or {}
     health = aiven_health.status().get('latest') or {}
     volume = render_disk_metrics.report()
-    return dict(forecast=worker.get('driveForecast') or {},
+    return dict(rotationState=worker.get('rotationState'), forecast=worker.get('driveForecast') or {},
                 renderUsed=volume.get('diskUsage') if volume.get('status') == 'observed' else None,
                 renderLimit=ALLOCATION_BYTES, aivenDatabase=health.get('databaseBytes'),
                 verifiedAt=proof.get('updatedAt'),

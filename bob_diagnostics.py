@@ -2160,6 +2160,11 @@ def summary(areas):
     brief = areas.get('storageBrief') if isinstance(areas, dict) else None
     early = brief.get('earlyWarning') if isinstance(brief, dict) else None
     if isinstance(early, dict) and early.get('readOnly') is True:
+        rotation = (brief.get('archive') or {}).get('rotationState')
+        if rotation in ('verification-incomplete','scratch-insufficient','drive-version-changed',
+                        'proof-incomplete','version-precondition-unavailable'):
+            findings.insert(0, {'area':'storageBrief.archive','state':rotation,
+                                'severity':'warning','meaning':'drive-backup-rotation-deferred'})
         drive_state = early.get('driveForecastState')
         if drive_state in ('below-upload-headroom', 'reserve-approaching', 'stale', 'unavailable'):
             findings.insert(0, {'area': 'storageBrief.earlyWarning', 'state': drive_state,

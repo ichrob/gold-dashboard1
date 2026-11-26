@@ -110,11 +110,27 @@ def cycle(db, runner=None):
                     _STATE = dict(status=('claim-without-final-receipt'
                                           if previous == ('running',)
                                           else 'already-attempted-today'), evidenceDeleted=False)
-                    return _STATE
+            if not claimed:
+                if runner is None and previous == ('verified',) and attempt == 'scheduled':
+                    from zoneinfo import ZoneInfo
+                    if datetime.now(ZoneInfo('Europe/Zurich')).weekday() >= 5:
+                        with db() as conn:
+                            stored = conn.execute("""SELECT receipt->'receipt' FROM bob_archive_attempts
+                                WHERE day=%s AND attempt=%s AND status='verified'""",(day,attempt)).fetchone()
+                        if stored:
+                            from archive_rotation import after_backup
+                            from archive_runtime import drive_client
+                            from drive_evidence_archive import GoogleDrive
+                            drive = (drive_client(db) if os.environ.get('BOB_ARCHIVE_CREDENTIAL_SOURCE') == 'encrypted-store'
+                                     else GoogleDrive())
+                            after_backup(db, drive, day, attempt, stored[0])
+                return _STATE
+            drive = None
             try:
                 if runner is None:
                     from drive_evidence_archive import run, GoogleDrive
                     def runner():
+                        nonlocal drive
                         # Source is read-only; restoration requires a different server.
                         dsn = os.environ['DATABASE_URL']
                         if os.environ.get('BOB_ARCHIVE_CREDENTIAL_SOURCE') == 'encrypted-store':
@@ -143,6 +159,13 @@ def cycle(db, runner=None):
             except Exception as error:
                 # Preserve the primary export/restore error or remote success proof.
                 _STATE['receiptPersistenceErrorType'] = type(error).__name__
+            else:
+                if drive is not None and _STATE['status'] == 'verified':
+                    try:
+                        from archive_rotation import after_backup
+                        after_backup(db, drive, day, attempt, result)
+                    except Exception as error:
+                        print('BOB_ARCHIVE_ROTATION deferred '+type(error).__name__, flush=True)
             return _STATE
     finally:
         _LOCK.release()

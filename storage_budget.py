@@ -227,6 +227,19 @@ def archive_status(conn):
             output['driveForecast'] = quota_history(conn)
     except Exception:
         output['driveForecast'] = {'state': 'unavailable'}
+    try:
+        with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
+            row = conn.execute("""SELECT receipt#>>'{rotation,status}', receipt#>>'{rotation,checkedAt}'
+                FROM bob_archive_attempts WHERE receipt#>>'{rotation,checkedAt}' IS NOT NULL
+                ORDER BY receipt#>>'{rotation,checkedAt}' DESC LIMIT 1""").fetchone()
+        if row:
+            state = row[0]
+            allowed = ('covered-backup-removed','unique-history-retained','no-storage-gain',
+                       'historical-revisions-retained','version-precondition-unavailable',
+                       'drive-version-changed','proof-incomplete','scratch-insufficient')
+            output['rotationState'] = state if state in allowed else 'verification-incomplete'
+    except Exception:
+        pass
     if latest[0] == 'running':
         # An old 'running' claim can mean a rolling service deploy interrupted
         # the process. Only mark it as a *review candidate*, not a proven error.
