@@ -68,6 +68,27 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,12))
     }
 
+    @Test fun anyNamedRoutineCanBeExtendedWithoutRewritingItsStages() {
+        val a = WorkflowRoutines.Stage("A", "a")
+        val b = WorkflowRoutines.Stage("B", "b")
+        val c = WorkflowRoutines.Stage("C", "c")
+        val current = mapOf("A" to "a", "B" to "b", "C" to "c")
+        val original = listOf(a, b)
+        assertEquals(listOf(c, a, b), WorkflowNamedActions.extendRoutine(original, c, current, 0))
+        assertEquals(listOf(a, c, b), WorkflowNamedActions.extendRoutine(original, c, current, 1))
+        assertEquals(listOf(a, b, c), WorkflowNamedActions.extendRoutine(original, c, current, 2))
+        assertEquals(listOf(a, b), original)
+        assertNull(WorkflowNamedActions.extendRoutine(original, a, current, 1))
+        assertNull(WorkflowNamedActions.extendRoutine(original, c, current - "A", 1))
+        assertNull(WorkflowNamedActions.extendRoutine(original, c, current - "C", 1))
+        assertNull(WorkflowNamedActions.extendRoutine(original, c, current, 3))
+        assertNull(WorkflowNamedActions.extendRoutine(List(12) { a }, c, current, 12))
+        for (target in listOf("Abendroutine", "Marktanalyse", "Produktprüfung", "Archivierung")) {
+            assertEquals(target, WorkflowNamedActions.integrationRequest(
+                "Speichere den letzten Auftrag und integriere ihn in $target")?.target)
+        }
+    }
+
     @Test fun wholeRoutinesCanBeComposedWithIndividualRecipes() {
         val a = WorkflowRoutines.Stage("Suche", "a")
         val b = WorkflowRoutines.Stage("Lesen", "b")
