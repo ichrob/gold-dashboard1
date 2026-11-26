@@ -152,6 +152,37 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun combinedIntegrationPersistsBothRecordsAndRejectsStaleOrDuplicateSource() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val results = context.getSharedPreferences("workflow_result_v1", 0)
+        val target = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", "Morgendliche Einlesung").put("commands", "Warte auf \"Menü\"").put("verifiedAt", 1234L)
+        val result = org.json.JSONObject().put("app", app).put("success", true).put("confirmed", 1)
+            .put("total", 1).put("commands", "Warte auf \"Suche\"").put("request", "Suche beobachten").put("at", 5678L)
+        try {
+            assertTrue(WorkflowLibrary.save(context, "Morgendliche Einlesung", target))
+            assertTrue(results.edit().putString("last", result.toString()).commit())
+            val failed = org.json.JSONObject(result.toString()).put("success", false)
+            assertTrue(results.edit().putString("last", failed.toString()).commit())
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), failed.toString(), 1))
+            assertEquals(1, store.all.size)
+            assertTrue(results.edit().putString("last", result.toString()).commit())
+            assertTrue(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            val saved = store.getString("Morgendliche Einlesung", null)!!
+            val draft = org.json.JSONObject(saved)
+            assertEquals(2, store.all.size)
+            assertEquals(0L, draft.optLong("verifiedAt"))
+            assertEquals(target.toString(), draft.getJSONObject("lastVerified").toString())
+            assertEquals(target.getString("commands") + "\n" + result.getString("commands"), draft.getString("commands"))
+            assertEquals(5678L, org.json.JSONObject(store.getString("Suche beobachten", null)!!).optLong("verifiedAt"))
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", saved, result.toString(), 2))
+            assertTrue(WorkflowLibrary.restore(context, "Morgendliche Einlesung", saved))
+            assertTrue(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            assertEquals(2, store.all.size) // existing verified source reused
+        } finally { results.edit().clear().commit() }
+    }
+
     @Test fun reusableLibraryEditorPreservesSourceAndVerifiedDestination() {
         val store = context.getSharedPreferences("local_workflows_v1", 0)
         fun record(label: String) = org.json.JSONObject().put("version", 1).put("app", app)
