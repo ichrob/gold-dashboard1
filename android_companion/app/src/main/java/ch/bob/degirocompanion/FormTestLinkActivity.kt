@@ -17,7 +17,7 @@ class FormTestLinkActivity : Activity() {
                 .setPositiveButton("Schließen"){_,_->finish()}.setOnCancelListener{finish()}.show()
             return
         }
-        val ending=if(draft.preview) "Bob tippt einmal auf Order platzieren und endet vor der Bestätigung." else "Der Test endet im Formular."
+        val ending=if(draft.preview && draft.budgetCents!=null) "Bob schließt die Tastatur, öffnet einmal die separate Kontrollseite und scrollt bis die Bestätigung sichtbar ist. Bestätigen wird niemals betätigt." else if(draft.preview) "Bob tippt einmal auf Order platzieren und endet vor der Bestätigung." else "Der Test endet im Formular."
         val side=if(draft.buyLimit) "Kauf-Limit" else "Verkauf-Stop"
         val budgetInfo=if(draft.budgetCents!=null) "\nBudgetobergrenze: ${draft.budgetCents / 100},${(draft.budgetCents % 100).toString().padStart(2, '0')} EUR. Warenwert ohne noch offene Gebühren. Bob verwendet nach diesem lokalen Start die bereits eingerichtete, bestätigte PIN höchstens einmal und setzt erst nach bestätigter Anmeldung fort. Keine Orderausführung." else ""
         AlertDialog.Builder(this).setTitle(if(draft.budgetCents!=null) "Budgettest lokal starten?" else "Fiktiven Eingabetest starten?")
