@@ -586,7 +586,7 @@ internal object MorningReadPolicy {
             label.lowercase() !in setOf("isin", "produkt", "übersicht", "overview", "kursdaten", "produktdetails", "hebelprodukte", "top ergebnisse")
     }
     fun ownerProductDecision(nodes: List<Node>, target: String, keyboardReady: Boolean = true): Action {
-        if (ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text, it.description) }))
+        if (ConnectionErrorPolicy.errorPage(nodes.flatMap { listOf(it.text, it.description) }))
             return Action(Kind.BLOCK, code="CONNECTION_ERROR")
         if (detailLauncherIndex(nodes, target, explicitOwnerTarget=true) != null) return Action(Kind.READ)
         return detailDecision(nodes, target, false, keyboardReady)
@@ -1089,7 +1089,7 @@ internal object MorningReadPolicy {
                 val input=nodes[field]
                 if(input.enabled && input.focused && input.text.isBlank() &&
                     listOf(input.hint,input.description).any(SearchInputCluster::explicitPrompt) &&
-                    !ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text,it.description) }) &&
+                    !ConnectionErrorPolicy.errorPage(nodes.flatMap { listOf(it.text,it.description) }) &&
                     (protection(nodes)==null || (protection(nodes)=="PROTECTED_ORDER_CONFIRM" &&
                         productSearchWithoutLauncher(nodes)?.let { protection(it)==null }==true)))
                     return Action(Kind.QUERY,field)
@@ -1598,7 +1598,7 @@ internal object MorningReadPolicy {
 
     private fun navigate(nodes: List<Node>, target: String, discovery: Boolean, lookupSymbol: (String) -> String?, captureAll: Boolean = false, symbolProbe: Boolean = false, searchOnly: Boolean = false, categoryTapped: Boolean = false): Action {
         if (nodes.size > 500) return Action(Kind.BLOCK, code="INVALID_VIEW")
-        if (ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text,it.description) }))
+        if (ConnectionErrorPolicy.errorPage(nodes.flatMap { listOf(it.text,it.description) }))
             return Action(Kind.BLOCK,code="CONNECTION_ERROR")
         protection(nodes)?.let { cause ->
             if (cause == "PROTECTED_ORDER_CONFIRM") {
