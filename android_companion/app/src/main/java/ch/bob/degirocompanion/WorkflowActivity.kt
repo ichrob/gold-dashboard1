@@ -624,15 +624,14 @@ class WorkflowActivity : Activity() {
         val message = report?.let(WorkflowProductEvidence::text)
             ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
         val combined = reviewGoal == WorkflowReviewGoals.Goal.COMBINED_REVIEW
-        val plan = WorkflowReviewGoals.plan(reviewGoal).mapIndexed { index, step ->
-            "${index + 1}. ${step.label}"
-        }.joinToString("\n")
+        val assessment = WorkflowReviewGoals.assess(reviewGoal, report, MorningReadRun.running)
+        val plan = WorkflowReviewGoals.describe(assessment)
         val reportText = if (combined) {
-            "Ausgewählter Arbeitsplan (noch kein Gesamtergebnis):\n$plan\n\nLokaler Produktstand:\n$message"
+            "Arbeitsfortschritt (noch kein Gesamtergebnis):\n$plan\n\nLokaler Produktstand:\n$message"
         } else message
         val dialog = AlertDialog.Builder(this).setTitle(if (combined) "Bob · Gemeinsamer Prüfauftrag" else "Produktleser → Datenprüfung → Ergebnis")
             .setMessage(reportText).setPositiveButton("Schließen", null)
-        if (report?.readyForFurtherReview == true) {
+        if (report?.readyForFurtherReview == true && assessment.next != WorkflowReviewGoals.Next.WAIT_FOR_READER) {
             dialog.setNeutralButton(if (combined) "Prüfbericht öffnen" else "Mit Depot abgleichen") { _, _ ->
                 val current = MorningReadRun.workflowEvidence(this)
                 if (current == null || !current.readyForFurtherReview || current.source != report.source) {
@@ -645,6 +644,20 @@ class WorkflowActivity : Activity() {
                         startActivity(Intent(Intent.ACTION_VIEW, uri))
                     } catch (_: android.content.ActivityNotFoundException) {
                         status.text = "Kein Browser für den Depotabgleich verfügbar"
+                    }
+                }
+            }
+        }
+        if (assessment.next == WorkflowReviewGoals.Next.WAIT_FOR_READER) {
+            dialog.setNeutralButton("Stand erneut prüfen") { _, _ -> showProductEvidence(reviewGoal) }
+        } else if (combined && assessment.next == WorkflowReviewGoals.Next.CHECK_READER) {
+            dialog.setNeutralButton("Produktlesestand prüfen") { _, _ ->
+                if (MorningReadRun.running) showProductEvidence(reviewGoal)
+                else {
+                    try {
+                        startActivity(Intent(this, ProductReadActivity::class.java))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        status.text = "Produktleser konnte nicht geöffnet werden."
                     }
                 }
             }
