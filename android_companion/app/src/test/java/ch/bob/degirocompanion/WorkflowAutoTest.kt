@@ -13,6 +13,18 @@ class WorkflowAutoTest {
         assertEquals("APP_CHANGED", WorkflowFailure.code("Gestoppt: DEGIRO-Fenster nicht bestätigt. Android meldete zuletzt: Test"))
     }
 
+    @Test fun captureCanOutlastFiveSecondsButOtherWindowsKeepTheirDeadline() {
+        val wait = WorkflowForegroundWait()
+        assertFalse(wait.expired(100,true))
+        assertFalse(wait.expired(5200,true))
+        assertEquals(5100L, wait.captureDuration(5200))
+        assertTrue(wait.expired(12100,true))
+        wait.reset()
+        assertFalse(wait.expired(0,true))
+        assertTrue(wait.expired(5000,false))
+        assertEquals(0L, wait.captureDuration(5000))
+    }
+
     @Test fun favoritesObservationUsesStableTabAndReturnsFreshFrame() {
         val app = WorkflowAppRoute.DEGIRO
         val step = WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true)
