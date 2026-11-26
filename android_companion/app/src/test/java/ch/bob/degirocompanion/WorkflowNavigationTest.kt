@@ -250,6 +250,33 @@ class WorkflowNavigationTest {
         assertTrue(success.finished && success.confirmedTabClick)
         success.tick(market,450000,true) { _,_ -> error("continued after success") }
     }
+    @Test fun waitingForVisualRetryDoesNotRepeatSemanticClickOrPreventSuccess() {
+        val market = frame.copy(app=WorkflowAppRoute.DEGIRO,
+            nodes=frame.nodes+WorkflowNode("Märkte","",false,true,selected=true))
+        val run = WorkflowRun(market.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
+        var clicks = 0
+        fun tick(view: WorkflowFrame,t: Long) = run.tick(view,t,true) { action,_ ->
+            run.dispatchClick(action) { clicks++; true }
+        }
+        tick(market,1)
+        tick(market,1000)
+        run.deferTabRetry = true
+        tick(market,12000)
+        assertEquals(1,clicks)
+        run.deferTabRetry = false
+        tick(market,19000)
+        assertEquals(2,clicks)
+        run.deferTabRetry = true
+        tick(market.copy(nodes=frame.nodes.map { it.copy(selected=true) }),20000)
+        assertTrue(run.finished && run.confirmedTabClick)
+        assertEquals(2,clicks)
+        val expired = WorkflowRun(market.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
+        expired.deferTabRetry = true
+        expired.tick(market,1,true) { _,_ -> true }
+        expired.tick(market,600000,true) { _,_ -> error("late click") }
+        assertTrue(expired.finished && !expired.confirmedTabClick)
+    }
+
     @Test fun countsDispatchedFavoritesClicksIncludingRejectedRequests() {
         val run = WorkflowRun(WorkflowAppRoute.DEGIRO,listOf(step),0)
         assertEquals(0,run.favoritesClickAttempts)
