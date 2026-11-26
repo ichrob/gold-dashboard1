@@ -208,7 +208,7 @@ class WorkflowService : AccessibilityService() {
                         }
                     }
                 } else rawFrame
-                if (automatic && LocalWorkflow.protected(frame) && (resolveFavoritesTab ||
+                if ((automatic || run?.finished == false) && LocalWorkflow.protected(frame) && (resolveFavoritesTab ||
                     frame.nodes.any { it.password || VerificationChallenge.detected(it.label) })) {
                     autoObservation?.interruptStability()
                     run?.resumeAfterCapture(0L)
@@ -663,7 +663,7 @@ class WorkflowService : AccessibilityService() {
             return
         }
         // User touch aborts execution; observation mode permits the owner to navigate.
-        if (event?.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START && (run?.finished == false || (automatic && autoObservation?.seen == true)))
+        if (promptWaitAt == null && event?.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START && (run?.finished == false || (automatic && autoObservation?.seen == true)))
             finish("Gestoppt: eigene Bildschirmbedienung")
     }
     override fun onInterrupt() { WorkflowLoginHandoff.clear(); finish("Dienst unterbrochen") }
