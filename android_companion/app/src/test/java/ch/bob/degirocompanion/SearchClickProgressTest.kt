@@ -17,7 +17,7 @@ class SearchClickProgressTest {
         for(bad in listOf(nodes+nodes[3],nodes.take(3)+nodes[3].copy(row="Suche\nPortfolio")+nodes[4],
                 nodes.take(3)+nodes[3].copy(enabled=false)+nodes[4]))
             assertEquals(listOf(2),MorningReadPolicy.searchClickChain(bad,decide(bad)))
-        for(extra in listOf("Limitpreis","Order bestätigen","Passwort")) {
+        for(extra in listOf("Limitpreis","Order bestätigen","Fingerabdruck")) {
             val blocked=nodes+MorningReadPolicy.Node(extra)
             assertEquals(MorningReadPolicy.Kind.BLOCK,decide(blocked).kind)
             assertEquals(emptyList<Int>(),MorningReadPolicy.searchClickChain(blocked,decide(blocked)))
@@ -65,7 +65,7 @@ class SearchClickProgressTest {
         assertEquals(1,p.select(nodes,action,1,4000).index)
     }
     @Test fun orderAndLoginProtectionWinsBeforeAnyRetry() {
-        for(text in listOf("Passwort","Order bestätigen","Limitpreis","Anmelden")) {
+        for(text in listOf("Fingerabdruck","Order bestätigen","Limitpreis","Biometric")) {
             val p=SearchClickProgress();val nodes=tree();p.select(nodes,decide(nodes),1,0);p.record(1,0)
             val protected=nodes+MorningReadPolicy.Node(text)
             assertEquals(MorningReadPolicy.Kind.BLOCK,p.select(protected,decide(protected),1,2000).kind)
