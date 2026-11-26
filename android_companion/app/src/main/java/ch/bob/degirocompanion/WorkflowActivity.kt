@@ -824,42 +824,42 @@ class WorkflowActivity : Activity() {
         }
         val snapshot = entry.toString()
         val token = imageGeneration
-        fun review(at: Int) {
-            val labels = stages.map { it.key }.toMutableList().apply { add(at, "Neu: " + entry.optString("request")) }
-            AlertDialog.Builder(this).setTitle("Erweiterte Routine speichern")
-                .setMessage(labels.mapIndexed { index, label -> "${index + 1}. $label" }.joinToString("\n") +
-                    "\n\nSpeichert eine neue Routine zur Prüfung. Das Original und sein Zeitplan bleiben unverändert.")
-                .setPositiveButton("Speichern und integrieren") { _, _ ->
-                    if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text ||
-                        WorkflowRoutines.load(this, key) != stages || WorkflowResultStore.latest(this)?.toString() != snapshot ||
-                        stages.any { currentFingerprints()[it.key] != it.fingerprint }) {
-                        status.text = "Quelle oder Routine geändert · nichts gespeichert"; return@setPositiveButton
-                    }
-                    val names = saved.all.keys + WorkflowRoutines.keys(this)
-                    val base = key.take(46) + " erweitert"
-                    val name = (sequenceOf(base) + (1..100).asSequence().map { "$base ($it)" })
-                        .firstOrNull { WorkflowNamedActions.matches(names, it).isEmpty() }
-                    if (name == null || WorkflowRoutines.keys(this).size >= 100) {
-                        status.text = "Routinenspeicher voll · nichts gespeichert"; return@setPositiveButton
-                    }
-                    val source = WorkflowLibrary.saveLatestSource(this, snapshot)
-                    if (source == null) {
-                        status.text = "Fähigkeit nicht gespeichert · Quelle oder Speichergrenze prüfen"; return@setPositiveButton
-                    }
-                    val combined = WorkflowNamedActions.extendRoutine(stages, source, currentFingerprints(), at)
-                    val ok = combined != null && WorkflowRoutines.load(this, key) == stages &&
-                        WorkflowRoutines.save(this, name, combined)
-                    status.text = if (ok) "Fähigkeit gespeichert · neue Routine: $name · vor Nutzung testen"
-                        else "Fähigkeit gespeichert · Routine nicht geändert · erneut prüfen"
-                }.setNegativeButton("Abbrechen", null).show()
+        fun storeDraft(at: Int) {
+            if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text ||
+                WorkflowRoutines.load(this, key) != stages || WorkflowResultStore.latest(this)?.toString() != snapshot ||
+                stages.any { currentFingerprints()[it.key] != it.fingerprint }) {
+                status.text = "Quelle oder Routine geändert · nichts gespeichert"; return
+            }
+            val names = saved.all.keys + WorkflowRoutines.keys(this)
+            val base = key.take(46) + " erweitert"
+            val name = (sequenceOf(base) + (1..100).asSequence().map { "$base ($it)" })
+                .firstOrNull { WorkflowNamedActions.matches(names, it).isEmpty() }
+            if (name == null || WorkflowRoutines.keys(this).size >= 100) {
+                status.text = "Routinenspeicher voll · nichts gespeichert"; return
+            }
+            val source = WorkflowLibrary.saveLatestSource(this, snapshot)
+            if (source == null) {
+                status.text = "Fähigkeit nicht gespeichert · Quelle oder Speichergrenze prüfen"; return
+            }
+            val combined = WorkflowNamedActions.extendRoutine(stages, source, currentFingerprints(), at)
+            val ok = combined != null && WorkflowRoutines.load(this, key) == stages &&
+                WorkflowRoutines.save(this, name, combined)
+            status.text = if (ok) "Fähigkeit gespeichert · neue Routine: $name · vor Nutzung testen"
+                else "Fähigkeit gespeichert · Routine nicht geändert · erneut prüfen"
         }
-        if (append) review(stages.size)
+        val stagePlans = stages.map { stage ->
+            val d = savedRecord(stage.key)
+            if (d != null && d.optString("app") == app)
+                LocalWorkflow.parse(d.optString("commands"), limit).orEmpty() else emptyList()
+        }
+        val suggested = if (append) stages.size else WorkflowNamedActions.suggestedRoutineInsertion(stagePlans, addition)
+        if (suggested != null) storeDraft(suggested)
         else {
             val positions = (0..stages.size).map { at ->
                 if (at == 0) "Am Anfang" else if (at == stages.size) "Am Ende anhängen" else "Nach " + stages[at - 1].key
             }
             AlertDialog.Builder(this).setTitle("Position in der Routine wählen").setItems(positions.toTypedArray()) { _, at ->
-                review(at)
+                storeDraft(at)
             }.setNegativeButton("Abbrechen", null).show()
         }
     }
@@ -872,20 +872,12 @@ class WorkflowActivity : Activity() {
         if (entry == null || verified == null || entry.optLong("at") <= 0) {
             status.text = "Zuerst den neuen Auftrag vollständig prüfen"; return
         }
-        val snapshot = entry.toString()
-        val token = imageGeneration
-        AlertDialog.Builder(this).setTitle("Integrationsauftrag · ${target.title}")
-            .setMessage("Baustein: ${entry.optString("request")}\nZiel: ${target.domain} · ${target.title}\n\nDie konkrete Schnittstelle ist noch nicht freigegeben. Speichert den Baustein und einen lokalen Integrationsentwurf. Keine Ausführung, kein Serverauftrag.")
-            .setPositiveButton("Entwurf speichern") { _, _ ->
-                if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text) {
-                    status.text = "Auftrag geändert · nichts gespeichert"; return@setPositiveButton
-                }
-                val source = WorkflowLibrary.saveLatestSource(this, snapshot)
-                val ok = source != null && WorkflowIntegrationDrafts.save(this, target.id, source, append)
-                status.text = if (ok) "Baustein gespeichert · Integrationsentwurf für ${target.title} offen"
-                    else if (source != null) "Baustein gespeichert · Integrationsentwurf nicht gespeichert"
-                    else "Baustein nicht gespeichert · Quelle oder Speichergrenze prüfen"
-            }.setNegativeButton("Abbrechen", null).show()
+        if (isDestroyed || goal.text.toString().trim() != text) return
+        val source = WorkflowLibrary.saveLatestSource(this, entry.toString())
+        val ok = source != null && WorkflowIntegrationDrafts.save(this, target.id, source, append)
+        status.text = if (ok) "Baustein gespeichert · Integrationsentwurf für ${target.title} offen · noch nicht verbunden"
+            else if (source != null) "Baustein gespeichert · Integrationsentwurf nicht gespeichert"
+            else "Baustein nicht gespeichert · Quelle oder Speichergrenze prüfen"
     }
 
     private fun showIntegrationDrafts() {
@@ -951,23 +943,19 @@ class WorkflowActivity : Activity() {
         val resultSnapshot = entry.toString()
         val token = imageGeneration
         val suggested = if (request.append) original.size else WorkflowNamedActions.suggestedInsertion(original, addition)
-        fun review(at: Int) {
-            val combined = WorkflowNamedActions.insert(app, app, destination.getString("commands"), addition, at,
-                WorkflowOwnerSettings.load(this).maxSteps)
-            if (combined == null) { status.text = "Integration überschreitet die Schrittgrenze oder ist ungültig"; return }
-            val position = if (at == original.size) "Am Ende" else if (at == 0) "Am Anfang" else "Nach Schritt $at"
-            AlertDialog.Builder(this).setTitle("Fähigkeit speichern und integrieren")
-                .setMessage("Ziel: $key\nPosition: $position\nLetzter Auftrag: ${entry.optString("request")}\n\n$combined\n\nSpeichert den bestätigten Baustein und den erweiterten Ablauf als Entwurf. Keine Ausführung oder Zeitplanänderung.")
-                .setPositiveButton("Speichern und integrieren") { _, _ ->
-                    if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text) {
-                        status.text = "Auftrag inzwischen geändert · nichts gespeichert"; return@setPositiveButton
-                    }
-                    val ok = WorkflowLibrary.integrateLatest(this, key, expected, resultSnapshot, at)
-                    status.text = if (ok) "Fähigkeit gespeichert · $key erweitert · vor Nutzung erneut prüfen"
-                        else "Integration nicht gespeichert · Quelle, Ziel oder Speichergrenze prüfen"
-                }.setNegativeButton("Abbrechen", null).show()
+        fun storeDraft(at: Int) {
+            if (WorkflowNamedActions.insert(app, app, destination.getString("commands"), addition, at,
+                    WorkflowOwnerSettings.load(this).maxSteps) == null) {
+                status.text = "Integration überschreitet die Schrittgrenze oder ist ungültig"; return
+            }
+            if (isDestroyed || token != imageGeneration || goal.text.toString().trim() != text) {
+                status.text = "Auftrag inzwischen geändert · nichts gespeichert"; return
+            }
+            val ok = WorkflowLibrary.integrateLatest(this, key, expected, resultSnapshot, at)
+            status.text = if (ok) "Fähigkeit gespeichert · $key erweitert · Entwurf, vor Nutzung testen"
+                else "Integration nicht gespeichert · Quelle, Ziel oder Speichergrenze prüfen"
         }
-        if (suggested != null) review(suggested)
+        if (suggested != null) storeDraft(suggested)
         else {
             val positions = (0..original.size).map { at ->
                 when (at) {
@@ -977,7 +965,7 @@ class WorkflowActivity : Activity() {
                 }
             }
             AlertDialog.Builder(this).setTitle("Keine eindeutige Anschlussstelle · Position wählen")
-                .setItems(positions.toTypedArray()) { _, i -> review(i) }.setNegativeButton("Abbrechen", null).show()
+                .setItems(positions.toTypedArray()) { _, i -> storeDraft(i) }.setNegativeButton("Abbrechen", null).show()
         }
         return true
     }
