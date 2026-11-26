@@ -6,10 +6,10 @@ const end=panel.indexOf('  // Visible warning',start);
 assert(start>0&&end>start);
 function element(){return {children:[],dataset:{},style:{},textContent:'',
  append(...nodes){this.children.push(...nodes);},replaceChildren(){this.children=[];},querySelectorAll(){return [];}};}
-function render(receipt,reconciliation,comparison,status='ok'){
+function render(receipt,reconciliation,comparison,status='ok',stage=null){
  const root=element();
  const context={byId:()=>root,document:{createElement:element},safe:String,fmt:String,
-  leverageObservationLabel:()=>'',good:status==='ok',r:{status,handsetReconciliation:reconciliation},items:[{isin:'DE000FD0S0G4',state:'incomplete',handsetReconciliation:comparison,
+  leverageObservationLabel:()=>'',good:status==='ok',r:{status,handsetReconciliation:reconciliation},items:[{isin:'DE000FD0S0G4',state:'incomplete',handsetReconciliation:comparison,sourceStatusEvidence:{sgLastFailureStage:stage},
    handsetObservation:{code:'COMPLETE',observedAt:'2026-10-28T10:59:00Z',fields:{Geld:'13,06',Brief:'13,07'},missingFields:[],latestReadReceipt:receipt}}]};
  vm.runInNewContext(panel.slice(start,end),context);
  const row=root.children[1];return [root.children[0].textContent,...row.children.map(x=>x.textContent)].join('\n');
@@ -38,3 +38,10 @@ assert(report.includes('unabhängige Quellenuhr weiterhin offen'));
 assert(report.includes('Offene unabhängige Nachweise: 4'));
 assert(!render(receipt,reconciliation,comparison,'stale').includes('Handy-Einlesung: 8/8 vollständig'));
 assert(!render(receipt,reconciliation,comparison,'stale').includes('Offene unabhängige Nachweise: 4'));
+
+const future={...comparison,analysisScope:'future-research-only',observedUnderlying:'Gold Future Dec 2026',scopeExclusions:['future','underlying'],openFieldEvidence:['quote','quote-time']};
+const futureReport=render(receipt,reconciliation,future,'ok','properties');
+assert(futureReport.includes('Gold Future Dec 2026 · separat erfassen; nicht für Gold-Spot-Rangliste.'));
+assert(futureReport.includes('Offene unabhängige Feldnachweise: 2'));
+assert(futureReport.includes('SG-Abruf fehlgeschlagen bei: Produkteigenschaften / Basiswert'));
+assert(!render(receipt,reconciliation,future,'stale','properties').includes('SG-Abruf fehlgeschlagen bei:'));
