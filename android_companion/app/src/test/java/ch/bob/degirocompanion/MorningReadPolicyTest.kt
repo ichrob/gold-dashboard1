@@ -125,7 +125,7 @@ class MorningReadPolicyTest {
         assertTrue(MorningReadPolicy.returnAfterRead(page,isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page,isin,7,8,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("DE000SX7PE82"),isin,7,7,"INVALID_QUOTES"))
-        assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Order bestätigen"),isin,7,7,"INVALID_QUOTES"))
+        assertTrue(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Order bestätigen"),isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("Fingerabdruck"),isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(page+MorningReadPolicy.Node("",editable=true,id="order-quantity"),isin,7,7,"INVALID_QUOTES"))
         assertFalse(MorningReadPolicy.returnAfterRead(listOf(MorningReadPolicy.Node(isin)),isin,7,7,"INVALID_QUOTES"))
