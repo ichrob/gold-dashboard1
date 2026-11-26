@@ -33,6 +33,36 @@ function analyzeInputs(snapshot,now=Date.now()){
    date:zurichDay(new Date(now)),tradeable:false,canTradeAutomatically:false
  };
 }
+/** Read-only market context for composition with an existing product identity list.
+ * No recomputation, no new source access, and no selection or execution approval. */
+function marketProductContext(context,ready,expired,ids,products,now=Date.now()){
+ const age=originalAge(context?.at,now);
+ const usable=expired!==true&&ready===true&&context?.fresh===true&&age!==null&&age<=60000&&
+  ['LONG','SHORT','NEUTRAL'].includes(context.direction);
+ const direction=usable?context.direction:'UNKNOWN';
+ const rows=Array.isArray(products)&&products.length<=500?products:[];
+ const unique=Array.isArray(ids)&&ids.length<=12&&ids.every(validIsin)&&new Set(ids).size===ids.length?ids:[];
+ const items=unique.map(isin=>{
+  const candidates=rows.filter(p=>p?.isin===isin);
+  if(candidates.length!==1||candidates[0].conflictingDirection||candidates[0].auditState==='terminated')
+   return {isin,direction:null,relation:'unknown'};
+  const proof=productEvidence(candidates[0],now);
+  const observed=proof.direction?.state==='observed'?
+   /^(LONG|SHORT) aus Produktidentität/.exec(proof.direction.text)?.[1]:null;
+  return {isin,direction:observed||null,relation:!usable||!observed||direction==='NEUTRAL'?'unknown':
+   observed===direction?'same-direction':'opposite-direction'};
+ });
+ return {usable,direction,sourceAt:age===null?null:context.at,items,tradeable:false,automaticOrder:false};
+}
+function currentMarketProductContext(ids,now=Date.now()){
+ // Reuse the existing technical context and product snapshot without triggering refresh.
+ try{
+  const context=root.BobResearchContext?.();
+  const expired=root.BobSession?.expired?.()===true;
+  const products=root.BobDegiro?.tradeTestProducts?.();
+  return marketProductContext(context,root.A?.ready===true,expired,ids,products,now);
+ }catch(_){return marketProductContext(null,false,true,ids,[],now);}
+}
 function validIsin(value){
  if(typeof value!=='string'||!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(value))return false;
  const expanded=value.replace(/[A-Z]/g,c=>String(c.charCodeAt(0)-55));
@@ -292,7 +322,7 @@ function testOverviewLines(value){
  lines.push(value.drillNote,value.releaseNote);
  return lines.filter(x=>typeof x==='string');
 }
-const api={testOverviewLines,zurichDay,originalAge,validIsin,visibleChange,uploadedList,compareUploadedList,mergeProductIdentities,knownProductCount,productEvidence,analyzeInputs,operationalSnapshot,validateDraftBackup,serializeDraftBackup,compactProductLabel};
+const api={marketProductContext,currentMarketProductContext,testOverviewLines,zurichDay,originalAge,validIsin,visibleChange,uploadedList,compareUploadedList,mergeProductIdentities,knownProductCount,productEvidence,analyzeInputs,operationalSnapshot,validateDraftBackup,serializeDraftBackup,compactProductLabel};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.BobUnifiedWorkspace=api;
 if(!root.document)return;
