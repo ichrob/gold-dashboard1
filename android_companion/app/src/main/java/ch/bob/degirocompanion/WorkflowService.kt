@@ -95,6 +95,8 @@ class WorkflowService : AccessibilityService() {
     private var visualRequestAt = -10000L
     private var visualPending = false
     private var visualRetryAttempts = 0
+    private var visualWaitAttempt = -1
+    private var visualWaitSince = 0L
     private var refreshedIncompleteFrame = false
     private var resolveFavoritesTab = false
     private var testReport: FavoritesTestReport? = null
@@ -334,7 +336,17 @@ class WorkflowService : AccessibilityService() {
                 if (!WorkflowSecuritySettings.permitsExecution(ownerSecurity) && run?.finished == false) {
                     finish("Besitzer-Hochschutz: Allgemeine Bedienung auf Nur lesen gestellt"); return
                 }
-                active?.tick(actionFrame, SystemClock.elapsedRealtime(), unlocked) { step, index ->
+                // Give the independent visual route a bounded opportunity before another
+                // semantic retry; the run still checks the destination and its overall deadline.
+                val nowForRetry = SystemClock.elapsedRealtime()
+                if (retryVisual && active != null && visualWaitAttempt != active.favoritesClickAttempts) {
+                    visualWaitAttempt = active.favoritesClickAttempts
+                    visualWaitSince = nowForRetry
+                }
+                active?.deferTabRetry = retryVisual && visualRetryIndex == null &&
+                    nowForRetry - visualWaitSince in 0L..18_000L
+                if (active?.deferTabRetry == true) noteFavorites("VISUAL_WAITING")
+                active?.tick(actionFrame, nowForRetry, unlocked) { step, index ->
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
                     val currentRoot = rootInActiveWindow
@@ -348,6 +360,7 @@ class WorkflowService : AccessibilityService() {
                             val freshTree = readTree(currentRoot)
                             if (!freshTree.complete ||
                                 (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) {
+                                noteFavorites("VISUAL_FRAME_CHANGED")
                                 return@tick false
                             }
                             val freshFrame = WorkflowFrame(selected, currentRoot.windowId,
@@ -676,6 +689,7 @@ class WorkflowService : AccessibilityService() {
         resolveFavoritesTab = false
         promptWaitAt = null
         visualTab = null; visualPending = false; visualRequestAt = -10000L; visualRetryAttempts = 0
+        visualWaitAttempt = -1; visualWaitSince = 0L
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
         run?.let {
