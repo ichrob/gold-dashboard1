@@ -54,6 +54,24 @@ function marketProductContext(context,ready,expired,ids,products,now=Date.now())
  });
  return {usable,direction,sourceAt:age===null?null:context.at,items,tradeable:false,automaticOrder:false};
 }
+/** Project already calculated holding values. Never compute new stops, targets or orders. */
+function positionCalculationContext(row,positionSourceAt,now=Date.now()){
+ const empty={available:false,value:null,pnl:null,currency:null,bidAt:null,askAt:null,kind:null};
+ const q=row?.issuerObservation;
+ const positionAge=originalAge(positionSourceAt,now),bidAge=originalAge(q?.bidAt,now),askAge=originalAge(q?.askAt,now);
+ const decimal=v=>typeof v==='string'&&/^-?\d+(?:\.\d+)?$/.test(v)&&v.length<=40&&Number.isFinite(Number(v));
+ if(!validIsin(row?.isin)||row.csvLinkConflict||row.cashEquivalent||
+  !['EUR','CHF'].includes(row.currency)||q?.isin!==row.isin||q?.currency!==row.currency||
+  q.current!==true||q.identityVerified!==true||q.ended!==false||q.code!=='CURRENT'||
+  !['issuer-bid-ask','issuer-chart'].includes(q.kind)||
+  positionAge===null||positionAge>600000||bidAge===null||askAge===null||Math.max(bidAge,askAge)>90000||
+  !decimal(row.units)||Number(row.units)<0||
+  !decimal(row.observedPositionValue)||Number(row.observedPositionValue)<0)return empty;
+ const pnl=decimal(row.observedUnrealizedPnl)&&decimal(row.costBasis)&&Number(row.costBasis)>=0?
+  row.observedUnrealizedPnl:null;
+ return {available:true,value:row.observedPositionValue,pnl,currency:row.currency,
+  bidAt:q.bidAt,askAt:q.askAt,kind:q.kind};
+}
 function currentMarketProductContext(ids,now=Date.now()){
  // Reuse the existing technical context and product snapshot without triggering refresh.
  try{
@@ -322,7 +340,7 @@ function testOverviewLines(value){
  lines.push(value.drillNote,value.releaseNote);
  return lines.filter(x=>typeof x==='string');
 }
-const api={marketProductContext,currentMarketProductContext,testOverviewLines,zurichDay,originalAge,validIsin,visibleChange,uploadedList,compareUploadedList,mergeProductIdentities,knownProductCount,productEvidence,analyzeInputs,operationalSnapshot,validateDraftBackup,serializeDraftBackup,compactProductLabel};
+const api={marketProductContext,currentMarketProductContext,positionCalculationContext,testOverviewLines,zurichDay,originalAge,validIsin,visibleChange,uploadedList,compareUploadedList,mergeProductIdentities,knownProductCount,productEvidence,analyzeInputs,operationalSnapshot,validateDraftBackup,serializeDraftBackup,compactProductLabel};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.BobUnifiedWorkspace=api;
 if(!root.document)return;
