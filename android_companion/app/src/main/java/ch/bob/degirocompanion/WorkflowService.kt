@@ -223,10 +223,18 @@ class WorkflowService : AccessibilityService() {
                 }
                 var visual: VisualTab? = null
                 var visualRetryIndex: Int? = null
-                val retryVisual = repairId != null && resolveFavoritesTab && run?.let {
-                    it.steps.getOrNull(it.index)?.selectsTab == true &&
-                        WorkflowNavigation.canRetryVisually(rawFrame, it.favoritesClickAttempts, visualRetryAttempts)
-                } == true
+                val retryRun = run
+                val visualBlock = if (resolveFavoritesTab && retryRun != null &&
+                    retryRun.steps.getOrNull(retryRun.index)?.selectsTab == true) {
+                    when {
+                        repairId == null || !automatic -> "VISUAL_CONTEXT"
+                        Build.VERSION.SDK_INT < 34 -> "VISUAL_API_UNSUPPORTED"
+                        else -> WorkflowNavigation.visualRetryBlock(rawFrame, frame, retryRun.favoritesClickAttempts, visualRetryAttempts)
+                    }
+                } else "VISUAL_CONTEXT"
+                val retryVisual = visualBlock == null
+                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2)
+                    noteFavorites(visualBlock ?: "VISUAL_READY")
                 val semanticTab = frame.nodes.withIndex().filter { WorkflowNavigation.isTab(it.value.label) && it.value.clickable }.singleOrNull()
                 if (resolveFavoritesTab && automatic && Build.VERSION.SDK_INT >= 34 &&
                     (semanticTab == null && frame.nodes.none { WorkflowNavigation.isTab(it.label) && it.clickable } || retryVisual && semanticTab != null)) {
@@ -246,7 +254,7 @@ class WorkflowService : AccessibilityService() {
                                 visualRetryIndex = semanticTab.index
                             } else {
                                 visualTab = null
-                                testReport?.event("Visueller Alternativweg verworfen · Zielgrenzen stimmen nicht überein")
+                                noteFavorites("VISUAL_GEOMETRY")
                             }
                         } else {
                             visual = match
@@ -258,7 +266,7 @@ class WorkflowService : AccessibilityService() {
                             frame = frame.copy(nodes = nodes + WorkflowNode("Favoriten", "bob:visual-tab", false, true))
                         }
                     } else if (!visualPending && now - visualRequestAt >= 2500L) {
-                        testReport?.event("Bildaufnahme für lokale Texterkennung angefordert")
+                        noteFavorites("VISUAL_CAPTURE_REQUESTED")
                         readVisualTab(root, bounds)
                     }
                 } else visualTab = null
@@ -354,20 +362,31 @@ class WorkflowService : AccessibilityService() {
                             }
                             val freshBounds = android.graphics.Rect().also { currentRoot.getBoundsInScreen(it) }
                             val freshWindow = rootInActiveWindow
-                            if (!WorkflowNavigation.canRetryVisually(freshFrame, active.favoritesClickAttempts, visualRetryAttempts) ||
+                            val freshIndices = freshRefs.withIndex().associate { it.value to it.index }
+                            val freshResolved = WorkflowNavigation.favoritesFrame(freshFrame) { parentIndex ->
+                                val parent = freshRefs[parentIndex]
+                                if (parent.childCount > 4) null else (0 until parent.childCount).map { child ->
+                                    freshIndices[parent.getChild(child)] ?: return@favoritesFrame null
+                                }
+                            }
+                            val freshBlock = WorkflowNavigation.visualRetryBlock(freshFrame, freshResolved,
+                                active.favoritesClickAttempts, visualRetryAttempts)
+                            if (freshBlock != null ||
                                 freshFrame != rawFrame.copy(nodes=rawFrame.nodes.map { it.copy(inputValue=null) }) ||
+                                freshResolved.nodes.getOrNull(index)?.let { !it.clickable || !WorkflowNavigation.isTab(it.label) } != false ||
                                 freshBounds != visualTarget.bounds || freshButton == null ||
                                 !freshButton.contains(visualTarget.x, visualTarget.y) || !freshBounds.contains(freshButton) ||
                                 freshButton.top < freshBounds.top + freshBounds.height() * 2 / 3 ||
                                 freshButton.width() > freshBounds.width() / 2 || freshButton.height() > freshBounds.height() / 3 ||
                                 freshWindow?.windowId != currentRoot.windowId || freshWindow.packageName?.toString() != selected ||
                                 SystemClock.elapsedRealtime() - visualTarget.at !in 0L..2200L) {
-                                testReport?.event("Visueller Alternativweg verworfen · Ansicht geändert")
+                                noteFavorites(freshBlock ?: "VISUAL_FRAME_CHANGED")
                                 return@tick false
                             }
                             visualRetryAttempts++
                             testReport?.event("Visueller Alternativtipp $visualRetryAttempts/3 nach semantischen Klicks")
                         } else testReport?.event("Tipp auf visuell erkanntes Ziel angefordert")
+                        noteFavorites("VISUAL_CLICK_ATTEMPT")
                         visualTab = null
                         val token = generation
                         active.dispatchClick(step) {
@@ -376,10 +395,10 @@ class WorkflowService : AccessibilityService() {
                             dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(),
                                 object : GestureResultCallback() {
                                     override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription) {
-                                        if (generation == token) testReport?.event("Android-Geste abgeschlossen · Zielwechsel noch zu prüfen")
+                                        if (generation == token) noteFavorites("VISUAL_GESTURE_COMPLETED")
                                     }
                                     override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription) {
-                                        if (generation == token) testReport?.event("Android-Geste abgebrochen")
+                                        if (generation == token) noteFavorites("VISUAL_GESTURE_CANCELLED")
                                     }
                                 }, handler)
                         }.also { noteFavorites(if (it) "CLICK_ACCEPTED" else "CLICK_REJECTED") }
@@ -388,7 +407,7 @@ class WorkflowService : AccessibilityService() {
                         false
                     }
                     else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
-                        if (step.selectsTab) testReport?.event("Android-Klick auf Favoriten angefordert")
+                        if (step.selectsTab) noteFavorites("SEMANTIC_CLICK_ATTEMPT")
                         n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     }.also { success ->
                         if (step.selectsTab) noteFavorites(if (success) "CLICK_ACCEPTED" else "CLICK_REJECTED")
@@ -820,7 +839,11 @@ class WorkflowService : AccessibilityService() {
                 val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                 val top = h - crop.height
                 reader.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { resultText ->
-                    if (generation != token || rootInActiveWindow?.windowId != window) return@addOnSuccessListener
+                    if (generation != token) return@addOnSuccessListener
+                    if (rootInActiveWindow?.windowId != window) {
+                        noteFavorites("VISUAL_FRAME_CHANGED")
+                        return@addOnSuccessListener
+                    }
                     val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
                         word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
                     }
