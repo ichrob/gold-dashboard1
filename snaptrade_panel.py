@@ -77,7 +77,16 @@ function mount(){
    usable++;
    for(const row of a.positions){
     if(!validIsin(row.isin)||row.csvLinkConflict){unknown++;continue;}
-    if(matches.has(row.isin))matches.get(row.isin).push('Depot '+(i+1)+' · '+(row.isinSource==='user-confirmed'?'CSV-Zuordnung': 'gemeldete/zugeordnete ISIN')+' · Bestandsquelle '+new Date(t).toLocaleString('de-CH'));
+    if(matches.has(row.isin)){
+     let result='Depot '+(i+1)+' · '+(row.isinSource==='user-confirmed'?'CSV-Zuordnung': 'gemeldete/zugeordnete ISIN')+' · Bestandsquelle '+new Date(t).toLocaleString('de-CH');
+     const calc=window.BobUnifiedWorkspace?.positionCalculationContext?.(row,a.positionsSourceAt);
+     if(calc?.available){
+      result+=' · berechneter Positionswert '+calc.value+' '+calc.currency;
+      result+=' · offener Gewinn/Verlust '+(calc.pnl===null?'nicht berechenbar':calc.pnl+' '+calc.currency+' vor separaten Gebühren');
+      result+=' · '+(calc.kind==='issuer-chart'?'Chartbeobachtung':'Emittentenbeobachtung')+' · Geldzeit '+calc.bidAt+' · Briefzeit '+calc.askAt+' · kein Ausführungskurs';
+     }else result+=' · aktuelle Positionsberechnung nicht bestätigt';
+     matches.get(row.isin).push(result);
+    }
    }
   }
   if(!usable){add('p','Keine hinreichend aktuelle Bestandsquelle verfügbar.');return;}
