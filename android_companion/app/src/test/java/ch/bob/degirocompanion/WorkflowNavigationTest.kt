@@ -40,6 +40,16 @@ class WorkflowNavigationTest {
             assertNull(LocalWorkflow.target(step,resolve(raw.copy(nodes=raw.nodes.dropLast(1)+caption(other)))))
         }
     }
+    @Test fun marketOrderListLinkDoesNotBlockTheFavoritesControl() {
+        val labels = listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen","Portfolio","Orders","Favorites")
+        val overview = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,labels.map { WorkflowNode(it,"",false,true) })
+        assertTrue(LocalWorkflow.protected(overview))
+        assertEquals(labels.lastIndex,LocalWorkflow.target(step,WorkflowNavigation.favoritesFrame(overview)))
+        val orderForm = overview.copy(nodes=overview.nodes+WorkflowNode("Order bestätigen","",false,true))
+        assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(orderForm)))
+        assertTrue(LocalWorkflow.protected(WorkflowNavigation.favoritesFrame(overview.copy(nodes=overview.nodes+
+            WorkflowNode("","pin",true,false,password=true)))))
+    }
     @Test fun selectionNeedsActualStateChangeAndOnlyOneClick() {
         val run = WorkflowRun(frame.app,listOf(step),0)
         var clicks = 0
