@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import paper_simulation as simulation
 import bob_diagnostics
+import paper_profit_summary as profit
 
 
 def at(hour=14, minute=2):
@@ -64,6 +65,26 @@ class NovemberPaperEntryClassificationTests(unittest.TestCase):
                 self.assertEqual(simulation.paper_entry_reason_code(text), expected)
         self.assertEqual(simulation.paper_entry_reason_code(
             'Einstieg wartet: private details / secret'), 'plan-or-timing')
+
+    def test_observed_profile_thresholds_match_latest_and_bucket_codes(self):
+        for threshold in ('1,5', '2,5'):
+            stretch = f'Einstieg wartet: Preis über {threshold} ATR von EMA20 in Trendrichtung entfernt'
+            for minutes in (15, 30):
+                age = f'Einstieg wartet: Bestätigtes Einstiegssignal älter als {minutes} Minuten'
+                for reason, expected in ((stretch, 'ema-stretch'),
+                                         (age, 'signal-age'),
+                                         (stretch + ' · ' + age, 'ema-stretch-and-signal-age')):
+                    with self.subTest(reason=reason):
+                        self.assertEqual(profit.entry_block_code(reason), expected)
+                        self.assertEqual(simulation.paper_entry_reason_code(reason), expected)
+                        self.assertIn(expected, profit.ENTRY_BLOCK_CODES)
+        for threshold in ('0,8', '1,25', '1,4'):
+            reason = f'Einstieg wartet: Aktueller Spot und letzter Kerzenschluss weichen über {threshold} ATR ab'
+            self.assertEqual(profit.entry_block_code(reason), 'spot-close-distance')
+            self.assertEqual(simulation.paper_entry_reason_code(reason), 'spot-close-distance')
+        self.assertIn('spot-close-distance', profit.ENTRY_BLOCK_CODES)
+        self.assertEqual(profit.entry_block_code(reason + ' · Goldkurs nicht aktuell bestätigt'),
+                         'source-not-fresh')
 
     def test_forward_only_bounded_one_bucket_per_november_profile(self):
         messages=[
