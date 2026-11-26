@@ -69,7 +69,8 @@ class Boundary(unittest.TestCase):
         p['workflow'] = dict(valid, favoritesObservations={
             'SEMANTIC_CLICK_ATTEMPT': 2, 'VISUAL_READY': 3,
             'VISUAL_CAPTURE_REQUESTED': 1, 'VISUAL_CLICK_ATTEMPT': 1,
-            'VISUAL_GESTURE_COMPLETED': 1, 'VISUAL_TARGET_AMBIGUOUS': 2})
+            'VISUAL_GESTURE_COMPLETED': 1, 'VISUAL_TARGET_AMBIGUOUS': 2,
+            'VISUAL_INPUT_BLOCK': 1, 'VISUAL_FORM_BLOCK': 1, 'VISUAL_METHOD_PAUSED': 4})
         self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
         for counts in ({'VISUAL_PRIVATE_TEXT': 1}, {'VISUAL_READY': 65536},
                        {'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):

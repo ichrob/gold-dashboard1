@@ -11,6 +11,37 @@ internal object WorkflowNavigation {
     fun marketPage(frame: WorkflowFrame) = frame.contains("Märkte") && frame.contains("News") && frame.contains("Terminkalender") &&
         frame.contains("Indizes") && frame.contains("Mit Namen, ISIN oder Symbol suchen") && !frame.contains("Produkt suchen")
 
+    // This is a read-only classification for the explicitly requested Favorites tab.
+    // It never makes a different button, order, credential or destructive action executable.
+    private val formMarker = Regex("(?iu)order bestätigen|confirm order|orderzusammenfassung|orderdetails|orderübersicht|orderart|ordertyp|limitpreis|stückzahl|anzahl kaufen|order summary")
+    private val identityMarker = Regex("(?iu)passwort|password|passcode|\\bpin\\b|\\btan\\b|anmelden|sign in|log.?in|fingerabdruck|biometric")
+    fun marketVisualBlock(raw: WorkflowFrame): String? {
+        if (raw.app != WorkflowAppRoute.DEGIRO || !marketPage(raw) || !raw.contains("Portfolio"))
+            return "VISUAL_MARKET_MISSING"
+        if (LocalWorkflow.protected(raw)) return "VISUAL_PROTECTED"
+        if (LoginDialogPolicy.modalEvidence(raw.nodes.map { it.label }.toSet()) ||
+            raw.nodes.any { formMarker.containsMatchIn(it.label) || identityMarker.containsMatchIn(it.label) ||
+                VerificationChallenge.detected(it.label) }) return "VISUAL_FORM_BLOCK"
+        // Only the exact empty Markets search prompt is a recognized non-secret editor.
+        // The device service additionally requires it to be unfocused and outside the OCR strip.
+        if (raw.nodes.any { it.editable && (LocalWorkflow.normalize(it.label) != "mit namen, isin oder symbol suchen" ||
+                it.inputValue != "") }) return "VISUAL_INPUT_BLOCK"
+        val recent = raw.contains("Nach Produkttyp durchsuchen") || (raw.contains("Zuletzt") && raw.contains("Alle löschen"))
+        val orderLauncher = raw.nodes.filter { LocalWorkflow.normalize(it.label) in setOf("order platzieren","place order") }
+        for (node in raw.nodes) {
+            if (!LocalWorkflow.privateCaptureLabel(node.label)) continue
+            val label = LocalWorkflow.normalize(node.label)
+            if (label in setOf("order","orders")) continue
+            // Exact ordinary navigation-adjacent controls in the independently identified
+            // Markets landing; never click these, never ignore a form/credential marker.
+            if (recent && !node.editable && label == "alle löschen") continue
+            if (recent && !node.editable && orderLauncher.size == 1 && label in setOf("order platzieren","place order")) continue
+            if (!node.editable && !node.clickable && label in setOf("kaufen","verkaufen","buy","sell")) continue
+            return if (node.clickable) "VISUAL_ACTION_BLOCK" else "VISUAL_LABEL_BLOCK"
+        }
+        return null
+    }
+
     // An accepted accessibility click is not proof of a destination change. Only the
     // explicitly started favorites repair may try a second, visually corroborated route.
     // Use raw observations for all safety checks, and the SAME resolved navigation
@@ -22,10 +53,7 @@ internal object WorkflowNavigation {
         if (attempts < 2) return "VISUAL_TOO_EARLY"
         if (visualAttempts >= 3) return "VISUAL_LIMIT"
         if (LocalWorkflow.protected(raw) || LocalWorkflow.protected(resolved)) return "VISUAL_PROTECTED"
-        if (!marketPage(raw) || !raw.contains("Portfolio")) return "VISUAL_MARKET_MISSING"
-        if (raw.nodes.any { it.password || it.editable ||
-            (it.label.isNotBlank() && LocalWorkflow.privateCaptureLabel(it.label) &&
-                LocalWorkflow.normalize(it.label) !in setOf("order", "orders")) }) return "VISUAL_SENSITIVE"
+        marketVisualBlock(raw)?.let { return it }
         val tabs = resolved.nodes.withIndex().filter { isTab(it.value.label) && it.value.clickable }
         val tab = tabs.singleOrNull() ?: return "VISUAL_TARGET_AMBIGUOUS"
         val original = raw.nodes[tab.index]

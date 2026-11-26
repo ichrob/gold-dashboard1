@@ -38,6 +38,7 @@ internal object PhoneDiagnostics {
     private const val ALIAS="bob_diagnostic_key_v1"
     private const val PERIODIC=8201
     private const val NOW=8202
+    internal const val WORKFLOW_RESULT=8203
     private val lock=Any()
     private fun prefs(c:Context)=c.getSharedPreferences("phone_diagnostics_v1",Context.MODE_PRIVATE)
     fun paired(c:Context)=enabled(c) && prefs(c).getBoolean("paired",false)
@@ -127,14 +128,19 @@ internal object PhoneDiagnostics {
         // Local opt-out takes effect before any further worker may send.
         prefs(c).edit().clear().putString("delivery","Ausgeschaltet").commit()
         val jobs=c.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-        jobs.cancel(PERIODIC);jobs.cancel(NOW)
+        jobs.cancel(PERIODIC);jobs.cancel(NOW);jobs.cancel(WORKFLOW_RESULT)
     }
     fun status(c:Context):String {
         val p=prefs(c)
         if(!enabled(c))return "Automatische Diagnose ausgeschaltet."
         return "Automatische Diagnose: "+p.getString("delivery","Freigabe im Browser ausstehend")+
             "\nVergleichscode: "+p.getString("comparison","")+
-            (p.getString("lastAck",null)?.let { "\nLetzte Serverbestätigung: $it" } ?: "")
+            (p.getString("lastAck",null)?.let { "\nLetzte Serverbestätigung: $it" } ?: "") +
+            (WorkflowHealth.diagnostic(c)?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
+                if(event.optString("at")==p.getString("lastAckWorkflowAt",null))
+                    "\nLetztes Auftragsergebnis: Serverempfang bestätigt"
+                else "\nLetztes Auftragsergebnis: Empfang noch nicht bestätigt"
+            } ?: "")
     }
     /** Local capability evidence only; no PIN or remote trigger. Migrates the completed 10338 test. */
     fun keypadTestVerified(c: Context): Boolean {
@@ -256,7 +262,7 @@ internal object PhoneDiagnostics {
         val current=snapshot(c);check(p.edit().putString("outbox",current).commit());return current
     }
     fun hasPending(c:Context)=prefs(c).contains("outbox")
-    fun queue(c:Context) {
+    fun queue(c:Context, workflowResult:Boolean = false) {
         if(!enabled(c))return
         runCatching {
             check(prefs(c).edit().putString("outbox",snapshot(c)).commit())
@@ -264,9 +270,14 @@ internal object PhoneDiagnostics {
             val component=ComponentName(c,PhoneDiagnosticJob::class.java)
             if(jobs.getPendingJob(PERIODIC)==null) jobs.schedule(JobInfo.Builder(PERIODIC,component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())
-            if(jobs.getPendingJob(NOW)==null) jobs.schedule(JobInfo.Builder(NOW,component)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setMinimumLatency(1000)
-                .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
+            val id=if(workflowResult) WORKFLOW_RESULT else NOW
+            if(jobs.getPendingJob(id)==null) {
+                val builder=JobInfo.Builder(id,component)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                if(workflowResult) builder.setOverrideDeadline(5000) else builder.setMinimumLatency(1000)
+                check(jobs.schedule(builder.build())==JobScheduler.RESULT_SUCCESS)
+            }
         }.onFailure { prefs(c).edit().putString("delivery","Lokale Planung fehlgeschlagen; App erneut öffnen").commit() }
     }
     // Background thread only. No redirects or user supplied URLs; local opt-out never waits for network.
@@ -306,6 +317,12 @@ internal object PhoneDiagnostics {
             if(!enabled(c) || p.getString("secret",null)!=session)return false
             val edit=p.edit().putBoolean("paired",true).putString("delivery","Verbunden · Status bei Bob gespeichert")
                 .putString("lastAck",Instant.now().toString()).putString("lastAckId",sent.getString("reportId"))
+            sent.optJSONObject("workflow")?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
+                val at=event.optString("at")
+                if(at.isNotBlank() && (p.getString("lastAckWorkflowAt",null)?.let { previous ->
+                    runCatching { !Instant.parse(at).isBefore(Instant.parse(previous)) }.getOrDefault(false)
+                } ?: true)) edit.putString("lastAckWorkflowAt",at)
+            }
             if(p.getString("outbox",null)==report)edit.remove("outbox")
             edit.commit();false
         } catch(_:Exception) {

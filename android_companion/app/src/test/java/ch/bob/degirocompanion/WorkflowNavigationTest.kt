@@ -43,12 +43,40 @@ class WorkflowNavigationTest {
         assertEquals("VISUAL_TOO_EARLY", WorkflowNavigation.visualRetryBlock(raw,resolved,1,0))
         assertEquals("VISUAL_LIMIT", WorkflowNavigation.visualRetryBlock(raw,resolved,2,3))
         val withOrder = raw.copy(nodes=raw.nodes+WorkflowNode("Order bestätigen","order",false,true))
-        assertEquals("VISUAL_SENSITIVE", WorkflowNavigation.visualRetryBlock(withOrder,resolve(withOrder),2,0))
+        assertEquals("VISUAL_FORM_BLOCK", WorkflowNavigation.visualRetryBlock(withOrder,resolve(withOrder),2,0))
         val withPassword = raw.copy(nodes=raw.nodes+WorkflowNode("","password",true,false,password=true))
         assertEquals("VISUAL_PROTECTED", WorkflowNavigation.visualRetryBlock(withPassword,resolve(withPassword),2,0))
         val withEditor = raw.copy(nodes=raw.nodes+WorkflowNode("Betrag","editor",true,false))
-        assertEquals("VISUAL_SENSITIVE", WorkflowNavigation.visualRetryBlock(withEditor,resolve(withEditor),2,0))
+        assertEquals("VISUAL_INPUT_BLOCK", WorkflowNavigation.visualRetryBlock(withEditor,resolve(withEditor),2,0))
         assertEquals("VISUAL_CONTEXT", WorkflowNavigation.visualRetryBlock(raw,resolved.copy(window=2),2,0))
+    }
+
+    @Test fun marketContextDistinguishesOrdinaryControlsFromFormsAndUnknownEditors() {
+        val market = WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten","Nach Produkttyp durchsuchen","Zuletzt").map { WorkflowNode(it,"",false,true) })
+        val ordinary = market.copy(nodes=market.nodes+listOf(
+            WorkflowNode("Alle löschen","recent",false,true),
+            WorkflowNode("Order platzieren","launcher",false,true),
+            WorkflowNode("Kaufen","caption",false,false)))
+        assertNull(WorkflowNavigation.visualRetryBlock(ordinary,WorkflowNavigation.favoritesFrame(ordinary),2,0))
+        val search = ordinary.copy(nodes=ordinary.nodes.map {
+            if(it.label=="Mit Namen, ISIN oder Symbol suchen") it.copy(editable=true,inputValue="") else it
+        })
+        assertNull(WorkflowNavigation.marketVisualBlock(search))
+        assertEquals("VISUAL_INPUT_BLOCK",WorkflowNavigation.marketVisualBlock(search.copy(nodes=search.nodes.map {
+            if(it.editable) it.copy(inputValue="entered") else it
+        })))
+        for (label in listOf("Order bestätigen","Limitpreis","Stückzahl","Passwort","Login")) {
+            assertEquals("VISUAL_FORM_BLOCK",WorkflowNavigation.marketVisualBlock(ordinary.copy(nodes=ordinary.nodes+
+                WorkflowNode(label,"",false,true))))
+        }
+        assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.marketVisualBlock(ordinary.copy(nodes=ordinary.nodes+
+            WorkflowNode("Verkaufen","",false,true))))
+        assertEquals("VISUAL_LABEL_BLOCK",WorkflowNavigation.marketVisualBlock(ordinary.copy(nodes=ordinary.nodes+
+            WorkflowNode("Unbekannte Order-Beschreibung","",false,false))))
+        assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.marketVisualBlock(ordinary.copy(nodes=ordinary.nodes+
+            WorkflowNode("Order platzieren","second",false,true))))
     }
 
     @Test fun visualFavoriteRequiresUniqueCaptionInTheBottomNavigationRow() {
