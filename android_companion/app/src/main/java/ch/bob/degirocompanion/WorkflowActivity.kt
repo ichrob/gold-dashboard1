@@ -634,7 +634,7 @@ class WorkflowActivity : Activity() {
         if (report?.readyForFurtherReview == true && assessment.next != WorkflowReviewGoals.Next.WAIT_FOR_READER) {
             dialog.setNeutralButton(if (combined) "Prüfbericht öffnen" else "Mit Depot abgleichen") { _, _ ->
                 val current = MorningReadRun.workflowEvidence(this)
-                if (current == null || !current.readyForFurtherReview || current.source != report.source) {
+                if (MorningReadRun.running || current == null || !current.readyForFurtherReview || current.source != report.source) {
                     status.text = "Produktstand verändert · bitte erneut prüfen"
                 } else {
                     val at = current.source.listAt.toEpochMilli()
