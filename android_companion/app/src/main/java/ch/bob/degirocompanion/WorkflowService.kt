@@ -39,8 +39,11 @@ class WorkflowService : AccessibilityService() {
     private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
     private var learnedRoutes: List<List<WorkflowStep>>? = null
+    private val foregroundWait = WorkflowForegroundWait()
+    private var suppressProgress = false
     private var progressView: android.widget.TextView? = null
     private fun showProgress(text: String) {
+        if (suppressProgress) return
         progressView?.let { if (it.text != text) it.text = text; return }
         val view = android.widget.TextView(this).apply {
             setTextColor(android.graphics.Color.WHITE)
@@ -105,6 +108,30 @@ class WorkflowService : AccessibilityService() {
             if (SystemClock.elapsedRealtime() > until) { finish("Sitzung beendet"); return }
             val unlocked = !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
+            val root = rootInActiveWindow
+            if (automatic && selected == WorkflowAppRoute.DEGIRO && (autoObservation?.seen == true || planning)) {
+                if (root?.packageName?.toString() != selected) {
+                    val observed = root?.packageName?.toString().orEmpty()
+                    if (observed == packageName && progressView != null) {
+                        suppressProgress = true
+                        clearProgress()
+                    }
+                    autoObservation?.interruptStability()
+                    if (foregroundWait.expired(SystemClock.elapsedRealtime())) {
+                        val label = if (observed.isBlank()) null else runCatching {
+                            packageManager.getApplicationLabel(packageManager.getApplicationInfo(observed, 0)).toString()
+                        }.getOrNull()
+                        val source = if (observed.isBlank()) "kein Fensterpaket gemeldet" else
+                            listOfNotNull(label?.takeIf { it.isNotBlank() && it != observed }, observed).joinToString(" · ")
+                        finish("Gestoppt: DEGIRO-Fenster nicht bestätigt. Android meldete zuletzt: $source")
+                        return
+                    }
+                    message = "Fensterwechsel · Bob wartet auf DEGIRO"
+                    handler.postDelayed(this, 250)
+                    return
+                }
+                foregroundWait.reset()
+            }
             autoObservation?.let {
                 it.next(null, SystemClock.elapsedRealtime(), unlocked)
                 if (it.reason.isNotEmpty()) { finish("Gestoppt: " + it.reason); return }
@@ -114,7 +141,6 @@ class WorkflowService : AccessibilityService() {
             }
             run?.tick(null, SystemClock.elapsedRealtime(), unlocked) { _, _ -> false }
             run?.let { if (it.finished) { finish(it.status); return } }
-            val root = rootInActiveWindow
             if (root != null && root.packageName?.toString() != selected) {
                 if (demonstration != null && demonstrationSeen) { finish("Vormachen beendet: andere App geöffnet"); return }
                 if (automatic && (autoObservation?.seen == true || planning)) { finish("Gestoppt: andere App im Vordergrund"); return }
@@ -415,6 +441,7 @@ class WorkflowService : AccessibilityService() {
         }
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
         learnedRoutes = null; clearProgress()
+        foregroundWait.reset(); suppressProgress = false
         repairId = null
         replaySteps = null; automatic = false; planning = false; autoCloud = false; autoObservation = null; proposalContext = null
         symbolPending = false; symbolMatch = null; symbolBounds = emptyList(); symbolIssuedStep = -1

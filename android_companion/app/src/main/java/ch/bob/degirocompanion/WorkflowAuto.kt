@@ -65,6 +65,7 @@ internal class WorkflowAutoObservation(val app: String, val started: Long, priva
     var reason = ""; private set
     private var previous: WorkflowFrame? = null
     private var since = started
+    fun interruptStability() { previous = null }
     fun stop(why: String) { done = true; reason = why }
     fun next(frame: WorkflowFrame?, now: Long, unlocked: Boolean): WorkflowFrame? {
         if (done) return null
@@ -89,4 +90,14 @@ internal class WorkflowAutoObservation(val app: String, val started: Long, priva
         done = true
         return frame
     }
+}
+
+/** Pause on a transient Android window without reading its contents or dispatching an action. */
+internal class WorkflowForegroundWait {
+    private var since: Long? = null
+    fun expired(now: Long): Boolean {
+        val start = since ?: now.also { since = it }
+        return now - start >= 2500L
+    }
+    fun reset() { since = null }
 }
