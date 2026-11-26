@@ -464,6 +464,12 @@ def project(storage):
         drive_quota_available=result["archive"]["driveQuotaAvailableAtArchive"],
         now=storage.get("observedAt"),
     )
+    outlook = worker.get("driveForecast")
+    if isinstance(outlook, dict):
+        result["earlyWarning"]["driveForecastState"] = _choice(outlook.get("state"), frozenset((
+            "unavailable", "insufficient", "stale", "below-upload-headroom",
+            "no-net-growth", "reserve-approaching", "observed")), "unavailable")
+        result["earlyWarning"]["driveDaysToGuard"] = _number(outlook.get("daysToGuard"), integer=True)
     preview = storage.get("decisionProductsPreview")
     preview = preview if isinstance(preview, dict) else {}
     result["referencePreview"] = {

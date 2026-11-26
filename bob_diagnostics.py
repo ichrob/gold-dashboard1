@@ -2160,6 +2160,10 @@ def summary(areas):
     brief = areas.get('storageBrief') if isinstance(areas, dict) else None
     early = brief.get('earlyWarning') if isinstance(brief, dict) else None
     if isinstance(early, dict) and early.get('readOnly') is True:
+        drive_state = early.get('driveForecastState')
+        if drive_state in ('below-upload-headroom', 'reserve-approaching', 'stale', 'unavailable'):
+            findings.insert(0, {'area': 'storageBrief.earlyWarning', 'state': drive_state,
+                                'severity': 'warning', 'meaning': 'drive-archive-capacity'})
         level = early.get('severity')
         growth = early.get('logicalGrowthState')
         if level in ('caution', 'action', 'high', 'emergency'):

@@ -50,6 +50,51 @@ def page(handler, body, *, referrer_policy="no-referrer"):
     handler.wfile.write(data)
 
 
+def capacity_page(status):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    def size(value):
+        return f'{value / 10**9:.3f} GB' if type(value) is int and value >= 0 else 'unbekannt'
+
+    def clock(value):
+        try:
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is not None:
+                return stamp.astimezone(ZoneInfo('Europe/Zurich')).strftime('%d.%m.%Y %H:%M')
+        except (TypeError, ValueError):
+            pass
+        return 'unbekannt'
+
+    forecast = status.get('forecast') or {}
+    states = {'observed': 'Messreihe vorhanden', 'insufficient': 'Messreihe zu kurz',
+              'stale': 'Letzte Messung veraltet', 'no-net-growth': 'Kein Nettoverbrauch im Messfenster',
+              'reserve-approaching': 'Warnung · Reserve innerhalb von sieben Tagen',
+              'below-upload-headroom': 'Warnung · Platz für nächsten maximalen Upload fehlt'}
+    trend = states.get(forecast.get('state'), 'Messung fehlt')
+    days = forecast.get('daysToGuard')
+    if type(days) is int:
+        trend += f' · rund {days} Tage ab letztem Beleg bis zur Uploadgrenze'
+    count = status.get('driveRequests')
+    rows = [
+        ('Drive frei vor dem letzten belegten Upload', size(forecast.get('availableBytes'))),
+        ('Zeit des zugehörigen Belegs (Zürich)', clock(forecast.get('receiptAt'))),
+        ('Entwicklung des Drive-Kontos', trend),
+        ('Render-Volume belegt / gebucht', size(status.get('renderUsed')) + ' / ' + size(status.get('renderLimit'))),
+        ('Aiven-Datenbank · logische Größe', size(status.get('aivenDatabase'))),
+        ('Drive-HTTP-Aufrufe im letzten erfolgreichen Archivlauf', str(count) if type(count) is int else 'unbekannt'),
+        ('Projektweiter API-Verbrauch und Tarif', 'Nachweis aus Google Cloud erforderlich'),
+        ('Zusatzkosten der Archivierung', 'Ziel 0 CHF · tatsächlicher Rechnungsbetrag ungeprüft'),
+        ('Künftige Workspace-API-Kosten', 'Standardstufe kostenlos innerhalb der Kontingente'),
+        ('Letzter Archivversuch', {'verified': 'Erfolgreich', 'failed': 'Fehlgeschlagen',
+             'running': 'Läuft', 'verified-existing-upload': 'Vorhandener Upload geprüft'}.get(status.get('attempt'), 'Unbekannt')),
+        ('Letzte verifizierte Sicherung (Zürich)', clock(status.get('verifiedAt'))),
+        ('Letzte zugehörige Wiederherstellung (Zürich)', clock(status.get('restoreAt')))]
+    return '<h2>Archiv und Speicher</h2><dl>' + ''.join(
+        '<dt>'+html.escape(label)+'</dt><dd>'+html.escape(value)+'</dd>' for label, value in rows
+    ) + '</dl><p><a href="/archive/connect">Zur Archivverbindung</a></p>'
+
+
 def route(handler, user, password):
     path = urlparse(handler.path).path
     if path != PATH and not path.startswith(PATH+'/'):
@@ -80,9 +125,11 @@ def route(handler, user, password):
             handler.send_header('X-Content-Type-Options','nosniff')
             handler.send_header('Content-Length',str(len(data)))
             handler.end_headers(); handler.wfile.write(data)
+        elif handler.command == 'GET' and path == PATH+'/storage':
+            page(handler, capacity_page(rpc('storage', handler.headers)))
         elif handler.command == 'GET' and path == PATH:
             status=rpc('status',handler.headers)
-            body='<p>Die Archivierung bleibt ausgeschaltet. Originaldaten werden nicht gelöscht.</p>'
+            body='<p><a href="/archive/connect/storage">Archivstatus, Speicher und Kosten</a></p>'
             if status.get('connected'):
                 body+='<p>Google-Freigabe gespeichert. Der aktuelle Archiv-Zugriff wird getrennt geprüft.</p>'
                 if status.get('configured'):
