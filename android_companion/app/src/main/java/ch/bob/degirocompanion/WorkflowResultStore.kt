@@ -22,6 +22,8 @@ internal object WorkflowResultStore {
         edit.commit()
     }
     private fun read(c: Context, key: String): JSONObject? { return runCatching { JSONObject(prefs(c).getString(key,null) ?: return null) }.getOrNull() }
+    /** Do not silently fall back to an older success when the most recent run failed. */
+    fun latest(c: Context): JSONObject? = read(c, "last")
     fun previous(c: Context, app: String): List<WorkflowStep>? {
         val result = read(c,"verified") ?: return null
         return if (result.optString("app") == app && result.optBoolean("success")) LocalWorkflow.parse(result.optString("commands"), WorkflowOwnerSettings.load(c).maxSteps) else null
