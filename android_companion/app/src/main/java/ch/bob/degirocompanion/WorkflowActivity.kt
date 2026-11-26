@@ -622,8 +622,26 @@ class WorkflowActivity : Activity() {
         val report = MorningReadRun.workflowEvidence(this)
         val message = report?.let(WorkflowProductEvidence::text)
             ?: "Kein auswertbarer lokaler Leselauf vorhanden. Zuerst Produkte einlesen oder den vorhandenen Lauf prüfen."
-        AlertDialog.Builder(this).setTitle("Produktleser → Datenprüfung → Ergebnis")
-            .setMessage(message).setPositiveButton("Schließen", null).show()
+        val dialog = AlertDialog.Builder(this).setTitle("Produktleser → Datenprüfung → Ergebnis")
+            .setMessage(message).setPositiveButton("Schließen", null)
+        if (report?.readyForFurtherReview == true) {
+            dialog.setNeutralButton("Mit Depot abgleichen") { _, _ ->
+                val current = MorningReadRun.workflowEvidence(this)
+                if (current == null || !current.readyForFurtherReview || current.source != report.source) {
+                    status.text = "Produktstand verändert · bitte erneut prüfen"
+                } else {
+                    val at = current.source.listAt.toEpochMilli()
+                    val ids = current.source.ids.joinToString(",")
+                    val uri = Uri.parse("https://bob-private-scanner.onrender.com/#bob-product-depot=$at:$ids")
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        status.text = "Kein Browser für den Depotabgleich verfügbar"
+                    }
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun openPortfolio() {
