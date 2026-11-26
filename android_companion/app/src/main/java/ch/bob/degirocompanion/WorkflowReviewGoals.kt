@@ -83,6 +83,28 @@ internal object WorkflowReviewGoals {
             ReturnAction.OPEN_REPORT else ReturnAction.SHOW_PROGRESS
     }
 
+    /** Only changed, fully acknowledged evidence may complete a reader round-trip
+     * automatically. An old successful checkpoint never counts as a new result. */
+    data class EvidenceVersion(val batch: String, val revision: Int, val acknowledged: Boolean)
+    fun version(report: WorkflowProductEvidence.Report?): EvidenceVersion? = report?.source?.let {
+        EvidenceVersion(it.batch, it.revision, it.acknowledged)
+    }
+    data class AutoReturn(val started: Long, val baseline: EvidenceVersion?)
+    enum class AutoAction { WAIT, RETURN, EXPIRED }
+    fun automaticReturn(ticket: AutoReturn?, now: Long, report: WorkflowProductEvidence.Report?,
+                        readerRunning: Boolean, foregroundUnlocked: Boolean): AutoAction {
+        if (ticket == null || now < ticket.started || now - ticket.started > 20 * 60 * 1000L)
+            return AutoAction.EXPIRED
+        if (!foregroundUnlocked || readerRunning || report?.readyForFurtherReview != true)
+            return AutoAction.WAIT
+        val current = version(report) ?: return AutoAction.WAIT
+        val previous = ticket.baseline
+        val changed = previous == null || current.batch != previous.batch ||
+            current.revision > previous.revision ||
+            (current.revision == previous.revision && !previous.acknowledged && current.acknowledged)
+        return if (changed) AutoAction.RETURN else AutoAction.WAIT
+    }
+
     fun describe(assessment: Assessment): String = buildString {
         for ((index, stage) in assessment.stages.withIndex()) {
             if (index > 0) append('\n')
