@@ -90,6 +90,32 @@ class WorkflowReviewGoalsTest {
         assertEquals(WorkflowReviewGoals.ReturnAction.CANCEL, WorkflowReviewGoals.returned(ticket, true, 1000L + 20 * 60 * 1000L + 1L, report, false))
     }
 
+    @Test fun automaticReturnRequiresChangedCompleteEvidenceAndUnlockedForeground() {
+        val source = source()
+        val now = source.listAt.plusSeconds(60)
+        val report = WorkflowProductEvidence.audit(source, now)!!
+        val old = WorkflowReviewGoals.version(report)
+        val ticket = WorkflowReviewGoals.AutoReturn(1000L, old)
+        val updated = WorkflowProductEvidence.audit(source.copy(revision = 2), now)!!
+        val newBatch = WorkflowProductEvidence.audit(source.copy(batch = "b".repeat(32)), now)!!
+        assertEquals(WorkflowReviewGoals.AutoAction.WAIT, WorkflowReviewGoals.automaticReturn(ticket, 2000L, report, false, true))
+        assertEquals(WorkflowReviewGoals.AutoAction.RETURN, WorkflowReviewGoals.automaticReturn(ticket, 2000L, updated, false, true))
+        assertEquals(WorkflowReviewGoals.AutoAction.RETURN, WorkflowReviewGoals.automaticReturn(ticket, 2000L, newBatch, false, true))
+        assertEquals(WorkflowReviewGoals.AutoAction.WAIT, WorkflowReviewGoals.automaticReturn(ticket, 2000L, updated, true, true))
+        assertEquals(WorkflowReviewGoals.AutoAction.WAIT, WorkflowReviewGoals.automaticReturn(ticket, 2000L, updated, false, false))
+        assertEquals(WorkflowReviewGoals.AutoAction.EXPIRED, WorkflowReviewGoals.automaticReturn(null, 2000L, updated, false, true))
+        assertEquals(WorkflowReviewGoals.AutoAction.EXPIRED, WorkflowReviewGoals.automaticReturn(ticket, 999L, updated, false, true))
+        assertEquals(WorkflowReviewGoals.AutoAction.EXPIRED, WorkflowReviewGoals.automaticReturn(ticket, 1000L + 20 * 60 * 1000L + 1, updated, false, true))
+        val notAck = WorkflowProductEvidence.audit(source.copy(acknowledged = false), now)!!
+        val waiting = WorkflowReviewGoals.AutoReturn(1000L, WorkflowReviewGoals.version(notAck))
+        assertEquals(WorkflowReviewGoals.AutoAction.WAIT, WorkflowReviewGoals.automaticReturn(waiting, 2000L, notAck, false, true))
+        assertEquals(WorkflowReviewGoals.AutoAction.RETURN, WorkflowReviewGoals.automaticReturn(waiting, 2000L, report, false, true))
+        val incomplete = WorkflowProductEvidence.audit(source.copy(revision = 3, rows = emptyList()), now)!!
+        assertEquals(WorkflowReviewGoals.AutoAction.WAIT, WorkflowReviewGoals.automaticReturn(ticket, 2000L, incomplete, false, true))
+        val newer = WorkflowReviewGoals.AutoReturn(1000L, WorkflowReviewGoals.version(updated))
+        assertEquals(WorkflowReviewGoals.AutoAction.WAIT, WorkflowReviewGoals.automaticReturn(newer, 2000L, report, false, true))
+    }
+
     @Test fun unsupportedOrMutatingGoalsAreNeverSilentlyInterpreted() {
         for (request in listOf("Kaufe Goldprodukte", "Vergleiche Produkte mit Depot und kaufe",
             "Prüfe Goldprodukte, Depot und verkaufe", "Vergleiche Produkte mit Depot\nBestätige",
