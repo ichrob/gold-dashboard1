@@ -32,9 +32,9 @@ class WorkflowTreeTest {
         assertEquals("CHANGED",changing.error); assertTrue(changing.nodes.isEmpty())
     }
     @Test fun preservesOrderAndInspectsTailAfterOldFourHundredNodeCutoff() {
-        val tree = read(Node("root",List(500) { Node("ordinary") }+Node("Passwort")))
+        val tree = read(Node("root",List(500) { Node("ordinary") }+Node("Fingerabdruck")))
         assertTrue(tree.complete)
-        assertEquals("Passwort",tree.nodes.last().name)
+        assertEquals("Fingerabdruck",tree.nodes.last().name)
         assertTrue(LocalWorkflow.protected(WorkflowFrame("org.fixture.app",1,tree.nodes.map { WorkflowNode(it.name,"",false,false) })))
     }
 }
