@@ -152,6 +152,31 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun nativeIntegrationDraftIsLocalIdempotentAndDetectsChangedSource() {
+        val drafts = context.getSharedPreferences("workflow_integration_drafts_v1", 0)
+        val commands = "Warte auf \"Suche\""
+        val source = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", commands).put("verifiedAt", 1234L)
+        val stage = WorkflowRoutines.Stage("Quelle", WorkflowCenterPolicy.fingerprint(app, commands))
+        try {
+            drafts.edit().clear().commit()
+            assertFalse(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            assertTrue(WorkflowLibrary.save(context, "Quelle", source))
+            assertFalse(WorkflowIntegrationDrafts.save(context, "unknown.target", stage, false))
+            assertTrue(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            assertTrue(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            val draft = WorkflowIntegrationDrafts.all(context).single()
+            assertEquals("server.research", draft.target.id)
+            assertTrue(WorkflowIntegrationDrafts.sourceAvailable(context, draft))
+            assertTrue(WorkflowLibrary.save(context, "Quelle", org.json.JSONObject(source.toString()).put("verifiedAt", 0)))
+            assertFalse(WorkflowIntegrationDrafts.sourceAvailable(context, draft))
+            assertTrue(WorkflowIntegrationDrafts.remove(context, draft.id))
+            assertTrue(WorkflowIntegrationDrafts.all(context).isEmpty())
+            assertTrue(context.getSharedPreferences("local_workflows_v1", 0).contains("Quelle"))
+            assertNull(WorkflowService.run)
+        } finally { drafts.edit().clear().commit() }
+    }
+
     @Test fun combinedIntegrationPersistsBothRecordsAndRejectsStaleOrDuplicateSource() {
         val store = context.getSharedPreferences("local_workflows_v1", 0)
         val results = context.getSharedPreferences("workflow_result_v1", 0)
