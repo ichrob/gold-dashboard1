@@ -205,6 +205,22 @@ def level_text(trade, gold):
     return f"{gold:.2f} USD/oz (Goldreferenz; Produktdaten fehlen)"
 
 
+def product_profit_gap(model, gold, stop_gold):
+    """Read-only gross comparison; not an executable quote or stop recommendation."""
+    if not model or model.get('fxDelayed') is not False:
+        return None
+    current, stop = product_price(model, gold), product_price(model, stop_gold)
+    entry, quantity = model.get('entry'), model.get('quantity')
+    if not all(positive(v) for v in (current, stop, entry, quantity)):
+        return None
+    if stop >= current:
+        return None
+    return dict(current=current, stop=stop, entry=entry,
+                grossNow=(current-entry)*quantity,
+                grossAtStop=(stop-entry)*quantity,
+                unprotected=current>entry and stop<=entry)
+
+
 def config(value):
     value = value if isinstance(value, dict) else {}
     tf = value.get('timeframe', '15m')
@@ -788,6 +804,23 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
             old.update(target=candidate,targetSent=False,targetBarAt=bar)
             add('target-extension','TRADE-PLAN · Ziel erreicht – neues Ziel',
                 f"{t['dir']} · Bisheriges Ziel erreicht. Neues Ziel {level_text(t,candidate)}; Stop {level_text(t,old['stop'])}. {('Haupttrend-Fortsetzung durch geschlossene Kerze bestätigt' if trend_intact else 'Richtung, MTF und Momentum weiter bestätigt')}. Vorschlag bei DEGIRO selbst übernehmen. {target_plan.get('warning','')}")
+    # The initial Gold-R threshold is not a product-profit threshold.
+    # Evaluate after the existing stop update, so we never warn about a stop
+    # which this same cycle has already protected. No live stop mutation here.
+    if model and fx_at is not None and positive(market_at) and 0 <= now-market_at <= 60000:
+        gap = product_profit_gap(model,p,old['stop'])
+        if gap is not None:
+            if gap['unprotected'] and not old.get('productProfitGapWarned'):
+                c = model['currency']
+                add('product-profit-gap', 'TRADE-WARNUNG · Modellgewinn ungeschützt',
+                    f"Modellkurs {gap['current']:.4f} {c}, Stop {gap['stop']:.4f} {c}; "
+                    f"Brutto aktuell {gap['grossNow']:+.2f} {c}, am Modellstop {gap['grossAtStop']:+.2f} {c}. "
+                    f"Brutto-Einstand {gap['entry']:.4f} {c} je Stück, ohne Kosten. "
+                    "Tatsächlichen Geldkurs und vorhandenen Verkaufsstopp selbst prüfen. "
+                    "Kein bestätigter Netto-Gewinnschutz oder neuer Ordervorschlag.")
+                old['productProfitGapWarned'] = True
+            elif not gap['unprotected']:
+                old.pop('productProfitGapWarned',None)
     estimated_now=product_price(t.get('product'),p)
     product_in_profit=not t.get('product') or (estimated_now is not None and estimated_now>t['product']['entry'])
     weak = not trend_intact and (main_trend.get('phase') == 'WEAKENING' or mtf != t['dir'] or (market.get('score',50)<65 if long else market.get('score',50)>35))
@@ -826,12 +859,12 @@ def notification_batches(events):
 def compose_events(events):
     """Urgent action first; advisory plans never compete with an exit warning."""
     priority = {'ko-hit': 0, 'stop-hit': 1, 'personal-risk': 2, 'reversal': 3,
-                'risk-exit': 3, 'data-unavailable': 4, 'stop-near': 5, 'target-extension': 6, 'target': 7,
+                'risk-exit': 3, 'data-unavailable': 4, 'stop-near': 5, 'product-profit-gap': 5, 'target-extension': 6, 'target': 7,
                 'signal-change': 7, 'market-scenario': 7}
     ordered = sorted(events, key=lambda e: priority.get(e['data']['eventKind'], 8))
     message = copy.deepcopy(ordered[0])
     urgent = ordered[0]['data']['eventKind'] in ('ko-hit', 'stop-hit', 'reversal', 'risk-exit')
-    advisory = {'target', 'target-extension', 'trailing-stop', 'profit-protection', 'profit-weak', 'signal-change', 'market-scenario', 'initial-stop', 'risk-warning', 'risk-confirmed'}
+    advisory = {'target', 'target-extension', 'trailing-stop', 'profit-protection', 'profit-weak', 'product-profit-gap', 'signal-change', 'market-scenario', 'initial-stop', 'risk-warning', 'risk-confirmed'}
     visible = [e for e in ordered if not urgent or e['data']['eventKind'] not in advisory]
     message['body'] = ' | '.join(e['body'] for e in visible)
     message['data']['events'] = [e['data']['eventKind'] for e in ordered]
