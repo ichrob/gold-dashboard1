@@ -1478,21 +1478,22 @@ class WorkflowActivity : Activity() {
             "\nFavoriten: ${it.optString("firstReason")} (Version $first) → $result · ${it.optString("lastReason")} (Version ${it.optInt("lastVersion")})"
         }.orEmpty()
         val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
+        val shortReport = "BOB · TECHNISCHER KURZBERICHT\nApp-Version beim Abruf: ${runCatching { packageManager.getPackageInfo(packageName, 0).versionCode.toString() }.getOrDefault("unbekannt")}\n$overview"
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)
-                .setNeutralButton("Testberichte") { _, _ -> showTestReportMenu() }
-                .setPositiveButton("Einlesebericht") { _, _ -> ReaderReportCopy.show(this) }
+                .setNeutralButton("Weitere Berichte") { _, _ -> showTechnicalReportChoices() }
+                .setPositiveButton("Kurzbericht kopieren") { _, _ -> copyWorkflowReport(shortReport) }
                 .setNegativeButton("Zurück",null).show(); return
         }
         val dialog = AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
-            .setItems((listOf(overview, "Aktueller Einlesebericht · kopieren", "Testberichte öffnen") + failures.map {
+            .setItems((listOf(overview, "Technischen Kurzbericht · kopieren", "Aktueller Einlesebericht · kopieren", "Testberichte öffnen") + failures.map {
                 WorkflowErrorTime.entry(it.optLong("at"), appName(it.optString("app")),
                     WorkflowFailure.code(it.optString("reason")), it.optInt("version"))
             }).toTypedArray()) { _, i ->
-                if (i == 0) return@setItems
-                if (i == 1) { ReaderReportCopy.show(this); return@setItems }
-                if (i == 2) { showTestReportMenu(); return@setItems }
-                val e = failures[i-3]
+                if (i == 0 || i == 1) { copyWorkflowReport(shortReport); return@setItems }
+                if (i == 2) { ReaderReportCopy.show(this); return@setItems }
+                if (i == 3) { showTestReportMenu(); return@setItems }
+                val e = failures[i-4]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
                     .setMessage(WorkflowErrorTime.entry(e.optLong("at"), appName(e.optString("app")),
                         WorkflowFailure.code(e.optString("reason")), e.optInt("version")) +
@@ -1524,6 +1525,13 @@ class WorkflowActivity : Activity() {
                 .setPositiveButton("Schließen",null).show()
         }
         dialog.show()
+    }
+
+    private fun showTechnicalReportChoices() {
+        AlertDialog.Builder(this).setTitle("Weitere Berichte")
+            .setItems(arrayOf("Einlesebericht", "Testberichte")) { _, i ->
+                if (i == 0) ReaderReportCopy.show(this) else showTestReportMenu()
+            }.setNegativeButton("Zurück", null).show()
     }
 
     private fun chooseSaved(delete: Boolean) {
