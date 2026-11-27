@@ -470,6 +470,7 @@ class WorkflowActivity : Activity() {
             updateRoutineResult()
             if (reviewReturned) resumeReview() else showRecordedDemonstration(false)
             showScreenshotResultIfReady()
+            showStopLossReturnReport()
             for (delay in listOf(500L,1500L,3000L)) history.postDelayed({
                 if (!isDestroyed && hasWindowFocus()) showScreenshotResultIfReady()
             },delay)
@@ -756,6 +757,12 @@ class WorkflowActivity : Activity() {
                 else showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
             }.setNegativeButton("Zurück", null).show()
     }
+    private var stopLossReturnPending = false
+    private fun showStopLossReturnReport() {
+        if (!stopLossReturnPending) return
+        stopLossReturnPending = false
+        showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
+    }
     private fun showStopLossPortfolioTest() {
         AlertDialog.Builder(this).setTitle(StopLossProductTest.TITLE)
             .setMessage("Bob prüft die vorhandene DEGIRO-Ansicht, sucht eine eindeutig belegte offene Position im Portfolio und versucht, die Produktdetails zu öffnen. Erfolg erst bei passender ISIN. Keine Order.")
@@ -779,7 +786,9 @@ class WorkflowActivity : Activity() {
             showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
             return
         }
+        stopLossReturnPending = true
         runCatching { startActivity(intent!!) }.onFailure {
+            stopLossReturnPending = false
             WorkflowService.stop()
             StopLossPortfolioReport.save(this, started, "APP_OPEN_FAILED", 0, 0)
             showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
