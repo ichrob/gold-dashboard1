@@ -383,7 +383,7 @@ function mount(){
    for(const item of account.positions){
     const card=document.createElement('section');card.style.cssText='border-top:1px solid #ddd;padding:8px 0';
     line(card,'',(item.name||item.symbol||'Unbenannte Position')+' · Menge '+(item.units??'unbekannt')+' · '+(item.isin?(item.isinSource==='user-confirmed'?'ISIN aus bestätigter CSV-Zuordnung: ':['figi-verified','provider-wkn'].includes(item.isinSource)?'ISIN automatisch zugeordnet: ':'ISIN: ')+item.isin:'ISIN nicht nachgewiesen'));
-    line(card,'Bewertungskurs vom Anbieter: ',amount(item.valuationPrice,item.currency));
+    line(card,'Depot-Bewertungskurs (keine bestätigte Kurszeit): ',amount(item.valuationPrice,item.currency));
     line(card,'Einstand je Stück: ',amount(item.costBasis,item.currency));
     line(card,item.valuationBasis==='csv-calculated-unit-quotation'?'Positionswert · CSV-Rechenwert: ':'Positionswert: ',amount(item.marketValue,item.currency));
     const pnl=line(card,item.valuationBasis==='csv-calculated-unit-quotation'?'Gewinn/Verlust · CSV-Rechenwert: ':'Offener Gewinn/Verlust: ',item.unrealizedPnl===null||item.unrealizedPnl===undefined?'nicht berechenbar':amount(item.unrealizedPnl,item.currency)+(item.unrealizedPercent!==null?' ('+Number(item.unrealizedPercent).toFixed(2)+' %)':'')+' · vor separaten Gebühren');
@@ -395,6 +395,9 @@ function mount(){
     const quote=item.issuerQuote;
     if(quote){line(card,'Produktquelle Geld/Brief: ',amount(quote.bid,quote.currency)+' / '+amount(quote.ask,quote.currency));line(card,'Originalzeiten: ',stamp(quote.bidAt)+' / '+stamp(quote.askAt)+' · '+quote.source);}
     else if(!item.issuerObservation)line(card,'Produktkursüberwachung: ',item.isin?'Noch kein passender aktueller Originalkurs bestätigt.':'Eindeutige ISIN fehlt.');
+    const comparison=item.valuationComparison;
+    if(comparison?.state==='OUTSIDE_OBSERVED_SPREAD')line(card,'Kursabweichung: ','Depotbewertung außerhalb des beobachteten Geld-/Briefbereichs. Kurszeiten nicht vergleichbar; kein bestätigter Preisfehler.');
+    else if(comparison?.state==='WITHIN_OBSERVED_SPREAD')line(card,'Kursvergleich: ','Depotbewertung im beobachteten Bereich; mangels originaler Depot-Kurszeit nicht verifiziert.');
     const observation=item.issuerObservation;
     if(observation){
      const states={CURRENT:'aktuelles Kurspaar beobachtet',ONE_SIDED:'nur eine Kursseite aktuell',STALE_OR_UNDATED:'keine aktuellen datierten Kurse',ENDED:'Emittent meldet Produktende',SOURCE_UNAVAILABLE:'Quelle momentan nicht lesbar',UNSUPPORTED:'noch kein passender Depot-Kursleser'};
@@ -403,7 +406,7 @@ function mount(){
      if(observation.bid!==null&&observation.bid!==undefined)line(card,'Beobachtet Geld: ',amount(observation.bid,observation.currency)+' · '+stamp(observation.bidAt)+(observation.bidFresh?'':' · nicht aktuell bestätigt'));
      if(observation.ask!==null&&observation.ask!==undefined)line(card,'Beobachtet Brief: ',amount(observation.ask,observation.currency)+' · '+stamp(observation.askAt)+(observation.askFresh?'':' · nicht aktuell bestätigt'));
      line(card,'Zuletzt geprüft: ',stamp(observation.observedAt));
-     if(item.observedPositionValue!==null&&item.observedPositionValue!==undefined){line(card,'Wert aus beobachtetem Geldkurs · berechnet: ',amount(item.observedPositionValue,item.currency)+' · Menge aus letztem Depotabruf');line(card,'Gewinn/Verlust dazu · berechnet: ',amount(item.observedUnrealizedPnl,item.currency)+' · vor separaten Gebühren');}
+     if(item.observedPositionValue!==null&&item.observedPositionValue!==undefined){line(card,'Wert aus beobachtetem Geldkurs · berechnet: ',amount(item.observedPositionValue,item.currency)+' · Menge aus zeitlich geprüftem Depotabruf');line(card,'Gewinn/Verlust dazu · berechnet: ',amount(item.observedUnrealizedPnl,item.currency)+' · vor separaten Gebühren');}
     }
     box.append(card);
    }
