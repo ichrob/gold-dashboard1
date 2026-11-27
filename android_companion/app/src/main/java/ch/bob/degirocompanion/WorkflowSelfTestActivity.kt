@@ -17,6 +17,8 @@ class WorkflowSelfTestActivity : Activity() {
     private lateinit var surface: LinearLayout
     private lateinit var status: TextView
     private var started = false
+    private var dialogConfirmed = false
+    private val runId = java.util.UUID.randomUUID().toString()
     private var phase = 0
     private var deadline = 0L
     private val marker = "Bob Test " + java.util.UUID.randomUUID().toString().filter { it.isDigit() }.take(6).padEnd(6,'7')
@@ -28,6 +30,7 @@ class WorkflowSelfTestActivity : Activity() {
                 val run = WorkflowService.run
                 if (run?.finished == true) {
                     if (!WorkflowAiPolicy.verified(run)) { complete(false,WorkflowService.message); return }
+                    if (!dialogConfirmed) { complete(false,"Übungsdialog nicht unabhängig bestätigt"); return }
                     // The actual edit field was verified by the service; now test OCR separately.
                     phase = 1
                     surface.removeAllViews()
@@ -66,6 +69,8 @@ class WorkflowSelfTestActivity : Activity() {
                             status.text = "Übungseingabe stimmt nicht"
                             return@setOnClickListener
                         }
+                        if (dialogConfirmed) return@setOnClickListener
+                        dialogConfirmed = true
                         isEnabled = false
                         surface.removeView(this)
                         status.text = WorkflowCenterPolicy.LOCAL_CONFIRM_RESULT
@@ -86,6 +91,11 @@ class WorkflowSelfTestActivity : Activity() {
         super.onResume(); active=true
         if (!started) {
             started=true; deadline=SystemClock.elapsedRealtime()+45_000
+            // Replace any old success before starting a new observation.
+            getSharedPreferences("workflow_selftest",0).edit()
+                .putString("runId",runId).putString("state","RUNNING")
+                .putBoolean("success",false).remove("at")
+                .putString("detail","Lokaler Selbsttest läuft").apply()
             if (WorkflowService.instance?.beginSelfTest(false) != true) {
                 complete(false,"Bitte zuerst die Auftrags-Bedienungshilfe einschalten."); return
             }
@@ -99,6 +109,7 @@ class WorkflowSelfTestActivity : Activity() {
             confirmed.coerceIn(0,4),4,if(success) "NONE" else WorkflowFailure.code(detail))
         status.text=detail
         getSharedPreferences("workflow_selftest",0).edit()
+            .putString("runId",runId).putString("state",if(success) "SUCCEEDED" else "FAILED")
             .putBoolean("success",success).putString("at",java.time.Instant.now().toString()).putString("detail",detail).apply()
     }
     override fun onPause() {
