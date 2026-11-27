@@ -55,7 +55,10 @@ def remember_primary_pairs(payload, now):
             rate = payload['rates'][ccy]
             if isinstance(rate, bool):
                 continue
-            at = min(stamp(payload['data_updated_at']),stamp(payload['effective_at'][ccy]))
+            clocks = [stamp(payload['data_updated_at']), stamp(payload['effective_at'][ccy])]
+            if not all(0 <= (now-t).total_seconds() <= 60 for t in clocks):
+                continue
+            at = min(clocks)
             remember_research_pair(ccy, float(rate), at.isoformat(), 'exchangerate.dev', now)
         except (KeyError, ValueError, TypeError, OverflowError):
             continue
