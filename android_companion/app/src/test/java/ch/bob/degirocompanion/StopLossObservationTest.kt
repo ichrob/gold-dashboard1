@@ -51,10 +51,13 @@ class StopLossObservationTest {
     }
     @Test fun detailMustMatchAndBeCurrent() {
         val f = frame(node("Produkt"))
+        val portfolio = StopLossObservation.Evidence(p, f.app, 41, 8500L)
         val wrong = StopLossObservation.Evidence(StopLossProductTest.Detail(true, "US5949181045"), f.app, 42, 9000L)
         assertEquals(StopLossProductTest.Code.DETAIL_MISMATCH,
-            StopLossObservation.verify(f, p, wrong, 10000L, 8000L).identity?.code)
+            StopLossObservation.verify(f, portfolio, wrong, 10000L, 8000L).identity?.code)
         assertEquals(StopLossObservation.Code.DETAIL_EVIDENCE_MISSING,
-            StopLossObservation.verify(f, p, wrong.copy(window = 41), 10000L, 8000L).code)
+            StopLossObservation.verify(f, portfolio, wrong.copy(window = 41), 10000L, 8000L).code)
+        assertEquals(StopLossObservation.Code.PORTFOLIO_EVIDENCE_MISSING,
+            StopLossObservation.verify(f, portfolio.copy(observedAt = 7999L), wrong, 10000L, 8000L).code)
     }
 }
