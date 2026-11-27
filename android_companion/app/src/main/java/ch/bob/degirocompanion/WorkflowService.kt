@@ -983,6 +983,17 @@ class WorkflowService : AccessibilityService() {
         val local = android.graphics.Rect().also { root.getBoundsInWindow(it) }
         val dx = bounds.left - local.left
         val dy = bounds.top - local.top
+        // A cropped target must map to the exact current Android window, not
+        // an inferred screen offset or a resized capture.
+        val captureBounds=if (focused!=null) windows.filter { it.id==window }.singleOrNull()?.let { info ->
+            android.graphics.Rect().also { info.getBoundsInScreen(it) }
+        } else null
+        if (focused!=null && (captureBounds==null || captureBounds.isEmpty ||
+                captureBounds.left!=dx || captureBounds.top!=dy || !captureBounds.contains(bounds))) {
+            visualRequestAt=SystemClock.elapsedRealtime()
+            noteFavorites("FOCUSED_VISUAL_GEOMETRY")
+            return
+        }
         visualPending = true
         visualRequestAt = SystemClock.elapsedRealtime()
         takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
@@ -1002,7 +1013,9 @@ class WorkflowService : AccessibilityService() {
                         val top=focused?.let { it.target.top-dy } ?: wrapped.height*3/4
                         val width=focused?.target?.width ?: wrapped.width
                         val height=focused?.target?.height ?: wrapped.height-top
-                        if (left<0 || top<0 || width<=0 || height<=0 ||
+                        if (focused!=null && (captureBounds==null || captureBounds.width()!=wrapped.width ||
+                                captureBounds.height()!=wrapped.height)) null
+                        else if (left<0 || top<0 || width<=0 || height<=0 ||
                             left+width>wrapped.width || top+height>wrapped.height) null
                         else Bitmap.createBitmap(wrapped,left,top,width,height).let { strip ->
                             try { strip.copy(Bitmap.Config.ARGB_8888, false) } finally { if (strip !== wrapped) strip.recycle() }
@@ -1023,9 +1036,6 @@ class WorkflowService : AccessibilityService() {
                         noteFavorites("VISUAL_FRAME_CHANGED")
                         return@addOnSuccessListener
                     }
-                    val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
-                        word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
-                    }
                     if (focused!=null) {
                         // OCR has to independently recognize the exact target INSIDE
                         // its own crop. No text from surrounding controls is interpreted.
@@ -1040,6 +1050,9 @@ class WorkflowService : AccessibilityService() {
                             noteFavorites("FOCUSED_VISUAL_TEXT")
                         } else noteFavorites("OCR_TAB_MISSING")
                     } else {
+                        val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
+                            word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
+                        }
                         val hit = WorkflowNavigation.visualTab(words, crop.width, h)
                         if (hit != null && bounds.contains(dx + hit.x, dy + hit.y)) {
                             visualTab = VisualTab(token,window,bounds,dx + hit.x,dy + hit.y,capturedAt)
