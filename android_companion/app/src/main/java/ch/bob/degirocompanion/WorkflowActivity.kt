@@ -218,6 +218,19 @@ class WorkflowActivity : Activity() {
         commands.setText(state?.getString("draftCommands").orEmpty())
         revisionBase = state?.getString("draftRevision")?.let { LocalWorkflow.parse(it, WorkflowOwnerSettings.load(this).maxSteps) }
         state?.getString("draftImage")?.let { readImage(Uri.parse(it), true) }
+        // This Activity is not exported. The public share entry can only
+        // prepare a draft with one content URI, never populate or send a goal.
+        if (state == null && intent.action == Intent.ACTION_SEND && intent.type == "image/*") {
+            val clip = intent.clipData
+            val uri = if (clip?.itemCount == 1) clip.getItemAt(0).uri else null
+            if (uri?.scheme == "content") {
+                selectedApp = WorkflowAppRoute.DEGIRO
+                updateAppLabel(); updateCloud()
+                goal.setText("")
+                goal.hint = "Was soll Bob mit diesem Screenshot tun?"
+                readImage(uri, true)
+            }
+        }
         renderHistory()
         if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
     }
