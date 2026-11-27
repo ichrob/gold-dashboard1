@@ -97,3 +97,40 @@ class FxFailoverTests(unittest.TestCase):
             network.assert_not_called()
             out['rates']['EUR']=1
             self.assertEqual(standby['rates']['EUR'],.9)
+
+    def test_research_pairs_survive_other_currency_failure_without_extra_requests(self):
+        for symbol,ccy in [('EURUSD','EUR'),('USDCHF','CHF')]:
+            with self.subTest(symbol=symbol),patch.dict(f._research_pairs,{},clear=True):
+                def fetch(url,*a,**kw):
+                    if url.endswith(symbol):
+                        return self.tick(symbol)
+                    raise OSError('other pair unavailable')
+                req=Mock(side_effect=fetch)
+                with self.assertRaises(OSError):
+                    f.backup(req,self.now)
+                self.assertEqual(req.call_count,2)
+                out=f.research_pair_snapshot(self.now)
+                self.assertEqual(set(out),{ccy})
+                self.assertEqual(out[ccy]['fetchedAt'],self.at)
+                self.assertTrue(out[ccy]['researchOnly'])
+                self.assertFalse(out[ccy]['tradeApproved'])
+                self.assertEqual(f.research_pair_snapshot(self.now+timedelta(seconds=41)),{})
+                out[ccy]['rate']=99
+                self.assertNotEqual(f.research_pair_snapshot(self.now)[ccy]['rate'],99)
+
+    def test_research_primary_independent_but_all_original_clocks_required(self):
+        import copy
+        for bad in (None,'cached','future','stale'):
+            with self.subTest(bad=bad),patch.dict(f._research_pairs,{},clear=True):
+                p=copy.deepcopy(self.primary)
+                if bad is None: del p['rates']['CHF']
+                elif bad=='cached': p['sources']['CHF']='cached'
+                elif bad=='future': p['effective_at']['CHF']=(self.now+timedelta(seconds=1)).isoformat()
+                else: p['effective_at']['CHF']=(self.now-timedelta(seconds=61)).isoformat()
+                f.remember_primary_pairs(p,self.now)
+                self.assertEqual(set(f.research_pair_snapshot(self.now)),{'EUR'})
+                self.assertEqual(f.research_pair_snapshot(self.now)['EUR']['fetchedAt'],self.at)
+                p['data_updated_at']=(self.now+timedelta(seconds=1)).isoformat()
+                f._research_pairs.clear()
+                f.remember_primary_pairs(p,self.now)
+                self.assertEqual(f.research_pair_snapshot(self.now),{})

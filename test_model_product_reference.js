@@ -46,6 +46,23 @@ for(const direction of ['LONG','SHORT']){
  assert.equal(calculate(stale).available,false);
  const fxStale=structuredClone(x);fxStale.spots.usd_eur_meta.fetchedAt=new Date(now-61000).toISOString();
  assert.equal(calculate(fxStale).available,false); // no explicit projection provenance
+ const paired=structuredClone(fxStale);
+ paired.spots.researchFxPairs={EUR:{rate:.9,fetchedAt:at,source:'biquote',researchOnly:true,tradeApproved:false}};
+ const pairResult=calculate(paired);
+ assert.equal(pairResult.available,true);
+ assert.equal(pairResult.fxBasis,'research-pair-cache');
+ assert.equal(pairResult.fxAt,at);
+ assert.equal(pairResult.simulationFillAllowed,false);
+ assert.equal(pairResult.entryApproved,false);
+ assert.equal(pairResult.copyAllowed,false);
+ for(const patch of [{source:'unknown'},{researchOnly:false},{tradeApproved:true},{rate:-1},
+  {fetchedAt:new Date(now-61000).toISOString()},{fetchedAt:new Date(now+1).toISOString()}]){
+  const invalid=structuredClone(paired);Object.assign(invalid.spots.researchFxPairs.EUR,patch);
+  assert.equal(calculate(invalid).available,false);
+ }
+ const wrongPair=structuredClone(paired);wrongPair.spots.researchFxPairs={CHF:wrongPair.spots.researchFxPairs.EUR};
+ assert.equal(calculate(wrongPair).available,false);
+
  const recovered=structuredClone(fxStale);
  Object.assign(recovered.quote.calculatedProduct,{eligible:false,isDegiroQuote:false,
    fxEffectiveAt:new Date(now-25000).toISOString()});

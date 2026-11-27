@@ -1271,6 +1271,8 @@ def build_live_bundle():
                 "usd_eur_meta": dict(_fx_meta.get("EUR", {})),
                 "usd_chf": usd_chf,
                 "usd_chf_meta": dict(_fx_meta.get("CHF", {})),
+                # Separate model-only pair cache; never overwrite the combined FX fields.
+                "researchFxPairs": __import__("fx_data").research_pair_snapshot(),
                 "yahoo_gc_f_age_seconds": max(0, now - bars_5m[-1]["openTime"] / 1000) if bars_5m else None,
                 "yahoo_1h_age_seconds": max(0, now - bars_1h[-1]["openTime"] / 1000) if bars_1h else None,
                 "technical_4h_status": "available" if bars_4h else "unavailable",
