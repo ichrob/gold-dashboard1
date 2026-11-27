@@ -81,12 +81,25 @@ def diagnostic_summary(conn):
     walk=walk if isinstance(walk,dict) else {}
     forward=report.get("forwardReview")
     forward=forward if isinstance(forward,dict) else {}
+    paired=report.get("pairedStopResearch")
+    paired=paired if isinstance(paired,dict) else {}
+    paired_arms=paired.get("arms")
+    paired_arms=paired_arms if isinstance(paired_arms,dict) else {}
+    paired_summary=dict(status=paired.get("status") if paired.get("version")=="paired-structure-close-v1"
+        and paired.get("status") in ("descriptive_only","insufficient_paired_cases") else "not-yet-stored",
+        scope="historical-reference-close-proxy",liveBaselineReplicated=False,
+        productNetValidated=False,costsIncluded=False,realOrders=False,
+        **numeric(paired,("cases","skippedGaps","skippedPlans","horizonMinutes","caseCap")),
+        arms={k:numeric(paired_arms.get(k),("cases","meanGrossReferenceMovePct","meanGivebackPct",
+            "meanMaePct","meanMinutes","stops","targets"))
+            for k in ("structure15m","structure5m","structure1m")})
     return dict(base,status="observed",day=row["day"],calculatedAt=row["calculatedAt"],
         version=center.VERSION,reportStatus=row["status"],evidence=evidence,
         requiredBars=report.get("requiredBars") if type(report.get("requiredBars")) is int else None,
         archive=dict(sourceKey="biquote/1m" if archive_evidence.get("sourceKey")=="biquote/1m" else None,
                      **numeric(archive_evidence,("rowLimit","ambiguousClocks"))),
         operatingSample=numeric(operating,("calculationSeconds",)),
+        pairedStopResearch=paired_summary,
         walkForward={k:numeric(walk.get(k),("trades","netPct","maxDrawdownPct","hitRate","profitFactor"))
                      for k in ("selected","baseline","stress")},
         forwardReview=dict(status=forward.get("status") if forward.get("status") in (
