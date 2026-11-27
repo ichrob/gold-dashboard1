@@ -273,7 +273,7 @@ def model_plan_audit(conn, now=None):
             fx_age = ((now-datetime.fromisoformat(fx_at.replace('Z','+00:00')).timestamp()*1000)/1000
                       if fx_at else None)
             fx_evidence = dict(
-                basis=fx_basis if fx_basis in ('market-bundle','dated-product-projection') else None,
+                basis=fx_basis if fx_basis in ('market-bundle','dated-product-projection','research-pair-cache') else None,
                 originalFxAt=fx_at, originalGoldAt=gold_at, calculatedAt=computed_at,
                 fxAgeSeconds=round(fx_age,3) if fx_age is not None else None,
                 freshAtRead=clock_within(fx_at,60000),
