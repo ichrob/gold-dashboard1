@@ -4513,6 +4513,31 @@ async function activateProductTrade(values,purchase=null){
  return synced?'Produkt-Trade gespeichert und mit dem Server synchronisiert. Für Meldungen „Aktiver Trade“ einschalten.':'Produkt-Trade lokal gespeichert. Hintergrund-Synchronisierung fehlgeschlagen; Push-Status prüfen und erneut synchronisieren.';
 }
 window.activateProductTrade=activateProductTrade;
+// BEGIN product plan risk display (read-only)
+function productPlanRiskDisplay({entry,bid,stop,target,quantity,currency,fresh,stale}){
+ const positive=n=>Number.isFinite(n)&&n>0;
+ if(!['EUR','CHF'].includes(currency)||![entry,bid,quantity].every(positive))return 'Abstände und Gewinnschutz nicht beurteilbar: gültiger Produktkurs oder Kaufdaten fehlen.';
+ const money=n=>n.toFixed(2)+' '+currency;
+ const pct=n=>(n>=0?'+':'')+n.toFixed(1)+' %';
+ const parts=[stale?'Letzter verfügbarer Modellstand':fresh?'Aktueller Anbieter-Geldkurs als Vergleich':'Berechneter Produktkurs als Vergleich'];
+ if(positive(stop)){
+  parts.push('Stop-Abstand: '+pct((stop/bid-1)*100));
+  if(stop>=bid)parts.push('Modellstop erreicht oder überschritten; keine Ausführung bestätigt.');
+  else {
+   const gross=(stop-entry)*quantity;
+   parts.push('Bruttoergebnis am Modellstop: '+money(gross));
+   if(bid>entry&&gross<=0)parts.push('Achtung: bisheriger Bruttogewinn durch diesen Modellstop nicht geschützt.');
+   else if(gross>0)parts.push('Rechnerischer Bruttogewinn am Modellstop; kein bestätigter Verkaufsstopp.');
+  }
+ }else parts.push('Stop-Abstand unbekannt.');
+ if(positive(target)){
+  parts.push('Ziel-Abstand: '+pct((target/bid-1)*100));
+  if(target<=bid)parts.push('Modellziel erreicht oder überschritten.');
+ }else parts.push('Ziel-Abstand unbekannt.');
+ parts.push('Netto-Gewinnschutz und tatsächliche Ausführung nicht bestätigt.');
+ return parts.join(' · ');
+}
+// END product plan risk display
 window.BobTradeSync={
  current:()=>JSON.parse(JSON.stringify(tradeMgmt)),
  chartData(){
@@ -4537,7 +4562,7 @@ window.BobTradeSync={
   const format=x=>valid&&x?.available?'≈ '+x.price.toFixed(4)+' '+currency:'Noch nicht berechenbar';
   return {stop:format(stop),target:format(target),pnlValue,
    pnl:pnlValue==null?'Noch kein Kurs':(fresh?'':'≈ ')+(pnlValue>=0?'+':'')+pnlValue.toFixed(2)+' '+currency,
-   action:stale?'Automatisch berechnet mit dem letzten verfügbaren Datenstand · aktuelle Bestätigung ausstehend. Bestehenden Stop nicht lockern.':valid&&stop?.available?'Vorgeschlagenen Stop bei DEGIRO prüfen: '+stop.price.toFixed(4)+' '+currency+' je Stück. Nicht lockern.':'Produktnachweise ergänzen, damit Bob den Stop berechnen kann.',
+   action:productPlanRiskDisplay({entry:valid?p.entry:null,bid,stop:stop?.available?stop.price:null,target:target?.available?target.price:null,quantity:valid?p.quantity:null,currency,fresh:!!fresh,stale})+' Modellwerte, keine bestätigte DEGIRO-Order. Bestehenden Stop nicht lockern.',
    note:(displayPlan.dataAt?'Stop-/Ziel-Berechnung · Datenstand '+new Date(displayPlan.dataAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'})+' · ':'')+(fresh?'Geldkurs des Anbieters · '+q.at:estimated?.available?'Gewinn/Verlust aus berechnetem Produktkurs':'Aktueller Produktkurs fehlt')+' · vor Gebühren und Finanzierung. Stop und Ziel sind berechnet; keine automatische DEGIRO-Order.'};
  },
  plan(){const model=window.BobTradeProduct?.withFx(tradeMgmt.product,liveBundleCache?.spots),stop=window.BobTradeProduct?.price(model,tradeMgmt.stop),target=window.BobTradeProduct?.price(model,tradeMgmt.target);return {available:!!(stop?.available&&target?.available),stop:stop?.price,target:target?.price,currency:model?.currency||'EUR'};},
