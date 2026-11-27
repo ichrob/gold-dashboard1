@@ -72,6 +72,10 @@ class WorkflowService : AccessibilityService() {
         progressView = null
     }
     private var selected = ""
+    private var existingDegiroSession = false
+    internal fun useExistingDegiroSession() {
+        existingDegiroSession = selected == WorkflowAppRoute.DEGIRO
+    }
     private var ownerLimits = WorkflowOwnerLimits()
     private var ownerSecurity = WorkflowSecurityPreferences()
     private var until = 0L
@@ -216,6 +220,11 @@ class WorkflowService : AccessibilityService() {
                     WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
+                if (existingDegiroSession) WorkflowExistingSession.block(rawFrame)?.let {
+                    observation = null
+                    finish("Geschützte Ansicht: $it")
+                    return
+                }
                 testReport?.event("DEGIRO-Fenster ${rawFrame.window} · ${rawFrame.nodes.size} sichtbare Elemente · Favoriten-Beschriftung ${rawFrame.nodes.count { WorkflowNavigation.isTab(it.label) }}")
                 var frame = if (resolveFavoritesTab) {
                     val indices = refs.withIndex().associate { it.value to it.index }
@@ -438,6 +447,8 @@ class WorkflowService : AccessibilityService() {
                     }
                 }
                 active?.tick(actionFrame, nowForRetry, unlocked) { step, index ->
+                    if (existingDegiroSession && !WorkflowExistingSession.permits(rawFrame, step, index))
+                        return@tick false
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
                     val currentRoot = rootInActiveWindow
@@ -558,7 +569,7 @@ class WorkflowService : AccessibilityService() {
                     val view = if (frame.app == WorkflowAppRoute.DEGIRO) DegiroGuide.screen(frame) else "gewählte App"
                     message = "Ziel: " + it.steps.last().target + " · Ansicht: " + view +
                         " · Schritt " + (it.index + 1) + "/" + it.steps.size + " · " + next + " · " + it.status
-                    if (it.countsFavorites) message = "Favoriten-Klickversuche: ${it.favoritesClickAttempts}\n" + message
+                    message = "Klickversuche: ${it.clickAttempts} · angenommen: ${it.clicksAccepted} · abgelehnt: ${it.clicksRejected}\n" + message
                     if (it.correction.isNotBlank()) {
                         message += " · " + it.correction
                     }
@@ -748,6 +759,7 @@ class WorkflowService : AccessibilityService() {
         }.start()
     }
     private fun finish(reason: String) {
+        existingDegiroSession = false
         testReport?.close("Abschluss · ${WorkflowFailure.code(reason)} · ${run?.favoritesClickAttempts ?: 0} Tippversuche · ${run?.index ?: 0} Schritte bestätigt")
         testReport = null
         val chain = observationChain
@@ -804,8 +816,7 @@ class WorkflowService : AccessibilityService() {
         favoritesObservations.clear()
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
         val explicitReplay = replaySteps
-        // A replay may terminate before a WorkflowRun is built (target missing,
-        // unstable screen, app switch). Preserve the actual failure, not an older result.
+        // Preserve a replay that failed before a WorkflowRun could be prepared.
         if (!recorded && run == null && explicitReplay != null && explicitReplay.isNotEmpty()) {
             val stopped = WorkflowRun(selected, explicitReplay, SystemClock.elapsedRealtime(), ownerLimits)
             stopped.stop(reason)
@@ -850,6 +861,7 @@ class WorkflowService : AccessibilityService() {
                 current?.takeIf { it.countsFavorites }?.favoritesClickAttempts ?: if (retryPlan?.any { it.selectsTab } == true) 0 else null,
                 favoritesReport)
         }
+        run?.let { message += "\nKlickversuche: ${it.clickAttempts} · angenommen: ${it.clicksAccepted} · abgelehnt: ${it.clicksRejected}" }
         if (favoritesReport != null) {
             message += "\nFavoriten-Klickversuche: ${run?.favoritesClickAttempts ?: 0}"
             message += "\nDiagnose: " + localReport
