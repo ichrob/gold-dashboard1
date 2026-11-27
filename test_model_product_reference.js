@@ -45,7 +45,32 @@ for(const direction of ['LONG','SHORT']){
  const stale=structuredClone(x);stale.spots.spot_price_as_of=new Date(now-61000).toISOString();
  assert.equal(calculate(stale).available,false);
  const fxStale=structuredClone(x);fxStale.spots.usd_eur_meta.fetchedAt=new Date(now-61000).toISOString();
- assert.equal(calculate(fxStale).available,false);
+ assert.equal(calculate(fxStale).available,false); // no explicit projection provenance
+ const recovered=structuredClone(fxStale);
+ Object.assign(recovered.quote.calculatedProduct,{eligible:false,isDegiroQuote:false,
+   fxEffectiveAt:new Date(now-25000).toISOString()});
+ const recovery=calculate(recovered);
+ assert.equal(recovery.available,true);
+ assert.equal(recovery.mode,'anchored-estimate');
+ assert.equal(recovery.fxBasis,'dated-product-projection');
+ assert.equal(recovery.fxAt,recovered.quote.calculatedProduct.fxEffectiveAt);
+ assert.equal(recovery.simulationFillAllowed,false);
+ assert.equal(recovery.entryApproved,false);
+ for(const mutate of [
+  x=>x.quote.calculatedProduct.fxEffectiveAt=new Date(now-61000).toISOString(),
+  x=>x.quote.calculatedProduct.fxDataAt=new Date(now+1000).toISOString(),
+  x=>x.quote.calculatedProduct.strikeUsd+=1,
+  x=>x.quote.calculatedProduct.eligible=true,
+  x=>x.quote.calculatedProduct.isDegiroQuote=true,
+  x=>x.quote.sourceFailure=true,
+  x=>delete x.quote.calculatedProduct
+ ]){
+  const invalid=structuredClone(recovered);mutate(invalid);
+  assert.equal(calculate(invalid).available,false);
+ }
+ const freshBundle=structuredClone(recovered);
+ freshBundle.spots.usd_eur_meta={rate:.9,fetchedAt:at};
+ assert.equal(calculate(freshBundle).fxBasis,'market-bundle');
  const ko=structuredClone(x);ko.plan.stop=ko.quote.productModel.ko;
  assert.equal(calculate(ko).available,false);
  const expired=structuredClone(x);expired.quote.productModel.tradingEndAt=new Date(now-1000).toISOString();

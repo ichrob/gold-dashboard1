@@ -42,10 +42,35 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
     !positive(spots.xaus)||!age(spots.spot_price_as_of,now,60000)||
     Math.abs(spots.xaus-plan.entry)>.10)
    return fail('Originaler Gold-Spot nicht frisch oder nicht an Planreferenz gebunden');
- const fx=(currency==='EUR'?spots.usd_eur_meta:spots.usd_chf_meta)||{};
- const fxTime=fx.fetchedAt||fx.dataAt||fx.at;
- if(!positive(fx.rate)||!age(fxTime,now,60000))
-   return fail('Aktueller bestätigter USD/'+currency+'-Kurs fehlt');
+ const projected=quote.calculatedProduct||{};
+ const dates=['priceAt','goldAt','fxDataAt','fxEffectiveAt','calculatedAt'];
+ const aligned=dates.every(k=>age(projected[k],now,60000))&&
+   Math.max(...dates.map(k=>clock(projected[k])))-
+   Math.min(...dates.map(k=>clock(projected[k])))<=60000;
+ const anchorAge=now-clock(projected.referenceAt);
+ const anchorBound=projected.validation?.ready===true?1800000:300000;
+ const anchorIdentity=currency==='EUR'&&projected.available===true&&projected.kind==='calculated-turbo'&&
+   projected.currency==='EUR'&&projected.direction===direction&&
+   positive(projected.bidEur)&&positive(projected.askEur)&&projected.askEur>=projected.bidEur&&
+   positive(projected.goldUsd)&&positive(projected.usdEur)&&
+   Math.abs(projected.goldUsd-spots.xaus)<=.10&&
+   projected.ratio===m.ratio&&projected.strikeUsd===m.strike&&
+   aligned&&Number.isFinite(anchorAge)&&0<=anchorAge&&anchorAge<=anchorBound;
+ let fx=(currency==='EUR'?spots.usd_eur_meta:spots.usd_chf_meta)||{};
+ let fxTime=fx.fetchedAt||fx.dataAt||fx.at;
+ let fxBasis='market-bundle';
+ // Reuse the original FX observation already validated by the same product's
+ // current research projection, not its calculation timestamp. This recovery
+ // is strictly model-only; paper ledger conversion and broker gates stay separate.
+ if(fx.error||!positive(fx.rate)||!age(fxTime,now,60000)){
+   if(anchorIdentity&&projected.eligible===false&&projected.isDegiroQuote===false&&
+      !quote.sourceFailure&&!quote.quoteFailureCode){
+     fx={rate:projected.usdEur};
+     fxTime=clock(projected.fxDataAt)<=clock(projected.fxEffectiveAt)?
+       projected.fxDataAt:projected.fxEffectiveAt;
+     fxBasis='dated-product-projection';
+   }else return fail('Aktueller bestätigter USD/'+currency+'-Kurs fehlt');
+ }
  if(m.tradingEndAt&&(!Number.isFinite(clock(m.tradingEndAt))||clock(m.tradingEndAt)<=now))
    return fail('Produktmodell außerhalb seiner zeitlichen Gültigkeit');
  const gold=spots.xaus,rate=fx.rate,sign=direction==='LONG'?1:-1;
@@ -58,20 +83,7 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
  if(!positive(intrinsicStop)||!positive(intrinsicTarget)||intrinsicTarget<=intrinsicStop)
    return fail('Produkt-Stopp/Ziel aus verifizierten Vertragsbedingungen nicht sinnvoll berechenbar');
 
- const projected=quote.calculatedProduct||{};
- const dates=['priceAt','goldAt','fxDataAt','fxEffectiveAt','calculatedAt'];
- const aligned=dates.every(k=>age(projected[k],now,60000))&&
-   Math.max(...dates.map(k=>clock(projected[k])))-
-   Math.min(...dates.map(k=>clock(projected[k])))<=60000;
- const anchorAge=now-clock(projected.referenceAt);
- const anchorBound=projected.validation?.ready===true?1800000:300000;
- const anchored=currency==='EUR'&&projected.available===true&&projected.kind==='calculated-turbo'&&
-   projected.currency==='EUR'&&projected.direction===direction&&
-   positive(projected.bidEur)&&positive(projected.askEur)&&projected.askEur>=projected.bidEur&&
-   positive(projected.goldUsd)&&positive(projected.usdEur)&&
-   Math.abs(projected.goldUsd-gold)<=.10&&Math.abs(projected.usdEur-rate)<=.0002&&
-   projected.ratio===m.ratio&&projected.strikeUsd===m.strike&&
-   aligned&&Number.isFinite(anchorAge)&&0<=anchorAge&&anchorAge<=anchorBound;
+ const anchored=anchorIdentity&&Math.abs(projected.usdEur-rate)<=.0002;
  const modelStop=anchored?projected.bidEur+sign*m.ratio*rate*(plan.stop-gold):intrinsicStop;
  const modelTarget=anchored?projected.bidEur+sign*m.ratio*rate*(plan.target-gold):intrinsicTarget;
  const modelEntry=anchored?projected.askEur:intrinsic(gold);
@@ -87,7 +99,7 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
    modelStop:Math.round(modelStop*10000)/10000,
    modelTarget:Math.round(modelTarget*10000)/10000,
    goldEntry:gold,goldStop:plan.stop,goldTarget:plan.target,
-   originalGoldAt:spots.spot_price_as_of,fxAt:fxTime,
+   originalGoldAt:spots.spot_price_as_of,fxAt:fxTime,fxBasis,
    referenceAt,calculatedAt:new Date(now).toISOString(),
    inputAgeSeconds:Math.round((now-Math.min(clock(spots.spot_price_as_of),clock(fxTime)))/1000),
    anchorAgeSeconds:anchored?Math.round(anchorAge/1000):null,
@@ -96,7 +108,8 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
    reason:anchored?'Aus datiertem Original-Geld/Brief und aktuellem Gold/FX hochgerechnete Modellreferenz':
      'Nur innerer Vertragswert; Aufgeld und Geld/Brief-Spread nicht beobachtet',
    warning:'Nur Modell-Stopp/Ziel, kein ausführbarer Kurs, kein DEGIRO-Einstieg. '+
-     'Originalangebot vor einer Kaufentscheidung separat bestätigen.'};
+     'Originalangebot vor einer Kaufentscheidung separat bestätigen.'+
+     (fxBasis==='dated-product-projection'?' FX aus datierter Produktprojektion; nur Modellrechnung.':'')};
 }
 return {calculate};
 });
