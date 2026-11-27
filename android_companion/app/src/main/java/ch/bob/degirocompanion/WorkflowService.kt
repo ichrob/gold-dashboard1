@@ -558,7 +558,7 @@ class WorkflowService : AccessibilityService() {
                     val view = if (frame.app == WorkflowAppRoute.DEGIRO) DegiroGuide.screen(frame) else "gewählte App"
                     message = "Ziel: " + it.steps.last().target + " · Ansicht: " + view +
                         " · Schritt " + (it.index + 1) + "/" + it.steps.size + " · " + next + " · " + it.status
-                    if (it.countsFavorites) message = "Favoriten-Klickversuche: ${it.favoritesClickAttempts}\n" + message
+                    message = "Klickversuche: ${it.clickAttempts} · angenommen: ${it.clicksAccepted} · abgelehnt: ${it.clicksRejected}\n" + message
                     if (it.correction.isNotBlank()) {
                         message += " · " + it.correction
                     }
@@ -841,6 +841,7 @@ class WorkflowService : AccessibilityService() {
                 current?.takeIf { it.countsFavorites }?.favoritesClickAttempts ?: if (retryPlan?.any { it.selectsTab } == true) 0 else null,
                 favoritesReport)
         }
+        run?.let { message += "\nKlickversuche: ${it.clickAttempts} · angenommen: ${it.clicksAccepted} · abgelehnt: ${it.clicksRejected}" }
         if (favoritesReport != null) {
             message += "\nFavoriten-Klickversuche: ${run?.favoritesClickAttempts ?: 0}"
             message += "\nDiagnose: " + localReport
