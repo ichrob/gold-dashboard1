@@ -1073,6 +1073,8 @@ class WorkflowService : AccessibilityService() {
                             noteFavorites("FOCUSED_VISUAL_TEXT")
                             if (point==null) {
                                 visualTab=null
+                                // Do not scan an unchanged exhausted crop at poll speed.
+                                visualRequestAt=SystemClock.elapsedRealtime()+10_000L
                                 noteFavorites("FOCUSED_METHOD_EXHAUSTED")
                             } else {
                                 visualTab=VisualTab(token,window,bounds,point.x,point.y,capturedAt,focused,point.method)
