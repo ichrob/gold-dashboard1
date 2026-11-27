@@ -83,6 +83,46 @@ class ExactArchiveTests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertEqual(len(conn.calls), 1)
 
+    def test_gap_plan_and_detached_recovery(self):
+        from offline_bob_hour_archive import gap_plan, candidate_from_readback
+        full = [bar(START+i*HOUR) for i in range(34)]
+        native = full[:15]+full[18:]
+        now = START+34*HOUR
+        plan = gap_plan(native, now_ms=now)
+        self.assertEqual(plan[1], [START+i*HOUR for i in range(15,18)])
+        conn = ArchiveConn({b["openTime"]: [(b["openTime"],b,HASH,HASH)]
+                            for b in full[15:18]})
+        reply = recover_original_hours(conn,plan[0],plan[1],now_ms=now)
+        candidate = candidate_from_readback(native,reply,now_ms=now)
+        self.assertEqual(candidate,full)
+        self.assertEqual(len(native),31)
+        self.assertEqual(candidate_from_readback(native,reply,now_ms=now+3*HOUR),[])
+        self.assertEqual(candidate_from_readback(native,dict(reply,complete=False),now_ms=now),[])
+        self.assertEqual(candidate_from_readback(native,dict(reply,sourceKey="xaus/1h"),now_ms=now),[])
+
+    def test_worker_throttle_and_no_native_mutation(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import candle_reliability as c
+        full = [bar(START+i*HOUR) for i in range(34)]
+        native = full[:15]+full[18:]
+        now = START+34*HOUR
+        server = SimpleNamespace(_live_cache={"history":{"bars_by_tf":{"1h":native}}})
+        conn = ArchiveConn({b["openTime"]: [(b["openTime"],b,HASH,HASH)]
+                            for b in full[15:18]})
+        def read(action,payload):
+            self.assertEqual(action,"read")
+            return recover_original_hours(conn,payload["key"],payload["missingClocks"],now_ms=now)
+        with patch.object(c,"_DMI_ARCHIVE_ATTEMPT",None), patch.object(c,"_DMI_ARCHIVE_READBACK",None), patch.object(c,"request",side_effect=read) as req:
+            c.refresh_dmi_archive(server,now=now/1000)
+            c.refresh_dmi_archive(server,now=now/1000+30)
+            self.assertEqual(req.call_count,1)
+            self.assertEqual(c.dmi_archive_candidate(native,now=now/1000),full)
+            self.assertEqual(len(native),31)
+            req.side_effect=OSError("unavailable")
+            c.refresh_dmi_archive(server,now=now/1000+300)
+            self.assertEqual(c.dmi_archive_candidate(native,now=now/1000+300),[])
+
     def test_no_mixed_sources(self):
         conn=ArchiveConn({START:[(START,bar(START,source=SOURCES["xaus"]),HASH,HASH)]})
         result=recover_original_hours(conn,"biquote/1h",[START],now_ms=NOW)
