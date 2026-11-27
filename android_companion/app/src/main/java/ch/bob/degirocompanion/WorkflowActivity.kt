@@ -1478,7 +1478,7 @@ class WorkflowActivity : Activity() {
             "\nFavoriten: ${it.optString("firstReason")} (Version $first) → $result · ${it.optString("lastReason")} (Version ${it.optInt("lastVersion")})"
         }.orEmpty()
         val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
-        val shortReport = "BOB · TECHNISCHER KURZBERICHT\nApp-Version beim Abruf: ${BuildConfig.VERSION_CODE}\n$overview"
+        val shortReport = "BOB · TECHNISCHER KURZBERICHT\nApp-Version beim Abruf: ${runCatching { packageManager.getPackageInfo(packageName, 0).versionCode.toString() }.getOrDefault("unbekannt")}\n$overview"
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)
                 .setNeutralButton("Weitere Berichte") { _, _ -> showTechnicalReportChoices() }
