@@ -50,6 +50,51 @@ def read(conn):
         automaticOrder=False,liveRuleChanged=False)
 
 
+def diagnostic_summary(conn):
+    """One stored report only; no calculations, raw evidence or strategy approval."""
+    import math
+    base=dict(status="unavailable",readOnly=True,realOrders=False,
+              productNetValidated=False,liveRuleChanged=False,
+              scope="stored-intraday-report-not-hourly-walkforward")
+    if not enabled():
+        return dict(base,status="disabled")
+    result=read(conn)
+    row=result.get("latestReport")
+    if row is None:
+        return dict(base,status="not-yet-stored")
+    report=row.get("report")
+    if (not isinstance(report,dict) or row.get("version")!=center.VERSION
+            or report.get("version")!=center.VERSION
+            or row.get("status") not in ("descriptive_only","insufficient_data")
+            or report.get("status")!=row["status"]):
+        return dict(base,reason="stored-report-invalid-or-other-version")
+    def numeric(obj, keys):
+        if not isinstance(obj,dict):
+            obj={}
+        return {k:obj[k] if type(obj.get(k)) in (int,float)
+                and math.isfinite(obj[k]) else None for k in keys}
+    evidence=numeric(report.get("evidence"),("bars","firstAt","lastAt"))
+    archive_evidence=report.get("archiveEvidence")
+    archive_evidence=archive_evidence if isinstance(archive_evidence,dict) else {}
+    operating=report.get("operatingSample")
+    walk=report.get("walkForward")
+    walk=walk if isinstance(walk,dict) else {}
+    forward=report.get("forwardReview")
+    forward=forward if isinstance(forward,dict) else {}
+    return dict(base,status="observed",day=row["day"],calculatedAt=row["calculatedAt"],
+        version=center.VERSION,reportStatus=row["status"],evidence=evidence,
+        requiredBars=report.get("requiredBars") if type(report.get("requiredBars")) is int else None,
+        archive=dict(sourceKey="biquote/1m" if archive_evidence.get("sourceKey")=="biquote/1m" else None,
+                     **numeric(archive_evidence,("rowLimit","ambiguousClocks"))),
+        operatingSample=numeric(operating,("calculationSeconds",)),
+        walkForward={k:numeric(walk.get(k),("trades","netPct","maxDrawdownPct","hitRate","profitFactor"))
+                     for k in ("selected","baseline","stress")},
+        forwardReview=dict(status=forward.get("status") if forward.get("status") in (
+            "awaiting_candidate","collecting","protocol_changed_review_required",
+            "independent_review_candidate","no_forward_advantage","insufficient_forward_evidence") else None,
+            **numeric(forward,("attempts","unknownSessions","skippedWeekdays"))))
+
+
 def validate_report(result):
     if (not isinstance(result,dict) or result.get("version")!=center.VERSION
             or result.get("status") not in ("descriptive_only","insufficient_data")
