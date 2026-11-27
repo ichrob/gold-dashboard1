@@ -72,7 +72,7 @@ SIGNAL_WORKER_TOKEN = os.environ.get("SIGNAL_WORKER_TOKEN", "")
 
 def read_private_report_for_mcp(path, query=None):
     """Fetch the existing internal report without adding a public database port."""
-    if path not in ("/product-audit", "/diagnostics", "/simulation-status", "/comparison-status", "/research-status", "/candidate-proofs", "/signal-history", "/push-delivery-history", "/storage-health", "/risk-paper", "/android-read-status", "/android-diagnostic-status"):
+    if path not in ("/product-audit", "/diagnostics", "/simulation-status", "/comparison-status", "/trade-status", "/research-status", "/candidate-proofs", "/signal-history", "/push-delivery-history", "/storage-health", "/risk-paper", "/android-read-status", "/android-diagnostic-status"):
         raise ValueError("Unknown report")
     if not PUSH_SERVICE_URL or not PUSH_SERVICE_TOKEN:
         raise RuntimeError("Private audit unavailable")
@@ -147,6 +147,21 @@ def read_research_diagnostics_for_mcp():
     report['areas']['newFeatures'] = {
         'researchSelfReview':features['researchSelfReview']}
     return report
+
+
+def read_trade_diagnostics_for_mcp():
+    """Small, dedicated read-only position report; no simulation/history scan."""
+    def holdings():
+        value = snaptrade_bridge.diagnostics()
+        keys = ('code','configured','running','fresh','checkedAt','positionsReceived',
+                'issuerQuoteCandidates','issuerObservationsCurrent','issuerObservationStates',
+                'valuationComparisonStates','issuerMonitorRunning','readOnly','realOrders')
+        return {key:value[key] for key in keys if key in value}
+    return bob_diagnostics.collect({
+        'background':background_health,
+        'holdingMonitor':holdings,
+        'simulationAndPush':lambda:read_private_report_for_mcp('/trade-status'),
+    })
 
 
 def read_diagnostics_for_mcp():
@@ -2319,6 +2334,7 @@ class Handler(BaseHTTPRequestHandler):
                     remote_push=True, push_reader=remote_push_rpc if diagnostics_allowed else None,
                     push_sender=remote_push_rpc if push_test_allowed else None,
                     research_reader=read_research_diagnostics_for_mcp if diagnostics_allowed else None,
+                    trade_reader=read_trade_diagnostics_for_mcp if diagnostics_allowed else None,
                     signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args)) if diagnostics_allowed else None,
                     push_history_reader=(lambda args:read_private_report_for_mcp("/push-delivery-history", args)) if diagnostics_allowed else None)
             except (ValueError, UnicodeError):

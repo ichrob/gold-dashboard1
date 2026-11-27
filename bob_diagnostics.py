@@ -1802,7 +1802,7 @@ def analysis_snapshot():
             'scope':'actual-evaluator-results-since-process-start-not-recomputed'}
 
 
-def stored_details(conn):
+def stored_details(conn, trades_only=False):
     """Bounded SELECTs in savepoints isolate unavailable tables. No repair calls."""
     def rows(sql, schema, *, decision_archive=False):
         with conn.transaction():
@@ -1812,6 +1812,16 @@ def stored_details(conn):
             values = [(cold_decision_products.resolve(conn,row[0],row[1]),) for row in values]
         return {'status':'observed','items':[project(row[0],schema) for row in values],
                 'bounded':True, 'emptyMeans':'no-stored-observations'}
+    trade_readers = {
+        'tradeMonitoring':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'active',active,'direction',snapshot->'dir','product',snapshot->'product','state',state) FROM bob_real_trades ORDER BY updated_at DESC LIMIT 10",
+            shape('updatedAt','active','direction',product=shape('isin','currency','entry'),state=STATE)),
+        'tradeEvents':lambda:rows("SELECT jsonb_build_object('at',recorded_at,'kind',kind,'evidence',payload) FROM bob_real_trade_events ORDER BY seq DESC LIMIT 20",
+            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS))),
+        'pushObservations':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'generalEnabled',general_enabled,'tradeEnabled',trade_enabled,'activeTrade',active_trade,'state',background_state) FROM subscriptions ORDER BY updated_at DESC LIMIT 10",
+            shape('updatedAt','generalEnabled','tradeEnabled','activeTrade',state=STATE)),
+    }
+    if trades_only:
+        return collect(trade_readers)
     def gap_models():
         import model_gap_review
         with conn.transaction():return model_gap_review.report(conn)
@@ -1832,12 +1842,7 @@ def stored_details(conn):
                 decisionContext=shape('version','ready','priceFresh',indicators=shape('timeframe','barAt','score','rsi','macd','signal','hist','atr','adx','ema20','ema50','ema200','bbPos'),
                     entryTiming=shape('allowed','reason','status'),session=shape('entryAllowed','reason','phase'),dmi=shape('available','mode','direction','reason')),
                 indicators=INDICATORS,gateReasons=[None],plan=shape('kind','direction','entry','stop','target','unit','at')),decision_archive=True),
-        'tradeMonitoring':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'active',active,'direction',snapshot->'dir','product',snapshot->'product','state',state) FROM bob_real_trades ORDER BY updated_at DESC LIMIT 10",
-            shape('updatedAt','active','direction',product=shape('isin','currency','entry'),state=STATE)),
-        'tradeEvents':lambda:rows("SELECT jsonb_build_object('at',recorded_at,'kind',kind,'evidence',payload) FROM bob_real_trade_events ORDER BY seq DESC LIMIT 20",
-            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS))),
-        'pushObservations':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'generalEnabled',general_enabled,'tradeEnabled',trade_enabled,'activeTrade',active_trade,'state',background_state) FROM subscriptions ORDER BY updated_at DESC LIMIT 10",
-            shape('updatedAt','generalEnabled','tradeEnabled','activeTrade',state=STATE)),
+        **trade_readers,
         'learning':lambda:research_report(conn),
         'researchMedia':lambda:rows("SELECT jsonb_build_object('video',video_id,'updatedAt',updated_at,'frameAttempt',frame_attempt,'summaryAttempt',summary_attempt,'frameStatus',frame_status,'summaryError',summary_error,'summaryFailures',summary_failures,'frames',frames,'summary',summary) FROM bob_research_enhancements ORDER BY updated_at DESC LIMIT 10",
             shape('video','updatedAt','frameAttempt','summaryAttempt','frameStatus','summaryError','summaryFailures',
@@ -2250,7 +2255,7 @@ _FOCUS_AREAS = {
     'products': ('products', 'modelPlanAudit', 'degiroSync', 'gapEvidence'),
     'repairs': ('signalFreshness', 'selfHealing', 'problems', 'background', 'diagnosticTriage', 'operationsSummary',
                 'healthCadence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
-    'trades': ('background', 'diagnosticTriage'),
+    'trades': ('background', 'diagnosticTriage', 'holdingMonitor'),
     'signals': ('signalFreshness', 'analysis', 'background', 'diagnosticTriage', 'pushDeliveries',
                 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
 }

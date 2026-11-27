@@ -221,7 +221,7 @@ def error(request_id, code, message):
             "error": {"code": code, "message": message}}
 
 
-def handle(request, report_reader, diagnostics_reader=None, products=True, signal_history_reader=None, push_history_reader=None, remote_push=False, push_reader=None, push_sender=None, remote_phone=False, phone_handler=None, research_reader=None, remote_termux=False, termux_handler=None):
+def handle(request, report_reader, diagnostics_reader=None, products=True, signal_history_reader=None, push_history_reader=None, remote_push=False, push_reader=None, push_sender=None, remote_phone=False, phone_handler=None, research_reader=None, remote_termux=False, termux_handler=None, trade_reader=None):
     """Return (HTTP status, JSON-RPC result). Only tool calls read the database."""
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return 400, error(None, -32600, "Invalid Request")
@@ -326,7 +326,11 @@ def handle(request, report_reader, diagnostics_reader=None, products=True, signa
         # this changes no evidence or safety rule and prevents concurrent copies
         # from exhausting the scanner's fixed memory budget.
         with _DIAGNOSTICS_LOCK:
-            reader = research_reader if args.get('focus') == 'research' and research_reader is not None else diagnostics_reader
+            reader = diagnostics_reader
+            if args.get('focus') == 'research' and research_reader is not None:
+                reader = research_reader
+            elif args.get('focus') == 'trades' and trade_reader is not None:
+                reader = trade_reader
             full_report = _read_diagnostics_with_memory(
                 reader, args.get("focus", "overview"))
         data = bounded_report(focused_report(
