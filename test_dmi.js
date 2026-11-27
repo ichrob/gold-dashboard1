@@ -18,6 +18,13 @@ assert(ctx.dmiContext(recovered,now).available);
 const recentGap=JSON.parse(JSON.stringify(bundle));
 recentGap.history.bars_by_tf['1h'].splice(80,1);
 assert.equal(ctx.dmiContext(recentGap,now).available,false);
+const gapFrame=ctx.dmiContext(recentGap,now).frames['1h'];
+assert.equal(gapFrame.boundary.previousOpenAt,recentGap.history.bars_by_tf['1h'][79].openTime);
+assert.equal(gapFrame.boundary.nextOpenAt,recentGap.history.bars_by_tf['1h'][80].openTime);
+assert.equal(gapFrame.boundary.missingIntervals,1);
+assert.equal(gapFrame.boundary.reason,'unconfirmed-session-gap');
+assert.equal(gapFrame.boundary.previousSource,'biquote · XAU/USD Broker/MT5');
+assert.equal(gapFrame.boundary.nextSource,'biquote · XAU/USD Broker/MT5');
 bundle.history.bars_by_tf['5m'].push({...rows(300000).at(-1),openTime:now,close:99999,isOpen:true});assert.equal(JSON.stringify(ctx.dmiContext(bundle,now)),baseline);
 bundle.history.bars_by_tf['15m'].splice(90,1);assert.equal(ctx.dmiContext(bundle,now).available,false);
 assert.equal(ctx.dmiContext(bundle,now+7200000).available,false);
@@ -37,6 +44,7 @@ shortHistory.history.bars_by_tf['1h']=shortHistory.history.bars_by_tf['1h'].slic
 const shortage=ctx.dmiContext(shortHistory,now);
 assert.equal(shortage.frames['1h'].available,false);
 assert.equal(shortage.frames['1h'].confirmedClosedBars,14);
+assert.equal(shortage.frames['1h'].boundary,null);
 assert.match(shortage.frames['1h'].reason,/14 zusammenhängende Original-Schlusskerzen/);
 
 console.log('DMI tests passed: direction symmetry, ADX, flat/short history, closed bars, gaps, freshness, script syntax');

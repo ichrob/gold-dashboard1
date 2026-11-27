@@ -1774,7 +1774,8 @@ ANALYSIS = shape('ready','priceFresh','dataAt','analysisBarAt','price','directio
             'previousCandleAligned','latestCandleAligned','previousCloseProgress',
             'closedBreakout','minimumFollowThrough','spotHoldsBreakout')),session=shape('phase','entryAllowed','reason'),
     dmi=shape('available','mode','direction','reason',
-        frames={tf:shape('available','adx','plusDI','minusDI','direction','reason','barAt')
+        frames={tf:shape('available','adx','plusDI','minusDI','direction','reason','barAt','confirmedClosedBars','lastOriginalBarAt',
+            boundary=shape('previousOpenAt','nextOpenAt','missingIntervals','previousSource','nextSource','reason'))
                 for tf in ('5m','15m','1h')}),continuedPlan=PLAN)
 STATE = shape('healthy','dataStatus','direction','mtf','journalCheckedAt',lastAnalysis=ANALYSIS,
     continuedCalculation=shape('available','stale','marketClosed','computedAt','dataAt','price','score','analysisBarAt','stopDistance','targetDistance','productEstimate',plan=PLAN),
