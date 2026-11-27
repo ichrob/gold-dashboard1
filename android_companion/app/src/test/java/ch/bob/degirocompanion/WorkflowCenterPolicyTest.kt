@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowCenterPolicyTest {
+    @Test fun localDialogRequiresActualExactFixtureInput() {
+        assertTrue(WorkflowCenterPolicy.localTestInputMatches("Gold"))
+        for (invalid in listOf("", "Silber", "gold", "Gold ", "GoldGold")) {
+            assertFalse(WorkflowCenterPolicy.localTestInputMatches(invalid))
+        }
+    }
+
     @Test fun localConfirmationRequiresUniqueTargetAndNewResult() {
         val step = WorkflowCenterPolicy.localConfirmationStep()
         assertEquals(WorkflowAction.CLICK, step.action)

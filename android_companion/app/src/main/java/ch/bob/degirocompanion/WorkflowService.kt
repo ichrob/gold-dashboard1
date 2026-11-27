@@ -557,7 +557,7 @@ class WorkflowService : AccessibilityService() {
         if (!WorkflowSelfTestActivity.active) return false
         val steps = if (screenshot) null else listOf(
             WorkflowStep(WorkflowAction.CLICK,"Suche",opensSearch=true),
-            WorkflowStep(WorkflowAction.WRITE,WorkflowSearch.FIELD,"Gold"),
+            WorkflowStep(WorkflowAction.WRITE,WorkflowSearch.FIELD,WorkflowCenterPolicy.LOCAL_TEST_INPUT),
             WorkflowCenterPolicy.localConfirmationStep())
         return beginInternal(packageName,steps,screenshot,"","")
     }

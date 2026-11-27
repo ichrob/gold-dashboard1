@@ -30,6 +30,8 @@ internal object WorkflowCenterPolicy {
     // No caller-selected app, target, result or financial action.
     const val LOCAL_CONFIRM_LABEL = "Bestätigen"
     const val LOCAL_CONFIRM_RESULT = "Übungsdialog bestätigt"
+    const val LOCAL_TEST_INPUT = "Gold"
+    fun localTestInputMatches(actual: String): Boolean = actual == LOCAL_TEST_INPUT
     fun localConfirmationStep() = WorkflowStep(WorkflowAction.CLICK, LOCAL_CONFIRM_LABEL,
         expected = LOCAL_CONFIRM_RESULT)
 
