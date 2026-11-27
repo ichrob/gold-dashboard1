@@ -23,6 +23,12 @@ class WorkflowExistingSessionTest {
         assertNotNull(WorkflowExistingSession.block(order))
         assertFalse(WorkflowExistingSession.permits(order, dismiss, 0))
     }
+    @Test fun diagnosticSeparatesLabelMatchesFromActualPasswordFields() {
+        assertTrue(WorkflowExistingSession.block(frame(node("PassCode")))!!.startsWith("LOGIN_LABEL_MATCH"))
+        assertTrue(WorkflowExistingSession.block(frame(node("Order bestätigen")))!!.startsWith("ORDER_LABEL_MATCH"))
+        assertTrue(WorkflowExistingSession.block(frame(node("").copy(password = true)))!!.startsWith("PASSWORD_FIELD"))
+        assertNull(WorkflowExistingSession.block(frame(node("Portfolio", true), node("Produktdetails"))))
+    }
     @Test fun loginIsNotBypassedAndReadOnlyNavigationIsRetained() {
         assertNotNull(WorkflowExistingSession.block(frame(node("PassCode"))))
         assertNotNull(WorkflowExistingSession.block(frame(node("PIN eingeben"))))
