@@ -742,6 +742,7 @@ _EMA_BACKFILL_INTERVAL_SECONDS = 300
 _ema_backfill_lock = threading.Lock()
 _ema_backfill_attempted = {}
 _ema_backfill_series = {}
+_dmi_hourly_cache = []  # bounded separate research-only observations
 
 
 def _ema_history_sufficient(rows, minutes, now=None, minimum=EMA200_WARMUP_BARS):
@@ -769,7 +770,7 @@ def _ema_history_sufficient(rows, minutes, now=None, minimum=EMA200_WARMUP_BARS)
                for a, b in zip(closed[-3:], closed[-2:]))
 
 
-def _ema200_history_backfill(interval, range_value, observed, standby=False):
+def _ema200_history_backfill(interval, range_value, observed, standby=False, *, dmi_only=False):
     """Research-only history warmup; no spot substitution or new order gate.
 
     One provider attempt per timeframe per five minutes for warmup, or per
@@ -780,11 +781,12 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     minutes = technical_candles.MINUTES[interval]
     now = time.time()
     baseline_ready = _ema_history_sufficient(observed, minutes, now=now, minimum=100)
-    fallback_minimum = EMA200_WARMUP_BARS if baseline_ready else 100
+    fallback_minimum = 31 if dmi_only else EMA200_WARMUP_BARS if baseline_ready else 100
     with _ema_backfill_lock:
         # Warmup can wait five minutes; recovery of a stale live series cannot.
         # Keep source clocks and freshness gates unchanged.
-        retry_seconds = ((30 if interval in ('1m','5m') else 60) if standby else
+        retry_seconds = (_EMA_BACKFILL_INTERVAL_SECONDS if dmi_only else
+                         (30 if interval in ('1m','5m') else 60) if standby else
                          _EMA_BACKFILL_INTERVAL_SECONDS if baseline_ready else 30)
         retry = now - _ema_backfill_attempted.get(interval, -1e12) >= retry_seconds
         if retry:
@@ -812,13 +814,18 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
                 # older 200-bar feed must not displace a fresh 100-bar feed.
                 if _ema_history_sufficient(rows, minutes, minimum=fallback_minimum):
                     with _ema_backfill_lock:
-                        _ema_backfill_series[interval] = [dict(row) for row in rows[-1000:]]
+                        if dmi_only:
+                            _dmi_hourly_cache[:] = [dict(row) for row in rows[-64:]]
+                        else:
+                            _ema_backfill_series[interval] = [dict(row) for row in rows[-1000:]]
                     print(f"BOB_EMA200_BACKFILL interval={interval} completed={sum(not b['isOpen'] for b in rows)}", flush=True)
             else:
                 candle_reliability.observe('xaus',interval,error='incomplete')
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             candle_reliability.observe('xaus',interval,error='unavailable')
             print(f"BOB_EMA200_BACKFILL interval={interval} unavailable", flush=True)
+    if dmi_only:
+        return observed  # never replace native history from this research request
     with _ema_backfill_lock:
         historical = [dict(row) for row in _ema_backfill_series.get(interval, [])]
     mark_bar_state(historical, minutes)
@@ -829,25 +836,72 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     return observed
 
 
-def dmi_hourly_alternative(native, now=None):
-    """Reuse a bounded existing alternate cache only; no new provider call."""
-    now = time.time() if now is None else now
-    recent = [b for b in native if not b.get('isOpen') and not b.get('providerIsOpen')][-31:]
+def _dmi_hourly_ready(rows, now):
+    """Mirror the existing shadow DMI hourly evidence rules for refresh admission."""
+    from zoneinfo import ZoneInfo
     step = 3600000
-    if (len(recent) >= 31 and technical_history_fresh(recent,60,now)
-            and {b.get('source') for b in recent} in ({'biquote · XAU/USD Broker/MT5'}, {'XAUS · datierte XAU/USD-Historie'})
-            and all(b.get('instrument')=='XAU/USD' and not b.get('estimated')
-                    and b['openTime']%step==0 for b in recent)
-            and all(b['openTime']-a['openTime']==step for a,b in zip(recent,recent[1:]))):
+    recent = [b for b in rows if not b.get('isOpen') and not b.get('providerIsOpen')
+              and b['openTime'] + step <= now * 1000][-31:]
+    if (len(recent) != 31 or not technical_history_fresh(recent,60,now)
+            or not _ema_history_sufficient(recent,60,now=now,minimum=31)):
+        # EMA additionally demands three recent consecutive hours; accept
+        # only its ordinary validated series here, never weaken DMI gates.
+        return False
+    source = recent[0].get('source')
+    if source not in ('biquote · XAU/USD Broker/MT5','XAUS · datierte XAU/USD-Historie'):
+        return False
+    if any(b.get('source') != source for b in recent):
+        return False
+    ny = ZoneInfo('America/New_York')
+    for a,b in zip(recent,recent[1:]):
+        gap = (b['openTime']-a['openTime'])/step
+        if gap == 1:
+            continue
+        if gap == 2:
+            missing = datetime.fromtimestamp((a['openTime']+step)/1000,ny)
+            if missing.hour == 17 and missing.weekday() < 4:
+                continue
+        if source == 'XAUS · datierte XAU/USD-Historie' and gap in (49,50,51):
+            before = datetime.fromtimestamp(a['openTime']/1000,ny)
+            after = datetime.fromtimestamp(b['openTime']/1000,ny)
+            if before.weekday() == 4 and before.hour == 16 and after.weekday() == 6 and after.hour == 18:
+                continue
+        return False
+    return True
+
+
+def dmi_hourly_alternative(native, now=None):
+    """Expose detached cached research observations, never perform I/O here."""
+    now = time.time() if now is None else now
+    if _dmi_hourly_ready(native,now):
         return []
     with _ema_backfill_lock:
-        rows = [dict(b) for b in _ema_backfill_series.get('1h',())[-64:]]
-    mark_bar_state(rows,60)
-    if not technical_history_fresh(rows,60,now):
-        return []
-    if technical_history_latest(rows,60,now)<technical_history_latest(native,60,now):
-        return []
-    return rows
+        candidates = [[dict(b) for b in series[-64:]] for series in
+                      (_ema_backfill_series.get('1h',()), _dmi_hourly_cache)]
+    eligible = []
+    for rows in candidates:
+        mark_bar_state(rows,60)
+        if (technical_history_fresh(rows,60,now) and
+                technical_history_latest(rows,60,now)>=technical_history_latest(native,60,now)):
+            eligible.append(rows)
+    # Prefer a complete series, then the newest clock. JS independently
+    # validates every selected row and the final DMI continuity.
+    return max(eligible,key=lambda rows:(_dmi_hourly_ready(rows,now),
+               technical_history_latest(rows,60,now)),default=[])
+
+
+def _refresh_dmi_hourly_if_needed(native):
+    """Run inside the existing bounded H1 worker, not the bundle heartbeat."""
+    now = time.time()
+    if not native or native[-1].get('source') != 'biquote · XAU/USD Broker/MT5':
+        return
+    if _dmi_hourly_ready(native,now):
+        return
+    if _dmi_hourly_ready(dmi_hourly_alternative(native,now),now):
+        return
+    # Share the original five-minute XAUS warmup admission and its timeout.
+    # A failed attempt does not alter native bars or their source timestamps.
+    _ema200_history_backfill('1h','3mo',native,dmi_only=True)
 
 
 def fetch_technical_history(interval, range_value):
@@ -862,6 +916,8 @@ def fetch_technical_history(interval, range_value):
             # reference is fetched independently and never fabricated.
             if not _ema_history_sufficient(independent, minutes):
                 return _ema200_history_backfill(interval, range_value, independent)
+            if interval == '1h':
+                _refresh_dmi_hourly_if_needed(independent)
             return independent
     lower = {'5m':'1m', '15m':'5m', '30m':'5m', '1h':'5m', '4h':'1h'}.get(interval)
     if lower:
