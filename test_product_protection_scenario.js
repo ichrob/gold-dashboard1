@@ -20,3 +20,28 @@ assert.equal(calculate({...base,source:'provider'}).source,'provider');
 assert.equal(base.stop,1);
 assert.ok(html.includes('snapshot.protectionInputs'));
 console.log('Product protection scenario: explicit cost/retention, stale data, no loosening, no live stop mutation');
+
+
+const tracking=html.match(/\/\/ BEGIN virtual product protection tracking \(read-only\)\n([\s\S]*?)\n\/\/ END virtual product protection tracking/);
+assert.ok(tracking);vm.runInNewContext(tracking[1],sandbox);
+const advance=sandbox.advanceVirtualProductProtection;
+const t={...base,source:'provider',sourceId:'issuer fixture',observationAt:1800000000000,now:1800000000000};
+const s1=advance(null,t);
+assert.equal(s1.status,'tracking');
+assert.ok(Math.abs(s1.level-5.6)<1e-9);
+const next=(bid,delta=30000)=>({...t,bid,observationAt:t.observationAt+delta,now:t.now+delta});
+const s2=advance(s1,next(7));
+assert.ok(s2.level>s1.level);
+const s3=advance(s2,next(6.8,60000));
+assert.equal(s3.level,s2.level);
+assert.equal(advance(s3,next(6,90000)).status,'reached');
+assert.equal(advance(s1,t),s1);
+assert.equal(advance(s1,{...t,bid:6.1}).status,'inconclusive');
+assert.equal(advance(s1,next(7,120000)).status,'inconclusive');
+assert.equal(advance(s1,{...next(7),cost:.3}).status,'inconclusive');
+assert.equal(advance(s1,{...next(7),sourceId:'different'}).status,'inconclusive');
+assert.equal(advance(s1,{...next(7),stale:true}).status,'inconclusive');
+assert.equal(advance(null,{...t,source:'model'}),null);
+assert.equal(advance(null,{...t,sourceId:null}),null);
+assert.equal(advance(s1,{...next(7),now:t.now+200000}).status,'inconclusive');
+console.log('Virtual protection: monotonic levels, real observation timestamps, no automatic reset after hit');
