@@ -56,28 +56,29 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
    Math.abs(projected.goldUsd-spots.xaus)<=.10&&
    projected.ratio===m.ratio&&projected.strikeUsd===m.strike&&
    aligned&&Number.isFinite(anchorAge)&&0<=anchorAge&&anchorAge<=anchorBound;
- let fx=(currency==='EUR'?spots.usd_eur_meta:spots.usd_chf_meta)||{};
- let fxTime=fx.fetchedAt||fx.dataAt||fx.at;
- let fxBasis='market-bundle';
- // Reuse the original FX observation already validated by the same product's
- // current research projection, not its calculation timestamp. This recovery
- // is strictly model-only; paper ledger conversion and broker gates stay separate.
- if(fx.error||!positive(fx.rate)||!age(fxTime,now,60000)){
-   const pair=spots.researchFxPairs?.[currency];
-   if(pair?.researchOnly===true&&pair.tradeApproved===false&&
-      ['biquote','exchangerate.dev'].includes(pair.source)&&
-      positive(pair.rate)&&age(pair.fetchedAt,now,60000)){
-     fx=pair;
-     fxTime=pair.fetchedAt;
-     fxBasis='research-pair-cache';
-   }else if(anchorIdentity&&projected.eligible===false&&projected.isDegiroQuote===false&&
-      !quote.sourceFailure&&!quote.quoteFailureCode){
-     fx={rate:projected.usdEur};
-     fxTime=clock(projected.fxDataAt)<=clock(projected.fxEffectiveAt)?
-       projected.fxDataAt:projected.fxEffectiveAt;
-     fxBasis='dated-product-projection';
-   }else return fail('Aktueller bestätigter USD/'+currency+'-Kurs fehlt');
+ // Prefer the newest independently admissible original FX clock, not the
+ // provider order. Equal clocks retain the previous market/pair/projection
+ // priority; no source timestamp or 60-second admission rule is changed.
+ const candidates=[];
+ const bundleFx=(currency==='EUR'?spots.usd_eur_meta:spots.usd_chf_meta)||{};
+ const bundleAt=bundleFx.fetchedAt||bundleFx.dataAt||bundleFx.at;
+ if(!bundleFx.error&&positive(bundleFx.rate)&&age(bundleAt,now,60000))
+   candidates.push({fx:bundleFx,at:bundleAt,basis:'market-bundle'});
+ const pair=spots.researchFxPairs?.[currency];
+ if(pair?.researchOnly===true&&pair.tradeApproved===false&&
+    ['biquote','exchangerate.dev'].includes(pair.source)&&
+    positive(pair.rate)&&age(pair.fetchedAt,now,60000))
+   candidates.push({fx:pair,at:pair.fetchedAt,basis:'research-pair-cache'});
+ if(anchorIdentity&&projected.eligible===false&&projected.isDegiroQuote===false&&
+    !quote.sourceFailure&&!quote.quoteFailureCode){
+   const at=clock(projected.fxDataAt)<=clock(projected.fxEffectiveAt)?
+     projected.fxDataAt:projected.fxEffectiveAt;
+   candidates.push({fx:{rate:projected.usdEur},at,basis:'dated-product-projection'});
  }
+ if(!candidates.length)return fail('Aktueller bestätigter USD/'+currency+'-Kurs fehlt');
+ const selected=candidates.reduce((best,candidate)=>
+   clock(candidate.at)>clock(best.at)?candidate:best);
+ const {fx,at:fxTime,basis:fxBasis}=selected;
  if(m.tradingEndAt&&(!Number.isFinite(clock(m.tradingEndAt))||clock(m.tradingEndAt)<=now))
    return fail('Produktmodell außerhalb seiner zeitlichen Gültigkeit');
  const gold=spots.xaus,rate=fx.rate,sign=direction==='LONG'?1:-1;
