@@ -52,12 +52,20 @@ class WorkflowSelfTestActivity : Activity() {
             text="Suche"
             setOnClickListener {
                 surface.removeView(this)
-                surface.addView(EditText(this@WorkflowSelfTestActivity).apply {
+                val field = EditText(this@WorkflowSelfTestActivity).apply {
                     id=R.id.selftest_search; hint="Suchfeld"; showSoftInputOnFocus=false
-                })
+                }
+                surface.addView(field)
                 surface.addView(Button(this@WorkflowSelfTestActivity).apply {
                     text = WorkflowCenterPolicy.LOCAL_CONFIRM_LABEL; isAllCaps = false
                     setOnClickListener {
+                        // Independent fixture oracle: receiving a click is not proof that
+                        // the preceding write succeeded. Never emit the success marker
+                        // unless the actual displayed test input is correct.
+                        if (field.text.toString() != "Gold") {
+                            status.text = "Übungseingabe stimmt nicht"
+                            return@setOnClickListener
+                        }
                         isEnabled = false
                         surface.removeView(this)
                         status.text = WorkflowCenterPolicy.LOCAL_CONFIRM_RESULT
