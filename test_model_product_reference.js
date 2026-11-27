@@ -111,7 +111,8 @@ for(const direction of ['LONG','SHORT']){
  assert.equal(calculate(latestProjection).fxAt,latestProjection.quote.calculatedProduct.fxEffectiveAt);
  const staleAll=structuredClone(newest);
  staleAll.now=now+51000;
- assert.equal(calculate(staleAll).available,false);
+ staleAll.spots.spot_price_as_of=new Date(staleAll.now).toISOString();
+ assert.equal(calculate(staleAll).reason,'Aktueller bestätigter USD/EUR-Kurs fehlt');
  const ko=structuredClone(x);ko.plan.stop=ko.quote.productModel.ko;
  assert.equal(calculate(ko).available,false);
  const expired=structuredClone(x);expired.quote.productModel.tradingEndAt=new Date(now-1000).toISOString();
