@@ -2175,8 +2175,10 @@ class WorkflowActivity : Activity() {
                 result.optString("app"),result.optString("request"),result.optLong("at"))) return
         screenshotTicket = null
         val body = WorkflowResultStore.detail(result) + "\n\n" +
-            if (result.optBoolean("success")) "Auftrag am Bildschirm bestätigt." else
-                "Nächster Schritt: " + WorkflowCenterPolicy.suggestion(WorkflowFailure.code(result.optString("reason")))
+            WorkflowCenterPolicy.reportDiagnosis(result.optString("reason"),
+                result.optInt("clickAttempts").takeIf { result.has("clickAttempts") },
+                result.optInt("clicksAccepted").takeIf { result.has("clicksAccepted") },
+                result.optInt("confirmed"),result.optInt("total"))
         showCopyableWorkflowReport("Screenshot-Auftrag · Ergebnis",body)
     }
     private fun chooseScreenshotInsertion(app: String, addition: List<WorkflowStep>, token: Int, request: String, namedKey: String? = null) {
