@@ -321,23 +321,31 @@ def failed_analysis_market(bundle):
     return {'ready': False, 'priceFresh': False, 'analysisError': True, 'dataAt': at}
 
 
+def fx_observation_at(value, now):
+    """Only original timezone-aware clocks can support a current money warning."""
+    if not isinstance(value, dict) or not positive(value.get('rate')):
+        return None
+    try:
+        at = datetime.fromisoformat(value['fetchedAt'].replace('Z','+00:00'))
+        if at.tzinfo is None:
+            return None
+        stamp = at.timestamp()*1000
+        return stamp if 0 <= now-stamp <= 90000 and not value.get('error') else None
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return None
+
+
 def advance(previous, settings, market, general, trade_enabled, now=None, log=True):
-    from datetime import datetime
     settings = copy.deepcopy(settings)
     model = (settings.get('trade') or {}).get('product')
     currency=(model or {}).get('currency','EUR')
     fx = (market.get('fxByCurrency') or {}).get(currency) or (market.get('fx') or {} if currency=='EUR' else {})
-    if model:model['fxDelayed']=True
-    if model and positive(fx.get('rate')):
-        try:
-            stamp = datetime.fromisoformat(fx.get('fetchedAt','').replace('Z','+00:00')).timestamp()*1000
-            clock = time.time()*1000 if now is None else now
-            if 0 <= clock-stamp:
-                model['fxScenario'] = fx['rate']
-                model['fxDelayed'] = bool(fx.get('error')) or clock-stamp>90000
-        except (ValueError, TypeError):
-            pass
     now = int(time.time()*1000) if now is None else now
+    fx_at = fx_observation_at(fx, now)
+    if model:
+        model['fxDelayed'] = fx_at is None
+        if fx_at is not None:
+            model['fxScenario'] = fx['rate']
     state = copy.deepcopy(previous or {})
     if not general and not trade_enabled:
         state.pop('signalPending',None)
@@ -696,13 +704,14 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     if personal and model:
         budget = personal['account'] * personal['percent'] / 100
         estimated = product_price(model, p)
-        conversion=1.0 if model.get('currency')=='EUR' else None
+        conversion=1.0 if model.get('currency')=='EUR' and fx_at is not None else None
         if model.get('currency')=='CHF':
             eur=(market.get('fxByCurrency') or {}).get('EUR') or {}
-            try:
-                clocks=[datetime.fromisoformat(v['fetchedAt'].replace('Z','+00:00')).timestamp()*1000 for v in (eur,fx)]
-                if all(positive(v.get('rate')) and not v.get('error') for v in (eur,fx)) and all(0<=now-c<=90000 for c in clocks) and abs(clocks[0]-clocks[1])<=90000:conversion=eur['rate']/fx['rate']
-            except (KeyError,ValueError,TypeError):pass
+            eur_at=fx_observation_at(eur, now)
+            if fx_at is not None and eur_at is not None and abs(eur_at-fx_at)<=90000:
+                conversion=eur['rate']/fx['rate']
+        if conversion is None:
+            audit('personal-risk', 'suppressed', 'Aktueller Wechselkurs für monetäre Modellwarnung fehlt; Gold-Stop/KO separat überwachen')
         marker = [personal['account'], personal['percent'], model['entry'], model['quantity']]
         if estimated is not None and conversion is not None and (model['entry'] - estimated) * model['quantity'] * conversion >= budget and old.get('personalRiskSent') != marker:
             loss = (model['entry'] - estimated) * model['quantity'] * conversion
