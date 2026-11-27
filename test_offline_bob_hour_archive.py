@@ -1,0 +1,162 @@
+import unittest
+
+from offline_bob_hour_archive import HOUR, recover_original_hours
+from candle_reliability import SOURCES
+
+START = 500000 * HOUR
+NOW = START + 8 * HOUR
+HASH = "a" * 64
+OTHER_HASH = "b" * 64
+
+
+def bar(clock, **patch):
+    return dict(dict(openTime=clock, open=2000, high=2010, low=1990,
+                     close=2005, instrument="XAU/USD", isOpen=False,
+                     providerIsOpen=False, source=SOURCES["biquote"]), **patch)
+
+
+class ArchiveConn:
+    def __init__(self, by_clock):
+        self.by_clock = by_clock
+        self.calls = []
+
+    def execute(self, sql, params):
+        self.calls.append((sql, params))
+        self.assert_read_only(sql)
+        return self
+
+    def assert_read_only(self, sql):
+        assert sql.strip().startswith("SELECT")
+        assert "source_key=%s AND open_time=%s" in sql
+        assert "LIMIT 2" in sql
+        assert "encode(sha256(convert_to(payload::text,'UTF8')),'hex')" in sql
+
+    def fetchall(self):
+        return self.by_clock.get(self.calls[-1][1][1], [])
+
+
+class ExactArchiveTests(unittest.TestCase):
+    def test_original_and_provenance(self):
+        c = ArchiveConn({START: [(START, bar(START), HASH, HASH)]})
+        result = recover_original_hours(c, "biquote/1h", [START], now_ms=NOW)
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["tradeApproved"])
+        self.assertEqual(result["recovered"][0]["bar"], bar(START))
+        self.assertEqual(result["recovered"][0]["fingerprint"], HASH)
+        self.assertEqual(len(c.calls), 1)
+
+    def test_missing_ambiguous_and_invalid_are_distinct(self):
+        a, b, c = START, START+HOUR, START+2*HOUR
+        conn = ArchiveConn({b: [(b, bar(b), HASH, HASH), (b, bar(b, close=2006), OTHER_HASH, OTHER_HASH)],
+                            c: [(c, bar(c, providerIsOpen=True), HASH, HASH)]})
+        result = recover_original_hours(conn, "biquote/1h", [a,b,c], now_ms=NOW)
+        self.assertEqual(result["missingClocks"], [a])
+        self.assertEqual(result["ambiguousClocks"], [b])
+        self.assertEqual(result["invalidClocks"], [c])
+        self.assertFalse(result["complete"])
+        self.assertFalse(result["recovered"])
+
+    def test_no_query_for_invalid_requests(self):
+        conn = ArchiveConn({})
+        for key, clocks in (("biquote/5m",[START]), ("biquote/1h",[START,START]),
+                            ("biquote/1h",[START+1]), ("biquote/1h",[NOW]),
+                            ("biquote/1h",[]), ("biquote/1h",[START-i*HOUR for i in range(13)])):
+            with self.subTest(key=key, clocks=clocks), self.assertRaises(ValueError):
+                recover_original_hours(conn,key,clocks,now_ms=NOW)
+        self.assertFalse(conn.calls)
+
+    def test_fingerprint_mismatch_or_malformed(self):
+        for stored, calculated in ((HASH, OTHER_HASH), ("invalid", "invalid")):
+            conn = ArchiveConn({START: [(START, bar(START), stored, calculated)]})
+            result = recover_original_hours(conn, "biquote/1h", [START], now_ms=NOW)
+            self.assertEqual(result["invalidClocks"], [START])
+            self.assertFalse(result["recovered"])
+
+    def test_existing_read_handler_routes_exact_request(self):
+        from unittest.mock import patch
+        import candle_reliability
+        conn = ArchiveConn({START: [(START, bar(START), HASH, HASH)]})
+        with patch.object(candle_reliability.time, "time", return_value=NOW/1000):
+            result = candle_reliability.handle(conn, "read", {
+                "key": "biquote/1h", "purpose": "hourly-gap-research",
+                "missingClocks": [START]})
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(conn.calls), 1)
+
+    def test_gap_plan_and_detached_recovery(self):
+        from offline_bob_hour_archive import gap_plan, candidate_from_readback
+        full = [bar(START+i*HOUR) for i in range(34)]
+        native = full[:15]+full[18:]
+        now = START+34*HOUR
+        plan = gap_plan(native, now_ms=now)
+        self.assertEqual(plan[1], [START+i*HOUR for i in range(15,18)])
+        conn = ArchiveConn({b["openTime"]: [(b["openTime"],b,HASH,HASH)]
+                            for b in full[15:18]})
+        reply = recover_original_hours(conn,plan[0],plan[1],now_ms=now)
+        candidate = candidate_from_readback(native,reply,now_ms=now)
+        self.assertEqual(candidate,full)
+        self.assertEqual(len(native),31)
+        self.assertEqual(candidate_from_readback(native,reply,now_ms=now+3*HOUR),[])
+        self.assertEqual(candidate_from_readback(native,dict(reply,complete=False),now_ms=now),[])
+        self.assertEqual(candidate_from_readback(native,dict(reply,sourceKey="xaus/1h"),now_ms=now),[])
+
+    def test_worker_throttle_and_no_native_mutation(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import candle_reliability as c
+        full = [bar(START+i*HOUR) for i in range(34)]
+        native = full[:15]+full[18:]
+        now = START+34*HOUR
+        server = SimpleNamespace(_live_cache={"history":{"bars_by_tf":{"1h":native}}})
+        conn = ArchiveConn({b["openTime"]: [(b["openTime"],b,HASH,HASH)]
+                            for b in full[15:18]})
+        def read(action,payload):
+            self.assertEqual(action,"read")
+            return recover_original_hours(conn,payload["key"],payload["missingClocks"],now_ms=now)
+        with patch.object(c,"_DMI_ARCHIVE_ATTEMPT",None), patch.object(c,"_DMI_ARCHIVE_READBACK",None), patch.object(c,"request",side_effect=read) as req:
+            c.refresh_dmi_archive(server,now=now/1000)
+            c.refresh_dmi_archive(server,now=now/1000+30)
+            self.assertEqual(req.call_count,1)
+            self.assertEqual(c.dmi_archive_candidate(native,now=now/1000),full)
+            self.assertEqual(len(native),31)
+            req.side_effect=OSError("unavailable")
+            c.refresh_dmi_archive(server,now=now/1000+300)
+            self.assertEqual(c.dmi_archive_candidate(native,now=now/1000+300),[])
+
+    def test_thanksgiving_gap_reports_exact_missing_and_ambiguous_clocks(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import candle_reliability as c
+        from offline_bob_hour_archive import gap_plan
+        first = int(datetime(2026,11,26,5,tzinfo=timezone.utc).timestamp()*1000)
+        missing = [int(datetime(2026,11,26,h,tzinfo=timezone.utc).timestamp()*1000)
+                   for h in (20,21,22)]
+        full = [bar(first+i*HOUR) for i in range(34)]
+        native = [b for b in full if b["openTime"] not in missing]
+        now = first+34*HOUR
+        self.assertEqual(gap_plan(native,now_ms=now)[1],missing)
+        fake = SimpleNamespace(_live_cache={"history":{"bars_by_tf":{"1h":native}}})
+        a,b,d = missing
+        conn = ArchiveConn({a:[(a,bar(a),HASH,HASH)],
+                            b:[(b,bar(b),HASH,HASH),(b,bar(b,close=2006),OTHER_HASH,OTHER_HASH)]})
+        def read(action,payload):
+            self.assertEqual(payload["missingClocks"],missing)
+            return recover_original_hours(conn,payload["key"],payload["missingClocks"],now_ms=now)
+        with patch.object(c,"_DMI_ARCHIVE_ATTEMPT",None), patch.object(c,"_DMI_ARCHIVE_READBACK",None), patch.object(c,"_DMI_ARCHIVE_STATUS",{}), patch.object(c,"request",side_effect=read):
+            c.refresh_dmi_archive(fake,now=now/1000)
+            status = c.snapshot()["dmiArchiveRecovery"]
+            self.assertEqual(status["status"],"partial")
+            self.assertEqual((status["recovered"],status["ambiguous"],status["missing"],status["invalid"]),(1,1,1,0))
+            self.assertEqual(status["requestedClocks"],missing)
+            self.assertEqual(c.dmi_archive_candidate(native,now=now/1000),[])
+            self.assertEqual(len(native),31)
+
+    def test_no_mixed_sources(self):
+        conn=ArchiveConn({START:[(START,bar(START,source=SOURCES["xaus"]),HASH,HASH)]})
+        result=recover_original_hours(conn,"biquote/1h",[START],now_ms=NOW)
+        self.assertEqual(result["invalidClocks"],[START])
+
+
+if __name__ == "__main__":
+    unittest.main()

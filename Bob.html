@@ -3902,6 +3902,7 @@ function dmiContext(bundle,now=Date.now()){
     nativeConfirmedClosedBars:native.confirmedClosedBars,nativeBoundary:native.boundary,
     recoveryCalculatedAt:now};return true;
   };
+  if(accept(dmiFrame(history.dmi_hourly_archive,step,now),'archive-original-series',null))continue;
   if(accept(alternative,'alternate-original-series',null))continue;
   for(const [lower,lowerStep] of [['30m',1800000],['15m',900000],['5m',300000],['1m',60000]]){
    const candidate=dmiFrame(dmiExactHourly(bars[lower],lowerStep,now),step,now);

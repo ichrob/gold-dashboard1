@@ -105,6 +105,13 @@ for(const mutate of [
  const partial=JSON.parse(JSON.stringify(hourlyGap));mutate(partial.history.bars_by_tf['30m']);
  assert.equal(ctx.dmiContext(partial,now).frames['1h'].available,false);
 }
+const archived=JSON.parse(JSON.stringify(recentGap));
+archived.history.dmi_hourly_archive=rows(3600000);
+const archiveFrozen=JSON.stringify(archived);
+assert.equal(ctx.dmiContext(archived,now).frames['1h'].inputKind,'archive-original-series');
+assert.equal(JSON.stringify(archived),archiveFrozen);
+archived.history.dmi_hourly_archive=archived.history.dmi_hourly_archive.slice(0,-2);
+assert.equal(ctx.dmiContext(archived,now).frames['1h'].available,false);
 const alternative=JSON.parse(JSON.stringify(recentGap));
 alternative.history.dmi_hourly_alternative=rows(3600000).map(x=>({...x,source:'XAUS · datierte XAU/USD-Historie'}));
 assert.equal(ctx.dmiContext(alternative,now).frames['1h'].inputKind,'alternate-original-series');
