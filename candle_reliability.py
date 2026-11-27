@@ -516,10 +516,11 @@ def refresh_dmi_archive(server, *, now=None):
         if _DMI_ARCHIVE_ATTEMPT is not None and now-_DMI_ARCHIVE_ATTEMPT < 300:
             return
         _DMI_ARCHIVE_ATTEMPT = now
+        _DMI_ARCHIVE_READBACK = None
     try:
         result = request('read', {'key':key, 'purpose':'hourly-gap-research',
                                   'missingClocks':clocks})
-        if not isinstance(result,dict):
+        if not isinstance(result,dict) or not isinstance(result.get('recovered'),list):
             return
         with _LOCK:
             _DMI_ARCHIVE_READBACK = result
