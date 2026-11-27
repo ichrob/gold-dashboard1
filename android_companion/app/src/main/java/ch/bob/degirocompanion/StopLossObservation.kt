@@ -44,13 +44,18 @@ internal object StopLossObservation {
             ?: return Decision(Code.PORTFOLIO_EVIDENCE_MISSING)
         return Decision(Code.IDENTITY_RESULT, identity = StopLossProductTest.select(value))
     }
-    // A caller must re-check the portfolio after opening the detail, using fresh original
-    // portfolio evidence from this run. A matching detail alone never proves ownership.
-    fun verify(frame: WorkflowFrame, portfolio: StopLossProductTest.Portfolio,
+    // Portfolio and detail can occupy different windows. Bound both observations
+    // to the same local run and require portfolio evidence before the detail.
+    // A caller must invalidate the run on any observed position change.
+    fun verify(frame: WorkflowFrame, portfolio: Evidence<StopLossProductTest.Portfolio>?,
         detail: Evidence<StopLossProductTest.Detail>?, now: Long, startedAt: Long): Decision {
         blocked(frame)?.let { return it }
         val value = current(frame, detail, now, startedAt)
             ?: return Decision(Code.DETAIL_EVIDENCE_MISSING)
-        return Decision(Code.IDENTITY_RESULT, identity = StopLossProductTest.verify(portfolio, value))
+        if (portfolio == null || portfolio.app != frame.app ||
+            portfolio.observedAt < startedAt || portfolio.observedAt > detail!!.observedAt ||
+            now - portfolio.observedAt > 30_000L)
+            return Decision(Code.PORTFOLIO_EVIDENCE_MISSING)
+        return Decision(Code.IDENTITY_RESULT, identity = StopLossProductTest.verify(portfolio.value, value))
     }
 }
