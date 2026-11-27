@@ -1060,10 +1060,20 @@ def status():
         for a in (snapshot or {}).get('accounts', []):
             for p in a['positions']:
                 observation = p.get('issuerObservation')
+                p['valuationComparison'] = holding_quotes.valuation_comparison(p, observation)
+                position_at = source_time(a.get('positionsSourceAt'))
+                holdings_current = bool(result['code'] == 'READ_OK'
+                    and snapshot.get('completeConnections')
+                    and a.get('freshnessMode') == 'realtime' and position_at
+                    and 0 <= time.time()-datetime.fromisoformat(position_at).timestamp() <= INTERVAL+90)
                 if observation:
                     p['issuerObservation'] = observation = holding_quotes.freshness(observation)
                     p['observedPositionValue'] = p['observedUnrealizedPnl'] = None
-                    if observation.get('current') and p.get('marketValue') is not None and p.get('units') is not None:
+                    if (holdings_current and observation.get('current')
+                            and not p.get('csvLinkConflict') and p.get('isin')
+                            and observation.get('isin') == p.get('isin')
+                            and observation.get('currency') == p.get('currency')
+                            and p.get('marketValue') is not None and p.get('units') is not None):
                         units, bid = Decimal(p['units']),Decimal(observation['bid'])
                         if units>=0:
                             p['observedPositionValue']=str(units*bid)
@@ -1114,6 +1124,8 @@ def diagnostics():
         'positionsReceived': sum(len(a['positions']) for a in (value.get('snapshot') or {}).get('accounts', [])),
         'portfolioVersion': 5,
         'issuerObservationsCurrent': sum(bool(p.get('issuerObservation',{}).get('current')) for a in (value.get('snapshot') or {}).get('accounts',[]) for p in a['positions']),
+        'valuationComparisonStates': dict(Counter(p.get('valuationComparison',{}).get('state','NO_CURRENT_MATCH')
+            for a in (value.get('snapshot') or {}).get('accounts', []) for p in a['positions'])),
         'issuerObservationStates': [p.get('issuerObservation',{}).get('code','NOT_READ') for a in (value.get('snapshot') or {}).get('accounts',[]) for p in a['positions']],
         'documentedExecutions': sum(len(a.get('tradeJournal',{}).get('events',[])) for a in (value.get('snapshot') or {}).get('accounts',[])),
         'calculatedSales': sum(len(a.get('tradeJournal',{}).get('realized',[])) for a in (value.get('snapshot') or {}).get('accounts',[])),
