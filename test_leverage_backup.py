@@ -75,6 +75,34 @@ class Tests(unittest.TestCase):
   r['leverageCalculation']['inputs']['basisEstimated']=True
   self.assertIsNone(b.current_evidence(r,N))
 
+ def test_current_evidence_rejects_changed_product_context_and_clocks(self):
+  r=copy.deepcopy(self.r)
+  r['leverageCalculation']=b.calculate(r,self.g,self.fx,N)
+  self.assertEqual(b.current_evidence(r,N)['value'],10)
+  for key,val in [('underlyingType','FUTURE'),('underlyingType',None)]:
+   bad=copy.deepcopy(r);bad['metadata'][key]=val
+   self.assertIsNone(b.current_evidence(bad,N))
+  for key,val in [('priceKind','calculated-turbo'),('underlyingType','FUTURE')]:
+   bad=copy.deepcopy(r);bad['leverageCalculation']['inputs'][key]=val
+   self.assertIsNone(b.current_evidence(bad,N))
+  for clock in ('2026-10-07T09:59:00Z','2026-10-07T10:01:00Z',None):
+   bad=copy.deepcopy(r);bad['leverageCalculation']['calculatedAt']=clock
+   self.assertIsNone(b.current_evidence(bad,N))
+  future=copy.deepcopy(self.r)
+  future['metadata'].update(underlyingType='FUTURE',contract='GCZ26')
+  basis=dict(self.g,underlyingType='FUTURE',contract='GCZ26')
+  future['leverageCalculation']=b.calculate(future,basis,self.fx,N)
+  self.assertIsNotNone(b.current_evidence(future,N))
+  future['metadata']['contract']='GCG27'
+  self.assertIsNone(b.current_evidence(future,N))
+
+ def test_calculate_rejects_wrong_isin_or_synthetic_quote(self):
+  r=dict(self.r,isin='DE000FG7N6Z2')
+  for changes in ({'isin':'DE000FD0S0G4'},{'priceKind':'model'},
+                  {'priceKind':'calculated-turbo'},{'estimated':True}):
+   quote=dict(r,**changes)
+   with self.assertRaises(ValueError):b.calculate(r,self.g,self.fx,N,quote_override=quote)
+
  def test_native_chf_research_gearing_without_eur_quote(self):
   original=dict(self.r,found=False,currency='CHF',nativeChartEvidence=dict(
       bid=3.99,ask=4.0,currency='CHF',pointAt=T),metadata=dict(
