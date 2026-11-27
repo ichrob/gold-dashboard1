@@ -14,11 +14,17 @@ internal object WorkflowExistingSession {
 
     fun block(frame: WorkflowFrame): String? {
         if (frame.app != WorkflowAppRoute.DEGIRO) return "andere App"
-        if (LocalWorkflow.protected(frame) || LoginDialogPolicy.modalEvidence(frame.nodes.map { it.label }.toSet()) ||
-            frame.nodes.any { login.containsMatchIn(it.label) })
-            return "Anmeldung oder Verifizierung erforderlich · bitte selbst in DEGIRO anmelden"
+        // Keep the existing decision, but identify the actual branch without exposing UI text.
+        if (frame.nodes.any { it.password })
+            return "PASSWORD_FIELD · tatsächliches Passwortfeld erkannt"
+        if (LocalWorkflow.protected(frame))
+            return "VERIFICATION_MARKER · Verifizierungsmerkmal erkannt"
+        if (LoginDialogPolicy.modalEvidence(frame.nodes.map { it.label }.toSet()))
+            return "MODAL_MARKER · Dialogmerkmal erkannt"
+        if (frame.nodes.any { login.containsMatchIn(it.label) })
+            return "LOGIN_LABEL_MATCH · Anmeldebeschriftung erkannt; tatsächliche Anmeldung nicht nachgewiesen"
         if (frame.nodes.any { orderForm.containsMatchIn(it.label) })
-            return "Order- oder Zahlungsformular · allgemeine Navigation angehalten"
+            return "ORDER_LABEL_MATCH · Order- oder Zahlungsmerkmal erkannt; Formular nicht nachgewiesen"
         return null
     }
 
