@@ -243,11 +243,24 @@ class WorkflowNavigationTest {
         assertNull(check(bounds=boxes.toMutableList().apply { this[8]=box(0,0,0,0) }).plan)
         val overlapping=check(bounds=boxes.toMutableList().apply { this[5]=box(300,1450,600,1550) })
         assertNull(overlapping.plan)
-        val correlated=check(bounds=boxes.toMutableList().apply { this[5]=box(300,1450,600,1550) },
-            links=structure.mapIndexed { i,n -> if(i==5)n.copy(clickAction=true) else n })
-        assertNull(correlated.plan)
-        assertTrue("FOCUSED_PARTIAL_CLICK_NEIGHBOR" in correlated.evidence)
-        assertFalse("FOCUSED_PARTIAL_CLICK_OTHER_NAMED" in correlated.evidence)
+        // Keep both disjoint anchors intact; the extra partial overlap must
+        // reach recordBlock, rather than fail the earlier anchor proof.
+        for ((label,expected) in listOf(
+            "Portfolio" to "FOCUSED_PARTIAL_CLICK_NEIGHBOR",
+            "Andere Aktion" to "FOCUSED_PARTIAL_CLICK_OTHER_NAMED",
+            "" to "FOCUSED_PARTIAL_CLICK_UNNAMED")) {
+            val extra=raw.copy(nodes=raw.nodes+WorkflowNode(label,"overlap",false,true))
+            val correlated=check(f=extra,bounds=boxes+box(300,1450,340,1550),
+                links=structure+WorkflowNavigation.NodeStructure(-1,false,clickAction=true))
+            assertNull(correlated.plan)
+            assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",correlated.code)
+            assertEquals(setOf(expected),correlated.evidence.filter { it.startsWith("FOCUSED_PARTIAL_CLICK_") }.toSet())
+        }
+        val launcherOverlap=check(bounds=boxes.toMutableList().apply { this[7]=box(300,1450,420,1550) },
+            links=structure.mapIndexed { i,n -> if(i==7)n.copy(clickAction=true) else n })
+        assertNull(launcherOverlap.plan)
+        assertEquals("FOCUSED_VISUAL_TARGET_OVERLAP",launcherOverlap.code)
+        assertTrue("FOCUSED_PARTIAL_CLICK_LAUNCHER" in launcherOverlap.evidence)
         val clipped=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,100,120,160) })
         assertNotNull(clipped.plan)
         assertTrue("FOCUSED_DISJOINT_CLIPPED" in clipped.evidence)
