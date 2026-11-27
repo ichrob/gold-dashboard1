@@ -190,6 +190,14 @@ class WorkflowNavigationTest {
         assertNull(check(bounds=boxes.toMutableList().apply { this[8]=box(0,0,0,0) }).plan)
         val overlapping=check(bounds=boxes.toMutableList().apply { this[5]=box(300,1450,600,1550) })
         assertNull(overlapping.plan)
+        val clipped=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,100,120,160) })
+        assertNotNull(clipped.plan)
+        assertTrue("FOCUSED_DISJOINT_CLIPPED" in clipped.evidence)
+        val invalid=check(bounds=boxes.toMutableList().apply { this[1]=box(0,0,0,0) })
+        assertNull(invalid.plan)
+        assertTrue("FOCUSED_BLOCK_UNKNOWN_BOUNDS" in invalid.evidence)
+        val clippedOverlap=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,1440,400,1600) })
+        assertNull(clippedOverlap.plan)
     }
 
     @Test fun isolatedTapMethodsAreDistinctAndRemainInProvenTarget() {

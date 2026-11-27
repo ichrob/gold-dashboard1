@@ -57,6 +57,7 @@ internal class FavoritesTestReport private constructor(private val file: File) {
             "FOCUSED_VISUAL_TARGET_OVERLAP" -> "Order-Startfläche überlappt tatsächliche Favoriten-Fläche"
             "FOCUSED_VISUAL_COMPETING_CONTROL" -> "Weiteres Bedienelement berührt den Favoriten-Bereich"
             "FOCUSED_BLOCK_UNKNOWN_BOUNDS" -> "Konkurrierendes Element hat unklare oder außerhalb liegende Grenzen"
+            "FOCUSED_DISJOINT_CLIPPED" -> "Abgeschnittenes, nicht sensibles Element liegt vollständig außerhalb des Zielbereichs"
             "FOCUSED_BLOCK_MARGIN" -> "Anderes Bedienelement berührt nur den Sicherheitsrand"
             "FOCUSED_BLOCK_ANCESTOR" -> "Übergeordnetes Element besitzt nicht eindeutig passive Eigenschaften"
             "FOCUSED_BLOCK_DESCENDANT" -> "Untergeordnetes Element besitzt nicht eindeutig passive Eigenschaften"

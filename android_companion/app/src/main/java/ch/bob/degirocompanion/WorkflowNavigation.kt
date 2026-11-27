@@ -208,6 +208,14 @@ internal object WorkflowNavigation {
             if (!(node.editable || node.password || node.clickable || LocalWorkflow.privateCaptureLabel(node.label))) continue
             val box=boxes[index]
             if (!window.contains(box)) {
+                // Android can report a clipped scroll item beyond the visible
+                // root. A valid, fully disjoint non-sensitive item cannot
+                // obstruct this target, even if its bounds are not contained.
+                if (box.valid && !box.intersects(margin) && !node.editable &&
+                    !node.password && !LocalWorkflow.privateCaptureLabel(node.label) && index !in focused) {
+                    evidence.add("FOCUSED_DISJOINT_CLIPPED")
+                    continue
+                }
                 evidence.add("FOCUSED_BLOCK_UNKNOWN_BOUNDS")
                 return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
             }
