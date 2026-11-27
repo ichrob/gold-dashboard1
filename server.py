@@ -835,7 +835,9 @@ def dmi_hourly_alternative(native, now=None):
     recent = [b for b in native if not b.get('isOpen') and not b.get('providerIsOpen')][-31:]
     step = 3600000
     if (len(recent) >= 31 and technical_history_fresh(recent,60,now)
-            and len({b.get('source') for b in recent}) == 1
+            and {b.get('source') for b in recent} in ({'biquote · XAU/USD Broker/MT5'}, {'XAUS · datierte XAU/USD-Historie'})
+            and all(b.get('instrument')=='XAU/USD' and not b.get('estimated')
+                    and b['openTime']%step==0 for b in recent)
             and all(b['openTime']-a['openTime']==step for a,b in zip(recent,recent[1:]))):
         return []
     with _ema_backfill_lock:
