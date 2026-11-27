@@ -94,7 +94,7 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
         button(root, "Favoriten-Testberichte") { FavoritesTestReport.show(this) }
-        button(root, "Stop-Loss · Teiltest") { showStopLossPortfolioTest() }
+        button(root, "Stop-Loss") { showStopLossPortfolioTest() }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
         button(root, "DEGIRO für manuelle Order öffnen") {
             ownerOverride()
@@ -758,8 +758,8 @@ class WorkflowActivity : Activity() {
     }
     private fun showStopLossPortfolioTest() {
         AlertDialog.Builder(this).setTitle(StopLossProductTest.TITLE)
-            .setMessage("Teiltest: Bob prüft die vorhandene DEGIRO-Ansicht und öffnet das Portfolio. Das Produkt selbst wird in diesem Entwicklungsstand noch nicht geöffnet. Keine Order.")
-            .setPositiveButton("Teiltest starten") { _, _ -> startStopLossPortfolioTest() }
+            .setMessage("Bob prüft die vorhandene DEGIRO-Ansicht, sucht eine eindeutig belegte offene Position im Portfolio und versucht, die Produktdetails zu öffnen. Erfolg erst bei passender ISIN. Keine Order.")
+            .setPositiveButton("Test starten") { _, _ -> startStopLossPortfolioTest() }
             .setNeutralButton("Bericht") { _, _ -> showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this)) }
             .setNegativeButton("Zurück", null).show()
     }
