@@ -1105,6 +1105,42 @@ def handset_reconciliation(item):
     )
 
 
+def list_coverage(report):
+    """Disjoint current-list outcomes; research coverage is not execution."""
+    if report.get("status") != "ok":
+        return None
+    items = report.get("items")
+    if not isinstance(items, list) or report.get("total") != len(items):
+        return None
+    if not all(isinstance(row, dict) and valid_isin(row.get("isin")) for row in items):
+        return None
+    if len({row["isin"] for row in items}) != len(items):
+        return None
+    counts = dict(total=len(items), factor=0, terminated=0, future=0,
+                  swissDots=0, spotDataComplete=0, open=0,
+                  futureOpenFields=0, swissDotsOpenFields=0,
+                  researchOnly=True, tradeApproved=False)
+    for item in items:
+        state = item.get("state")
+        missing = set(item.get("missing") or [])
+        if state == "excluded-factor":
+            counts["factor"] += 1
+        elif state == "terminated":
+            counts["terminated"] += 1
+        elif "future" in missing:
+            counts["future"] += 1
+            counts["futureOpenFields"] += int(bool(missing - {"future", "underlying"}))
+        elif (item.get("issuerVenue") == "Swiss DOTS (CHF)" or
+              "Swiss DOTS" in str(item.get("dataQuoteSource") or "")):
+            counts["swissDots"] += 1
+            counts["swissDotsOpenFields"] += int(bool(missing))
+        elif state in ("analysis-evidence-complete", "issuer-evidence-complete") and not missing:
+            counts["spotDataComplete"] += 1
+        else:
+            counts["open"] += 1
+    return counts
+
+
 def read(conn, now_ms=None):
     now_ms = now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp()*1000
     # Check against current list generation, not an old audit after a fresh upload.
@@ -1176,6 +1212,7 @@ def read(conn, now_ms=None):
     else:
         import product_list_study
         report["priceStudy"] = product_list_study.summaries(conn, product_list_study.listed(feed[0]))
+    report["listCoverage"] = list_coverage(report)
     return report
 
 
