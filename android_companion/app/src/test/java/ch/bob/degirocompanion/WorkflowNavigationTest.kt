@@ -231,6 +231,24 @@ class WorkflowNavigationTest {
         assertTrue("FOCUSED_BLOCK_UNKNOWN_BOUNDS" in invalid.evidence)
         val clippedOverlap=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,1440,400,1600) })
         assertNull(clippedOverlap.plan)
+        val multiple=check(links=structure.mapIndexed { i,n -> when(i) {
+            8 -> n.copy(layoutOnly=false,kind=WorkflowNavigation.BlockKind.LAYOUT,clickAction=true)
+            9 -> n.copy(parent=WorkflowTree.UNKNOWN_PARENT,layoutOnly=false,kind=WorkflowNavigation.BlockKind.WEB,clickAction=false)
+            else -> n
+        } })
+        assertNull(multiple.plan)
+        assertTrue(multiple.evidence.containsAll(setOf("FOCUSED_MULTIPLE_BLOCKERS",
+            "FOCUSED_BLOCK_ANCESTOR","FOCUSED_BLOCK_OTHER","FOCUSED_BLOCK_KIND_LAYOUT",
+            "FOCUSED_BLOCK_KIND_WEB","FOCUSED_BLOCK_HAS_CLICK","FOCUSED_BLOCK_NO_CLICK",
+            "FOCUSED_BLOCK_PARENT_UNKNOWN","FOCUSED_BLOCK_UNNAMED",
+            "FOCUSED_BLOCK_COVERS_TARGET","FOCUSED_BLOCK_PARTIAL_TARGET")))
+        // An explicit click capability is competing even if Android's
+        // separate clickable flag is missing or contradictory.
+        val contradictory=check(f=raw.copy(nodes=raw.nodes.mapIndexed { i,n ->
+            if(i==9)n.copy(clickable=false) else n
+        }),links=structure.mapIndexed { i,n -> if(i==9)n.copy(clickAction=true) else n })
+        assertNull(contradictory.plan)
+        assertTrue("FOCUSED_BLOCK_HAS_CLICK" in contradictory.evidence)
     }
 
     @Test fun isolatedTapMethodsAreDistinctAndRemainInProvenTarget() {

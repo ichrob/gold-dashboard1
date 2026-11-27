@@ -210,7 +210,8 @@ class WorkflowService : AccessibilityService() {
                     return
                 }
                 refreshedIncompleteFrame = false
-                val refs = tree.nodes.filter { it.isVisibleToUser }
+                val visibleIndices=tree.nodes.indices.filter { tree.nodes[it].isVisibleToUser }
+                val refs=visibleIndices.map { tree.nodes[it] }
                 val rawFrame = WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
                     WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
@@ -255,7 +256,7 @@ class WorkflowService : AccessibilityService() {
                 val contextBlock = if (resolveFavoritesTab) WorkflowNavigation.marketVisualBlock(rawFrame,region) else "VISUAL_CONTEXT"
                 val focusedCheck = if (visualBlock=="VISUAL_ACTION_BLOCK" && regionSafe &&
                     retryRun!=null && retryRun.favoritesClickAttempts>=2 && visualRetryAttempts<3)
-                    focusedVisualCheck(rawFrame,frame,refs,regionBounds) else null
+                    focusedVisualCheck(rawFrame,frame,refs,regionBounds,tree,visibleIndices) else null
                 val focusedPlan=focusedCheck?.plan
                 focusedCheck?.let { check ->
                     noteFavorites(check.code)
@@ -435,14 +436,15 @@ class WorkflowService : AccessibilityService() {
                                 noteFavorites("VISUAL_FRAME_CHANGED")
                                 return@tick false
                             }
+                            val freshVisible=freshTree.nodes.indices.filter { freshTree.nodes[it].isVisibleToUser }
+                            val freshRefs=freshVisible.map { freshTree.nodes[it] }
                             val freshFrame = WorkflowFrame(selected, currentRoot.windowId,
-                                freshTree.nodes.filter { it.isVisibleToUser }.map {
+                                freshRefs.map {
                                     WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword,
                                         if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null,
                                         selected=it.isSelected || it.isChecked)
                                 })
-                            val freshRefs = freshTree.nodes.filter { it.isVisibleToUser }
                             val freshButton = freshRefs.getOrNull(index)?.let { node ->
                                 android.graphics.Rect().also { node.getBoundsInScreen(it) }
                             }
@@ -458,7 +460,7 @@ class WorkflowService : AccessibilityService() {
                             val freshBlock = WorkflowNavigation.visualRetryBlock(freshFrame, freshResolved,
                                 active.favoritesClickAttempts, visualRetryAttempts) { visualNavigationRegion(freshRefs,freshBounds,it) }
                             val freshFocused=visualTarget.focused?.let {
-                                focusedVisualCheck(freshFrame,freshResolved,freshRefs,freshBounds).plan
+                                focusedVisualCheck(freshFrame,freshResolved,freshRefs,freshBounds,freshTree,freshVisible).plan
                             }
                             val sameEvidence=if (visualTarget.focused!=null) freshFocused==visualTarget.focused &&
                                 freshFocused?.targetIndex==index else freshBlock==null && freshFrame==rawFrame
@@ -960,11 +962,11 @@ class WorkflowService : AccessibilityService() {
         }
 
     private fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,refs:List<AccessibilityNodeInfo>,
-        bounds:android.graphics.Rect):WorkflowNavigation.FocusedCheck {
+        bounds:android.graphics.Rect,tree:WorkflowTree.Result<AccessibilityNodeInfo>,
+        visible:List<Int>):WorkflowNavigation.FocusedCheck {
         fun box(r:android.graphics.Rect)=WorkflowNavigation.NavigationBox(r.left,r.top,r.right,r.bottom)
         val boxes=refs.map { n -> box(android.graphics.Rect().also { n.getBoundsInScreen(it) }) }
         val focused=refs.indices.filter { refs[it].isFocused || refs[it].isAccessibilityFocused }.toSet()
-        val indices=refs.withIndex().associate { it.value to it.index }
         // Only known structural Android layout classes with no actionable
         // capabilities qualify. A clickable parent with ACTION_CLICK, a
         // WebView, custom widget or unknown relationship remains competing.
@@ -973,13 +975,24 @@ class WorkflowService : AccessibilityService() {
             "androidx.constraintlayout.widget.ConstraintLayout")
         val harmlessActions=setOf(AccessibilityNodeInfo.ACTION_FOCUS,AccessibilityNodeInfo.ACTION_CLEAR_FOCUS,
             AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS)
-        val structure=refs.map { n ->
-            val parent=runCatching { n.parent?.let { indices[it] } ?: -1 }.getOrDefault(-1)
-            val structural=n.className?.toString() in layouts &&
-                n.text.isNullOrBlank() && n.hintText.isNullOrBlank() && n.contentDescription.isNullOrBlank() &&
-                !n.isEditable && !n.isPassword && !n.isLongClickable && !n.isContextClickable &&
-                !n.isCheckable && !n.isScrollable && n.actionList.all { it.id in harmlessActions }
-            WorkflowNavigation.NodeStructure(parent,structural)
+        fun structural(n:AccessibilityNodeInfo)=n.className?.toString() in layouts &&
+            n.text.isNullOrBlank() && n.hintText.isNullOrBlank() && n.contentDescription.isNullOrBlank() &&
+            !n.isEditable && !n.isPassword && !n.isLongClickable && !n.isContextClickable &&
+            !n.isCheckable && !n.isScrollable && n.actionList.all { it.id in harmlessActions }
+        val parents=WorkflowTree.visibleParents(tree.parents,visible) { index ->
+            val n=tree.nodes[index]
+            !n.isVisibleToUser && structural(n) && !n.isClickable && !n.isFocused &&
+                !n.isAccessibilityFocused && !n.isSelected
+        }
+        val structure=refs.mapIndexed { index,n ->
+            val kind=when {
+                n.className?.toString() in layouts -> WorkflowNavigation.BlockKind.LAYOUT
+                n.className?.toString()=="android.webkit.WebView" -> WorkflowNavigation.BlockKind.WEB
+                n.className?.toString()?.startsWith("android.widget.")==true -> WorkflowNavigation.BlockKind.WIDGET
+                else -> WorkflowNavigation.BlockKind.OTHER
+            }
+            WorkflowNavigation.NodeStructure(parents[index],structural(n),kind,
+                n.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK })
         }
         return WorkflowNavigation.focusedVisualCheck(raw,resolved,box(bounds),boxes,focused,structure)
     }
@@ -991,7 +1004,8 @@ class WorkflowService : AccessibilityService() {
             (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return false
         val tree = readTree(root)
         if (!tree.complete) return false
-        val refs = tree.nodes.filter { it.isVisibleToUser }
+        val visible=tree.nodes.indices.filter { tree.nodes[it].isVisibleToUser }
+        val refs=visible.map { tree.nodes[it] }
         val frame = WorkflowFrame(expected.app, root.windowId, refs.map {
             WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                 it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword,
@@ -1009,7 +1023,7 @@ class WorkflowService : AccessibilityService() {
                 indices[parent.getChild(child)] ?: return@favoritesFrame null
             }
         }
-        return focusedVisualCheck(frame,resolved,refs,bounds).plan==focused
+        return focusedVisualCheck(frame,resolved,refs,bounds,tree,visible).plan==focused
     }
 
     @android.annotation.TargetApi(34)
