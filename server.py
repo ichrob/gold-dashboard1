@@ -135,6 +135,14 @@ def read_research_diagnostics_for_mcp():
             ('enabled','running','phase','lastSuccessAt','lastAttemptAt','lastRunDay','error')),
         'research':lambda:bob_diagnostics.research_snapshot(gold_research.snapshot()),
     })
+    # The dedicated lightweight route bypasses the full paper snapshot.
+    # Keep both stored reports independently addressable from that one read.
+    strategy = dict(report['areas']['strategyReport'])
+    daily = strategy.pop('intradayDailyReport', None)
+    report['areas']['strategyReport'] = strategy
+    report['areas']['intradayDailyReport'] = daily if isinstance(daily, dict) else {
+        'status':'unavailable', 'readOnly':True, 'realOrders':False,
+        'reason':'intraday-report-not-returned-by-research-route'}
     features = bob_diagnostics.new_feature_snapshot(report['areas'])
     report['areas']['newFeatures'] = {
         'researchSelfReview':features['researchSelfReview']}
