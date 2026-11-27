@@ -90,11 +90,19 @@ class WorkflowService : AccessibilityService() {
     private var symbolMatchedAt = 0L
     private var symbolIssuedStep = -1
     private data class VisualTab(val generation: Int, val window: Int, val bounds: android.graphics.Rect,
-        val x: Int, val y: Int, val at: Long, val focused: WorkflowNavigation.FocusedPlan? = null)
+        val x: Int, val y: Int, val at: Long, val focused: WorkflowNavigation.FocusedPlan? = null,
+        val method:WorkflowNavigation.TapMethod?=null)
     private var visualTab: VisualTab? = null
     private var visualRequestAt = -10000L
     private var visualPending = false
     private var visualRetryAttempts = 0
+    private val focusedMethodsTried=mutableSetOf<WorkflowNavigation.TapMethod>()
+    private var lastFavoritesMethod:String?=null
+    private fun beginFavoritesMethod(method:String) {
+        if (lastFavoritesMethod!=null) noteFavorites("FAVORITES_PREVIOUS_UNCONFIRMED")
+        lastFavoritesMethod=method
+        noteFavorites(method)
+    }
     private var visualWaitAttempt = -1
     private var visualWaitSince = 0L
     private val favoritesRetryCycle = FavoritesRetryCycle()
@@ -468,7 +476,15 @@ class WorkflowService : AccessibilityService() {
                             testReport?.event("Visueller Alternativtipp $visualRetryAttempts/3 nach semantischen Klicks")
                         } else testReport?.event("Tipp auf visuell erkanntes Ziel angefordert")
                         noteFavorites("VISUAL_CLICK_ATTEMPT")
-                        if (visualTarget.focused!=null) noteFavorites("FOCUSED_VISUAL_CLICK")
+                        if (visualTarget.focused!=null) {
+                            val method=visualTarget.method
+                            if (method==null || !focusedMethodsTried.add(method)) {
+                                noteFavorites("FOCUSED_METHOD_EXHAUSTED")
+                                return@tick false
+                            }
+                            noteFavorites("FOCUSED_VISUAL_CLICK")
+                            beginFavoritesMethod("FAVORITES_TAP_"+method.name)
+                        } else beginFavoritesMethod("FAVORITES_TAP_LEGACY_OCR")
                         visualTab = null
                         val token = generation
                         active.dispatchClick(step) {
@@ -491,6 +507,7 @@ class WorkflowService : AccessibilityService() {
                     else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
                         if (step.selectsTab) {
                             noteFavorites("SEMANTIC_CLICK_ATTEMPT")
+                            beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
                             if (needsCycle) noteFavorites("RETRY_SEMANTIC")
                         }
                         n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -505,8 +522,11 @@ class WorkflowService : AccessibilityService() {
                 run?.let {
                     testReport?.event("Schritt ${it.index + 1} · ${it.status}")
                     if (it.finished) {
-                        if (it.confirmedTabClick && (favoritesObservations["VISUAL_CLICK_ATTEMPT"] ?: 0) > 0)
-                            noteFavorites("VISUAL_DESTINATION_CONFIRMED")
+                        if (it.confirmedTabClick) {
+                            lastFavoritesMethod?.let { method -> noteFavorites("FAVORITES_CONFIRMED_"+method.removePrefix("FAVORITES_TAP_")) }
+                            if (lastFavoritesMethod!=null && lastFavoritesMethod!="FAVORITES_TAP_SEMANTIC")
+                                noteFavorites("VISUAL_DESTINATION_CONFIRMED")
+                        }
                         finish(it.status); return
                     }
                     val next = it.steps.getOrNull(it.index)?.target.orEmpty()
@@ -767,6 +787,7 @@ class WorkflowService : AccessibilityService() {
         resolveFavoritesTab = false
         promptWaitAt = null
         visualTab = null; visualPending = false; visualRequestAt = -10000L; visualRetryAttempts = 0
+        focusedMethodsTried.clear(); lastFavoritesMethod=null
         visualWaitAttempt = -1; visualWaitSince = 0L; favoritesRetryCycle.reset()
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
@@ -1044,10 +1065,21 @@ class WorkflowService : AccessibilityService() {
                         if (hit!=null && hit.left>=0 && hit.top>=0 && hit.right<=crop.width &&
                             hit.bottom<=crop.height && hit.width()>0 && hit.height()>0 &&
                             visualCaptureStillSafe(expected,bounds,focused)) {
-                            visualTab=VisualTab(token,window,bounds,focused.target.left+hit.centerX(),
-                                focused.target.top+hit.centerY(),capturedAt,focused)
+                            val word=WorkflowNavigation.NavigationBox(focused.target.left+hit.left,
+                                focused.target.top+hit.top,focused.target.left+hit.right,focused.target.top+hit.bottom)
+                            val point=WorkflowNavigation.focusedTapPoints(focused,word)
+                                .firstOrNull { it.method !in focusedMethodsTried }
                             noteFavorites("OCR_TAB_FOUND")
                             noteFavorites("FOCUSED_VISUAL_TEXT")
+                            if (point==null) {
+                                visualTab=null
+                                // Do not scan an unchanged exhausted crop at poll speed.
+                                visualRequestAt=SystemClock.elapsedRealtime()+10_000L
+                                noteFavorites("FOCUSED_METHOD_EXHAUSTED")
+                            } else {
+                                visualTab=VisualTab(token,window,bounds,point.x,point.y,capturedAt,focused,point.method)
+                                noteFavorites("FOCUSED_METHOD_READY")
+                            }
                         } else noteFavorites("OCR_TAB_MISSING")
                     } else {
                         val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->

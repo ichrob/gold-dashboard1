@@ -9,7 +9,7 @@ internal object WorkflowToolCatalog {
         Tool(3,"Klickflächenanalyse","Ausbau in Prüfung","Beschriftungen ihren bedienbaren Elementen zuordnen. Favoriten-Reparatur wird getrennt am Gerät abgenommen."),
         Tool(4,"Fensterüberwachung","Vorhandene Grundlage","Aktive App, Fenster und Gerätezustand prüfen. Andere Apps erhalten keine Aktion des laufenden Auftrags."),
         Tool(5,"Bildschirmvergleich","Vorhandene Grundlage","Erwartetes Ergebnis nach dem Schritt beobachten; ein angenommener Klick allein genügt nicht."),
-        Tool(6,"Methodenwechsel","Begrenzter Ausbau","Geprüfte Zwischenwege und Favoriten-Alternativen; kein beliebiger automatischer Eingriff."),
+        Tool(6,"Methodenwechsel","Begrenzter Ausbau","Favoriten: semantischer Klick, lokal erkannte Schrift und unterschiedliche Positionen innerhalb derselben unabhängig bestätigten Zielfläche. Jede Methode getrennt protokolliert; Geräteerfolg noch offen."),
         Tool(7,"Navigationsgedächtnis","Vorhandene Grundlage","Erfolgreiche lokal bestätigte Abläufe in der bestehenden Bibliothek speichern."),
         Tool(8,"Fehlergedächtnis","Ausbau in Prüfung","Fehlerverlauf und exakte Zuordnung eines fehlgeschlagenen Wegs. Kein ungeprüftes Überschreiben anderer Wege."),
         Tool(9,"Zielplanung","Vorhandene Grundlage","Aufträge aus erlaubten, eindeutigen Schritten zusammenstellen. Vorschläge sind keine Ausführungsfreigabe."),
