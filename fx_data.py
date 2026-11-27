@@ -146,7 +146,19 @@ def backup(fetch, now=None):
                                rate, at, 'biquote', received)
         return rate, at
     with ThreadPoolExecutor(max_workers=2) as pool:
-        eur, chf = list(pool.map(one, ('EURUSD', 'USDCHF')))
+        # map() can cancel a queued second task when the first result raises.
+        # Both existing pair requests must finish independently so a valid
+        # observation survives in the isolated research cache.
+        tasks = [pool.submit(one, symbol) for symbol in ('EURUSD', 'USDCHF')]
+        results, errors = [], []
+        for task in tasks:
+            try:
+                results.append(task.result())
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            raise errors[0]  # Combined FX consumers still require both pairs.
+        eur, chf = results
     if abs((stamp(eur[1])-stamp(chf[1])).total_seconds()) > 90:
         raise ValueError('FX-Backup Währungskurse zeitlich abweichend')
     oldest = min(stamp(eur[1]), stamp(chf[1])).isoformat()
