@@ -496,6 +496,51 @@ def snapshot():
         'note':'Beobachtete Ausfallzeiten seit Messbeginn; Überwachungslücken werden separat gezählt. Keine Handelsfreigabe.'}
 
 
+# Bounded process-local archive readback; never persisted or used by native candles.
+_DMI_ARCHIVE_READBACK = None
+_DMI_ARCHIVE_ATTEMPT = None
+
+
+def refresh_dmi_archive(server, *, now=None):
+    """Called only by the existing checkpoint worker during trading."""
+    global _DMI_ARCHIVE_READBACK, _DMI_ARCHIVE_ATTEMPT
+    from offline_bob_hour_archive import gap_plan
+    now = time.time() if now is None else now
+    live = getattr(server, '_live_cache', None) or {}
+    native = (live.get('history') or {}).get('bars_by_tf', {}).get('1h', [])
+    plan = gap_plan(native, now_ms=int(now*1000))
+    if plan is None:
+        return
+    key, clocks, _ = plan
+    with _LOCK:
+        if _DMI_ARCHIVE_ATTEMPT is not None and now-_DMI_ARCHIVE_ATTEMPT < 300:
+            return
+        _DMI_ARCHIVE_ATTEMPT = now
+    try:
+        result = request('read', {'key':key, 'purpose':'hourly-gap-research',
+                                  'missingClocks':clocks})
+        if not isinstance(result,dict):
+            return
+        with _LOCK:
+            _DMI_ARCHIVE_READBACK = result
+        print('BOB_DMI_ARCHIVE_READ recovered=' + str(len(result.get('recovered') or []))
+              + ' requested=' + str(len(clocks)), flush=True)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        print('BOB_DMI_ARCHIVE_READ unavailable', flush=True)
+
+
+def dmi_archive_candidate(native, *, now=None):
+    """No I/O in bundle creation; validate against the current native series."""
+    from offline_bob_hour_archive import candidate_from_readback
+    now = time.time() if now is None else now
+    with _LOCK:
+        result = _DMI_ARCHIVE_READBACK
+        attempt = _DMI_ARCHIVE_ATTEMPT
+    if attempt is None or not 0 <= now-attempt <= 300:
+        return []
+    return candidate_from_readback(native, result, now_ms=int(now*1000))
+
+
 def _loop():
     import server, background_push
     restored=False
@@ -504,7 +549,10 @@ def _loop():
             if not restored:
                 restore(server)
                 restored=True
-            cycle(server,paused=background_push.degiro_session()!='trading')
+            paused=background_push.degiro_session()!='trading'
+            cycle(server,paused=paused)
+            if not paused:
+                refresh_dmi_archive(server)
         except Exception as exc:
             with _LOCK:_STORAGE['state']='unavailable'
             print('BOB_CANDLE_ARCHIVE state=unavailable error='+type(exc).__name__,flush=True)
