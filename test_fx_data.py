@@ -64,3 +64,36 @@ class FxFailoverTests(unittest.TestCase):
         out=f.fetch_rates(fetch,now=self.now)
         self.assertTrue(out['backupActive'])
         self.assertEqual(fetch.call_count,3)
+
+    def test_model_fresh_standby_preferred_without_extra_requests(self):
+        import copy
+        standby=dict(copy.deepcopy(self.primary),backupActive=True)
+        old=(self.now-timedelta(seconds=75)).isoformat()
+        self.primary.update(data_updated_at=old,effective_at=dict(EUR=old,CHF=old))
+        for alternative, expected in ((standby,self.at),(None,old),
+                                      (dict(self.primary,backupActive=True),old)):
+            with self.subTest(expected=expected), patch.object(f,'peek_backup',return_value=alternative):
+                fetch=Mock(return_value=self.primary)
+                out=f.fetch_rates(fetch,now=self.now)
+                self.assertEqual(out['data_updated_at'],expected)
+                fetch.assert_called_once()
+
+    def test_cached_fx_prefers_model_fresh_standby_without_http_or_retiming(self):
+        import copy
+        import time
+        import sg_quotes as sg
+        standby=dict(copy.deepcopy(self.primary),backupActive=True)
+        old=(self.now-timedelta(seconds=75)).isoformat()
+        self.primary.update(data_updated_at=old,effective_at=dict(EUR=old,CHF=old))
+        saved=(time.monotonic(),copy.deepcopy(self.primary))
+        with patch.dict(sg._INPUT_CACHE,{'fx':saved},clear=True), \
+             patch('sg_quotes.datetime',wraps=datetime) as clock, \
+             patch.object(f,'peek_backup',return_value=standby), \
+             patch.object(f,'fetch_rates') as network:
+            clock.now.return_value=self.now
+            out=sg.market_input('fx')
+            self.assertEqual(out['data_updated_at'],self.at)
+            self.assertEqual(sg._INPUT_CACHE['fx'],saved)
+            network.assert_not_called()
+            out['rates']['EUR']=1
+            self.assertEqual(standby['rates']['EUR'],.9)
