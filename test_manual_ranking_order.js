@@ -253,6 +253,10 @@ assert.equal(m.budgetQuantity(5000,0,10),0);
  assert.equal(view.selected.status,'modeled');
  assert.equal(view.selected.entry,20);
  assert.equal(view.selected.fxAt,at);
+ assert.equal(view.nextExpiryAt,now+30001); // original gold/FX clock, not server read time
+ assert.equal(m.researchProductWatch(data,report,id,now+30001).selected.status,'unavailable');
+ assert.equal(m.researchProductWatch(data,report,id,now+80001).nextExpiryAt,null);
+ assert.equal(m.researchProductWatch({resultFresh:false},report,id,now).selected.status,'unavailable');
  assert.equal(view.selected.tradeApproved,false);
  assert.equal(view.options[1].status,'unavailable');
  assert.equal(m.researchProductWatch(data,report,'',now).selected,null);
