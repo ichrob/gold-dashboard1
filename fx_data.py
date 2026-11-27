@@ -115,6 +115,13 @@ def fetch_rates(fetch, previous=None, now=None):
         a = age(primary, clock())
         candidates.append((a, primary))
         if a <= 90 and primary.get('source') == 'live' and primary.get('market_session') == 'open' and all(primary.get('sources', {}).get(c) == 'live' for c in ('EUR', 'CHF')):
+            # The planning model requires <=60s original FX age. Retain the
+            # 90s display tolerance but prefer an already warm, demonstrably
+            # fresh standby if the primary cannot satisfy that stricter model.
+            if a > 60:
+                standby = peek_backup(clock())
+                if standby is not None and age(standby, clock()) <= 60:
+                    return standby
             return primary
         errors.append('Hauptquelle: Quellenalter '+str(round(a))+' s')
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
