@@ -761,6 +761,7 @@ class WorkflowActivity : Activity() {
     private fun showStopLossReturnReport() {
         if (!stopLossReturnPending) return
         stopLossReturnPending = false
+        WorkflowService.instance?.finishStopLossOnReturn()
         showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
     }
     private fun showStopLossPortfolioTest() {
