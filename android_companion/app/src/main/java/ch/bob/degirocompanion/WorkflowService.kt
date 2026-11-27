@@ -430,6 +430,7 @@ class WorkflowService : AccessibilityService() {
                         visualTab=null
                         favoritesRetryCycle.reset()
                         noteFavorites("WINDOW_CHANGED_BEFORE_ACTION")
+                        noteFavorites("ACTION_WINDOW_CHANGED")
                         noteFavorites("RETRY_CONTEXT_WAIT")
                         message="DEGIRO-Fenster gewechselt · Bob liest die Ansicht neu"
                         handler.postDelayed(this,500)
@@ -524,6 +525,8 @@ class WorkflowService : AccessibilityService() {
                         }.also { noteFavorites(if (it) "CLICK_ACCEPTED" else "CLICK_REJECTED") }
                     } else if (n == null || currentRoot?.windowId != frame.window || currentRoot.packageName?.toString() != selected) {
                         noteFavorites("WINDOW_CHANGED_BEFORE_ACTION")
+                        WorkflowNavigation.actionContextEvidence(n!=null,currentRoot!=null,selected,frame.window,
+                            currentRoot?.packageName?.toString(),currentRoot?.windowId).forEach(::noteFavorites)
                         false
                     }
                     else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
