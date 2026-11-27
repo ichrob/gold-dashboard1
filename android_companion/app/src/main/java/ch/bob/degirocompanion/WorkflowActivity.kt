@@ -570,7 +570,7 @@ class WorkflowActivity : Activity() {
         autoPrefs.edit().putString("lastApp", selectedApp).putString("lastGoal", task).apply()
         val app = selectedApp
         val cloud = autoPrefs.getBoolean("cloud:" + WorkflowAiPolicy.CONSENT + ":" + app, false)
-        beginAfterDegiroLogin(intent) { service.beginAutomatic(app, task, cloud) }
+        beginOnCurrentPage(intent) { service.beginAutomatic(app, task, cloud) }
     }
     private fun ownerOverride(preserveRoutine: Boolean = false) {
         reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
@@ -1508,7 +1508,7 @@ class WorkflowActivity : Activity() {
                 return
             }
         }
-        beginAfterDegiroLogin(intent, onFailure = { reason ->
+        beginOnCurrentPage(intent, onFailure = { reason ->
             if (plan != null) {
                 val stopped = WorkflowRun(app, plan, android.os.SystemClock.elapsedRealtime())
                 stopped.stop(reason)
@@ -1521,40 +1521,24 @@ class WorkflowActivity : Activity() {
             else service.begin(app, plan, screenshot, plan?.let { WorkflowAiPolicy.commands(it) }.orEmpty(), title, displayRequest)
         }
     }
-    /** Generic text, screenshot and replay tasks share the same local login prerequisite. */
-    private fun beginAfterDegiroLogin(intent: Intent, onFailure: ((String) -> Unit)? = null, begin: () -> Boolean) {
-        fun continueTask(openApp: Boolean) {
-            if (isDestroyed) return
-            if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; return }
-            runCatching {
-                if (openApp) startActivity(intent)
-                goal.setText(""); clearAttachment()
-            }.onFailure { WorkflowService.stop(); status.text = "App konnte nicht geöffnet werden" }
-        }
-        if (selectedApp != WorkflowAppRoute.DEGIRO || !LocalPinVault.exists(this)) {
-            continueTask(true); return
-        }
-        var secret: ByteArray? = null
-        try {
-            check(ProductReadDiagnostics.connected && getSharedPreferences("product_reader", MODE_PRIVATE).getBoolean("enabled", false)) {
-                "Für die DEGIRO-Anmeldung zuerst den Lesedienst unter Einrichtung einschalten."
-            }
-            check(!PinReadinessProbe.running) { "Anmeldung läuft bereits." }
-            check(PhoneDiagnostics.keypadTestVerified(this)) { "Lokale PIN-Einrichtung: Tastaturtest unter Einrichtung abschließen." }
-            check(LocalPinVault.available(this)) { "Handy entsperren, damit die gespeicherte DEGIRO-PIN lokal verwendet werden kann." }
-            secret = LocalPinVault.load(this)
-            WorkflowLoginHandoff.arm(android.os.SystemClock.elapsedRealtime(), onFailure) { continueTask(false) }
-            PinReadinessProbe.startLocalLogin(secret)
-            WorkflowService.message = "DEGIRO-Anmeldung prüfen · danach Auftrag automatisch fortsetzen"
+    /** Keep the broker's existing session and current view. Dedicated login/read
+     * flows remain separate; generic navigation never loads the local PIN. */
+    private fun beginOnCurrentPage(intent: Intent, onFailure: ((String) -> Unit)? = null, begin: () -> Boolean) {
+        if (isDestroyed) return
+        if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; return }
+        if (selectedApp == WorkflowAppRoute.DEGIRO) {
+            WorkflowService.instance?.useExistingDegiroSession()
+            WorkflowService.message = "Vorhandene DEGIRO-Ansicht verwenden · keine erneute Anmeldung"
             status.text = WorkflowService.message
+        }
+        runCatching {
             startActivity(intent)
-        } catch (_: Exception) {
-            WorkflowLoginHandoff.clear()
-            if (PinReadinessProbe.running) PinReadinessProbe.stop("Start der lokalen Anmeldung abgebrochen.")
-            WorkflowService.message = "DEGIRO-Anmeldung konnte nicht gestartet werden. Lesedienst, lokale PIN und Tastaturtest unter Einrichtung prüfen."
-            status.text = WorkflowService.message
-            onFailure?.invoke(WorkflowService.message)
-        } finally { secret?.fill(0) }
+            goal.setText(""); clearAttachment()
+        }.onFailure {
+            WorkflowService.stop()
+            status.text = "App konnte nicht geöffnet werden"
+            onFailure?.invoke("App konnte nicht geöffnet werden")
+        }
     }
     private fun aiStatus(code: String): String = when (code) {
         "gemini-ready" -> "Kostenloser Google Gemini-Zugang konfiguriert · noch keine KI-Anfrage getestet"
