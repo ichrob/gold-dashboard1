@@ -71,6 +71,31 @@ class DailyTest(unittest.TestCase):
                     'BOB_INTRADAY_RESEARCH_STAGE stage='+stage+' error=RuntimeError',
                     flush=True)
 
+    def test_diagnostic_summary_reads_only_saved_report(self):
+        from datetime import date
+        report=daily.center.run([])
+        report["archiveEvidence"]={"sourceKey":"biquote/1m","ambiguousClocks":3,"secret":"private"}
+        report["operatingSample"]={"calculationSeconds":1.25}
+        class Conn:
+            def execute(self,sql):
+                self.sql=sql
+                return SimpleNamespace(fetchall=lambda:[(
+                    date(2026,11,25),daily.center.VERSION,self_now,"insufficient_data",report)])
+        self_now=self.now
+        conn=Conn()
+        with patch.object(daily,"enabled",return_value=True), patch.object(
+                daily.center,"run",side_effect=AssertionError("no calculation")):
+            result=daily.diagnostic_summary(conn)
+        self.assertIn("LIMIT 1",conn.sql)
+        self.assertEqual(result["status"],"observed")
+        self.assertEqual(result["reportStatus"],"insufficient_data")
+        self.assertEqual(result["evidence"]["bars"],0)
+        self.assertEqual(result["requiredBars"],2400)
+        self.assertEqual(result["archive"]["ambiguousClocks"],3)
+        self.assertEqual(result["operatingSample"]["calculationSeconds"],1.25)
+        self.assertNotIn("private",str(result))
+        self.assertFalse(result["productNetValidated"])
+
     def test_memory_guard_before_db(self):
         with patch.object(daily,"enabled",return_value=True), patch.object(
                 daily.preflight,"headroom",return_value={"allowed":False}):
