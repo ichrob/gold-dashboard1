@@ -419,6 +419,23 @@ class WorkflowService : AccessibilityService() {
                 if (preparingVisual) noteFavorites("VISUAL_WAITING")
                 if (pauseMethod) noteFavorites("VISUAL_METHOD_PAUSED")
                 if (needsCycle && !safeSemantic) noteFavorites("RETRY_CONTEXT_WAIT")
+                // A same-app window transition can invalidate the snapshot while
+                // preparing a semantic retry. Discard it before tick marks an
+                // action as issued; the next loop reads and validates a new tree.
+                // The deadline was checked above. No click occurs on this path.
+                if (repairTab && safeSemantic && visual==null && !preparingVisual && !pauseMethod) {
+                    val latestRoot=rootInActiveWindow
+                    if (WorkflowNavigation.staleFavoritesWindow(repairTab,safeSemantic,rawFrame,
+                            latestRoot?.packageName?.toString(),latestRoot?.windowId)) {
+                        visualTab=null
+                        favoritesRetryCycle.reset()
+                        noteFavorites("WINDOW_CHANGED_BEFORE_ACTION")
+                        noteFavorites("RETRY_CONTEXT_WAIT")
+                        message="DEGIRO-Fenster gewechselt · Bob liest die Ansicht neu"
+                        handler.postDelayed(this,500)
+                        return
+                    }
+                }
                 active?.tick(actionFrame, nowForRetry, unlocked) { step, index ->
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
