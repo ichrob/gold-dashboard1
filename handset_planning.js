@@ -118,6 +118,8 @@ function evaluate(input){
     modelErrorBound:estimate?.available?estimate.errorBoundEur:null,
     modelOriginalGoldAt:estimate?.available?estimate.originalGoldAt:null,
     modelFxAt:estimate?.available?estimate.fxAt:null,
+    modelFxBasis:estimate?.available?estimate.fxBasis:null,
+    modelCalculatedAt:estimate?.available?estimate.calculatedAt:null,
     simulationPlanningUsable:estimate?.available===true,
     simulationFillAllowed:false,
     entrySuitable:stop?.entrySuitable??null,entryWarning:stop?.entryWarning||null,entryApproved:false,

@@ -20,7 +20,8 @@ class ModelPlanAuditTests(unittest.TestCase):
                 dict(isin=products[0]['isin'],planState='model-only-reference',
                     modelMode='anchored-estimate',modelStop=17.3,modelTarget=25.4,
                     modelCurrency='EUR',modelReferenceAt='2026-11-16T17:57:00Z',
-                    modelOriginalGoldAt='2026-11-16T17:59:50Z',modelFxAt='2026-11-16T17:59:50Z'),
+                    modelOriginalGoldAt='2026-11-16T17:59:50Z',modelFxAt='2026-11-16T17:59:50Z',
+                    modelFxBasis='dated-product-projection',modelCalculatedAt='2026-11-16T17:59:55Z'),
                 dict(isin=products[1]['isin'],planState='reference-unavailable',
                     modelMode=None,modelStop=None,modelTarget=None,
                     modelEvidenceCode='DATED_TERMS_MISSING',
@@ -41,6 +42,32 @@ class ModelPlanAuditTests(unittest.TestCase):
         self.assertFalse(result['realOrders'])
         self.assertFalse(result['items'][0]['tradeApproved'])
         self.assertEqual(result['items'][0]['modelStop'],17.3)
+        fx=result['items'][0]['fxEvidence']
+        self.assertEqual(fx['basis'],'dated-product-projection')
+        self.assertEqual(fx['originalFxAt'],'2026-11-16T17:59:50Z')
+        self.assertEqual(fx['calculatedAt'],'2026-11-16T17:59:55Z')
+        self.assertEqual(fx['fxAgeSeconds'],10)
+        self.assertTrue(fx['freshAtRead'])
+        self.assertFalse(fx['tradeApproved'])
+        self.assertIsNone(result['items'][1]['fxEvidence'])
+        with patch('degiro_product_audit.read',return_value=source),patch.object(
+                handset_planning,'read',return_value=plan):
+            grace=handset_planning.model_plan_audit(object(),now=now+51000)
+        self.assertEqual(grace['items'][0]['status'],'modeled-reference')
+        self.assertEqual(grace['items'][0]['fxEvidence']['fxAgeSeconds'],61)
+        self.assertFalse(grace['items'][0]['fxEvidence']['freshAtRead'])
+        first=plan['result']['items'][0]
+        first['modelFxBasis']='unknown'
+        first['modelFxAt']='2026-11-16T18:00:01Z'
+        with patch('degiro_product_audit.read',return_value=source),patch.object(
+                handset_planning,'read',return_value=plan):
+            invalid=handset_planning.model_plan_audit(object(),now=now)
+        self.assertEqual(invalid['items'][0]['status'],'unavailable')
+        self.assertIsNone(invalid['items'][0]['fxEvidence']['basis'])
+        self.assertIsNone(invalid['items'][0]['fxEvidence']['originalFxAt'])
+        self.assertFalse(invalid['items'][0]['fxEvidence']['freshAtRead'])
+        first['modelFxBasis']='dated-product-projection'
+        first['modelFxAt']='2026-11-16T17:59:50Z'
         self.assertEqual(result['items'][1]['status'],'unavailable')
         self.assertEqual(result['goldReferences'],1)
         self.assertEqual(result['goldOnly'],1)
@@ -69,6 +96,7 @@ class ModelPlanAuditTests(unittest.TestCase):
         self.assertEqual(stale['modeled'],0)
         self.assertEqual(stale['blocked'],2)
         self.assertTrue(all(x['modelStop'] is None for x in stale['items']))
+        self.assertTrue(all(x['fxEvidence'] is None for x in stale['items']))
         self.assertEqual(stale['goldReferences'],0)
         self.assertEqual(stale['goldOnly'],0)
         self.assertTrue(all(x['goldReference']['state']=='unavailable' for x in stale['items']))
