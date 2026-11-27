@@ -15,6 +15,52 @@ _standby = None
 _standby_attempted = float('-inf')
 
 
+# Separate, bounded research-only cache. Never read by legacy combined FX gates.
+_research_pairs = {}
+_research_pair_lock = threading.Lock()
+
+
+def remember_research_pair(currency, rate, original_at, provider, now):
+    if currency not in ('EUR', 'CHF') or provider not in ('biquote', 'exchangerate.dev'):
+        return
+    if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+        return
+    at = stamp(original_at)
+    if not 0 <= (now-at).total_seconds() <= 60:
+        return
+    with _research_pair_lock:
+        previous = _research_pairs.get(currency)
+        if previous is None or at >= stamp(previous['fetchedAt']):
+            _research_pairs[currency] = dict(rate=rate, fetchedAt=at.isoformat(),
+                source=provider, researchOnly=True, tradeApproved=False)
+
+
+def research_pair_snapshot(now=None):
+    now = now or datetime.now(timezone.utc)
+    with _research_pair_lock:
+        return {ccy:copy.deepcopy(row) for ccy,row in _research_pairs.items()
+                if 0 <= (now-stamp(row['fetchedAt'])).total_seconds() <= 60}
+
+
+def remember_primary_pairs(payload, now):
+    # Retain the conservative shared provider timestamp, never assume it is
+    # a per-pair clock. One absent/invalid currency cannot erase the other.
+    if (payload.get('result') != 'success' or payload.get('base') != 'USD'
+            or payload.get('source') != 'live' or payload.get('market_session') != 'open'):
+        return
+    for ccy in ('EUR', 'CHF'):
+        try:
+            if payload['sources'][ccy] != 'live':
+                continue
+            rate = payload['rates'][ccy]
+            if isinstance(rate, bool):
+                continue
+            at = min(stamp(payload['data_updated_at']),stamp(payload['effective_at'][ccy]))
+            remember_research_pair(ccy, float(rate), at.isoformat(), 'exchangerate.dev', now)
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+
+
 def warm_backup():
     """Keep an independent dated FX candidate ready even while primary works."""
     global _standby, _standby_attempted
@@ -91,7 +137,11 @@ def parse_tick(data, symbol, now):
 def backup(fetch, now=None):
     def one(symbol):
         data = fetch(BACKUP+'api/'+symbol, BACKUP, timeout=8)
-        return parse_tick(data, symbol, now or datetime.now(timezone.utc))
+        received = now or datetime.now(timezone.utc)
+        rate, at = parse_tick(data, symbol, received)
+        remember_research_pair('EUR' if symbol == 'EURUSD' else 'CHF',
+                               rate, at, 'biquote', received)
+        return rate, at
     with ThreadPoolExecutor(max_workers=2) as pool:
         eur, chf = list(pool.map(one, ('EURUSD', 'USDCHF')))
     if abs((stamp(eur[1])-stamp(chf[1])).total_seconds()) > 90:
@@ -112,6 +162,7 @@ def fetch_rates(fetch, previous=None, now=None):
     try:
         primary = fetch(PRIMARY+'v1/latest/USD?symbols=EUR,CHF', PRIMARY, timeout=4)
         primary = dict(primary, provider='exchangerate.dev · USD/EUR und USD/CHF')
+        remember_primary_pairs(primary, clock())
         a = age(primary, clock())
         candidates.append((a, primary))
         if a <= 90 and primary.get('source') == 'live' and primary.get('market_session') == 'open' and all(primary.get('sources', {}).get(c) == 'live' for c in ('EUR', 'CHF')):
