@@ -1,0 +1,22 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const html=fs.readFileSync('Bob.html','utf8');
+const match=html.match(/\/\/ BEGIN product protection scenario \(read-only\)\n([\s\S]*?)\n\/\/ END product protection scenario/);
+assert.ok(match);
+const sandbox={};vm.runInNewContext(match[1],sandbox);
+const calculate=sandbox.productProtectionScenario;
+const base={entry:5,bid:6,stop:1,quantity:1,currency:'EUR',cost:.2,retain:50,stale:false,source:'model'};
+const r=calculate(base);
+assert.equal(r.available,true);
+assert.ok(Math.abs(r.level-5.6)<1e-9);
+assert.ok(Math.abs(r.netAtLevel-.4)<1e-9);
+assert.equal(r.breakEven,5.2);
+assert.equal(calculate({...base,stop:5.8}).level,5.8);
+assert.equal(calculate({...base,stop:5.8}).alreadyProtected,true);
+assert.equal(calculate({...base,retain:0}).level,5.2);
+for(const changes of [{cost:null},{cost:-1},{retain:null},{retain:100},{retain:-1},{stale:true},{source:null},{bid:5.1},{stop:6},{quantity:0},{currency:'USD'}])
+ assert.equal(calculate({...base,...changes}).available,false,JSON.stringify(changes));
+assert.equal(calculate({...base,currency:'CHF',quantity:2,cost:.4}).currency,'CHF');
+assert.equal(calculate({...base,source:'provider'}).source,'provider');
+assert.equal(base.stop,1);
+assert.ok(html.includes('snapshot.protectionInputs'));
+console.log('Product protection scenario: explicit cost/retention, stale data, no loosening, no live stop mutation');
