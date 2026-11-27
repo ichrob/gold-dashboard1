@@ -12,10 +12,10 @@ class MarketCalendarTests(unittest.TestCase):
         for month, day in [(1,19),(4,3),(5,25),(6,19),(9,7),(11,26),(12,25)]:
             with self.subTest(date=(month,day)):
                 warning=c.advisory(datetime(2026,month,day,12,tzinfo=self.tz))
-            self.assertIsNotNone(warning)
-            self.assertFalse(warning['confirmedClosed'])
-            self.assertIn('Sonderhandelszeiten',warning['note'])
-            self.assertIn('cmegroup.com',warning['sourceUrl'])
+                self.assertIsNotNone(warning)
+                self.assertFalse(warning['confirmedClosed'])
+                self.assertIn('Sonderhandelszeiten',warning['note'])
+                self.assertIn('cmegroup.com',warning['sourceUrl'])
 
     def test_columbus_day_is_a_venue_warning_not_gold_spot_halt(self):
         warning=c.advisory(datetime(2026,10,12,0,20,tzinfo=self.tz))
