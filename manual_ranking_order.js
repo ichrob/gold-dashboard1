@@ -461,8 +461,17 @@ function researchProductWatch(data,report,selected='',now=Date.now()){
     String(x?.modelEstimateReason||(!current?'Serververgleich nicht aktuell':'Produktreferenz nicht aktuell oder unvollständig')).slice(0,240):null,
    researchOnly:true,tradeApproved:false};
  });
+ // Expire the display at original source deadlines even if no request returns.
+ const deadlines=current?[result.calculatedAt+90000]:[];
+ for(const x of options){
+  if(x.status==='modeled')deadlines.push(stamp(x.goldAt)+60000,stamp(x.fxAt)+60000,stamp(x.referenceAt)+300000);
+  if(x.status==='observed-reference')deadlines.push(stamp(x.referenceAt)+120000);
+  if(x.gold)deadlines.push(stamp(x.gold.sourceAt)+60000);
+ }
+ const remaining=deadlines.filter(t=>Number.isFinite(t)&&t>=now);
  return {options,selected:options.find(x=>x.isin===selected)||null,
-  selectionMissing:!!selected&&!options.some(x=>x.isin===selected)};
+  selectionMissing:!!selected&&!options.some(x=>x.isin===selected),
+  nextExpiryAt:remaining.length?Math.min(...remaining)+1:null};
 }
 let watchedResearchIsin='';
 try{watchedResearchIsin=root.localStorage?.getItem(researchWatchKey)||'';}catch(_){}
@@ -473,7 +482,11 @@ function showResearchWatch(panel,data){
  const labels={modeled:'Berechnetes Modell','observed-reference':'Beobachtete Kursbasis',
   'gold-only':'Nur Goldreferenz',unavailable:'Werte fehlen / veraltet'};
  function render(){
-  const v=researchProductWatch(data,root.BobProductAuditReport,watchedResearchIsin);
+  if(detail._researchExpiryTimer!=null){root.clearTimeout(detail._researchExpiryTimer);detail._researchExpiryTimer=null;}
+  if(!detail.isConnected)return;
+  const now=Date.now();
+  const v=researchProductWatch(data,root.BobProductAuditReport,watchedResearchIsin,now);
+  if(v.nextExpiryAt!==null)detail._researchExpiryTimer=root.setTimeout(render,Math.max(1,v.nextExpiryAt-now));
   const html='<option value="">Produkt auswählen</option>'+v.options.map(x=>
    '<option value="'+escape(x.isin)+'">'+escape(x.isin+' · '+(x.direction||'Richtung offen')+' · '+labels[x.status])+'</option>').join('');
   if(select._researchOptions!==html){select.innerHTML=html;select._researchOptions=html;}
@@ -550,7 +563,7 @@ async function loadPlanning(panel,replace=false){
   status.textContent=(data.config?'CHF-Vorgaben serverseitig gespeichert. Änderungen erst mit „Speichern“ übernehmen.':'Noch keine CHF-Vorgaben gespeichert. Keine Beträge vorbelegt.')+
    (data.accountEvidenceConditional?' Basic/AutoFX nur für bedingte Modellrechnungen verwendet. Eine reale Ordergebühr ist damit nicht bestätigt.':'');
   showServerPlanning(panel,data);
- }catch(e){status.textContent=e.message;}
+ }catch(e){status.textContent=e.message;showResearchWatch(panel,{resultFresh:false});}
  finally{planningState.busy=false;}
 }
 async function savePlanning(panel){
