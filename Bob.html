@@ -1995,6 +1995,12 @@ Die DEGIRO-Produktwahl bleibt manuell: verfügbare Wertpapiere, KO-Level, Finanz
   }
   const tradeSummary=document.createElement('section');tradeSummary.id='bobTradeSummary';tradeSummary.className='card';
   tradeSummary.innerHTML='<h3>Mein Trade auf einen Blick</h3><p data-trade-identity></p><div class="bob-trade-values"><div>Gewinn / Verlust<strong data-trade-pnl>—</strong></div><div>Stop · berechnet<strong data-trade-stop>—</strong></div><div>Ziel · berechnet<strong data-trade-target>—</strong></div></div><p data-trade-action></p><p class="small" data-trade-price-note></p>';
+  const protectionScenario=document.createElement('details');
+  protectionScenario.id='bobProductProtectionScenario';
+  protectionScenario.className='bob-disclosure';
+  protectionScenario.innerHTML='<summary>Gewinnschutz-Szenario berechnen</summary><p class="small">Rechenvergleich, keine Handelsregel. Gesamtkosten in Produktwährung einschließlich Gebühren, FX und Finanzierung selbst angeben. Kein gespeicherter oder automatisch gesetzter Verkaufsstopp.</p><label>Gesamtkosten <input data-protect-cost type="number" min="0" step="0.01" placeholder="Betrag"></label><label>Zu erhaltender Anteil des aktuellen Nettogewinns (%) <input data-protect-retain type="number" min="0" max="99" step="1" placeholder="0–99"></label><p data-protect-result role="status"></p>';
+  tradeSummary.append(protectionScenario);
+  let protectionTradeKey=null;
   panels.trade.prepend(tradeSummary);
   if(push)panels.trade.prepend(push);
   // The existing push switches retain first place. Price and curve appear
@@ -2032,6 +2038,14 @@ Die DEGIRO-Produktwahl bleibt manuell: verfügbare Wertpapiere, KO-Level, Finanz
    put('stop',snapshot.stop);put('target',snapshot.target);
    put('pnl',snapshot.pnl);const profit=tradeSummary.querySelector('[data-trade-pnl]');profit.className=snapshot.pnlValue==null?'':snapshot.pnlValue>=0?'profit':'loss';
    put('action',snapshot.action);put('price-note',snapshot.note);
+   const protectionKey=current.tradeId&&p?.isin?JSON.stringify([current.tradeId,p.isin,p.entry,p.quantity,p.currency]):null;
+   const costField=protectionScenario.querySelector('[data-protect-cost]'),retainField=protectionScenario.querySelector('[data-protect-retain]');
+   if(protectionKey!==protectionTradeKey){costField.value='';retainField.value='';protectionTradeKey=protectionKey;}
+   const numericField=el=>el.value.trim()===''?null:Number(el.value);
+   const scenario=protectionKey&&snapshot.protectionInputs?productProtectionScenario({...snapshot.protectionInputs,cost:numericField(costField),retain:numericField(retainField)}):{available:false,reason:'Eindeutiger aktiver Trade oder aktuelle Produktwerte fehlen.'};
+   const scenarioText=scenario.available?'Rechenmarke: '+scenario.level.toFixed(4)+' '+scenario.currency+' · Netto am Rechenwert: '+scenario.netAtLevel.toFixed(2)+' '+scenario.currency+' · Kosteneinstand: '+scenario.breakEven.toFixed(4)+' '+scenario.currency+' · '+(scenario.source==='provider'?'Anbieter-Geldkurs':'Modellkurs')+' als Vergleich. '+(scenario.alreadyProtected?'Vorhandener Modellstop bereits höher. ':'')+'Keine Aussage über erreichbare Ausführung oder geeigneten Stop-Abstand.':scenario.reason;
+   const scenarioOutput=protectionScenario.querySelector('[data-protect-result]');if(scenarioOutput.textContent!==scenarioText)scenarioOutput.textContent=scenarioText;
+
    window.BobProductCurve?.update(window.BobTradeSync?.chartData?.());
   }
   document.addEventListener('input',e=>{if(e.target.matches?.('[data-exit]'))queueMicrotask(updateTradeGuide);});
@@ -4538,6 +4552,22 @@ function productPlanRiskDisplay({entry,bid,stop,target,quantity,currency,fresh,s
  return parts.join(' · ');
 }
 // END product plan risk display
+// BEGIN product protection scenario (read-only)
+function productProtectionScenario({entry,bid,stop,quantity,currency,cost,retain,stale,source}){
+ const positive=x=>Number.isFinite(x)&&x>0;
+ const fail=reason=>({available:false,reason});
+ if(stale||!['provider','model'].includes(source)||!['EUR','CHF'].includes(currency)||![entry,bid,stop,quantity].every(positive)||!Number.isSafeInteger(quantity))return fail('Aktuelle, vollständige Modell- und Produktwerte fehlen.');
+ if(!Number.isFinite(cost)||cost<0||!Number.isFinite(retain)||retain<0||retain>=100)return fail('Gesamtkosten und gewünschten Gewinnanteil (0 bis unter 100 %) eingeben.');
+ if(stop>=bid)return fail('Der bestehende Modellstop ist erreicht oder überschritten; keine neue Szenariomarke.');
+ const currentNet=(bid-entry)*quantity-cost;
+ if(!(currentNet>0))return fail('Nach den eingegebenen Kosten ist kein positiver Gewinn vorhanden.');
+ const breakEven=entry+cost/quantity;
+ const scenario=breakEven+currentNet*(retain/100)/quantity;
+ const level=Math.max(stop,scenario);
+ if(!positive(level)||level>=bid)return fail('Keine gültige Szenariomarke unter dem Vergleichskurs.');
+ return {available:true,level,breakEven,currentNet,netAtLevel:(level-entry)*quantity-cost,alreadyProtected:stop>=scenario,currency,source};
+}
+// END product protection scenario
 window.BobTradeSync={
  current:()=>JSON.parse(JSON.stringify(tradeMgmt)),
  chartData(){
@@ -4560,7 +4590,7 @@ window.BobTradeSync={
   const pnlValue=valid&&Number.isFinite(bid)?(bid-p.entry)*p.quantity:null;
   const stale=!!tradeMgmt.continuedCalculation?.stale||!currentSpotUsable()||analysisAgeWarnings().length>0;
   const format=x=>valid&&x?.available?'≈ '+x.price.toFixed(4)+' '+currency:'Noch nicht berechenbar';
-  return {stop:format(stop),target:format(target),pnlValue,
+  return {protectionInputs:{entry:valid?p.entry:null,bid,stop:stop?.available?stop.price:null,quantity:valid?p.quantity:null,currency,stale:stale||model?.fxDetails?.delayed!==false,source:fresh?'provider':estimated?.available?'model':null},stop:format(stop),target:format(target),pnlValue,
    pnl:pnlValue==null?'Noch kein Kurs':(fresh?'':'≈ ')+(pnlValue>=0?'+':'')+pnlValue.toFixed(2)+' '+currency,
    action:productPlanRiskDisplay({entry:valid?p.entry:null,bid,stop:stop?.available?stop.price:null,target:target?.available?target.price:null,quantity:valid?p.quantity:null,currency,fresh:!!fresh,stale})+' Modellwerte, keine bestätigte DEGIRO-Order. Bestehenden Stop nicht lockern.',
    note:(displayPlan.dataAt?'Stop-/Ziel-Berechnung · Datenstand '+new Date(displayPlan.dataAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'})+' · ':'')+(fresh?'Geldkurs des Anbieters · '+q.at:estimated?.available?'Gewinn/Verlust aus berechnetem Produktkurs':'Aktueller Produktkurs fehlt')+' · vor Gebühren und Finanzierung. Stop und Ziel sind berechnet; keine automatische DEGIRO-Order.'};
