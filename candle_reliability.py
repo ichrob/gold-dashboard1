@@ -184,6 +184,12 @@ def _read_ema_prefix(conn, key, rows, *, research=False):
 def handle(conn,action,payload):
     if action=='read':
         key=payload.get('key')
+        if payload.get('purpose') == 'hourly-gap-research':
+            # Reuse the existing authenticated checkpoint read path. A
+            # bounded exact-clock query only; no retention or candle writes.
+            from offline_bob_hour_archive import recover_original_hours
+            return recover_original_hours(conn, key, payload.get('missingClocks'),
+                                          now_ms=int(time.time()*1000))
         if key=='statistics':
             row=conn.execute('SELECT payload FROM bob_source_reliability WHERE id=1').fetchone()
             return {'statistics':row[0] if row else {}}
