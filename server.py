@@ -829,6 +829,25 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     return observed
 
 
+def dmi_hourly_alternative(native, now=None):
+    """Reuse a bounded existing alternate cache only; no new provider call."""
+    now = time.time() if now is None else now
+    recent = [b for b in native if not b.get('isOpen') and not b.get('providerIsOpen')][-31:]
+    step = 3600000
+    if (len(recent) >= 31 and technical_history_fresh(recent,60,now)
+            and len({b.get('source') for b in recent}) == 1
+            and all(b['openTime']-a['openTime']==step for a,b in zip(recent,recent[1:]))):
+        return []
+    with _ema_backfill_lock:
+        rows = [dict(b) for b in _ema_backfill_series.get('1h',())[-64:]]
+    mark_bar_state(rows,60)
+    if not technical_history_fresh(rows,60,now):
+        return []
+    if technical_history_latest(rows,60,now)<technical_history_latest(native,60,now):
+        return []
+    return rows
+
+
 def fetch_technical_history(interval, range_value):
     primary = []
     minutes = technical_candles.MINUTES[interval]
@@ -1303,6 +1322,8 @@ def build_live_bundle():
             },
             "history": {
                 "bars_by_tf": {"1m": bars_1m, "5m": bars_5m, "15m": bars_15m, "30m": bars_30m, "1h": bars_1h, "4h": bars_4h},
+                # Separate optional DMI shadow context; never replace native bars.
+                "dmi_hourly_alternative": dmi_hourly_alternative(bars_1h),
                 "points": legacy_points,
                 "data_state": {
                     "status": status,
