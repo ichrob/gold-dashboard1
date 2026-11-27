@@ -117,6 +117,55 @@ class WorkflowNavigationTest {
         assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.marketVisualBlock(duplicate) { region(outside) })
     }
 
+    @Test fun activeRetryRechecksContextAndKeepsVisualVeto() {
+        val raw=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten","Order platzieren").map { WorkflowNode(it,"",false,true) })
+        fun region(i:Int)=if(i==7) WorkflowNavigation.Region.OVERLAP else WorkflowNavigation.Region.UNKNOWN
+        val resolved=WorkflowNavigation.favoritesFrame(raw)
+        assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.visualRetryBlock(raw,resolved,2,0,::region))
+        assertTrue(WorkflowNavigation.semanticRetryEligible(raw,resolved,::region))
+        assertEquals(6,LocalWorkflow.target(step,resolved))
+        assertFalse(resolved.nodes[7].clickable)
+        for (extra in listOf("Order bestätigen","Login","Stückzahl","Unbekannte Order-Aktion","Favoriten","Order platzieren")) {
+            val changed=raw.copy(nodes=raw.nodes+WorkflowNode(extra,"",false,true))
+            assertFalse(WorkflowNavigation.semanticRetryEligible(changed,WorkflowNavigation.favoritesFrame(changed),::region))
+        }
+        val cycle=FavoritesRetryCycle()
+        val run=WorkflowRun(raw.app,listOf(step),0,requireTabClick=true,favoritesDeadline=600000)
+        var refreshes=0
+        for(now in 0L..180000L step 500L) {
+            val decision=cycle.next(now,run.favoritesClickAttempts,true)
+            if(decision==FavoritesRetryCycle.Decision.REFRESH) { refreshes++; continue }
+            run.deferTabRetry=decision!=FavoritesRetryCycle.Decision.RETRY
+            run.tick(resolved,now,true) { action,index ->
+                assertEquals(6,index)
+                run.dispatchClick(action) { true }
+            }
+        }
+        assertTrue(run.favoritesClickAttempts>2)
+        assertTrue(refreshes>0)
+        assertTrue(run.favoritesClickAttempts<12)
+        val before=run.favoritesClickAttempts
+        val success=resolved.copy(nodes=resolved.nodes.mapIndexed { index,n -> if(index==6) n.copy(selected=true) else n })
+        run.tick(success,181000,true) { _,_-> error("No click after success") }
+        assertTrue(run.confirmedTabClick)
+        assertEquals(before,run.favoritesClickAttempts)
+    }
+    @Test fun retryCooldownRestartsOnLostContextAndNeedsFreshObservation() {
+        val c=FavoritesRetryCycle()
+        assertEquals(FavoritesRetryCycle.Decision.WAIT,c.next(0,2,true))
+        assertEquals(FavoritesRetryCycle.Decision.REFRESH,c.next(20000,2,true))
+        assertEquals(FavoritesRetryCycle.Decision.WAIT,c.next(20500,2,false))
+        assertEquals(FavoritesRetryCycle.Decision.WAIT,c.next(22500,2,true))
+        assertEquals(FavoritesRetryCycle.Decision.REFRESH,c.next(40500,2,true))
+        assertEquals(FavoritesRetryCycle.Decision.WAIT,c.next(41000,2,true))
+        assertEquals(FavoritesRetryCycle.Decision.RETRY,c.next(42500,2,true))
+        assertEquals(FavoritesRetryCycle.Decision.WAIT,c.next(43000,3,true))
+        c.reset()
+        assertEquals(FavoritesRetryCycle.Decision.RETRY,c.next(44000,0,true))
+    }
+
     @Test fun visualFavoriteRequiresUniqueCaptionInTheBottomNavigationRow() {
         fun word(text: String,x: Int,y: Int) = WorkflowNavigation.Caption(text,x,y,18)
         val tab = word("Favoriten",212,1410)
