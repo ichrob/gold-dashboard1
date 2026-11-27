@@ -5,6 +5,8 @@ from candle_reliability import SOURCES
 
 START = 500000 * HOUR
 NOW = START + 8 * HOUR
+HASH = "a" * 64
+OTHER_HASH = "b" * 64
 
 
 def bar(clock, **patch):
@@ -27,6 +29,7 @@ class ArchiveConn:
         assert sql.strip().startswith("SELECT")
         assert "source_key=%s AND open_time=%s" in sql
         assert "LIMIT 2" in sql
+        assert "encode(sha256(convert_to(payload::text,'UTF8')),'hex')" in sql
 
     def fetchall(self):
         return self.by_clock.get(self.calls[-1][1][1], [])
@@ -34,18 +37,18 @@ class ArchiveConn:
 
 class ExactArchiveTests(unittest.TestCase):
     def test_original_and_provenance(self):
-        c = ArchiveConn({START: [(START, bar(START), "fingerprint")]})
+        c = ArchiveConn({START: [(START, bar(START), HASH, HASH)]})
         result = recover_original_hours(c, "biquote/1h", [START], now_ms=NOW)
         self.assertTrue(result["complete"])
         self.assertFalse(result["tradeApproved"])
         self.assertEqual(result["recovered"][0]["bar"], bar(START))
-        self.assertEqual(result["recovered"][0]["fingerprint"], "fingerprint")
+        self.assertEqual(result["recovered"][0]["fingerprint"], HASH)
         self.assertEqual(len(c.calls), 1)
 
     def test_missing_ambiguous_and_invalid_are_distinct(self):
         a, b, c = START, START+HOUR, START+2*HOUR
-        conn = ArchiveConn({b: [(b, bar(b), "one"), (b, bar(b, close=2006), "two")],
-                            c: [(c, bar(c, providerIsOpen=True), "three")]})
+        conn = ArchiveConn({b: [(b, bar(b), HASH, HASH), (b, bar(b, close=2006), OTHER_HASH, OTHER_HASH)],
+                            c: [(c, bar(c, providerIsOpen=True), HASH, HASH)]})
         result = recover_original_hours(conn, "biquote/1h", [a,b,c], now_ms=NOW)
         self.assertEqual(result["missingClocks"], [a])
         self.assertEqual(result["ambiguousClocks"], [b])
@@ -62,8 +65,15 @@ class ExactArchiveTests(unittest.TestCase):
                 recover_original_hours(conn,key,clocks,now_ms=NOW)
         self.assertFalse(conn.calls)
 
+    def test_fingerprint_mismatch_or_malformed(self):
+        for stored, calculated in ((HASH, OTHER_HASH), ("invalid", "invalid")):
+            conn = ArchiveConn({START: [(START, bar(START), stored, calculated)]})
+            result = recover_original_hours(conn, "biquote/1h", [START], now_ms=NOW)
+            self.assertEqual(result["invalidClocks"], [START])
+            self.assertFalse(result["recovered"])
+
     def test_no_mixed_sources(self):
-        conn=ArchiveConn({START:[(START,bar(START,source=SOURCES["xaus"]),"a")]})
+        conn=ArchiveConn({START:[(START,bar(START,source=SOURCES["xaus"]),HASH,HASH)]})
         result=recover_original_hours(conn,"biquote/1h",[START],now_ms=NOW)
         self.assertEqual(result["invalidClocks"],[START])
 
