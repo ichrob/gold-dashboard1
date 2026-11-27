@@ -23,6 +23,7 @@ internal object StopLossDiagnostic {
         reason == "Dienst unterbrochen" -> "SERVICE_INTERRUPTED"
         reason == "Dienst beendet" -> "SERVICE_DESTROYED"
         reason == "Neue Sitzung" -> "REPLACED"
+        reason == "Zu Bob zurückgekehrt" -> "OWNER_RETURNED"
         reason == "Gestoppt" -> "USER_STOP"
         reason.startsWith("Bildschirm nicht vollständig lesbar") -> "TREE_INCOMPLETE"
         else -> code
