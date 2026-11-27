@@ -1431,16 +1431,18 @@ class WorkflowActivity : Activity() {
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)
                 .setNeutralButton("Favoriten-Testberichte") { _, _ -> FavoritesTestReport.show(this) }
-                .setPositiveButton("OK",null).show(); return
+                .setPositiveButton("Einlesebericht") { _, _ -> ReaderReportCopy.show(this) }
+                .setNegativeButton("Zurück",null).show(); return
         }
         val dialog = AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
-            .setItems((listOf(overview, "Favoriten-Testberichte öffnen") + failures.map {
+            .setItems((listOf(overview, "Aktueller Einlesebericht · kopieren", "Favoriten-Testberichte öffnen") + failures.map {
                 WorkflowErrorTime.entry(it.optLong("at"), appName(it.optString("app")),
                     WorkflowFailure.code(it.optString("reason")), it.optInt("version"))
             }).toTypedArray()) { _, i ->
                 if (i == 0) return@setItems
-                if (i == 1) { FavoritesTestReport.show(this); return@setItems }
-                val e = failures[i-2]
+                if (i == 1) { ReaderReportCopy.show(this); return@setItems }
+                if (i == 2) { FavoritesTestReport.show(this); return@setItems }
+                val e = failures[i-3]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
                     .setMessage(WorkflowErrorTime.entry(e.optLong("at"), appName(e.optString("app")),
                         WorkflowFailure.code(e.optString("reason")), e.optInt("version")) +
