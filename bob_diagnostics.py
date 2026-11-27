@@ -1777,7 +1777,9 @@ ANALYSIS = shape('ready','priceFresh','dataAt','analysisBarAt','price','directio
         frames={tf:shape('available','adx','plusDI','minusDI','direction','reason','barAt','confirmedClosedBars','lastOriginalBarAt','inputSource','inputKind','derivedFrom','nativeConfirmedClosedBars','recoveryCalculatedAt',
             nativeBoundary=shape('previousOpenAt','nextOpenAt','missingIntervals','previousSource','nextSource','reason'),
             boundary=shape('previousOpenAt','nextOpenAt','missingIntervals','previousSource','nextSource','reason'))
-                for tf in ('5m','15m','1h')}),continuedPlan=PLAN)
+                for tf in ('5m','15m','1h')},
+        partialHourModel=shape('available','version','modelOnly','tradeApproved','source','derivedFrom','originalHours','estimatedHours','missingChildSlots','firstHourAt','lastHourAt','lastOriginalChildAt','calculatedAt','assumption','sensitivityStable','reason',
+            scenarios=[shape('multiplier','adx','plusDI','minusDI','direction')])),continuedPlan=PLAN)
 STATE = shape('healthy','dataStatus','direction','mtf','journalCheckedAt',lastAnalysis=ANALYSIS,
     continuedCalculation=shape('available','stale','marketClosed','computedAt','dataAt','price','score','analysisBarAt','stopDistance','targetDistance','productEstimate',plan=PLAN),
     trade=shape('dir','entry','stop','target','initialRisk'),
