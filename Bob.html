@@ -3826,6 +3826,66 @@ function dmiFrame(input,step,now){
  return {...current,sessionBreaks:rows.filter((b,i)=>i&&b.openTime-rows[i-1].openTime!==step).length,barAt:rows.at(-1).openTime,direction:gap>0?'LONG':gap<0?'SHORT':'NEUTRAL',gap,gapChange:gap-oldGap,dominanceChange:Math.abs(gap)-Math.abs(oldGap),adxChange:current.adx-earlier.adx,cross:gap*oldGap<0,
   confirmedClosedBars:rows.length,inputSource:rows[0].source,inputKind:'native-series'};
 }
+// Separate sensitivity experiment, not a repaired historical candle series.
+// Only internal holes of a partly observed trading hour may be modelled.
+// Do not return synthetic candles to the market bundle or normal DMI frame.
+function dmiPartialHourModel(bars,now){
+ const hour=3600000,limit=31,version='dmi-partial-hour-shadow-v1';
+ const unavailable={available:false,version,modelOnly:true,tradeApproved:false,
+  reason:'Keine ausreichend belegte partielle Stundenreihe'};
+ for(const [tf,step] of [['15m',900000],['5m',300000],['1m',60000]]){
+  if(!Array.isArray(bars[tf]))continue;
+  const groups=new Map(),n=hour/step,observations=[];
+  for(const x of bars[tf].slice(-2000)){
+   if(!x||!Number.isSafeInteger(x.openTime)||x.openTime<=0)continue;
+   const at=Math.floor(x.openTime/hour)*hour;
+   if(at+hour>now)continue;
+   if(!groups.has(at))groups.set(at,[]);
+   groups.get(at).push(x);
+  }
+  for(const [at,rows] of groups){
+   rows.sort((a,b)=>a.openTime-b.openTime);
+   const source=rows[0]?.source,missing=n-rows.length;
+   // Observed endpoints are required; estimate ONLY unknown intrahour extremes.
+   if(missing<0||missing>Math.floor(n/4)||rows[0]?.openTime!==at||
+      rows.at(-1)?.openTime!==at+hour-step||
+      !['biquote · XAU/USD Broker/MT5','XAUS · datierte XAU/USD-Historie'].includes(source)||
+      !rows.every((x,i)=>x.openTime%step===0&&(!i||x.openTime>rows[i-1].openTime)&&
+       x.instrument==='XAU/USD'&&x.source===source&&x.isOpen===false&&!x.providerIsOpen&&!x.estimated&&
+       ['open','high','low','close'].every(k=>Number.isFinite(x[k])&&x[k]>0)&&
+       x.low<=Math.min(x.open,x.close)&&x.high>=Math.max(x.open,x.close)&&x.low<=x.high))continue;
+   const high=Math.max(...rows.map(x=>x.high)),low=Math.min(...rows.map(x=>x.low));
+   const excursion=missing*Math.max(...rows.map(x=>x.high-x.low));
+   observations.push({openTime:at,source,open:rows[0].open,close:rows.at(-1).close,
+    high,low,missing,excursion});
+  }
+  observations.sort((a,b)=>a.openTime-b.openTime);
+  const sample=observations.slice(-limit);
+  if(sample.length!==limit||sample.at(-1).missing!==0||now-sample.at(-1).openTime>2*hour||
+     !sample.every((x,i)=>x.source===sample[0].source&&(!i||dmiAdjacent(sample[i-1],x,hour))))continue;
+  const estimated=sample.filter(x=>x.missing>0);
+  if(!estimated.length||estimated.length>3)continue;
+  // Observed range is a lower bound on the true high-low range, not a price
+  // confidence interval. Stress multipliers are explicit experimental assumptions.
+  const scenarios=[0,1,2].map(multiplier=>{
+   const scenario=sample.map(x=>({...x,high:x.high+multiplier*x.excursion,
+     low:Math.max(Number.EPSILON,x.low-multiplier*x.excursion)}));
+   const dmi=dmiCalc(scenario);
+   return {multiplier,adx:dmi.adx,plusDI:dmi.plusDI,minusDI:dmi.minusDI,
+    direction:dmi.plusDI>dmi.minusDI?'LONG':dmi.plusDI<dmi.minusDI?'SHORT':'NEUTRAL'};
+  });
+  if(!scenarios.every(x=>['adx','plusDI','minusDI'].every(k=>Number.isFinite(x[k]))))continue;
+  return {available:true,version,modelOnly:true,tradeApproved:false,source:sample[0].source,
+   derivedFrom:tf,originalHours:sample.length-estimated.length,estimatedHours:estimated.length,
+   missingChildSlots:estimated.reduce((sum,x)=>sum+x.missing,0),
+   firstHourAt:sample[0].openTime,lastHourAt:sample.at(-1).openTime,
+   lastOriginalChildAt:sample.at(-1).openTime+hour-step,calculatedAt:now,
+   assumption:'Observed extrema; stress adds 0/1/2 times max child range per missing slot; not a confidence interval',
+   sensitivityStable:scenarios.every(x=>x.direction===scenarios[0].direction),
+   scenarios,reason:'MODELL/SCHÄTZUNG · isolierte DMI-Sensitivität, keine Handelsfreigabe'};
+ }
+ return unavailable;
+}
 function dmiContext(bundle,now=Date.now()){
  const frames={},steps={'5m':300000,'15m':900000,'1h':3600000};
  const history=bundle?.history||{},bars=history.bars_by_tf||{};
@@ -3851,7 +3911,8 @@ function dmiContext(bundle,now=Date.now()){
  const setup=frames['15m'],hour=frames['1h'];
  const available=Object.values(frames).every(x=>x.available);
  const confirmed=available&&setup.direction!=='NEUTRAL'&&setup.direction===hour.direction&&setup.adx>=20&&setup.adxChange>0&&setup.dominanceChange>0;
- return {version:'dmi-shadow-v1',mode:'shadow',available,frames,direction:confirmed?setup.direction:'NEUTRAL',reason:!available?'DMI-Daten unvollständig':confirmed?setup.direction+' durch DMI bestätigt':setup.cross?'15m-DI-Kreuzung: Gegenbewegung prüfen, kein automatischer Ausstieg':setup.dominanceChange<0?'15m-Richtungsdominanz nimmt ab: Gewinnschutz prüfen':'Keine zusätzliche DMI-Bestätigung',thresholds:{period:14,adx:20},note:'Unbewiesene Testschwelle; kein Einfluss auf Freigabe, Stop oder Push'};
+ const partialHourModel=hour.available?null:dmiPartialHourModel(bars,now);
+ return {version:'dmi-shadow-v1',mode:'shadow',available,frames,...(partialHourModel?.available?{partialHourModel}:{}),direction:confirmed?setup.direction:'NEUTRAL',reason:!available?'DMI-Daten unvollständig':confirmed?setup.direction+' durch DMI bestätigt':setup.cross?'15m-DI-Kreuzung: Gegenbewegung prüfen, kein automatischer Ausstieg':setup.dominanceChange<0?'15m-Richtungsdominanz nimmt ab: Gewinnschutz prüfen':'Keine zusätzliche DMI-Bestätigung',thresholds:{period:14,adx:20},note:'Unbewiesene Testschwelle; kein Einfluss auf Freigabe, Stop oder Push'};
 }
 function dmiSummary(state){
  const f=n=>Number.isFinite(n)?n.toFixed(1):'—';
