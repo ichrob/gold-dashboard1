@@ -383,6 +383,15 @@ class ExpandedReportTests(unittest.TestCase):
             'simulationAndPush':lambda:{'analysis':worker}})
         self.assertEqual(result['areas']['analysis'],local)
 
+    def test_intraday_daily_report_has_separate_research_focus(self):
+        daily={'status':'observed','day':'2026-11-26','reportStatus':'insufficient_data'}
+        report=diagnostics.collect({'simulationAndPush':lambda:{
+            'intradayDailyReport':daily,'researchReports':{'status':'observed','items':[]}}})
+        result=diagnostics.focused_report(report,'research')['areas']
+        self.assertEqual(result['intradayDailyReport'],daily)
+        self.assertIn('strategyReport',result)
+        self.assertNotIn('intradayDailyReport',report['areas']['simulationAndPush'])
+
     def test_projection_redacts_and_bounds_untrusted_payload(self):
         value = {'items':[{'title':'token=secret https://example.com/private', 'body':'private raw transcript'}]*40}
         result = diagnostics.research_snapshot(value)
@@ -407,7 +416,7 @@ class ExpandedReportTests(unittest.TestCase):
         from unittest.mock import MagicMock
         conn=MagicMock()
         def execute(sql):
-            self.assertTrue(sql.startswith('SELECT '))
+            self.assertTrue(sql.startswith(('SELECT ', 'SET LOCAL ')))
             if 'bob_real_trades ' in sql:raise RuntimeError('secret connection URL')
             cursor=Mock();cursor.fetchall.return_value=[({'kind':'observed','token':'secret'},)]
             return cursor
@@ -416,7 +425,7 @@ class ExpandedReportTests(unittest.TestCase):
         self.assertEqual(result['areas']['tradeMonitoring']['status'],'unavailable')
         self.assertEqual(result['areas']['repairs']['status'],'observed')
         self.assertNotIn('secret',json.dumps(result))
-        self.assertEqual(conn.transaction.call_count,8)
+        self.assertEqual(conn.transaction.call_count,9)
         self.assertEqual(result['areas']['gapModels']['status'],'unavailable')
 
     def test_recovery_state_is_preserved_and_summarized(self):
