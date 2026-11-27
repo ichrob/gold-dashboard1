@@ -63,7 +63,14 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
  // current research projection, not its calculation timestamp. This recovery
  // is strictly model-only; paper ledger conversion and broker gates stay separate.
  if(fx.error||!positive(fx.rate)||!age(fxTime,now,60000)){
-   if(anchorIdentity&&projected.eligible===false&&projected.isDegiroQuote===false&&
+   const pair=spots.researchFxPairs?.[currency];
+   if(pair?.researchOnly===true&&pair.tradeApproved===false&&
+      ['biquote','exchangerate.dev'].includes(pair.source)&&
+      positive(pair.rate)&&age(pair.fetchedAt,now,60000)){
+     fx=pair;
+     fxTime=pair.fetchedAt;
+     fxBasis='research-pair-cache';
+   }else if(anchorIdentity&&projected.eligible===false&&projected.isDegiroQuote===false&&
       !quote.sourceFailure&&!quote.quoteFailureCode){
      fx={rate:projected.usdEur};
      fxTime=clock(projected.fxDataAt)<=clock(projected.fxEffectiveAt)?
@@ -109,7 +116,8 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
      'Nur innerer Vertragswert; Aufgeld und Geld/Brief-Spread nicht beobachtet',
    warning:'Nur Modell-Stopp/Ziel, kein ausführbarer Kurs, kein DEGIRO-Einstieg. '+
      'Originalangebot vor einer Kaufentscheidung separat bestätigen.'+
-     (fxBasis==='dated-product-projection'?' FX aus datierter Produktprojektion; nur Modellrechnung.':'')};
+     (fxBasis==='dated-product-projection'?' FX aus datierter Produktprojektion; nur Modellrechnung.':
+      fxBasis==='research-pair-cache'?' FX aus getrennt validiertem '+fx.source+'-Währungspaar; nur Modellrechnung.':'')};
 }
 return {calculate};
 });
