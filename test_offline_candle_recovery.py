@@ -82,7 +82,7 @@ class OfflineRecoveryTests(unittest.TestCase):
         self.assertFalse(r["tradeApproved"])
 
     def test_archive_rejects_invalid(self):
-        for patch in ({"isOpen":True},{"providerNative":False},
+        for patch in ({"isOpen":True},{"providerIsOpen":True},{"providerNative":False},
                       {"openTime":START+HOUR},{"low":9000},
                       {"high":float("inf")},{"estimated":True}):
             rows=bars(START,2)
@@ -104,6 +104,18 @@ class OfflineRecoveryTests(unittest.TestCase):
         a=seed_dmi(rows[:30],evidence(START,30),now_ms=NOW)
         with self.assertRaises(ValueError):
             resume_dmi(a,rows[31:],evidence(START+31*HOUR,9),now_ms=NOW)
+
+    def test_checkpoint_rejects_corrupt_state(self):
+        from dataclasses import replace
+        rows=bars(START,40)
+        a=seed_dmi(rows[:30],evidence(START,30),now_ms=NOW)
+        for patch in ({"previous_low":0},{"previous_high":float("inf")},
+                      {"previous_close":float("nan")},{"anchor_ms":START+HOUR*29},
+                      {"anchor_ms":START+1},{"original_archive_refs":()},
+                      {"plus":a.tr+1}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                resume_dmi(replace(a,**patch),rows[30:],
+                           evidence(START+30*HOUR,10),now_ms=NOW)
 
     def test_insufficient_warmup(self):
         with self.assertRaises(ValueError):
