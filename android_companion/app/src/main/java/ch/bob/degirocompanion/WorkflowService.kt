@@ -90,6 +90,9 @@ class WorkflowService : AccessibilityService() {
                 test.code, test.attempts, test.accepted, finished = false, evidence = test.evidence))
             test.savedProgress = fingerprint
     }
+    internal fun finishStopLossOnReturn() {
+        if (stopLossPortfolioRun != null) finish("Zu Bob zurückgekehrt")
+    }
     internal fun beginStopLossPortfolio(): Boolean {
         if (!WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) return false
         if (!beginInternal(WorkflowAppRoute.DEGIRO, null, false, "", StopLossProductTest.TITLE)) return false
@@ -164,12 +167,12 @@ class WorkflowService : AccessibilityService() {
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
             if (root == null) {
-                stopLossPortfolioRun?.let { it.code = "NO_WINDOW"; saveStopLossProgress(it) }
+                stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "NO_WINDOW"; saveStopLossProgress(it) } }
                 favoritesRetryCycle.reset()
                 noteFavorites("NO_WINDOW")
             }
             else if (root.packageName?.toString() != selected) {
-                stopLossPortfolioRun?.let { it.code = "DEGIRO_NOT_FOREGROUND"; saveStopLossProgress(it) }
+                stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "DEGIRO_NOT_FOREGROUND"; saveStopLossProgress(it) } }
                 favoritesRetryCycle.reset()
                 noteFavorites("OTHER_WINDOW")
                 testReport?.event("Fensterpaket · ${root.packageName}")
