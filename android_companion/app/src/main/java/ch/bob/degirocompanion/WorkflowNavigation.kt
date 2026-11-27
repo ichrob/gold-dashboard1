@@ -192,15 +192,41 @@ internal object WorkflowNavigation {
         if (captions.isEmpty() || captions.any { !target.contains(boxes[it]) ||
             raw.nodes[it].editable || raw.nodes[it].password })
             return fail("FOCUSED_VISUAL_GEOMETRY")
-        fun anchor(labels:Set<String>,left:Boolean):NavigationBox? = raw.nodes.indices
-            .filter { n ->
+        // Neighbor captions are evidence, never additional action targets.
+        // A larger clickable tab and its passive caption can have different bounds.
+        // Collapse only when the actual parent chain and containment prove one tab.
+        fun anchor(labels:Set<String>,left:Boolean):NavigationBox? {
+            val side=if(left) "LEFT" else "RIGHT"
+            val candidates=raw.nodes.indices.filter { n ->
                 val box=boxes[n]
                 LocalWorkflow.normalize(raw.nodes[n].label) in labels &&
-                    !raw.nodes[n].editable && !raw.nodes[n].password && window.contains(box) &&
+                    !raw.nodes[n].editable && !raw.nodes[n].password && n !in focused && window.contains(box) &&
                     box.top>=stripTop && box.width<=window.width/2 && box.height<=window.height/4 &&
                     kotlin.math.abs(box.centerY-target.centerY)<=maxOf(box.height,target.height)/2 &&
                     if (left) box.right<=target.left else box.left>=target.right
-            }.map { boxes[it] }.distinct().singleOrNull()
+            }
+            if (candidates.isEmpty()) {
+                evidence.add("FOCUSED_ANCHOR_"+side+"_MISSING")
+                return null
+            }
+            val distinct=candidates.map { boxes[it] }.distinct()
+            if (distinct.size==1) return distinct.single()
+            if (structure.size==raw.nodes.size) {
+                val outer=candidates.singleOrNull { parent ->
+                    raw.nodes[parent].clickable && candidates.all { child ->
+                        child==parent || (!raw.nodes[child].clickable &&
+                            LocalWorkflow.normalize(raw.nodes[parent].label)==LocalWorkflow.normalize(raw.nodes[child].label) &&
+                            ancestorOf(parent,child,structure) && boxes[parent].contains(boxes[child]))
+                    }
+                }
+                if (outer!=null) {
+                    evidence.add("FOCUSED_ANCHOR_NESTED")
+                    return boxes[outer]
+                }
+            }
+            evidence.add("FOCUSED_ANCHOR_"+side+"_AMBIGUOUS")
+            return null
+        }
         val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         for ((index,node) in raw.nodes.withIndex()) {
