@@ -18,6 +18,15 @@ class WorkflowLearningTest {
         val max = WorkflowLearning.Counts(verified=WorkflowLearning.MAX_COUNT)
         assertEquals(max,max.add(WorkflowLearning.Outcome.VERIFIED))
     }
+    @Test fun recurringFailuresUseFixedBoundedCodesAndExcludeInterruptions() {
+        val previous = mapOf("TIMEOUT" to WorkflowLearning.MAX_COUNT, "unknown raw value" to 5)
+        val failed = WorkflowLearning.failureCounts(previous,WorkflowLearning.Outcome.FAILED,"TIMEOUT")
+        assertEquals(mapOf("TIMEOUT" to WorkflowLearning.MAX_COUNT),failed)
+        val unknown = WorkflowLearning.failureCounts(failed,WorkflowLearning.Outcome.FAILED,"arbitrary text")
+        assertEquals(1,unknown["OTHER"])
+        assertEquals(unknown,WorkflowLearning.failureCounts(unknown,WorkflowLearning.Outcome.INTERRUPTED,"USER_STOP"))
+        assertEquals(unknown,WorkflowLearning.failureCounts(unknown,WorkflowLearning.Outcome.VERIFIED,"NONE"))
+    }
     @Test fun categoriesAreRequestTypesNotInferredClickMethods() {
         fun kind(vararg steps: WorkflowStep) = WorkflowLearning.kind(steps.toList())
         val click = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
