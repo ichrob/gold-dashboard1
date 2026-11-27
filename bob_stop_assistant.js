@@ -148,7 +148,7 @@
   if(!product||product.currency!=='EUR'||!/^[A-Z]{2}[A-Z0-9]{10}$/.test(product.isin||'')||
     !Number.isSafeInteger(product.quantity)||product.quantity<1)
    return out('unavailable','Bestätigte EUR-Position mit ganzer Stückzahl fehlt.');
-  if((!validPrevious&&!noExistingStop)||(validPrevious&&noExistingStop))
+  if((existingStop!==null&&!validPrevious)||(!validPrevious&&!noExistingStop)||(validPrevious&&noExistingStop))
    return out('unknown-existing','Offene Verkaufsstopps selbst prüfen und bisherigen Stop oder ausdrücklich keinen Stop angeben.');
   const model=evaluate({product,stopGold,targetGold,spots,quote,now});
   if(!model.model||!model.observed||model.observed.signal!=='issuer-ok')
@@ -164,7 +164,8 @@
   if(validPrevious&&next<=existingStop)
    return out('unchanged','Modellstopp verbessert den gemeldeten Schutz nicht. Keine Anpassung vorgeschlagen.',extra);
   return out(validPrevious?'tighter-model':'initial-model',
-   'Nur Modellvergleich: tatsächlichen Brokerkurs, Orderstatus und Menge selbst prüfen.',extra);
+   (validPrevious?'Modellstopp höher als gemeldeter Stop. ':'Erster Modellstopp; kein offener Stop vom Nutzer gemeldet. ')+
+   'Tatsächlichen Brokerkurs, Orderstatus und Menge selbst prüfen.',extra);
  }
  function instructions({isin,quantity,stopEur,currency='EUR'}={}){
   if(!/^[A-Z]{2}[A-Z0-9]{10}$/.test(isin||'')||
