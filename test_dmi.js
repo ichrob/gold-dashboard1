@@ -129,7 +129,7 @@ assert.equal(partial.version,'dmi-partial-hour-shadow-v1');
 assert.equal(partial.modelOnly,true);
 assert.equal(partial.tradeApproved,false);
 assert.equal(partial.estimatedHours,1);
-assert.equal(partial.originalHours,30);
+assert.equal(partial.exactDerivedHours,30);
 assert.equal(partial.missingChildSlots,1);
 assert.equal(partial.lastOriginalChildAt,end-childStep);
 assert.equal(partial.scenarios.length,3);
