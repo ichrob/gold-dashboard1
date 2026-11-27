@@ -9,6 +9,16 @@ internal object WorkflowNavigation {
         currentApp:String?, currentWindow:Int?):Boolean =
         repairTab && semanticSafe && frame.app==WorkflowAppRoute.DEGIRO &&
             currentApp==frame.app && currentWindow!=null && currentWindow!=frame.window
+    // Closed diagnostic vocabulary; never export labels, identifiers or bounds.
+    fun actionContextEvidence(hasTarget:Boolean, rootPresent:Boolean, expectedApp:String,
+        expectedWindow:Int, currentApp:String?, currentWindow:Int?):Set<String> = buildSet {
+        if (!hasTarget) add("ACTION_TARGET_MISSING")
+        if (!rootPresent) add("ACTION_ROOT_MISSING")
+        else {
+            if (currentApp!=expectedApp) add("ACTION_APP_CHANGED")
+            if (currentWindow!=expectedWindow) add("ACTION_WINDOW_CHANGED")
+        }
+    }
     fun nodeLabel(text: CharSequence?, hint: CharSequence?, description: CharSequence?): String {
         val label = text?.takeUnless { it.isBlank() } ?: hint?.takeUnless { it.isBlank() } ?: description
         return label?.take(500)?.toString().orEmpty()
@@ -195,7 +205,12 @@ internal object WorkflowNavigation {
             target.height>window.height/4 || i in focused)
             return fail("FOCUSED_VISUAL_GEOMETRY")
         val margin=NavigationBox(target.left-4,target.top-4,target.right+4,target.bottom+4)
-        if (launcher.intersects(margin)) return fail("FOCUSED_VISUAL_TARGET_OVERLAP")
+        if (launcher.intersects(margin)) {
+            if (launcher.intersects(target) && !launcher.contains(target) &&
+                structure.getOrNull(launcherIndex)?.clickAction==true)
+                evidence.add("FOCUSED_PARTIAL_CLICK_LAUNCHER")
+            return fail("FOCUSED_VISUAL_TARGET_OVERLAP")
+        }
         val captions=raw.nodes.indices.filter { isTab(raw.nodes[it].label) }
         if (captions.isEmpty() || captions.any { !target.contains(boxes[it]) ||
             raw.nodes[it].editable || raw.nodes[it].password })
@@ -250,7 +265,20 @@ internal object WorkflowNavigation {
             }
             evidence.add(if(node.label.isBlank()) "FOCUSED_BLOCK_UNNAMED" else "FOCUSED_BLOCK_NAMED")
             if(box.contains(target)) evidence.add("FOCUSED_BLOCK_COVERS_TARGET")
-            else if(box.intersects(target)) evidence.add("FOCUSED_BLOCK_PARTIAL_TARGET")
+            else if(box.intersects(target)) {
+                evidence.add("FOCUSED_BLOCK_PARTIAL_TARGET")
+                // Correlate label category, actual click capability and partial
+                // overlap on the SAME node. This is evidence only, not permission.
+                if (info?.clickAction==true) {
+                    val label=LocalWorkflow.normalize(node.label)
+                    evidence.add(when {
+                        label in setOf("märkte","markte","markets","portfolio") -> "FOCUSED_PARTIAL_CLICK_NEIGHBOR"
+                        label in setOf("order platzieren","place order") -> "FOCUSED_PARTIAL_CLICK_LAUNCHER"
+                        node.label.isBlank() -> "FOCUSED_PARTIAL_CLICK_UNNAMED"
+                        else -> "FOCUSED_PARTIAL_CLICK_OTHER_NAMED"
+                    })
+                }
+            }
         }
         for ((index,node) in raw.nodes.withIndex()) {
             if (index==i) continue
