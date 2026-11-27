@@ -111,3 +111,43 @@ assert.equal(ctx.dmiContext(alternative,now).frames['1h'].inputKind,'alternate-o
 assert.equal(ctx.dmiContext(alternative,now).frames['1h'].inputSource,'XAUS · datierte XAU/USD-Historie');
 alternative.history.dmi_hourly_alternative=alternative.history.dmi_hourly_alternative.slice(0,-2);
 assert.equal(ctx.dmiContext(alternative,now).frames['1h'].available,false);
+
+ // Incomplete hours are only used in separate, explicitly modelled sensitivity.
+const partialModelBundle=JSON.parse(JSON.stringify(recentGap));
+const childStep=900000,end=Math.floor(now/childStep)*childStep;
+const fullChildren=Array.from({length:160},(_,i)=>{
+ const price=2000+i;return {openTime:end-(160-i)*childStep,open:price,close:price,high:price+1,low:price-1,instrument:'XAU/USD',source:'biquote · XAU/USD Broker/MT5',isOpen:false};
+});
+partialModelBundle.history.bars_by_tf['15m']=fullChildren.filter((_,i)=>i!==150);
+const frozen=JSON.stringify(partialModelBundle);
+const modelState=ctx.dmiContext(partialModelBundle,now),partial=modelState.partialHourModel;
+assert.equal(modelState.frames['1h'].available,false);
+assert.equal(modelState.available,false);
+assert.equal(modelState.direction,'NEUTRAL');
+assert.equal(partial.available,true);
+assert.equal(partial.version,'dmi-partial-hour-shadow-v1');
+assert.equal(partial.modelOnly,true);
+assert.equal(partial.tradeApproved,false);
+assert.equal(partial.estimatedHours,1);
+assert.equal(partial.originalHours,30);
+assert.equal(partial.missingChildSlots,1);
+assert.equal(partial.lastOriginalChildAt,end-childStep);
+assert.equal(partial.scenarios.length,3);
+assert.equal(JSON.stringify(partialModelBundle),frozen);
+for(const change of [
+ a=>a.filter((_,i)=>i!==148), // no observed first child in partial hour
+ a=>a.filter((_,i)=>i!==149), // insufficient coverage
+ a=>a.filter((_,i)=>i<148||i>=151), // missing nearly whole hour
+ a=>a.map((x,i)=>i===149?{...x,estimated:true}:x),
+ a=>a.map((x,i)=>i===149?{...x,providerIsOpen:true}:x),
+ a=>a.map((x,i)=>i===149?{...x,instrument:'GC=F'}:x),
+ a=>a.map((x,i)=>i===149?{...x,source:'XAUS · datierte XAU/USD-Historie'}:x),
+ a=>[...a,{...a[149]}],
+ a=>a.slice(0,-4) // latest observed hour older; additionally check age below
+]){
+ const bad=change(partialModelBundle.history.bars_by_tf['15m']);
+ const verdict=ctx.dmiPartialHourModel({'15m':bad},now+ (bad.length===155?3600000:0));
+ assert.equal(verdict.available,false);
+}
+assert.equal(ctx.dmiPartialHourModel({'15m':fullChildren},now).available,false);
+assert.equal(ctx.dmiPartialHourModel({'15m':partialModelBundle.history.bars_by_tf['15m']},now+7200000).available,false);
