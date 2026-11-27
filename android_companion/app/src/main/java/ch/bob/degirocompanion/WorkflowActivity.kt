@@ -50,7 +50,7 @@ class WorkflowActivity : Activity() {
     private var attachmentLabels = emptyList<String>()
     private var attachmentBusy = false
     private var pendingScreenshotSend: Pair<Int, String>? = null
-    private data class ScreenshotTicket(val app: String, val request: String, val at: Long)
+    private data class ScreenshotTicket(val reportId: String)
     private var screenshotTicket: ScreenshotTicket? = null
     private var attachmentGeneration = 0
     private lateinit var attachmentPreview: ImageView
@@ -62,9 +62,9 @@ class WorkflowActivity : Activity() {
     private val saved by lazy { getSharedPreferences("local_workflows_v1", MODE_PRIVATE) }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val ticketAt = state?.getLong("screenshotTicketAt") ?: 0L
-        if (ticketAt > 0) screenshotTicket = ScreenshotTicket(state?.getString("screenshotTicketApp").orEmpty(),
-            state?.getString("screenshotTicketRequest").orEmpty(),ticketAt)
+        state?.getString("screenshotTicketId")?.takeIf(WorkflowReportNotice::validId)?.let {
+            screenshotTicket = ScreenshotTicket(it)
+        }
         runCatching { WorkflowReminders.ensureScheduled(this) }
         fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
         fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -232,6 +232,7 @@ class WorkflowActivity : Activity() {
             }
         }
         renderHistory()
+        openNotifiedReport(intent)
         if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
     }
 
@@ -1520,24 +1521,34 @@ class WorkflowActivity : Activity() {
         commands.setText(data.getString("commands")); goal.setText(data.optString("goal")); name.setText(key); status.text = "Geladen · noch nicht gestartet"; showPanel("Gespeicherten Ablauf prüfen",detailsPanel)
         true
     }.getOrElse { status.text = "Gespeicherter Auftrag ungültig; keine Ausführung"; false }
-    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false, repairId: String? = null) {
+    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false, repairId: String? = null, reportId: String? = null) {
         panelDialog?.dismiss()
         ownerOverride(preserveRoutine)
         if (!observe && PhoneTaskPlanParser.isStop(commands.text.toString())) { refresh(); return }
         val plan = if (observe) null else valid() ?: return
         if (!LocalWorkflow.allowedApp(selectedApp)) { status.text = "Bitte zuerst eine App wählen"; return }
-        val service = WorkflowService.instance ?: run { status.text = "Bitte zuerst Bobs Auftrags-Bedienungshilfe aktivieren"; return }
-        val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { status.text = "App nicht startbar"; return }
-        stopProductReader()
         val app = selectedApp; val title = name.text.toString()
+        fun startFailed(reason: String) {
+            status.text = reason
+            if (reportId != null && plan != null && WorkflowResultStore.byReportId(this,reportId) == null) {
+                val stopped = WorkflowRun(app,plan,android.os.SystemClock.elapsedRealtime())
+                stopped.stop(reason)
+                WorkflowResultStore.record(this,stopped,reason,displayRequest,reportId=reportId)
+                renderHistory()
+            }
+        }
+        val service = WorkflowService.instance ?: run { startFailed("Bitte zuerst Bobs Auftrags-Bedienungshilfe aktivieren"); return }
+        val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { startFailed("App nicht startbar"); return }
+        stopProductReader()
         if (WorkflowRepair.applies(app, plan) && attachmentBitmap != null) {
             if (!WorkflowRepair.rememberImage(this, attachmentBitmap!!)) {
-                status.text = "Lernbild konnte nicht lokal gespeichert werden."
+                startFailed("Lernbild konnte nicht lokal gespeichert werden.")
                 return
             }
         }
         beginOnCurrentPage(intent, onFailure = { reason ->
-            if (plan != null) {
+            if (reportId != null) startFailed(reason)
+            else if (plan != null) {
                 val stopped = WorkflowRun(app, plan, android.os.SystemClock.elapsedRealtime())
                 stopped.stop(reason)
                 if (WorkflowRepair.applies(app, plan)) WorkflowRepair.failed(this, reason)
@@ -1545,7 +1556,9 @@ class WorkflowActivity : Activity() {
                 renderHistory()
             }
         }) {
-            if (plan != null) service.beginReplay(app,plan,displayRequest,title,repairId)
+            if (plan != null) service.beginReplay(app,plan,displayRequest,title,repairId).also {
+                if (it && reportId != null) service.attachScreenshotReport(reportId)
+            }
             else service.begin(app, plan, screenshot, plan?.let { WorkflowAiPolicy.commands(it) }.orEmpty(), title, displayRequest)
         }
     }
@@ -1553,7 +1566,7 @@ class WorkflowActivity : Activity() {
      * flows remain separate; generic navigation never loads the local PIN. */
     private fun beginOnCurrentPage(intent: Intent, onFailure: ((String) -> Unit)? = null, begin: () -> Boolean) {
         if (isDestroyed) return
-        if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; return }
+        if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; onFailure?.invoke(status.text.toString()); return }
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             WorkflowService.instance?.useExistingDegiroSession()
             WorkflowService.message = "Vorhandene DEGIRO-Ansicht verwenden · keine erneute Anmeldung"
@@ -2153,9 +2166,9 @@ class WorkflowActivity : Activity() {
 
     private fun startScreenshotRun(canonical: String, app: String, request: String) {
         commands.setText(canonical)
-        val started = System.currentTimeMillis()
-        launch(false,false,request,true)
-        screenshotTicket = ScreenshotTicket(app, request, started)
+        val id = WorkflowReportNotice.newId()
+        launch(false,false,request,true,reportId=id)
+        screenshotTicket = ScreenshotTicket(id)
         showScreenshotResultIfReady()
     }
     private fun copyWorkflowReport(body: String) {
@@ -2170,10 +2183,28 @@ class WorkflowActivity : Activity() {
     }
     private fun showScreenshotResultIfReady() {
         val ticket = screenshotTicket ?: return
-        val result = WorkflowResultStore.latest(this) ?: return
-        if (!ScreenshotQuickRun.matchingResult(ticket.app,ticket.request,ticket.at,
-                result.optString("app"),result.optString("request"),result.optLong("at"))) return
+        val result = WorkflowResultStore.byReportId(this,ticket.reportId) ?: return
         screenshotTicket = null
+        showWorkflowResult(result)
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openNotifiedReport(intent)
+    }
+    private fun openNotifiedReport(incoming: Intent) {
+        val id = incoming.getStringExtra(WorkflowReportNotice.EXTRA) ?: return
+        incoming.removeExtra(WorkflowReportNotice.EXTRA)
+        if (!WorkflowReportNotice.validId(id)) return
+        if (screenshotTicket?.reportId == id) screenshotTicket = null
+        val result = WorkflowResultStore.byReportId(this,id)
+        if (result == null) {
+            showCopyableWorkflowReport("Auftragsbericht","Dieser Bericht ist nicht mehr im lokalen Verlauf vorhanden.")
+            return
+        }
+        showWorkflowResult(result)
+    }
+    private fun showWorkflowResult(result: JSONObject) {
         val body = WorkflowResultStore.detail(result) + "\n\n" +
             WorkflowCenterPolicy.reportDiagnosis(result.optString("reason"),
                 result.optInt("clickAttempts").takeIf { result.has("clickAttempts") },
@@ -2232,7 +2263,7 @@ class WorkflowActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) {
-        screenshotTicket?.let { out.putString("screenshotTicketApp",it.app); out.putString("screenshotTicketRequest",it.request); out.putLong("screenshotTicketAt",it.at) }
+        screenshotTicket?.let { out.putString("screenshotTicketId",it.reportId) }
         out.putString("draftGoal", goal.text.toString())
         out.putString("draftCommands", commands.text.toString())
         revisionBase?.let { out.putString("draftRevision", WorkflowAiPolicy.commands(it)) }
