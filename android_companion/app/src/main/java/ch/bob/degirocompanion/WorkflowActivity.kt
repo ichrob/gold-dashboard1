@@ -1414,11 +1414,13 @@ class WorkflowActivity : Activity() {
 
     private fun showWorkflowErrors() {
         val audit = WorkflowLibrary.audit(this)
-        val failures = WorkflowResultStore.history(this,"").filter { !it.optBoolean("success") }.asReversed()
+        val failures = WorkflowResultStore.history(this,"").filter { !it.optBoolean("success") }
+            .asReversed().sortedByDescending { it.optLong("at") }
         val event = WorkflowHealth.diagnostic(this)
         val headline = event?.let { e ->
             val code = e.optString("reason")
-            "Letzter technischer Status: " + e.optString("state") + " · $code\n" + WorkflowCenterPolicy.suggestion(code)
+            "Letzter technischer Status: " + WorkflowErrorTime.stampIso(e.optString("at")) +
+                "\n" + e.optString("state") + " · $code\n" + WorkflowCenterPolicy.suggestion(code)
         } ?: "Noch keine technische Diagnose"
         val repair = WorkflowRepair.report(this)?.let {
             val first = it.optInt("firstVersion").takeIf { v -> v > 0 }?.toString() ?: "unbekannt"
@@ -1427,14 +1429,23 @@ class WorkflowActivity : Activity() {
         }.orEmpty()
         val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
         if (failures.isEmpty()) {
-            AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview).setPositiveButton("OK",null).show(); return
+            AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)
+                .setNeutralButton("Favoriten-Testberichte") { _, _ -> FavoritesTestReport.show(this) }
+                .setPositiveButton("OK",null).show(); return
         }
         val dialog = AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
-            .setItems((listOf(overview) + failures.map { appName(it.optString("app")) + " · " + WorkflowFailure.code(it.optString("reason")) }).toTypedArray()) { _, i ->
+            .setItems((listOf(overview, "Favoriten-Testberichte öffnen") + failures.map {
+                WorkflowErrorTime.entry(it.optLong("at"), appName(it.optString("app")),
+                    WorkflowFailure.code(it.optString("reason")), it.optInt("version"))
+            }).toTypedArray()) { _, i ->
                 if (i == 0) return@setItems
-                val e = failures[i-1]
+                if (i == 1) { FavoritesTestReport.show(this); return@setItems }
+                val e = failures[i-2]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
-                    .setMessage(WorkflowResultStore.detail(e) + "\n\n" + WorkflowCenterPolicy.suggestion(WorkflowFailure.code(e.optString("reason"))))
+                    .setMessage(WorkflowErrorTime.entry(e.optLong("at"), appName(e.optString("app")),
+                        WorkflowFailure.code(e.optString("reason")), e.optInt("version")) +
+                        "\n\n" + WorkflowResultStore.detail(e) + "\n\n" +
+                        WorkflowCenterPolicy.suggestion(WorkflowFailure.code(e.optString("reason"))))
                     .setPositiveButton("Korrektur vormachen") { _, _ ->
                         val app = e.optString("app")
                         if (WorkflowAppRoute.selectable(app)) {

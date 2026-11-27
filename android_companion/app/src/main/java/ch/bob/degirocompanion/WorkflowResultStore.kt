@@ -80,7 +80,7 @@ internal object WorkflowResultStore {
             WorkflowRepair.applies(j.optString("app"), LocalWorkflow.parse(j.optString("commands"))))
             "\n\nBeim nächsten Korrekturtest sucht Bob den Favoriten-Reiter. Bleibt er eine Sekunde eindeutig erkennbar, tippt Bob einmal und prüft die Auswahl." else ""
         val at = j.optLong("at")
-        val stamp = if (at > 0) java.text.SimpleDateFormat("dd.MM.yyyy · HH:mm:ss", java.util.Locale.GERMAN).format(java.util.Date(at)) else "Zeit unbekannt"
+        val stamp = WorkflowErrorTime.stamp(at)
         val clicks = if (j.has("favoritesClickAttempts")) "\nFavoriten-Klickversuche: ${j.getInt("favoritesClickAttempts")}" else ""
         return if (j.optBoolean("success")) "Erledigt · ${j.optInt("confirmed")} Schritte am Bildschirm bestätigt · $stamp$clicks"
             else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt · $stamp$clicks\n$reason$plan"
