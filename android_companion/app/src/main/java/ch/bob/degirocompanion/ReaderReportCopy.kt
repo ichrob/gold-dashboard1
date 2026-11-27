@@ -62,6 +62,8 @@ internal object ReaderReportCopy {
         val code = GoldSearchRun.lastCode
         appendLine(if (code == null) "Kein aktuelles Goldsuch-Ereignis im Arbeitsspeicher." else
             WorkflowErrorTime.stampIso(GoldSearchRun.lastEventAt.orEmpty()) + " · " + PhoneDiagnosticPolicy.code(code))
+        appendLine("Letzter gespeicherter Listen-Übertragungsstatus (Zeit nicht separat erfasst):")
+        appendLine(MorningListDelivery.status(a).ifBlank { "Noch kein Listen-Übertragungsstatus vorhanden." })
         appendLine()
         appendLine(detailSnapshot(a))
         appendLine()
