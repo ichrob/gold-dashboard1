@@ -85,7 +85,8 @@ class Boundary(unittest.TestCase):
             'FOCUSED_ANCHOR_RIGHT_AMBIGUOUS': 1,
             'FOCUSED_ANCHOR_NESTED': 1,
             'FOCUSED_BLOCK_KIND_WEB': 1, 'FOCUSED_BLOCK_PARENT_UNKNOWN': 1,
-            'FOCUSED_MULTIPLE_BLOCKERS': 1, 'FOCUSED_BLOCK_NO_CLICK': 1})
+            'FOCUSED_MULTIPLE_BLOCKERS': 1, 'FOCUSED_BLOCK_NO_CLICK': 1,
+            'ACTION_TARGET_MISSING': 1, 'ACTION_ROOT_MISSING': 1, 'ACTION_APP_CHANGED': 1, 'ACTION_WINDOW_CHANGED': 1, 'FOCUSED_PARTIAL_CLICK_NEIGHBOR': 1, 'FOCUSED_PARTIAL_CLICK_LAUNCHER': 1, 'FOCUSED_PARTIAL_CLICK_OTHER_NAMED': 1, 'FOCUSED_PARTIAL_CLICK_UNNAMED': 1})
         self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
         for counts in ({'VISUAL_PRIVATE_TEXT': 1}, {'VISUAL_READY': 65536},
                        {'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):
