@@ -84,6 +84,10 @@ class WorkflowService : AccessibilityService() {
     private var displayRequest = ""
     private var recipeTitle = ""
     private var recorded = true
+    private var screenshotReportId: String? = null
+    internal fun attachScreenshotReport(id: String?) {
+        if (automatic && !recorded && WorkflowReportNotice.validId(id)) screenshotReportId = id
+    }
     private var capture = false
     private var captureObservation: WorkflowAutoObservation? = null
     private var demonstration: WorkflowDemonstration? = null
@@ -759,6 +763,8 @@ class WorkflowService : AccessibilityService() {
         }.start()
     }
     private fun finish(reason: String) {
+        val reportId = screenshotReportId
+        screenshotReportId = null
         existingDegiroSession = false
         testReport?.close("Abschluss · ${WorkflowFailure.code(reason)} · ${run?.favoritesClickAttempts ?: 0} Tippversuche · ${run?.index ?: 0} Schritte bestätigt")
         testReport = null
@@ -808,7 +814,8 @@ class WorkflowService : AccessibilityService() {
                 if (completed == null) {
                     val stopped = WorkflowRun(selected, replaySteps!!, SystemClock.elapsedRealtime(), ownerLimits)
                     stopped.stop(reason)
-                    WorkflowResultStore.record(this, stopped, reason, displayRequest, favoritesReport=localReport)
+                    WorkflowResultStore.record(this, stopped, reason, displayRequest, favoritesReport=localReport,
+                        reportId=reportId, notifyOwner=reportId!=null)
                     recorded = true
                 }
             }
@@ -820,7 +827,8 @@ class WorkflowService : AccessibilityService() {
         if (!recorded && run == null && explicitReplay != null && explicitReplay.isNotEmpty()) {
             val stopped = WorkflowRun(selected, explicitReplay, SystemClock.elapsedRealtime(), ownerLimits)
             stopped.stop(reason)
-            WorkflowResultStore.record(this, stopped, reason, displayRequest, favoritesReport=localReport)
+            WorkflowResultStore.record(this, stopped, reason, displayRequest, favoritesReport=localReport,
+                        reportId=reportId, notifyOwner=reportId!=null)
             recorded = true
         }
         learnedRoutes = null; clearProgress()
@@ -839,7 +847,8 @@ class WorkflowService : AccessibilityService() {
         run?.let {
             if (!recorded) {
                 recorded = true
-                WorkflowResultStore.record(this, it, reason, displayRequest, retryPlan, localReport)
+                WorkflowResultStore.record(this, it, reason, displayRequest, retryPlan, localReport,
+                    reportId=reportId, notifyOwner=reportId!=null)
                 if (WorkflowAiPolicy.verified(it)) it.steps.filter { step -> step.target.startsWith("Symbol: ") }.forEach { step -> WorkflowSymbols.verified(this, it.app, step.target) }
                 if (healthSource == "CACHE" && !WorkflowAiPolicy.verified(it)) WorkflowLibrary.failed(this, it, recipeGoal)
                 if (retryPlan == null || it.confirmedTabClick) {
