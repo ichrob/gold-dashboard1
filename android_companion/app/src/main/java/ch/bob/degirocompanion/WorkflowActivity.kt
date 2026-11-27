@@ -94,6 +94,7 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
         button(root, "Favoriten-Testberichte") { FavoritesTestReport.show(this) }
+        button(root, "Stop-Loss") { showStopLossPortfolioTest() }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
         button(root, "DEGIRO für manuelle Order öffnen") {
             ownerOverride()
@@ -746,6 +747,43 @@ class WorkflowActivity : Activity() {
             }
         }
         dialog.show()
+    }
+
+    private fun showTestReportMenu() {
+        AlertDialog.Builder(this).setTitle("Testberichte")
+            .setItems(arrayOf("Favoriten", "Stop-Loss")) { _, i ->
+                if (i == 0) FavoritesTestReport.show(this)
+                else showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
+            }.setNegativeButton("Zurück", null).show()
+    }
+    private fun showStopLossPortfolioTest() {
+        AlertDialog.Builder(this).setTitle(StopLossProductTest.TITLE)
+            .setMessage("Bob prüft die vorhandene DEGIRO-Ansicht, sucht eine eindeutig belegte offene Position im Portfolio und versucht, die Produktdetails zu öffnen. Erfolg erst bei passender ISIN. Keine Order.")
+            .setPositiveButton("Test starten") { _, _ -> startStopLossPortfolioTest() }
+            .setNeutralButton("Bericht") { _, _ -> showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this)) }
+            .setNegativeButton("Zurück", null).show()
+    }
+    private fun startStopLossPortfolioTest() {
+        ownerOverride()
+        val started = System.currentTimeMillis()
+        val intent = packageManager.getLaunchIntentForPackage(WorkflowAppRoute.DEGIRO)
+        val service = WorkflowService.instance
+        val error = when {
+            intent == null -> "DEGIRO_NOT_INSTALLED"
+            service == null -> "WORKFLOW_SERVICE_NOT_CONNECTED"
+            !service.beginStopLossPortfolio() -> "WORKFLOW_START_REJECTED"
+            else -> null
+        }
+        if (error != null) {
+            StopLossPortfolioReport.save(this, started, error, 0, 0)
+            showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
+            return
+        }
+        runCatching { startActivity(intent!!) }.onFailure {
+            WorkflowService.stop()
+            StopLossPortfolioReport.save(this, started, "APP_OPEN_FAILED", 0, 0)
+            showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
+        }
     }
 
     private fun openPortfolio() {
@@ -1442,18 +1480,18 @@ class WorkflowActivity : Activity() {
         val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)
-                .setNeutralButton("Favoriten-Testberichte") { _, _ -> FavoritesTestReport.show(this) }
+                .setNeutralButton("Testberichte") { _, _ -> showTestReportMenu() }
                 .setPositiveButton("Einlesebericht") { _, _ -> ReaderReportCopy.show(this) }
                 .setNegativeButton("Zurück",null).show(); return
         }
         val dialog = AlertDialog.Builder(this).setTitle("Fehlerzentrale · ${failures.size} im Verlauf")
-            .setItems((listOf(overview, "Aktueller Einlesebericht · kopieren", "Favoriten-Testberichte öffnen") + failures.map {
+            .setItems((listOf(overview, "Aktueller Einlesebericht · kopieren", "Testberichte öffnen") + failures.map {
                 WorkflowErrorTime.entry(it.optLong("at"), appName(it.optString("app")),
                     WorkflowFailure.code(it.optString("reason")), it.optInt("version"))
             }).toTypedArray()) { _, i ->
                 if (i == 0) return@setItems
                 if (i == 1) { ReaderReportCopy.show(this); return@setItems }
-                if (i == 2) { FavoritesTestReport.show(this); return@setItems }
+                if (i == 2) { showTestReportMenu(); return@setItems }
                 val e = failures[i-3]
                 AlertDialog.Builder(this).setTitle("Verbesserungsvorschlag")
                     .setMessage(WorkflowErrorTime.entry(e.optLong("at"), appName(e.optString("app")),
