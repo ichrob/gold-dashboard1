@@ -200,6 +200,29 @@ class BackgroundRules(unittest.TestCase):
                 self.assertFalse(state['healthy'])
                 self.assertFalse(state['continuedCalculation']['marketClosed'])
 
+    def test_personal_money_warning_requires_dated_fx_but_gold_stop_stays_active(self):
+        from datetime import datetime, timezone
+        now=1800000000000
+        stamp=datetime.fromtimestamp(now/1000,timezone.utc).isoformat()
+        product=dict(isin='DE000FG4JXV7',direction='LONG',simpleSpotTurbo=True,
+                     referenceConfirmed=True,currency='EUR',bid=20,goldReference=100,
+                     fxReference=.9,fxScenario=.9,ratio=.1,strike=50,ko=50,
+                     entry=25,quantity=10,source='fixture',referenceAt=stamp)
+        self.settings['trade'].update(product=product,personalRisk={'account':100,'percent':5})
+        self.settings=b.config(self.settings)
+        market={**self.market,'price':89,'dataAt':now}
+        for fx in ({}, {'rate':.9,'fetchedAt':stamp,'error':'stale'},
+                   {'rate':.9,'fetchedAt':'2026-01-01T00:00:00Z'},
+                   {'rate':.9,'fetchedAt':stamp.split('+')[0]}):
+            state,events=b.advance({},self.settings,{**market,'fx':fx},False,True,now=now,log=False)
+            self.assertIn('stop-hit',self.kinds(events))
+            self.assertNotIn('personal-risk',self.kinds(events))
+            self.assertTrue(state['trade']['product']['fxDelayed'])
+        state,events=b.advance({},self.settings,{**market,'fx':{'rate':.9,'fetchedAt':stamp}},False,True,now=now,log=False)
+        self.assertIn('stop-hit',self.kinds(events))
+        self.assertIn('personal-risk',self.kinds(events))
+        self.assertFalse(state['trade']['product']['fxDelayed'])
+
     def test_stop_once_per_trade(self):
         m={**self.market,'price':89}
         s,e=b.advance({},self.settings,m,False,True);self.assertIn('stop-hit',self.kinds(e))

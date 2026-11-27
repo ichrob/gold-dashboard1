@@ -1995,6 +1995,16 @@ Die DEGIRO-Produktwahl bleibt manuell: verfügbare Wertpapiere, KO-Level, Finanz
   }
   const tradeSummary=document.createElement('section');tradeSummary.id='bobTradeSummary';tradeSummary.className='card';
   tradeSummary.innerHTML='<h3>Mein Trade auf einen Blick</h3><p data-trade-identity></p><div class="bob-trade-values"><div>Gewinn / Verlust<strong data-trade-pnl>—</strong></div><div>Stop · berechnet<strong data-trade-stop>—</strong></div><div>Ziel · berechnet<strong data-trade-target>—</strong></div></div><p data-trade-action></p><p class="small" data-trade-price-note></p>';
+  const protectionScenario=document.createElement('details');
+  protectionScenario.id='bobProductProtectionScenario';
+  protectionScenario.className='bob-disclosure';
+  protectionScenario.innerHTML='<summary>Gewinnschutz-Szenario berechnen</summary><p class="small">Rechenvergleich, keine Handelsregel. Gesamtkosten in Produktwährung einschließlich Gebühren, FX und Finanzierung selbst angeben. Kein gespeicherter oder automatisch gesetzter Verkaufsstopp.</p><label>Gesamtkosten <input data-protect-cost type="number" min="0" step="0.01" placeholder="Betrag"></label><label>Zu erhaltender Anteil des aktuellen Nettogewinns (%) <input data-protect-retain type="number" min="0" max="99" step="1" placeholder="0–99"></label><p data-protect-result role="status"></p><p><button type="button" data-protect-start>Virtuellen Verlauf starten</button> <button type="button" data-protect-reset>Test zurücksetzen</button></p><p class="small">Nur Original-Anbieter-Geldkurse; keine Hintergrundausführung oder Brokerorder. Ende bei Kurslücke, Parameterwechsel oder beobachteter Stop-Berührung.</p><p data-protect-track role="status"></p>';
+  tradeSummary.append(protectionScenario);
+  let protectionTradeKey=null;
+  let protectionTracking=null,protectionTrackingEnabled=false;
+  protectionScenario.querySelector('[data-protect-start]').addEventListener('click',()=>{protectionTracking=null;protectionTrackingEnabled=true;updateTradeGuide();});
+  protectionScenario.querySelector('[data-protect-reset]').addEventListener('click',()=>{protectionTracking=null;protectionTrackingEnabled=false;updateTradeGuide();});
+
   panels.trade.prepend(tradeSummary);
   if(push)panels.trade.prepend(push);
   // The existing push switches retain first place. Price and curve appear
@@ -2032,6 +2042,19 @@ Die DEGIRO-Produktwahl bleibt manuell: verfügbare Wertpapiere, KO-Level, Finanz
    put('stop',snapshot.stop);put('target',snapshot.target);
    put('pnl',snapshot.pnl);const profit=tradeSummary.querySelector('[data-trade-pnl]');profit.className=snapshot.pnlValue==null?'':snapshot.pnlValue>=0?'profit':'loss';
    put('action',snapshot.action);put('price-note',snapshot.note);
+   const protectionKey=current.tradeId&&p?.isin?JSON.stringify([current.tradeId,p.isin,p.entry,p.quantity,p.currency]):null;
+   const costField=protectionScenario.querySelector('[data-protect-cost]'),retainField=protectionScenario.querySelector('[data-protect-retain]');
+   if(protectionKey!==protectionTradeKey){costField.value='';retainField.value='';protectionTradeKey=protectionKey;protectionTracking=null;protectionTrackingEnabled=false;}
+   const numericField=el=>el.value.trim()===''?null:Number(el.value);
+   const protectionInput=protectionKey&&snapshot.protectionInputs?{...snapshot.protectionInputs,cost:numericField(costField),retain:numericField(retainField)}:null;
+   const scenario=protectionInput?productProtectionScenario(protectionInput):{available:false,reason:'Eindeutiger aktiver Trade oder aktuelle Produktwerte fehlen.'};
+   const scenarioText=scenario.available?'Rechenmarke: '+scenario.level.toFixed(4)+' '+scenario.currency+' · Netto am Rechenwert: '+scenario.netAtLevel.toFixed(2)+' '+scenario.currency+' · Kosteneinstand: '+scenario.breakEven.toFixed(4)+' '+scenario.currency+' · '+(scenario.source==='provider'?'Anbieter-Geldkurs':'Modellkurs')+' als Vergleich. '+(scenario.alreadyProtected?'Vorhandener Modellstop bereits höher. ':'')+'Keine Aussage über erreichbare Ausführung oder geeigneten Stop-Abstand.':scenario.reason;
+   const scenarioOutput=protectionScenario.querySelector('[data-protect-result]');if(scenarioOutput.textContent!==scenarioText)scenarioOutput.textContent=scenarioText;
+   if(protectionTrackingEnabled)protectionTracking=advanceVirtualProductProtection(protectionTracking,protectionInput);
+   const trackText=!protectionTrackingEnabled?'Virtueller Verlauf aus.':!protectionTracking?'Wartet auf gültige Eingaben und aktuellen Original-Geldkurs.':protectionTracking.status==='inconclusive'?protectionTracking.reason:protectionTracking.status==='reached'?'Virtuelle Schutzmarke erreicht: beobachteter Geldkurs '+protectionTracking.bid.toFixed(4)+' '+protectionTracking.currency+' · rechnerisches Netto '+protectionTracking.observedNet.toFixed(2)+' '+protectionTracking.currency+'. Keine Ausführung.':'Virtueller Trailing-Wert '+protectionTracking.level.toFixed(4)+' '+protectionTracking.currency+' · beobachteter Netto-Höchstwert '+protectionTracking.peakNet.toFixed(2)+' '+protectionTracking.currency+'. Kein echter Stop.';
+   const trackOutput=protectionScenario.querySelector('[data-protect-track]');if(trackOutput.textContent!==trackText)trackOutput.textContent=trackText;
+
+
    window.BobProductCurve?.update(window.BobTradeSync?.chartData?.());
   }
   document.addEventListener('input',e=>{if(e.target.matches?.('[data-exit]'))queueMicrotask(updateTradeGuide);});
@@ -3759,23 +3782,71 @@ function dmiAdjacent(a,b,step){
  const before=local(a.openTime),after=local(b.openTime);
  return before.weekday==='Fri'&&before.hour==='16'&&after.weekday==='Sun'&&after.hour==='18';
 }
+// Research-only exact OHLC aggregation. Never use snapshots, interpolation,
+ // partially closed buckets, duplicated slots, futures or mixed providers.
+function dmiExactHourly(rows,step,now){
+ const hour=3600000,groups=new Map(),out=[];
+ if(!Array.isArray(rows)||hour%step!==0)return out;
+ for(const bar of rows.slice(-2000)){
+  if(!bar||!Number.isSafeInteger(bar.openTime)||bar.openTime<=0)continue;
+  const at=Math.floor(bar.openTime/hour)*hour;
+  if(at+hour>now)continue;
+  if(!groups.has(at))groups.set(at,[]);
+  groups.get(at).push(bar);
+ }
+ for(const [at,items] of groups){
+  items.sort((a,b)=>a.openTime-b.openTime);
+  const source=items[0]?.source;
+  if(items.length!==hour/step||!['biquote · XAU/USD Broker/MT5','XAUS · datierte XAU/USD-Historie'].includes(source)||
+     !items.every((x,i)=>x.openTime===at+i*step&&x.instrument==='XAU/USD'&&x.source===source&&
+       x.isOpen===false&&!x.providerIsOpen&&!x.estimated&&
+       ['open','high','low','close'].every(k=>Number.isFinite(x[k])&&x[k]>0)&&
+       x.low<=Math.min(x.open,x.close)&&x.high>=Math.max(x.open,x.close)&&x.low<=x.high))continue;
+  out.push({openTime:at,open:items[0].open,high:Math.max(...items.map(x=>x.high)),
+   low:Math.min(...items.map(x=>x.low)),close:items.at(-1).close,
+   instrument:'XAU/USD',source,isOpen:false,providerIsOpen:false,estimated:false});
+ }
+ return out.sort((a,b)=>a.openTime-b.openTime);
+}
+function dmiFrame(input,step,now){
+ let rows=(Array.isArray(input)?input:[]).filter(b=>b&&!b.isOpen&&!b.providerIsOpen&&Number.isFinite(b.openTime)&&b.openTime+step<=now).sort((a,b)=>a.openTime-b.openTime).slice(-220);
+ let start=rows.length-1;
+ while(start>0&&dmiAdjacent(rows[start-1],rows[start],step))start--;
+ const boundary=start>0?{previousOpenAt:rows[start-1].openTime,nextOpenAt:rows[start].openTime,
+  missingIntervals:Math.max(0,Math.round((rows[start].openTime-rows[start-1].openTime)/step)-1),
+  previousSource:rows[start-1].source??null,nextSource:rows[start].source??null,
+  reason:'unconfirmed-session-gap'}:null;
+ rows=rows.slice(Math.max(0,start));
+ const knownSource=['biquote · XAU/USD Broker/MT5','XAUS · datierte XAU/USD-Historie'].includes(rows[0]?.source);
+ const oneOriginalSource=knownSource&&rows.every(b=>b.source===rows[0].source);
+ const valid=rows.length>=31&&now-rows.at(-1).openTime<=2*step&&oneOriginalSource&&rows.every((b,i)=>b.instrument==='XAU/USD'&&!b.estimated&&b.openTime%step===0&&['open','high','low','close'].every(k=>Number.isFinite(b[k])&&b[k]>0)&&b.low<=Math.min(b.open,b.close)&&b.high>=Math.max(b.open,b.close)&&b.low<=b.high&&(!i||dmiAdjacent(rows[i-1],b,step)));
+ if(!valid)return {available:false,reason:rows.length<31?'Nur '+rows.length+' zusammenhängende Original-Schlusskerzen; mindestens 31 erforderlich':!oneOriginalSource?'Uneinheitliche oder unbelegte Kerzenquelle':'Geschlossene, aktuelle und lückenlose Goldkerzen fehlen',confirmedClosedBars:rows.length,lastOriginalBarAt:rows.at(-1)?.openTime??null,boundary};
+ const current=dmiCalc(rows),previous=dmiCalc(rows.slice(0,-1)),earlier=dmiCalc(rows.slice(0,-3));
+ const gap=current.plusDI-current.minusDI,oldGap=previous.plusDI-previous.minusDI;
+ return {...current,sessionBreaks:rows.filter((b,i)=>i&&b.openTime-rows[i-1].openTime!==step).length,barAt:rows.at(-1).openTime,direction:gap>0?'LONG':gap<0?'SHORT':'NEUTRAL',gap,gapChange:gap-oldGap,dominanceChange:Math.abs(gap)-Math.abs(oldGap),adxChange:current.adx-earlier.adx,cross:gap*oldGap<0,
+  confirmedClosedBars:rows.length,inputSource:rows[0].source,inputKind:'native-series'};
+}
 function dmiContext(bundle,now=Date.now()){
  const frames={},steps={'5m':300000,'15m':900000,'1h':3600000};
+ const history=bundle?.history||{},bars=history.bars_by_tf||{};
  for(const [tf,step] of Object.entries(steps)){
-  let rows=(bundle?.history?.bars_by_tf?.[tf]||[]).filter(b=>!b.isOpen&&!b.providerIsOpen&&Number.isFinite(b.openTime)&&b.openTime+step<=now).sort((a,b)=>a.openTime-b.openTime).slice(-220);
-  // Restart after unexplained gaps; the observed hourly maintenance pause
-  // is excluded from the research sample without synthesizing a candle.
-  let start=rows.length-1;
-  while(start>0&&dmiAdjacent(rows[start-1],rows[start],step))start--;
-  rows=rows.slice(Math.max(0,start));
-  // DMI is research-only, but must never blend unlike or undated original sources.
-   const knownSource=['biquote · XAU/USD Broker/MT5','XAUS · datierte XAU/USD-Historie'].includes(rows[0]?.source);
-   const oneOriginalSource=knownSource&&rows.every(b=>b.source===rows[0].source);
-   const valid=rows.length>=31&&now-rows.at(-1).openTime<=2*step&&oneOriginalSource&&rows.every((b,i)=>b.instrument==='XAU/USD'&&!b.estimated&&b.openTime%step===0&&['open','high','low','close'].every(k=>Number.isFinite(b[k])&&b[k]>0)&&b.low<=Math.min(b.open,b.close)&&b.high>=Math.max(b.open,b.close)&&b.low<=b.high&&(!i||dmiAdjacent(rows[i-1],b,step)));
-  if(!valid){frames[tf]={available:false,reason:rows.length<31?'Nur '+rows.length+' zusammenhängende Original-Schlusskerzen; mindestens 31 erforderlich':!oneOriginalSource?'Uneinheitliche oder unbelegte Kerzenquelle':'Geschlossene, aktuelle und lückenlose Goldkerzen fehlen',confirmedClosedBars:rows.length,lastOriginalBarAt:rows.at(-1)?.openTime??null};continue;}
-  const current=dmiCalc(rows),previous=dmiCalc(rows.slice(0,-1)),earlier=dmiCalc(rows.slice(0,-3));
-  const gap=current.plusDI-current.minusDI,oldGap=previous.plusDI-previous.minusDI;
-  frames[tf]={...current,sessionBreaks:rows.filter((b,i)=>i&&b.openTime-rows[i-1].openTime!==step).length,barAt:rows.at(-1).openTime,direction:gap>0?'LONG':gap<0?'SHORT':'NEUTRAL',gap,gapChange:gap-oldGap,dominanceChange:Math.abs(gap)-Math.abs(oldGap),adxChange:current.adx-earlier.adx,cross:gap*oldGap<0};
+  const native=dmiFrame(bars[tf],step,now);
+  frames[tf]=native;
+  if(tf!=='1h'||native.available)continue;
+  // Try a complete alternate original series before exact lower-TF OHLC.
+  // Never splice an alternate provider into a native hourly series.
+  const alternative=dmiFrame(history.dmi_hourly_alternative,step,now);
+  const accept=(candidate,kind,from)=>{
+   if(!candidate.available||candidate.barAt<(native.lastOriginalBarAt??0))return false;
+   frames[tf]={...candidate,inputKind:kind,derivedFrom:from,
+    nativeConfirmedClosedBars:native.confirmedClosedBars,nativeBoundary:native.boundary,
+    recoveryCalculatedAt:now};return true;
+  };
+  if(accept(alternative,'alternate-original-series',null))continue;
+  for(const [lower,lowerStep] of [['30m',1800000],['15m',900000],['5m',300000],['1m',60000]]){
+   const candidate=dmiFrame(dmiExactHourly(bars[lower],lowerStep,now),step,now);
+   if(accept(candidate,'derived-complete-ohlc',lower))break;
+  }
  }
  const setup=frames['15m'],hour=frames['1h'];
  const available=Object.values(frames).every(x=>x.available);
@@ -4513,6 +4584,65 @@ async function activateProductTrade(values,purchase=null){
  return synced?'Produkt-Trade gespeichert und mit dem Server synchronisiert. Für Meldungen „Aktiver Trade“ einschalten.':'Produkt-Trade lokal gespeichert. Hintergrund-Synchronisierung fehlgeschlagen; Push-Status prüfen und erneut synchronisieren.';
 }
 window.activateProductTrade=activateProductTrade;
+// BEGIN product plan risk display (read-only)
+function productPlanRiskDisplay({entry,bid,stop,target,quantity,currency,fresh,stale}){
+ const positive=n=>Number.isFinite(n)&&n>0;
+ if(!['EUR','CHF'].includes(currency)||![entry,bid,quantity].every(positive))return 'Abstände und Gewinnschutz nicht beurteilbar: gültiger Produktkurs oder Kaufdaten fehlen.';
+ const money=n=>n.toFixed(2)+' '+currency;
+ const pct=n=>(n>=0?'+':'')+n.toFixed(1)+' %';
+ const parts=[stale?'Letzter verfügbarer Modellstand':fresh?'Aktueller Anbieter-Geldkurs als Vergleich':'Berechneter Produktkurs als Vergleich'];
+ if(positive(stop)){
+  parts.push('Stop-Abstand: '+pct((stop/bid-1)*100));
+  if(stop>=bid)parts.push('Modellstop erreicht oder überschritten; keine Ausführung bestätigt.');
+  else {
+   const gross=(stop-entry)*quantity;
+   parts.push('Bruttoergebnis am Modellstop: '+money(gross));
+   if(bid>entry&&gross<=0)parts.push('Achtung: bisheriger Bruttogewinn durch diesen Modellstop nicht geschützt.');
+   else if(gross>0)parts.push('Rechnerischer Bruttogewinn am Modellstop; kein bestätigter Verkaufsstopp.');
+  }
+ }else parts.push('Stop-Abstand unbekannt.');
+ if(positive(target)){
+  parts.push('Ziel-Abstand: '+pct((target/bid-1)*100));
+  if(target<=bid)parts.push('Modellziel erreicht oder überschritten.');
+ }else parts.push('Ziel-Abstand unbekannt.');
+ parts.push('Netto-Gewinnschutz und tatsächliche Ausführung nicht bestätigt.');
+ return parts.join(' · ');
+}
+// END product plan risk display
+// BEGIN product protection scenario (read-only)
+function productProtectionScenario({entry,bid,stop,quantity,currency,cost,retain,stale,source}){
+ const positive=x=>Number.isFinite(x)&&x>0;
+ const fail=reason=>({available:false,reason});
+ if(stale||!['provider','model'].includes(source)||!['EUR','CHF'].includes(currency)||![entry,bid,stop,quantity].every(positive)||!Number.isSafeInteger(quantity))return fail('Aktuelle, vollständige Modell- und Produktwerte fehlen.');
+ if(!Number.isFinite(cost)||cost<0||!Number.isFinite(retain)||retain<0||retain>=100)return fail('Gesamtkosten und gewünschten Gewinnanteil (0 bis unter 100 %) eingeben.');
+ if(stop>=bid)return fail('Der bestehende Modellstop ist erreicht oder überschritten; keine neue Szenariomarke.');
+ const currentNet=(bid-entry)*quantity-cost;
+ if(!(currentNet>0))return fail('Nach den eingegebenen Kosten ist kein positiver Gewinn vorhanden.');
+ const breakEven=entry+cost/quantity;
+ const scenario=breakEven+currentNet*(retain/100)/quantity;
+ const level=Math.max(stop,scenario);
+ if(!positive(level)||level>=bid)return fail('Keine gültige Szenariomarke unter dem Vergleichskurs.');
+ return {available:true,level,breakEven,currentNet,netAtLevel:(level-entry)*quantity-cost,alreadyProtected:stop>=scenario,currency,source};
+}
+// END product protection scenario
+// BEGIN virtual product protection tracking (read-only)
+function advanceVirtualProductProtection(previous,input){
+ const bad=reason=>({status:'inconclusive',reason});
+ if(previous&&['reached','inconclusive'].includes(previous.status))return previous;
+ const {observationAt,now,sourceId}=input||{};
+ if(!input||input.source!=='provider'||typeof sourceId!=='string'||!sourceId.trim()||
+ !Number.isSafeInteger(observationAt)||!Number.isFinite(now)||now-observationAt<0||now-observationAt>90000||input.stale)return previous?bad('Aktueller Original-Geldkurs fehlt; virtueller Verlauf beendet.'):null;
+ const key=JSON.stringify([input.entry,input.quantity,input.currency,input.cost,input.retain,sourceId]);
+ if(previous&&previous.key!==key)return bad('Parameter oder Kursquelle geändert; neuer Test erforderlich.');
+ if(previous&&observationAt===previous.at)return input.bid===previous.bid?previous:bad('Widersprüchlicher Geldkurs zur selben Quellenzeit.');
+ if(previous&&(observationAt<previous.at||observationAt-previous.at>90000))return bad('Kurslücke oder rückläufige Quellenzeit; virtueller Verlauf beendet.');
+ if(previous&&Number.isFinite(input.bid)&&input.bid>0&&input.bid<=previous.level)
+  return {...previous,status:'reached',at:observationAt,bid:input.bid,observedNet:(input.bid-input.entry)*input.quantity-input.cost};
+ const current=productProtectionScenario(input);
+ if(!current.available)return previous?bad(current.reason):null;
+ return {status:'tracking',key,at:observationAt,bid:input.bid,level:Math.max(previous?.level??0,current.level),peakNet:Math.max(previous?.peakNet??0,current.currentNet),currency:current.currency};
+}
+// END virtual product protection tracking
 window.BobTradeSync={
  current:()=>JSON.parse(JSON.stringify(tradeMgmt)),
  chartData(){
@@ -4535,9 +4665,9 @@ window.BobTradeSync={
   const pnlValue=valid&&Number.isFinite(bid)?(bid-p.entry)*p.quantity:null;
   const stale=!!tradeMgmt.continuedCalculation?.stale||!currentSpotUsable()||analysisAgeWarnings().length>0;
   const format=x=>valid&&x?.available?'≈ '+x.price.toFixed(4)+' '+currency:'Noch nicht berechenbar';
-  return {stop:format(stop),target:format(target),pnlValue,
+  return {protectionInputs:{entry:valid?p.entry:null,bid,stop:stop?.available?stop.price:null,quantity:valid?p.quantity:null,currency,stale:stale||model?.fxDetails?.delayed!==false,source:fresh?'provider':estimated?.available?'model':null,sourceId:fresh&&q.kind==='issuer'&&q.source?String(q.source):null,observationAt:fresh&&q.kind==='issuer'?at:null,now:Date.now()},stop:format(stop),target:format(target),pnlValue,
    pnl:pnlValue==null?'Noch kein Kurs':(fresh?'':'≈ ')+(pnlValue>=0?'+':'')+pnlValue.toFixed(2)+' '+currency,
-   action:stale?'Automatisch berechnet mit dem letzten verfügbaren Datenstand · aktuelle Bestätigung ausstehend. Bestehenden Stop nicht lockern.':valid&&stop?.available?'Vorgeschlagenen Stop bei DEGIRO prüfen: '+stop.price.toFixed(4)+' '+currency+' je Stück. Nicht lockern.':'Produktnachweise ergänzen, damit Bob den Stop berechnen kann.',
+   action:productPlanRiskDisplay({entry:valid?p.entry:null,bid,stop:stop?.available?stop.price:null,target:target?.available?target.price:null,quantity:valid?p.quantity:null,currency,fresh:!!fresh,stale})+' Modellwerte, keine bestätigte DEGIRO-Order. Bestehenden Stop nicht lockern.',
    note:(displayPlan.dataAt?'Stop-/Ziel-Berechnung · Datenstand '+new Date(displayPlan.dataAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'})+' · ':'')+(fresh?'Geldkurs des Anbieters · '+q.at:estimated?.available?'Gewinn/Verlust aus berechnetem Produktkurs':'Aktueller Produktkurs fehlt')+' · vor Gebühren und Finanzierung. Stop und Ziel sind berechnet; keine automatische DEGIRO-Order.'};
  },
  plan(){const model=window.BobTradeProduct?.withFx(tradeMgmt.product,liveBundleCache?.spots),stop=window.BobTradeProduct?.price(model,tradeMgmt.stop),target=window.BobTradeProduct?.price(model,tradeMgmt.target);return {available:!!(stop?.available&&target?.available),stop:stop?.price,target:target?.price,currency:model?.currency||'EUR'};},

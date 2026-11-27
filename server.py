@@ -72,7 +72,7 @@ SIGNAL_WORKER_TOKEN = os.environ.get("SIGNAL_WORKER_TOKEN", "")
 
 def read_private_report_for_mcp(path, query=None):
     """Fetch the existing internal report without adding a public database port."""
-    if path not in ("/product-audit", "/diagnostics", "/simulation-status", "/comparison-status", "/research-status", "/candidate-proofs", "/signal-history", "/push-delivery-history", "/storage-health", "/risk-paper", "/android-read-status", "/android-diagnostic-status"):
+    if path not in ("/product-audit", "/diagnostics", "/simulation-status", "/comparison-status", "/trade-status", "/research-status", "/candidate-proofs", "/signal-history", "/push-delivery-history", "/storage-health", "/risk-paper", "/android-read-status", "/android-diagnostic-status"):
         raise ValueError("Unknown report")
     if not PUSH_SERVICE_URL or not PUSH_SERVICE_TOKEN:
         raise RuntimeError("Private audit unavailable")
@@ -147,6 +147,21 @@ def read_research_diagnostics_for_mcp():
     report['areas']['newFeatures'] = {
         'researchSelfReview':features['researchSelfReview']}
     return report
+
+
+def read_trade_diagnostics_for_mcp():
+    """Small, dedicated read-only position report; no simulation/history scan."""
+    def holdings():
+        value = snaptrade_bridge.diagnostics()
+        keys = ('code','configured','running','fresh','checkedAt','positionsReceived',
+                'issuerQuoteCandidates','issuerObservationsCurrent','issuerObservationStates',
+                'valuationComparisonStates','issuerMonitorRunning','readOnly','realOrders')
+        return {key:value[key] for key in keys if key in value}
+    return bob_diagnostics.collect({
+        'background':background_health,
+        'holdingMonitor':holdings,
+        'simulationAndPush':lambda:read_private_report_for_mcp('/trade-status'),
+    })
 
 
 def read_diagnostics_for_mcp():
@@ -814,6 +829,27 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False):
     return observed
 
 
+def dmi_hourly_alternative(native, now=None):
+    """Reuse a bounded existing alternate cache only; no new provider call."""
+    now = time.time() if now is None else now
+    recent = [b for b in native if not b.get('isOpen') and not b.get('providerIsOpen')][-31:]
+    step = 3600000
+    if (len(recent) >= 31 and technical_history_fresh(recent,60,now)
+            and {b.get('source') for b in recent} in ({'biquote · XAU/USD Broker/MT5'}, {'XAUS · datierte XAU/USD-Historie'})
+            and all(b.get('instrument')=='XAU/USD' and not b.get('estimated')
+                    and b['openTime']%step==0 for b in recent)
+            and all(b['openTime']-a['openTime']==step for a,b in zip(recent,recent[1:]))):
+        return []
+    with _ema_backfill_lock:
+        rows = [dict(b) for b in _ema_backfill_series.get('1h',())[-64:]]
+    mark_bar_state(rows,60)
+    if not technical_history_fresh(rows,60,now):
+        return []
+    if technical_history_latest(rows,60,now)<technical_history_latest(native,60,now):
+        return []
+    return rows
+
+
 def fetch_technical_history(interval, range_value):
     primary = []
     minutes = technical_candles.MINUTES[interval]
@@ -1288,6 +1324,8 @@ def build_live_bundle():
             },
             "history": {
                 "bars_by_tf": {"1m": bars_1m, "5m": bars_5m, "15m": bars_15m, "30m": bars_30m, "1h": bars_1h, "4h": bars_4h},
+                # Separate optional DMI shadow context; never replace native bars.
+                "dmi_hourly_alternative": dmi_hourly_alternative(bars_1h),
                 "points": legacy_points,
                 "data_state": {
                     "status": status,
@@ -2319,6 +2357,7 @@ class Handler(BaseHTTPRequestHandler):
                     remote_push=True, push_reader=remote_push_rpc if diagnostics_allowed else None,
                     push_sender=remote_push_rpc if push_test_allowed else None,
                     research_reader=read_research_diagnostics_for_mcp if diagnostics_allowed else None,
+                    trade_reader=read_trade_diagnostics_for_mcp if diagnostics_allowed else None,
                     signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args)) if diagnostics_allowed else None,
                     push_history_reader=(lambda args:read_private_report_for_mcp("/push-delivery-history", args)) if diagnostics_allowed else None)
             except (ValueError, UnicodeError):

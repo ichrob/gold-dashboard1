@@ -18,6 +18,13 @@ assert(ctx.dmiContext(recovered,now).available);
 const recentGap=JSON.parse(JSON.stringify(bundle));
 recentGap.history.bars_by_tf['1h'].splice(80,1);
 assert.equal(ctx.dmiContext(recentGap,now).available,false);
+const gapFrame=ctx.dmiContext(recentGap,now).frames['1h'];
+assert.equal(gapFrame.boundary.previousOpenAt,recentGap.history.bars_by_tf['1h'][79].openTime);
+assert.equal(gapFrame.boundary.nextOpenAt,recentGap.history.bars_by_tf['1h'][80].openTime);
+assert.equal(gapFrame.boundary.missingIntervals,1);
+assert.equal(gapFrame.boundary.reason,'unconfirmed-session-gap');
+assert.equal(gapFrame.boundary.previousSource,'biquote · XAU/USD Broker/MT5');
+assert.equal(gapFrame.boundary.nextSource,'biquote · XAU/USD Broker/MT5');
 bundle.history.bars_by_tf['5m'].push({...rows(300000).at(-1),openTime:now,close:99999,isOpen:true});assert.equal(JSON.stringify(ctx.dmiContext(bundle,now)),baseline);
 bundle.history.bars_by_tf['15m'].splice(90,1);assert.equal(ctx.dmiContext(bundle,now).available,false);
 assert.equal(ctx.dmiContext(bundle,now+7200000).available,false);
@@ -37,6 +44,7 @@ shortHistory.history.bars_by_tf['1h']=shortHistory.history.bars_by_tf['1h'].slic
 const shortage=ctx.dmiContext(shortHistory,now);
 assert.equal(shortage.frames['1h'].available,false);
 assert.equal(shortage.frames['1h'].confirmedClosedBars,14);
+assert.equal(shortage.frames['1h'].boundary,null);
 assert.match(shortage.frames['1h'].reason,/14 zusammenhängende Original-Schlusskerzen/);
 
 console.log('DMI tests passed: direction symmetry, ADX, flat/short history, closed bars, gaps, freshness, script syntax');
@@ -71,3 +79,35 @@ const weekendRows=[...Array.from({length:17},(_,i)=>({...friday,openTime:friday.
 assert(ctx.dmiContext({history:{bars_by_tf:{'1h':weekendRows}}},weekendRows.at(-1).openTime+3600000).frames['1h'].available);
 weekendRows.splice(-3,1);
 assert(!ctx.dmiContext({history:{bars_by_tf:{'1h':weekendRows}}},weekendRows.at(-1).openTime+3600000).frames['1h'].available);
+
+ // Exact hourly shadow recovery from complete smaller candles, never mixed or partial.
+const hourlyGap=JSON.parse(JSON.stringify(recentGap));
+hourlyGap.history.bars_by_tf['30m']=rows(1800000);
+const recoveredHour=ctx.dmiContext(hourlyGap,now).frames['1h'];
+assert(recoveredHour.available);
+assert.equal(recoveredHour.inputKind,'derived-complete-ohlc');
+assert.equal(recoveredHour.derivedFrom,'30m');
+assert.equal(recoveredHour.nativeConfirmedClosedBars,19);
+assert.equal(recoveredHour.barAt,Math.floor(now/3600000)*3600000-3600000);
+const aggregated=ctx.dmiExactHourly(rows(1800000),1800000,now);
+const first=rows(1800000).filter(x=>x.openTime>=aggregated[0].openTime&&x.openTime<aggregated[0].openTime+3600000);
+assert.equal(aggregated[0].open,first[0].open);
+assert.equal(aggregated[0].close,first.at(-1).close);
+assert.equal(aggregated[0].high,Math.max(...first.map(x=>x.high)));
+assert.equal(aggregated[0].low,Math.min(...first.map(x=>x.low)));
+for(const mutate of [
+ a=>a.splice(-10,1), a=>a.push({...a.at(-10)}),
+ a=>a[a.length-10].providerIsOpen=true,
+ a=>a[a.length-10].estimated=true,
+ a=>a[a.length-10].instrument='GC=F',
+ a=>a[a.length-10].source='XAUS · datierte XAU/USD-Historie'
+]){
+ const partial=JSON.parse(JSON.stringify(hourlyGap));mutate(partial.history.bars_by_tf['30m']);
+ assert.equal(ctx.dmiContext(partial,now).frames['1h'].available,false);
+}
+const alternative=JSON.parse(JSON.stringify(recentGap));
+alternative.history.dmi_hourly_alternative=rows(3600000).map(x=>({...x,source:'XAUS · datierte XAU/USD-Historie'}));
+assert.equal(ctx.dmiContext(alternative,now).frames['1h'].inputKind,'alternate-original-series');
+assert.equal(ctx.dmiContext(alternative,now).frames['1h'].inputSource,'XAUS · datierte XAU/USD-Historie');
+alternative.history.dmi_hourly_alternative=alternative.history.dmi_hourly_alternative.slice(0,-2);
+assert.equal(ctx.dmiContext(alternative,now).frames['1h'].available,false);
