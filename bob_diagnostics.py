@@ -1092,6 +1092,11 @@ def collect(readers):
         areas['strategyReport'] = stored_research
         areas['simulationAndPush'] = dict(areas['simulationAndPush'])
         areas['simulationAndPush'].pop('researchReports', None)
+    daily = (areas.get('simulationAndPush') or {}).get('intradayDailyReport')
+    if isinstance(daily, dict):
+        areas['intradayDailyReport'] = daily
+        areas['simulationAndPush'] = dict(areas['simulationAndPush'])
+        areas['simulationAndPush'].pop('intradayDailyReport', None)
     if (areas.get('analysis') or {}).get('status') == 'unavailable' and isinstance(worker_analysis, dict) and worker_analysis.get('status') == 'observed':
         areas['analysis'] = {**worker_analysis, 'observationSource':'push-worker'}
     import signal_freshness
@@ -1419,6 +1424,7 @@ def push_snapshot(conn, evaluator, paper_health, portfolios, extended=False):
         # Keep the research report independently addressable when oversized
         # operational history/details are omitted by the response budget.
         result['researchReports'] = result['details']['areas'].get('learning', {'status':'unavailable'})
+        result['intradayDailyReport'] = result['details']['areas'].get('intradayDaily', {'status':'unavailable'})
         result['gapEvidence'] = result['details']['areas'].get('gapModels', {}).get('evidenceSummary', {'status':'unavailable'})
         result['analysis'] = analysis_snapshot()
         try:
@@ -1805,7 +1811,14 @@ def stored_details(conn):
     def research_report(conn):
         from research_readout import read
         with conn.transaction():return read(conn)
+    def daily_report():
+        from gold_research_daily import diagnostic_summary
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='1500ms'")
+            conn.execute("SET LOCAL lock_timeout='200ms'")
+            return diagnostic_summary(conn)
     return collect({
+        'intradayDaily':daily_report,
         'gapModels':gap_models,
         'decisionArchive':lambda:rows("SELECT id,payload FROM bob_decision_audit ORDER BY recorded_at DESC LIMIT 20",
             shape('recordedAt','barAt','priceAt','price','direction','baseDirection','shadowDirection','reason','score','ruleVersion','build','origin','marketEvaluable',
@@ -2225,7 +2238,7 @@ _FOCUS_AREAS = {
                    'comparisonHealth', 'entryBlockEvidence', 'background', 'collection',
                    'gapEvidence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'sources': ('signalFreshness', 'market', 'sourceReliability', 'collection', 'background', 'analysis'),
-    'research': ('research', 'strategyResearch', 'strategyReport', 'newFeatures'),
+    'research': ('intradayDailyReport', 'research', 'strategyResearch', 'strategyReport', 'newFeatures'),
     'mobile': ('androidTelemetry', 'androidReader', 'newFeatures', 'runtime', 'degiroSync', 'products'),
     'products': ('products', 'modelPlanAudit', 'degiroSync', 'gapEvidence'),
     'repairs': ('signalFreshness', 'selfHealing', 'problems', 'background', 'diagnosticTriage', 'operationsSummary',
@@ -2764,7 +2777,7 @@ def bounded_report(report, max_bytes):
             # The stored research summary is a separate compact section
             # projected from the original simulation source; never discard
             # that small proof merely because the account body is oversized.
-            'strategyReport')
+            'strategyReport', 'intradayDailyReport')
     # A real 11-account simulation can exceed the response cap even *after*
     # dropping every optional area. Preserve a bounded, truthful account
     # projection before discarding simulationAndPush altogether. No new SQL:
