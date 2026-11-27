@@ -34,6 +34,30 @@ def feed():
 
 
 class ProductAuditTests(unittest.TestCase):
+    def test_list_coverage_separates_exclusions_from_spot_data(self):
+        items = [
+            dict(isin="DE000FG4JXV7", state="analysis-evidence-complete", missing=[]),
+            dict(isin="DE000FH0S6S7", state="incomplete", missing=["future","underlying","quote"]),
+            dict(isin="DE000SX8A3X6", state="analysis-evidence-complete", missing=[],
+                 dataQuoteSource="Swissquote · Swiss DOTS"),
+            dict(isin="DE000SJ0QN03", state="incomplete", missing=["quote"],
+                 issuerVenue="Swiss DOTS (CHF)"),
+            dict(isin="DE000PU0D101", state="excluded-factor", missing=["factor"]),
+            dict(isin="DE000FH05XW4", state="terminated", missing=["terminated"]),
+            dict(isin="DE000FB1KRE4", state="incomplete", missing=["quote"]),
+        ]
+        report = dict(status="ok", total=len(items), items=items)
+        result = audit.list_coverage(report)
+        self.assertEqual([result[k] for k in ("spotDataComplete","future","swissDots",
+                                             "factor","terminated","open")], [1,1,2,1,1,1])
+        self.assertEqual(result["futureOpenFields"], 1)
+        self.assertEqual(result["swissDotsOpenFields"], 1)
+        self.assertFalse(result["tradeApproved"])
+        self.assertIsNone(audit.list_coverage(dict(report, status="stale")))
+        self.assertIsNone(audit.list_coverage(dict(report, total=8)))
+        self.assertIsNone(audit.list_coverage(dict(report, items=items[:-1]+[items[0]])))
+
+
     def test_failed_sg_discovery_and_bnp_fallback_have_distinct_origins(self):
         q = provider()
         q.update(source="comdirect Informer · öffentliche Produktdaten",
