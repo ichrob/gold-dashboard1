@@ -382,7 +382,7 @@ def normalize_positions(data):
                        'missing': ['isin', 'gold-product-evidence', 'original-bid-ask-time']}
         item['rawSymbol'] = text(instrument.get('raw_symbol'), 80)
         item['stableInstrumentId'] = bool(isinstance(instrument.get('id'), str) and re.fullmatch(ID, instrument['id']))
-        item['providerIsin'] = portfolio.isin(instrument.get('raw_symbol')) or portfolio.isin(instrument.get('symbol'))
+        item['providerIsin'] = portfolio.provider_position_isin(instrument)
         result.append(portfolio.enrich_position(row, item, number, text))
     return {'positions': result, 'sourceAt': source_time((data.get('data_freshness') or {}).get('as_of'))}
 
