@@ -233,7 +233,7 @@ class WorkflowService : AccessibilityService() {
                 })
                 stopLossPortfolioRun?.let { test ->
                     val blocked = WorkflowExistingSession.block(rawFrame)
-                    if (blocked != null || !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) {
+                    if (blocked != null || !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this@WorkflowService))) {
                         test.code = "VIEW_OR_EXECUTION_BLOCKED"
                         finish("Stop-Loss · Ansicht oder Bedienung gesperrt"); return
                     }
