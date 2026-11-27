@@ -259,12 +259,32 @@ def model_plan_audit(conn, now=None):
             if gold_ok else dict(state='unavailable',unit='USD/oz',
                 entry=None,stop=None,target=None,sourceAt=None,
                 productPriceApproved=False,modelTradeApproved=False))
+        # Preserve source clocks separately from the calculation clock. The
+        # existing display grace period is not a 60s fresh-input proof.
+        fx_evidence = None
+        if current and mode and not terminated and not excluded:
+            fx_at = source.get('modelFxAt')
+            gold_at = source.get('modelOriginalGoldAt')
+            computed_at = source.get('modelCalculatedAt')
+            fx_basis = source.get('modelFxBasis')
+            fx_at = fx_at if clock_within(fx_at, 86400000) else None
+            gold_at = gold_at if clock_within(gold_at, 86400000) else None
+            computed_at = computed_at if clock_within(computed_at, 86400000) else None
+            fx_age = ((now-datetime.fromisoformat(fx_at.replace('Z','+00:00')).timestamp()*1000)/1000
+                      if fx_at else None)
+            fx_evidence = dict(
+                basis=fx_basis if fx_basis in ('market-bundle','dated-product-projection') else None,
+                originalFxAt=fx_at, originalGoldAt=gold_at, calculatedAt=computed_at,
+                fxAgeSeconds=round(fx_age,3) if fx_age is not None else None,
+                freshAtRead=clock_within(fx_at,60000),
+                modelOnly=True, tradeApproved=False)
         rows.append(dict(isin=isin, direction=item.get('direction'),
             status=status,mode=mode if status=='modeled-reference' else None,
             currency=source.get('modelCurrency') if display_ready else None,
             modelStop=source['modelStop'] if display_ready else None,
             modelTarget=source['modelTarget'] if display_ready else None,
             referenceAt=source.get('modelReferenceAt') if display_ready else None,
+            fxEvidence=fx_evidence,
             reason=str(reason)[:240] if status not in ('modeled-reference','observed-input-reference') else None,
             goldReference=gold_projection,modelEvidenceCode=(
                 source.get('modelEvidenceCode') if status=='unavailable'
