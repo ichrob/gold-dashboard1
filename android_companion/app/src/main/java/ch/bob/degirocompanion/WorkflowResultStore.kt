@@ -15,6 +15,7 @@ internal object WorkflowResultStore {
             .put("at",System.currentTimeMillis()).put("request",request.ifBlank { WorkflowAiPolicy.commands(run.steps) }.take(5000))
         if (favoritesReport.isNotBlank()) json.put("favoritesReport", favoritesReport)
         if (run.countsFavorites) json.put("favoritesClickAttempts",run.favoritesClickAttempts)
+        json.put("clickAttempts",run.clickAttempts).put("clicksAccepted",run.clicksAccepted).put("clicksRejected",run.clicksRejected)
         if (!verified && retryPlan != null) json.put("retryCommands", WorkflowAiPolicy.commands(retryPlan))
         val items = history(c, "").takeLast(19) + json
         val edit = prefs(c).edit().putString("last",json.toString()).putString("history",JSONArray(items).toString())
@@ -81,7 +82,9 @@ internal object WorkflowResultStore {
             "\n\nBeim nächsten Korrekturtest sucht Bob den Favoriten-Reiter. Bleibt er eine Sekunde eindeutig erkennbar, tippt Bob einmal und prüft die Auswahl." else ""
         val at = j.optLong("at")
         val stamp = WorkflowErrorTime.stamp(at)
-        val clicks = if (j.has("favoritesClickAttempts")) "\nFavoriten-Klickversuche: ${j.getInt("favoritesClickAttempts")}" else ""
+        val clicks = if (j.has("clickAttempts")) "\nKlickversuche: ${j.optInt("clickAttempts")} · Android angenommen: ${j.optInt("clicksAccepted")} · abgelehnt: ${j.optInt("clicksRejected")}"
+            else if (j.has("favoritesClickAttempts")) "\nFavoriten-Klickversuche: ${j.getInt("favoritesClickAttempts")}"
+            else "\nKlickzahl: in diesem älteren Bericht nicht erfasst"
         return if (j.optBoolean("success")) "Erledigt · ${j.optInt("confirmed")} Schritte am Bildschirm bestätigt · $stamp$clicks"
             else "Angehalten · ${j.optInt("confirmed")} von ${j.optInt("total")} Schritten bestätigt · $stamp$clicks\n$reason$plan"
     }
