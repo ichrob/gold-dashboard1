@@ -90,7 +90,7 @@ class WorkflowService : AccessibilityService() {
     private var symbolMatchedAt = 0L
     private var symbolIssuedStep = -1
     private data class VisualTab(val generation: Int, val window: Int, val bounds: android.graphics.Rect,
-        val x: Int, val y: Int, val at: Long)
+        val x: Int, val y: Int, val at: Long, val focused: WorkflowNavigation.FocusedPlan? = null)
     private var visualTab: VisualTab? = null
     private var visualRequestAt = -10000L
     private var visualPending = false
@@ -245,7 +245,12 @@ class WorkflowService : AccessibilityService() {
                 } else "VISUAL_CONTEXT"
                 val regionSafe = resolveFavoritesTab && visualRegionSafe(rawFrame, refs, regionBounds)
                 val contextBlock = if (resolveFavoritesTab) WorkflowNavigation.marketVisualBlock(rawFrame,region) else "VISUAL_CONTEXT"
-                val effectiveVisualBlock = visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
+                val focusedCheck = if (visualBlock=="VISUAL_ACTION_BLOCK" && regionSafe &&
+                    retryRun!=null && retryRun.favoritesClickAttempts>=2 && visualRetryAttempts<3)
+                    focusedVisualCheck(rawFrame,frame,refs,regionBounds) else null
+                val focusedPlan=focusedCheck?.plan
+                focusedCheck?.let { noteFavorites(it.code) }
+                val effectiveVisualBlock = if (focusedPlan!=null) null else visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
                 val retryVisual = effectiveVisualBlock == null
                 if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
                     noteFavorites(effectiveVisualBlock ?: "VISUAL_READY")
@@ -257,7 +262,7 @@ class WorkflowService : AccessibilityService() {
                 }
                 val semanticTab = frame.nodes.withIndex().filter { WorkflowNavigation.isTab(it.value.label) && it.value.clickable }.singleOrNull()
                 if (resolveFavoritesTab && automatic && repairId != null && Build.VERSION.SDK_INT >= 34 &&
-                    contextBlock == null && regionSafe &&
+                    (contextBlock == null || focusedPlan!=null) && regionSafe &&
                     (semanticTab == null && frame.nodes.none { WorkflowNavigation.isTab(it.label) && it.clickable } &&
                         rawFrame.nodes.none { it.editable || (LocalWorkflow.privateCaptureLabel(it.label) &&
                             LocalWorkflow.normalize(it.label) !in setOf("order","orders")) } ||
@@ -265,7 +270,7 @@ class WorkflowService : AccessibilityService() {
                     val now = SystemClock.elapsedRealtime()
                     val bounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
                     val match = visualTab?.takeIf { it.generation == generation && it.window == frame.window &&
-                        it.bounds == bounds && now - it.at <= 2200L }
+                        it.bounds == bounds && it.focused==focusedPlan && now - it.at in 0L..2200L }
                     if (match != null) {
                         if (retryVisual && semanticTab != null) {
                             val button = android.graphics.Rect().also { refs[semanticTab.index].getBoundsInScreen(it) }
@@ -292,7 +297,7 @@ class WorkflowService : AccessibilityService() {
                         }
                     } else if (!visualPending && now - visualRequestAt >= 2500L) {
                         noteFavorites("VISUAL_CAPTURE_REQUESTED")
-                        readVisualTab(root, bounds, rawFrame)
+                        readVisualTab(root, bounds, rawFrame, focusedPlan)
                     }
                 } else visualTab = null
                 if (resolveFavoritesTab) {
@@ -441,8 +446,12 @@ class WorkflowService : AccessibilityService() {
                             }
                             val freshBlock = WorkflowNavigation.visualRetryBlock(freshFrame, freshResolved,
                                 active.favoritesClickAttempts, visualRetryAttempts) { visualNavigationRegion(freshRefs,freshBounds,it) }
-                            if (freshBlock != null ||
-                                freshFrame != rawFrame ||
+                            val freshFocused=visualTarget.focused?.let {
+                                focusedVisualCheck(freshFrame,freshResolved,freshRefs,freshBounds).plan
+                            }
+                            val sameEvidence=if (visualTarget.focused!=null) freshFocused==visualTarget.focused &&
+                                freshFocused?.targetIndex==index else freshBlock==null && freshFrame==rawFrame
+                            if (!sameEvidence ||
                                 !visualRegionSafe(freshFrame, freshRefs, freshBounds) ||
                                 !visualPointClear(freshFrame, freshRefs, visualTarget.x, visualTarget.y) ||
                                 freshResolved.nodes.getOrNull(index)?.let { !it.clickable || !WorkflowNavigation.isTab(it.label) } != false ||
@@ -459,6 +468,7 @@ class WorkflowService : AccessibilityService() {
                             testReport?.event("Visueller Alternativtipp $visualRetryAttempts/3 nach semantischen Klicks")
                         } else testReport?.event("Tipp auf visuell erkanntes Ziel angefordert")
                         noteFavorites("VISUAL_CLICK_ATTEMPT")
+                        if (visualTarget.focused!=null) noteFavorites("FOCUSED_VISUAL_CLICK")
                         visualTab = null
                         val token = generation
                         active.dispatchClick(step) {
@@ -925,7 +935,16 @@ class WorkflowService : AccessibilityService() {
                 android.graphics.Rect().also { refs[i].getBoundsInScreen(it) }.contains(x,y)
         }
 
-    private fun visualCaptureStillSafe(expected: WorkflowFrame, bounds: android.graphics.Rect): Boolean {
+    private fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,refs:List<AccessibilityNodeInfo>,
+        bounds:android.graphics.Rect):WorkflowNavigation.FocusedCheck {
+        fun box(r:android.graphics.Rect)=WorkflowNavigation.NavigationBox(r.left,r.top,r.right,r.bottom)
+        val boxes=refs.map { n -> box(android.graphics.Rect().also { n.getBoundsInScreen(it) }) }
+        val focused=refs.indices.filter { refs[it].isFocused || refs[it].isAccessibilityFocused }.toSet()
+        return WorkflowNavigation.focusedVisualCheck(raw,resolved,box(bounds),boxes,focused)
+    }
+
+    private fun visualCaptureStillSafe(expected: WorkflowFrame, bounds: android.graphics.Rect,
+        focused:WorkflowNavigation.FocusedPlan?=null): Boolean {
         val root = rootInActiveWindow ?: return false
         if (root.windowId != expected.window || root.packageName?.toString() != expected.app ||
             (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return false
@@ -939,14 +958,23 @@ class WorkflowService : AccessibilityService() {
                 selected=it.isSelected || it.isChecked)
         })
         val currentBounds = android.graphics.Rect().also { root.getBoundsInScreen(it) }
-        return frame == expected && currentBounds == bounds &&
-            WorkflowNavigation.marketVisualBlock(frame) { visualNavigationRegion(refs,bounds,it) } == null &&
-            visualRegionSafe(frame, refs, bounds)
+        if (currentBounds!=bounds || !visualRegionSafe(frame,refs,bounds)) return false
+        if (focused==null) return frame==expected &&
+            WorkflowNavigation.marketVisualBlock(frame) { visualNavigationRegion(refs,bounds,it) }==null
+        val indices=refs.withIndex().associate { it.value to it.index }
+        val resolved=WorkflowNavigation.favoritesFrame(frame) { index ->
+            val parent=refs[index]
+            if (parent.childCount>4) null else (0 until parent.childCount).map { child ->
+                indices[parent.getChild(child)] ?: return@favoritesFrame null
+            }
+        }
+        return focusedVisualCheck(frame,resolved,refs,bounds).plan==focused
     }
 
     @android.annotation.TargetApi(34)
-    private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect, expected: WorkflowFrame) {
-        if (!visualCaptureStillSafe(expected,bounds)) {
+    private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect, expected: WorkflowFrame,
+        focused:WorkflowNavigation.FocusedPlan?=null) {
+        if (!visualCaptureStillSafe(expected,bounds,focused)) {
             noteFavorites("VISUAL_FRAME_CHANGED")
             return
         }
@@ -955,6 +983,17 @@ class WorkflowService : AccessibilityService() {
         val local = android.graphics.Rect().also { root.getBoundsInWindow(it) }
         val dx = bounds.left - local.left
         val dy = bounds.top - local.top
+        // A cropped target must map to the exact current Android window, not
+        // an inferred screen offset or a resized capture.
+        val captureBounds=if (focused!=null) windows.filter { it.id==window }.singleOrNull()?.let { info ->
+            android.graphics.Rect().also { info.getBoundsInScreen(it) }
+        } else null
+        if (focused!=null && (captureBounds==null || captureBounds.isEmpty ||
+                captureBounds.left!=dx || captureBounds.top!=dy || !captureBounds.contains(bounds))) {
+            visualRequestAt=SystemClock.elapsedRealtime()
+            noteFavorites("FOCUSED_VISUAL_GEOMETRY")
+            return
+        }
         visualPending = true
         visualRequestAt = SystemClock.elapsedRealtime()
         takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
@@ -967,9 +1006,18 @@ class WorkflowService : AccessibilityService() {
                 val capturedAt = SystemClock.elapsedRealtime()
                 val h = wrapped?.height ?: 0
                 val crop = try {
-                    if (generation != token || wrapped == null || !visualCaptureStillSafe(expected,bounds)) null else {
-                        val top = wrapped.height * 3 / 4
-                        Bitmap.createBitmap(wrapped, 0, top, wrapped.width, wrapped.height - top).let { strip ->
+                    if (generation != token || wrapped == null || !visualCaptureStillSafe(expected,bounds,focused)) null else {
+                        // Only the verified target is copied for OCR on this alternative.
+                        // Respect Android's window capture refusal; never persist the bitmap.
+                        val left=focused?.let { it.target.left-dx } ?: 0
+                        val top=focused?.let { it.target.top-dy } ?: wrapped.height*3/4
+                        val width=focused?.target?.width ?: wrapped.width
+                        val height=focused?.target?.height ?: wrapped.height-top
+                        if (focused!=null && (captureBounds==null || captureBounds.width()!=wrapped.width ||
+                                captureBounds.height()!=wrapped.height)) null
+                        else if (left<0 || top<0 || width<=0 || height<=0 ||
+                            left+width>wrapped.width || top+height>wrapped.height) null
+                        else Bitmap.createBitmap(wrapped,left,top,width,height).let { strip ->
                             try { strip.copy(Bitmap.Config.ARGB_8888, false) } finally { if (strip !== wrapped) strip.recycle() }
                         }
                     }
@@ -988,14 +1036,29 @@ class WorkflowService : AccessibilityService() {
                         noteFavorites("VISUAL_FRAME_CHANGED")
                         return@addOnSuccessListener
                     }
-                    val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
-                        word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
+                    if (focused!=null) {
+                        // OCR has to independently recognize the exact target INSIDE
+                        // its own crop. No text from surrounding controls is interpreted.
+                        val hit=resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }
+                            .filter { WorkflowNavigation.isTab(it.text) }.singleOrNull()?.boundingBox
+                        if (hit!=null && hit.left>=0 && hit.top>=0 && hit.right<=crop.width &&
+                            hit.bottom<=crop.height && hit.width()>0 && hit.height()>0 &&
+                            visualCaptureStillSafe(expected,bounds,focused)) {
+                            visualTab=VisualTab(token,window,bounds,focused.target.left+hit.centerX(),
+                                focused.target.top+hit.centerY(),capturedAt,focused)
+                            noteFavorites("OCR_TAB_FOUND")
+                            noteFavorites("FOCUSED_VISUAL_TEXT")
+                        } else noteFavorites("OCR_TAB_MISSING")
+                    } else {
+                        val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
+                            word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
+                        }
+                        val hit = WorkflowNavigation.visualTab(words, crop.width, h)
+                        if (hit != null && bounds.contains(dx + hit.x, dy + hit.y)) {
+                            visualTab = VisualTab(token,window,bounds,dx + hit.x,dy + hit.y,capturedAt)
+                            noteFavorites("OCR_TAB_FOUND")
+                        } else noteFavorites("OCR_TAB_MISSING")
                     }
-                    val hit = WorkflowNavigation.visualTab(words, crop.width, h)
-                    if (hit != null && bounds.contains(dx + hit.x, dy + hit.y)) {
-                        visualTab = VisualTab(token,window,bounds,dx + hit.x,dy + hit.y,capturedAt)
-                        noteFavorites("OCR_TAB_FOUND")
-                    } else noteFavorites("OCR_TAB_MISSING")
                 }.addOnFailureListener { if (generation == token) noteFavorites("OCR_UNAVAILABLE") }
                     .addOnCompleteListener { reader.close(); crop.recycle(); if (generation == token) visualPending = false }
             }

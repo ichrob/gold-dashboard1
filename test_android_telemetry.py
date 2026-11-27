@@ -72,7 +72,8 @@ class Boundary(unittest.TestCase):
             'VISUAL_GESTURE_COMPLETED': 1, 'VISUAL_TARGET_AMBIGUOUS': 2,
             'VISUAL_INPUT_BLOCK': 1, 'VISUAL_FORM_BLOCK': 1, 'VISUAL_METHOD_PAUSED': 4,
             'VISUAL_ACTION_TRADE': 1, 'VISUAL_ACTION_REGION_OUTSIDE': 1,
-            'RETRY_REEVALUATE': 3, 'RETRY_SEMANTIC': 2, 'RETRY_CONTEXT_WAIT': 1})
+            'RETRY_REEVALUATE': 3, 'RETRY_SEMANTIC': 2, 'RETRY_CONTEXT_WAIT': 1,
+            'FOCUSED_VISUAL_READY': 3, 'FOCUSED_VISUAL_TEXT': 1, 'FOCUSED_VISUAL_CLICK': 1})
         self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
         for counts in ({'VISUAL_PRIVATE_TEXT': 1}, {'VISUAL_READY': 65536},
                        {'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):

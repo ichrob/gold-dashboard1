@@ -18,6 +18,10 @@ internal object WorkflowNavigation {
     enum class Region { OUTSIDE, OVERLAP, UNKNOWN }
     data class NavigationBox(val left:Int,val top:Int,val right:Int,val bottom:Int) {
         val valid get() = left < right && top < bottom
+        val width get() = right-left
+        val height get() = bottom-top
+        val centerX get() = left+width/2
+        val centerY get() = top+height/2
         fun contains(other:NavigationBox) = valid && other.valid && left<=other.left &&
             top<=other.top && right>=other.right && bottom>=other.bottom
         fun intersects(other:NavigationBox) = valid && other.valid && left<other.right &&
@@ -102,6 +106,58 @@ internal object WorkflowNavigation {
         return launcher.clickable && !launcher.editable && !launcher.password &&
             LocalWorkflow.normalize(launcher.label) in setOf("order platzieren","place order") &&
             raw.nodes.count { LocalWorkflow.normalize(it.label) in setOf("order platzieren","place order") }==1
+    }
+
+    // A target-only alternative, NOT a relaxation of the whole-strip policy.
+    // The exact launcher and the actual Favorites button must be disjoint.
+    // All other competing clickables and sensitive elements stay outside the crop.
+    data class FocusedPlan(val window:Int,val targetIndex:Int,val target:NavigationBox,
+        val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox)
+    data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT")
+    fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,window:NavigationBox,
+        boxes:List<NavigationBox>,focused:Set<Int>):FocusedCheck {
+        fun fail(code:String)=FocusedCheck(code=code)
+        if (!window.valid || boxes.size!=raw.nodes.size || raw.nodes.size!=resolved.nodes.size)
+            return fail("FOCUSED_VISUAL_GEOMETRY")
+        fun region(i:Int)=navigationRegion(window,boxes[i],i in focused)
+        if (marketVisualBlock(raw,::region)!="VISUAL_ACTION_BLOCK" ||
+            !semanticRetryEligible(raw,resolved,::region)) return fail("FOCUSED_VISUAL_CONTEXT")
+        val launcherIndex=raw.nodes.indices.filter { LocalWorkflow.normalize(raw.nodes[it].label) in
+            setOf("order platzieren","place order") }.singleOrNull() ?: return fail("FOCUSED_VISUAL_CONTEXT")
+        if (region(launcherIndex)!=Region.OVERLAP) return fail("FOCUSED_VISUAL_CONTEXT")
+        val i=resolved.nodes.indices.filter { isTab(resolved.nodes[it].label) &&
+            resolved.nodes[it].clickable }.singleOrNull() ?: return fail("FOCUSED_VISUAL_CONTEXT")
+        val target=boxes[i]
+        val launcher=boxes[launcherIndex]
+        val stripTop=window.top+window.height*3/4
+        if (!window.contains(target) || target.top<stripTop || target.width>window.width/2 ||
+            target.height>window.height/4 || i in focused)
+            return fail("FOCUSED_VISUAL_GEOMETRY")
+        val margin=NavigationBox(target.left-4,target.top-4,target.right+4,target.bottom+4)
+        if (launcher.intersects(margin)) return fail("FOCUSED_VISUAL_TARGET_OVERLAP")
+        val captions=raw.nodes.indices.filter { isTab(raw.nodes[it].label) }
+        if (captions.isEmpty() || captions.any { !target.contains(boxes[it]) ||
+            raw.nodes[it].editable || raw.nodes[it].password })
+            return fail("FOCUSED_VISUAL_GEOMETRY")
+        for ((index,node) in raw.nodes.withIndex()) {
+            if (index==i) continue
+            if (node.editable || node.password || node.clickable || LocalWorkflow.privateCaptureLabel(node.label)) {
+                if (!window.contains(boxes[index]) || boxes[index].intersects(margin))
+                    return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
+            }
+        }
+        fun anchor(labels:Set<String>,left:Boolean):NavigationBox? = raw.nodes.indices
+            .filter { n ->
+                val box=boxes[n]
+                LocalWorkflow.normalize(raw.nodes[n].label) in labels &&
+                    !raw.nodes[n].editable && !raw.nodes[n].password && window.contains(box) &&
+                    box.top>=stripTop && box.width<=window.width/2 && box.height<=window.height/4 &&
+                    kotlin.math.abs(box.centerY-target.centerY)<=maxOf(box.height,target.height)/2 &&
+                    if (left) box.right<=target.left else box.left>=target.right
+            }.map { boxes[it] }.distinct().singleOrNull()
+        val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
+        val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
+        return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio),"FOCUSED_VISUAL_READY")
     }
 
     // An accepted accessibility click is not proof of a destination change. Only the
