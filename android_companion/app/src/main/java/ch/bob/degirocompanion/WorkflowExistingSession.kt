@@ -14,9 +14,21 @@ internal object WorkflowExistingSession {
 
     fun block(frame: WorkflowFrame): String? {
         if (frame.app != WorkflowAppRoute.DEGIRO) return "andere App"
-        if (LocalWorkflow.protected(frame) || LoginDialogPolicy.modalEvidence(frame.nodes.map { it.label }.toSet()) ||
-            frame.nodes.any { login.containsMatchIn(it.label) })
-            return "Anmeldung oder Verifizierung erforderlich · bitte selbst in DEGIRO anmelden"
+        // Preserve the original stop predicates and precedence. Report evidence, not an
+        // assumed login state; never copy labels, field values, or other screen content.
+        if (LocalWorkflow.protected(frame)) {
+            return when {
+                frame.nodes.any { it.password } ->
+                    "PASSWORTFELD · geschütztes Eingabefeld erkannt"
+                frame.nodes.any { VerificationChallenge.detected(it.label) } ->
+                    "VERIFIZIERUNGSMERKMAL · Hinweis erkannt, tatsächliche Geräteprüfung nicht bestätigt"
+                else -> "SCHUTZMERKMAL · geschütztes Merkmal erkannt"
+            }
+        }
+        if (LoginDialogPolicy.modalEvidence(frame.nodes.map { it.label }.toSet()))
+            return "DIALOGMERKMAL · möglicher Anmeldedialog, Anmeldung nicht bestätigt"
+        if (frame.nodes.any { login.containsMatchIn(it.label) })
+            return "ANMELDEHINWEIS · Beschriftungsmerkmal erkannt, offene Anmeldung nicht bestätigt"
         if (frame.nodes.any { orderForm.containsMatchIn(it.label) })
             return "Order- oder Zahlungsformular · allgemeine Navigation angehalten"
         return null
