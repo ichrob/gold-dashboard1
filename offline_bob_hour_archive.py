@@ -27,7 +27,8 @@ def recover_original_hours(conn, source_key, missing_clocks, *, now_ms):
         raise ValueError("invalid bounded archive request")
     recovered, missing, ambiguous, invalid = [], [], [], []
     for clock in sorted(missing_clocks):
-        rows = conn.execute("""SELECT open_time,payload,fingerprint
+        rows = conn.execute("""SELECT open_time,payload,fingerprint,
+                   encode(sha256(convert_to(payload::text,'UTF8')),'hex')
             FROM bob_candle_evidence WHERE source_key=%s AND open_time=%s
             ORDER BY fingerprint LIMIT 2""", (source_key, clock)).fetchall()
         if not rows:
@@ -36,11 +37,13 @@ def recover_original_hours(conn, source_key, missing_clocks, *, now_ms):
         if len(rows) != 1:
             ambiguous.append(clock)
             continue
-        at, payload, fingerprint = rows[0]
+        at, payload, fingerprint, calculated_fingerprint = rows[0]
         try:
             if (at != clock or not isinstance(payload, dict)
                     or payload.get("openTime") != clock
-                    or not isinstance(fingerprint, str) or not fingerprint):
+                    or not isinstance(fingerprint, str) or len(fingerprint) != 64
+                    or any(c not in "0123456789abcdef" for c in fingerprint)
+                    or fingerprint != calculated_fingerprint):
                 raise ValueError("archive identity mismatch")
             bar = archive.validated(source_key, [payload], now=now_ms/1000)[0]
         except (ValueError, TypeError, KeyError):
