@@ -62,7 +62,7 @@ class WorkflowSelfTestActivity : Activity() {
                         // Independent fixture oracle: receiving a click is not proof that
                         // the preceding write succeeded. Never emit the success marker
                         // unless the actual displayed test input is correct.
-                        if (field.text.toString() != "Gold") {
+                        if (!WorkflowCenterPolicy.localTestInputMatches(field.text.toString())) {
                             status.text = "Übungseingabe stimmt nicht"
                             return@setOnClickListener
                         }
