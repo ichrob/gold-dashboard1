@@ -70,6 +70,15 @@ def bounded_read(conn):
             conn.execute("SET LOCAL statement_timeout='1500ms'")
             result = read(conn)
             result['goldDailyContext'] = __import__('gold_api_research_service').summary(conn)
+            # One bounded saved-row read in the existing admitted connection.
+            # A missing table or timeout must not hide the hourly report.
+            try:
+                with conn.transaction():
+                    conn.execute("SET LOCAL lock_timeout='200ms'")
+                    result['intradayDailyReport'] = __import__('gold_research_daily').diagnostic_summary(conn)
+            except Exception:
+                result['intradayDailyReport'] = dict(status='unavailable',readOnly=True,
+                    realOrders=False,reason='bounded-intraday-report-read-failed')
             return result
     except Exception:
         return dict(status='unavailable',readOnly=True,
