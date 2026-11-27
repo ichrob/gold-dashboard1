@@ -123,6 +123,35 @@ class ExactArchiveTests(unittest.TestCase):
             c.refresh_dmi_archive(server,now=now/1000+300)
             self.assertEqual(c.dmi_archive_candidate(native,now=now/1000+300),[])
 
+    def test_thanksgiving_gap_reports_exact_missing_and_ambiguous_clocks(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import candle_reliability as c
+        from offline_bob_hour_archive import gap_plan
+        first = int(datetime(2026,11,26,5,tzinfo=timezone.utc).timestamp()*1000)
+        missing = [int(datetime(2026,11,26,h,tzinfo=timezone.utc).timestamp()*1000)
+                   for h in (20,21,22)]
+        full = [bar(first+i*HOUR) for i in range(34)]
+        native = [b for b in full if b["openTime"] not in missing]
+        now = first+34*HOUR
+        self.assertEqual(gap_plan(native,now_ms=now)[1],missing)
+        fake = SimpleNamespace(_live_cache={"history":{"bars_by_tf":{"1h":native}}})
+        a,b,d = missing
+        conn = ArchiveConn({a:[(a,bar(a),HASH,HASH)],
+                            b:[(b,bar(b),HASH,HASH),(b,bar(b,close=2006),OTHER_HASH,OTHER_HASH)]})
+        def read(action,payload):
+            self.assertEqual(payload["missingClocks"],missing)
+            return recover_original_hours(conn,payload["key"],payload["missingClocks"],now_ms=now)
+        with patch.object(c,"_DMI_ARCHIVE_ATTEMPT",None), patch.object(c,"_DMI_ARCHIVE_READBACK",None), patch.object(c,"_DMI_ARCHIVE_STATUS",{}), patch.object(c,"request",side_effect=read):
+            c.refresh_dmi_archive(fake,now=now/1000)
+            status = c.snapshot()["dmiArchiveRecovery"]
+            self.assertEqual(status["status"],"partial")
+            self.assertEqual((status["recovered"],status["ambiguous"],status["missing"],status["invalid"]),(1,1,1,0))
+            self.assertEqual(status["requestedClocks"],missing)
+            self.assertEqual(c.dmi_archive_candidate(native,now=now/1000),[])
+            self.assertEqual(len(native),31)
+
     def test_no_mixed_sources(self):
         conn=ArchiveConn({START:[(START,bar(START,source=SOURCES["xaus"]),HASH,HASH)]})
         result=recover_original_hours(conn,"biquote/1h",[START],now_ms=NOW)
