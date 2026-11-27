@@ -422,7 +422,80 @@ async function planningRequest(body){
  if(!response.ok||!data.ok)throw Error(data.error||'Planungsvorgaben konnten nicht verarbeitet werden');
  return data;
 }
+// Research observation only: never feed the manual order/budget paths.
+const researchWatchKey='bob.researchProductWatch.v1';
+function researchProductWatch(data,report,selected='',now=Date.now()){
+ const result=data?.result;
+ const current=data?.resultFresh===true&&typeof result?.listUploadedAt==='string'&&
+  result.listUploadedAt===report?.listUploadedAt&&Number.isFinite(result.calculatedAt)&&
+  now>=result.calculatedAt&&now-result.calculatedAt<=90000;
+ const rows=Array.isArray(report?.items)?report.items.slice(0,12):[];
+ const seen=new Set();
+ const options=rows.filter(row=>row&&/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(row.isin)&&
+  !['terminated','excluded-factor'].includes(row.state)&&!seen.has(row.isin)&&seen.add(row.isin))
+ .map(row=>{
+  const x=current&&Array.isArray(result.items)?result.items.find(item=>item?.isin===row.isin):null;
+  const currency=['EUR','CHF'].includes(x?.modelCurrency)?x.modelCurrency:null;
+  const isModel=x?.planState==='model-only-reference';
+  const modelOk=isModel&&['anchored-estimate','intrinsic-only'].includes(x.modelMode)&&
+   fresh(x.modelOriginalGoldAt,now,60000)&&fresh(x.modelFxAt,now,60000)&&
+   fresh(x.modelReferenceAt,now,300000)&&positive(x.modelEntry)&&
+   positive(x.modelStop)&&positive(x.modelTarget)&&x.modelStop<x.modelEntry&&x.modelEntry<x.modelTarget;
+  const observedOk=['reference-calculated','reference-target-obstacle'].includes(x?.planState)&&
+   fresh(x.modelReferenceAt,now,120000)&&positive(x.modelStop)&&positive(x.modelTarget)&&x.modelStop<x.modelTarget;
+  const g=x?.goldReference,side=row.direction;
+  const goldOk=g?.state==='available'&&validSide(side)&&g.direction===side&&g.unit==='USD/oz'&&
+   fresh(g.sourceAt,now,60000)&&[g.entry,g.stop,g.target].every(positive)&&
+   (side==='LONG'?g.stop<g.entry&&g.entry<g.target:g.target<g.entry&&g.entry<g.stop);
+  const status=currency&&modelOk?'modeled':currency&&observedOk?'observed-reference':goldOk?'gold-only':'unavailable';
+  return {isin:row.isin,direction:validSide(side)?side:null,status,
+   currency:status==='modeled'||status==='observed-reference'?currency:null,
+   entry:status==='modeled'?x.modelEntry:null,
+   stop:status==='modeled'||status==='observed-reference'?x.modelStop:null,
+   target:status==='modeled'||status==='observed-reference'?x.modelTarget:null,
+   mode:status==='modeled'?x.modelMode:null,
+   referenceAt:status==='modeled'||status==='observed-reference'?x.modelReferenceAt:null,
+   goldAt:status==='modeled'?x.modelOriginalGoldAt:null,fxAt:status==='modeled'?x.modelFxAt:null,
+   gold:goldOk?{entry:g.entry,stop:g.stop,target:g.target,sourceAt:g.sourceAt}:null,
+   reason:status==='unavailable'||status==='gold-only'?
+    String(x?.modelEstimateReason||(!current?'Serververgleich nicht aktuell':'Produktreferenz nicht aktuell oder unvollständig')).slice(0,240):null,
+   researchOnly:true,tradeApproved:false};
+ });
+ return {options,selected:options.find(x=>x.isin===selected)||null,
+  selectionMissing:!!selected&&!options.some(x=>x.isin===selected)};
+}
+let watchedResearchIsin='';
+try{watchedResearchIsin=root.localStorage?.getItem(researchWatchKey)||'';}catch(_){}
+function showResearchWatch(panel,data){
+ const select=panel.querySelector('[data-research-watch-select]'),
+  detail=panel.querySelector('[data-research-watch-detail]');
+ if(!select||!detail)return;
+ const labels={modeled:'Berechnetes Modell','observed-reference':'Beobachtete Kursbasis',
+  'gold-only':'Nur Goldreferenz',unavailable:'Werte fehlen / veraltet'};
+ function render(){
+  const v=researchProductWatch(data,root.BobProductAuditReport,watchedResearchIsin);
+  const html='<option value="">Produkt auswählen</option>'+v.options.map(x=>
+   '<option value="'+escape(x.isin)+'">'+escape(x.isin+' · '+(x.direction||'Richtung offen')+' · '+labels[x.status])+'</option>').join('');
+  if(select._researchOptions!==html){select.innerHTML=html;select._researchOptions=html;}
+  select.value=v.selected?.isin||'';
+  const x=v.selected;
+  if(!x){detail.textContent=v.selectionMissing?'Gespeichertes Produkt nicht mehr in der aktuellen Liste oder ausgeschlossen. Bitte neu auswählen.':'Wähle ein Produkt zur Forschungsbeobachtung. Keine Kauf- oder Verkaufsaktion.';return;}
+  detail.textContent=x.isin+' · '+labels[x.status]+
+   (x.currency?' · '+(x.entry!==null?'Modell-Einstand '+fmt(x.entry,4)+' · ':'')+
+    'Referenzstopp '+fmt(x.stop,4)+' · Referenzziel '+fmt(x.target,4)+' '+x.currency+
+    ' · Referenzzeit '+x.referenceAt:'')+
+   (x.mode?' · '+(x.mode==='intrinsic-only'?'Innerer Wert, ohne Preisanker':'Kalibriertes Modell')+
+    ' · Gold '+x.goldAt+' · FX '+x.fxAt:'')+
+   (x.gold?'\nGoldreferenz (USD/oz, kein Produktkurs) '+fmt(x.gold.entry)+' · Stopp '+fmt(x.gold.stop)+
+    ' · Ziel '+fmt(x.gold.target)+' · Originalzeit '+x.gold.sourceAt:'')+
+   (x.reason?'\n'+x.reason:'')+
+   '\nAuswahl bleibt lokal gespeichert; Bob berechnet die aktuelle Liste ohnehin im Hintergrund. Kein ausführbarer Brokerkurs und keine Orderfreigabe.';
+ }
+ select.onchange=()=>{watchedResearchIsin=select.value;try{root.localStorage?.setItem(researchWatchKey,watchedResearchIsin);}catch(_){}render();};
+ render();
+}
 function showServerPlanning(panel,data){
+ showResearchWatch(panel,data);
  const result=data.result,box=panel.querySelector('[data-server-handset-plans]');
  if(!result){box.textContent='Serververgleich: wartet auf den nächsten Hintergrundlauf mit Produkt- und Marktdaten.';return;}
  const sameList=result.listUploadedAt===root.BobProductAuditReport?.listUploadedAt;
@@ -530,6 +603,7 @@ function ensurePanel(){
   '<button type="button" data-planning-save>CHF-Vorgaben für Hintergrundvergleich speichern</button> '+
   '<button type="button" data-planning-load>Gespeicherte Vorgaben laden</button>'+
   '<p data-planning-status class="small" role="status"></p>'+
+  '<section><h4>Produkt zur Forschung beobachten</h4><label>ISIN und Datenqualität<select data-research-watch-select><option value="">Produkt auswählen</option></select></label><p data-research-watch-detail class="small" style="white-space:pre-line" role="status"></p></section>'+
   '<div data-server-handset-plans class="small" style="white-space:pre-line"></div>'+
   '<div data-manual-top3-status class="small" role="status"></div>'+
   '<div data-handset-run-summary class="small" role="status"></div>'+
@@ -1030,7 +1104,7 @@ function render(flow,products,bundle){
  session.last={flow,products,bundle};
  renderFrom(session.last);
 }
-const api={budgetQuantity,automaticFeeScenarios,resolveFees,handsetRunSummary,compareHandsetModel,evaluate,reconcileBrokerDisplay,importAndroidScreenDraft,importHandsetReport,refreshHandset,readChfFx,selectQuoteByPriority,render};
+const api={researchProductWatch,budgetQuantity,automaticFeeScenarios,resolveFees,handsetRunSummary,compareHandsetModel,evaluate,reconcileBrokerDisplay,importAndroidScreenDraft,importHandsetReport,refreshHandset,readChfFx,selectQuoteByPriority,render};
 root.BobManualTop3=api;
 if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);
