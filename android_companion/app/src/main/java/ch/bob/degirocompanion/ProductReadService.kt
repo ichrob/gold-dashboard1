@@ -1329,13 +1329,23 @@ class ProductReadService : AccessibilityService() {
                 }
                 val lines = mutableListOf<QuoteLayout.Line>()
                 var sensitive = false
+                var detailProtectionReason: String? = null
                 var count = 0
                 fun collect(node: AccessibilityNodeInfo, depth: Int, ancestors: List<Int>) {
                     check(++count <= 1000 && depth <= 40) { "View too large" }
                     if (!node.isVisibleToUser) return
                     if (node.packageName?.toString() != ProductScreenEvidence.PACKAGE) return
-                    if (node.isPassword || node.isEditable) { sensitive = true; return }
-                    if (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) { sensitive = true; return }
+                    if (node.isPassword || node.isEditable) {
+                        sensitive = true
+                        val reason = if (node.isPassword) "PROTECTED_PASSWORD" else "PROTECTED_SENSITIVE_INPUT"
+                        if (detailProtectionReason == null || node.isPassword) detailProtectionReason = reason
+                        return
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) {
+                        sensitive = true
+                        if (detailProtectionReason == null) detailProtectionReason = "PROTECTED_SENSITIVE_CONTENT"
+                        return
+                    }
                     var containers = ancestors
                     if (node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD || it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }) {
                         containers = ancestors + scrollNodes.size
@@ -1420,7 +1430,9 @@ class ProductReadService : AccessibilityService() {
                         return
                     }
                     if (MorningReadRun.running && (sensitive || lines.any { LocalWorkflow.biometricWord.containsMatchIn(it.text) })) {
-                        MorningReadRun.stop(this,"PROTECTED_VIEW");ProductReadRequest.cancel();return
+                        // Same stop condition; report the observed category, not a presumed login.
+                        MorningReadRun.stop(this, detailProtectionReason ?: "PROTECTED_LOGIN")
+                        ProductReadRequest.cancel();return
                     }
                     if(MorningReadRun.running) {
                         val ids=Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(lines.joinToString("\n"){it.text.uppercase()}).map{it.value}.toSet()
