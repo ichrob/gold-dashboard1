@@ -493,17 +493,19 @@ def snapshot():
             row['availabilityWindows']=source_availability.windows(row,time.time())
             row.pop('availabilityHours',None)
         return {'status':'observed','storage':dict(_STORAGE),'sources':resources,
+        'dmiArchiveRecovery':copy.deepcopy(_DMI_ARCHIVE_STATUS),
         'note':'Beobachtete Ausfallzeiten seit Messbeginn; Überwachungslücken werden separat gezählt. Keine Handelsfreigabe.'}
 
 
 # Bounded process-local archive readback; never persisted or used by native candles.
 _DMI_ARCHIVE_READBACK = None
 _DMI_ARCHIVE_ATTEMPT = None
+_DMI_ARCHIVE_STATUS = {'status':'not-observed','researchOnly':True,'tradeApproved':False}
 
 
 def refresh_dmi_archive(server, *, now=None):
     """Called only by the existing checkpoint worker during trading."""
-    global _DMI_ARCHIVE_READBACK, _DMI_ARCHIVE_ATTEMPT
+    global _DMI_ARCHIVE_READBACK, _DMI_ARCHIVE_ATTEMPT, _DMI_ARCHIVE_STATUS
     from offline_bob_hour_archive import gap_plan
     now = time.time() if now is None else now
     live = getattr(server, '_live_cache', None) or {}
@@ -517,16 +519,42 @@ def refresh_dmi_archive(server, *, now=None):
             return
         _DMI_ARCHIVE_ATTEMPT = now
         _DMI_ARCHIVE_READBACK = None
+        _DMI_ARCHIVE_STATUS = dict(status='checking', researchOnly=True, tradeApproved=False,
+                                   sourceKey=key, attemptedAt=int(now*1000),
+                                   requestedClocks=list(clocks), requested=len(clocks))
     try:
         result = request('read', {'key':key, 'purpose':'hourly-gap-research',
                                   'missingClocks':clocks})
-        if not isinstance(result,dict) or not isinstance(result.get('recovered'),list):
-            return
+        if (not isinstance(result,dict) or result.get('sourceKey') != key
+                or result.get('version') != 'bounded-original-hour-lookup-v1'
+                or result.get('researchOnly') is not True or result.get('tradeApproved') is not False
+                or not all(isinstance(result.get(k),list) for k in
+                           ('recovered','missingClocks','ambiguousClocks','invalidClocks'))):
+            raise ValueError('invalid archive readback')
+        recovered = [entry.get('originalOpenAt') for entry in result['recovered']
+                     if isinstance(entry,dict)]
+        categories = [recovered, result['missingClocks'], result['ambiguousClocks'],
+                      result['invalidClocks']]
+        all_clocks = [t for group in categories for t in group]
+        if (len(recovered) != len(result['recovered'])
+                or any(type(t) is not int for t in all_clocks)
+                or sorted(all_clocks) != sorted(clocks)
+                or result.get('complete') is not (len(recovered) == len(clocks))):
+            raise ValueError('inconsistent archive clocks')
         with _LOCK:
             _DMI_ARCHIVE_READBACK = result
-        print('BOB_DMI_ARCHIVE_READ recovered=' + str(len(result.get('recovered') or []))
-              + ' requested=' + str(len(clocks)), flush=True)
-    except (OSError, ValueError, TypeError, RuntimeError):
+            _DMI_ARCHIVE_STATUS.update(status='complete' if result['complete'] else 'partial',
+                                       recovered=len(recovered), missing=len(categories[1]),
+                                       ambiguous=len(categories[2]), invalid=len(categories[3]),
+                                       recoveredClocks=recovered,
+                                       completedAt=int(time.time()*1000))
+        print('BOB_DMI_ARCHIVE_READ recovered=' + str(len(recovered))
+              + ' missing=' + str(len(categories[1])) + ' ambiguous=' + str(len(categories[2]))
+              + ' invalid=' + str(len(categories[3])), flush=True)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        with _LOCK:
+            _DMI_ARCHIVE_STATUS.update(status='unavailable', error=type(exc).__name__,
+                                       completedAt=int(time.time()*1000))
         print('BOB_DMI_ARCHIVE_READ unavailable', flush=True)
 
 
