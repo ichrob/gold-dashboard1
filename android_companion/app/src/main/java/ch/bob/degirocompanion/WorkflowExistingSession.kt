@@ -25,6 +25,14 @@ internal object WorkflowExistingSession {
     private fun productIds(text: String) = isinPattern.findAll(text.uppercase())
         .map { it.value }.filter(SeriesEvidence::validIsin).toSet()
 
+    /** Dedicated, read-only held-product test; no generic click permission.
+     * Re-evaluate the entire current portfolio schema, never trust a supplied row index alone. */
+    fun permitsHeldProduct(frame: WorkflowFrame, parents: List<Int>, target: StopLossPortfolioSurface.Target): Boolean {
+        if (block(frame) != null) return false
+        val actual = StopLossPortfolioSurface.inspect(frame, parents)
+        return actual.code == "OPEN_DETAIL" && actual.target == target
+    }
+
     fun permits(frame: WorkflowFrame, step: WorkflowStep, index: Int): Boolean {
         if (block(frame) != null) return false
         if (step.action == WorkflowAction.WAIT) return true
