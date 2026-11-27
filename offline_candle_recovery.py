@@ -108,6 +108,7 @@ def original_hourly_archive(bars, evidence, *, now_ms):
         _require(n < MAX_HOURS and isinstance(b, dict), "archive limit or shape")
         _require(_identity(b, evidence) and b.get("isOpen") is False
                  and b.get("providerNative") is True
+                 and b.get("providerIsOpen") in (None, False)
                  and _integer(b.get("openTime"))
                  and b["openTime"] == start + n * HOUR
                  and b["openTime"] + HOUR <= end
