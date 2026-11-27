@@ -74,7 +74,7 @@ class WorkflowService : AccessibilityService() {
     private var selected = ""
     private data class StopLossPortfolioRun(val started: Long, val startedElapsed: Long = SystemClock.elapsedRealtime(),
         var attempts: Int = 0, var accepted: Int = 0, var code: String = "PORTFOLIO_NOT_CONFIRMED",
-        var detailAttempted: Boolean = false,
+        var detailAttempted: Boolean = false, var evidence: String = "", var savedProgress: String = "",
         var portfolio: StopLossObservation.Evidence<StopLossProductTest.Portfolio>? = null)
     private fun stopLossLocalFrame(root: AccessibilityNodeInfo, refs: List<AccessibilityNodeInfo>) =
         WorkflowFrame(root.packageName?.toString().orEmpty(), root.windowId, refs.map {
@@ -84,10 +84,16 @@ class WorkflowService : AccessibilityService() {
                 selected = it.isSelected || it.isChecked)
         })
     private var stopLossPortfolioRun: StopLossPortfolioRun? = null
+    private fun saveStopLossProgress(test: StopLossPortfolioRun) {
+        val fingerprint = "${test.code}|${test.attempts}|${test.accepted}|${test.evidence}"
+        if (test.savedProgress != fingerprint && StopLossPortfolioReport.save(this, test.started,
+                test.code, test.attempts, test.accepted, finished = false, evidence = test.evidence))
+            test.savedProgress = fingerprint
+    }
     internal fun beginStopLossPortfolio(): Boolean {
         if (!WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) return false
         if (!beginInternal(WorkflowAppRoute.DEGIRO, null, false, "", StopLossProductTest.TITLE)) return false
-        stopLossPortfolioRun = StopLossPortfolioRun(System.currentTimeMillis())
+        stopLossPortfolioRun = StopLossPortfolioRun(System.currentTimeMillis()).also(::saveStopLossProgress)
         useExistingDegiroSession()
         message = "Stop-Loss · Portfolio prüfen"
         return true
@@ -158,10 +164,12 @@ class WorkflowService : AccessibilityService() {
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
             if (root == null) {
+                stopLossPortfolioRun?.let { it.code = "NO_WINDOW"; saveStopLossProgress(it) }
                 favoritesRetryCycle.reset()
                 noteFavorites("NO_WINDOW")
             }
             else if (root.packageName?.toString() != selected) {
+                stopLossPortfolioRun?.let { it.code = "DEGIRO_NOT_FOREGROUND"; saveStopLossProgress(it) }
                 favoritesRetryCycle.reset()
                 noteFavorites("OTHER_WINDOW")
                 testReport?.event("Fensterpaket · ${root.packageName}")
@@ -219,6 +227,7 @@ class WorkflowService : AccessibilityService() {
             if (root != null) {
                 val tree = readTree(root)
                 if (!tree.complete) {
+                    stopLossPortfolioRun?.let { it.code = "TREE_" + tree.error; saveStopLossProgress(it) }
                     favoritesRetryCycle.reset()
                     noteFavorites("TREE_" + tree.error)
                     val delay = WorkflowTree.retryDelay(tree.error, refreshedIncompleteFrame, repairId != null && resolveFavoritesTab)
@@ -239,8 +248,9 @@ class WorkflowService : AccessibilityService() {
                 val rawFrame = stopLossLocalFrame(root, refs)
                 stopLossPortfolioRun?.let { test ->
                     val blocked = WorkflowExistingSession.block(rawFrame)
+                    test.evidence = StopLossDiagnostic.describe(rawFrame)
                     if (blocked != null || !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this@WorkflowService))) {
-                        test.code = "VIEW_OR_EXECUTION_BLOCKED"
+                        test.code = if (blocked != null) StopLossDiagnostic.blockCode(rawFrame) else "OWNER_READ_ONLY"
                         finish("Stop-Loss · Ansicht oder Bedienung gesperrt"); return
                     }
                     if (test.detailAttempted) {
@@ -255,6 +265,8 @@ class WorkflowService : AccessibilityService() {
                                 else "Stop-Loss · Produktidentität nicht bestätigt")
                             return
                         }
+                        test.code = "PRODUCT_DETAIL_UNCONFIRMED"
+                        saveStopLossProgress(test)
                         handler.postDelayed(this, 500); return
                     }
                     val decision = StopLossObservation.portfolioNavigation(rawFrame)
@@ -298,6 +310,7 @@ class WorkflowService : AccessibilityService() {
                                 } else test.code = "PORTFOLIO_TREE_UNVERIFIED"
                             } else test.code = "PORTFOLIO_TARGET_CHANGED"
                         }
+                        saveStopLossProgress(test)
                         message = "Stop-Loss · ${test.code} · Klickversuche: ${test.attempts}"
                         handler.postDelayed(this, 500); return
                     }
@@ -322,6 +335,7 @@ class WorkflowService : AccessibilityService() {
                             }
                         } else test.code = "PORTFOLIO_TARGET_CHANGED"
                     } else if (test.attempts == 0) test.code = decision.code.name
+                    saveStopLossProgress(test)
                     message = "Stop-Loss · ${test.code} · Klickversuche: ${test.attempts}"
                     handler.postDelayed(this, 500); return
                 }
@@ -865,7 +879,11 @@ class WorkflowService : AccessibilityService() {
     }
     private fun finish(reason: String) {
         stopLossPortfolioRun?.let {
-            StopLossPortfolioReport.save(this, it.started, it.code, it.attempts, it.accepted)
+            val endCode = StopLossDiagnostic.endCode(reason, it.code)
+            val saved = StopLossPortfolioReport.save(this, it.started, it.code, it.attempts, it.accepted,
+                endCode = endCode, evidence = it.evidence)
+            android.widget.Toast.makeText(this, if (saved) "Stop-Loss beendet · Bericht in Bob verfügbar"
+                else "Stop-Loss · Bericht konnte nicht gespeichert werden", android.widget.Toast.LENGTH_LONG).show()
         }
         stopLossPortfolioRun = null
         existingDegiroSession = false
