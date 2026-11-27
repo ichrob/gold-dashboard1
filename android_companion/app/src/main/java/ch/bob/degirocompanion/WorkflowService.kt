@@ -72,6 +72,17 @@ class WorkflowService : AccessibilityService() {
         progressView = null
     }
     private var selected = ""
+    private data class StopLossPortfolioRun(val started: Long, var attempts: Int = 0,
+        var accepted: Int = 0, var code: String = "PORTFOLIO_NOT_CONFIRMED")
+    private var stopLossPortfolioRun: StopLossPortfolioRun? = null
+    internal fun beginStopLossPortfolio(): Boolean {
+        if (!WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) return false
+        if (!beginInternal(WorkflowAppRoute.DEGIRO, null, false, "", StopLossProductTest.TITLE)) return false
+        stopLossPortfolioRun = StopLossPortfolioRun(System.currentTimeMillis())
+        useExistingDegiroSession()
+        message = "Stop-Loss · Portfolio prüfen"
+        return true
+    }
     private var existingDegiroSession = false
     internal fun useExistingDegiroSession() {
         existingDegiroSession = selected == WorkflowAppRoute.DEGIRO
@@ -220,6 +231,41 @@ class WorkflowService : AccessibilityService() {
                     WorkflowNode(if (it.isPassword) "" else WorkflowNavigation.nodeLabel(it.text, it.hintText, it.contentDescription),
                         it.viewIdResourceName.orEmpty(), it.isEditable && it.isEnabled, it.isClickable && it.isEnabled, it.isPassword, if (it.isEditable && !it.isPassword) { if (it.isShowingHintText) "" else it.text?.toString().orEmpty() } else null, selected=it.isSelected || it.isChecked)
                 })
+                stopLossPortfolioRun?.let { test ->
+                    val blocked = WorkflowExistingSession.block(rawFrame)
+                    if (blocked != null || !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) {
+                        test.code = "VIEW_OR_EXECUTION_BLOCKED"
+                        finish("Stop-Loss · Ansicht oder Bedienung gesperrt"); return
+                    }
+                    val decision = StopLossObservation.portfolioNavigation(rawFrame)
+                    if (decision.code == StopLossObservation.Code.READ_PORTFOLIO) {
+                        test.code = "PORTFOLIO_TAB_CONFIRMED"
+                        finish("Stop-Loss · Portfolio ausgewählt, Produktprüfung offen"); return
+                    }
+                    if (test.attempts == 0 && decision.code == StopLossObservation.Code.OPEN_PORTFOLIO) {
+                        val index = decision.nodeIndex ?: return
+                        val step = WorkflowStep(WorkflowAction.CLICK, "Portfolio", namedClick = true)
+                        val target = refs.getOrNull(index)
+                        val freshRoot = rootInActiveWindow
+                        if (freshRoot != null && freshRoot.packageName?.toString() == rawFrame.app &&
+                            freshRoot.windowId == rawFrame.window && freshRoot == root &&
+                            target != null && WorkflowExistingSession.permits(rawFrame, step, index) &&
+                            target.refresh() && target.isVisibleToUser && target.isEnabled && target.isClickable &&
+                            !target.isEditable && !target.isPassword &&
+                            LocalWorkflow.normalize(WorkflowNavigation.nodeLabel(target.text, target.hintText, target.contentDescription)) == "portfolio") {
+                            test.attempts++
+                            if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                test.accepted++
+                                test.code = "PORTFOLIO_CLICK_UNCONFIRMED"
+                            } else {
+                                test.code = "PORTFOLIO_CLICK_REJECTED"
+                                finish("Stop-Loss · Android hat den Tipp abgelehnt"); return
+                            }
+                        } else test.code = "PORTFOLIO_TARGET_CHANGED"
+                    } else if (test.attempts == 0) test.code = decision.code.name
+                    message = "Stop-Loss · ${test.code} · Klickversuche: ${test.attempts}"
+                    handler.postDelayed(this, 500); return
+                }
                 if (existingDegiroSession) WorkflowExistingSession.block(rawFrame)?.let {
                     observation = null
                     finish("Geschützte Ansicht: $it")
@@ -759,6 +805,10 @@ class WorkflowService : AccessibilityService() {
         }.start()
     }
     private fun finish(reason: String) {
+        stopLossPortfolioRun?.let {
+            StopLossPortfolioReport.save(this, it.started, it.code, it.attempts, it.accepted)
+        }
+        stopLossPortfolioRun = null
         existingDegiroSession = false
         testReport?.close("Abschluss · ${WorkflowFailure.code(reason)} · ${run?.favoritesClickAttempts ?: 0} Tippversuche · ${run?.index ?: 0} Schritte bestätigt")
         testReport = null
