@@ -85,7 +85,17 @@ def resume_dmi(checkpoint, bars, evidence, *, now_ms):
             or not all(isfinite(v) and v >= 0 for v in
                        (q.tr, q.plus, q.minus, q.adx))
             or not 0 <= q.adx <= 100
-            or not q.previous_low <= q.previous_close <= q.previous_high):
+            or type(q.anchor_ms) is not int or type(q.last_ms) is not int
+            or q.anchor_ms <= 0 or q.anchor_ms % HOUR or q.last_ms % HOUR
+            or q.last_ms - q.anchor_ms < (2 * q.period - 1) * HOUR
+            or not isinstance(q.original_archive_refs, tuple)
+            or not q.original_archive_refs
+            or any(not isinstance(ref, str) or not ref.strip()
+                   for ref in q.original_archive_refs)
+            or not all(type(v) in (int, float) and isfinite(v) and v > 0
+                       for v in (q.previous_low, q.previous_high, q.previous_close))
+            or not q.previous_low <= q.previous_close <= q.previous_high
+            or q.plus + q.minus > q.tr + max(1e-12, q.tr * 1e-12)):
         raise ValueError("invalid checkpoint or missing intervening original hour")
     p = q.period
     h, l, c = q.previous_high, q.previous_low, q.previous_close
