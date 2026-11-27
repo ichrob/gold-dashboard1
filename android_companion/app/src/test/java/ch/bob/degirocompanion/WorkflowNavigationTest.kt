@@ -6,6 +6,16 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun actionContextEvidenceSeparatesMissingRootTargetAndChangedContext() {
+        val app=WorkflowAppRoute.DEGIRO
+        assertEquals(emptySet<String>(),WorkflowNavigation.actionContextEvidence(true,true,app,1,app,1))
+        assertEquals(setOf("ACTION_TARGET_MISSING","ACTION_ROOT_MISSING"),
+            WorkflowNavigation.actionContextEvidence(false,false,app,1,null,null))
+        assertEquals(setOf("ACTION_APP_CHANGED","ACTION_WINDOW_CHANGED"),
+            WorkflowNavigation.actionContextEvidence(true,true,app,1,"org.other.app",2))
+        assertEquals(setOf("ACTION_WINDOW_CHANGED"),
+            WorkflowNavigation.actionContextEvidence(true,true,app,1,app,2))
+    }
     @Test fun staleFavoritesWindowOnlyDefersAnAuthorizedSameAppSemanticTest() {
         val market=frame.copy(app=WorkflowAppRoute.DEGIRO)
         assertTrue(WorkflowNavigation.staleFavoritesWindow(true,true,market,market.app,2))
@@ -233,6 +243,11 @@ class WorkflowNavigationTest {
         assertNull(check(bounds=boxes.toMutableList().apply { this[8]=box(0,0,0,0) }).plan)
         val overlapping=check(bounds=boxes.toMutableList().apply { this[5]=box(300,1450,600,1550) })
         assertNull(overlapping.plan)
+        val correlated=check(bounds=boxes.toMutableList().apply { this[5]=box(300,1450,600,1550) },
+            links=structure.mapIndexed { i,n -> if(i==5)n.copy(clickAction=true) else n })
+        assertNull(correlated.plan)
+        assertTrue("FOCUSED_PARTIAL_CLICK_NEIGHBOR" in correlated.evidence)
+        assertFalse("FOCUSED_PARTIAL_CLICK_OTHER_NAMED" in correlated.evidence)
         val clipped=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,100,120,160) })
         assertNotNull(clipped.plan)
         assertTrue("FOCUSED_DISJOINT_CLIPPED" in clipped.evidence)
