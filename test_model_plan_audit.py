@@ -6,6 +6,38 @@ import handset_planning
 
 
 class ModelPlanAuditTests(unittest.TestCase):
+    def test_cycle_refreshes_only_independently_validated_research_fx(self):
+        now=int(datetime(2026,11,27,18,0,tzinfo=timezone.utc).timestamp()*1000)
+        def pair(at, **changes):
+            return dict(rate=.9, fetchedAt=at, source='biquote',
+                        researchOnly=True, tradeApproved=False) | changes
+        old=pair('2026-11-27T17:59:05Z')
+        new=pair('2026-11-27T17:59:55Z')
+        future=pair('2026-11-27T18:00:01Z')
+        spots=dict(usd_eur_meta={'rate':.91,'fetchedAt':'2026-11-27T17:59:01Z'},
+                   xaus=3600,researchFxPairs={'EUR':old,'CHF':new})
+        import copy
+        before=copy.deepcopy(spots)
+        with patch('fx_data.research_pair_snapshot',
+                   return_value={'EUR':new,'CHF':future,'JPY':new}) as snap:
+            result=handset_planning.model_spots_at_cycle(spots,now)
+        snap.assert_called_once_with(datetime(2026,11,27,18,0,tzinfo=timezone.utc))
+        self.assertEqual(result['researchFxPairs'],{'EUR':new,'CHF':new})
+        self.assertEqual(result['usd_eur_meta'],before['usd_eur_meta'])
+        self.assertEqual(result['xaus'],3600)
+        self.assertEqual(spots,before)
+        result['researchFxPairs']['EUR']['rate']=1
+        self.assertEqual(new['rate'],.9)
+        for invalid in (future,pair('2026-11-27T17:58:59Z'),
+                        pair('2026-11-27T17:59:55Z',tradeApproved=True),
+                        pair('2026-11-27T17:59:55Z',source='unknown')):
+            with patch('fx_data.research_pair_snapshot',return_value={'EUR':invalid}):
+                self.assertEqual(handset_planning.model_spots_at_cycle(
+                    {'researchFxPairs':{'EUR':old}},now)['researchFxPairs'],{'EUR':old})
+        with patch('fx_data.research_pair_snapshot',return_value={}):
+            self.assertEqual(handset_planning.model_spots_at_cycle(
+                {'researchFxPairs':{'EUR':pair('2026-11-27T17:58:59Z')}},now)['researchFxPairs'],{})
+
     def test_all_screen_rows_including_exclusions_and_stale_are_explicit(self):
         products=[
             {'isin':'DE000SQ02JQ6','direction':'LONG','state':'analysis-evidence-complete'},
