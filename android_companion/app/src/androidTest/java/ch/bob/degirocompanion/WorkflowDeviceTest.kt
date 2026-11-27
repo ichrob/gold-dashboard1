@@ -870,12 +870,23 @@ class WorkflowDeviceTest {
         }
     }
     @Test fun builtInSelfTestChecksClickWriteConfirmationAndScreenshot() {
-        context.getSharedPreferences("workflow_selftest",0).edit().clear().commit()
+        val prefs = context.getSharedPreferences("workflow_selftest",0)
+        // A previous successful run must never satisfy this new device test.
+        val staleId = "previous-fixture-run"
+        assertTrue(prefs.edit().clear().putString("runId",staleId)
+            .putString("state","SUCCEEDED").putBoolean("success",true)
+            .putString("at","2020-01-01T00:00:00Z").commit())
         context.startActivity(Intent(context,WorkflowSelfTestActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        await("Built-in self-test failed") {
-            context.getSharedPreferences("workflow_selftest",0).getBoolean("success",false)
+        await("Built-in self-test did not replace previous run identity") {
+            val id = prefs.getString("runId",null)
+            id != null && id != staleId
         }
+        await("Fresh built-in self-test failed") {
+            prefs.getString("state",null) == "SUCCEEDED" && prefs.getBoolean("success",false)
+        }
+        assertNotEquals(staleId,prefs.getString("runId",null))
+        assertNotEquals("2020-01-01T00:00:00Z",prefs.getString("at",null))
         assertEquals(4,WorkflowHealth.diagnostic(context)!!.getInt("confirmed"))
         assertFalse(LocalWorkflow.allowedApp(context.packageName))
         main { assertFalse(WorkflowService.instance!!.begin(context.packageName,null)) }
