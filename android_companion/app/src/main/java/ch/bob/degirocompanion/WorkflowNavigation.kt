@@ -205,7 +205,12 @@ internal object WorkflowNavigation {
             target.height>window.height/4 || i in focused)
             return fail("FOCUSED_VISUAL_GEOMETRY")
         val margin=NavigationBox(target.left-4,target.top-4,target.right+4,target.bottom+4)
-        if (launcher.intersects(margin)) return fail("FOCUSED_VISUAL_TARGET_OVERLAP")
+        if (launcher.intersects(margin)) {
+            if (launcher.intersects(target) && !launcher.contains(target) &&
+                structure.getOrNull(launcherIndex)?.clickAction==true)
+                evidence.add("FOCUSED_PARTIAL_CLICK_LAUNCHER")
+            return fail("FOCUSED_VISUAL_TARGET_OVERLAP")
+        }
         val captions=raw.nodes.indices.filter { isTab(raw.nodes[it].label) }
         if (captions.isEmpty() || captions.any { !target.contains(boxes[it]) ||
             raw.nodes[it].editable || raw.nodes[it].password })
