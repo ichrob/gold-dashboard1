@@ -155,6 +155,51 @@ class WorkflowNavigationTest {
         assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",check(overlap,boxes+box(200,1450,260,1500)).code)
     }
 
+    @Test fun structuralContainersAndAdjacentTabsDoNotBecomeCompetingActions() {
+        val base=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten","Order platzieren").map { WorkflowNode(it,"",false,true) })
+        fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
+        val window=box(0,0,800,1600)
+        val boxes=listOf(box(15,1450,170,1550),box(0,100,120,160),box(130,100,240,160),
+            box(0,200,120,260),box(0,280,400,330),box(310,1450,600,1550),
+            box(170,1450,310,1550),box(650,1220,790,1400),box(0,1440,800,1570),box(190,1470,290,1500))
+        val raw=base.copy(nodes=base.nodes+listOf(WorkflowNode("","layout",false,true),
+            WorkflowNode("","childLayout",false,true)))
+        val structure=raw.nodes.indices.map { i ->
+            WorkflowNavigation.NodeStructure(when(i){6->8;9->6;else->-1},i==8||i==9)
+        }
+        fun check(f:WorkflowFrame=raw,links:List<WorkflowNavigation.NodeStructure> = structure,
+            bounds:List<WorkflowNavigation.NavigationBox> = boxes,focus:Set<Int> = emptySet()) =
+            WorkflowNavigation.focusedVisualCheck(f,WorkflowNavigation.favoritesFrame(f),window,bounds,focus,links)
+        val allowed=check()
+        assertNotNull(allowed.plan)
+        assertEquals(setOf("FOCUSED_ADJACENT_ALLOWED","FOCUSED_LAYOUT_ALLOWED"),allowed.evidence)
+        assertEquals(listOf(8,9),allowed.plan!!.layoutProof.map { it.first })
+        val activeParent=check(links=structure.mapIndexed { i,n -> if(i==8)n.copy(layoutOnly=false) else n })
+        assertNull(activeParent.plan)
+        assertTrue("FOCUSED_BLOCK_ANCESTOR" in activeParent.evidence)
+        val activeChild=check(links=structure.mapIndexed { i,n -> if(i==9)n.copy(layoutOnly=false) else n })
+        assertNull(activeChild.plan)
+        assertTrue("FOCUSED_BLOCK_DESCENDANT" in activeChild.evidence)
+        val unrelated=check(links=structure.mapIndexed { i,n -> if(i==6)n.copy(parent=-1) else n })
+        assertNull(unrelated.plan)
+        assertTrue("FOCUSED_BLOCK_OTHER" in unrelated.evidence)
+        assertNull(check(focus=setOf(8)).plan)
+        assertNull(check(f=raw.copy(nodes=raw.nodes.mapIndexed { i,n -> if(i==8)n.copy(label="Andere Aktion") else n })).plan)
+        assertNull(check(bounds=boxes.toMutableList().apply { this[8]=box(0,0,0,0) }).plan)
+        val overlapping=check(bounds=boxes.toMutableList().apply { this[5]=box(300,1450,600,1550) })
+        assertNull(overlapping.plan)
+        val clipped=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,100,120,160) })
+        assertNotNull(clipped.plan)
+        assertTrue("FOCUSED_DISJOINT_CLIPPED" in clipped.evidence)
+        val invalid=check(bounds=boxes.toMutableList().apply { this[1]=box(0,0,0,0) })
+        assertNull(invalid.plan)
+        assertTrue("FOCUSED_BLOCK_UNKNOWN_BOUNDS" in invalid.evidence)
+        val clippedOverlap=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,1440,400,1600) })
+        assertNull(clippedOverlap.plan)
+    }
+
     @Test fun isolatedTapMethodsAreDistinctAndRemainInProvenTarget() {
         fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
         val target=box(170,1450,310,1550)

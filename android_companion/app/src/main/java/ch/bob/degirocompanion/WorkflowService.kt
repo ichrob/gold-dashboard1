@@ -257,7 +257,10 @@ class WorkflowService : AccessibilityService() {
                     retryRun!=null && retryRun.favoritesClickAttempts>=2 && visualRetryAttempts<3)
                     focusedVisualCheck(rawFrame,frame,refs,regionBounds) else null
                 val focusedPlan=focusedCheck?.plan
-                focusedCheck?.let { noteFavorites(it.code) }
+                focusedCheck?.let { check ->
+                    noteFavorites(check.code)
+                    check.evidence.forEach(::noteFavorites)
+                }
                 val effectiveVisualBlock = if (focusedPlan!=null) null else visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
                 val retryVisual = effectiveVisualBlock == null
                 if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
@@ -961,7 +964,24 @@ class WorkflowService : AccessibilityService() {
         fun box(r:android.graphics.Rect)=WorkflowNavigation.NavigationBox(r.left,r.top,r.right,r.bottom)
         val boxes=refs.map { n -> box(android.graphics.Rect().also { n.getBoundsInScreen(it) }) }
         val focused=refs.indices.filter { refs[it].isFocused || refs[it].isAccessibilityFocused }.toSet()
-        return WorkflowNavigation.focusedVisualCheck(raw,resolved,box(bounds),boxes,focused)
+        val indices=refs.withIndex().associate { it.value to it.index }
+        // Only known structural Android layout classes with no actionable
+        // capabilities qualify. A clickable parent with ACTION_CLICK, a
+        // WebView, custom widget or unknown relationship remains competing.
+        val layouts=setOf("android.widget.LinearLayout","android.widget.FrameLayout",
+            "android.widget.RelativeLayout","android.widget.GridLayout","android.view.ViewGroup",
+            "androidx.constraintlayout.widget.ConstraintLayout")
+        val harmlessActions=setOf(AccessibilityNodeInfo.ACTION_FOCUS,AccessibilityNodeInfo.ACTION_CLEAR_FOCUS,
+            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS)
+        val structure=refs.map { n ->
+            val parent=runCatching { n.parent?.let { indices[it] } ?: -1 }.getOrDefault(-1)
+            val structural=n.className?.toString() in layouts &&
+                n.text.isNullOrBlank() && n.hintText.isNullOrBlank() && n.contentDescription.isNullOrBlank() &&
+                !n.isEditable && !n.isPassword && !n.isLongClickable && !n.isContextClickable &&
+                !n.isCheckable && !n.isScrollable && n.actionList.all { it.id in harmlessActions }
+            WorkflowNavigation.NodeStructure(parent,structural)
+        }
+        return WorkflowNavigation.focusedVisualCheck(raw,resolved,box(bounds),boxes,focused,structure)
     }
 
     private fun visualCaptureStillSafe(expected: WorkflowFrame, bounds: android.graphics.Rect,
