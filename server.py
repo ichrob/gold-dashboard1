@@ -1326,6 +1326,7 @@ def build_live_bundle():
                 "bars_by_tf": {"1m": bars_1m, "5m": bars_5m, "15m": bars_15m, "30m": bars_30m, "1h": bars_1h, "4h": bars_4h},
                 # Separate optional DMI shadow context; never replace native bars.
                 "dmi_hourly_alternative": dmi_hourly_alternative(bars_1h),
+                "dmi_hourly_archive": candle_reliability.dmi_archive_candidate(bars_1h),
                 "points": legacy_points,
                 "data_state": {
                     "status": status,
