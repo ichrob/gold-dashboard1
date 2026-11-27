@@ -797,12 +797,21 @@ class WorkflowService : AccessibilityService() {
                     val stopped = WorkflowRun(selected, replaySteps!!, SystemClock.elapsedRealtime(), ownerLimits)
                     stopped.stop(reason)
                     WorkflowResultStore.record(this, stopped, reason, displayRequest, favoritesReport=localReport)
+                    recorded = true
                 }
             }
         }
         favoritesObservations.clear()
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
         val explicitReplay = replaySteps
+        // A replay may terminate before a WorkflowRun is built (target missing,
+        // unstable screen, app switch). Preserve the actual failure, not an older result.
+        if (!recorded && run == null && explicitReplay != null && explicitReplay.isNotEmpty()) {
+            val stopped = WorkflowRun(selected, explicitReplay, SystemClock.elapsedRealtime(), ownerLimits)
+            stopped.stop(reason)
+            WorkflowResultStore.record(this, stopped, reason, displayRequest, favoritesReport=localReport)
+            recorded = true
+        }
         learnedRoutes = null; clearProgress()
         foregroundWait.reset(); suppressProgress = false
         repairId = null
