@@ -18,8 +18,11 @@ internal object StopLossPortfolioSurface {
             return Result("PORTFOLIO_TREE_UNVERIFIED")
         if (StopLossObservation.portfolioNavigation(frame).code != StopLossObservation.Code.READ_PORTFOLIO)
             return Result("PORTFOLIO_NOT_SELECTED")
-        val counts = frame.nodes.mapNotNull { count.matchEntire(it.label.trim())?.groupValues?.get(1)?.toIntOrNull() }
-        val expected = counts.singleOrNull() ?: return Result("PORTFOLIO_COUNT_MISSING")
+        val counts = frame.nodes.indices.mapNotNull { i -> count.matchEntire(frame.nodes[i].label.trim())?.groupValues?.get(1)?.toIntOrNull()?.let { i to it } }
+        val header = counts.singleOrNull() ?: return Result("PORTFOLIO_COUNT_MISSING")
+        val expected = header.second
+        val list = parents[header.first]
+        if (list < 0 || frame.nodes[list].clickable || frame.nodes[list].editable) return Result("PORTFOLIO_LIST_UNVERIFIED")
         if (expected !in 0..500) return Result("PORTFOLIO_COUNT_INVALID")
         fun ancestry(index: Int): List<Int> {
             val out = mutableListOf<Int>(); var p = parents[index]
@@ -39,6 +42,7 @@ internal object StopLossPortfolioSurface {
                     id.matchEntire(n.label.trim()) != null &&
                     (id.matchEntire(n.label.trim())?.groupValues?.get(1)?.equals(isin, true) == true)
             } ?: return Result("PORTFOLIO_ROW_TARGET_UNVERIFIED")
+            if (parents[row] != list) return Result("PORTFOLIO_ROW_OUTSIDE_LIST")
             val descendants = frame.nodes.indices.filter { it == row || row in chains[it] }
             if (descendants.any { i -> frame.nodes[i].editable || frame.nodes[i].password ||
                     forbidden.containsMatchIn(frame.nodes[i].label) || (i != row && frame.nodes[i].clickable) })
