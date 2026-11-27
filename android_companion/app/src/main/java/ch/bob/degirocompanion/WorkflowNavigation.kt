@@ -114,6 +114,32 @@ internal object WorkflowNavigation {
     data class FocusedPlan(val window:Int,val targetIndex:Int,val target:NavigationBox,
         val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox)
     data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT")
+    enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR }
+    data class TapPoint(val method:TapMethod,val x:Int,val y:Int)
+    /** New OCR proof per attempt. Candidate points stay entirely inside the
+     * already isolated tab, with no fixed device coordinates or star guess.
+     * The upper interior is considered only when the word occupies the lower
+     * portion of that same button. It is not a claim of icon recognition.
+     */
+    fun focusedTapPoints(plan:FocusedPlan,word:NavigationBox):List<TapPoint> {
+        val target=plan.target
+        if (!target.contains(word) || target.width<16 || target.height<16) return emptyList()
+        val inset=maxOf(4,minOf(target.width,target.height)/12)
+        val inner=NavigationBox(target.left+inset,target.top+inset,target.right-inset,target.bottom-inset)
+        if (!inner.valid || plan.launcher.intersects(target)) return emptyList()
+        val points=mutableListOf<TapPoint>()
+        fun add(method:TapMethod,x:Int,y:Int) {
+            if (x !in inner.left until inner.right || y !in inner.top until inner.bottom) return
+            if (points.any { kotlin.math.abs(it.x-x)<inset && kotlin.math.abs(it.y-y)<inset }) return
+            points.add(TapPoint(method,x,y))
+        }
+        add(TapMethod.LABEL,word.centerX,word.centerY)
+        if (points.isEmpty()) return emptyList()
+        add(TapMethod.CENTER,target.centerX,target.centerY)
+        if (word.top>=target.top+target.height/2 && word.top-target.top>=inset*3)
+            add(TapMethod.UPPER_INTERIOR,target.centerX,target.top+(word.top-target.top)/2)
+        return points
+    }
     fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,window:NavigationBox,
         boxes:List<NavigationBox>,focused:Set<Int>):FocusedCheck {
         fun fail(code:String)=FocusedCheck(code=code)

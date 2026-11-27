@@ -155,6 +155,30 @@ class WorkflowNavigationTest {
         assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",check(overlap,boxes+box(200,1450,260,1500)).code)
     }
 
+    @Test fun isolatedTapMethodsAreDistinctAndRemainInProvenTarget() {
+        fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
+        val target=box(170,1450,310,1550)
+        val plan=WorkflowNavigation.FocusedPlan(1,6,target,box(650,1220,790,1400),
+            box(15,1450,150,1550),box(470,1450,600,1550))
+        val word=box(190,1520,290,1544)
+        val points=WorkflowNavigation.focusedTapPoints(plan,word)
+        assertEquals(listOf(WorkflowNavigation.TapMethod.LABEL,WorkflowNavigation.TapMethod.CENTER,
+            WorkflowNavigation.TapMethod.UPPER_INTERIOR),points.map { it.method })
+        assertEquals(3,points.map { it.x to it.y }.distinct().size)
+        assertTrue(points.all { it.x in target.left until target.right && it.y in target.top until target.bottom })
+        val tried=mutableSetOf<WorkflowNavigation.TapMethod>()
+        repeat(3) {
+            val next=WorkflowNavigation.focusedTapPoints(plan,word).firstOrNull { it.method !in tried }
+            assertNotNull(next)
+            tried.add(next!!.method)
+        }
+        assertNull(WorkflowNavigation.focusedTapPoints(plan,word).firstOrNull { it.method !in tried })
+        assertTrue(WorkflowNavigation.focusedTapPoints(plan,box(150,1520,250,1540)).isEmpty())
+        assertTrue(WorkflowNavigation.focusedTapPoints(plan.copy(launcher=box(220,1470,330,1540)),word).isEmpty())
+        assertEquals(listOf(WorkflowNavigation.TapMethod.LABEL),
+            WorkflowNavigation.focusedTapPoints(plan,box(190,1490,290,1510)).map { it.method })
+    }
+
     @Test fun activeRetryRechecksContextAndKeepsVisualVeto() {
         val raw=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
