@@ -13,6 +13,18 @@ class WorkflowTreeTest {
         assertEquals(61,read(deep).nodes.size)
         assertEquals("leaf",read(deep).nodes.last().name)
     }
+    @Test fun recordsParentsFromTheSameTraversalAndOnlyBridgesInertHiddenNodes() {
+        val tree=read(Node("root",listOf(Node("hidden",listOf(Node("tab"),Node("caption"))),Node("sibling"))))
+        assertEquals(listOf("root","hidden","tab","caption","sibling"),tree.nodes.map { it.name })
+        assertEquals(listOf(-1,0,1,1,0),tree.parents)
+        val visible=listOf(0,2,3,4)
+        assertEquals(listOf(-1,0,0,0),WorkflowTree.visibleParents(tree.parents,visible) { it==1 })
+        assertEquals(listOf(-1,-2,-2,0),WorkflowTree.visibleParents(tree.parents,visible) { false })
+        assertEquals(listOf(-1,0,1,1,0),WorkflowTree.visibleParents(tree.parents,listOf(0,1,2,3,4)) { false })
+        assertEquals(listOf(-2,-2),WorkflowTree.visibleParents(listOf(-1,1),listOf(0,1)) { true })
+        assertEquals(listOf(-2,-2),WorkflowTree.visibleParents(tree.parents,listOf(2,2)) { true })
+    }
+
     @Test fun retriesTransientTreeChangesOnlyWithinTheOwnerStartedFavoritesTest() {
         assertEquals(350L, WorkflowTree.retryDelay("CHANGED", false, true))
         assertEquals(1000L, WorkflowTree.retryDelay("CHANGED", true, true))

@@ -118,7 +118,9 @@ internal object WorkflowNavigation {
         val evidence:Set<String> = emptySet())
     /** Actual Android parent links and capabilities; missing evidence never
      * identifies a layout as harmless. No class or node label is exported. */
-    data class NodeStructure(val parent:Int,val layoutOnly:Boolean)
+    enum class BlockKind { LAYOUT, WEB, WIDGET, OTHER }
+    data class NodeStructure(val parent:Int,val layoutOnly:Boolean,
+        val kind:BlockKind=BlockKind.OTHER,val clickAction:Boolean?=null)
     private fun ancestorOf(ancestor:Int,child:Int,structure:List<NodeStructure>):Boolean {
         var cursor=child
         val seen=mutableSetOf<Int>()
@@ -229,6 +231,21 @@ internal object WorkflowNavigation {
         }
         val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
+        var blocked=0
+        fun recordBlock(index:Int) {
+            blocked++
+            val node=raw.nodes[index]
+            val box=boxes[index]
+            val info=structure.getOrNull(index)
+            if (info!=null) {
+                evidence.add("FOCUSED_BLOCK_KIND_"+info.kind.name)
+                info.clickAction?.let { evidence.add(if(it) "FOCUSED_BLOCK_HAS_CLICK" else "FOCUSED_BLOCK_NO_CLICK") }
+                if (info.parent==WorkflowTree.UNKNOWN_PARENT) evidence.add("FOCUSED_BLOCK_PARENT_UNKNOWN")
+            }
+            evidence.add(if(node.label.isBlank()) "FOCUSED_BLOCK_UNNAMED" else "FOCUSED_BLOCK_NAMED")
+            if(box.contains(target)) evidence.add("FOCUSED_BLOCK_COVERS_TARGET")
+            else if(box.intersects(target)) evidence.add("FOCUSED_BLOCK_PARTIAL_TARGET")
+        }
         for ((index,node) in raw.nodes.withIndex()) {
             if (index==i) continue
             if (!(node.editable || node.password || node.clickable || LocalWorkflow.privateCaptureLabel(node.label))) continue
@@ -243,7 +260,8 @@ internal object WorkflowNavigation {
                     continue
                 }
                 evidence.add("FOCUSED_BLOCK_UNKNOWN_BOUNDS")
-                return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
+                recordBlock(index)
+                continue
             }
             if (!box.intersects(margin)) continue
             // A verified adjacent navigation tab can touch the target edge.
@@ -268,6 +286,10 @@ internal object WorkflowNavigation {
             })
             if (node.editable || node.password || LocalWorkflow.privateCaptureLabel(node.label))
                 evidence.add("FOCUSED_BLOCK_SENSITIVE")
+            recordBlock(index)
+        }
+        if(blocked>0) {
+            if(blocked>1) evidence.add("FOCUSED_MULTIPLE_BLOCKERS")
             return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
         }
         return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio,layoutProof),
