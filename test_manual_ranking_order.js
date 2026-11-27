@@ -274,5 +274,16 @@ assert.equal(m.budgetQuantity(5000,0,10),0);
  assert.equal(view.selected.stop,18);
  assert.equal(m.researchProductWatch(change({modelEntry:25}),report,id,now).selected.status,'gold-only');
  assert.equal(m.researchProductWatch(change({goldReference:{...g,direction:'LONG'},modelFxAt:null}),report,id,now).selected.status,'unavailable');
+ for(const [fields,status] of [
+ [{issuerVenue:'Swiss DOTS (CHF)'},'venue-excluded'],
+ [{dataQuoteSource:'Swissquote · Swiss DOTS'},'venue-excluded'],
+ [{source:'Swissquote · Swiss DOTS'},'venue-excluded'],
+ [{missing:['future','underlying']},'future-separate']]){
+  const tagged={...report,items:[{...report.items[0],...fields},...report.items.slice(1)]};
+  const excluded=m.researchProductWatch(data,tagged,id,now).selected;
+  assert.equal(excluded.status,status);
+  for(const key of ['entry','stop','target','currency','gold','referenceAt'])assert.equal(excluded[key],null);
+  assert.equal(excluded.tradeApproved,false);
+ }
  assert.equal(JSON.stringify([data,report]),snapshot);
  }

@@ -434,6 +434,18 @@ function researchProductWatch(data,report,selected='',now=Date.now()){
  const options=rows.filter(row=>row&&/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(row.isin)&&
   !['terminated','excluded-factor'].includes(row.state)&&!seen.has(row.isin)&&seen.add(row.isin))
  .map(row=>{
+  // Do not promote a different venue or futures contract through a spot model.
+  // Preserve the candidate in the research list, but explicitly report its scope.
+  const future=Array.isArray(row.missing)&&row.missing.includes('future');
+  const dots=row.issuerVenue==='Swiss DOTS (CHF)'||
+   /Swiss DOTS/i.test(String(row.dataQuoteSource||''))||
+   /Swiss DOTS/i.test(String(row.source||''));
+  if(future||dots)return {isin:row.isin,direction:validSide(row.direction)?row.direction:null,
+   status:future?'future-separate':'venue-excluded',currency:null,entry:null,stop:null,target:null,
+   mode:null,referenceAt:null,goldAt:null,fxAt:null,gold:null,
+   reason:future?'Eigener Gold-Future-Kontrakt: nur getrennte Kontraktforschung, kein Spot-Produktmodell.':
+    'Swiss DOTS ist keine zugelassene Ersatzkursbasis für die DEGIRO-Produktsimulation. Passender unabhängiger Produktnachweis fehlt.',
+   researchOnly:true,tradeApproved:false};
   const x=current&&Array.isArray(result.items)?result.items.find(item=>item?.isin===row.isin):null;
   const currency=['EUR','CHF'].includes(x?.modelCurrency)?x.modelCurrency:null;
   const isModel=x?.planState==='model-only-reference';
@@ -480,7 +492,8 @@ function showResearchWatch(panel,data){
   detail=panel.querySelector('[data-research-watch-detail]');
  if(!select||!detail)return;
  const labels={modeled:'Berechnetes Modell','observed-reference':'Beobachtete Kursbasis',
-  'gold-only':'Nur Goldreferenz',unavailable:'Werte fehlen / veraltet'};
+  'gold-only':'Nur Goldreferenz',unavailable:'Werte fehlen / veraltet',
+  'future-separate':'Future · getrennte Forschung','venue-excluded':'Swiss DOTS · nicht verwendbar'};
  function render(){
   if(detail._researchExpiryTimer!=null){root.clearTimeout(detail._researchExpiryTimer);detail._researchExpiryTimer=null;}
   if(!detail.isConnected)return;
