@@ -8,9 +8,19 @@ internal object StopLossDiagnostic {
         frame.nodes.any { VerificationChallenge.detected(it.label) } -> "VERIFICATION_CHALLENGE"
         LoginDialogPolicy.modalEvidence(frame.nodes.map { it.label }.toSet()) -> "LOGIN_DIALOG_EVIDENCE"
         LocalWorkflow.protected(frame) -> "PROTECTED_LABEL_EVIDENCE"
-        WorkflowExistingSession.block(frame)?.startsWith("Anmeldung") == true -> "LOGIN_LABEL_EVIDENCE"
-        WorkflowExistingSession.block(frame) != null -> "ORDER_FORM_LABEL_EVIDENCE"
-        else -> "NONE"
+        else -> sessionBlockCode(WorkflowExistingSession.block(frame))
+    }
+
+    // Diagnostic mapping only; never changes the underlying guard or click permissions.
+    internal fun sessionBlockCode(reason: String?): String = when {
+        reason == null -> "NONE"
+        reason.startsWith("Anmeldung") || reason.startsWith("ANMELDEHINWEIS") -> "LOGIN_LABEL_EVIDENCE"
+        reason.startsWith("DIALOGMERKMAL") -> "LOGIN_DIALOG_EVIDENCE"
+        reason.startsWith("PASSWORTFELD") -> "PASSWORD_FIELD"
+        reason.startsWith("VERIFIZIERUNGSMERKMAL") -> "VERIFICATION_CHALLENGE"
+        reason.startsWith("SCHUTZMERKMAL") -> "PROTECTED_LABEL_EVIDENCE"
+        reason.startsWith("Order- oder Zahlungsformular") -> "ORDER_FORM_LABEL_EVIDENCE"
+        else -> "UNCLASSIFIED_SESSION_BLOCK"
     }
     fun describe(frame: WorkflowFrame): String {
         val tabs = frame.nodes.filter { LocalWorkflow.normalize(it.label) == "portfolio" }
