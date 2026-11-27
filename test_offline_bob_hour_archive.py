@@ -72,6 +72,17 @@ class ExactArchiveTests(unittest.TestCase):
             self.assertEqual(result["invalidClocks"], [START])
             self.assertFalse(result["recovered"])
 
+    def test_existing_read_handler_routes_exact_request(self):
+        from unittest.mock import patch
+        import candle_reliability
+        conn = ArchiveConn({START: [(START, bar(START), HASH, HASH)]})
+        with patch.object(candle_reliability.time, "time", return_value=NOW/1000):
+            result = candle_reliability.handle(conn, "read", {
+                "key": "biquote/1h", "purpose": "hourly-gap-research",
+                "missingClocks": [START]})
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(conn.calls), 1)
+
     def test_no_mixed_sources(self):
         conn=ArchiveConn({START:[(START,bar(START,source=SOURCES["xaus"]),HASH,HASH)]})
         result=recover_original_hours(conn,"biquote/1h",[START],now_ms=NOW)
