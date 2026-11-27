@@ -3,6 +3,12 @@ package ch.bob.degirocompanion
 /** Confirm the named register by its selected control or by the DEGIRO destination view. */
 internal object WorkflowNavigation {
     const val TEST_DURATION_MS = 600_000L
+    // Only an already authorized passive Favorites test may discard a stale
+    // same-app frame. A missing root or a different app is not a retry permit.
+    fun staleFavoritesWindow(repairTab:Boolean, semanticSafe:Boolean, frame:WorkflowFrame,
+        currentApp:String?, currentWindow:Int?):Boolean =
+        repairTab && semanticSafe && frame.app==WorkflowAppRoute.DEGIRO &&
+            currentApp==frame.app && currentWindow!=null && currentWindow!=frame.window
     fun nodeLabel(text: CharSequence?, hint: CharSequence?, description: CharSequence?): String {
         val label = text?.takeUnless { it.isBlank() } ?: hint?.takeUnless { it.isBlank() } ?: description
         return label?.take(500)?.toString().orEmpty()
