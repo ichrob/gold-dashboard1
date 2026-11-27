@@ -1472,6 +1472,9 @@ class WorkflowActivity : Activity() {
                             updateCloud()
                             startDemonstration()
                         }
+                    }.setNeutralButton("Bericht kopieren") { _, _ ->
+                        copyWorkflowReport(WorkflowResultStore.detail(e) + "\n\n" +
+                            WorkflowCenterPolicy.suggestion(WorkflowFailure.code(e.optString("reason"))))
                     }.setNegativeButton("Schließen",null).show()
             }.setNegativeButton("Zurück",null)
         if (WorkflowRepair.image(this).isFile) dialog.setNeutralButton("Letztes Favoriten-Lernbild") { _, _ ->
@@ -1795,7 +1798,7 @@ class WorkflowActivity : Activity() {
                         else "Screenshot gelesen · Auftrag schreiben und Senden"
                     val queued = pendingScreenshotSend
                     pendingScreenshotSend = null
-                    if (queued?.first == attachmentGeneration && queued.second == goal.text.toString().trim()) sendMessage()
+                    if (queued != null && queued.first == attachmentGeneration && queued.second == goal.text.toString().trim()) sendMessage()
                     return@addOnSuccessListener
                 }
                 output.text = "Screenshot-Text (OCR, ungeprüft):\n${it.text.take(20_000)}"
@@ -2158,13 +2161,15 @@ class WorkflowActivity : Activity() {
         screenshotTicket = ScreenshotTicket(app, request, started)
         showScreenshotResultIfReady()
     }
+    private fun copyWorkflowReport(body: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Bob-Auftragsbericht",body))
+        Toast.makeText(this,"Bericht kopiert",Toast.LENGTH_SHORT).show()
+    }
     private fun showCopyableWorkflowReport(title: String, body: String) {
         AlertDialog.Builder(this).setTitle(title).setMessage(body)
-            .setNeutralButton("Bericht kopieren") { _, _ ->
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Bob-Auftragsbericht",body))
-                Toast.makeText(this,"Bericht kopiert",Toast.LENGTH_SHORT).show()
-            }.setPositiveButton("Schließen",null).show()
+            .setNeutralButton("Bericht kopieren") { _, _ -> copyWorkflowReport(body) }
+            .setPositiveButton("Schließen",null).show()
     }
     private fun showScreenshotResultIfReady() {
         val ticket = screenshotTicket ?: return
