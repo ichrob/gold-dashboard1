@@ -81,6 +81,29 @@ internal object WorkflowNavigation {
         return null
     }
 
+    // Re-evaluation of the existing, uniquely labelled semantic Favorites action.
+    // This does not authorize screenshots or gestures when the visual policy blocks them.
+    fun semanticRetryEligible(raw:WorkflowFrame,resolved:WorkflowFrame,region:(Int)->Region):Boolean {
+        if (raw.app!=WorkflowAppRoute.DEGIRO || raw.app!=resolved.app || raw.window!=resolved.window ||
+            raw.nodes.size!=resolved.nodes.size || LocalWorkflow.protected(resolved)) return false
+        val tab=resolved.nodes.withIndex().filter { isTab(it.value.label) && it.value.clickable }.singleOrNull() ?: return false
+        val original=raw.nodes[tab.index]
+        if (!original.clickable || original.editable || original.password || tab.value.editable ||
+            tab.value.password || tab.value.selected) return false
+        val block=marketVisualBlock(raw,region)
+        if (block==null) return true
+        if (block!="VISUAL_ACTION_BLOCK") return false
+        // Only a single exact launcher elsewhere in the tree may explain the
+        // visual veto. Do not interact with it or reinterpret an unknown label.
+        val blockers=raw.nodes.withIndex().filter {
+            LocalWorkflow.privateCaptureLabel(it.value.label) && !ordinaryMarketAction(raw,it.value,region(it.index))
+        }
+        val launcher=blockers.singleOrNull()?.value ?: return false
+        return launcher.clickable && !launcher.editable && !launcher.password &&
+            LocalWorkflow.normalize(launcher.label) in setOf("order platzieren","place order") &&
+            raw.nodes.count { LocalWorkflow.normalize(it.label) in setOf("order platzieren","place order") }==1
+    }
+
     // An accepted accessibility click is not proof of a destination change. Only the
     // explicitly started favorites repair may try a second, visually corroborated route.
     // Use raw observations for all safety checks, and the SAME resolved navigation
@@ -182,5 +205,29 @@ internal object WorkflowNavigation {
         if (frame.app != WorkflowAppRoute.DEGIRO || !frame.contains("Märkte") || !frame.contains("Portfolio")) return false
         val hasHeading = matches.any { !it.clickable && !it.editable && it !== tab }
         return hasHeading && frame.contains("Produkt suchen")
+    }
+}
+
+/** Bounded, local reevaluation schedule for the explicitly started Favorites test.
+ * No new action is authorized here: the service must revalidate the current
+ * app, market context and exact unique target before every repeat.
+ */
+internal class FavoritesRetryCycle {
+    enum class Decision { WAIT, REFRESH, RETRY }
+    private var count=-1
+    private var since=0L
+    private var refreshedAt:Long?=null
+    fun reset() { count=-1; since=0L; refreshedAt=null }
+    fun next(now:Long,attempts:Int,eligible:Boolean):Decision {
+        if (attempts!=count) { count=attempts; since=now; refreshedAt=null }
+        if (!eligible) { since=now; refreshedAt=null; return Decision.WAIT }
+        if (attempts<2) return Decision.RETRY
+        val refresh=refreshedAt
+        if (refresh==null) {
+            if (now-since<20_000L) return Decision.WAIT
+            refreshedAt=now
+            return Decision.REFRESH
+        }
+        return if (now-refresh>=2_000L) Decision.RETRY else Decision.WAIT
     }
 }

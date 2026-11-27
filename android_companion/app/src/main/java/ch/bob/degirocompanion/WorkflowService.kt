@@ -97,6 +97,7 @@ class WorkflowService : AccessibilityService() {
     private var visualRetryAttempts = 0
     private var visualWaitAttempt = -1
     private var visualWaitSince = 0L
+    private val favoritesRetryCycle = FavoritesRetryCycle()
     private var refreshedIncompleteFrame = false
     private var resolveFavoritesTab = false
     private var testReport: FavoritesTestReport? = null
@@ -124,8 +125,12 @@ class WorkflowService : AccessibilityService() {
             val unlocked = !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
-            if (root == null) noteFavorites("NO_WINDOW")
+            if (root == null) {
+                favoritesRetryCycle.reset()
+                noteFavorites("NO_WINDOW")
+            }
             else if (root.packageName?.toString() != selected) {
+                favoritesRetryCycle.reset()
                 noteFavorites("OTHER_WINDOW")
                 testReport?.event("Fensterpaket · ${root.packageName}")
             }
@@ -182,6 +187,7 @@ class WorkflowService : AccessibilityService() {
             if (root != null) {
                 val tree = readTree(root)
                 if (!tree.complete) {
+                    favoritesRetryCycle.reset()
                     noteFavorites("TREE_" + tree.error)
                     val delay = WorkflowTree.retryDelay(tree.error, refreshedIncompleteFrame, repairId != null && resolveFavoritesTab)
                     if (delay == null) { finish("Bildschirm nicht vollständig lesbar: " + WorkflowTree.explanation(tree.error)); return }
@@ -215,6 +221,7 @@ class WorkflowService : AccessibilityService() {
                     frame.nodes.any { it.password || VerificationChallenge.detected(it.label) })) {
                     autoObservation?.interruptStability()
                     run?.resumeAfterCapture(0L)
+                    favoritesRetryCycle.reset()
                     noteFavorites("PROTECTED_FRAME")
                     WorkflowNavigation.blockedEvidence(rawFrame).forEach(::noteFavorites)
                     promptWaitAt = SystemClock.elapsedRealtime()
@@ -362,13 +369,39 @@ class WorkflowService : AccessibilityService() {
                 val semanticAttempts = favoritesObservations["SEMANTIC_CLICK_ATTEMPT"] ?: 0
                 val preparingVisual = retryVisual && visualRetryIndex == null &&
                     nowForRetry - visualWaitSince in 0L..18_000L
-                // No more than three identical semantic attempts. If visual proof is
-                // blocked, observe for a change rather than hammering the same control.
-                val pauseMethod = resolveFavoritesTab && repairId != null && visualRetryIndex == null &&
-                    (semanticAttempts >= 3 || (semanticAttempts >= 2 && !retryVisual))
+                // A visual veto is not a permanent pause for the separately verified
+                // semantic Favorites target. After the cooldown, re-read Android's
+                // tree and revalidate the target in a NEW observation. No visual
+                // gate is relaxed, and no order/other action is introduced.
+                val repairTab = resolveFavoritesTab && repairId != null && automatic &&
+                    active != null && step?.selectsTab==true && WorkflowNavigation.isTab(step.target)
+                val safeSemantic = repairTab && WorkflowNavigation.semanticRetryEligible(rawFrame,frame,region)
+                val cycle = if (repairTab) favoritesRetryCycle.next(nowForRetry,active!!.favoritesClickAttempts,
+                    safeSemantic && !preparingVisual && visualRetryIndex==null)
+                    else FavoritesRetryCycle.Decision.WAIT
+                val needsCycle = repairTab && semanticAttempts>=2 && visualRetryIndex==null
+                if (needsCycle && !preparingVisual && cycle==FavoritesRetryCycle.Decision.REFRESH &&
+                    step!=null && !WorkflowNavigation.selected(step,frame)) {
+                    visualTab=null
+                    val refreshed=runCatching {
+                        if (Build.VERSION.SDK_INT>=33) clearCache()
+                        val nextRoot=rootInActiveWindow
+                        nextRoot!=null && nextRoot.packageName?.toString()==selected &&
+                            nextRoot.windowId==rawFrame.window && nextRoot.refresh()
+                    }.getOrDefault(false)
+                    if (!refreshed) {
+                        favoritesRetryCycle.reset()
+                        noteFavorites("RETRY_CONTEXT_WAIT")
+                    } else noteFavorites("RETRY_REEVALUATE")
+                    message="Favoriten nicht erreicht · Bob liest den Bedienbaum neu"
+                    handler.postDelayed(this,500)
+                    return
+                }
+                val pauseMethod = needsCycle && cycle!=FavoritesRetryCycle.Decision.RETRY
                 active?.deferTabRetry = preparingVisual || pauseMethod
                 if (preparingVisual) noteFavorites("VISUAL_WAITING")
                 if (pauseMethod) noteFavorites("VISUAL_METHOD_PAUSED")
+                if (needsCycle && !safeSemantic) noteFavorites("RETRY_CONTEXT_WAIT")
                 active?.tick(actionFrame, nowForRetry, unlocked) { step, index ->
                     val n = refs.getOrNull(index)
                     // Frame and action originate from the same freshly read tree.
@@ -446,7 +479,10 @@ class WorkflowService : AccessibilityService() {
                         false
                     }
                     else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
-                        if (step.selectsTab) noteFavorites("SEMANTIC_CLICK_ATTEMPT")
+                        if (step.selectsTab) {
+                            noteFavorites("SEMANTIC_CLICK_ATTEMPT")
+                            if (needsCycle) noteFavorites("RETRY_SEMANTIC")
+                        }
                         n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     }.also { success ->
                         if (step.selectsTab) noteFavorites(if (success) "CLICK_ACCEPTED" else "CLICK_REJECTED")
@@ -721,7 +757,7 @@ class WorkflowService : AccessibilityService() {
         resolveFavoritesTab = false
         promptWaitAt = null
         visualTab = null; visualPending = false; visualRequestAt = -10000L; visualRetryAttempts = 0
-        visualWaitAttempt = -1; visualWaitSince = 0L
+        visualWaitAttempt = -1; visualWaitSince = 0L; favoritesRetryCycle.reset()
         generation++; handler.removeCallbacks(poll); selected = ""; capture = false; captureObservation = null
         run?.let { if (!it.finished) it.stop(reason) }; message = reason
         run?.let {
