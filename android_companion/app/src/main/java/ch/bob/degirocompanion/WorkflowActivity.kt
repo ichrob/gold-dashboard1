@@ -49,6 +49,9 @@ class WorkflowActivity : Activity() {
     private var attachmentBitmap: android.graphics.Bitmap? = null
     private var attachmentLabels = emptyList<String>()
     private var attachmentBusy = false
+    private var pendingScreenshotSend: Pair<Int, String>? = null
+    private data class ScreenshotTicket(val app: String, val request: String, val at: Long)
+    private var screenshotTicket: ScreenshotTicket? = null
     private var attachmentGeneration = 0
     private lateinit var attachmentPreview: ImageView
     private lateinit var attachmentStatus: TextView
@@ -413,7 +416,7 @@ class WorkflowActivity : Activity() {
             card.addView(TextView(this).apply { text = "Du · ${entry.optString("request",entry.optString("commands"))}"; textSize = 17f; setTextIsSelectable(true) })
             val resultView = TextView(this).apply {
                 text = (if (entry === entries.last()) "Letzter Versuch · " else "Bob · ") + WorkflowResultStore.summary(entry); textSize = 16f; setPadding(0,12,0,8)
-                fun details() = AlertDialog.Builder(this@WorkflowActivity).setTitle("Auftragsergebnis").setMessage(WorkflowResultStore.detail(entry)).setPositiveButton("Schließen",null).show()
+                fun details() = showCopyableWorkflowReport("Auftragsergebnis", WorkflowResultStore.detail(entry))
                 setOnClickListener { details() }
                 setOnLongClickListener { details(); true }
             }
@@ -462,6 +465,7 @@ class WorkflowActivity : Activity() {
             WorkflowService.endDemonstration(); refresh()
             updateRoutineResult()
             if (reviewReturned) resumeReview() else showRecordedDemonstration(false)
+            showScreenshotResultIfReady()
         }
     }
     private fun showRecordedDemonstration(force: Boolean) {
@@ -574,6 +578,7 @@ class WorkflowActivity : Activity() {
     }
     private fun ownerOverride(preserveRoutine: Boolean = false) {
         reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
+        pendingScreenshotSend = null
         if (!preserveRoutine) routineRun = null
         expectedPrompt?.dismiss(); expectedPrompt = null
         aiGeneration++; imageGeneration++; aiBusy = false
@@ -1780,7 +1785,10 @@ class WorkflowActivity : Activity() {
                         .filter { label -> WorkflowComposer.validText(label) }.distinct().take(80)
                     attachmentBusy = false
                     attachmentStatus.text = if (attachmentLabels.isEmpty()) "Keine Beschriftungen erkannt · anderes Bild anhängen oder entfernen"
-                        else "Screenshot gelesen · Bedienung beschreiben und Senden: starten, speichern oder integrieren"
+                        else "Screenshot gelesen · Auftrag schreiben und Senden"
+                    val queued = pendingScreenshotSend
+                    pendingScreenshotSend = null
+                    if (queued?.first == attachmentGeneration && queued.second == goal.text.toString().trim()) sendMessage()
                     return@addOnSuccessListener
                 }
                 output.text = "Screenshot-Text (OCR, ungeprüft):\n${it.text.take(20_000)}"
@@ -1794,7 +1802,7 @@ class WorkflowActivity : Activity() {
             }
         }.addOnFailureListener {
             if (attachment && attachmentToken == attachmentGeneration) {
-                attachmentBusy = false; attachmentStatus.text = "Texterkennung fehlgeschlagen · erneut anhängen oder entfernen"
+                attachmentBusy = false; pendingScreenshotSend = null; attachmentStatus.text = "Texterkennung fehlgeschlagen · erneut anhängen oder entfernen"
             } else if (!attachment && token == imageGeneration) status.text = "Texterkennung fehlgeschlagen"
         }.addOnCompleteListener {
             reader.close()
@@ -1987,6 +1995,7 @@ class WorkflowActivity : Activity() {
             }.setNegativeButton("Schließen", null).show()
     }
     private fun clearAttachment() {
+        pendingScreenshotSend = null
         attachmentGeneration++; attachmentBusy = false; attachmentUri = null; attachmentLabels = emptyList(); attachmentBoxes = emptyMap()
         attachmentPreview.setImageDrawable(null); attachmentPreview.visibility = android.view.View.GONE
         attachmentBitmap = null
@@ -2067,7 +2076,11 @@ class WorkflowActivity : Activity() {
     }
 
     private fun prepareScreenshotInstruction(text: String) {
-        if (attachmentBusy) { status.text = "Screenshot wird noch gelesen. Danach erneut senden."; return }
+        if (attachmentBusy) {
+            pendingScreenshotSend = attachmentGeneration to text
+            status.text = "Screenshot wird gelesen · Auftrag wird danach automatisch vorbereitet"
+            return
+        }
         if (!LocalWorkflow.allowedApp(selectedApp)) { status.text = "Bitte zuerst eine App auswählen"; return }
         WorkflowSymbols.plan(this, selectedApp, text)?.let {
             offerScreenshotPlan(WorkflowAiPolicy.commands(it), selectedApp, text); return
@@ -2107,12 +2120,17 @@ class WorkflowActivity : Activity() {
         if (app != selectedApp || plan == null) { status.text = "Schritt nicht eindeutig oder nicht zulässig"; return }
         val canonical = WorkflowAiPolicy.commands(plan)
         val token = attachmentGeneration
+        if (ScreenshotQuickRun.direct(app, plan) && !WorkflowLanguage.goal(request).contains("speichern",true) &&
+            !WorkflowLanguage.goal(request).contains("integrieren",true) && !WorkflowLanguage.goal(request).contains("einfügen",true)) {
+            startScreenshotRun(canonical, app, request)
+            return
+        }
         fun current() = !isDestroyed && selectedApp == app && attachmentGeneration == token &&
             goal.text.toString().trim() == request
         val dialog = AlertDialog.Builder(this).setTitle("Aus Screenshot gelernt · noch nicht getestet")
             .setMessage(canonical)
             .setPositiveButton("Jetzt ausführen") { _, _ ->
-                if (current()) { commands.setText(canonical); launch(false,false,request,true) }
+                if (current()) startScreenshotRun(canonical, app, request)
             }.setNeutralButton("Neu speichern") { _, _ ->
                 if (current()) {
                     commands.setText(canonical); name.setText(""); clearAttachment(); revisionBase = null
@@ -2126,6 +2144,30 @@ class WorkflowActivity : Activity() {
         }
     }
 
+    private fun startScreenshotRun(canonical: String, app: String, request: String) {
+        commands.setText(canonical)
+        screenshotTicket = ScreenshotTicket(app, request, System.currentTimeMillis())
+        launch(false,false,request,true)
+    }
+    private fun showCopyableWorkflowReport(title: String, body: String) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(body)
+            .setNeutralButton("Bericht kopieren") { _, _ ->
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Bob-Auftragsbericht",body))
+                Toast.makeText(this,"Bericht kopiert",Toast.LENGTH_SHORT).show()
+            }.setPositiveButton("Schließen",null).show()
+    }
+    private fun showScreenshotResultIfReady() {
+        val ticket = screenshotTicket ?: return
+        val result = WorkflowResultStore.latest(this) ?: return
+        if (!ScreenshotQuickRun.matchingResult(ticket.app,ticket.request,ticket.at,
+                result.optString("app"),result.optString("request"),result.optLong("at"))) return
+        screenshotTicket = null
+        val body = WorkflowResultStore.detail(result) + "\n\n" +
+            if (result.optBoolean("success")) "Auftrag am Bildschirm bestätigt." else
+                "Nächster Schritt: " + WorkflowCenterPolicy.suggestion(WorkflowFailure.code(result.optString("reason")))
+        showCopyableWorkflowReport("Screenshot-Auftrag · Ergebnis",body)
+    }
     private fun chooseScreenshotInsertion(app: String, addition: List<WorkflowStep>, token: Int, request: String, namedKey: String? = null) {
         fun current() = !isDestroyed && app == selectedApp && token == attachmentGeneration &&
             goal.text.toString().trim() == request
