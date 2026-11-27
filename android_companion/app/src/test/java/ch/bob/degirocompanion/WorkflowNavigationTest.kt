@@ -117,6 +117,44 @@ class WorkflowNavigationTest {
         assertEquals("VISUAL_ACTION_BLOCK",WorkflowNavigation.marketVisualBlock(duplicate) { region(outside) })
     }
 
+    @Test fun focusedVisualDistinguishesBroadStripFromActualTargetOverlap() {
+        val raw=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten","Order platzieren").map { WorkflowNode(it,"",false,true) })
+        fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
+        val window=box(0,0,800,1600)
+        val boxes=listOf(box(15,1450,150,1550),box(0,100,120,160),box(130,100,240,160),
+            box(0,200,120,260),box(0,280,400,330),box(470,1450,600,1550),
+            box(170,1450,310,1550),box(650,1220,790,1400))
+        fun check(f:WorkflowFrame=raw,b:List<WorkflowNavigation.NavigationBox> = boxes,
+            focused:Set<Int> = emptySet())=WorkflowNavigation.focusedVisualCheck(f,
+                WorkflowNavigation.favoritesFrame(f),window,b,focused)
+        val broad=WorkflowNavigation.visualRetryBlock(raw,WorkflowNavigation.favoritesFrame(raw),2,0) {
+            WorkflowNavigation.navigationRegion(window,boxes[it],false)
+        }
+        assertEquals("VISUAL_ACTION_BLOCK",broad)
+        val proof=check()
+        assertEquals("FOCUSED_VISUAL_READY",proof.code)
+        assertEquals(boxes[6],proof.plan?.target)
+        assertEquals(6,proof.plan?.targetIndex)
+        assertEquals("FOCUSED_VISUAL_TARGET_OVERLAP",check(b=boxes.toMutableList().apply {
+            this[7]=box(200,1400,350,1510)
+        }).code)
+        assertEquals("FOCUSED_VISUAL_GEOMETRY",check(b=boxes.toMutableList().apply {
+            this[6]=box(170,1000,310,1100)
+        }).code)
+        assertEquals("FOCUSED_VISUAL_ANCHORS",check(b=boxes.toMutableList().apply {
+            this[5]=box(470,400,600,500)
+        }).code)
+        assertNull(check(focused=setOf(7)).plan)
+        for (label in listOf("Order bestätigen","Login","Stückzahl","Unbekannte Order-Aktion","Favoriten","Order platzieren")) {
+            val f=raw.copy(nodes=raw.nodes+WorkflowNode(label,"",false,true))
+            assertNull(check(f,boxes+box(400,500,440,540)).plan)
+        }
+        val overlap=raw.copy(nodes=raw.nodes+WorkflowNode("Andere Aktion","",false,true))
+        assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",check(overlap,boxes+box(200,1450,260,1500)).code)
+    }
+
     @Test fun activeRetryRechecksContextAndKeepsVisualVeto() {
         val raw=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
