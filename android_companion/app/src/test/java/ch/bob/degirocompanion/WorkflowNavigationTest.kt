@@ -6,6 +6,16 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun staleFavoritesWindowOnlyDefersAnAuthorizedSameAppSemanticTest() {
+        val market=frame.copy(app=WorkflowAppRoute.DEGIRO)
+        assertTrue(WorkflowNavigation.staleFavoritesWindow(true,true,market,market.app,2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(false,true,market,market.app,2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,false,market,market.app,2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,market,market.app,1))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,market,null,null))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,market,"org.other.app",2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,frame,frame.app,2))
+    }
     @Test fun visualRetryRequiresRepeatedFailureAndUnambiguousPassiveMarket() {
         val market = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
