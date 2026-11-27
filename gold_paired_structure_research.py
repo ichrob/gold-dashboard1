@@ -69,10 +69,10 @@ def study(rows, features):
         at=rows[i]["openTime"]+lab.MINUTE
         aligned=at-at%(15*lab.MINUTE)
         end=i+1-(at-aligned)//lab.MINUTE
-        history=rows[end-600:end]
+        history=rows[end-600:i+1]
         follow=rows[i+1:i+1+HOLD]
         evidence=rows[end-600:i+1+HOLD]
-        if len(history)!=600 or len(follow)!=HOLD or any(
+        if len(history)<600 or len(follow)!=HOLD or any(
                 b["openTime"]-a["openTime"]!=lab.MINUTE for a,b in zip(evidence,evidence[1:])):
             base["skippedGaps"]+=1
             i+=1
