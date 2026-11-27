@@ -365,10 +365,7 @@ def simulation_runtime_brief(paper):
         'evaluator':fields(push.get('evaluator'), ('completed','failed',
                            'queueTimeouts','waiting','inFlight','lastDurationMs')),
         'reportAdmission':fields(admission, ('activeLoads','capacityTimeouts',
-                                  'queueFull','joiningTimeouts','activeReportClass',
-                                  'activeReportAgeSeconds','lastCapacityAt',
-                                  'lastCapacityWaitingClass','lastCapacityActiveClass',
-                                  'lastCapacityActiveAgeSeconds')),
+                                  'queueFull','joiningTimeouts')),
         'qualityCampaign':fields(campaign, ('status','state')),
         'sourceStatus':paper.get('status'),
         'freshMarketInputsVerified':False,
@@ -376,6 +373,13 @@ def simulation_runtime_brief(paper):
         'note':'Durable account checks are not verified signal quality, product '
                'fills, profit or complete historical test coverage.'
     }
+    # Optional attribution must not consume the core heartbeat budget when
+    # older push builds or a fresh process have no observation yet.
+    attribution = fields(admission, ('activeReportClass','activeReportAgeSeconds',
+        'lastCapacityAt','lastCapacityWaitingClass','lastCapacityActiveClass',
+        'lastCapacityActiveAgeSeconds'))
+    projection['reportAdmission'].update({k:v for k,v in attribution.items()
+                                         if v is not None})
     return projection
 
 
@@ -2878,6 +2882,21 @@ def bounded_report(report, max_bytes):
             break
         areas[name] = {'status':'unavailable', 'reason':'omitted-response-size-limit'}
         result['omittedAreas'].append(name)
+
+    # Report attribution is supplemental, never more important than a
+    # degraded paper heartbeat. Under a tight cap omit it explicitly first.
+    heartbeat = areas.get('simulationRuntimeBrief')
+    if size(result) > max_bytes and isinstance(heartbeat, dict):
+        admission = heartbeat.get('reportAdmission')
+        if isinstance(admission, dict):
+            optional_keys = ('activeReportClass','activeReportAgeSeconds',
+                'lastCapacityAt','lastCapacityWaitingClass','lastCapacityActiveClass',
+                'lastCapacityActiveAgeSeconds')
+            if any(key in admission for key in optional_keys):
+                areas['simulationRuntimeBrief'] = dict(heartbeat,
+                    reportAdmission={k:v for k,v in admission.items()
+                                     if k not in optional_keys},
+                    reportAttributionOmitted='response-size-limit')
 
     essential = sorted((name for name in areas if name in core),
                        key=lambda name: size(areas[name]), reverse=True)
