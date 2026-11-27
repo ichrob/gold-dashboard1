@@ -121,6 +121,18 @@ class Runner(unittest.TestCase):
         r=runner.execute('yes x',output_limit=100)
         self.assertEqual(r['status'],'output-limit');self.assertLessEqual(len(r['output'].encode()),100)
         self.assertNotEqual(runner.execute('read secret')['exitCode'],0)
+    def test_launch_failures_are_fixed_codes_without_exception_details(self):
+        for error, code in [
+            (FileNotFoundError('private path'), 'TERMUX_RUNNER_SHELL_MISSING'),
+            (PermissionError('private path'), 'TERMUX_RUNNER_SHELL_DENIED'),
+            (OSError('private path'), 'TERMUX_RUNNER_SHELL_START_FAILED'),
+        ]:
+            with patch.object(runner.subprocess, 'Popen', side_effect=error):
+                self.assertEqual(runner.execute('printf ok'),
+                                 dict(status='launch-failed', output=code, exitCode=-999))
+        with patch.object(runner.Path, 'home', side_effect=RuntimeError('private path')):
+            self.assertEqual(runner.execute('printf ok')['output'], 'TERMUX_RUNNER_WORKDIR_FAILED')
+
     def test_background_pipe_does_not_block_return_forever(self):
         self.assertEqual(runner.execute('sleep 5 & wait',timeout=.05)['status'],'timeout')
 
