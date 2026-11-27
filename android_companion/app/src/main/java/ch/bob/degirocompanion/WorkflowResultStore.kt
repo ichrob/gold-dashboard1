@@ -7,9 +7,10 @@ import org.json.JSONArray
 /** Last result and repeat context stay on the phone; no contents enter diagnostics. */
 internal object WorkflowResultStore {
     private fun prefs(c: Context) = c.getSharedPreferences("workflow_result_v1", Context.MODE_PRIVATE)
-    @Synchronized fun record(c: Context, run: WorkflowRun, reason: String, request: String = "", retryPlan: List<WorkflowStep>? = null, favoritesReport: String = "") {
+    @Synchronized fun record(c: Context, run: WorkflowRun, reason: String, request: String = "", retryPlan: List<WorkflowStep>? = null, favoritesReport: String = "", reportId: String? = null, notifyOwner: Boolean = false) {
+        val id = reportId?.takeIf(WorkflowReportNotice::validId) ?: WorkflowReportNotice.newId()
         val verified = WorkflowAiPolicy.verified(run)
-        val json = JSONObject().put("app", run.app).put("confirmed",run.index).put("total",run.steps.size)
+        val json = JSONObject().put("reportId",id).put("app", run.app).put("confirmed",run.index).put("total",run.steps.size)
             .put("commands", WorkflowAiPolicy.commands(run.steps)).put("success",verified).put("reason",reason.take(500))
             .put("version", c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("at",System.currentTimeMillis()).put("request",request.ifBlank { WorkflowAiPolicy.commands(run.steps) }.take(5000))
@@ -33,7 +34,7 @@ internal object WorkflowResultStore {
                 .put("failed",v.failed).put("interrupted",v.interrupted)) }
             edit.putString("learning",JSONObject().put("version",version).put("counts",counts).toString())
         }
-        edit.commit()
+        if (edit.commit() && notifyOwner) WorkflowReportNotice.publish(c,id)
     }
     private fun learningCounters(c: Context, version: Int): Map<WorkflowLearning.Kind, WorkflowLearning.Counts> {
         val saved = read(c,"learning") ?: return emptyMap()
@@ -63,6 +64,12 @@ internal object WorkflowResultStore {
     private fun read(c: Context, key: String): JSONObject? { return runCatching { JSONObject(prefs(c).getString(key,null) ?: return null) }.getOrNull() }
     /** Do not silently fall back to an older success when the most recent run failed. */
     fun latest(c: Context): JSONObject? = read(c, "last")
+    fun byReportId(c: Context, id: String): JSONObject? {
+        if (!WorkflowReportNotice.validId(id)) return null
+        return (listOfNotNull(latest(c)) + history(c, "")).firstOrNull {
+            WorkflowReportNotice.matches(id,it.optString("reportId"))
+        }
+    }
     fun previous(c: Context, app: String): List<WorkflowStep>? {
         val result = read(c,"verified") ?: return null
         return if (result.optString("app") == app && result.optBoolean("success")) LocalWorkflow.parse(result.optString("commands"), WorkflowOwnerSettings.load(c).maxSteps) else null
