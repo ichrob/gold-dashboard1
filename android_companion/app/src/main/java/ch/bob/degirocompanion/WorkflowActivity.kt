@@ -62,6 +62,9 @@ class WorkflowActivity : Activity() {
     private val saved by lazy { getSharedPreferences("local_workflows_v1", MODE_PRIVATE) }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val ticketAt = state?.getLong("screenshotTicketAt") ?: 0L
+        if (ticketAt > 0) screenshotTicket = ScreenshotTicket(state?.getString("screenshotTicketApp").orEmpty(),
+            state?.getString("screenshotTicketRequest").orEmpty(),ticketAt)
         runCatching { WorkflowReminders.ensureScheduled(this) }
         fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
         fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -466,6 +469,9 @@ class WorkflowActivity : Activity() {
             updateRoutineResult()
             if (reviewReturned) resumeReview() else showRecordedDemonstration(false)
             showScreenshotResultIfReady()
+            for (delay in listOf(500L,1500L,3000L)) history.postDelayed({
+                if (!isDestroyed && hasWindowFocus()) showScreenshotResultIfReady()
+            },delay)
         }
     }
     private fun showRecordedDemonstration(force: Boolean) {
@@ -579,6 +585,7 @@ class WorkflowActivity : Activity() {
     private fun ownerOverride(preserveRoutine: Boolean = false) {
         reviewTicket = null; reviewReturned = false; reviewAutoVersion = null
         pendingScreenshotSend = null
+        screenshotTicket = null
         if (!preserveRoutine) routineRun = null
         expectedPrompt?.dismiss(); expectedPrompt = null
         aiGeneration++; imageGeneration++; aiBusy = false
@@ -2146,8 +2153,10 @@ class WorkflowActivity : Activity() {
 
     private fun startScreenshotRun(canonical: String, app: String, request: String) {
         commands.setText(canonical)
-        screenshotTicket = ScreenshotTicket(app, request, System.currentTimeMillis())
+        val started = System.currentTimeMillis()
         launch(false,false,request,true)
+        screenshotTicket = ScreenshotTicket(app, request, started)
+        showScreenshotResultIfReady()
     }
     private fun showCopyableWorkflowReport(title: String, body: String) {
         AlertDialog.Builder(this).setTitle(title).setMessage(body)
@@ -2219,6 +2228,7 @@ class WorkflowActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) {
+        screenshotTicket?.let { out.putString("screenshotTicketApp",it.app); out.putString("screenshotTicketRequest",it.request); out.putLong("screenshotTicketAt",it.at) }
         out.putString("draftGoal", goal.text.toString())
         out.putString("draftCommands", commands.text.toString())
         revisionBase?.let { out.putString("draftRevision", WorkflowAiPolicy.commands(it)) }
@@ -2307,6 +2317,6 @@ class WorkflowActivity : Activity() {
         }.start()
     }
     private fun cancelFiles() { fileCancellation?.cancel(); runCatching { fileStream?.close() }; fileStream = null }
-    override fun onStop() { aiGeneration++; super.onStop() }
+    override fun onStop() { pendingScreenshotSend = null; aiGeneration++; super.onStop() }
     override fun onDestroy() { expectedPrompt?.dismiss(); expectedPrompt = null; WorkflowLoginHandoff.clear(); aiGeneration++; imageGeneration++; attachmentGeneration++; cancelFiles(); attachmentPreview.setImageDrawable(null); attachmentBitmap = null; super.onDestroy() }
 }
