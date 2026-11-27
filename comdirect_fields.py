@@ -187,6 +187,38 @@ def source_decisions(result, report, isin, now):
     report['unresolvedConflicts'] = [k for k, v in decisions.items() if v['state'] == 'unresolved']
 
 
+def same_verified_future(result, meta, observations, isin):
+    """Recognize two spellings of the exact issuer-verified Gold contract.
+
+    Never equate spot and futures or different expiry months. This only
+    reconciles field observations; it grants no executable quote.
+    """
+    identity = meta.get('futureContractIdentity') or {}
+    observed = observations.get('underlying') or {}
+    if (result.get('isin') != isin or result.get('productVerified') is not True
+            or meta.get('underlyingType') != 'FUTURE'
+            or meta.get('issuerExchangeCode') != 'CBDE'
+            or meta.get('currency') != 'EUR'
+            or identity.get('identityKind') != 'issuer-reported'
+            or identity.get('isin') != 'XC0009656924'
+            or identity.get('name') != meta.get('underlying')
+            or identity.get('ric') != meta.get('contract')
+            or observations.get('issuer', {}).get('value') != 'Société Générale'
+            or observed.get('conditionVerified') is not True):
+        return False
+    ric = identity.get('ric')
+    match = re.fullmatch(r'GC([FGHJKMNQUVXZ])(\d{2})', ric) if isinstance(ric, str) else None
+    if not match:
+        return False
+    month, year = match.groups()
+    if identity.get('nmp') != 'C_CMX_GOLD_F_' + month + year:
+        return False
+    index = 'FGHJKMNQUVXZ'.index(month)
+    name = 'Gold Future ' + ('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec')[index] + ' 20' + year
+    portal = 'Gold Future %02d/20%s (COMEX) USD' % (index+1, year)
+    return identity.get('name') == name and observed.get('value') == portal
+
+
 def apply(result, isin, now=None):
     now = now or datetime.now(timezone.utc)
     from product_quotes import valid_isin
@@ -212,11 +244,12 @@ def apply(result, isin, now=None):
         out.update(found=False, eligible=False, fresh=False)
         return out
     observations = fields['observations']
+    future_alias = same_verified_future(result, meta, observations, isin)
     # Explicit primary identity contradictions prohibit all replacement.
     for key in ('direction', 'currency', 'underlying'):
         existing = meta.get(key) or result.get(key) or (result.get('conditions', {}).get(key) or {}).get('value')
         observed = observations.get(key, {}).get('value')
-        if existing and observed and existing != observed:
+        if existing and observed and existing != observed and not (key == 'underlying' and future_alias):
             report['conflicts'].append(key)
     if report['conflicts']:
         report['state'] = 'conflict'
@@ -224,6 +257,9 @@ def apply(result, isin, now=None):
         return out
     out.setdefault('conditions', {})
     for key, item in observations.items():
+        if key == 'underlying' and future_alias:
+            # Preserve the original issuer identity and both raw spellings.
+            continue
         existing = (out['conditions'].get(key) or {}).get('value')
         primary_value = meta.get(key)
         if primary_value is None and key == 'strike':
