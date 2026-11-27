@@ -3876,7 +3876,7 @@ function dmiPartialHourModel(bars,now){
   });
   if(!scenarios.every(x=>['adx','plusDI','minusDI'].every(k=>Number.isFinite(x[k]))))continue;
   return {available:true,version,modelOnly:true,tradeApproved:false,source:sample[0].source,
-   derivedFrom:tf,originalHours:sample.length-estimated.length,estimatedHours:estimated.length,
+   derivedFrom:tf,exactDerivedHours:sample.length-estimated.length,estimatedHours:estimated.length,
    missingChildSlots:estimated.reduce((sum,x)=>sum+x.missing,0),
    firstHourAt:sample[0].openTime,lastHourAt:sample.at(-1).openTime,
    lastOriginalChildAt:sample.at(-1).openTime+hour-step,calculatedAt:now,
@@ -3916,7 +3916,9 @@ function dmiContext(bundle,now=Date.now()){
 }
 function dmiSummary(state){
  const f=n=>Number.isFinite(n)?n.toFixed(1):'—';
- return 'DMI-VERGLEICH · '+state.reason+'\n'+Object.entries(state.frames).map(([tf,x])=>tf+': '+(x.available?x.direction+' · +DI '+f(x.plusDI)+' / −DI '+f(x.minusDI)+' · ADX '+f(x.adx)+' · Abstand '+f(Math.abs(x.gap))+' · '+(x.dominanceChange>0?'zunehmend':x.dominanceChange<0?'abnehmend':'unverändert'):'Daten fehlen')).join('\n')+'\n'+state.note;
+ const m=state.partialHourModel;
+ const model=m?.available?'\nMODELL/SCHÄTZUNG · '+m.estimatedHours+' geschätzte Stunden / '+m.exactDerivedHours+' exakt abgeleitete Stunden · '+m.derivedFrom+' · ADX-Szenarien '+m.scenarios.map(s=>f(s.adx)).join(' / ')+' · keine Handelsfreigabe':!state.frames['1h']?.available?'\nMODELL/SCHÄTZUNG · keine ausreichend belegte partielle Stundenreihe':'';
+ return 'DMI-VERGLEICH · '+state.reason+'\n'+Object.entries(state.frames).map(([tf,x])=>tf+': '+(x.available?x.direction+' · +DI '+f(x.plusDI)+' / −DI '+f(x.minusDI)+' · ADX '+f(x.adx)+' · Abstand '+f(Math.abs(x.gap))+' · '+(x.dominanceChange>0?'zunehmend':x.dominanceChange<0?'abnehmend':'unverändert'):'Daten fehlen')).join('\n') +model+'\n'+state.note;
 }
 function confirmedMarketStructure(bars){
  const highs=[],lows=[];
