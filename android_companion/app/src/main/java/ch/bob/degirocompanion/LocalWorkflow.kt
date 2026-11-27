@@ -112,9 +112,15 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     var finished = false; private set
     val countsFavorites = app == WorkflowAppRoute.DEGIRO && steps.any { it.selectsTab && WorkflowNavigation.isTab(it.target) }
     var favoritesClickAttempts = 0; private set
+    var clickAttempts = 0; private set
+    var clicksAccepted = 0; private set
+    var clicksRejected = 0; private set
     fun dispatchClick(step: WorkflowStep, click: () -> Boolean): Boolean {
+        clickAttempts++
         if (countsFavorites && step.selectsTab && WorkflowNavigation.isTab(step.target)) favoritesClickAttempts++
-        return click()
+        val accepted = click()
+        if (accepted) clicksAccepted++ else clicksRejected++
+        return accepted
     }
     // The device service can briefly defer a repeat while its independent visual
     // target is being verified. Destination checks and overall timeout still run.
