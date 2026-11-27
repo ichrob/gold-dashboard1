@@ -135,7 +135,7 @@ internal object WorkflowNavigation {
         focused:Set<Int>,structure:List<NodeStructure>):Boolean {
         if (structure.size!=raw.nodes.size || index in focused) return false
         val node=raw.nodes[index]
-        return structure[index].layoutOnly && node.label.isBlank() &&
+        return structure[index].layoutOnly && structure[index].clickAction!=true && node.label.isBlank() &&
             !node.editable && !node.password && !node.selected &&
             ((ancestorOf(index,target,structure) && boxes[index].contains(boxes[target])) ||
              (ancestorOf(target,index,structure) && boxes[target].contains(boxes[index])))
@@ -248,7 +248,8 @@ internal object WorkflowNavigation {
         }
         for ((index,node) in raw.nodes.withIndex()) {
             if (index==i) continue
-            if (!(node.editable || node.password || node.clickable || LocalWorkflow.privateCaptureLabel(node.label))) continue
+            if (!(node.editable || node.password || node.clickable ||
+                structure.getOrNull(index)?.clickAction==true || LocalWorkflow.privateCaptureLabel(node.label))) continue
             val box=boxes[index]
             if (!window.contains(box)) {
                 // Android can report a clipped scroll item beyond the visible

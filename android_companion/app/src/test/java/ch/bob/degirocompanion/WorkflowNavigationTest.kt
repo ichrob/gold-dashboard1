@@ -242,6 +242,13 @@ class WorkflowNavigationTest {
             "FOCUSED_BLOCK_KIND_WEB","FOCUSED_BLOCK_HAS_CLICK","FOCUSED_BLOCK_NO_CLICK",
             "FOCUSED_BLOCK_PARENT_UNKNOWN","FOCUSED_BLOCK_UNNAMED",
             "FOCUSED_BLOCK_COVERS_TARGET","FOCUSED_BLOCK_PARTIAL_TARGET")))
+        // An explicit click capability is competing even if Android's
+        // separate clickable flag is missing or contradictory.
+        val contradictory=check(f=raw.copy(nodes=raw.nodes.mapIndexed { i,n ->
+            if(i==9)n.copy(clickable=false) else n
+        }),links=structure.mapIndexed { i,n -> if(i==9)n.copy(clickAction=true) else n })
+        assertNull(contradictory.plan)
+        assertTrue("FOCUSED_BLOCK_HAS_CLICK" in contradictory.evidence)
     }
 
     @Test fun isolatedTapMethodsAreDistinctAndRemainInProvenTarget() {
