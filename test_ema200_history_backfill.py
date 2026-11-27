@@ -67,6 +67,22 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         complete = [dict(row, source='native') for row in dated]
         self.assertIs(server.prefer_native_history(complete, dated, 240), complete)
 
+    def test_dmi_alternative_reuses_bounded_cache_without_network_or_mutation(self):
+        native = [dict(b, source='biquote · XAU/USD Broker/MT5') for b in candle_series(100)]
+        alternate = [dict(b, source='XAUS · datierte XAU/USD-Historie') for b in candle_series(100)]
+        server._ema_backfill_series['1h'] = alternate
+        with patch.object(server, 'fetch_json', side_effect=AssertionError('No additional request')) as fetch:
+            self.assertEqual(server.dmi_hourly_alternative(native), [])
+            gap = native[:-18] + native[-17:]
+            result = server.dmi_hourly_alternative(gap)
+            self.assertEqual(len(result), 64)
+            self.assertEqual(result[-1]['openTime'], alternate[-1]['openTime'])
+            result[-1]['close'] = 1
+            self.assertNotEqual(alternate[-1]['close'], 1)
+            server._ema_backfill_series['1h'] = alternate[:-2]
+            self.assertEqual(server.dmi_hourly_alternative(gap), [])
+            fetch.assert_not_called()
+
     def test_hourly_ema_recovery_from_actual_half_hours(self):
         native = candle_series(168)
         half_hours = candle_series(450, step=HOUR_MS // 2)

@@ -79,3 +79,35 @@ const weekendRows=[...Array.from({length:17},(_,i)=>({...friday,openTime:friday.
 assert(ctx.dmiContext({history:{bars_by_tf:{'1h':weekendRows}}},weekendRows.at(-1).openTime+3600000).frames['1h'].available);
 weekendRows.splice(-3,1);
 assert(!ctx.dmiContext({history:{bars_by_tf:{'1h':weekendRows}}},weekendRows.at(-1).openTime+3600000).frames['1h'].available);
+
+ // Exact hourly shadow recovery from complete smaller candles, never mixed or partial.
+const hourlyGap=JSON.parse(JSON.stringify(recentGap));
+hourlyGap.history.bars_by_tf['30m']=rows(1800000);
+const recoveredHour=ctx.dmiContext(hourlyGap,now).frames['1h'];
+assert(recoveredHour.available);
+assert.equal(recoveredHour.inputKind,'derived-complete-ohlc');
+assert.equal(recoveredHour.derivedFrom,'30m');
+assert.equal(recoveredHour.nativeConfirmedClosedBars,19);
+assert.equal(recoveredHour.barAt,Math.floor(now/3600000)*3600000-3600000);
+const aggregated=ctx.dmiExactHourly(rows(1800000),1800000,now);
+const first=rows(1800000).filter(x=>x.openTime>=aggregated[0].openTime&&x.openTime<aggregated[0].openTime+3600000);
+assert.equal(aggregated[0].open,first[0].open);
+assert.equal(aggregated[0].close,first.at(-1).close);
+assert.equal(aggregated[0].high,Math.max(...first.map(x=>x.high)));
+assert.equal(aggregated[0].low,Math.min(...first.map(x=>x.low)));
+for(const mutate of [
+ a=>a.splice(-10,1), a=>a.push({...a.at(-10)}),
+ a=>a[a.length-10].providerIsOpen=true,
+ a=>a[a.length-10].estimated=true,
+ a=>a[a.length-10].instrument='GC=F',
+ a=>a[a.length-10].source='XAUS · datierte XAU/USD-Historie'
+]){
+ const partial=JSON.parse(JSON.stringify(hourlyGap));mutate(partial.history.bars_by_tf['30m']);
+ assert.equal(ctx.dmiContext(partial,now).frames['1h'].available,false);
+}
+const alternative=JSON.parse(JSON.stringify(recentGap));
+alternative.history.dmi_hourly_alternative=rows(3600000).map(x=>({...x,source:'XAUS · datierte XAU/USD-Historie'}));
+assert.equal(ctx.dmiContext(alternative,now).frames['1h'].inputKind,'alternate-original-series');
+assert.equal(ctx.dmiContext(alternative,now).frames['1h'].inputSource,'XAUS · datierte XAU/USD-Historie');
+alternative.history.dmi_hourly_alternative=alternative.history.dmi_hourly_alternative.slice(0,-2);
+assert.equal(ctx.dmiContext(alternative,now).frames['1h'].available,false);
