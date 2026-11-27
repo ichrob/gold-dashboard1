@@ -155,6 +155,39 @@ class WorkflowNavigationTest {
         assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",check(overlap,boxes+box(200,1450,260,1500)).code)
     }
 
+    @Test fun neighborAnchorRequiresProvenParentageForDifferentCaptionBounds() {
+        val base=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten","Order platzieren").map { WorkflowNode(it,"",false,true) })
+        fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
+        val window=box(0,0,800,1600)
+        val raw=base.copy(nodes=base.nodes+WorkflowNode("Portfolio","caption",false,false))
+        val boxes=listOf(box(15,1450,150,1550),box(0,100,120,160),box(130,100,240,160),
+            box(0,200,120,260),box(0,280,400,330),box(470,1450,600,1550),
+            box(170,1450,310,1550),box(650,1220,790,1400),box(485,1510,585,1540))
+        val links=raw.nodes.indices.map { WorkflowNavigation.NodeStructure(if(it==8) 5 else -1,false) }
+        fun check(f:WorkflowFrame=raw,b:List<WorkflowNavigation.NavigationBox> = boxes,
+            structure:List<WorkflowNavigation.NodeStructure> = links) =
+            WorkflowNavigation.focusedVisualCheck(f,WorkflowNavigation.favoritesFrame(f),window,b,emptySet(),structure)
+        val nested=check()
+        assertEquals(boxes[5],nested.plan?.portfolio)
+        assertTrue("FOCUSED_ANCHOR_NESTED" in nested.evidence)
+        val unknown=check(structure=emptyList())
+        assertNull(unknown.plan)
+        assertTrue("FOCUSED_ANCHOR_RIGHT_AMBIGUOUS" in unknown.evidence)
+        assertNull(check(f=raw.copy(nodes=raw.nodes.mapIndexed { i,n -> if(i==8)n.copy(clickable=true) else n })).plan)
+        val separate=check(b=boxes.toMutableList().apply { this[8]=box(620,1450,690,1540) })
+        assertNull(separate.plan)
+        assertTrue("FOCUSED_ANCHOR_RIGHT_AMBIGUOUS" in separate.evidence)
+        val missing=check(b=boxes.toMutableList().apply { this[5]=box(470,400,600,500);this[8]=box(480,450,590,480) })
+        assertNull(missing.plan)
+        assertTrue("FOCUSED_ANCHOR_RIGHT_MISSING" in missing.evidence)
+        val leftMissing=check(b=boxes.toMutableList().apply { this[0]=box(15,400,150,500) })
+        assertNull(leftMissing.plan)
+        assertTrue("FOCUSED_ANCHOR_LEFT_MISSING" in leftMissing.evidence)
+        assertNull(check(b=boxes.toMutableList().apply { this[7]=box(200,1400,350,1510) }).plan)
+    }
+
     @Test fun structuralContainersAndAdjacentTabsDoNotBecomeCompetingActions() {
         val base=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
