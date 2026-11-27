@@ -76,7 +76,8 @@ class Boundary(unittest.TestCase):
             'FOCUSED_VISUAL_READY': 3, 'FOCUSED_VISUAL_TEXT': 1, 'FOCUSED_VISUAL_CLICK': 1,
             'FAVORITES_TAP_LABEL': 1, 'FAVORITES_TAP_CENTER': 1, 'FAVORITES_TAP_UPPER_INTERIOR': 1,
             'FOCUSED_METHOD_READY': 3, 'FOCUSED_METHOD_EXHAUSTED': 1,
-            'FAVORITES_PREVIOUS_UNCONFIRMED': 2, 'FAVORITES_CONFIRMED_UPPER_INTERIOR': 1})
+            'FAVORITES_PREVIOUS_UNCONFIRMED': 2, 'FAVORITES_CONFIRMED_UPPER_INTERIOR': 1,
+            'FOCUSED_BLOCK_ANCESTOR': 1, 'FOCUSED_LAYOUT_ALLOWED': 1, 'FOCUSED_ADJACENT_ALLOWED': 1})
         self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
         for counts in ({'VISUAL_PRIVATE_TEXT': 1}, {'VISUAL_READY': 65536},
                        {'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):

@@ -112,8 +112,32 @@ internal object WorkflowNavigation {
     // The exact launcher and the actual Favorites button must be disjoint.
     // All other competing clickables and sensitive elements stay outside the crop.
     data class FocusedPlan(val window:Int,val targetIndex:Int,val target:NavigationBox,
-        val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox)
-    data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT")
+        val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox,
+        val layoutProof:List<Pair<Int,NavigationBox>> = emptyList())
+    data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT",
+        val evidence:Set<String> = emptySet())
+    /** Actual Android parent links and capabilities; missing evidence never
+     * identifies a layout as harmless. No class or node label is exported. */
+    data class NodeStructure(val parent:Int,val layoutOnly:Boolean)
+    private fun ancestorOf(ancestor:Int,child:Int,structure:List<NodeStructure>):Boolean {
+        var cursor=child
+        val seen=mutableSetOf<Int>()
+        while (cursor in structure.indices && seen.add(cursor)) {
+            val parent=structure[cursor].parent
+            if (parent==ancestor) return true
+            cursor=parent
+        }
+        return false
+    }
+    private fun passiveLayout(index:Int,target:Int,raw:WorkflowFrame,boxes:List<NavigationBox>,
+        focused:Set<Int>,structure:List<NodeStructure>):Boolean {
+        if (structure.size!=raw.nodes.size || index in focused) return false
+        val node=raw.nodes[index]
+        return structure[index].layoutOnly && node.label.isBlank() &&
+            !node.editable && !node.password && !node.selected &&
+            ((ancestorOf(index,target,structure) && boxes[index].contains(boxes[target])) ||
+             (ancestorOf(target,index,structure) && boxes[target].contains(boxes[index])))
+    }
     enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR }
     data class TapPoint(val method:TapMethod,val x:Int,val y:Int)
     /** New OCR proof per attempt. Candidate points stay entirely inside the
@@ -141,8 +165,11 @@ internal object WorkflowNavigation {
         return points
     }
     fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,window:NavigationBox,
-        boxes:List<NavigationBox>,focused:Set<Int>):FocusedCheck {
-        fun fail(code:String)=FocusedCheck(code=code)
+        boxes:List<NavigationBox>,focused:Set<Int>,
+        structure:List<NodeStructure> = emptyList()):FocusedCheck {
+        val evidence=linkedSetOf<String>()
+        val layoutProof=mutableListOf<Pair<Int,NavigationBox>>()
+        fun fail(code:String)=FocusedCheck(code=code,evidence=evidence.toSet())
         if (!window.valid || boxes.size!=raw.nodes.size || raw.nodes.size!=resolved.nodes.size)
             return fail("FOCUSED_VISUAL_GEOMETRY")
         fun region(i:Int)=navigationRegion(window,boxes[i],i in focused)
@@ -165,13 +192,6 @@ internal object WorkflowNavigation {
         if (captions.isEmpty() || captions.any { !target.contains(boxes[it]) ||
             raw.nodes[it].editable || raw.nodes[it].password })
             return fail("FOCUSED_VISUAL_GEOMETRY")
-        for ((index,node) in raw.nodes.withIndex()) {
-            if (index==i) continue
-            if (node.editable || node.password || node.clickable || LocalWorkflow.privateCaptureLabel(node.label)) {
-                if (!window.contains(boxes[index]) || boxes[index].intersects(margin))
-                    return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
-            }
-        }
         fun anchor(labels:Set<String>,left:Boolean):NavigationBox? = raw.nodes.indices
             .filter { n ->
                 val box=boxes[n]
@@ -183,7 +203,41 @@ internal object WorkflowNavigation {
             }.map { boxes[it] }.distinct().singleOrNull()
         val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
-        return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio),"FOCUSED_VISUAL_READY")
+        for ((index,node) in raw.nodes.withIndex()) {
+            if (index==i) continue
+            if (!(node.editable || node.password || node.clickable || LocalWorkflow.privateCaptureLabel(node.label))) continue
+            val box=boxes[index]
+            if (!window.contains(box)) {
+                evidence.add("FOCUSED_BLOCK_UNKNOWN_BOUNDS")
+                return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
+            }
+            if (!box.intersects(margin)) continue
+            // A verified adjacent navigation tab can touch the target edge.
+            // Its pixels must remain outside the OCR crop and all tap points.
+            val label=LocalWorkflow.normalize(node.label)
+            if (!box.intersects(target) && !node.editable && !node.password && index !in focused &&
+                ((box==markets && label in setOf("märkte","markte","markets")) ||
+                 (box==portfolio && label=="portfolio"))) {
+                evidence.add("FOCUSED_ADJACENT_ALLOWED")
+                continue
+            }
+            if (passiveLayout(index,i,raw,boxes,focused,structure)) {
+                evidence.add("FOCUSED_LAYOUT_ALLOWED")
+                layoutProof.add(index to box)
+                continue
+            }
+            if (!box.intersects(target)) evidence.add("FOCUSED_BLOCK_MARGIN")
+            else evidence.add(when {
+                ancestorOf(index,i,structure) -> "FOCUSED_BLOCK_ANCESTOR"
+                ancestorOf(i,index,structure) -> "FOCUSED_BLOCK_DESCENDANT"
+                else -> "FOCUSED_BLOCK_OTHER"
+            })
+            if (node.editable || node.password || LocalWorkflow.privateCaptureLabel(node.label))
+                evidence.add("FOCUSED_BLOCK_SENSITIVE")
+            return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
+        }
+        return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio,layoutProof),
+            "FOCUSED_VISUAL_READY",evidence.toSet())
     }
 
     // An accepted accessibility click is not proof of a destination change. Only the
