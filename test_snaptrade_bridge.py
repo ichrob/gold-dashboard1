@@ -96,6 +96,32 @@ class BridgeTests(unittest.TestCase):
         snap['accounts'][0]['positionsSourceAt'] = None
         self.assertFalse(b.status()['fresh'])
 
+    def test_issuer_valuation_requires_current_matching_holdings(self):
+        from datetime import timedelta
+        data = fixtures()
+        row = data['/accounts/' + A + '/positions/all']['results'][0]
+        row.update(instrument={'kind':'stock','symbol':'DE000FG309G0'}, units='2',
+                   currency='EUR',price='12',cost_basis='4')
+        snap = b.read_snapshot(CONFIG, lambda path, _: data[path])
+        account = snap['accounts'][0]
+        p = account['positions'][0]
+        at = datetime.now(timezone.utc).isoformat()
+        p['issuerObservation'] = dict(isin=p['isin'],currency='EUR',identityVerified=True,
+                                     bid='5',ask='6',bidAt=at,askAt=at)
+        b._STATE.update(code='READ_OK',snapshot=snap)
+        def observed():
+            return b.status()['snapshot']['accounts'][0]['positions'][0]
+        self.assertEqual(observed()['observedPositionValue'],'10')
+        self.assertEqual(observed()['observedUnrealizedPnl'],'2')
+        self.assertEqual(observed()['valuationComparison']['state'],'OUTSIDE_OBSERVED_SPREAD')
+        account['positionsSourceAt'] = (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+        self.assertIsNone(observed()['observedPositionValue'])
+        self.assertIsNone(observed()['observedUnrealizedPnl'])
+        account['positionsSourceAt'] = at
+        p['issuerObservation']['currency'] = 'CHF'
+        self.assertIsNone(observed()['observedPositionValue'])
+        self.assertEqual(observed()['valuationComparison']['state'],'NO_CURRENT_MATCH')
+
     def test_disabled_connections_never_read_cached_holdings_as_live(self):
         data = fixtures(); data['/authorizations'][0]['disabled'] = True
         calls = []
