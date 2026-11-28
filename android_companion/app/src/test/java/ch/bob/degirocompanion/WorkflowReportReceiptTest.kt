@@ -32,6 +32,13 @@ class WorkflowReportReceiptTest {
         assertFalse(report.copy(outcome=WorkflowReportReceipt.Outcome.VERIFIED).valid())
         assertFalse(report.copy(failure=WorkflowReportReceipt.Failure.NONE).valid())
         assertFalse(report.copy(version=0).valid())
+        assertFalse(report.copy(version=2100000001).valid())
+        assertFalse(report.copy(finishedAtMs=1L).valid())
+        val verified = report.copy(outcome=WorkflowReportReceipt.Outcome.VERIFIED,
+            failure=WorkflowReportReceipt.Failure.NONE)
+        assertFalse(verified.valid())
+        assertFalse(verified.copy(measurement=missing.copy(total=2,confirmed=1)).valid())
+        assertTrue(verified.copy(measurement=missing.copy(total=2,confirmed=2)).valid())
     }
     @Test fun unknownErrorTextIsNeverExported() {
         assertEquals(WorkflowReportReceipt.Failure.OTHER,WorkflowReportReceipt.failure("private arbitrary text"))

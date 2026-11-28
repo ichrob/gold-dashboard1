@@ -31,9 +31,11 @@ internal object WorkflowReportReceipt {
         val reportId: String, val version: Int, val finishedAtMs: Long,
         val outcome: Outcome, val failure: Failure, val measurement: Measurement
     ) {
-        fun valid(): Boolean = idPattern.matches(reportId) && version > 0 &&
-            finishedAtMs > 0 && measurement.valid() &&
-            ((outcome == Outcome.VERIFIED) == (failure == Failure.NONE))
+        fun valid(): Boolean = idPattern.matches(reportId) && version in 1..2100000000 &&
+            finishedAtMs >= 1577836800000L && measurement.valid() &&
+            ((outcome == Outcome.VERIFIED) == (failure == Failure.NONE)) &&
+            (outcome != Outcome.VERIFIED || (measurement.total != null &&
+                measurement.total > 0 && measurement.confirmed == measurement.total))
 
         // No reflective serialization of the underlying local report.
         fun fields(): Map<String, Any?> {

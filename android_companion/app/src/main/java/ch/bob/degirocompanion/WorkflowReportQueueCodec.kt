@@ -9,8 +9,11 @@ internal object WorkflowReportQueueCodec {
         value.fields().forEach { (key, field) -> put(key, field ?: JSONObject.NULL) }
     }
     private fun decodeReport(value: JSONObject): WorkflowReportReceipt.Envelope {
-        require(value.getInt("schemaVersion") == 1)
-        fun count(key: String): Int? = if (value.isNull(key)) null else value.getInt(key)
+        require(value.keys().asSequence().toSet() == setOf("schemaVersion","reportId","appVersionCode",
+            "finishedAtMs","outcome","failureCode","clickAttempts","clicksAccepted","clicksRejected","confirmed","total"))
+        require(value.get("schemaVersion") == 1)
+        fun count(key: String): Int? = if (value.get(key) == JSONObject.NULL) null else
+            (value.get(key) as? Int ?: error("Invalid technical count"))
         return WorkflowReportReceipt.Envelope(
             value.getString("reportId"), value.getInt("appVersionCode"), value.getLong("finishedAtMs"),
             WorkflowReportReceipt.Outcome.valueOf(value.getString("outcome")),
