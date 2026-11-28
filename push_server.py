@@ -1094,6 +1094,10 @@ class Handler(BaseHTTPRequestHandler):
                     preview = request_preview()
                     if preview.get('status') not in ('disabled', 'unconfigured'):
                         result = dict(result, metricPayloadPreview=preview)
+                    from cumulative_report_runtime_preview import request_preview as cumulative_preview
+                    summary = cumulative_preview()
+                    if summary.get('status') not in ('disabled', 'unconfigured'):
+                        result = dict(result, cumulativeReportPreview=summary)
                 send_json(self,200,result);return
             if path == "/research-status":
                 supplied = self.headers.get("X-Bob-Push-Token", "")
