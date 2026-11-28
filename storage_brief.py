@@ -232,6 +232,25 @@ def _metric_payload_preview(value):
     return out
 
 
+def _cumulative_report_preview(value):
+    if type(value) is not dict:
+        return None
+    state = _choice(value.get("status"), frozenset((
+        "sampled","empty","unavailable","busy","deferred-workload",
+        "deferred-memory","disabled","unconfigured")))
+    out = {"status":state,"readOnly":True,"deletionAuthorized":False,
+           "physicalBytesFreed":None,
+           "observedAtMs":_number(value.get("observedAtMs"),integer=True),
+           "scope":"serialized-entry-estimate-not-physical-savings"}
+    if state in ("sampled","empty"):
+        for key in ("sourceRows","sourceCanonicalReportBytes","sourcePostgresColumnBytes",
+                    "normalizedWithoutSharingBytes","normalizedSharedEntryBytes",
+                    "duplicateEntryReferences"):
+            out[key] = _number(value.get(key),integer=True,
+                               maximum=7 if key=="sourceRows" else 10**8)
+    return out
+
+
 def project(storage):
     """Return only fixed safe fields; no raw receipt, IDs, prices or secrets."""
     missing = {"status": "not-observed", "readOnly": True,
@@ -252,6 +271,9 @@ def project(storage):
     metric_preview = _metric_payload_preview(storage.get("metricPayloadPreview"))
     if metric_preview is not None:
         result["metricPayloadPreview"] = metric_preview
+    cumulative_preview = _cumulative_report_preview(storage.get("cumulativeReportPreview"))
+    if cumulative_preview is not None:
+        result["cumulativeReportPreview"] = cumulative_preview
     if type(storage.get("databaseDiagnostics")) is dict:
         from database_diagnostics import project as database_diagnostics
         result["databaseDiagnostics"] = database_diagnostics(storage["databaseDiagnostics"])
