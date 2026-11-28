@@ -5,7 +5,9 @@ persist raw bodies or read another inbox. HTTP requests are restricted to
 AgentMail's exact v0 API endpoint and the configured private Bob push service.
 """
 import datetime as dt
+import hashlib
 import json
+import os
 import time
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -19,6 +21,93 @@ MAX_LIST = 30
 PAGE_SIZE = 5
 MAX_MESSAGE_BYTES = 130000
 _message_cache = {}
+SUCCESS_SECONDS = 300
+RECHECK_SECONDS = 900
+MAX_PROGRESS = 60
+
+
+def poll_seconds():
+    """Configurable fallback cadence; webhook stays immediate."""
+    try:
+        return max(30, min(900, int(os.environ.get("BOB_EMAIL_RECOVERY_INTERVAL_SECONDS", SUCCESS_SECONDS))))
+    except (TypeError, ValueError):
+        return SUCCESS_SECONDS
+
+
+def retry_seconds(failures, interval):
+    return min(interval, 300, 30 * 2 ** min(max(0, failures - 1), 4))
+
+
+class RecoveryProgress:
+    """Bounded receipt digests, seeded from the existing durable import table.
+
+    Never persist raw bodies or treat a missing receipt as acknowledged.
+    Recheck even confirmed receipts periodically to retain reconciliation
+    and enrichment recovery. A restart reuses only exact stored evidence.
+    """
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.confirmed = {}
+
+    @staticmethod
+    def identity(payload):
+        mid, record = payload.get("messageId"), payload.get("record")
+        if not isinstance(mid, str) or not 1 <= len(mid) <= 200 or not isinstance(record, dict):
+            raise ValueError("Invalid recovery receipt")
+        return mid, hashlib.sha256(json.dumps(
+            record, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()).digest()
+
+    def known(self, payload):
+        mid, digest = self.identity(payload)
+        old = self.confirmed.get(mid)
+        return bool(old and old[0] == digest and 0 <= self.clock() - old[1] < RECHECK_SECONDS)
+
+    def acknowledge(self, payload):
+        mid, digest = self.identity(payload)
+        self.confirmed.pop(mid, None)
+        self.confirmed[mid] = (digest, self.clock())
+        if len(self.confirmed) > MAX_PROGRESS:
+            self.confirmed.pop(next(iter(self.confirmed)))
+
+    def seed(self, report):
+        if not isinstance(report, dict) or report.get("ok") is not True:
+            raise ValueError("Import receipt report unconfirmed")
+        items = report.get("items")
+        if not isinstance(items, list) or len(items) > 30:
+            raise ValueError("Invalid import receipt report")
+        for item in items:
+            if (not isinstance(item, dict) or item.get("version") != trade_email_import.VERSION
+                    or not isinstance(item.get("result"), dict)
+                    or item["result"].get("status") != "pending-review"):
+                continue
+            self.acknowledge({"messageId": item.get("messageId"), "record": item["result"]})
+
+
+def _private_request(push_base, push_token, path, data, cap):
+    if not (push_base and push_token):
+        raise ValueError("Private import unavailable")
+    base = push_base.rstrip("/")
+    if not base.startswith(("https://", "http://")):
+        base = "http://" + base
+    request = Request(base + path, data=data, method="POST",
+                      headers={"Content-Type": "application/json", "X-Bob-Push-Token": push_token})
+    from urllib.request import build_opener
+    from bob_auth import NoRedirect
+    with build_opener(NoRedirect()).open(request, timeout=10) as response:
+        raw = response.read(cap + 1)
+    if len(raw) > cap:
+        raise ValueError("Private import response too large")
+    result = json.loads(raw)
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise ValueError("Private import not acknowledged")
+    return result
+
+
+def load_progress(progress, push_base, push_token):
+    if not (push_base and push_token):
+        return
+    progress.seed(_private_request(push_base, push_token, "/email-import/read", b"{}", 262144))
 
 
 def _read_error(code, byte_limit, observed_bytes):
@@ -121,20 +210,20 @@ def recover(api_key, allowed_sender, fetch=api_json, now=None, lookback_days=7):
     return outputs
 
 
-def submit(records,push_base,push_token):
-    """Signed Bob internal read-only import, idempotent in the push database."""
+def submit(records,push_base,push_token,progress=None):
+    """Signed private import; only acknowledged exact receipts are suppressed."""
     if not (push_base and push_token):
         return 0
-    base=push_base.rstrip("/")
-    if not base.startswith(("https://","http://")):
-        base="http://"+base  # Bob's existing Render-private service configuration.
     done=0
     for payload in records:
-        data=json.dumps(payload,separators=(",",":")).encode()
+        if progress is not None and progress.known(payload):
+            continue
+        data=json.dumps(payload,separators=(",",":"),allow_nan=False).encode()
         if len(data)>7000:raise ValueError("Belegdaten zu groß")
-        request=Request(base+"/email-import/receive",data=data,method="POST",
-            headers={"Content-Type":"application/json","X-Bob-Push-Token":push_token})
-        with urlopen(request,timeout=10) as response:
-            response.read(4096)
+        result=_private_request(push_base,push_token,"/email-import/receive",data,4096)
+        if type(result.get("new")) is not bool:
+            raise ValueError("Invalid import acknowledgement")
+        if progress is not None:
+            progress.acknowledge(payload)
         done+=1
     return done

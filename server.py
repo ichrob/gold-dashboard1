@@ -2941,7 +2941,17 @@ def _agentmail_recovery_loop():
     """Read-only fallback for missed webhook events and original-DEGIRO receipts."""
     import agentmail_receipt_recovery
     next_archive_check = 0.0
+    progress = agentmail_receipt_recovery.RecoveryProgress()
+    failures = 0
+    try:
+        agentmail_receipt_recovery.load_progress(progress, PUSH_SERVICE_URL, PUSH_SERVICE_TOKEN)
+    except Exception:
+        # If the durable receipt report is unavailable, normal recovery remains
+        # available and only successful acknowledgements populate progress.
+        print("BOB_EMAIL_RECOVERY_PROGRESS status=unavailable", flush=True)
     while True:
+        interval = agentmail_receipt_recovery.poll_seconds()
+        delay = interval
         phase="agentmail-read"
         archive_due = time.monotonic() >= next_archive_check
         try:
@@ -2951,12 +2961,15 @@ def _agentmail_recovery_loop():
                 lookback_days=45 if archive_due else 7)
             phase="private-import"
             count = agentmail_receipt_recovery.submit(
-                records, PUSH_SERVICE_URL, PUSH_SERVICE_TOKEN)
+                records, PUSH_SERVICE_URL, PUSH_SERVICE_TOKEN, progress=progress)
+            failures = 0
             if archive_due:
                 next_archive_check = time.monotonic() + 86400
             print("BOB_EMAIL_RECOVERY status=ok checked="+str(len(records))+
                   " transmitted="+str(count),flush=True)
         except Exception as exc:
+            failures += 1
+            delay = agentmail_receipt_recovery.retry_seconds(failures, interval)
             if archive_due:
                 next_archive_check = time.monotonic() + 300
             # Never log URL, mailbox content, API key or bearer credentials.
@@ -2965,7 +2978,7 @@ def _agentmail_recovery_loop():
             print("BOB_EMAIL_RECOVERY status=error phase="+phase+
                   " kind="+type(exc).__name__+
                   " httpStatus="+str(http_status),flush=True)
-        time.sleep(30)
+        time.sleep(delay)
 
 def start_agentmail_recovery():
     global _AGENTMAIL_RECOVERY_THREAD
