@@ -200,7 +200,7 @@ def start():
                 print("BOB_PAPER_EVALUATION "+json.dumps({
                     "status":result["status"],"grossModelOnly":True,
                     "deletionAuthorized":False},sort_keys=True),flush=True)
-                time.sleep(900)
+                time.sleep(__import__('closed_market_policy').historical_delay('paper', result))
         _THREAD=threading.Thread(target=loop,name="bob-paper-evaluation",
                                  daemon=True)
         _THREAD.start()

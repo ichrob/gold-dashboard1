@@ -198,7 +198,7 @@ def start():
                     "deferred":sum(v in ("busy","deferred") for v in states.values()),
                     "sourceRowsChangedByThisWorker":False,"deletionAuthorized":False},
                     sort_keys=True),flush=True)
-                time.sleep(900)
+                time.sleep(__import__('closed_market_policy').historical_delay('history', result))
         _THREAD=threading.Thread(target=loop,name="bob-history-evaluation",
                                  daemon=True)
         _THREAD.start()
