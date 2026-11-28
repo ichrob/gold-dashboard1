@@ -5,6 +5,7 @@ import os
 import re
 import hmac
 import secrets
+import drafts
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -134,7 +135,7 @@ def plan(task, path=""):
         ]})
     return {"plan": result["message"]["content"]}
 
-def propose_change(task, path):
+def propose_change(task, path, save_draft=False):
     """Return an unexecuted, local preview tied to the exact source contents."""
     import ast
     import difflib
@@ -169,12 +170,15 @@ def propose_change(task, path):
     diff = "".join(difflib.unified_diff(original.splitlines(keepends=True), replacement.splitlines(keepends=True),
         fromfile="a/" + path, tofile="b/" + path))
     tests = proposal.get("tests", [])
-    return {"path":path, "base_sha256":hashlib.sha256(original.encode()).hexdigest(),
+    preview = {"path":path, "base_sha256":hashlib.sha256(original.encode()).hexdigest(),
             "summary":str(proposal.get("summary",""))[:3000],
             "tests":[x[:1000] for x in tests[:10] if isinstance(x,str)] if isinstance(tests,list) else [],
             "diff":diff, "replacement":replacement,
             "status":"Vorschlag, nicht ausgeführt oder veröffentlicht",
             "syntax_check":"Python-Syntax gültig (keine Funktionstests)" if path.lower().endswith(".py") else "Keine automatische Syntaxprüfung"}
+    if save_draft:
+        preview["draft_id"] = drafts.save(task, preview, original)
+    return preview
 
 PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bob Entwickler</title>
 <style>body{background:#111b2b;color:#edf3fb;font:17px system-ui;margin:0}main{max-width:680px;margin:auto;padding:20px}section{background:#1e2c40;padding:18px;border-radius:14px;margin:16px 0}textarea,input,button{box-sizing:border-box;font:inherit;border-radius:8px;padding:12px}textarea,input:not([type=checkbox]){width:100%;background:#0e1826;color:white;border:1px solid #52647b}button{background:#a7d8ff;color:#10243a;border:0;margin:6px 0;cursor:pointer}button:disabled{opacity:.5}a{color:#a7d8ff}small{color:#b3c4d6}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:12px 0}label{display:block;margin:12px 0}</style></head><body><main>
@@ -184,6 +188,7 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <button id="search">Programmstellen finden</button> <button id="plan">KI-Plan erstellen</button> <button id="proposal">Codevorschlag erstellen</button>
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
 <button id="submit">Auftrag erfassen</button><pre id="output" role="status"></pre><button id="copydiff" hidden>Änderungsvergleich kopieren</button></section>
+<section><h2>Lokale Änderungsentwürfe</h2><button id="refreshdrafts">Entwürfe aktualisieren</button><ul id="draftlist"></ul><small>Original und Vorschlag bleiben lokal gespeichert. Archivierte Entwürfe können wiederhergestellt werden. Kein Eingriff in den produktiven Code.</small></section>
 <section><h2>Auftragsübersicht</h2><button id="refresh">Aktualisieren</button><ul id="tasks"></ul><small>Zeigt bis zu 100 zuletzt aktualisierte Repository-Issues, gefiltert auf Bob Entwickler. Ein geschlossenes Issue ist kein Nachweis für eine APK.</small></section>
 <section><h2>Werkzeuge</h2><p><a href="https://github.com/ichrob/gold-dashboard1" target="_blank" rel="noopener">Quellcode</a> · <a href="https://github.com/ichrob/gold-dashboard1/pulls" target="_blank" rel="noopener">Änderungen</a> · <a href="https://github.com/ichrob/gold-dashboard1/actions" target="_blank" rel="noopener">Tests &amp; Builds</a> · <a href="https://github.com/ichrob/gold-dashboard1/releases" target="_blank" rel="noopener">Releases &amp; APK</a></p>
 <small>Basisversion: Auftragserfassung, lokale KI-Planung und unveröffentlichte Codevorschläge. Keine autonome Codeausführung, keine Orderausführung.</small></section>
@@ -195,7 +200,12 @@ async function refresh(){const v=await api('/api/tasks');$('tasks').replaceChild
 $('search').onclick=()=>run($('search'),async()=>{const r=await api('/api/search',{task:$('task').value});$('output').textContent=r.method+'\\n'+(r.truncated?'Index unvollständig.\\n':'')+(r.files.length?r.files.map(x=>x.path).join('\\n'):'Keine passenden Pfade gefunden.');if(r.files.length)$('path').value=r.files[0].path;});
 $('plan').onclick=()=>run($('plan'),async()=>{$('output').textContent='Lokale KI wird angefragt …';const r=await api('/api/plan',{task:$('task').value,path:$('path').value});$('output').textContent=r.plan});
 let latestProposal=null;
-$('proposal').onclick=()=>run($('proposal'),async()=>{latestProposal=null;$('copydiff').hidden=true;$('output').textContent='Lokaler Codevorschlag wird erstellt …';const r=await api('/api/proposal',{task:$('task').value,path:$('path').value});latestProposal=r;$('output').textContent=[r.status,r.path,r.summary,r.syntax_check,'Testvorschläge:',...r.tests,'Quellstand SHA-256: '+r.base_sha256,r.diff].join('\\n');$('copydiff').hidden=false});
+function showProposal(r){latestProposal=r;$('output').textContent=[r.status,r.path,r.summary,r.syntax_check,'Testvorschläge:',...r.tests,'Quellstand SHA-256: '+r.base_sha256,r.diff].join('\\n');$('copydiff').hidden=false;$('output').scrollIntoView({block:'nearest'});}
+function draftButton(parent,name,fn){const b=document.createElement('button');b.textContent=name;b.onclick=()=>run(b,fn);parent.append(b)}
+async function refreshDrafts(){const rows=await api('/api/drafts');$('draftlist').replaceChildren();for(const row of rows){const li=document.createElement('li'),p=document.createElement('p');p.textContent=row.task+' · '+row.path+' · '+(row.archived?'Archiviert':'Entwurf')+' · '+row.created;li.append(p);draftButton(li,'Ansehen',async()=>{const d=await api('/api/drafts/get',{id:row.id});showProposal(d.proposal)});draftButton(li,'Quellversion prüfen',async()=>{const r=await api('/api/drafts/check',{id:row.id});$('output').textContent=r.status;$('copydiff').hidden=true;});draftButton(li,row.archived?'Wiederherstellen':'Archivieren',async()=>{await api('/api/drafts/archive',{id:row.id,archived:!row.archived});await refreshDrafts()});$('draftlist').append(li)}}
+$('refreshdrafts').onclick=()=>run($('refreshdrafts'),refreshDrafts);
+
+$('proposal').onclick=()=>run($('proposal'),async()=>{latestProposal=null;$('copydiff').hidden=true;$('output').textContent='Lokaler Codevorschlag wird erstellt …';const r=await api('/api/proposal',{task:$('task').value,path:$('path').value});showProposal(r);await refreshDrafts()});
 $('copydiff').onclick=()=>run($('copydiff'),async()=>{if(latestProposal){await navigator.clipboard.writeText(latestProposal.diff);$('copydiff').textContent='Änderungsvergleich kopiert';}});
 $('submit').onclick=()=>run($('submit'),async()=>{const r=await api('/api/tasks',{task:$('task').value,public_ack:$('ack').checked});$('output').textContent='Auftrag #'+r.number+' erfasst. Keine Ausführung gestartet.';$('ack').checked=false;await refresh()});
 $('refresh').onclick=()=>run($('refresh'),refresh);
@@ -235,9 +245,17 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/search":
                     return self.respond(200, find_sources(data.get("task")))
                 if path == "/api/proposal":
-                    return self.respond(200, propose_change(data.get("task"), data.get("path", "")))
+                    return self.respond(200, propose_change(data.get("task"), data.get("path", ""), save_draft=True))
+                if path == "/api/drafts/get":
+                    return self.respond(200, drafts.get(data.get("id")))
+                if path == "/api/drafts/check":
+                    return self.respond(200, drafts.check_base(data.get("id"), read_source))
+                if path == "/api/drafts/archive":
+                    return self.respond(200, drafts.archive(data.get("id"), data.get("archived")))
                 if path == "/api/plan":
                     return self.respond(200, plan(data.get("task"), data.get("path", "")))
+            elif path == "/api/drafts":
+                return self.respond(200, drafts.listing())
             elif path == "/api/tasks":
                 return self.respond(200, tasks())
             return self.respond(404, {"error": "Nicht gefunden."})
