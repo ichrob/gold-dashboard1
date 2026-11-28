@@ -20,20 +20,20 @@ PORT = int(os.environ.get("BOB_DEV_PORT", "8765"))
 MODEL = os.environ.get("BOB_LOCAL_MODEL", "")
 LIMIT = 16000
 
-def request_json(url, payload=None, headers=None):
+def request_json(url, payload=None, headers=None, timeout=90):
     data = None if payload is None else json.dumps(payload).encode()
     req = Request(url, data=data, headers={"Content-Type": "application/json", **(headers or {})})
-    with urlopen(req, timeout=90) as response:
+    with urlopen(req, timeout=timeout) as response:
         return json.load(response)
 
-def github(path, payload=None):
+def github(path, payload=None, timeout=90):
     if not TOKEN:
         raise ValueError("BOB_GITHUB_TOKEN fehlt. Nur serverseitig setzen.")
     return request_json("https://api.github.com/repos/" + REPO + path, payload,
                         {"Authorization": "Bearer " + TOKEN,
                          "Accept": "application/vnd.github+json",
                          "X-GitHub-Api-Version": "2022-11-28",
-                         "User-Agent": "Bob-Entwickler"})
+                         "User-Agent": "Bob-Entwickler"}, timeout=timeout)
 
 def validate_task(task):
     if not isinstance(task, str) or not task.strip() or len(task) > 6000:
@@ -206,6 +206,46 @@ def start_task(task, path=""):
     proposal = propose_change(task, selected, save_draft=True)
     return {"status":"draft_ready","selection":method,"proposal":proposal}
 
+def diagnostics():
+    """Bounded read-only readiness check; never returns credentials or raw errors."""
+    checks = []
+    def add(component, status, message):
+        checks.append({"component":component,"status":status,"message":message})
+    if not TOKEN:
+        add("GitHub","missing","BOB_GITHUB_TOKEN fehlt. Repository-Zugriff lokal einrichten.")
+    else:
+        try:
+            result = github("/git/ref/heads/main", timeout=8)
+            if not isinstance(result.get("object", {}).get("sha"), str):
+                raise ValueError("invalid ref")
+            add("GitHub","ready","Lesender Zugriff auf main bestätigt. Schreibrechte nicht geprüft.")
+        except HTTPError as exc:
+            add("GitHub","blocked","GitHub HTTP "+str(exc.code)+". Token, Repository-Zugriff oder API-Limit prüfen.")
+        except Exception:
+            add("GitHub","blocked","Repository nicht erreichbar oder Antwort ungültig.")
+    if not MODEL:
+        add("Lokales KI-Modell","missing","BOB_LOCAL_MODEL fehlt. Lokales Modell in Ollama einrichten.")
+    else:
+        try:
+            result = request_json("http://127.0.0.1:11434/api/tags", timeout=8)
+            names = {v.get("name") for v in result.get("models",[]) if isinstance(v,dict)}
+            if MODEL in names or (":" not in MODEL and MODEL+":latest" in names):
+                add("Lokales KI-Modell","ready","Modell installiert und Ollama erreichbar. Inferenz noch nicht getestet.")
+            else:
+                add("Lokales KI-Modell","missing","Konfiguriertes Modell nicht in der lokalen Modellliste vorhanden.")
+        except Exception:
+            add("Lokales KI-Modell","blocked","Ollama auf 127.0.0.1:11434 nicht erreichbar oder Antwort ungültig.")
+    try:
+        count = len(drafts.listing())
+        if count >= drafts.MAX_DRAFTS:
+            add("Entwurfsarchiv","blocked","Lokales Archiv voll. Bestehende Entwürfe bleiben erhalten.")
+        else:
+            add("Entwurfsarchiv","ready",str(count)+" gespeicherte Entwürfe; lokales Archiv lesbar.")
+    except Exception:
+        add("Entwurfsarchiv","blocked","Lokales Archiv nicht verfügbar. Dateirechte und freien Speicher prüfen.")
+    return {"checks":checks,"draft_prerequisites_ready":all(x["status"]=="ready" for x in checks),
+            "limitations":"Kein Nachweis für Inferenz, GitHub-Schreibrechte, automatische Ausführung oder Veröffentlichung."}
+
 PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bob Entwickler</title>
 <style>body{background:#111b2b;color:#edf3fb;font:17px system-ui;margin:0}main{max-width:680px;margin:auto;padding:20px}section{background:#1e2c40;padding:18px;border-radius:14px;margin:16px 0}textarea,input,button{box-sizing:border-box;font:inherit;border-radius:8px;padding:12px}textarea,input:not([type=checkbox]){width:100%;background:#0e1826;color:white;border:1px solid #52647b}button{background:#a7d8ff;color:#10243a;border:0;margin:6px 0;cursor:pointer}button:disabled{opacity:.5}a{color:#a7d8ff}small{color:#b3c4d6}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:12px 0}label{display:block;margin:12px 0}</style></head><body><main>
 <h1>Bob Entwickler</h1><p>Deine persönliche Entwicklungszentrale</p>
@@ -215,6 +255,7 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <button id="search">Programmstellen finden</button> <button id="plan">KI-Plan erstellen</button> <button id="proposal">Codevorschlag erstellen</button>
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
 <button id="submit">Auftrag erfassen</button><pre id="output" role="status"></pre><button id="copydiff" hidden>Änderungsvergleich kopieren</button></section>
+<section><h2>Fehlerzentrale / Bereitschaft</h2><button id="diagnose">Verbindungen prüfen</button><ul id="diagnostics"></ul><small>Prüft lokale Voraussetzungen, ohne Aufträge zu veröffentlichen oder Code auszuführen.</small></section>
 <section><h2>Lokale Änderungsentwürfe</h2><button id="refreshdrafts">Entwürfe aktualisieren</button><ul id="draftlist"></ul><div id="publishreview"></div><small>Original und Vorschlag bleiben lokal gespeichert. Archivierte Entwürfe können wiederhergestellt werden. Kein Eingriff in den produktiven Code.</small></section>
 <section><h2>Auftragsübersicht</h2><button id="refresh">Aktualisieren</button><ul id="tasks"></ul><small>Zeigt bis zu 100 zuletzt aktualisierte Repository-Issues, gefiltert auf Bob Entwickler. Ein geschlossenes Issue ist kein Nachweis für eine APK.</small></section>
 <section><h2>Werkzeuge</h2><p><a href="https://github.com/ichrob/gold-dashboard1" target="_blank" rel="noopener">Quellcode</a> · <a href="https://github.com/ichrob/gold-dashboard1/pulls" target="_blank" rel="noopener">Änderungen</a> · <a href="https://github.com/ichrob/gold-dashboard1/actions" target="_blank" rel="noopener">Tests &amp; Builds</a> · <a href="https://github.com/ichrob/gold-dashboard1/releases" target="_blank" rel="noopener">Releases &amp; APK</a></p>
@@ -248,6 +289,7 @@ function showProposal(r){latestProposal=r;$('output').textContent=[r.status,r.pa
 function draftButton(parent,name,fn){const b=document.createElement('button');b.textContent=name;b.onclick=()=>run(b,fn);parent.append(b)}
 async function publishDraft(row){const d=await api('/api/drafts/get',{id:row.id});showProposal(d.proposal);$('output').textContent+='\\nPrüfe den vollständigen Änderungsvergleich. Der PR ist öffentlich.';const box=$('publishreview');box.replaceChildren();const label=document.createElement('label'),ack=document.createElement('input');ack.type='checkbox';label.append(ack,document.createTextNode(' Ich habe den Entwurf geprüft; er enthält keine vertraulichen Daten und darf öffentlich werden.'));box.append(label);draftButton(box,'Geprüften Dokumentations-PR erstellen',async()=>{if(!ack.checked)throw Error('Bitte den Entwurf zuerst prüfen und bestätigen.');const r=await api('/api/drafts/publish',{id:row.id,acknowledged:true});box.replaceChildren();const a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/pull/'+r.number;a.textContent='PR #'+r.number+' · '+r.state+' (nicht automatisch zusammengeführt)';a.target='_blank';a.rel='noopener';box.append(a);});}
 async function refreshDrafts(){const rows=await api('/api/drafts');$('draftlist').replaceChildren();for(const row of rows){const li=document.createElement('li'),p=document.createElement('p');p.textContent=row.task+' · '+row.path+' · '+(row.archived?'Archiviert':'Entwurf')+' · '+row.created;li.append(p);draftButton(li,'Ansehen',async()=>{const d=await api('/api/drafts/get',{id:row.id});showProposal(d.proposal)});if(!row.archived&&(row.path==='README.md'||((row.path.startsWith('docs/')||row.path.startsWith('bob-entwickler/'))&&row.path.endsWith('.md'))))draftButton(li,'Dokumentations-PR vorbereiten',()=>publishDraft(row));draftButton(li,'Quellversion prüfen',async()=>{const r=await api('/api/drafts/check',{id:row.id});$('output').textContent=r.status;$('copydiff').hidden=true;});draftButton(li,row.archived?'Wiederherstellen':'Archivieren',async()=>{await api('/api/drafts/archive',{id:row.id,archived:!row.archived});await refreshDrafts()});$('draftlist').append(li)}}
+$('diagnose').onclick=()=>run($('diagnose'),async()=>{const list=$('diagnostics');list.replaceChildren();const msg=document.createElement('li');msg.textContent='Verbindungen werden geprüft …';list.append(msg);try{const r=await api('/api/diagnostics');list.replaceChildren();for(const check of r.checks){const li=document.createElement('li');li.textContent=(check.status==='ready'?'✓ ':'! ')+check.component+': '+check.message;list.append(li)}const li=document.createElement('li');li.textContent=r.limitations;list.append(li)}catch(e){msg.textContent='Prüfung fehlgeschlagen: '+e.message;}});
 $('refreshdrafts').onclick=()=>run($('refreshdrafts'),refreshDrafts);
 
 async function startDraft(task,path){$('choices').replaceChildren();$('copydiff').hidden=true;latestProposal=null;$('output').textContent='Dateien werden gesucht und ein lokaler Änderungsentwurf wird erstellt …';const r=await api('/api/start',{task,path});if(r.status==='draft_ready'){$('path').value=r.proposal.path;showProposal(r.proposal);$('output').textContent=r.selection+'\\n'+$('output').textContent;await refreshDrafts();return} $('output').textContent=r.message;for(const path of r.candidates){draftButton($('choices'),path,async()=>{ $('path').value=path;await startDraft(task,path) })}}
@@ -306,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, drafts.archive(data.get("id"), data.get("archived")))
                 if path == "/api/plan":
                     return self.respond(200, plan(data.get("task"), data.get("path", "")))
+            elif path == "/api/diagnostics":
+                return self.respond(200, diagnostics())
             elif path == "/api/drafts":
                 return self.respond(200, drafts.listing())
             elif path == "/api/tasks":
