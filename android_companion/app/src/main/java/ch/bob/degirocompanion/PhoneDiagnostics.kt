@@ -29,6 +29,7 @@ internal object PhoneDiagnostics {
     /** Only one of the fixed public-safe server refusal codes, never any
      * screenshot content, ISIN, credential, URL or original exception text. */
     class ListUploadRejected(val reasonCode:String):IllegalStateException("Gold list upload rejected")
+    class DetailUploadRejected:IllegalStateException("Detail report HTTP 400")
     private val listRejectionCodes=setOf(
         "LIST_SCHEMA","CAPTURE_TIME","IMAGE_FORMAT","IMAGE_SIZE",
         "APP_TEXT_INVALID","LOCAL_OCR_INVALID","DUPLICATE_IMAGE",
@@ -117,6 +118,7 @@ internal object PhoneDiagnostics {
                 }.getOrNull().takeIf { it in listRejectionCodes } ?: "LIST_REJECTED"
                 throw ListUploadRejected(code)
             }
+            if(path=="/api/android-list/details" && conn.responseCode==400) throw DetailUploadRejected()
             check(conn.responseCode==200)
             val text=conn.inputStream.use { stream ->
                 val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(1024)
