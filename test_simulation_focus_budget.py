@@ -91,6 +91,75 @@ class FocusedSimulationBudgetTests(unittest.TestCase):
         self.assertEqual(source, original)
         self.assertEqual(diagnostics.bounded_report(source, 200000), source)
 
+    def test_comparison_samples_keep_original_clocks_and_forward_metrics(self):
+        case = {'status': 'inconclusive', 'startedAt': 1000, 'lastAt': 2000,
+                'netReturnKnown': False, 'ledgerFeesEur': 2,
+                'evidenceChain': {'sourceAt': 900, 'complete': False,
+                                  'note': 'N' * 12000},
+                'administrativeReview': {'status': 'pending',
+                                         'resultVerified': False},
+                'ledgerCostModel': {'feeEurPerOrder': 1}}
+        comparison = {'status': 'partial', 'observedAt': '2026-11-27T12:00:00Z',
+                      'realOrders': False, 'accountSamples': [
+                          {'profile': 'paper-a', 'recentCases': {
+                              'status': 'observed', 'scope': 'latest-five-not-complete-history',
+                              'items': [case]},
+                           'forwardValidationStatus': 'observed',
+                           'forwardValidation': {'strategyWinnerConfirmed': False,
+                               'validation': {'cases': 4, 'netEur': -8,
+                                              'lastAt': 2100, 'profitFactor': 0.5}}},
+                          {'profile': 'paper-b', 'recentCases': {
+                              'status': 'unavailable', 'reason': 'read-failed'},
+                           'forwardValidationStatus': 'unavailable',
+                           'forwardValidation': None}]}
+        source = {'focus': 'simulation', 'areas': {'comparisonEvidence': comparison}}
+        original = copy.deepcopy(source)
+        report = diagnostics.bounded_report(source, 6800)
+        actual = report['areas']['comparisonEvidence']
+        self.assertEqual(actual['status'], 'partial')
+        self.assertEqual(actual['observedAt'], comparison['observedAt'])
+        self.assertTrue(actual['truncated'])
+        self.assertEqual(len(actual['accountSamples']), 2)
+        account = actual['accountSamples'][0]
+        row = account['recentCases']['items'][0]
+        self.assertFalse(row['netReturnKnown'])
+        self.assertEqual(row['evidenceChain']['sourceAt'], 900)
+        self.assertEqual(row['lastAt'], 2000)
+        self.assertFalse(row['administrativeReview']['resultVerified'])
+        self.assertEqual(row['ledgerFeesEur'], 2)
+        self.assertNotIn('note', row['evidenceChain'])
+        self.assertEqual(account['forwardValidation'],
+                         comparison['accountSamples'][0]['forwardValidation'])
+        self.assertEqual(actual['accountSamples'][1], comparison['accountSamples'][1])
+        self.assertEqual(source, original)
+        self.assertLessEqual(len(json.dumps(report, ensure_ascii=False,
+                                           separators=(',', ':')).encode('utf-8')), 6800)
+
+    def test_entry_bucket_compaction_preserves_source_coverage_and_newest(self):
+        windows = [{'startAt': 900000 * i, 'checks': i, 'reasonCodes': {'other': i}}
+                   for i in range(16, 0, -1)]
+        source = {'status': 'partial', 'accounts': [
+            {'profile': 'paper-a', 'status': 'observed', 'totalChecks': 400,
+             'reasonCounts': [{'reason': 'other', 'checks': 400}],
+             'timeWindows15m': windows, 'timeWindowsStored': 22,
+             'timeWindowsTruncated': False, 'timeWindowsFirstObservedAt': 900000,
+             'latest': [{'reason': 'other', 'at': 1000}]},
+            {'profile': 'paper-b', 'status': 'unavailable'}]}
+        original = copy.deepcopy(source)
+        result = diagnostics.compact_entry_windows(source)
+        row = result['accounts'][0]
+        self.assertEqual(row['timeWindows15m'], windows[:3])
+        self.assertEqual(row['timeWindowsProjectionOmitted'], 13)
+        self.assertEqual(row['timeWindowsStored'], 22)
+        self.assertFalse(row['timeWindowsTruncated'])
+        self.assertEqual(row['timeWindowsFirstObservedAt'], 900000)
+        self.assertEqual(row['totalChecks'], 400)
+        self.assertEqual(row['reasonCounts'], source['accounts'][0]['reasonCounts'])
+        self.assertEqual(row['latest'], source['accounts'][0]['latest'])
+        self.assertEqual(result['accounts'][1], source['accounts'][1])
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(source, original)
+
     def test_truly_tiny_budget_is_not_claimed_as_complete(self):
         original = {'areas': {'simulationAndPush': {
             'status': 'observed', 'accounts': [

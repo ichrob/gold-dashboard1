@@ -2712,6 +2712,91 @@ def compact_comparison_evidence(source):
     return result
 
 
+def compact_comparison_samples(source):
+    """Keep bounded comparison cases and forward metrics without long case detail."""
+    if not isinstance(source, dict):
+        return source
+    accounts = source.get('accountSamples')
+    if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
+        return source
+    case_fields = (
+        'status', 'startedAt', 'closedAt', 'lastAt', 'direction', 'modelOnly',
+        'performanceEligible', 'performanceExclusionReason',
+        'modelSettlementGrossPct', 'netReturnKnown', 'productReturnKnown',
+        'productGrossPct', 'goldR', 'capitalMode', 'ledgerCostsDebited',
+        'ledgerFeesEur', 'ledgerSlippageEur', 'ledgerModelNetEur')
+    result = dict(source, accountSamples=[])
+    changed = False
+    for account in accounts:
+        recent = account.get('recentCases')
+        items = recent.get('items') if isinstance(recent, dict) else None
+        if not isinstance(items, list) or not all(isinstance(c, dict) for c in items):
+            result['accountSamples'].append(account)
+            continue
+        compact_cases = []
+        removed = False
+        for case in items:
+            item = {k: case[k] for k in case_fields if k in case}
+            for name, fields in (
+                    ('evidenceChain', ('version', 'sourceAt', 'startedAt', 'complete',
+                                       'performanceExcluded', 'pushLinkVerified',
+                                       'brokerExecutionVerified')),
+                    ('administrativeReview', ('status', 'decidedAt', 'resultVerified',
+                                               'reopenOnlyWithOriginalEvidence')),
+                    ('ledgerCostModel', ('version', 'feeEurPerOrder',
+                                         'slippageBpsPerSide', 'extraHoldingBpsPerDay'))):
+                value = case.get(name)
+                if isinstance(value, dict):
+                    item[name] = {k: value[k] for k in fields if k in value}
+            omitted = [k for k in case if k not in item
+                       and k not in ('truncated', 'omittedSections')]
+            for name in ('evidenceChain', 'administrativeReview', 'ledgerCostModel'):
+                if isinstance(case.get(name), dict) and isinstance(item.get(name), dict):
+                    if set(case[name]) - set(item[name]):
+                        omitted.append(name + '.nonessential-details')
+            if omitted or case.get('truncated'):
+                item.update(truncated=True, omittedSections=list(dict.fromkeys(
+                    list(case.get('omittedSections') or []) + omitted)))
+            removed = removed or bool(omitted)
+            compact_cases.append(item)
+        if removed:
+            recent = dict(recent, items=compact_cases, truncated=True,
+                          omittedSections=list(dict.fromkeys(
+                              list(recent.get('omittedSections') or []) +
+                              ['items.nonessential-details'])))
+            changed = True
+        result['accountSamples'].append(dict(account, recentCases=recent))
+    if changed:
+        result.update(truncated=True, omissionReason='response-size-limit',
+                      omittedSections=list(dict.fromkeys(
+                          list(source.get('omittedSections') or []) +
+                          ['accountSamples.recentCases.items.nonessential-details'])))
+    return result
+
+
+def compact_entry_windows(source, keep=3):
+    """Keep newest stored buckets and all aggregate reasons; mark view omissions."""
+    if not isinstance(source, dict) or not isinstance(source.get('accounts'), list):
+        return source
+    rows, changed = [], False
+    for account in source['accounts']:
+        windows = account.get('timeWindows15m') if isinstance(account, dict) else None
+        if isinstance(windows, list) and len(windows) > keep:
+            # The existing projection orders newest first. Preserve that order
+            # and original clocks. Do not alter source truncation or counts.
+            account = dict(account, timeWindows15m=windows[:keep],
+                           timeWindowsProjectionOmitted=len(windows) - keep,
+                           timeWindowsProjectionReason='response-size-limit')
+            changed = True
+        rows.append(account)
+    if not changed:
+        return source
+    return dict(source, accounts=rows, truncated=True,
+                omittedSections=list(dict.fromkeys(
+                    list(source.get('omittedSections') or []) +
+                    ['accounts.timeWindows15m.nonlatest'])))
+
+
 def bounded_report(report, max_bytes):
     """Omit oversized diagnostic areas explicitly, retaining small status areas."""
     import json
@@ -2935,6 +3020,20 @@ def bounded_report(report, max_bytes):
                 ['accounts.nonessential-details'])))
         if size(compact_independent) < size(independent):
             areas['independentIntradayPaper'] = compact_independent
+
+    # The remaining comparison case details can still displace the entire
+    # optional report. Retain per-profile original evidence and stored
+    # forward-validation metrics before falling back to whole-area omission.
+    if result.get('focus') == 'simulation' and size(result) > max_bytes:
+        comparison = areas.get('comparisonEvidence')
+        compact = compact_comparison_samples(comparison)
+        if isinstance(compact, dict) and size(compact) < size(comparison):
+            areas['comparisonEvidence'] = compact
+        if size(result) > max_bytes and isinstance(areas.get('entryBlockEvidence'), dict):
+            blocks = areas['entryBlockEvidence']
+            compact_blocks = compact_entry_windows(blocks)
+            if size(compact_blocks) < size(blocks):
+                areas['entryBlockEvidence'] = compact_blocks
 
     optional = sorted((name for name in areas if name not in core),
                       key=lambda name: size(areas[name]), reverse=True)
