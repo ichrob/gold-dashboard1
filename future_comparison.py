@@ -102,7 +102,7 @@ def _run():
         if remaining:
             with _lock:
                 _report.update(state='paused', current=None,
-                               reason='Goldmarkt geschlossen · Vergleich bis Montag 00:00 (Zürich) pausiert')
+                               reason='Goldmarkt geschlossen · Vergleich bis zur Wiederöffnung pausiert')
             threading.Event().wait(remaining)
             continue
         started = time.monotonic()
