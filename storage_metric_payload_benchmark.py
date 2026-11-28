@@ -20,8 +20,9 @@ def encoded(value):
 def benchmark(rows):
     """Share exactly equal bodies per version/scope, retaining every clock/key.
 
-    checkedAt alone is factored out of the JSON body, not erased; its exact
-    value is stored with each event. The envelope's checked_at is independent.
+    checkedAt and an optional numeric at are factored out of the JSON body,
+    not erased; their exact values are stored with each event. The envelope's
+    checked_at and bar_at are independent. Missing at stays missing.
     Any cold pointer, oversized or malformed row is excluded and counted.
     """
     if not isinstance(rows, (list, tuple)) or len(rows) > MAX_ROWS:
@@ -43,7 +44,10 @@ def benchmark(rows):
         original = list(row)
         try:
             raw = encoded(original)
-            body = {k: v for k, v in payload.items() if k != 'checkedAt'}
+            has_at = (type(payload.get('at')) in (int, float)
+                      and math.isfinite(payload['at']))
+            body = {k: v for k, v in payload.items()
+                    if k != 'checkedAt' and not (k == 'at' and has_at)}
             key = encoded([version, scope, body])
         except (ValueError, TypeError, OverflowError):
             excluded += 1
@@ -55,12 +59,17 @@ def benchmark(rows):
             lookup[key] = len(templates)
             templates.append([version, scope, body])
         originals.append(original)
-        events.append([lookup[key], bar, checked, payload['checkedAt']])
+        event = [lookup[key], bar, checked, payload['checkedAt']]
+        if has_at:
+            event.append(payload['at'])
+        events.append(event)
     restored = []
-    for ref, bar, checked, payload_checked in events:
+    for ref, bar, checked, payload_checked, *at in events:
         version, scope, body = templates[ref]
-        restored.append([version, scope, bar, checked,
-                         dict(body, checkedAt=payload_checked)])
+        payload = dict(body, checkedAt=payload_checked)
+        if at:
+            payload['at'] = at[0]
+        restored.append([version, scope, bar, checked, payload])
     original_bytes = encoded(originals)
     if encoded(restored) != original_bytes:
         raise ValueError('exact roundtrip failed')
@@ -101,6 +110,26 @@ def _self_test():
                     ('v1', 'a', 4, 5, {'checkedAt': 6, 'at': 1})]
             result = benchmark(rows)
             self.assertEqual(result['distinctTemplates'], 1)
+            self.assertTrue(result['roundtripVerified'])
+
+        def test_varying_source_clock_and_missing_at(self):
+            rows = [('v1', 'display:5m', t, t+1, {'checkedAt': t+2,
+                     'at': t+3, 'status': 'unavailable', 'metrics': {}})
+                    for t in range(100)]
+            rows += [('v1', 'display:5m', 101, 102, {'checkedAt': 103,
+                       'status': 'unavailable', 'metrics': {}})]
+            result = benchmark(rows)
+            self.assertEqual(result['distinctTemplates'], 1)
+            self.assertEqual(result['eligibleRows'], 101)
+            self.assertTrue(result['roundtripVerified'])
+            self.assertGreater(result['logicalDifferenceBytes'], 0)
+
+        def test_non_numeric_at_not_factored(self):
+            rows = [('v1', 'a', 1, 2, {'checkedAt': 3, 'at': None}),
+                    ('v1', 'a', 4, 5, {'checkedAt': 6}),
+                    ('v1', 'a', 7, 8, {'checkedAt': 9, 'at': 'unknown'})]
+            result = benchmark(rows)
+            self.assertEqual(result['distinctTemplates'], 3)
             self.assertTrue(result['roundtripVerified'])
 
         def test_cold_and_invalid(self):
