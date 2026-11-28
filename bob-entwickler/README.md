@@ -20,7 +20,8 @@ Tests: `python -m unittest discover -s bob-entwickler -v` (aus Repository-Wurzel
 - [x] GitHub-Issue-Erfassung mit Offenlegungshinweis, Auftragsliste, Links zu PRs, Builds, Releases.
 - [x] Optional lokaler KI-Plan mit explizit gewählter Quelldatei.
 - [x] Lokale Sitzung, kein Token im Browser, keine Produktionsänderung.
-- [ ] Native Android-App, Sprache, Screenshot-Eingabe.
+- [x] Native Android-App (Debug-Build erfolgreich; Gerätetest offen).
+- [ ] Sprache und Screenshot-Eingabe.
 - [ ] Automatisierte Quellcodeanalyse, isolierter Agent, kontrollierte Branch-/PR-Erstellung, Tests und Reparaturschleife.
 - [ ] Authentifizierter privater Auftragsserver, dauerhafte Queue, Wiederanlauf, Konfliktkoordination mit bestehenden Bob-Wächtern.
 - [ ] Regelregister und Versions-/Rollback-Funktion; Transaktionslogik in einer isolierten Testumgebung; keine Umgehung externer Authentifizierung oder unbestätigte Echtgeldorders.
@@ -37,3 +38,6 @@ Die Web-Konsole sucht anhand deutscher Schlüsselwörter passende Pfade im GitHu
 
 ## Lokale Entwurfsverwaltung
 Neue Codevorschläge werden in einer lokalen SQLite-Datenbank mit Originaltext, SHA-256, Änderungsvorschlag und Zeitstempel gespeichert. Die Oberfläche zeigt gespeicherte Entwürfe, prüft die aktuelle Quellversion und ermöglicht Archivierung sowie Wiederherstellung. Standardpfad: ~/.bob-entwickler/drafts.sqlite3 (alternativ BOB_DEV_STATE). Die Datenbank ist nicht verschlüsselt; sie ist lokal und unter POSIX auf Dateirechte 0600 beschränkt. Maximal 200 Entwürfe; bei Erreichen der Grenze wird kein bestehender Entwurf automatisch gelöscht. Keine Änderungen am Repository oder Produktionscode durch diese Funktion. Die Wiederherstellung betrifft Entwürfe, nicht bereits veröffentlichte Softwareversionen.
+
+## Dauerhafter Download der Testversion
+Die Android-CI erstellt zusätzlich zu den zeitlich begrenzten Buildartefakten eine eigenständige GitHub-Vorabveröffentlichung mit dem Tag bob-entwickler-v0.1.0-test, der APK und SHA256SUMS.txt. Nur der explizite Bob-Entwickler-Entwicklungszweig dieses Repositories darf die erste Testveröffentlichung auslösen; vorhandene Releases werden nicht überschrieben und Bob-Handy-Releases bleiben unverändert. Die separate Veröffentlichung bleibt bestehen, solange sie nicht gelöscht wird. Die tatsächliche Veröffentlichung ist anhand der Release-Assets zu prüfen. Es handelt sich um eine Debug-APK, nicht um eine dauerhaft signierte Produktionsversion. Wegen möglicherweise wechselnder Debug-Signaturen können spätere Updates eine Migration der lokal gespeicherten Aufträge und eine Neuinstallation erfordern. Eine stabile Release-Signatur und ein Gerätetest bleiben Voraussetzungen für eine reguläre Update-Pipeline.
