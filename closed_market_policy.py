@@ -77,5 +77,6 @@ def historical_delay(family, result, now_ms=None, env=None):
     """
     if not history_caught_up(family, result):
         return 900
-    return max(900, min(closed_seconds("gold", now_ms, env),
-                        closed_seconds("products", now_ms, env)))
+    remaining = min(closed_seconds("gold", now_ms, env),
+                    closed_seconds("products", now_ms, env))
+    return remaining if remaining > 0 else 900
