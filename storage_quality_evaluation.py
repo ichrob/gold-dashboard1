@@ -299,7 +299,7 @@ def start():
                 print("BOB_QUALITY_EVALUATION "+json.dumps({
                     "status":outcome["status"],"historicalReviewStatus":outcome.get("historicalReviewStatus"),"sourceRowsModified":False,
                     "deletionAuthorized":False},sort_keys=True),flush=True)
-                time.sleep(900)
+                time.sleep(__import__('closed_market_policy').historical_delay('quality', outcome))
         _THREAD=threading.Thread(target=loop,name="bob-quality-evaluation",
                                  daemon=True)
         _THREAD.start()
