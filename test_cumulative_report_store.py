@@ -93,6 +93,22 @@ class CumulativeDatabaseTests(unittest.TestCase):
         self.assertEqual(self.conn.execute(
             "SELECT count(*) FROM bob_cumulative_report_snapshot_v1").fetchone()[0],3)
 
+    def test_individual_old_marker_mismatch_blocks_direct_removal(self):
+        for i in range(5):
+            self.append(entry(str(i),i))
+        self.conn.execute("""UPDATE bob_cumulative_report_snapshot_v1
+            SET created_at=clock_timestamp()-interval '26 hours',
+                superseded_at=clock_timestamp()-interval '25 hours'
+            WHERE generation<5""")
+        # Latest and previous marker counts still match; the older one does not.
+        self.conn.execute("""UPDATE bob_cumulative_report_snapshot_v1
+            SET entry_count=2 WHERE family='research' AND generation=1""")
+        self.assertEqual(store.prune_snapshots(self.conn,"research",enabled=True),
+                         {"status":"coverage-unconfirmed","removed":0})
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM bob_cumulative_report_snapshot_v1").fetchone()[0],5)
+
+
 
 if __name__ == "__main__":
     unittest.main()
