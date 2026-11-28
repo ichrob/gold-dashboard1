@@ -1,6 +1,8 @@
 """Quality report streaming: bounded fetches and exact original report parity."""
 from contextlib import contextmanager
+import gzip
 import os
+import uuid
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -67,20 +69,33 @@ class PostgreSQLParityTests(unittest.TestCase):
                 yield c.execute(q._REPORT_SQL, (q.VERSION,now-30*86400000)).fetchall()
             with patch.object(q, "_report_rows", original_reader):
                 expected = q.report(conn, NOW)
-            # Exercise another SQL statement during a server cursor's lifetime,
-            # like the archive-pointer resolver's metadata lookup.
             import cold_metrics
-            resolve = cold_metrics.resolve
-            calls = []
-            def resolver(c, row, scope, **kwargs):
-                if not calls:
-                    self.assertEqual(c.execute("SELECT 1").fetchone(), (1,))
-                    calls.append(True)
-                return resolve(c, row, scope, **kwargs)
-            with patch.object(cold_metrics, "resolve", resolver):
+            from psycopg.types.json import Jsonb
+            from test_cold_metrics import Drive
+
+            conn.execute("SET LOCAL statement_timeout = '10s'")
+            conn.execute("""CREATE TEMP TABLE bob_cold_metric_batches (
+                batch_key text PRIMARY KEY, file_id text, sha256 text) ON COMMIT DROP""")
+            # Put a row from a later FETCH batch behind a real compact reference.
+            row = list(conn.execute("""SELECT version,scope,bar_at,checked_at,payload
+                FROM bob_metric_checks WHERE bar_at=%s""", (NOW - 385,)).fetchone())
+            key = uuid.uuid4().hex
+            file_id = 'fixture-' + key
+            drive = Drive()
+            blob = gzip.compress(cold_metrics.encoded({'format': cold_metrics.FORMAT,
+                                                        'rows': [row]}), mtime=0)
+            drive.files[file_id] = blob
+            conn.execute("INSERT INTO bob_cold_metric_batches VALUES (%s,%s,%s)",
+                         (key, file_id, cold_metrics.digest(blob)))
+            conn.execute("""UPDATE bob_metric_checks SET payload=%s
+                WHERE version=%s AND scope=%s AND bar_at=%s""",
+                (Jsonb({cold_metrics.COMPACT_TAG: [key, 0]}), *row[:3]))
+            self.addCleanup(cold_metrics._INDEX_CACHE.pop, key, None)
+            self.addCleanup(cold_metrics._CACHE.pop, (file_id, cold_metrics.digest(blob)), None)
+            with patch.object(cold_metrics, 'runtime_drive', return_value=drive):
                 actual = q.report(conn, NOW)
+            self.assertEqual(drive.downloads, 1)
             self.assertEqual(actual, expected)
             self.assertTrue(actual["truncated"])
             self.assertEqual(actual["rows"][0]["count"]+actual["rows"][0]["missing"],10000)
-            self.assertEqual(calls,[True])
             self.assertEqual(conn.execute("SELECT count(*) FROM bob_metric_checks").fetchone()[0],10001)
