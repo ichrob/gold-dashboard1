@@ -42,8 +42,8 @@ class ResearchSummaryCache:
         if self._client is None:
             return None
         try:
-            raw = self._client.get(key)
-            if not isinstance(raw, bytes) or len(raw) > MAX_VALUE_BYTES:
+            raw = self._client.getrange(key, 0, MAX_VALUE_BYTES)
+            if not isinstance(raw, bytes) or not raw or len(raw) > MAX_VALUE_BYTES:
                 return None
             value = json.loads(raw)
             if not isinstance(value, dict) or set(value) != {"key", "summary"}:
