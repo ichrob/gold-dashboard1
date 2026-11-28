@@ -6,7 +6,7 @@ Never use the backup PostgreSQL credentials or a trading/source-data path.
 import re
 from urllib.parse import urlsplit, unquote
 
-from bob_free_research_cache import ResearchSummaryCache
+from bob_free_research_cache import ResearchSummaryCache, cache_key
 
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+aivencloud\.com\Z")
 _FIELDS = {"total", "complete", "incomplete"}
@@ -32,6 +32,22 @@ class AggregateCache(ResearchSummaryCache):
         if not _valid_summary(summary):
             return False
         return super().put(input_digest, algorithm_version, summary)
+
+
+    def remaining_ttl(self, input_digest, algorithm_version):
+        if self._client is None:
+            return None
+        try:
+            return self._client.ttl(cache_key(input_digest, algorithm_version))
+        except Exception:
+            return None
+
+    def close(self):
+        if self._client is not None:
+            try:
+                self._client.close()
+            finally:
+                self._client = None
 
 
 def _build_client(host, port, username, password):
