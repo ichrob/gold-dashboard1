@@ -78,7 +78,14 @@ jobs:
                   print("billing-usage-rows: nonempty=" + str(bool(result)).lower()
                         + "; expected-fields=" + str(all(isinstance(x,dict) and
                             "ts" in x and "workersRequests" in x for x in result)).lower())
-              billing = usage.get("success") is True and not usage.get("errors") and isinstance(result,list)
+              # Authorization success and usable time series are deliberately
+              # separate. An undocumented object is never a zero-usage sample.
+              billing = usage.get("success") is True and not usage.get("errors") and isinstance(result,(list,dict))
+              series_ok = (isinstance(result,list) and bool(result) and
+                           all(isinstance(x,dict) and type(x.get("ts")) is int and
+                               type(x.get("workersRequests")) is int and
+                               x["workersRequests"] >= 0 for x in result))
+              print("billing-usage-series: " + ("documented-series-present" if series_ok else "not-usable-for-quota"))
           print("billing-usage: " + ("access-confirmed" if billing else status + "-unverified"))
           history_status, history = request("/accounts/" + account + "/billing/history?per_page=1")
           history_ok = history_status == "http-200" and isinstance(history,dict) and history.get("success") is True and not history.get("errors")
@@ -118,5 +125,6 @@ jobs:
                          "sum { requests } dimensions { actionType }",
                          start, end, "datetime", "Time")
           print("Coverage and billing-period reconciliation remain separate acceptance gates.")
-          sys.exit(0 if all((billing, subscriptions, d1, queue, r2)) else 1)
+          print("This is an authorization check only; it never grants quota admission.")
+          sys.exit(0 if all((billing, history_ok, subscriptions, d1, queue, r2)) else 1)
           PY
