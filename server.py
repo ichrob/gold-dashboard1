@@ -3027,6 +3027,41 @@ if __name__ == "__main__":
             print("BOB_OPENSEARCH_CANARY status=" + status, flush=True)
         threading.Thread(target=_opensearch_probe_once,
                          name="bob-opensearch-canary", daemon=True).start()
+    if os.environ.get("BOB_OPENSEARCH_SYNTHETIC_PILOT_ENABLED") == "1":
+        def _opensearch_index_pilot_once():
+            try:
+                from bob_aiven_opensearch_start_pilot import run_start_pilot
+                result = run_start_pilot(os.environ)
+                status, cleanup = result.get("status"), result.get("cleanup")
+                if status not in ("disabled", "invalid-configuration", "invalid-pilot-id",
+                                  "activation-expired-or-invalid", "create-not-confirmed",
+                                  "write-not-confirmed", "search-not-confirmed",
+                                  "synthetic-search-confirmed", "internal-error"):
+                    status = "internal-error"
+                if cleanup not in ("not-needed", "not-owned", "creation-uncertain",
+                                   "retained-for-controlled-cleanup", "not-confirmed", "confirmed"):
+                    cleanup = "not-confirmed"
+            except Exception:
+                status, cleanup = "internal-error", "creation-uncertain"
+            print("BOB_OPENSEARCH_INDEX_PILOT status=" + status +
+                  " cleanup=" + cleanup, flush=True)
+        threading.Thread(target=_opensearch_index_pilot_once,
+                         name="bob-opensearch-index-pilot", daemon=True).start()
+    if os.environ.get("BOB_OPENSEARCH_SYNTHETIC_INSPECT_ENABLED") == "1":
+        def _opensearch_inspection_once():
+            try:
+                from bob_aiven_opensearch_start_pilot import run_start_inspection
+                status = run_start_inspection(os.environ)
+                if status not in ("disabled", "invalid-pilot-id", "invalid-configuration",
+                                  "activation-expired-or-invalid", "not-found",
+                                  "ownership-not-confirmed", "contents-not-confirmed",
+                                  "synthetic-contents-confirmed", "inspection-not-confirmed"):
+                    status = "inspection-not-confirmed"
+            except Exception:
+                status = "inspection-not-confirmed"
+            print("BOB_OPENSEARCH_INDEX_INSPECTION status=" + status, flush=True)
+        threading.Thread(target=_opensearch_inspection_once,
+                         name="bob-opensearch-index-inspection", daemon=True).start()
     import weekend_archive
     weekend_archive.start(build_live_bundle,market_cards.snapshot)
     if os.environ.get("BOB_AIVEN_TEST_DATABASE_URL"):
