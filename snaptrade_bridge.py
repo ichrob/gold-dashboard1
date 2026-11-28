@@ -968,10 +968,8 @@ def observation_tick(observe=None):
 
 def _quote_loop():
     while True:
-        remaining = __import__('closed_market_policy').closed_seconds('products')
-        if remaining:
-            time.sleep(remaining)
-            continue
+        # Holdings may include instruments outside Bob's Gold product scope.
+        # Keep the existing read-only observation/monitoring path independent.
         began = time.monotonic()
         try: observation_tick()
         except Exception: pass
@@ -1230,15 +1228,12 @@ def auto_probe_catalog():
 
 def _loop():
     while True:
-        remaining = __import__('closed_market_policy').closed_seconds('products')
-        if remaining:
-            # Wake requests do not override confirmed market closure.
-            _WAKE.wait(min(remaining, 60))
-            _WAKE.clear()
-            continue
+        # Account configuration, holdings and explicit UI checks are not
+        # Gold product research; preserve the existing read-only refresh.
         refresh()
-        auto_probe_catalog()
-        auto_probe_account_symbol()
+        if not __import__('closed_market_policy').closed_seconds('products'):
+            auto_probe_catalog()
+            auto_probe_account_symbol()
         _WAKE.wait(60)
         _WAKE.clear()
 
