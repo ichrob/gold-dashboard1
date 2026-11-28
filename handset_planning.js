@@ -96,7 +96,7 @@ function evaluate(input){
     !feeAssessment.available&&feeAssessment.reason,
     !preliminary.available&&preliminary.reason,!result.available&&result.reason].filter(Boolean);
    return {...result,isin,feeAssessment,automaticScenarios,contractModelCheck:q?.handsetModelCheck||null,
-    goldReference,modelEvidenceCode:q?.handsetModelCheck?.code||null,
+    goldReference,modelEvidenceCode:q?.handsetModelCheck?.code||(!estimate?.available?estimate?.reasonCode:null)||null,
     modelEvidenceMissing:q?.handsetModelCheck?.unconfirmedTerms||[],
     planState:stop?.available?(stop.entrySuitable===false?'reference-target-obstacle':'reference-calculated'):
      estimate?.available?'model-only-reference':'reference-unavailable',
