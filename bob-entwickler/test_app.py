@@ -55,5 +55,37 @@ class TestConsole(unittest.TestCase):
     def test_page_search_js_escaping(self):
         self.assertIn("r.method+'\\n'", app.PAGE)
 
+    def test_proposal_preview(self):
+        import json
+        response={"message":{"content":json.dumps({"summary":"Test","replacement":"x = 2\n","tests":["Check x"]})}}
+        with patch.object(app,"MODEL","test"), patch.object(app,"read_source",return_value="x = 1\n"), patch.object(app,"request_json",return_value=response), patch.object(app,"github") as git:
+            result=app.propose_change("Verbessere Beispiel","example.py")
+            self.assertIn("-x = 1",result["diff"])
+            self.assertIn("+x = 2",result["diff"])
+            self.assertEqual(len(result["base_sha256"]),64)
+            self.assertIn("nicht ausgeführt",result["status"])
+            git.assert_not_called()
+
+    def test_proposal_rejects_invalid_python(self):
+        import json
+        response={"message":{"content":json.dumps({"replacement":"def broken(\n"})}}
+        with patch.object(app,"MODEL","test"), patch.object(app,"read_source",return_value="x = 1\n"), patch.object(app,"request_json",return_value=response):
+            with self.assertRaisesRegex(ValueError,"Syntaxfehler"):
+                app.propose_change("Verbessere Beispiel","example.py")
+
+    def test_proposal_requires_concrete_file(self):
+        with patch.object(app,"MODEL","test"), patch.object(app,"read_source") as source:
+            with self.assertRaises(ValueError):
+                app.propose_change("Verbessere Beispiel","")
+            source.assert_not_called()
+
+    def test_proposal_refusal_or_no_change(self):
+        import json
+        for replacement in (None,"x = 1\n"):
+            response={"message":{"content":json.dumps({"replacement":replacement})}}
+            with patch.object(app,"MODEL","test"), patch.object(app,"read_source",return_value="x = 1\n"), patch.object(app,"request_json",return_value=response):
+                with self.assertRaises(ValueError):
+                    app.propose_change("Test","example.py")
+
 if __name__=="__main__":
     unittest.main()
