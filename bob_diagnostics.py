@@ -2797,6 +2797,36 @@ def compact_entry_windows(source, keep=3):
                     ['accounts.timeWindows15m.nonlatest'])))
 
 
+
+def compact_entry_latest(source):
+    """Retain aggregates and newest stored block; distinguish view omissions."""
+    if not isinstance(source, dict) or not isinstance(source.get('accounts'), list):
+        return source
+    rows, changed = [], False
+    for account in source['accounts']:
+        latest = account.get('latest') if isinstance(account, dict) else None
+        if (isinstance(latest, list) and len(latest) > 1
+                and all(isinstance(item, dict) for item in latest)
+                and type(account.get('storedRecords')) is int
+                and account.get('returnedRecords') == len(latest)
+                and account.get('omittedRecords') == account['storedRecords'] - len(latest)
+                and account['storedRecords'] >= len(latest)):
+            # entry_block_evidence reads blocks[-limit:] in stored order.
+            # The last returned record is the newest stored record.
+            account = dict(account, latest=latest[-1:], returnedRecords=1,
+                           omittedRecords=account['storedRecords'] - 1,
+                           latestProjectionOmitted=len(latest) - 1,
+                           latestProjectionReason='response-size-limit')
+            changed = True
+        rows.append(account)
+    if not changed:
+        return source
+    return dict(source, accounts=rows, truncated=True,
+                omittedSections=list(dict.fromkeys(
+                    list(source.get('omittedSections') or []) +
+                    ['accounts.latest.nonlatest'])))
+
+
 def comparison_summary_fallback(source):
     """Last-resort bounded sample summary, not a case ledger or replay proof."""
     if not isinstance(source, dict) or source.get('status') not in ('observed', 'partial'):
@@ -3170,10 +3200,19 @@ def bounded_report(report, max_bytes):
                 'sampledFindingCounts': counts,
                 'fullFindingCoverageVerified': False})
             result['summary'] = dict(original_summary, attention=retained)
+        # The actual 15-profile weekend response still filled the cap with
+        # five individual block records per profile, alongside their aggregate
+        # counts and windows. Only try a smaller projection when the summary
+        # otherwise cannot fit; preserve the previous projection on failure.
+        original_blocks = areas.get('entryBlockEvidence')
+        if size(result) > max_bytes and isinstance(original_blocks, dict):
+            areas['entryBlockEvidence'] = compact_entry_latest(original_blocks)
         if size(result) > max_bytes:
             areas['comparisonEvidence'] = original_marker
             result['omittedAreas'] = original_omissions
             result['summary'] = original_summary
+            if isinstance(original_blocks, dict):
+                areas['entryBlockEvidence'] = original_blocks
 
     # Report attribution is supplemental, never more important than a
     # degraded paper heartbeat. Under a tight cap omit it explicitly first.

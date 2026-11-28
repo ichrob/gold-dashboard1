@@ -229,6 +229,67 @@ class FocusedSimulationBudgetTests(unittest.TestCase):
                          'omitted-response-size-limit')
         self.assertIn('comparisonEvidence', tiny['omittedAreas'])
 
+    def test_comparison_restored_by_compacting_duplicate_block_details(self):
+        # Production-shaped 15-profile response with five ordered block
+        # records per profile and aggregate counts kept independently.
+        blocks = {'status': 'observed', 'accounts': []}
+        samples = []
+        for i in range(15):
+            profile = 'paper-%02d' % i
+            records = [{'reason': str(j) + 'R' * 400, 'at': j + 1,
+                        'lastAt': j + 2, 'sourceAt': j + 1, 'checks': 2}
+                       for j in range(5)]
+            blocks['accounts'].append({
+                'profile': profile, 'status': 'observed', 'totalChecks': 90,
+                'reasonCounts': [{'reason': 'no-plan', 'checks': 90}],
+                'storedRecords': 45, 'returnedRecords': 5, 'omittedRecords': 40,
+                'sourceTruncated': False, 'latest': records,
+                'timeWindows15m': [{'startAt': 10, 'checks': 90}]})
+            samples.append({'profile': profile,
+                'recentCases': {'status': 'observed', 'items': [
+                    {'status': 'closed', 'startedAt': 100, 'netReturnKnown': True}]},
+                'forwardValidationStatus': 'observed',
+                'forwardValidation': {'validation': {'cases': 1, 'netEur': -2}}})
+        comparison = {'status': 'observed', 'accountSamples': samples,
+                      'gapEvidence': {'historicalReview': {'status': 'partial',
+                          'items': [{'detail': 'X' * 100000}]}}}
+        source = {'focus': 'simulation', 'areas': {
+            'entryBlockEvidence': blocks, 'comparisonEvidence': comparison,
+            'newStudiesBrief': {'status': 'observed', 'detail': 'N' * 500},
+            'simulationRuntimeBrief': {'status': 'observed'}}}
+        original = copy.deepcopy(source)
+        def size(obj):
+            return len(json.dumps(obj, ensure_ascii=False,
+                                  separators=(',', ':')).encode('utf-8'))
+        omitted = dict(source, status='partial', truncated=True,
+                       omittedAreas=['comparisonEvidence'],
+                       summary=diagnostics.summary(source['areas']),
+                       areas=dict(source['areas'], comparisonEvidence={
+                           'status': 'unavailable', 'reason': 'omitted-response-size-limit'}))
+        budget = size(omitted) + 100
+        report = diagnostics.bounded_report(source, budget)
+        self.assertEqual(report['areas']['comparisonEvidence']['status'], 'partial')
+        self.assertEqual(len(report['areas']['comparisonEvidence']['accountSamples']), 15)
+        for old, new in zip(blocks['accounts'],
+                            report['areas']['entryBlockEvidence']['accounts']):
+            self.assertEqual(new['latest'], old['latest'][-1:])
+            self.assertEqual(new['returnedRecords'], 1)
+            self.assertEqual(new['omittedRecords'], 44)
+            self.assertEqual(new['latestProjectionOmitted'], 4)
+            self.assertEqual(new['storedRecords'], old['storedRecords'])
+            self.assertEqual(new['reasonCounts'], old['reasonCounts'])
+            self.assertEqual(new['totalChecks'], old['totalChecks'])
+            self.assertEqual(new['sourceTruncated'], old['sourceTruncated'])
+            self.assertEqual(new['timeWindows15m'], old['timeWindows15m'])
+        self.assertEqual(report['areas']['newStudiesBrief'], source['areas']['newStudiesBrief'])
+        self.assertEqual(report['areas']['simulationRuntimeBrief'],
+                         source['areas']['simulationRuntimeBrief'])
+        self.assertNotIn('comparisonEvidence', report['omittedAreas'])
+        self.assertLessEqual(size(report), budget)
+        self.assertEqual(source, original)
+        self.assertIs(diagnostics.compact_entry_latest({'accounts': [
+            {'latest': [{}, {}], 'storedRecords': 1}]}).get('truncated'), None)
+
     def test_truly_tiny_budget_is_not_claimed_as_complete(self):
         original = {'areas': {'simulationAndPush': {
             'status': 'observed', 'accounts': [
