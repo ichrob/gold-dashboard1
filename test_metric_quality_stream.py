@@ -17,12 +17,12 @@ class CursorTests(unittest.TestCase):
         conn = MagicMock()
         conn.autocommit = False
         cursor = conn.cursor.return_value.__enter__.return_value
-        cursor.fetchmany.side_effect = [list(range(128)), [128], []]
+        cursor.__iter__.return_value = iter(range(129))
         with q._report_rows(conn, NOW) as rows:
             self.assertEqual(list(rows), list(range(129)))
         self.assertTrue(conn.cursor.call_args.kwargs["name"].startswith("bob_metric_report_"))
         cursor.execute.assert_called_once_with(q._REPORT_SQL, (q.VERSION, NOW-30*86400000))
-        self.assertEqual([c.args for c in cursor.fetchmany.call_args_list], [(128,)]*3)
+        self.assertEqual(cursor.itersize, 128)
         cursor.fetchall.assert_not_called()
         conn.transaction.assert_not_called()
         conn.cursor.return_value.__exit__.assert_called_once()
@@ -31,7 +31,7 @@ class CursorTests(unittest.TestCase):
         conn = MagicMock()
         conn.autocommit = True
         cursor = conn.cursor.return_value.__enter__.return_value
-        cursor.fetchmany.side_effect = [[1], RuntimeError("fixture")]
+        cursor.__iter__.side_effect = RuntimeError("fixture")
         with self.assertRaises(RuntimeError):
             with q._report_rows(conn, NOW) as rows:
                 list(rows)

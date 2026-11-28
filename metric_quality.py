@@ -147,14 +147,9 @@ def _report_rows(conn, now):
     """
     with (conn.transaction() if conn.autocommit else nullcontext()):
         with conn.cursor(name="bob_metric_report_" + uuid4().hex) as cursor:
+            cursor.itersize = _REPORT_BATCH
             cursor.execute(_REPORT_SQL, (VERSION, now-30*86400000))
-            def batches():
-                while True:
-                    page = cursor.fetchmany(_REPORT_BATCH)
-                    if not page:
-                        return
-                    yield from page
-            yield batches()
+            yield cursor
 
 
 def report(conn,now=None):
