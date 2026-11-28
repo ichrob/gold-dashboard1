@@ -59,7 +59,8 @@ public class MainActivity extends Activity {
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6000)});
         page.addView(input);
-        button(page,"Auftrag speichern",v -> addTask());
+        button(page,"Auftrag starten",v -> addTask(true));
+        button(page,"Nur lokal speichern",v -> addTask(false));
         notice = label(page,"Aufträge werden zuerst privat auf diesem Gerät gespeichert.",14);
         label(page,"Meine Aufträge",20);
         list = new LinearLayout(this);
@@ -71,7 +72,7 @@ public class MainActivity extends Activity {
         button(page,"Tests und APK-Builds",v -> open(REPO+"/actions"));
         button(page,"Veröffentlichte APKs",v -> open(REPO+"/releases"));
         button(page,"Lokale KI-Zentrale (optional)",v -> open("http://127.0.0.1:8765"));
-        label(page,"Version 0.1 · Lokale Auftragsverwaltung. Keine autonome Ausführung. Die KI-Zentrale benötigt eine separat gestartete Python-Umgebung.",13);
+        label(page,"Lokale Auftragsverwaltung mit Übergabe an die KI-Zentrale. Diese benötigt eine separat gestartete Python-Umgebung. Keine autonome Ausführung.",13);
         render();
     }
     private int dp(int value) {return Math.round(value*getResources().getDisplayMetrics().density);}
@@ -89,7 +90,7 @@ public class MainActivity extends Activity {
         }
         tasks=next; return true;
     }
-    private void addTask() {
+    private void addTask(boolean launch) {
         String text=input.getText().toString().trim();
         if(text.isEmpty()){input.setError("Bitte einen Auftrag eingeben");return;}
         try{
@@ -99,7 +100,7 @@ public class MainActivity extends Activity {
             task.put("text",text);
             task.put("created",System.currentTimeMillis());
             next.put(task);
-            if(persist(next)){input.setText("");notice.setText("Privat gespeichert. Noch keine Ausführung gestartet.");render();}
+            if(persist(next)){input.setText("");notice.setText("Privat gespeichert. Noch keine Ausführung gestartet.");render();if(launch) openLocalTask(text); }
         }catch(Exception e){notice.setText("Auftrag konnte nicht gespeichert werden.");}
     }
     private void render() {
@@ -112,6 +113,7 @@ public class MainActivity extends Activity {
             final String text=task.optString("text");
             label(list,text,17);
             label(list,DateFormat.getDateTimeInstance().format(new Date(task.optLong("created")))+" · Lokal gespeichert",13);
+            button(list,"In lokaler KI-Zentrale öffnen",v->openLocalTask(text));
             button(list,"An Entwicklungsassistent übergeben",v->share(text));
             button(list,"GitHub-Auftrag vorbereiten",v->prepareIssue(text));
             button(list,"Lokal löschen",v->new AlertDialog.Builder(this).setMessage("Diesen lokalen Auftrag löschen? GitHub-Aufträge bleiben unverändert.").setNegativeButton("Abbrechen",null).setPositiveButton("Löschen",(d,w)->remove(id)).show());
@@ -121,6 +123,14 @@ public class MainActivity extends Activity {
         JSONArray next=new JSONArray();
         for(int i=0;i<tasks.length();i++){JSONObject t=tasks.optJSONObject(i);if(t!=null&&!id.equals(t.optString("id")))next.put(t);}
         if(persist(next))render();
+    }
+    private void openLocalTask(String text) {
+        // Fragment is never part of the HTTP request. The local page imports it,
+        // clears the fragment, and requires a deliberate start in the browser.
+        Uri uri=Uri.parse("http://127.0.0.1:8765/").buildUpon()
+            .encodedFragment("task="+Uri.encode(text)).build();
+        notice.setText("Lokal gespeichert. KI-Zentrale wird geöffnet; sie muss separat laufen.");
+        open(uri.toString());
     }
     private void share(String text) {
         Intent intent=new Intent(Intent.ACTION_SEND);
