@@ -1,6 +1,8 @@
+import os
+import secrets
 import unittest
 from unittest.mock import Mock
-from r2_render_start_canary import run_start_canary
+from r2_render_start_canary import run_start_canary, init_claim_table, claim_postgres_once
 from r2_render_bridge_probe import PROBE
 
 
@@ -47,6 +49,33 @@ class RenderStartCanaryTest(unittest.TestCase):
         self.assertEqual(self.run_probe(),"probe-unconfirmed-no-retry")
         self.assertEqual(self.run_probe(),"already-claimed-or-unverified")
         self.send.assert_called_once()
+
+
+CI_DSN="postgresql://postgres:ci-test-only@localhost:5432/bob_auth_test"
+
+
+@unittest.skipUnless(os.environ.get("GITHUB_ACTIONS")=="true" and
+                     os.environ.get("BOB_TEST_DATABASE_URL")==CI_DSN,
+                     "requires disposable Bob CI PostgreSQL service")
+class DurableClaimTests(unittest.TestCase):
+    def test_claim_survives_connection_restart(self):
+        import psycopg
+        from psycopg import sql
+        schema="r2_claim_test_"+secrets.token_hex(8)
+        with psycopg.connect(CI_DSN,autocommit=True) as admin:
+            admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            try:
+                with psycopg.connect(CI_DSN,autocommit=True) as first:
+                    first.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+                    init_claim_table(first)
+                    self.assertTrue(claim_postgres_once(first,PROBE))
+                with psycopg.connect(CI_DSN,autocommit=True) as second:
+                    second.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+                    self.assertFalse(claim_postgres_once(second,PROBE))
+                    self.assertFalse(claim_postgres_once(second,"wrong-id"))
+                    self.assertEqual(second.execute("SELECT count(*) FROM bob_r2_render_canary_claim_v1").fetchone()[0],1)
+            finally:
+                admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
 if __name__=="__main__":
