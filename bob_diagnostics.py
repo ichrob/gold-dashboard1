@@ -2797,6 +2797,95 @@ def compact_entry_windows(source, keep=3):
                     ['accounts.timeWindows15m.nonlatest'])))
 
 
+def comparison_summary_fallback(source):
+    """Last-resort bounded sample summary, not a case ledger or replay proof."""
+    if not isinstance(source, dict) or source.get('status') not in ('observed', 'partial'):
+        return None
+    accounts = source.get('accountSamples')
+    if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
+        return None
+    result = {k: source[k] for k in ('observedAt', 'readOnly', 'realOrders', 'scope')
+              if k in source}
+    result.update(status='partial', sourceStatus=source['status'],
+                  truncated=True, omissionReason='response-size-limit',
+                  accountSamples=[])
+    omissions = list(source.get('omittedSections') or [])
+    for account in accounts:
+        row = {k: account[k] for k in ('profile', 'forwardValidationStatus',
+                                      'forwardValidation') if k in account}
+        recent = account.get('recentCases')
+        if isinstance(recent, dict):
+            items = recent.get('items')
+            if isinstance(items, list) and all(isinstance(c, dict) for c in items):
+                # Separate summary explicitly from missing per-case evidence.
+                # Do not turn an unread sample into an observed empty sample.
+                row['recentCases'] = {'status': 'unavailable',
+                                      'sourceStatus': recent.get('status', 'unknown'),
+                                      'reason': 'omitted-response-size-limit'}
+                sample = {'sampleSize': len(items),
+                          'scope': recent.get('scope', 'bounded-sample-only'),
+                          'fullHistoryVerified': False}
+                statuses = {}
+                for case in items:
+                    status = case.get('status')
+                    key = status if status in ('open', 'closed', 'inconclusive',
+                                               'pending', 'pending-exit') else 'other-or-unknown'
+                    statuses[key] = statuses.get(key, 0) + 1
+                sample['statusCounts'] = statuses
+                for key in ('netReturnKnown', 'productReturnKnown'):
+                    sample[key + 'Counts'] = {
+                        'true': sum(c.get(key) is True for c in items),
+                        'false': sum(c.get(key) is False for c in items),
+                        'unknown': sum(type(c.get(key)) is not bool for c in items)}
+                if items:
+                    # Existing query is ordered by started_at DESC; this is
+                    # only its first sampled case, not a new observation.
+                    first = items[0]
+                    sample['firstSampleClocks'] = {k: first[k] for k in
+                        ('startedAt', 'closedAt', 'lastAt') if k in first}
+                    chain = first.get('evidenceChain')
+                    if isinstance(chain, dict) and 'sourceAt' in chain:
+                        sample['firstSampleClocks']['sourceAt'] = chain['sourceAt']
+                row['caseSampleSummary'] = sample
+                omissions.append('accountSamples.recentCases.items')
+            else:
+                row['recentCases'] = {k: recent[k] for k in ('status', 'reason', 'sourceStatus')
+                                      if k in recent}
+        result['accountSamples'].append(row)
+    archives = source.get('gapEvidence')
+    if isinstance(archives, dict):
+        result['gapEvidence'] = {}
+        for name in ('spotGapArchive', 'analysisGapArchive', 'paperInputArchive',
+                     'paperInputLatest', 'historicalReview'):
+            original = archives.get(name)
+            if not isinstance(original, dict):
+                continue
+            entry = {k: original[k] for k in (
+                'status', 'readOnly', 'realOrders', 'reason', 'source', 'scope',
+                'windowSeconds', 'sampledDistinctClocks', 'totalDistinctClocks',
+                'sampledDistinctGapInstants', 'counts', 'observedAt', 'ageSeconds',
+                'sessionMode', 'state', 'profilesObserved', 'profilesChecked',
+                'profilesFreshReady', 'profilesExpected', 'archiveClockSetsMatched',
+                'fullHistoricalGapCoverageVerified', 'originalTradeReplayVerified',
+                'productBidVerified', 'profitOrLossVerified') if k in original}
+            if 'truncated' in original:
+                entry['sourceTruncated'] = original['truncated']
+            dropped = [k for k in original if k not in entry and k != 'truncated']
+            if dropped:
+                entry.update(truncated=True, omittedSections=dropped)
+                omissions.append('gapEvidence.' + name + '.details')
+            result['gapEvidence'][name] = entry
+    for key in ('comparisonHealth', 'entryBlockEvidence'):
+        value = source.get(key)
+        if isinstance(value, dict):
+            result[key] = {k: value[k] for k in
+                           ('status', 'sourceStatus', 'sourceArea', 'reason') if k in value}
+            omissions.append(key + '.details')
+    omissions.extend(k for k in source if k not in result and k != 'omittedSections')
+    result['omittedSections'] = list(dict.fromkeys(omissions))
+    return result
+
+
 def bounded_report(report, max_bytes):
     """Omit oversized diagnostic areas explicitly, retaining small status areas."""
     import json
@@ -3035,6 +3124,13 @@ def bounded_report(report, max_bytes):
             if size(compact_blocks) < size(blocks):
                 areas['entryBlockEvidence'] = compact_blocks
 
+    # If the comparison is still too large, try a small, explicit sample
+    # summary rather than discarding the entire area. Keep the full compact
+    # representation when it fits. Do not evict another area for this summary.
+    comparison_fallback = None
+    if result.get('focus') == 'simulation' and size(result) > max_bytes:
+        comparison_fallback = comparison_summary_fallback(areas.get('comparisonEvidence'))
+
     optional = sorted((name for name in areas if name not in core),
                       key=lambda name: size(areas[name]), reverse=True)
     for name in optional:
@@ -3042,6 +3138,17 @@ def bounded_report(report, max_bytes):
             break
         areas[name] = {'status':'unavailable', 'reason':'omitted-response-size-limit'}
         result['omittedAreas'].append(name)
+
+    if (comparison_fallback is not None
+            and 'comparisonEvidence' in result['omittedAreas']):
+        original_marker = areas['comparisonEvidence']
+        areas['comparisonEvidence'] = comparison_fallback
+        original_omissions = result['omittedAreas']
+        result['omittedAreas'] = [name for name in original_omissions
+                                  if name != 'comparisonEvidence']
+        if size(result) > max_bytes:
+            areas['comparisonEvidence'] = original_marker
+            result['omittedAreas'] = original_omissions
 
     # Report attribution is supplemental, never more important than a
     # degraded paper heartbeat. Under a tight cap omit it explicitly first.
