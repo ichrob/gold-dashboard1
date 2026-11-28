@@ -16,6 +16,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -47,3 +50,50 @@ jobs:
           path: apk/
           if-no-files-found: error
           retention-days: 14
+
+  publish-first-test:
+    name: Permanent test release
+    needs: apk
+    if: >-
+      github.repository == 'ichrob/gold-dashboard1' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feature/bob-entwickler-mvp-20261128' &&
+      github.event.pull_request.number == 2222
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: bob-entwickler-first-test-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Bob-Entwickler-APK
+          path: apk
+      - name: Check archive digest
+        working-directory: apk
+        run: |
+          test -s Bob-Entwickler-0.1.0-debug.apk
+          test -s SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Publish immutable test version if absent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tag=bob-entwickler-v0.1.0-test
+          if gh release view "$tag" --json assets,url,isDraft,isPrerelease > /tmp/bob-release.json; then
+            echo "Existing release retained without changes."
+          else
+            gh release create "$tag" apk/Bob-Entwickler-0.1.0-debug.apk apk/SHA256SUMS.txt \
+              --target "$HEAD_SHA" --prerelease --latest=false \
+              --title "Bob Entwickler 0.1.0 – Android-Testversion" \
+              --notes "Eigenständige Debug-Testversion. Kein Ablaufdatum für die APK. Gerätetest offen. KI-Zentrale separat einzurichten. Debug-Signatur kann bei späteren Updates abweichen. Bob Handy bleibt unverändert."
+            gh release view "$tag" --json assets,url,isDraft,isPrerelease > /tmp/bob-release.json
+          fi
+          jq -e '.isDraft == false and .isPrerelease == true and ([.assets[].name] | contains(["Bob-Entwickler-0.1.0-debug.apk","SHA256SUMS.txt"]))' /tmp/bob-release.json
+          jq -r '.url' /tmp/bob-release.json
