@@ -90,7 +90,7 @@ def run_pilot(env, connection_factory=_connection, nonce_factory=None, *, retain
         cleanup = "creation-uncertain"
         code, value = request("PUT", "/" + index, {
             "settings": {"number_of_shards": 1, "number_of_replicas": 0},
-            "mappings": {"dynamic": "strict", "properties": {
+            "mappings": {"dynamic": "strict", "_meta": {"bob_synthetic_pilot": nonce}, "properties": {
                 "kind": {"type": "keyword"}, "family": {"type": "keyword"},
                 "count": {"type": "integer"}}},
         })
@@ -144,3 +144,78 @@ def run_pilot(env, connection_factory=_connection, nonce_factory=None, *, retain
             except Exception:
                 pass
     return {"status": status, "cleanup": cleanup}
+
+
+def inspect_retained_index(env, connection_factory=_connection):
+    """Read-only check of exactly one retained pilot index after disabling writes.
+
+    This is not deletion authorization. No generic index search, wildcard,
+    or production index access. Return fixed categories, never raw documents.
+    """
+    if (env.get("BOB_OPENSEARCH_SYNTHETIC_PILOT_ENABLED") != "0"
+            or env.get("BOB_OPENSEARCH_PLAN_CONFIRMED") != "free"
+            or env.get("RENDER") != "true"):
+        return "disabled"
+    nonce = env.get("BOB_OPENSEARCH_SYNTHETIC_PILOT_ID", "")
+    if not isinstance(nonce, str) or not _NONCE.fullmatch(nonce):
+        return "invalid-pilot-id"
+    cfg = _config(env)
+    if cfg is None:
+        return "invalid-configuration"
+    index = "bob-synthetic-pilot-" + nonce
+    host, port, auth = cfg
+
+    def get(path):
+        conn = connection_factory(host, port)
+        try:
+            conn.request("GET", path, headers={"Authorization": auth,
+                         "Accept": "application/json", "Accept-Encoding": "identity"})
+            response = conn.getresponse()
+            raw = response.read(_LIMIT + 1)
+            if len(raw) > _LIMIT:
+                return None, None
+            return response.status, json.loads(raw)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    try:
+        code, value = get("/" + index + "/_mapping")
+        if code == 404:
+            return "not-found"
+        if code != 200 or not isinstance(value, dict) or set(value) != {index}:
+            return "ownership-not-confirmed"
+        mapping = value[index].get("mappings", {})
+        if (mapping.get("_meta") != {"bob_synthetic_pilot": nonce}
+                or mapping.get("dynamic") != "strict"
+                or mapping.get("properties") != {
+                    "kind": {"type": "keyword"}, "family": {"type": "keyword"},
+                    "count": {"type": "integer"}}):
+            return "ownership-not-confirmed"
+        code, value = get("/" + index + "/_search?size=4&track_total_hits=true")
+        if code != 200 or not isinstance(value, dict):
+            return "contents-not-confirmed"
+        hits = value.get("hits", {})
+        if (value.get("timed_out") is not False
+                or value.get("_shards", {}).get("failed") != 0
+                or hits.get("total") != {"value": 3, "relation": "eq"}):
+            return "contents-not-confirmed"
+        docs = hits.get("hits")
+        if not isinstance(docs, list) or len(docs) != 3:
+            return "contents-not-confirmed"
+        expected = {str(i): sample for i, sample in enumerate(_SAMPLE)}
+        for doc in docs:
+            if not isinstance(doc, dict) or doc.get("_index") != index:
+                return "contents-not-confirmed"
+            identity = doc.get("_id")
+            if not isinstance(identity, str) or identity not in expected:
+                return "contents-not-confirmed"
+            source = doc.get("_source")
+            if (not isinstance(source, dict) or type(source.get("count")) is not int
+                    or source != expected.pop(identity)):
+                return "contents-not-confirmed"
+        return "synthetic-contents-confirmed" if not expected else "contents-not-confirmed"
+    except Exception:
+        return "inspection-not-confirmed"
