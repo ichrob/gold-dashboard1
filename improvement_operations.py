@@ -102,11 +102,13 @@ def repairs(conn,now):
 
 def daily(conn,campaign,now,start,trial_rows):
     today=datetime.fromtimestamp(now/1000,ZONE).date();first=max(datetime.fromtimestamp(start/1000,ZONE).date(),today-timedelta(days=6))
+    # Capture derives day and slot from the same instant. Bound the indexed slot in local time.
+    first_slot = int(datetime.combine(first, datetime.min.time(), tzinfo=ZONE).timestamp() * 1000)
     stats={day:(observed,valid,last,source) for day,observed,valid,last,source in conn.execute('''
         SELECT day,count(*),count(*) FILTER (WHERE valid),max(slot),
         max((payload->>'priceAt')::double precision) FILTER (WHERE valid)
-        FROM bob_improvement_observations WHERE campaign=%s AND day>=%s AND slot<%s GROUP BY day''',
-        (campaign,first.isoformat(),now//30000*30000)).fetchall()}
+        FROM bob_improvement_observations WHERE campaign=%s AND day>=%s AND slot>=%s AND slot<%s GROUP BY day''',
+        (campaign,first.isoformat(),first_slot,now//30000*30000)).fetchall()}
     result=[];day=first
     while day<=today:
         if day.weekday()<5:
