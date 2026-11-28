@@ -84,9 +84,10 @@ def db(auth=False):
             # Slow archive/quote transactions cannot consume this reserve.
             pool = ConnectionPool(
                 DATABASE_URL, min_size=0 if auth else 1, max_size=2 if auth else 6, timeout=5,
-                max_waiting=16, max_idle=60, open=True,
+                max_waiting=16, max_idle=30, open=True,
                 check=ConnectionPool.check_connection,
                 kwargs=dict(connect_timeout=5,
+                    application_name='bob_push_auth' if auth else 'bob_push_general',
                     options="-c lock_timeout=3000 -c statement_timeout=10000"))
             if auth:_auth_db_pool = pool
             else:_db_pool = pool
