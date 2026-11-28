@@ -59,7 +59,30 @@ jobs:
               "until": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
               "time_delta": "hour", "limit": 24,
           })
-          billing = rest("billing-usage", "/billing/usage?" + usage_parameters)
+          status, usage = request("/accounts/" + account + "/billing/usage?" + usage_parameters)
+          billing = False
+          if status == "http-200" and isinstance(usage, dict):
+              result = usage.get("result")
+              # Report structural facts only; never print response bodies, keys
+              # controlled by the server, private account usage or error text.
+              print("billing-usage-envelope: success=" + str(usage.get("success") is True).lower()
+                    + "; errors-present=" + str(bool(usage.get("errors"))).lower()
+                    + "; result-type=" + type(result).__name__
+                    + "; has-data-field=" + str("data" in usage).lower()
+                    + "; has-metrics-field=" + str("metrics" in usage).lower())
+              if isinstance(result, dict):
+                  print("billing-usage-result-shape: data-list=" + str(isinstance(result.get("data"), list)).lower()
+                        + "; metrics-list=" + str(isinstance(result.get("metrics"), list)).lower()
+                        + "; workersRequests-list=" + str(isinstance(result.get("workersRequests"), list)).lower())
+              if isinstance(result, list):
+                  print("billing-usage-rows: nonempty=" + str(bool(result)).lower()
+                        + "; expected-fields=" + str(all(isinstance(x,dict) and
+                            "ts" in x and "workersRequests" in x for x in result)).lower())
+              billing = usage.get("success") is True and not usage.get("errors") and isinstance(result,list)
+          print("billing-usage: " + ("access-confirmed" if billing else status + "-unverified"))
+          history_status, history = request("/accounts/" + account + "/billing/history?per_page=1")
+          history_ok = history_status == "http-200" and isinstance(history,dict) and history.get("success") is True and not history.get("errors")
+          print("billing-history: " + ("access-confirmed" if history_ok else history_status + "-unverified"))
           subscriptions = rest("billing-subscriptions", "/subscriptions")
           now = datetime.now(timezone.utc)
           date = now.strftime("%Y-%m-%d")
