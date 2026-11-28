@@ -1089,6 +1089,11 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("SET LOCAL statement_timeout='3s'")
                     return __import__('storage_budget').report(conn)
                 result=read_db_report('storage-health',storage_health_report)
+                if isinstance(result, dict) and result.get('status') == 'observed':
+                    from storage_metric_payload_sample import request_preview
+                    preview = request_preview()
+                    if preview.get('status') not in ('disabled', 'unconfigured'):
+                        result = dict(result, metricPayloadPreview=preview)
                 send_json(self,200,result);return
             if path == "/research-status":
                 supplied = self.headers.get("X-Bob-Push-Token", "")

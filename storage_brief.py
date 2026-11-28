@@ -200,6 +200,38 @@ def _persisted_archive_gate(archive, observed_at):
     return "persisted-recovery-proof-fresh"
 
 
+def _metric_payload_preview(value):
+    """Only fixed aggregate counters from the DB-owning push service."""
+    if type(value) is not dict:
+        return None
+    state = _choice(value.get("status"), frozenset((
+        "sampled", "empty", "unavailable", "busy", "deferred-workload",
+        "disabled", "unconfigured")))
+    out = {"status": state, "readOnly": True,
+           "observedAtMs": _number(value.get("observedAtMs"), integer=True),
+           "physicalBytesFreed": None, "productionWriterChanged": False,
+           "scope": "bounded-sample-not-physical-savings"}
+    def counters(row):
+        if type(row) is not dict:
+            return {}
+        safe = {k: _number(row.get(k), integer=True, maximum=256)
+                for k in ("sampledRows", "eligibleRows", "excludedRows",
+                          "distinctTemplates", "repeatedTemplateRows")}
+        safe.update({k: _number(row.get(k), integer=True, maximum=10**8)
+                     for k in ("originalJsonBytes", "candidateJsonBytes")})
+        a, b = safe["originalJsonBytes"], safe["candidateJsonBytes"]
+        safe["logicalDifferenceBytes"] = a-b if a is not None and b is not None else None
+        safe["roundtripVerified"] = row.get("roundtripVerified") is True
+        return safe
+    if state in ("sampled", "empty"):
+        out["total"] = counters(value.get("total"))
+        groups = value.get("families")
+        if type(groups) is dict:
+            out["families"] = {k: counters(groups[k]) for k in
+                ("display", "dmi", "product", "trade", "other") if k in groups}
+    return out
+
+
 def project(storage):
     """Return only fixed safe fields; no raw receipt, IDs, prices or secrets."""
     missing = {"status": "not-observed", "readOnly": True,
@@ -217,6 +249,9 @@ def project(storage):
     result["budgetState"] = _choice(storage.get("budgetState"), _BUDGET_STATES,
                                     "not-observed")
     result["lastSampleAt"] = _number(storage.get("lastSampleAt"), integer=True)
+    metric_preview = _metric_payload_preview(storage.get("metricPayloadPreview"))
+    if metric_preview is not None:
+        result["metricPayloadPreview"] = metric_preview
     if type(storage.get("databaseDiagnostics")) is dict:
         from database_diagnostics import project as database_diagnostics
         result["databaseDiagnostics"] = database_diagnostics(storage["databaseDiagnostics"])
