@@ -3016,6 +3016,21 @@ if __name__ == "__main__":
     if os.environ.get("BOB_AIVEN_TEST_DATABASE_URL"):
         threading.Thread(target=_aiven_canary_once,
                          name="bob-aiven-canary", daemon=True).start()
+    if os.environ.get("BOB_AIVEN_CACHE_PROBE_ON_START") == "1":
+        def _valkey_canary_once():
+            try:
+                from bob_aiven_cache_canary import probe
+                status = probe(os.environ)
+                if status not in ("disabled", "write-not-confirmed",
+                                  "read-not-confirmed", "ttl-not-confirmed",
+                                  "synthetic-roundtrip-confirmed", "internal-error"):
+                    status = "internal-error"
+            except Exception:
+                status = "internal-error"
+            print("BOB_AIVEN_VALKEY_CANARY status=" + status, flush=True)
+        threading.Thread(target=_valkey_canary_once,
+                         name="bob-valkey-canary", daemon=True).start()
+
     BobHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 # Bob maintenance marker: 4h MTF upgrade in progress
