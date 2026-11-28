@@ -55,3 +55,7 @@ class ClosedMarketPolicyTests(unittest.TestCase):
             ("improvement",{"status":"caught-up-as-observed"})):
             self.assertTrue(history_caught_up(family,result))
             self.assertEqual(historical_delay(family,result,now,{}),36*3600)
+
+    def test_short_closure_does_not_delay_reopening_by_15_minutes(self):
+        now=ms("2026-11-29T23:59:00+01:00")
+        self.assertEqual(historical_delay("paper", {"status":"caught-up-as-observed"},now,{}),60)
