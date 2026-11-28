@@ -7,6 +7,7 @@ must establish stable entry identity and completeness before migration.
 """
 import hashlib
 import json
+from storage_lifecycle_policy import REDUNDANT_REPORT_GRACE_HOURS
 
 FAMILIES = frozenset(("research", "diagnostics", "studies", "simulations", "improvements"))
 MAX_ENTRIES_PER_BATCH = 64
@@ -210,8 +211,8 @@ def prune_snapshots(conn, family, *, enabled=False, limit=MAX_PRUNE):
         candidates = conn.execute("""SELECT generation,entry_count
             FROM bob_cumulative_report_snapshot_v1
             WHERE family=%s AND generation<%s
-              AND superseded_at<=clock_timestamp()-interval '24 hours'
-            ORDER BY generation LIMIT %s""",(family,generation-1,limit)).fetchall()
+              AND superseded_at<=clock_timestamp()-make_interval(hours => %s)
+            ORDER BY generation LIMIT %s""",(family,generation-1,REDUNDANT_REPORT_GRACE_HOURS,limit)).fetchall()
         if not candidates:
             return {"status":"checked","removed":0}
         checked = conn.execute("""SELECT s.generation,s.entry_count,
@@ -225,8 +226,8 @@ def prune_snapshots(conn, family, *, enabled=False, limit=MAX_PRUNE):
         # Same transaction and family lock; delete only verified marker IDs.
         removed = conn.execute("""DELETE FROM bob_cumulative_report_snapshot_v1
             WHERE family=%s AND generation=ANY(%s)
-              AND superseded_at<=clock_timestamp()-interval '24 hours'
-            RETURNING generation""",(family,[g for g,_ in candidates])).fetchall()
+              AND superseded_at<=clock_timestamp()-make_interval(hours => %s)
+            RETURNING generation""",(family,[g for g,_ in candidates],REDUNDANT_REPORT_GRACE_HOURS)).fetchall()
         if sorted(g for (g,) in removed) != [g for g,_ in candidates]:
             raise ValueError("retention candidate changed")
         return {"status":"checked","removed":len(removed)}
