@@ -190,6 +190,24 @@ class DetailsTest(unittest.TestCase):
         self.assertTrue(all(set(x['missingFields'])<=set(a.DETAIL_FIELDS)
                         for x in a.detail_plan(items,[{}],NOW)))
 
+    def test_detail_rejection_logs_fixed_code_without_payload_or_raw_error(self):
+        import android_remote as remote
+        import io
+        from contextlib import redirect_stdout
+        for error, expected in [
+                (ValueError('Ungültiger Fehlereintrag'), 'DETAIL_EVENT'),
+                (ValueError('Details outside imported list'), 'DETAIL_LIST_MISMATCH'),
+                (ValueError('private-screen-token'), 'DETAIL_VALIDATION_OTHER')]:
+            output=io.StringIO()
+            with patch.object(a,'handle',side_effect=error), redirect_stdout(output):
+                with self.assertRaises(ValueError):
+                    remote.handle(None, {'action':'list-details','token':'private-token'})
+            self.assertEqual(output.getvalue().strip(), 'BOB_ANDROID_DETAIL_REJECT code='+expected)
+            self.assertNotIn('private', output.getvalue())
+        with patch.object(a,'handle',side_effect=PermissionError('private-token')):
+            with self.assertRaises(PermissionError):
+                remote.handle(None, {'action':'list-details'})
+
     def test_details_require_device_credential(self):
         h=Handler({},auth=True)
         http.route(h,'POST','/api/android-list/details',lambda *_:self.fail('cookie cannot upload'))

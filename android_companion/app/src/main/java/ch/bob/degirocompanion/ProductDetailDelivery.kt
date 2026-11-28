@@ -44,7 +44,7 @@ internal object ProductDetailDelivery {
         if(state!=State.SENDING || previous!=State.SENDING.name) PhoneDiagnostics.queue(c)
     }
 
-    private enum class Outcome { SAVED, UNAVAILABLE, NOT_READY, NOT_CONFIRMED }
+    private enum class Outcome { SAVED, UNAVAILABLE, NOT_READY, NOT_CONFIRMED, HTTP_400 }
     private data class Progress(var saved:Int=0, var deferred:Int=0, var localResearch:Int=0)
 
     /** Automatic callers must not continuously retry old batches whose
@@ -52,7 +52,14 @@ internal object ProductDetailDelivery {
      * every explicit user button press remain immediately eligible. */
     fun autoStart(c:Context, completed:(()->Unit)? = null):Boolean {
         val p=pref(c)
-        val sameOutbox=p.getString("lastDeferredGeneration",null)==MorningReadRun.outboxGeneration(c)
+        val generation=MorningReadRun.outboxGeneration(c)
+        val version=c.packageManager.getPackageInfo(c.packageName,0).versionCode
+        if(!DetailAutoRetryPolicy.allowedHttp400(p.getString("lastHttp400Generation",null),
+            p.getInt("lastHttp400Version",-1),generation,version)) {
+            completed?.invoke()
+            return false
+        }
+        val sameOutbox=p.getString("lastDeferredGeneration",null)==generation
         if(!DetailAutoRetryPolicy.allowed(p.getString("state",null),
             p.getLong("lastDeferredAtMillis",0L),sameOutbox,System.currentTimeMillis())) {
             // A JobService completion callback must always be released, even
@@ -172,7 +179,7 @@ internal object ProductDetailDelivery {
                             Outcome.SAVED else Outcome.NOT_CONFIRMED
                     }
                 }
-            }.getOrDefault(Outcome.NOT_CONFIRMED)
+            }.getOrElse { if(it is PhoneDiagnostics.DetailUploadRejected) Outcome.HTTP_400 else Outcome.NOT_CONFIRMED }
             handler.post {
                 when(outcome) {
                     Outcome.SAVED -> {
@@ -191,6 +198,16 @@ internal object ProductDetailDelivery {
                         // paired key. Preserve evidence and try other entries.
                         p.deferred++
                         next(c,visited,p,completed)
+                    }
+                    Outcome.HTTP_400 -> {
+                        busy=false
+                        // Do not remove the original or call it delivered.
+                        // New payloads/app versions and manual retry remain eligible.
+                        val version=c.packageManager.getPackageInfo(c.packageName,0).versionCode
+                        check(pref(c).edit().putString("lastHttp400Generation",MorningReadRun.outboxGeneration(c))
+                            .putInt("lastHttp400Version",version).commit())
+                        record(c,"Detailbericht vom Server mit HTTP 400 abgelehnt. Original bleibt lokal; unveränderte automatische Wiederholung gestoppt. Neue Berichte, App-Update oder manueller Versuch bleiben möglich.",State.NOT_CONFIRMED,p.saved,p.deferred)
+                        completed?.invoke()
                     }
                     else -> {
                         busy=false

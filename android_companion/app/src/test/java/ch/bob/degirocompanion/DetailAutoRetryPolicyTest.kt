@@ -19,6 +19,13 @@ class DetailAutoRetryPolicyTest {
         assertTrue(DetailAutoRetryPolicy.allowed("DEFERRED",t,true,t-1000))
     }
 
+    @Test fun fixedHttp400PayloadDoesNotRetryForever() {
+        assertFalse(DetailAutoRetryPolicy.allowedHttp400("old",11302,"old",11302))
+        assertTrue(DetailAutoRetryPolicy.allowedHttp400("old",11302,"new",11302))
+        assertTrue(DetailAutoRetryPolicy.allowedHttp400("old",11302,"old",11303))
+        assertTrue(DetailAutoRetryPolicy.allowedHttp400(null,-1,"old",11302))
+    }
+
     @Test fun localGenerationIsStableAndChangesForAddedOrRevisedReports() {
         val records=mapOf("saved_run_old" to "old values","outbox" to "current values")
         val hash=RunOutbox.generation(records)
