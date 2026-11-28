@@ -484,6 +484,54 @@ def cycle(server, now=None, paused=False):
     with _LOCK:_STORAGE.update(state='ready',lastSavedAt=now)
 
 
+# Process-local provider market state: only for the forward H1 count display.
+_HOUR_COUNT_STATE = None
+_HOUR_COUNT_ATTEMPT = None
+
+
+def refresh_hour_count(server, *, now=None):
+    """Existing checkpoint worker; bounded to one provider-state probe per 5 min."""
+    from datetime import datetime, timezone
+    import market_session_calendar as calendar
+    global _HOUR_COUNT_STATE, _HOUR_COUNT_ATTEMPT
+    now = time.time() if now is None else now
+    clock = datetime.fromtimestamp(now, timezone.utc)
+    with _LOCK:
+        previous = _HOUR_COUNT_STATE or {}
+        rows = _ROWS.get('biquote/1h', [])
+        # Holidays, an observed closure awaiting reopening, or absent/stale
+        # H1: normal healthy sessions require no additional provider probe.
+        stale = not rows or now*1000-rows[-1]['openTime']>7200000
+        if not (calendar.advisory(clock) or previous.get('providerState')=='closed' or stale):
+            return
+        if _HOUR_COUNT_ATTEMPT is not None and now-_HOUR_COUNT_ATTEMPT<300:
+            return
+        _HOUR_COUNT_ATTEMPT = now
+    try:
+        payload = server.fetch_json('https://biquote.io/api/XAUUSD', retries=0, timeout=5)
+        result = calendar.biquote_counting_status(payload, clock)
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError):
+        result = calendar.biquote_counting_status(None, clock)
+    with _LOCK:
+        _HOUR_COUNT_STATE = result
+
+
+def hourly_count_snapshot(now=None):
+    """Keep actual original H1 observations separate from expected hours."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        result = dict(_HOUR_COUNT_STATE or {
+            'status':'not-observed','countingPaused':None,'expectedNewHours':None,
+            'researchOnly':True,'tradeApproved':False,'historicalGapVerified':False})
+        age = now*1000-result.get('observedAt',0)
+        if result.get('observedAt') is not None and not 0<=age<=330000:
+            result.update(status='unknown',countingPaused=None,expectedNewHours=None)
+        rows = _ROWS.get('biquote/1h', [])
+        result['archivedClosedHours'] = len(rows)
+        result['lastOriginalHourOpenAt'] = rows[-1]['openTime'] if rows else None
+        return result
+
+
 def snapshot():
     with _LOCK:
         if _STORAGE.get('lastSavedAt') and time.time()-_STORAGE['lastSavedAt']>120:
@@ -494,6 +542,7 @@ def snapshot():
             row.pop('availabilityHours',None)
         return {'status':'observed','storage':dict(_STORAGE),'sources':resources,
         'dmiArchiveRecovery':copy.deepcopy(_DMI_ARCHIVE_STATUS),
+        'hourlyCounting':hourly_count_snapshot(),
         'note':'Beobachtete Ausfallzeiten seit Messbeginn; Überwachungslücken werden separat gezählt. Keine Handelsfreigabe.'}
 
 
@@ -581,6 +630,7 @@ def _loop():
             paused=background_push.degiro_session()!='trading'
             cycle(server,paused=paused)
             if not paused:
+                refresh_hour_count(server)
                 refresh_dmi_archive(server)
         except Exception as exc:
             with _LOCK:_STORAGE['state']='unavailable'

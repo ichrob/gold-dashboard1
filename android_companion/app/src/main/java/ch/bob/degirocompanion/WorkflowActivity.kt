@@ -38,6 +38,7 @@ class WorkflowActivity : Activity() {
     private var reviewReturned = false
     private var reviewAutoVersion: WorkflowReviewGoals.EvidenceVersion? = null
     private var panelDialog: AlertDialog? = null
+    private var libraryDialog: AlertDialog? = null
     private var shownDemonstration: Pair<String,List<WorkflowStep>>? = null
     private var expectedPrompt: WorkflowExpectedResultDialog? = null
     private var attachmentBoxes = emptyMap<String, android.graphics.Rect>()
@@ -484,6 +485,7 @@ class WorkflowActivity : Activity() {
             updateRoutineResult()
             if (reviewReturned) resumeReview() else showRecordedDemonstration(false)
             showScreenshotResultIfReady()
+            showStopLossReturnReport()
             for (delay in listOf(500L,1500L,3000L)) history.postDelayed({
                 if (!isDestroyed && hasWindowFocus()) showScreenshotResultIfReady()
             },delay)
@@ -770,6 +772,13 @@ class WorkflowActivity : Activity() {
                 else showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
             }.setNegativeButton("Zurück", null).show()
     }
+    private var stopLossReturnPending = false
+    private fun showStopLossReturnReport() {
+        if (!stopLossReturnPending) return
+        stopLossReturnPending = false
+        WorkflowService.instance?.finishStopLossOnReturn()
+        showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
+    }
     private fun showStopLossPortfolioTest() {
         AlertDialog.Builder(this).setTitle(StopLossProductTest.TITLE)
             .setMessage("Bob prüft die vorhandene DEGIRO-Ansicht, sucht eine eindeutig belegte offene Position im Portfolio und versucht, die Produktdetails zu öffnen. Erfolg erst bei passender ISIN. Keine Order.")
@@ -793,7 +802,9 @@ class WorkflowActivity : Activity() {
             showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
             return
         }
+        stopLossReturnPending = true
         runCatching { startActivity(intent!!) }.onFailure {
+            stopLossReturnPending = false
             WorkflowService.stop()
             StopLossPortfolioReport.save(this, started, "APP_OPEN_FAILED", 0, 0)
             showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
@@ -1125,6 +1136,8 @@ class WorkflowActivity : Activity() {
     }.getOrNull()
 
     private fun showLibrary() {
+        if (isFinishing || isDestroyed) return
+        libraryDialog?.dismiss()
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20,8,20,8) }
         val query = EditText(this).apply { hint = "Name oder App suchen"; setSingleLine() }
         layout.addView(query)
@@ -1165,10 +1178,14 @@ class WorkflowActivity : Activity() {
         render()
         dialog = AlertDialog.Builder(this).setTitle("Arbeitsabläufe").setView(layout)
             .setNegativeButton("Zurück",null).setNeutralButton("Verwalten / löschen") { _, _ -> chooseSaved(true) }.create()
-        dialog?.show()
+        val opened = dialog ?: return
+        libraryDialog = opened
+        opened.setOnDismissListener { if (libraryDialog === opened) libraryDialog = null }
+        opened.show()
     }
 
     private fun showLibraryItem(key: String) {
+        if (isFinishing || isDestroyed) return
         val d = savedRecord(key) ?: return
         val plan = LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(this).maxSteps) ?: return
         val options = mutableListOf(if (d.optLong("verifiedAt") > 0) "Starten" else "Entwurf testen", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
@@ -1254,7 +1271,7 @@ class WorkflowActivity : Activity() {
                     if (!success) { input.error = "Name belegt, Bibliothek voll oder Quelle geändert"; return@setOnClickListener }
                     dialog.dismiss()
                     status.text = "Fähigkeit gespeichert: $newKey · Entwurf"
-                    showLibrary()
+                    window.decorView.post { if (!isFinishing && !isDestroyed) showLibrary() }
                 }
             }
             dialog.show()
@@ -1302,7 +1319,7 @@ class WorkflowActivity : Activity() {
                                 .put("goal", destination.optString("goal")).put("commands", combined).put("verifiedAt", 0))
                         }
                         status.text = if (success) "Ablauf erweitert · vor Nutzung erneut prüfen" else "Quelle oder Ziel geändert · nichts gespeichert"
-                        if (success) showLibrary()
+                        if (success) window.decorView.post { if (!isFinishing && !isDestroyed) showLibrary() }
                     }.setNegativeButton("Abbrechen", null).show()
             }.setNegativeButton("Abbrechen", null).show()
         }.setNegativeButton("Abbrechen", null).show()
@@ -2399,5 +2416,5 @@ class WorkflowActivity : Activity() {
     }
     private fun cancelFiles() { fileCancellation?.cancel(); runCatching { fileStream?.close() }; fileStream = null }
     override fun onStop() { pendingScreenshotSend = null; aiGeneration++; super.onStop() }
-    override fun onDestroy() { expectedPrompt?.dismiss(); expectedPrompt = null; WorkflowLoginHandoff.clear(); aiGeneration++; imageGeneration++; attachmentGeneration++; cancelFiles(); attachmentPreview.setImageDrawable(null); attachmentBitmap = null; super.onDestroy() }
+    override fun onDestroy() { libraryDialog?.dismiss(); libraryDialog = null; expectedPrompt?.dismiss(); expectedPrompt = null; WorkflowLoginHandoff.clear(); aiGeneration++; imageGeneration++; attachmentGeneration++; cancelFiles(); attachmentPreview.setImageDrawable(null); attachmentBitmap = null; super.onDestroy() }
 }
