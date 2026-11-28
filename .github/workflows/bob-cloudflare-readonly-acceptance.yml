@@ -1,0 +1,92 @@
+name: Bob Cloudflare read-only connection acceptance
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+    paths:
+      - '.github/workflows/bob-cloudflare-readonly-acceptance.yml'
+permissions: {}
+jobs:
+  read-only-acceptance:
+    if: github.event.pull_request.number == 2224 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'bob/r2-budget-routing-preflight-20261128'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify billing and aggregate analytics access without exposing data
+        env:
+          CF_READ_TOKEN: ${{ secrets.CLOUDFLARE_BILLING_TOKEN }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, json, urllib.request, urllib.error
+          from datetime import datetime, timezone
+          token = os.environ.get("CF_READ_TOKEN", "")
+          if not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", token):
+              print("secret: absent-or-invalid-format")
+              sys.exit(1)
+          account = "66083f31bf7104b0a09cd6b96e4846fa"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          def request(path, body=None):
+              req = urllib.request.Request("https://api.cloudflare.com/client/v4" + path,
+                  data=None if body is None else json.dumps(body).encode("utf-8"),
+                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                  method="GET" if body is None else "POST")
+              try:
+                  with opener.open(req, timeout=15) as response:
+                      raw = response.read(512 * 1024 + 1)
+                  if len(raw) > 512 * 1024:
+                      return "response-too-large", None
+                  obj = json.loads(raw)
+                  if not isinstance(obj, dict):
+                      return "invalid-response", None
+                  return "http-200", obj
+              except urllib.error.HTTPError as exc:
+                  return "http-" + str(exc.code), None
+              except Exception:
+                  return "request-unconfirmed", None
+          def rest(label, suffix):
+              status, obj = request("/accounts/" + account + suffix)
+              ok = status == "http-200" and obj.get("success") is True and isinstance(obj.get("result"), list)
+              print(label + ": " + ("access-confirmed" if ok else status + "-unverified"))
+              return ok
+          billing = rest("billing-usage", "/billing/usage")
+          subscriptions = rest("billing-subscriptions", "/subscriptions")
+          now = datetime.now(timezone.utc)
+          date = now.strftime("%Y-%m-%d")
+          month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+          end = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+          start = month.strftime("%Y-%m-%dT%H:%M:%SZ")
+          def analytics(label, dataset, selection, start_value, end_value, filter_prefix, time_type):
+              query = (
+                  "query Pilot($accountTag: string!, $start: " + time_type + ", $end: " + time_type + ") { "
+                  "viewer { accounts(filter: {accountTag: $accountTag}) { "
+                  + dataset + "(limit: 10000, filter: {" + filter_prefix + "_geq: $start, "
+                  + filter_prefix + "_leq: $end}) { " + selection + " } } } }"
+              )
+              status, obj = request("/graphql", {"query": query, "variables": {
+                  "accountTag": account, "start": start_value, "end": end_value}})
+              if status != "http-200" or not isinstance(obj, dict) or obj.get("errors"):
+                  print(label + ": " + status + "-unverified")
+                  return False
+              try:
+                  accounts = obj["data"]["viewer"]["accounts"]
+                  rows = accounts[0][dataset] if len(accounts) == 1 else None
+                  ok = isinstance(rows, list) and len(rows) < 10000
+              except (KeyError, IndexError, TypeError):
+                  ok = False
+              print(label + ": " + ("access-confirmed" if ok else "response-unverified"))
+              return ok
+          d1 = analytics("d1-analytics", "d1AnalyticsAdaptiveGroups",
+                         "sum { rowsRead rowsWritten readQueries writeQueries }",
+                         date, date, "date", "Date")
+          queue = analytics("queue-analytics", "queueMessageOperationsAdaptiveGroups",
+                            "sum { billableOperations }", date, date, "date", "Date")
+          r2 = analytics("r2-analytics", "r2OperationsAdaptiveGroups",
+                         "sum { requests } dimensions { actionType }",
+                         start, end, "datetime", "Time")
+          print("Coverage and billing-period reconciliation remain separate acceptance gates.")
+          sys.exit(0 if all((billing, subscriptions, d1, queue, r2)) else 1)
+          PY
