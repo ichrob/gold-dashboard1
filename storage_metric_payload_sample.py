@@ -1,9 +1,12 @@
 """Operator-only bounded read-only sample of recent metric originals.
 
-No runtime hook, DDL, archive access, or raw payload output. The supplied
+No DDL, archive access, or raw payload output. The supplied
 connection must be idle and dedicated to this read-only transaction.
 """
 import time
+import os
+import threading
+import copy
 from storage_metric_payload_benchmark import benchmark
 
 HOURS = 6
@@ -17,7 +20,7 @@ SQL = """WITH page AS MATERIALIZED (
     ORDER BY checked_at DESC LIMIT 64
 )
 SELECT version, scope, bar_at, checked_at,
-       CASE WHEN octet_length(payload::text) <= 65536 THEN payload ELSE NULL END
+       CASE WHEN octet_length(payload::text) <= 8192 THEN payload ELSE NULL END
 FROM page"""
 
 
@@ -57,3 +60,56 @@ def sample(conn, *, now_ms=None):
         # No partial window result or exception text that could reveal data.
         return {'status': 'unavailable', 'readOnly': True,
                 'physicalBytesFreed': None, 'productionWriterChanged': False}
+
+
+_RUNTIME_LOCK = threading.Lock()
+_RUNTIME_CACHE = None
+_RUNTIME_NEXT = 0.0
+
+
+def _runtime_connect():
+    import psycopg
+    return psycopg.connect(os.environ['DATABASE_URL'], autocommit=True,
+        connect_timeout=3, application_name='bob_storage_metric_preview',
+        options='-c default_transaction_read_only=on -c statement_timeout=2000 -c lock_timeout=500')
+
+
+def runtime_preview(*, factory=None, monotonic=None, wall_clock=None):
+    """Fixed private diagnostic sample, never a generic SQL endpoint.
+
+    Explicit deployment opt-in, one attempt per six hours (per process),
+    no raw rows, and no public DB networking change. Cached timestamps are
+    original observation times, not refreshed on reads.
+    """
+    global _RUNTIME_CACHE, _RUNTIME_NEXT
+    if os.getenv('BOB_STORAGE_METRIC_PREVIEW') != '1':
+        return {'status': 'disabled', 'readOnly': True}
+    if factory is None and not os.getenv('DATABASE_URL'):
+        return {'status': 'unconfigured', 'readOnly': True}
+    monotonic = monotonic or time.monotonic
+    wall_clock = wall_clock or time.time
+    if not _RUNTIME_LOCK.acquire(blocking=False):
+        return {'status': 'busy', 'readOnly': True}
+    try:
+        now = monotonic()
+        if _RUNTIME_CACHE is not None and now < _RUNTIME_NEXT:
+            return copy.deepcopy(_RUNTIME_CACHE)
+        # No optional sample during observed OCR/other maintenance activity.
+        from ocr_workload_priority import status
+        activity = status()
+        if activity['maintenancePaused'] or activity['maintenanceRunning']:
+            return {'status': 'deferred-workload', 'readOnly': True}
+        _RUNTIME_NEXT = now + 6 * 3600
+        result = {'status': 'unavailable', 'readOnly': True,
+                  'physicalBytesFreed': None, 'productionWriterChanged': False}
+        observed = int(wall_clock() * 1000)
+        try:
+            with (factory or _runtime_connect)() as conn:
+                result = sample(conn, now_ms=observed)
+        except Exception:
+            pass
+        result['observedAtMs'] = observed
+        _RUNTIME_CACHE = result
+        return copy.deepcopy(result)
+    finally:
+        _RUNTIME_LOCK.release()
