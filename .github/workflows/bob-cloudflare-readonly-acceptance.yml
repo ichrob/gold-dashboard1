@@ -18,8 +18,8 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import os, re, sys, json, urllib.request, urllib.error
-          from datetime import datetime, timezone
+          import os, re, sys, json, urllib.request, urllib.error, urllib.parse
+          from datetime import datetime, timezone, timedelta
           token = os.environ.get("CF_READ_TOKEN", "")
           if not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", token):
               print("secret: absent-or-invalid-format")
@@ -52,7 +52,14 @@ jobs:
               ok = status == "http-200" and obj.get("success") is True and isinstance(obj.get("result"), list)
               print(label + ": " + ("access-confirmed" if ok else status + "-unverified"))
               return ok
-          billing = rest("billing-usage", "/billing/usage")
+          now = datetime.now(timezone.utc)
+          usage_parameters = urllib.parse.urlencode({
+              "metrics": "workersRequests",
+              "since": (now - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "until": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "time_delta": "hour", "limit": 24,
+          })
+          billing = rest("billing-usage", "/billing/usage?" + usage_parameters)
           subscriptions = rest("billing-subscriptions", "/subscriptions")
           now = datetime.now(timezone.utc)
           date = now.strftime("%Y-%m-%d")
