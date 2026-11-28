@@ -115,6 +115,29 @@ jobs:
               except (KeyError, IndexError, TypeError):
                   ok = False
               print(label + ": " + ("access-confirmed" if ok else "response-unverified"))
+              if ok:
+                  # Estimate diagnostics only, not a billing upper bound.
+                  fields = {"d1-analytics": {"rowsRead": 4500000, "rowsWritten": 90000,
+                              "readQueries": 1000, "writeQueries": 1000},
+                            "queue-analytics": {"billableOperations": 9000},
+                            "r2-analytics": {"requests": 900000}}[label]
+                  if not rows:
+                      print(label + "-usage: empty-unverified")
+                  elif all(isinstance(row,dict) and isinstance(row.get("sum"),dict) and
+                           all(type(row["sum"].get(k)) is int and row["sum"][k]>=0
+                               for k in fields) for row in rows):
+                      # Report only comparisons, not raw account usage.
+                      # R2 total requests compared to smaller Class A cap
+                      # is a coarse conservative estimate, not class coverage.
+                      below=all(sum(row["sum"][k] for row in rows)<cap for k,cap in fields.items())
+                      print(label + "-usage: " + ("estimate-below-pilot-thresholds" if below else "estimate-at-or-above-pilot-threshold"))
+                      if label=="r2-analytics":
+                          valid_actions=all(isinstance(row.get("dimensions"),dict) and
+                              isinstance(row["dimensions"].get("actionType"),str) and
+                              bool(row["dimensions"]["actionType"]) for row in rows)
+                          print("r2-action-dimensions: " + ("present" if valid_actions else "unverified"))
+                  else:
+                      print(label + "-usage: numeric-fields-unverified")
               return ok
           d1 = analytics("d1-analytics", "d1AnalyticsAdaptiveGroups",
                          "sum { rowsRead rowsWritten readQueries writeQueries }",
@@ -125,6 +148,6 @@ jobs:
                          "sum { requests } dimensions { actionType }",
                          start, end, "datetime", "Time")
           print("Coverage and billing-period reconciliation remain separate acceptance gates.")
-          print("This is an authorization check only; it never grants quota admission.")
+          print("This is authorization and estimate diagnostics only; it never grants quota admission. Sampling, lag and lifecycle operations remain unverified.")
           sys.exit(0 if all((billing, history_ok, subscriptions, d1, queue, r2)) else 1)
           PY
