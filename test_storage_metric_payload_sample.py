@@ -136,5 +136,50 @@ class RuntimePreviewTests(unittest.TestCase):
             self.assertEqual(calls, [1])
 
 
+class PrivateReportTests(unittest.TestCase):
+    def test_projection_only_fixed_aggregates(self):
+        from storage_brief import _metric_payload_preview
+        r = _metric_payload_preview({
+            'status': 'sampled', 'observedAtMs': 123,
+            'physicalBytesFreed': 12345, 'productionWriterChanged': True,
+            'total': {'sampledRows': 2, 'eligibleRows': 2,
+                      'originalJsonBytes': 100, 'candidateJsonBytes': 150,
+                      'logicalDifferenceBytes': 999, 'roundtripVerified': True,
+                      'secret': 'private-example'},
+            'families': {'product': {'sampledRows': 2},
+                         'product:private-example': {'sampledRows': 1}},
+            'raw': 'private-example'})
+        self.assertEqual(r['total']['logicalDifferenceBytes'], -50)
+        self.assertIsNone(r['physicalBytesFreed'])
+        self.assertFalse(r['productionWriterChanged'])
+        self.assertNotIn('private-example', str(r))
+
+    def test_request_does_not_wait_and_starts_only_one_attempt(self):
+        with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1',
+                                      'DATABASE_URL': 'synthetic'}), \
+                patch.object(preview_module, '_RUNTIME_CACHE', None), \
+                patch.object(preview_module, '_REQUEST_RUNNING', False), \
+                patch.object(preview_module, '_REQUEST_NEXT', 0.0), \
+                patch.object(preview_module.threading, 'Thread') as thread, \
+                patch.object(preview_module, 'runtime_preview') as runtime:
+            self.assertEqual(preview_module.request_preview()['status'], 'busy')
+            self.assertEqual(preview_module.request_preview()['status'], 'busy')
+            thread.assert_called_once()
+            thread.return_value.start.assert_called_once()
+            runtime.assert_not_called()
+
+    def test_request_returns_cached_original_observation(self):
+        cached = {'status': 'sampled', 'observedAtMs': 123, 'readOnly': True}
+        with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1',
+                                      'DATABASE_URL': 'synthetic'}), \
+                patch.object(preview_module, '_RUNTIME_CACHE', cached), \
+                patch.object(preview_module, '_RUNTIME_NEXT', float('inf')), \
+                patch.object(preview_module.threading, 'Thread') as thread:
+            r = preview_module.request_preview()
+            r['observedAtMs'] = 999
+            self.assertEqual(preview_module.request_preview()['observedAtMs'], 123)
+            thread.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
