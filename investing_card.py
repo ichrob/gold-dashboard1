@@ -211,7 +211,7 @@ def collect_once():
 def _collect(stop=None):
     stop = stop or threading.Event()
     while not stop.is_set():
-        remaining = background_push.gold_weekend_seconds_remaining()
+        remaining = __import__('closed_market_policy').closed_seconds('gold')
         if remaining:
             with _state_lock:
                 if _health['state'] != 'unavailable':
