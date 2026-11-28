@@ -38,6 +38,22 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn('private_credentials', json.dumps(view))
         self.assertEqual(d.project({'tables': 3, 'capCountPlan': 'bad'})['tables'], [])
 
+    def test_cache_projection_is_fixed_and_does_not_claim_resident_memory(self):
+        raw = {'status': 'observed', 'cache': {'status': 'observed',
+            'sharedBuffersConfiguredBytes': 134217728, 'blocksHit': 123,
+            'blocksRead': -1, 'tempFiles': True, 'statsResetAt': None,
+            'query': 'private', 'actualResidentBytes': 12345}}
+        view = storage_brief.project({'databaseDiagnostics': raw})['databaseDiagnostics']['cache']
+        self.assertEqual(view['sharedBuffersConfiguredBytes'], 134217728)
+        self.assertEqual(view['blocksHit'], 123)
+        self.assertIsNone(view['blocksRead'])
+        self.assertIsNone(view['tempFiles'])
+        self.assertIsNone(view['statsResetAt'])
+        self.assertNotIn('private', json.dumps(view))
+        self.assertNotIn('actualResidentBytes', view)
+        self.assertIsNone(d.project({'cache': {'status': 'unavailable',
+            'blocksHit': 42}})['cache']['blocksHit'])
+
     def test_extended_metrics_preserve_unknowns_and_reject_invalid_values(self):
         raw = {'status': 'observed', 'tables': [{
             'table': 'bob_diagnostic_history', 'changesSinceAnalyze': 42,
@@ -83,6 +99,11 @@ class DatabaseTests(unittest.TestCase):
 
                 self.assertEqual(result['status'], 'observed')
                 self.assertTrue(result['capCountPlan'])
+                self.assertEqual(result['cache']['status'], 'observed')
+                self.assertGreater(result['cache']['sharedBuffersConfiguredBytes'], 0)
+                self.assertGreater(result['cache']['workMemConfiguredBytes'], 0)
+                self.assertGreaterEqual(result['cache']['blocksHit'], 0)
+                self.assertGreaterEqual(result['cache']['tempBytes'], 0)
                 metrics = result['tables'][0]
                 for key in ('changesSinceAnalyze', 'insertsSinceVacuum',
                             'sequentialScans', 'indexScans', 'vacuumCount', 'autovacuumCount'):

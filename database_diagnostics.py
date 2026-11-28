@@ -14,6 +14,11 @@ TABLE_METRICS = ('estimatedLiveRows', 'estimatedDeadRows', 'lastAnalyzeAt',
 ACTIVITY_METRICS = ('sessions', 'active', 'waitingOnLock', 'idleInTransaction',
                     'waitingOnIO', 'idleInTransactionAborted', 'visibilityUnknown',
                     'oldestActiveSeconds', 'oldestTransactionSeconds')
+CACHE_METRICS = ('sharedBuffersConfiguredBytes', 'workMemConfiguredBytes',
+                 'maintenanceWorkMemConfiguredBytes', 'tempBuffersConfiguredBytes',
+                 'blocksHit', 'blocksRead', 'tempBytes', 'tempFiles',
+                 'transactionsCommitted', 'transactionsRolledBack',
+                 'tuplesInserted', 'tuplesUpdated', 'tuplesDeleted', 'statsResetAt')
 NODES = frozenset(('Aggregate', 'Limit', 'Seq Scan', 'Index Scan',
                   'Index Only Scan', 'Bitmap Heap Scan', 'Bitmap Index Scan',
                   'Gather', 'Gather Merge', 'Sort', 'Result', 'Subquery Scan'))
@@ -38,6 +43,12 @@ def project(data):
     activity = data.get('activity') if type(data.get('activity')) is dict else {}
     out['activity'] = {key: number(activity.get(key)) for key in
                        ACTIVITY_METRICS}
+    cache = data.get('cache') if type(data.get('cache')) is dict else {}
+    cache_status = 'observed' if cache.get('status') == 'observed' else 'unavailable'
+    out['cache'] = {'status': cache_status,
+        'scope': 'configured-limits-and-cumulative-database-counters-not-resident-memory',
+        **{key: number(cache.get(key)) if cache_status == 'observed' else None
+           for key in CACHE_METRICS}}
     plans = data.get('capCountPlan') if type(data.get('capCountPlan')) is list else []
     for node in plans[:12]:
         if type(node) is dict and node.get('node') in NODES:
@@ -96,6 +107,24 @@ def report(conn):
                                    for key, value in zip(TABLE_METRICS, row[1:])}}
                 for row in rows], activity={key: float(value) if value is not None else None
                     for key, value in zip(ACTIVITY_METRICS, activity)}, capCountPlan=nodes)
+            # Isolate this optional bounded query so unsupported metadata or
+            # timeout does not invalidate the existing activity observation.
+            try:
+                with conn.transaction():
+                    cache = conn.execute("""SELECT
+                        pg_size_bytes(current_setting('shared_buffers')),
+                        pg_size_bytes(current_setting('work_mem')),
+                        pg_size_bytes(current_setting('maintenance_work_mem')),
+                        pg_size_bytes(current_setting('temp_buffers')),
+                        blks_hit,blks_read,temp_bytes,temp_files,xact_commit,xact_rollback,
+                        tup_inserted,tup_updated,tup_deleted,extract(epoch FROM stats_reset)
+                        FROM pg_stat_database WHERE datname=current_database()""").fetchone()
+                    if cache is not None:
+                        result['cache'] = {'status': 'observed', **{
+                            key: float(value) if value is not None else None
+                            for key, value in zip(CACHE_METRICS, cache)}}
+            except Exception:
+                result['cache'] = {'status': 'unavailable'}
             conn.execute("SELECT set_config('statement_timeout',%s,true)", (previous,))
     except Exception:
         # Savepoint rollback restores the caller's timeout and transaction.
