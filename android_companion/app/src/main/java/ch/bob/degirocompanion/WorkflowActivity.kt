@@ -265,6 +265,11 @@ class WorkflowActivity : Activity() {
 
     private fun showOwnerRuleCatalog() {
         panelDialog?.dismiss()
+        fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+        fun button(parent: LinearLayout, title: String, action: () -> Unit) = Button(this).also {
+            it.text = title; it.isAllCaps = false; it.minHeight = dp(48)
+            it.setOnClickListener { action() }; parent.addView(it)
+        }
         val snapshot = OwnerRuleCatalog.load(this)
         val report = OwnerRuleCatalog.report(snapshot)
         val layout = LinearLayout(this).apply {
