@@ -134,6 +134,7 @@ class WorkflowActivity : Activity() {
         settingsPanel = column().apply { setPadding(dp(12), 0, dp(12), 0) }
         label(settingsPanel, "Regel Nummer eins: Du bestimmst. Ein neuer Start ersetzt den bisherigen Auftrag; Stopp beendet ihn.")
         label(settingsPanel, "Besitzersteuerung: Die Schutzpunkte 2, 3, 5, 6 und 7 bleiben dauerhaft. Weitere technische Voraussetzungen sind separat erklärt.")
+        val refreshOwnerLimits = mutableListOf<() -> Unit>()
         fun ownerNumberSetting(title: String, min: Int, max: Int, suffix: String,
             current: (WorkflowOwnerLimits) -> Int,
             changed: (WorkflowOwnerLimits, Int) -> WorkflowOwnerLimits
@@ -143,6 +144,9 @@ class WorkflowActivity : Activity() {
                 text = "$title: ${current(WorkflowOwnerSettings.load(this@WorkflowActivity))} $suffix"
             }
             settingsPanel.addView(control)
+            refreshOwnerLimits.add {
+                control.text = "$title: ${current(WorkflowOwnerSettings.load(this@WorkflowActivity))} $suffix"
+            }
             control.setOnClickListener {
                 val picker = NumberPicker(this).apply {
                     minValue = min; maxValue = max
@@ -168,6 +172,28 @@ class WorkflowActivity : Activity() {
             { it.stepTimeoutSeconds }, { old, value -> old.copy(stepTimeoutSeconds = value) })
         ownerNumberSetting("Maximal gespeicherte Abläufe", 1, WorkflowOwnerLimits.MAX_SAVED_WORKFLOWS, "Abläufe",
             { it.maxSavedWorkflows }, { old, value -> old.copy(maxSavedWorkflows = value) })
+        button(settingsPanel, "Bedienungsgrenzen erweitern") {
+            AlertDialog.Builder(this).setTitle("Bedienungsgrenzen erweitern")
+                .setMessage("48 Schritte · 15 Minuten Laufzeit · 120 Sekunden pro Schritt · 200 gespeicherte Abläufe. Gilt erst für neue Aufträge. Schutzprüfungen und KI-Freigaben bleiben unverändert.")
+                .setPositiveButton("Speichern") { _, _ ->
+                    ownerOverride()
+                    val next = OwnerRuleCatalog.expandedLimits(OwnerRuleCatalog.load(this))
+                    if (OwnerRuleCatalog.saveLimits(this, next)) {
+                        refreshOwnerLimits.forEach { it() }
+                        status.text = "Erweiterte Bedienungsgrenzen gespeichert"
+                    } else status.text = "Bedienungsgrenzen konnten nicht gespeichert werden"
+                }.setNegativeButton("Abbrechen", null).show()
+        }
+        button(settingsPanel, "Standardgrenzen wiederherstellen") {
+            AlertDialog.Builder(this).setTitle("Standardgrenzen wiederherstellen?")
+                .setPositiveButton("Wiederherstellen") { _, _ ->
+                    ownerOverride()
+                    if (OwnerRuleCatalog.saveLimits(this, OwnerRuleCatalog.defaults())) {
+                        refreshOwnerLimits.forEach { it() }
+                        status.text = "Standardgrenzen gespeichert"
+                    } else status.text = "Standardgrenzen konnten nicht gespeichert werden"
+                }.setNegativeButton("Abbrechen", null).show()
+        }
         button(settingsPanel, "Hochschutzregeln verwalten") { showSecurityRules() }
         button(settingsPanel, "Bedienungshilfe einrichten") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         cloud = CheckBox(this).apply { text = "Bei Bedarf KI automatisch nutzen · einmal je App freigeben"; settingsPanel.addView(this) }
