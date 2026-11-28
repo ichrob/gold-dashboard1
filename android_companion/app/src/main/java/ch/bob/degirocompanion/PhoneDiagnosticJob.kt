@@ -13,6 +13,7 @@ class PhoneDiagnosticJob:JobService() {
         active[params.jobId]=params
         Thread {
             val retry=PhoneDiagnostics.deliver(applicationContext,report)
+            PhoneDiagnostics.deliverWorkflowReport(applicationContext)
             Handler(Looper.getMainLooper()).post {
                 if(active.remove(params.jobId,params)) {
                     // A completed workflow report must not wait for unrelated archived
