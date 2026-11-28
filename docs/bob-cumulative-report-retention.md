@@ -1,0 +1,26 @@
+# Cumulative reports and retention
+
+Owner requirement (28 November 2026): remove older reports promptly if their complete information is carried forward. Keep the latest and previous cumulative report, and retain an additional 24 hours after each report is superseded.
+
+## Verified starting point
+
+- `strategy_lab_store.py` stores complete daily walk-forward reports and accepted revisions, including distinct replay references. Its historical list contains metadata, not a full cumulative report.
+- `gold_research_daily.py` stores immutable daily reports and advances forwardReview from a previous report. That does not establish that every prior field, original observation, or independent simulation result survives.
+- The existing storage coordination #1329, independent backup/restore requirements, #1726 maintenance and #2224 archive work remain authoritative for existing rows. Never delete those rows based on this new module or a date alone.
+
+## New storage model
+
+The isolated `cumulative_report_store.py` uses five separate families: research, diagnostics, studies, simulations, improvements. Stable source identity, timestamps, versions, and exact record content must be mapped by a reviewed family-specific adapter. A changed record is a separate revision. Only byte-identical canonical records with matching identity are deduplicated.
+
+A cumulative report is a generation marker, not another copy of all previous JSON. Each immutable entry is stored once per family; the fixed generation selects all earlier entries. New batches are bounded to 64 records / 256 KiB; individual entries to 16 KiB. Larger records need a verified, reconstructable family-specific format, not truncation. The reader returns bounded pages and verifies content hashes. Repeated identical batches do not create another report.
+
+The retention function is off by default. After at least three committed generations, it locks the stream, verifies actual record counts for both retained generations, keeps the two newest markers, and removes at most 32 older markers at a time only after 24 hours from supersession. Shared immutable content is never removed by this function. This protects report content from redundant envelope deletion, but the two markers share a library and are **not an independent disaster recovery backup**.
+
+## Activation order
+
+1. Exact PR CI and isolated PostgreSQL tests, then select one family and implement its source adapter and complete reader. Compare source identities, exact original fields, record count, chronological/version semantics, and output parity. No original source payload may be omitted or truncated.
+2. Confirm fresh independent recoverability including the new normalized tables and a bounded resource baseline. Review actual storage cost: do not keep a second permanent full copy of existing history. Use a small migration pilot, with an explicit reversible source-reference path only after complete readback and independent recovery evidence.
+3. Integrate append and retention with an existing scheduled storage workflow, no additional worker. Default disabled. Use a single bounded prune pass per family per maintenance window; on any mismatch or failed transaction leave the data intact. Verify before/after logical bytes and provider physical bytes separately.
+4. Extend to the other families only after individual adapter parity. Distinct original trades, simulation evidence, market data, source permissions, replay packages, audit records, and independent backups are outside this envelope-pruning scope.
+
+No production schema, migration, deletion, paid resource, deployment, or savings is claimed by this draft.
