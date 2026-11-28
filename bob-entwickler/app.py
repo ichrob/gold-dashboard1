@@ -6,6 +6,7 @@ import re
 import hmac
 import secrets
 import drafts
+import publish
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -214,7 +215,7 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <button id="search">Programmstellen finden</button> <button id="plan">KI-Plan erstellen</button> <button id="proposal">Codevorschlag erstellen</button>
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
 <button id="submit">Auftrag erfassen</button><pre id="output" role="status"></pre><button id="copydiff" hidden>Änderungsvergleich kopieren</button></section>
-<section><h2>Lokale Änderungsentwürfe</h2><button id="refreshdrafts">Entwürfe aktualisieren</button><ul id="draftlist"></ul><small>Original und Vorschlag bleiben lokal gespeichert. Archivierte Entwürfe können wiederhergestellt werden. Kein Eingriff in den produktiven Code.</small></section>
+<section><h2>Lokale Änderungsentwürfe</h2><button id="refreshdrafts">Entwürfe aktualisieren</button><ul id="draftlist"></ul><div id="publishreview"></div><small>Original und Vorschlag bleiben lokal gespeichert. Archivierte Entwürfe können wiederhergestellt werden. Kein Eingriff in den produktiven Code.</small></section>
 <section><h2>Auftragsübersicht</h2><button id="refresh">Aktualisieren</button><ul id="tasks"></ul><small>Zeigt bis zu 100 zuletzt aktualisierte Repository-Issues, gefiltert auf Bob Entwickler. Ein geschlossenes Issue ist kein Nachweis für eine APK.</small></section>
 <section><h2>Werkzeuge</h2><p><a href="https://github.com/ichrob/gold-dashboard1" target="_blank" rel="noopener">Quellcode</a> · <a href="https://github.com/ichrob/gold-dashboard1/pulls" target="_blank" rel="noopener">Änderungen</a> · <a href="https://github.com/ichrob/gold-dashboard1/actions" target="_blank" rel="noopener">Tests &amp; Builds</a> · <a href="https://github.com/ichrob/gold-dashboard1/releases" target="_blank" rel="noopener">Releases &amp; APK</a></p>
 <small>Basisversion: Auftragserfassung, lokale KI-Planung und unveröffentlichte Codevorschläge. Keine autonome Codeausführung, keine Orderausführung.</small></section>
@@ -228,7 +229,8 @@ $('plan').onclick=()=>run($('plan'),async()=>{$('output').textContent='Lokale KI
 let latestProposal=null;
 function showProposal(r){latestProposal=r;$('output').textContent=[r.status,r.path,r.summary,r.syntax_check,'Testvorschläge:',...r.tests,'Quellstand SHA-256: '+r.base_sha256,r.diff].join('\\n');$('copydiff').hidden=false;$('output').scrollIntoView({block:'nearest'});}
 function draftButton(parent,name,fn){const b=document.createElement('button');b.textContent=name;b.onclick=()=>run(b,fn);parent.append(b)}
-async function refreshDrafts(){const rows=await api('/api/drafts');$('draftlist').replaceChildren();for(const row of rows){const li=document.createElement('li'),p=document.createElement('p');p.textContent=row.task+' · '+row.path+' · '+(row.archived?'Archiviert':'Entwurf')+' · '+row.created;li.append(p);draftButton(li,'Ansehen',async()=>{const d=await api('/api/drafts/get',{id:row.id});showProposal(d.proposal)});draftButton(li,'Quellversion prüfen',async()=>{const r=await api('/api/drafts/check',{id:row.id});$('output').textContent=r.status;$('copydiff').hidden=true;});draftButton(li,row.archived?'Wiederherstellen':'Archivieren',async()=>{await api('/api/drafts/archive',{id:row.id,archived:!row.archived});await refreshDrafts()});$('draftlist').append(li)}}
+async function publishDraft(row){const d=await api('/api/drafts/get',{id:row.id});showProposal(d.proposal);$('output').textContent+='\\nPrüfe den vollständigen Änderungsvergleich. Der PR ist öffentlich.';const box=$('publishreview');box.replaceChildren();const label=document.createElement('label'),ack=document.createElement('input');ack.type='checkbox';label.append(ack,document.createTextNode(' Ich habe den Entwurf geprüft; er enthält keine vertraulichen Daten und darf öffentlich werden.'));box.append(label);draftButton(box,'Geprüften Dokumentations-PR erstellen',async()=>{if(!ack.checked)throw Error('Bitte den Entwurf zuerst prüfen und bestätigen.');const r=await api('/api/drafts/publish',{id:row.id,acknowledged:true});box.replaceChildren();const a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/pull/'+r.number;a.textContent='PR #'+r.number+' · '+r.state+' (nicht automatisch zusammengeführt)';a.target='_blank';a.rel='noopener';box.append(a);});}
+async function refreshDrafts(){const rows=await api('/api/drafts');$('draftlist').replaceChildren();for(const row of rows){const li=document.createElement('li'),p=document.createElement('p');p.textContent=row.task+' · '+row.path+' · '+(row.archived?'Archiviert':'Entwurf')+' · '+row.created;li.append(p);draftButton(li,'Ansehen',async()=>{const d=await api('/api/drafts/get',{id:row.id});showProposal(d.proposal)});if(!row.archived&&(row.path==='README.md'||((row.path.startsWith('docs/')||row.path.startsWith('bob-entwickler/'))&&row.path.endsWith('.md'))))draftButton(li,'Dokumentations-PR vorbereiten',()=>publishDraft(row));draftButton(li,'Quellversion prüfen',async()=>{const r=await api('/api/drafts/check',{id:row.id});$('output').textContent=r.status;$('copydiff').hidden=true;});draftButton(li,row.archived?'Wiederherstellen':'Archivieren',async()=>{await api('/api/drafts/archive',{id:row.id,archived:!row.archived});await refreshDrafts()});$('draftlist').append(li)}}
 $('refreshdrafts').onclick=()=>run($('refreshdrafts'),refreshDrafts);
 
 async function startDraft(task,path){$('choices').replaceChildren();$('copydiff').hidden=true;latestProposal=null;$('output').textContent='Dateien werden gesucht und ein lokaler Änderungsentwurf wird erstellt …';const r=await api('/api/start',{task,path});if(r.status==='draft_ready'){$('path').value=r.proposal.path;showProposal(r.proposal);$('output').textContent=r.selection+'\\n'+$('output').textContent;await refreshDrafts();return} $('output').textContent=r.message;for(const path of r.candidates){draftButton($('choices'),path,async()=>{ $('path').value=path;await startDraft(task,path) })}}
@@ -281,6 +283,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, drafts.get(data.get("id")))
                 if path == "/api/drafts/check":
                     return self.respond(200, drafts.check_base(data.get("id"), read_source))
+                if path == "/api/drafts/publish":
+                    return self.respond(200, publish.publish(drafts.get(data.get("id")), data.get("acknowledged"), github))
                 if path == "/api/drafts/archive":
                     return self.respond(200, drafts.archive(data.get("id"), data.get("archived")))
                 if path == "/api/plan":
