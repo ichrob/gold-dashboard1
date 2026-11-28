@@ -113,3 +113,48 @@ def runtime_preview(*, factory=None, monotonic=None, wall_clock=None):
         return copy.deepcopy(result)
     finally:
         _RUNTIME_LOCK.release()
+
+
+_REQUEST_LOCK = threading.Lock()
+_REQUEST_RUNNING = False
+_REQUEST_NEXT = 0.0
+
+
+def request_preview():
+    """Return cached aggregates immediately; do not hold up storage-health.
+
+    One bounded daemon attempt at a time on the DB-owning process. A
+    connection failure is cached by runtime_preview. Requests that see
+    busy OCR/maintenance may try again after a minute, not on every poll.
+    """
+    global _REQUEST_RUNNING, _REQUEST_NEXT
+    if os.getenv('BOB_STORAGE_METRIC_PREVIEW') != '1':
+        return {'status': 'disabled', 'readOnly': True}
+    if not os.getenv('DATABASE_URL'):
+        return {'status': 'unconfigured', 'readOnly': True}
+    now = time.monotonic()
+    if not _REQUEST_LOCK.acquire(blocking=False):
+        return {'status': 'busy', 'readOnly': True}
+    try:
+        if _RUNTIME_CACHE is not None and now < _RUNTIME_NEXT:
+            return copy.deepcopy(_RUNTIME_CACHE)
+        if _REQUEST_RUNNING or now < _REQUEST_NEXT:
+            return {'status': 'busy', 'readOnly': True}
+        _REQUEST_RUNNING = True
+        _REQUEST_NEXT = now + 60
+        def worker():
+            global _REQUEST_RUNNING
+            try:
+                runtime_preview()
+            finally:
+                with _REQUEST_LOCK:
+                    _REQUEST_RUNNING = False
+        try:
+            threading.Thread(target=worker, name='bob-storage-metric-preview',
+                             daemon=True).start()
+        except Exception:
+            _REQUEST_RUNNING = False
+            return {'status': 'unavailable', 'readOnly': True}
+        return {'status': 'busy', 'readOnly': True}
+    finally:
+        _REQUEST_LOCK.release()
