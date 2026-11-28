@@ -112,14 +112,24 @@ async function listJobs(env){
 // Check OCI Compute too; Terraform state can omit an externally created VM.
 // Any unreadable list or existing active A1 in the dedicated BobOCR compartment
 // stops provisioning, so a historical Shell detection cannot be ignored.
-async function inspectCompute(env,compartmentId){
+async function inspectCompute(env,compartmentId,diagnostic=false){
   if(!isOcid(compartmentId,'compartment'))return {status:'compute_compartment_invalid'};
   let page='';
   for(let i=0;i<20;i++){
     const path='/20160918/instances?compartmentId='+encodeURIComponent(compartmentId)+'&limit=100'+(page?'&page='+encodeURIComponent(page):'');
     const res=await request(env,'GET',path,undefined,{},COMPUTE_HOST);
     if(!res.ok||!Array.isArray(res.data))return {status:'compute_list_unavailable',http:res.status};
-    if(res.data.some(x=>String(x.lifecycleState||'').toUpperCase()!=='TERMINATED'&&(x.shape==='VM.Standard.A1.Flex'||x.displayName==='bob-ocr-zurich')))return {status:'compute_instance_present'};
+    const active=res.data.filter(x=>String(x.lifecycleState||'').toUpperCase()!=='TERMINATED'&&(x.shape==='VM.Standard.A1.Flex'||x.displayName==='bob-ocr-zurich'));
+    if(active.length){
+      if(!diagnostic)return {status:'compute_instance_present'};
+      // No identifiers, names, addresses, or full account inventory.
+      const first=active[0], config=first.shapeConfig||{};
+      const finite=v=>typeof v==='number'&&Number.isFinite(v)&&v>0?v:null;
+      return {status:'compute_instance_present',instanceOnObservedPage:true,
+        shape:first.shape==='VM.Standard.A1.Flex'?'A1':'other',
+        memoryGB:finite(config.memoryInGBs),ocpus:finite(config.ocpus),
+        lifecycle:['RUNNING','STOPPED','PROVISIONING','STARTING','STOPPING','TERMINATING'].includes(first.lifecycleState)?first.lifecycleState:'OTHER'};
+    }
     if(!res.next)return {status:'compute_instance_absent'};
     page=res.next;
   }
@@ -133,7 +143,61 @@ async function retryToken(failedJobId,planJobId){
   return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 }
 const state=j=>String(j.lifecycleState||'').toUpperCase();
+// A missing pinned Apply plan must not prevent GET-only fault diagnosis.
+// The existing Cron is reused; every creation flag must remain explicitly false.
+async function diagnose(env){
+  const result={status:'diagnostic_only',region:'eu-zurich-1',applyAllowed:false};
+  if(env.ENABLED!=='false'||env.ALLOW_APPLY!=='false'||env.PLAN_VERIFIED_ALWAYS_FREE!=='false')
+    return {...result,status:'diagnostic_flag_conflict'};
+  const required=['OCI_TENANCY_OCID','OCI_USER_OCID','OCI_API_FINGERPRINT','OCI_PRIVATE_KEY_PEM','OCI_STACK_OCID'];
+  if(required.some(k=>!trim(env[k])))return {...result,status:'diagnostic_configuration_required'};
+  if(!isOcid(env.OCI_TENANCY_OCID,'tenancy')||!isOcid(env.OCI_USER_OCID,'user')||
+     !isOcid(env.OCI_STACK_OCID,'ormstack')||!/^([a-f0-9]{2}:){15}[a-f0-9]{2}$/i.test(env.OCI_API_FINGERPRINT))
+    return {...result,status:'diagnostic_invalid_configuration'};
+  const stackId=trim(env.OCI_STACK_OCID);
+  const stack=await request(env,'GET','/20180917/stacks/'+encodeURIComponent(stackId));
+  result.stack={status:stack.ok&&stack.data?.id===stackId?'verified':'unavailable',http:stack.status};
+  const compartment=stack.ok&&stack.data?.id===stackId?stack.data?.compartmentId:null;
+  if(isOcid(compartment,'compartment'))result.compute=await inspectCompute(env,compartment,true);
+  else result.compute={status:'compute_compartment_unverified'};
+  const snapshot=await request(env,'GET','/20180917/stacks/'+encodeURIComponent(stackId)+'/tfState');
+  let tfState=snapshot.data;
+  try{if(typeof tfState==='string')tfState=JSON.parse(tfState);}catch{tfState=null;}
+  const validState=snapshot.ok&&Array.isArray(tfState?.resources);
+  const managed=validState?tfState.resources.filter(x=>x.mode==='managed'&&x.type==='oci_core_instance'):[];
+  result.terraform={status:!validState||managed.some(x=>!Array.isArray(x.instances))?'unavailable':
+    managed.some(x=>x.instances.length>0)?'instance_present':'instance_absent',http:snapshot.status};
+  const listing=await listJobs(env);
+  if(listing.error)return {...result,jobs:{status:listing.error,http:listing.http}};
+  const jobs=listing.jobs;
+  const operation=j=>String(j.operation||j.jobOperationDetails?.operation||'').toUpperCase();
+  const newest=items=>items.slice().sort((a,b)=>Date.parse(b.timeCreated||'')-Date.parse(a.timeCreated||''))[0];
+  const last=newest(jobs.filter(j=>operation(j)==='APPLY'));
+  const safeState=j=>['ACCEPTED','IN_PROGRESS','CANCELING','WAITING','FAILED','SUCCEEDED','CANCELED'].includes(state(j))?state(j):'UNKNOWN';
+  result.jobs={status:'observed',count:jobs.length,active:jobs.some(j=>ACTIVE.has(state(j))),latestApply:last?safeState(last):'NONE'};
+  if(last&&state(last)==='FAILED'&&isOcid(last.id,'ormjob')){
+    const log=await request(env,'GET','/20180917/jobs/'+encodeURIComponent(last.id)+'/logs/content');
+    result.jobs.lastFailure=!log.ok||typeof log.data!=='string'?'unavailable':
+      CAPACITY.test(log.data.slice(-150000))?'host_capacity':'other_or_unknown';
+  }
+  const pinned=trim(env.OCI_PLAN_JOB_OCID);
+  result.plan={pinnedConfigured:Boolean(pinned),status:'none'};
+  const candidate=newest(jobs.filter(j=>operation(j)==='PLAN'&&state(j)==='SUCCEEDED'&&(!pinned||j.id===pinned)));
+  if(candidate&&isOcid(candidate.id,'ormjob')){
+    const age=Date.now()-Date.parse(candidate.timeFinished||'');
+    result.plan.status=!Number.isFinite(age)||age<0?'time_unknown':age>=86400000?'expired':'within_window';
+    if(Number.isFinite(age)&&age>=0)result.plan.ageHours=Math.round(age/360000)/10;
+    if(result.plan.status==='within_window'&&validState){
+      const file=await request(env,'GET','/20180917/jobs/'+encodeURIComponent(candidate.id)+'/tfPlan?tfPlanFormat=JSON');
+      let content=file.data;
+      try{if(typeof content==='string')content=JSON.parse(content);}catch{content=null;}
+      result.plan.configuration=file.ok&&verifyPlan(content,tfState)?'matches_reviewed_configuration':'unverified';
+    }
+  }
+  return result;
+}
 async function run(env){
+  if(env.DIAGNOSTICS_ONLY==='true')return diagnose(env);
   const invalid=validate(env);if(invalid)return invalid;
   const listing=await listJobs(env);
   if(listing.error)return {status:listing.error,http:listing.http};
@@ -200,4 +264,4 @@ export default {
   async fetch(){return new Response('Not found',{status:404});},
   async scheduled(event,env,ctx){ctx.waitUntil(run(env).then(x=>console.log('bob_oracle_a1',JSON.stringify(x))).catch(()=>console.error('bob_oracle_a1','request_or_key_failed')));}
 };
-export {validate,run,retryToken,verifyPlan,inspectCompute};
+export {validate,run,retryToken,verifyPlan,inspectCompute,diagnose};
