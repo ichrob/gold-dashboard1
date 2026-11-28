@@ -70,11 +70,62 @@ def read_source(path):
     import base64
     return base64.b64decode(obj["content"]).decode("utf-8")
 
+# A bounded repository index: no execution, no credentials in results.
+SEARCH_TERMS = {
+    "fehler": ("error", "diagnostic", "report", "failure", "log"),
+    "sperre": ("guard", "policy", "block", "protect", "restriction"),
+    "biometr": ("biometric", "auth", "login"),
+    "bestätig": ("confirm", "dialog", "approval"),
+    "produkt": ("product", "instrument", "isin"),
+    "einles": ("reader", "import", "scan"),
+    "simulation": ("simulation", "backtest", "paper"),
+    "stop": ("stop", "risk", "trade"),
+    "apk": ("android", "gradle", "build", "release"),
+    "daten": ("data", "database", "source", "feed"),
+    "auftrag": ("task", "queue", "job"),
+}
+def find_sources(task):
+    task = validate_task(task)
+    terms = set(re.findall(r"[a-z0-9_]{3,}", task.lower()))
+    terms -= {"der", "die", "das", "den", "dem", "und", "oder", "bitte", "bob", "soll", "eine", "einen", "einer", "mit", "für", "von", "auf", "nicht", "alle", "verbessere", "ändere"}
+    for word, aliases in SEARCH_TERMS.items():
+        if word in task.lower():
+            terms.update(aliases)
+    tree = github("/git/trees/main?recursive=1")
+    if not isinstance(tree, dict) or not isinstance(tree.get("tree"), list):
+        raise ValueError("Repository-Index nicht verfügbar.")
+    candidates = []
+    for item in tree["tree"]:
+        path = item.get("path", "")
+        if item.get("type") != "blob" or not isinstance(path, str):
+            continue
+        if not re.search(r"\.(py|java|kt|kts|js|ts|tsx|jsx|json|toml|yaml|yml|gradle|xml|sql|md|html|css|sh)$", path, re.I):
+            continue
+        if re.search(r"(^|/)(\.env[^/]*|.*(?:secret|credential|keystore|private[_-]?key).*|node_modules|vendor|build|dist|\.git)($|/)", path, re.I):
+            continue
+        lower = path.lower()
+        score = sum(3 if t in lower.rsplit("/",1)[-1] else 1 for t in terms if t in lower)
+        if score:
+            candidates.append({"path": path, "score": score, "size": item.get("size")})
+    candidates.sort(key=lambda x: (-x["score"], x["path"]))
+    return {"files": candidates[:15], "truncated": bool(tree.get("truncated")),
+            "method": "Dateinamen und Pfade; keine vollständige Inhaltsanalyse"}
+
 def plan(task, path=""):
     task = validate_task(task)
     if not MODEL:
         raise ValueError("Kein lokales KI-Modell eingerichtet (BOB_LOCAL_MODEL).")
-    context = read_source(path) if path else "(keine Quelldatei ausgewählt)"
+    if path:
+        context = read_source(path)
+    else:
+        index = find_sources(task)
+        context = "Dateikandidaten (Pfadsuche, nicht verifiziert):\n" + json.dumps(index, ensure_ascii=False)
+        for entry in index["files"][:3]:
+            if isinstance(entry["size"], int) and entry["size"] <= LIMIT:
+                try:
+                    context += "\n\n" + entry["path"] + ":\n" + read_source(entry["path"])[:5000]
+                except (ValueError, HTTPError, UnicodeError):
+                    continue
     result = request_json("http://127.0.0.1:11434/api/chat", {
         "model": MODEL, "stream": False,
         "messages": [
@@ -88,7 +139,7 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <h1>Bob Entwickler</h1><p>Deine persönliche Entwicklungszentrale</p>
 <section><h2>Was möchtest du verändern?</h2><textarea id="task" rows="5" maxlength="6000" placeholder="Beschreibe deinen Wunsch auf Deutsch"></textarea>
 <label>Optionale Quelldatei für KI-Plan<input id="path" placeholder="Pfad im Repository"></label>
-<button id="plan">KI-Plan erstellen</button>
+<button id="search">Programmstellen finden</button> <button id="plan">KI-Plan erstellen</button>
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
 <button id="submit">Auftrag erfassen</button><pre id="output" role="status"></pre></section>
 <section><h2>Auftragsübersicht</h2><button id="refresh">Aktualisieren</button><ul id="tasks"></ul><small>Zeigt bis zu 100 zuletzt aktualisierte Repository-Issues, gefiltert auf Bob Entwickler. Ein geschlossenes Issue ist kein Nachweis für eine APK.</small></section>
@@ -99,6 +150,7 @@ const key=__KEY__, $=id=>document.getElementById(id);
 async function api(path,data){const r=await fetch(path,{method:data?'POST':'GET',headers:{'X-Bob-Key':key,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});const v=await r.json();if(!r.ok)throw Error(v.error);return v}
 async function run(button,fn){button.disabled=true;try{await fn()}catch(e){$('output').textContent=e.message}finally{button.disabled=false}}
 async function refresh(){const v=await api('/api/tasks');$('tasks').replaceChildren();for(const t of v){const li=document.createElement('li'),a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/issues/'+t.number;a.textContent='#'+t.number+' '+t.title;a.target='_blank';a.rel='noopener';li.append(a,document.createTextNode(' · '+(t.state==='open'?'Offen':'Geschlossen')+' · '+t.updated));$('tasks').append(li)}}
+$('search').onclick=()=>run($('search'),async()=>{const r=await api('/api/search',{task:$('task').value});$('output').textContent=r.method+'\n'+(r.truncated?'Index unvollständig.\n':'')+(r.files.length?r.files.map(x=>x.path).join('\n'):'Keine passenden Pfade gefunden.');if(r.files.length)$('path').value=r.files[0].path;});
 $('plan').onclick=()=>run($('plan'),async()=>{$('output').textContent='Lokale KI wird angefragt …';const r=await api('/api/plan',{task:$('task').value,path:$('path').value});$('output').textContent=r.plan});
 $('submit').onclick=()=>run($('submit'),async()=>{const r=await api('/api/tasks',{task:$('task').value,public_ack:$('ack').checked});$('output').textContent='Auftrag #'+r.number+' erfasst. Keine Ausführung gestartet.';$('ack').checked=false;await refresh()});
 $('refresh').onclick=()=>run($('refresh'),refresh);
@@ -135,6 +187,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Ungültige Anfrage.")
                 if path == "/api/tasks":
                     return self.respond(201, submit(data.get("task"), data.get("public_ack")))
+                if path == "/api/search":
+                    return self.respond(200, find_sources(data.get("task")))
                 if path == "/api/plan":
                     return self.respond(200, plan(data.get("task"), data.get("path", "")))
             elif path == "/api/tasks":
