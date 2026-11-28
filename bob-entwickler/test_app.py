@@ -34,8 +34,26 @@ class TestConsole(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app.plan("Verbesserung")
     def test_model_plan(self):
-        with patch.object(app,"MODEL","test"), patch.object(app,"request_json",return_value={"message":{"content":"Plan"}}):
+        with patch.object(app,"MODEL","test"), patch.object(app,"find_sources",return_value={"files":[]}), patch.object(app,"request_json",return_value={"message":{"content":"Plan"}}):
             self.assertEqual(app.plan("Verbesserung"),{"plan":"Plan"})
+
+    def test_find_sources(self):
+        tree = {"truncated": True, "tree": [
+            {"type":"blob","path":"android/DiagnosticReport.java","size":200},
+            {"type":"blob","path":"config/secret_error.json","size":100},
+            {"type":"blob","path":"build/error.py","size":100},
+            {"type":"blob","path":"chart.py","size":200},
+            {"type":"tree","path":"error.py"}]}
+        with patch.object(app,"github",return_value=tree):
+            result=app.find_sources("Fehler beheben")
+        self.assertTrue(result["truncated"])
+        self.assertEqual([x["path"] for x in result["files"]],["android/DiagnosticReport.java"])
+    def test_plan_auto_context(self):
+        with patch.object(app,"MODEL","test"), patch.object(app,"find_sources",return_value={"files":[{"path":"report.py","size":100}]}), patch.object(app,"read_source",return_value="def report(): pass"), patch.object(app,"request_json",return_value={"message":{"content":"Plan"}}) as api:
+            self.assertEqual(app.plan("Fehler"),{"plan":"Plan"})
+            self.assertIn("def report(): pass",api.call_args.args[1]["messages"][1]["content"])
+    def test_page_search_js_escaping(self):
+        self.assertIn("r.method+'\\n'", app.PAGE)
 
 if __name__=="__main__":
     unittest.main()
