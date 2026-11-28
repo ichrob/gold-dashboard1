@@ -71,6 +71,17 @@ internal object OwnerRuleCatalog {
     fun withoutUiRestrictions(snapshot: Snapshot): Snapshot =
         snapshot.copy(security = snapshot.security.copy(readOnlyWorkflows = false))
 
+    /** Owner-selected maximum existing convenience limits, not an unlimited run.
+     * No change to cloud consent, protected views or transaction permissions. */
+    fun expandedLimits(snapshot: Snapshot): Snapshot = snapshot.copy(
+        limits = WorkflowOwnerLimits(
+            WorkflowOwnerLimits.MAX_STEPS,
+            WorkflowOwnerLimits.MAX_SESSION_MINUTES,
+            WorkflowOwnerLimits.MAX_STEP_TIMEOUT_SECONDS,
+            WorkflowOwnerLimits.MAX_SAVED_WORKFLOWS
+        )
+    )
+
     fun report(snapshot: Snapshot): String = rules(snapshot).joinToString("\n") {
         "${it.id} · ${it.title}: ${it.current}" +
             (it.unit?.let { unit -> " $unit" } ?: "") +
