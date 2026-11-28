@@ -144,8 +144,51 @@ def verify_source(conn, day, version):
     if row is None:
         return {"status": "source-missing"}
     digest, entries = pack(row)
-    if _json(unpack(digest, entries)[-1]) != _json(row[-1]) or unpack(digest, entries)[:-1] != tuple(row[:-1]):
+    reconstructed = unpack(digest, entries)
+    if _json(reconstructed[-1]) != _json(row[-1]) or reconstructed[:-1] != tuple(row[:-1]):
         raise ValueError("source roundtrip mismatch")
     return {"status": "roundtrip-confirmed", "entries": len(entries),
             "sourceReportBytes": len(_json(row[-1])),
             "normalizedEntryBytes": sum(len(v.encode("utf-8")) for v in store._entries(entries).values())}
+
+
+def read_stored(conn, generation, manifest_digest):
+    """Reconstruct one exact report from a retained generation, not all history."""
+    if type(generation) is not int or generation < 1 or not _hex(manifest_digest):
+        raise ValueError("invalid report selection")
+    store._require_idle(conn)
+    with conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        store._limits(conn)
+        marker = conn.execute("""SELECT 1 FROM bob_cumulative_report_snapshot_v1
+            WHERE family='research' AND generation=%s""", (generation,)).fetchone()
+        if not marker:
+            return None
+        def load(digests):
+            rows = conn.execute("""SELECT digest,payload
+                FROM bob_cumulative_report_entry_v1
+                WHERE family='research' AND first_generation<=%s AND digest=ANY(%s)""",
+                (generation,list(digests))).fetchall()
+            if {d for d,_ in rows} != set(digests):
+                raise ValueError("stored report incomplete")
+            result = []
+            size = 0
+            for digest, raw in rows:
+                size += len(raw.encode("utf-8"))
+                if size > store.MAX_BATCH_BYTES or hashlib.sha256(raw.encode("utf-8")).hexdigest()!=digest:
+                    raise ValueError("stored report integrity mismatch")
+                result.append(json.loads(raw))
+            return result
+        manifests = load([manifest_digest])
+        manifest = manifests[0]["record"]
+        fields = manifest.get("fields")
+        if manifest.get("kind")!="intraday-manifest-v1" or not isinstance(fields,dict) or not 0<len(fields)<=MAX_FIELDS:
+            raise ValueError("invalid stored manifest")
+        refs = set()
+        for values in fields.values():
+            if not isinstance(values,list) or not 0<len(values)<=MAX_REPORT//CHUNK_BYTES+1 or not all(_hex(v) for v in values):
+                raise ValueError("invalid stored references")
+            refs.update(values)
+        if manifest_digest in refs or len(refs)>=store.MAX_ENTRIES_PER_BATCH:
+            raise ValueError("stored reference budget exceeded")
+        return unpack(manifest_digest, manifests + load(refs))
