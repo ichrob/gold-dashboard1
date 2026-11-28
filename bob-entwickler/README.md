@@ -1,0 +1,30 @@
+# Bob Entwickler — Basisversion
+
+Eigenständige, mobil bedienbare lokale Web-App. Kein Eingriff in Bob Handy oder Produktionsserver.
+
+## Start (Python 3.10+, keine zusätzlichen Pakete)
+In einer lokalen Python-Umgebung, auch Termux möglich:
+```sh
+cd bob-entwickler
+python app.py
+```
+Im Browser http://127.0.0.1:8765 öffnen. Nur Loopback; nicht öffentlich freigeben.
+Für GitHub-Aufträge BOB_GITHUB_TOKEN als Umgebungsvariable im lokalen Prozess einrichten (auf dieses Repository begrenzt, Issues read/write und Contents read). Niemals einen Token ins Repository oder in einen Auftrag schreiben. Das Repository ist öffentlich. Für vertrauliche Aufträge später eine private Warteschlange nutzen.
+
+Optional: lokaler Ollama-Dienst auf 127.0.0.1:11434 und installiertes Modell; BOB_LOCAL_MODEL auf dessen Namen setzen. Modell ist nicht enthalten. Die Anwendung erzeugt einen Plan, führt keine Modellbefehle aus. KI-Betrieb auf Samsung ist nicht verifiziert.
+
+Tests: `python -m unittest discover -s bob-entwickler -v` (aus Repository-Wurzel).
+
+## Funktionsumfang / Abnahme
+- [x] Einfache deutschsprachige mobile Oberfläche, Texteingabe.
+- [x] GitHub-Issue-Erfassung mit Offenlegungshinweis, Auftragsliste, Links zu PRs, Builds, Releases.
+- [x] Optional lokaler KI-Plan mit explizit gewählter Quelldatei.
+- [x] Lokale Sitzung, kein Token im Browser, keine Produktionsänderung.
+- [ ] Native Android-App, Sprache, Screenshot-Eingabe.
+- [ ] Automatisierte Quellcodeanalyse, isolierter Agent, kontrollierte Branch-/PR-Erstellung, Tests und Reparaturschleife.
+- [ ] Authentifizierter privater Auftragsserver, dauerhafte Queue, Wiederanlauf, Konfliktkoordination mit bestehenden Bob-Wächtern.
+- [ ] Regelregister und Versions-/Rollback-Funktion; Transaktionslogik in einer isolierten Testumgebung; keine Umgehung externer Authentifizierung oder unbestätigte Echtgeldorders.
+- [ ] Render, Cloudflare, Oracle, Datenbank, Drive, Bob-Dienste mit getrennten minimalen Rechten; SnapTrade nur lesen.
+- [ ] Release-Pipeline, verifizierte APK, Downloadstatus, Push, Kostenwächter (keine kostenpflichtigen Dienste ohne Zustimmung).
+
+Ein erfasstes Issue bedeutet nicht, dass ein Agent gestartet wurde. Ein geschlossener Auftrag ist kein Release-Nachweis. Für reale Ausführung fehlen Agent, Infrastruktur und Abnahmetests.
