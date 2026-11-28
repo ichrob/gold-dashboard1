@@ -47,7 +47,7 @@ def _config(env):
         return None
 
 
-def run_pilot(env, connection_factory=_connection, nonce_factory=None):
+def run_pilot(env, connection_factory=_connection, nonce_factory=None, *, retain_index=False):
     if (env.get("BOB_OPENSEARCH_SYNTHETIC_PILOT_ENABLED") != "1"
             or env.get("BOB_OPENSEARCH_PLAN_CONFIRMED") != "free"
             or env.get("RENDER") != "true"):
@@ -131,7 +131,11 @@ def run_pilot(env, connection_factory=_connection, nonce_factory=None):
     except Exception:
         pass
     finally:
-        if created:
+        if created and retain_index:
+            # Retain the unique index until the startup flag is disabled. Its
+            # create-only name is the durable admission gate across restarts.
+            cleanup = "retained-for-controlled-cleanup"
+        elif created:
             cleanup = "not-confirmed"
             try:
                 code, value = request("DELETE", "/" + index)
