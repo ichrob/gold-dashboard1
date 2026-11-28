@@ -68,7 +68,8 @@ internal object ProductDetailDelivery {
      * every explicit user button press remain immediately eligible. */
     fun autoStart(c:Context, completed:(()->Unit)? = null):Boolean {
         val p=pref(c)
-        val sameOutbox=p.getString("lastDeferredGeneration",null)==MorningReadRun.outboxGeneration(c)
+        val sameOutbox=p.getInt("lastDeferredVersion",-1)==appVersion(c) &&
+            p.getString("lastDeferredGeneration",null)==MorningReadRun.outboxGeneration(c)
         if(!DetailAutoRetryPolicy.allowed(p.getString("state",null),
             p.getLong("lastDeferredAtMillis",0L),sameOutbox,System.currentTimeMillis())) {
             // A JobService completion callback must always be released, even
@@ -135,6 +136,7 @@ internal object ProductDetailDelivery {
         if(p.deferred>0 || p.rejected>0) {
             val prefs=pref(c)
             check(prefs.edit().putString("lastDeferredGeneration",MorningReadRun.outboxGeneration(c))
+                .putInt("lastDeferredVersion",appVersion(c))
                 .putLong("lastDeferredAtMillis",System.currentTimeMillis()).commit())
         }
         val localNote=if(p.localResearch>0) " ${p.localResearch} Recherchebericht(e) aus unbestätigten Listen sind auf dem Samsung gespeichert." else ""
