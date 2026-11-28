@@ -27,13 +27,18 @@ def request_json(url, payload=None, headers=None, timeout=90):
         return json.load(response)
 
 def github(path, payload=None, timeout=90):
-    if not TOKEN:
-        raise ValueError("BOB_GITHUB_TOKEN fehlt. Nur serverseitig setzen.")
+    headers = {"Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28",
+               "User-Agent": "Bob-Entwickler"}
+    if TOKEN:
+        headers["Authorization"] = "Bearer " + TOKEN
+    elif payload is not None:
+        raise ValueError("GitHub-Schreibzugriff benötigt BOB_GITHUB_TOKEN.")
+    elif not (path.startswith("/contents/") or path.startswith("/git/trees/") or
+              path == "/git/ref/heads/main" or path.startswith("/issues?")):
+        raise ValueError("Für diese GitHub-Funktion ist ein Token erforderlich.")
     return request_json("https://api.github.com/repos/" + REPO + path, payload,
-                        {"Authorization": "Bearer " + TOKEN,
-                         "Accept": "application/vnd.github+json",
-                         "X-GitHub-Api-Version": "2022-11-28",
-                         "User-Agent": "Bob-Entwickler"}, timeout=timeout)
+                        headers, timeout=timeout)
 
 def validate_task(task):
     if not isinstance(task, str) or not task.strip() or len(task) > 6000:
@@ -211,18 +216,16 @@ def diagnostics():
     checks = []
     def add(component, status, message):
         checks.append({"component":component,"status":status,"message":message})
-    if not TOKEN:
-        add("GitHub","missing","BOB_GITHUB_TOKEN fehlt. Repository-Zugriff lokal einrichten.")
-    else:
-        try:
-            result = github("/git/ref/heads/main", timeout=8)
-            if not isinstance(result.get("object", {}).get("sha"), str):
-                raise ValueError("invalid ref")
-            add("GitHub","ready","Lesender Zugriff auf main bestätigt. Schreibrechte nicht geprüft.")
-        except HTTPError as exc:
-            add("GitHub","blocked","GitHub HTTP "+str(exc.code)+". Token, Repository-Zugriff oder API-Limit prüfen.")
-        except Exception:
-            add("GitHub","blocked","Repository nicht erreichbar oder Antwort ungültig.")
+    try:
+        result = github("/git/ref/heads/main", timeout=8)
+        if not isinstance(result.get("object", {}).get("sha"), str):
+            raise ValueError("invalid ref")
+        add("GitHub","ready","Lesender Zugriff auf main bestätigt. "+
+            ("Schreibrechte nicht geprüft." if TOKEN else "Öffentlicher Lesezugriff ohne Token; Schreiben nicht eingerichtet."))
+    except HTTPError as exc:
+        add("GitHub","blocked","GitHub HTTP "+str(exc.code)+". Repository-Zugriff oder API-Limit prüfen.")
+    except Exception:
+        add("GitHub","blocked","Repository nicht erreichbar oder Antwort ungültig.")
     if not MODEL:
         add("Lokales KI-Modell","missing","BOB_LOCAL_MODEL fehlt. Lokales Modell in Ollama einrichten.")
     else:
