@@ -1,0 +1,42 @@
+name: Bob Entwickler Android APK
+on:
+  pull_request:
+    paths:
+      - 'bob-entwickler/android/**'
+      - '.github/workflows/bob-entwickler-android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bob-entwickler-android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile and lint
+        working-directory: bob-entwickler/android
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Verify and stage debug APK
+        run: |
+          mkdir -p apk
+          cp bob-entwickler/android/app/build/outputs/apk/debug/app-debug.apk apk/Bob-Entwickler-0.1.0-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose apk/Bob-Entwickler-0.1.0-debug.apk
+          (cd apk && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bob-Entwickler-APK
+          path: apk/
+          if-no-files-found: error
+          retention-days: 14
