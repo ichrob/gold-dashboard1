@@ -74,3 +74,13 @@ class IndexPilotTests(unittest.TestCase):
         factory, _ = responses(items)
         self.assertEqual(run_pilot(ENV, factory, lambda: NONCE),
                          {"status": "synthetic-search-confirmed", "cleanup": "not-confirmed"})
+
+    def test_retained_startup_index_prevents_duplicate_writes(self):
+        factory, conns = responses(success_items()[:-1] + [(400, {"error": {"type": "resource_already_exists_exception"}})])
+        first = run_pilot(ENV, factory, lambda: NONCE, retain_index=True)
+        self.assertEqual(first, {"status": "synthetic-search-confirmed",
+                                 "cleanup": "retained-for-controlled-cleanup"})
+        second = run_pilot(ENV, factory, lambda: NONCE, retain_index=True)
+        self.assertEqual(second, {"status": "create-not-confirmed", "cleanup": "not-owned"})
+        self.assertEqual(factory.call_count, 6)
+        self.assertTrue(all(c.request.call_args.args[0] != "DELETE" for c in conns))
