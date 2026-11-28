@@ -32,6 +32,7 @@ class WorkflowActivity : Activity() {
     private lateinit var history: LinearLayout
     private lateinit var detailsPanel: LinearLayout
     private lateinit var settingsPanel: LinearLayout
+    private val refreshOwnerLimits = mutableListOf<() -> Unit>()
     private lateinit var attachmentRemove: Button
     private var revisionBase: List<WorkflowStep>? = null
     private var reviewTicket: WorkflowReviewGoals.Continuation? = null
@@ -135,7 +136,7 @@ class WorkflowActivity : Activity() {
         settingsPanel = column().apply { setPadding(dp(12), 0, dp(12), 0) }
         label(settingsPanel, "Regel Nummer eins: Du bestimmst. Ein neuer Start ersetzt den bisherigen Auftrag; Stopp beendet ihn.")
         label(settingsPanel, "Besitzersteuerung: Die Schutzpunkte 2, 3, 5, 6 und 7 bleiben dauerhaft. Weitere technische Voraussetzungen sind separat erklärt.")
-        val refreshOwnerLimits = mutableListOf<() -> Unit>()
+        refreshOwnerLimits.clear()
         fun ownerNumberSetting(title: String, min: Int, max: Int, suffix: String,
             current: (WorkflowOwnerLimits) -> Int,
             changed: (WorkflowOwnerLimits, Int) -> WorkflowOwnerLimits
@@ -298,12 +299,16 @@ class WorkflowActivity : Activity() {
                     OwnerRuleCatalog.Kind.SWITCH -> if (rule.current == "true") "Ein" else "Aus"
                     else -> rule.current
                 }
-                entry(rule.title + ": " + value + (rule.unit?.let { " $it" } ?: "") +
-                    (rule.defaultValue?.let { " · Standard: $it" } ?: "") + "\nQuelle: " + rule.source)
+                val description = rule.title + ": " + value + (rule.unit?.let { " $it" } ?: "") +
+                    (rule.defaultValue?.let { " · Standard: $it" } ?: "") + "\nQuelle: " + rule.source
+                entry(description)
+                if (rule.kind == OwnerRuleCatalog.Kind.LIMIT) {
+                    button(layout, "${rule.title} bearbeiten") { editCatalogLimit(rule.id) }
+                }
             }
         }
-        button(layout, "Zeit- und Schrittgrenzen bearbeiten") { showPanel("Einstellungen", settingsPanel) }
-        button(layout, "Optionale Einschränkungen bearbeiten") { showSecurityRules() }
+        button(layout, "Standardgrenzen wiederherstellen") { resetCatalogLimits() }
+        button(layout, "Optionale Einschränkungen bearbeiten") { showSecurityRules(returnToCatalog = true) }
         panelDialog = AlertDialog.Builder(this).setTitle("Sperrenverwaltung")
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Bericht kopieren") { _, _ ->
@@ -315,7 +320,58 @@ class WorkflowActivity : Activity() {
         panelDialog?.show()
     }
 
-    private fun showSecurityRules() {
+    private fun editCatalogLimit(id: String) {
+        val rule = OwnerRuleCatalog.rules(OwnerRuleCatalog.load(this))
+            .firstOrNull { it.id == id && it.kind == OwnerRuleCatalog.Kind.LIMIT } ?: return
+        val minimum = rule.min ?: return
+        val maximum = rule.max ?: return
+        val current = rule.current.toIntOrNull()?.takeIf { it in minimum..maximum } ?: return
+        panelDialog?.dismiss()
+        val picker = NumberPicker(this).apply {
+            minValue = minimum; maxValue = maximum; value = current; wrapSelectorWheel = false
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(rule.title).setView(picker)
+            .setMessage("Gilt für neue Aufträge. Ein laufender Auftrag wird vor dem Speichern gestoppt.")
+            .setPositiveButton("Speichern", null).setNegativeButton("Abbrechen", null).create()
+        panelDialog = dialog
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                picker.clearFocus()
+                val next = OwnerRuleCatalog.withLimit(OwnerRuleCatalog.load(this), id, picker.value)
+                if (next == null) {
+                    android.widget.Toast.makeText(this, "Ungültiger Wert", android.widget.Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                ownerOverride()
+                if (OwnerRuleCatalog.saveLimits(this, next) && OwnerRuleCatalog.load(this).limits == next.limits) {
+                    refreshOwnerLimits.forEach { it() }
+                    status.text = "Einstellung gespeichert · für neue Aufträge aktiv"
+                    dialog.dismiss()
+                } else android.widget.Toast.makeText(this, "Speichern nicht bestätigt", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        dialog.setOnDismissListener { if (!isFinishing && !isDestroyed && panelDialog === dialog) { panelDialog = null; showOwnerRuleCatalog() } }
+        dialog.show()
+    }
+
+    private fun resetCatalogLimits() {
+        panelDialog?.dismiss()
+        val dialog = AlertDialog.Builder(this).setTitle("Standardgrenzen wiederherstellen?")
+            .setMessage("Nur die vier Bedienungsgrenzen werden zurückgesetzt. Andere Einstellungen bleiben unverändert.")
+            .setPositiveButton("Wiederherstellen") { _, _ ->
+                ownerOverride()
+                val next = OwnerRuleCatalog.defaults()
+                if (OwnerRuleCatalog.saveLimits(this, next) && OwnerRuleCatalog.load(this).limits == next.limits) {
+                    refreshOwnerLimits.forEach { it() }
+                    status.text = "Standardgrenzen gespeichert"
+                } else status.text = "Standardgrenzen konnten nicht bestätigt werden"
+            }.setNegativeButton("Abbrechen", null).create()
+        panelDialog = dialog
+        dialog.setOnDismissListener { if (!isFinishing && !isDestroyed && panelDialog === dialog) { panelDialog = null; showOwnerRuleCatalog() } }
+        dialog.show()
+    }
+
+    private fun showSecurityRules(returnToCatalog: Boolean = false) {
         panelDialog?.dismiss()
         val current = WorkflowSecuritySettings.load(this)
         val layout = LinearLayout(this).apply {
@@ -349,8 +405,8 @@ class WorkflowActivity : Activity() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val next = WorkflowSecurityPreferences(readOnly.isChecked, offline.isChecked)
-                if (WorkflowSecuritySettings.save(this, next)) {
-                    ownerOverride()
+                ownerOverride()
+                if (WorkflowSecuritySettings.save(this, next) && WorkflowSecuritySettings.load(this) == next) {
                     updateCloud()
                     status.text = "Hochschutz-Einstellungen gespeichert. Bestehende Aufträge gestoppt."
                     dialog.dismiss()
@@ -371,6 +427,9 @@ class WorkflowActivity : Activity() {
                         } else status.text = "Widerruf konnte nicht gespeichert werden"
                     }.setNegativeButton("Abbrechen", null).show()
             }
+        }
+        if (returnToCatalog) dialog.setOnDismissListener {
+            if (!isFinishing && !isDestroyed && panelDialog === dialog) { panelDialog = null; showOwnerRuleCatalog() }
         }
         dialog.show()
     }

@@ -30,7 +30,7 @@ internal object WorkflowExistingSession {
         if (frame.nodes.any { login.containsMatchIn(it.label) })
             return "ANMELDEHINWEIS · Beschriftungsmerkmal erkannt, offene Anmeldung nicht bestätigt"
         if (frame.nodes.any { orderForm.containsMatchIn(it.label) })
-            return "Order- oder Zahlungsformular · allgemeine Navigation angehalten"
+            return "Order- oder Zahlungsformular · Beschriftungsmerkmal erkannt, tatsächliches Formular nicht bestätigt; allgemeine Navigation angehalten"
         return null
     }
 

@@ -32,6 +32,26 @@ class OwnerRuleCatalogTest {
         assertEquals(initial.security, next.security)
     }
 
+    @Test fun everyEditableLimitPreservesOtherSettingsAndHonorsDeclaredBounds() {
+        val start = OwnerRuleCatalog.defaults().copy(security =
+            WorkflowSecurityPreferences(readOnlyWorkflows = true, offlineAiOnly = true))
+        val limits = OwnerRuleCatalog.rules(start).filter { it.kind == OwnerRuleCatalog.Kind.LIMIT }
+        for (rule in limits) {
+            val min = rule.min!!
+            val max = rule.max!!
+            assertNull(OwnerRuleCatalog.withLimit(start, rule.id, min - 1))
+            assertNull(OwnerRuleCatalog.withLimit(start, rule.id, max + 1))
+            for (value in listOf(min, max)) {
+                val changed = OwnerRuleCatalog.withLimit(start, rule.id, value)!!
+                assertEquals(start.security, changed.security)
+                val after = OwnerRuleCatalog.rules(changed)
+                assertEquals(value.toString(), after.first { it.id == rule.id }.current)
+                assertEquals(OwnerRuleCatalog.rules(start).filter { it.id != rule.id },
+                    after.filter { it.id != rule.id })
+            }
+        }
+    }
+
     @Test fun invalidLimitsAndProtectionChangesAreRejected() {
         val snapshot = OwnerRuleCatalog.defaults()
         assertNull(OwnerRuleCatalog.withLimit(snapshot, "workflow.steps", 0))
