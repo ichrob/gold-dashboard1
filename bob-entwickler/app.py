@@ -221,6 +221,23 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <small>Basisversion: Auftragserfassung, lokale KI-Planung und unveröffentlichte Codevorschläge. Keine autonome Codeausführung, keine Orderausführung.</small></section>
 </main><script>
 const key=__KEY__, $=id=>document.getElementById(id);
+
+// Android task handoff: import text only, never automatically submit a request.
+function importLocalTask(){
+  const hash=location.hash;
+  if(!hash.startsWith('#task='))return;
+  try{
+    const task=decodeURIComponent(hash.slice(6));
+    if(task.trim()&&task.length<=6000){
+      $('task').value=task;
+      $('path').value='';
+      $('output').textContent='Auftrag vom Handy übernommen. Zum Erstellen eines lokalen Entwurfs „Auftrag starten“ drücken.';
+    }else{$('output').textContent='Auftrag vom Handy ist leer oder zu lang.';}
+  }catch(e){$('output').textContent='Auftrag vom Handy konnte nicht gelesen werden.';}
+  finally{history.replaceState(null,'',location.pathname+location.search);}
+}
+importLocalTask();
+
 async function api(path,data){const r=await fetch(path,{method:data?'POST':'GET',headers:{'X-Bob-Key':key,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});const v=await r.json();if(!r.ok)throw Error(v.error);return v}
 async function run(button,fn){button.disabled=true;try{await fn()}catch(e){$('output').textContent=e.message}finally{button.disabled=false}}
 async function refresh(){const v=await api('/api/tasks');$('tasks').replaceChildren();for(const t of v){const li=document.createElement('li'),a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/issues/'+t.number;a.textContent='#'+t.number+' '+t.title;a.target='_blank';a.rel='noopener';li.append(a,document.createTextNode(' · '+(t.state==='open'?'Offen':'Geschlossen')+' · '+t.updated));$('tasks').append(li)}}
