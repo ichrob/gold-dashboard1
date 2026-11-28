@@ -331,6 +331,43 @@ def validate_report(value, now=None):
         validate_degiro_ram(value['degiroRam'],now)
     return dict(value)
 
+WORKFLOW_REPORT_FIELDS = {'schemaVersion','reportId','appVersionCode','finishedAtMs','outcome','failureCode',
+    'clickAttempts','clicksAccepted','clicksRejected','confirmed','total'}
+WORKFLOW_REPORT_FAILURES = {'NONE','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET',
+    'ACTION_REJECTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','USER_STOP','OTHER'}
+WORKFLOW_REPORT_CAPACITY = 32
+
+def validate_workflow_report(value, now=None):
+    now = now or datetime.now(timezone.utc)
+    if not isinstance(value,dict) or set(value)!=WORKFLOW_REPORT_FIELDS:
+        raise ValueError('Invalid technical report fields')
+    if type(value['schemaVersion']) is not int or value['schemaVersion']!=1:
+        raise ValueError('Invalid report schema')
+    if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):
+        raise ValueError('Invalid report ID')
+    if type(value['appVersionCode']) is not int or not 1<=value['appVersionCode']<=2100000000:
+        raise ValueError('Invalid report version')
+    if type(value['finishedAtMs']) is not int or not 1577836800000<=value['finishedAtMs']<=int(now.timestamp()*1000)+60000:
+        raise ValueError('Invalid report time')
+    if (not isinstance(value['outcome'],str) or value['outcome'] not in ('VERIFIED','STOPPED') or
+        not isinstance(value['failureCode'],str) or value['failureCode'] not in WORKFLOW_REPORT_FAILURES or
+        ((value['outcome']=='VERIFIED') != (value['failureCode']=='NONE'))):
+        raise ValueError('Invalid report outcome')
+    for key in ('clickAttempts','clicksAccepted','clicksRejected','confirmed','total'):
+        if value[key] is not None and (type(value[key]) is not int or not 0<=value[key]<=100000):
+            raise ValueError('Invalid report measurement')
+    attempts, accepted, rejected, confirmed, total = (value[k] for k in
+        ('clickAttempts','clicksAccepted','clicksRejected','confirmed','total'))
+    if attempts is not None and ((accepted is not None and accepted>attempts) or
+        (rejected is not None and rejected>attempts) or
+        (accepted is not None and rejected is not None and accepted+rejected>attempts)):
+        raise ValueError('Inconsistent click counts')
+    if confirmed is not None and total is not None and confirmed>total:
+        raise ValueError('Inconsistent step counts')
+    if value['outcome']=='VERIFIED' and (total is None or total<=0 or confirmed!=total):
+        raise ValueError('Unconfirmed workflow success')
+    return dict(value)
+
 def token_hash(token):
     if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{64}',token):raise PermissionError('Invalid device credential')
     return hashlib.sha256(token.encode()).hexdigest()
@@ -340,6 +377,7 @@ def init(conn):
         token_hash TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '90 days',
         revoked BOOLEAN NOT NULL DEFAULT false, received_at TIMESTAMPTZ, payload JSONB)''')
+    conn.execute("ALTER TABLE bob_android_diagnostic_devices ADD COLUMN IF NOT EXISTS workflow_reports JSONB NOT NULL DEFAULT '[]'::jsonb")
 
 def handle(conn, payload):
     if not isinstance(payload,dict):raise ValueError('Invalid request')
@@ -359,14 +397,32 @@ def handle(conn, payload):
         return {'ok':True,'paired':True,'expiresDays':90}
     if action=='revokeAll':
         if set(payload)!={'action'}:raise ValueError('Invalid revoke')
-        conn.execute('UPDATE bob_android_diagnostic_devices SET revoked=true,payload=NULL')
+        conn.execute("UPDATE bob_android_diagnostic_devices SET revoked=true,payload=NULL,workflow_reports='[]'::jsonb")
         return {'ok':True,'revoked':True}
     if action!='report' or set(payload)!={'action','token','report'}:raise ValueError('Invalid operation')
     digest=token_hash(payload['token'])
     # Validate authentication before parsing any report. Device tokens cannot register/read.
-    device=conn.execute('SELECT token_hash FROM bob_android_diagnostic_devices WHERE token_hash=%s AND NOT revoked AND expires_at>now() FOR UPDATE', (digest,)).fetchone()
+    device=conn.execute('SELECT token_hash,workflow_reports FROM bob_android_diagnostic_devices WHERE token_hash=%s AND NOT revoked AND expires_at>now() FOR UPDATE', (digest,)).fetchone()
     if not device:raise PermissionError('Device not paired or revoked')
-    report=validate_report(payload['report'])
+    # A dedicated technical result is independent of the latest status snapshot.
+    # The authenticated device row is locked above, so duplicate IDs and receipts
+    # are atomic even when the client retries or different jobs race.
+    raw=payload['report']
+    if isinstance(raw,dict) and set(raw)=={'workflowReport'}:
+        report=validate_workflow_report(raw['workflowReport'])
+        retained=device[1]
+        if not isinstance(retained,list) or len(retained)>WORKFLOW_REPORT_CAPACITY:
+            raise ValueError('Invalid stored technical reports')
+        existing=next((item for item in retained if item['reportId']==report['reportId']),None)
+        if existing is not None:
+            if existing!=report:raise ValueError('Conflicting technical report ID')
+        else:
+            retained=(retained+[report])[-WORKFLOW_REPORT_CAPACITY:]
+            saved=conn.execute('UPDATE bob_android_diagnostic_devices SET workflow_reports=%s::jsonb WHERE token_hash=%s AND NOT revoked AND expires_at>now()',
+                               (json.dumps(retained),digest))
+            if saved.rowcount!=1:raise PermissionError('Device no longer paired')
+        return {'ok':True,'saved':True,'reportId':report['reportId']}
+    report=validate_report(raw)
     # Keep the latest observation; delayed retries cannot replace newer snapshots.
     updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
         WHERE token_hash=%s AND NOT revoked AND expires_at>now()
@@ -387,7 +443,7 @@ def handle(conn, payload):
     return {'ok':True,'saved':True,'reportId':report['reportId']}
 
 def status(conn):
-    rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload
+    rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports
         FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20''').fetchall()
     now=datetime.now(timezone.utc)
     return {'status':'observed' if rows else 'not-paired','readOnly':True,'remoteControl':False,
@@ -395,4 +451,5 @@ def status(conn):
         'devices':[{'deviceId':r[0][:12],'revoked':r[1],'expiresAt':r[2].isoformat(),
           'receivedAt':r[3].isoformat() if r[3] else None,
           'fresh':bool(not r[1] and r[2]>now and r[3] and (now-r[3]).total_seconds()<1800 and r[4] and -60<=(now-timestamp(r[4]['observedAt'])).total_seconds()<1800),
-          'report':r[4]} for r in rows]}
+          'report':r[4], 'technicalWorkflowReportCount':len(r[5]) if not r[1] and r[2]>now else 0,
+          'technicalWorkflowReport':r[5][-1] if not r[1] and r[2]>now and r[5] else None} for r in rows]}

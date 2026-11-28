@@ -373,6 +373,13 @@ def simulation_runtime_brief(paper):
         'note':'Durable account checks are not verified signal quality, product '
                'fills, profit or complete historical test coverage.'
     }
+    # Optional attribution must not consume the core heartbeat budget when
+    # older push builds or a fresh process have no observation yet.
+    attribution = fields(admission, ('activeReportClass','activeReportAgeSeconds',
+        'lastCapacityAt','lastCapacityWaitingClass','lastCapacityActiveClass',
+        'lastCapacityActiveAgeSeconds'))
+    projection['reportAdmission'].update({k:v for k,v in attribution.items()
+                                         if v is not None})
     return projection
 
 
@@ -1767,8 +1774,12 @@ ANALYSIS = shape('ready','priceFresh','dataAt','analysisBarAt','price','directio
             'previousCandleAligned','latestCandleAligned','previousCloseProgress',
             'closedBreakout','minimumFollowThrough','spotHoldsBreakout')),session=shape('phase','entryAllowed','reason'),
     dmi=shape('available','mode','direction','reason',
-        frames={tf:shape('available','adx','plusDI','minusDI','direction','reason','barAt')
-                for tf in ('5m','15m','1h')}),continuedPlan=PLAN)
+        frames={tf:shape('available','adx','plusDI','minusDI','direction','reason','barAt','confirmedClosedBars','lastOriginalBarAt','inputSource','inputKind','derivedFrom','nativeConfirmedClosedBars','recoveryCalculatedAt',
+            nativeBoundary=shape('previousOpenAt','nextOpenAt','missingIntervals','previousSource','nextSource','reason'),
+            boundary=shape('previousOpenAt','nextOpenAt','missingIntervals','previousSource','nextSource','reason'))
+                for tf in ('5m','15m','1h')},
+        partialHourModel=shape('available','version','modelOnly','tradeApproved','source','derivedFrom','exactDerivedHours','estimatedHours','missingChildSlots','firstHourAt','lastHourAt','lastOriginalChildAt','calculatedAt','assumption','sensitivityStable','reason',
+            scenarios=[shape('multiplier','adx','plusDI','minusDI','direction')])),continuedPlan=PLAN)
 STATE = shape('healthy','dataStatus','direction','mtf','journalCheckedAt',lastAnalysis=ANALYSIS,
     continuedCalculation=shape('available','stale','marketClosed','computedAt','dataAt','price','score','analysisBarAt','stopDistance','targetDistance','productEstimate',plan=PLAN),
     trade=shape('dir','entry','stop','target','initialRisk'),
@@ -1795,7 +1806,7 @@ def analysis_snapshot():
             'scope':'actual-evaluator-results-since-process-start-not-recomputed'}
 
 
-def stored_details(conn):
+def stored_details(conn, trades_only=False):
     """Bounded SELECTs in savepoints isolate unavailable tables. No repair calls."""
     def rows(sql, schema, *, decision_archive=False):
         with conn.transaction():
@@ -1805,6 +1816,16 @@ def stored_details(conn):
             values = [(cold_decision_products.resolve(conn,row[0],row[1]),) for row in values]
         return {'status':'observed','items':[project(row[0],schema) for row in values],
                 'bounded':True, 'emptyMeans':'no-stored-observations'}
+    trade_readers = {
+        'tradeMonitoring':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'active',active,'direction',snapshot->'dir','product',snapshot->'product','state',state) FROM bob_real_trades ORDER BY updated_at DESC LIMIT 10",
+            shape('updatedAt','active','direction',product=shape('isin','currency','entry'),state=STATE)),
+        'tradeEvents':lambda:rows("SELECT jsonb_build_object('at',recorded_at,'kind',kind,'evidence',payload) FROM bob_real_trade_events ORDER BY seq DESC LIMIT 20",
+            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS))),
+        'pushObservations':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'generalEnabled',general_enabled,'tradeEnabled',trade_enabled,'activeTrade',active_trade,'state',background_state) FROM subscriptions ORDER BY updated_at DESC LIMIT 10",
+            shape('updatedAt','generalEnabled','tradeEnabled','activeTrade',state=STATE)),
+    }
+    if trades_only:
+        return collect(trade_readers)
     def gap_models():
         import model_gap_review
         with conn.transaction():return model_gap_review.report(conn)
@@ -1825,12 +1846,7 @@ def stored_details(conn):
                 decisionContext=shape('version','ready','priceFresh',indicators=shape('timeframe','barAt','score','rsi','macd','signal','hist','atr','adx','ema20','ema50','ema200','bbPos'),
                     entryTiming=shape('allowed','reason','status'),session=shape('entryAllowed','reason','phase'),dmi=shape('available','mode','direction','reason')),
                 indicators=INDICATORS,gateReasons=[None],plan=shape('kind','direction','entry','stop','target','unit','at')),decision_archive=True),
-        'tradeMonitoring':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'active',active,'direction',snapshot->'dir','product',snapshot->'product','state',state) FROM bob_real_trades ORDER BY updated_at DESC LIMIT 10",
-            shape('updatedAt','active','direction',product=shape('isin','currency','entry'),state=STATE)),
-        'tradeEvents':lambda:rows("SELECT jsonb_build_object('at',recorded_at,'kind',kind,'evidence',payload) FROM bob_real_trade_events ORDER BY seq DESC LIMIT 20",
-            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS))),
-        'pushObservations':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'generalEnabled',general_enabled,'tradeEnabled',trade_enabled,'activeTrade',active_trade,'state',background_state) FROM subscriptions ORDER BY updated_at DESC LIMIT 10",
-            shape('updatedAt','generalEnabled','tradeEnabled','activeTrade',state=STATE)),
+        **trade_readers,
         'learning':lambda:research_report(conn),
         'researchMedia':lambda:rows("SELECT jsonb_build_object('video',video_id,'updatedAt',updated_at,'frameAttempt',frame_attempt,'summaryAttempt',summary_attempt,'frameStatus',frame_status,'summaryError',summary_error,'summaryFailures',summary_failures,'frames',frames,'summary',summary) FROM bob_research_enhancements ORDER BY updated_at DESC LIMIT 10",
             shape('video','updatedAt','frameAttempt','summaryAttempt','frameStatus','summaryError','summaryFailures',
@@ -2243,7 +2259,7 @@ _FOCUS_AREAS = {
     'products': ('products', 'modelPlanAudit', 'degiroSync', 'gapEvidence'),
     'repairs': ('signalFreshness', 'selfHealing', 'problems', 'background', 'diagnosticTriage', 'operationsSummary',
                 'healthCadence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
-    'trades': ('background', 'diagnosticTriage'),
+    'trades': ('background', 'diagnosticTriage', 'holdingMonitor'),
     'signals': ('signalFreshness', 'analysis', 'background', 'diagnosticTriage', 'pushDeliveries',
                 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
 }
@@ -2868,6 +2884,58 @@ def bounded_report(report, max_bytes):
                     list(comparison.get('omittedSections') or []) + [name]))
 
 
+    # The independent paper report embeds long gate/epoch histories and the
+    # risk study already projected separately. Keep the actual account rows
+    # and effective non-secret study policy before omitting this whole area.
+    independent = areas.get('independentIntradayPaper')
+    independent_accounts = (independent.get('accounts')
+                            if isinstance(independent, dict) else None)
+    if (size(result) > max_bytes and result.get('focus') == 'simulation'
+            and isinstance(independent_accounts, list)
+            and all(isinstance(row, dict) for row in independent_accounts)):
+        fields = (
+            'status', 'version', 'checkedAt', 'startedAt', 'readOnly',
+            'realOrders', 'accountCount', 'productProfitVerified',
+            'brokerFillVerified', 'strategyWinnerConfirmed',
+            'missingProductQuoteAndKoProofNotWaived')
+        compact_independent = {k: independent[k] for k in fields if k in independent}
+        account_fields = (
+            'profile', 'referenceAccount', 'label', 'initialEur',
+            'accountStartedAt', 'emaPolicy', 'emaRejectedChecks',
+            'closedModelBalanceEur', 'modelProfitEur',
+            'markedSpotProxyEquityEur', 'entries', 'exits', 'wins', 'losses',
+            'inconclusive', 'opportunities', 'opportunitiesComplete',
+            'opportunitiesLowerBound', 'positionOpen', 'currentEpoch',
+            'priorEpochs', 'knownClosedNetSumAcrossIndependentEpochsEur',
+            'unknownPriorCapitalAtRiskEur', 'unknownPriorCapitalAtRiskComplete',
+            'knownNetSumIsNotContinuousAccountReturn',
+            'priorUnknownPositionOutcomesNotPriced', 'acrossEpochReturnVerified',
+            'unresolvedPosition', 'lastWait', 'lastObservedAt',
+            'minuteQualityGateCurrentlyFailed', 'modelOnly', 'realOrders',
+            'productProfitVerified', 'brokerFillVerified')
+        compact_independent['accounts'] = [
+            {k: row[k] for k in account_fields if k in row}
+            for row in independent_accounts]
+        policy = independent.get('safetyPolicy')
+        if isinstance(policy, dict):
+            policy_fields = (
+                'originalSpotRequired', 'quotedIssuerProductVerified',
+                'actualKoGapVerified', 'paperStopRiskBudgetPct',
+                'paperDayLossLimitPct', 'modelRoundTripVariableCostPct',
+                'modelRoundTripFixedCostEur', 'maxHoldMinutes', 'modelOnly',
+                'noOrders', 'unknownGapNotSettled',
+                'perEpochRiskLimitsCannotProveContinuousAccountRiskAfterReset')
+            compact_independent['safetyPolicy'] = {
+                k: policy[k] for k in policy_fields if k in policy}
+        compact_independent.update(truncated=True,
+            omissionReason='response-size-limit',
+            omittedSections=list(dict.fromkeys(
+                list(independent.get('omittedSections') or []) +
+                [k for k in independent if k not in compact_independent] +
+                ['accounts.nonessential-details'])))
+        if size(compact_independent) < size(independent):
+            areas['independentIntradayPaper'] = compact_independent
+
     optional = sorted((name for name in areas if name not in core),
                       key=lambda name: size(areas[name]), reverse=True)
     for name in optional:
@@ -2875,6 +2943,21 @@ def bounded_report(report, max_bytes):
             break
         areas[name] = {'status':'unavailable', 'reason':'omitted-response-size-limit'}
         result['omittedAreas'].append(name)
+
+    # Report attribution is supplemental, never more important than a
+    # degraded paper heartbeat. Under a tight cap omit it explicitly first.
+    heartbeat = areas.get('simulationRuntimeBrief')
+    if size(result) > max_bytes and isinstance(heartbeat, dict):
+        admission = heartbeat.get('reportAdmission')
+        if isinstance(admission, dict):
+            optional_keys = ('activeReportClass','activeReportAgeSeconds',
+                'lastCapacityAt','lastCapacityWaitingClass','lastCapacityActiveClass',
+                'lastCapacityActiveAgeSeconds')
+            if any(key in admission for key in optional_keys):
+                areas['simulationRuntimeBrief'] = dict(heartbeat,
+                    reportAdmission={k:v for k,v in admission.items()
+                                     if k not in optional_keys},
+                    reportAttributionOmitted='response-size-limit')
 
     essential = sorted((name for name in areas if name in core),
                        key=lambda name: size(areas[name]), reverse=True)

@@ -841,6 +841,25 @@ class FocusedReadAccessTests(unittest.TestCase):
         self.assertFalse(data['realOrders'])
         self.assertEqual(diagnostics_reader.call_count,1)
 
+    def test_trade_focus_uses_small_dedicated_reader(self):
+        full = Mock(side_effect=AssertionError('full report must not run'))
+        trades = Mock(return_value=diagnostics.collect({
+            'holdingMonitor':lambda:{'positionsReceived':2,'issuerObservationsCurrent':1},
+            'simulationAndPush':lambda:{'status':'observed','details':{
+                'status':'observed','areas':{
+                    'tradeMonitoring':{'status':'observed','items':[]},
+                    'tradeEvents':{'status':'observed','items':[]},
+                    'pushObservations':{'status':'observed','items':[]}}}}}))
+        req={'jsonrpc':'2.0','id':1,'method':'tools/call',
+             'params':{'name':'bob_diagnostics','arguments':{'focus':'trades'}}}
+        _, resp=bob_mcp.handle(req,Mock(),full,trade_reader=trades)
+        self.assertFalse(resp['result']['isError'])
+        data=json.loads(resp['result']['content'][0]['text'])
+        self.assertEqual(data['areas']['holdingMonitor']['positionsReceived'],2)
+        self.assertEqual(data['areas']['simulationAndPush']['details']['areas']['tradeMonitoring']['status'],'observed')
+        full.assert_not_called()
+        trades.assert_called_once()
+
     def test_two_experimental_paper_accounts_survive_bounded_focus(self):
         experimental={'status':'observed','version':'independent-intraday-paper-20261123-v1',
             'accountCount':2,'realOrders':False,'productProfitVerified':False,

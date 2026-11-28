@@ -38,7 +38,20 @@ internal object WorkflowResultStore {
             edit.putString("learning",JSONObject().put("version",version).put("counts",counts)
                 .put("failures",failures).toString())
         }
-        if (edit.commit() && notifyOwner) WorkflowReportNotice.publish(c,id)
+        if (edit.commit()) {
+            if (notifyOwner) WorkflowReportNotice.publish(c,id)
+            // Only the allowlisted counters, fixed failure category and random ID leave the phone.
+            if (run.finished && version > 0) {
+                val failure = if (verified) WorkflowReportReceipt.Failure.NONE
+                    else WorkflowReportReceipt.failure(WorkflowFailure.code(reason))
+                        .takeUnless { it == WorkflowReportReceipt.Failure.NONE } ?: WorkflowReportReceipt.Failure.OTHER
+                PhoneDiagnostics.enqueueWorkflowReport(c, WorkflowReportReceipt.Envelope(
+                    id, version, json.getLong("at"),
+                    if (verified) WorkflowReportReceipt.Outcome.VERIFIED else WorkflowReportReceipt.Outcome.STOPPED,
+                    failure, WorkflowReportReceipt.Measurement(run.clickAttempts, run.clicksAccepted,
+                        run.clicksRejected, run.index, run.steps.size)))
+            }
+        }
     }
     private fun learningCounters(c: Context, version: Int): Map<WorkflowLearning.Kind, WorkflowLearning.Counts> {
         val saved = read(c,"learning") ?: return emptyMap()

@@ -15,12 +15,14 @@ const positive=x=>finite(x)&&x>0;
 const clock=value=>typeof value==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(value)?
   Date.parse(value):NaN;
 const age=(value,now,limit)=>{const at=clock(value);return Number.isFinite(at)&&0<=now-at&&now-at<=limit};
-const fail=reason=>({available:false,modelOnly:true,entryApproved:false,
+const fail=(reason,reasonCode)=>({available:false,modelOnly:true,entryApproved:false,
   productApproved:false,copyAllowed:false,executable:false,simulationFillAllowed:false,
-  reason,mode:'unavailable'});
+  reason,reasonCode,mode:'unavailable'});
 
 function calculate({quote,plan,spots,now=Date.now()}={}){
- if(!Number.isFinite(now)||!quote||!plan||!spots)return fail('Produkt-, Gold- oder Modellplan-Daten fehlen');
+ if(!Number.isFinite(now)||!quote||!plan||!spots)
+   return fail('Produkt-, Gold- oder Modellplan-Daten fehlen',
+     !Number.isFinite(now)?'MODEL_CLOCK_INVALID':!quote?'MODEL_QUOTE_MISSING':!plan?'MODEL_GOLD_PLAN_MISSING':'MODEL_SPOTS_MISSING');
  const m=quote.productModel||{}, meta=quote.metadata||{}, direction=m.direction;
  const currency=quote.currency;
  if(quote.isin!==m.isin||quote.productVerified!==true||quote.sourceDisabled||
@@ -30,18 +32,26 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
     meta.direction&&meta.direction!==direction||
     !['EUR','CHF'].includes(currency)||meta.currency!==currency||
     ![m.ratio,m.strike,m.ko].every(positive))
-   return fail('Verifiziertes aktives EUR-/CHF-Spot-Turbo-Modell mit passender ISIN fehlt');
+   return fail('Verifiziertes aktives EUR-/CHF-Spot-Turbo-Modell mit passender ISIN fehlt',
+     !quote.productModel?'MODEL_CONTRACT_MISSING':
+     quote.isin!==m.isin?'MODEL_ISIN_MISMATCH':
+     quote.productVerified!==true||quote.sourceDisabled?'MODEL_SOURCE_UNVERIFIED':
+     meta.status!==1||meta.tradingHalted===true?'MODEL_MARKET_STATUS_UNCONFIRMED':
+     m.underlying!=='XAU/USD'||meta.underlyingType&&meta.underlyingType!=='SPOT'?'MODEL_UNDERLYING_MISMATCH':
+     !['LONG','SHORT'].includes(direction)||meta.direction&&meta.direction!==direction?'MODEL_DIRECTION_MISMATCH':
+     !['EUR','CHF'].includes(currency)||meta.currency!==currency?'MODEL_CURRENCY_MISMATCH':
+     m.verifiedSimpleTurbo!==true?'MODEL_CONTRACT_UNVERIFIED':'MODEL_TERMS_INCOMPLETE');
  if(quote.state==='terminated'||quote.terminated===true||
-    quote.quoteFailureCode==='TERMINATED')return fail('Produkt beendet; keine Modellplanung');
+    quote.quoteFailureCode==='TERMINATED')return fail('Produkt beendet; keine Modellplanung','MODEL_TERMINATED');
  if(plan.available!==true||plan.direction!==direction||
     ![plan.entry,plan.stop,plan.target].every(positive)||
     (direction==='LONG'?! (plan.stop<plan.entry&&plan.entry<plan.target):
                            !(plan.target<plan.entry&&plan.entry<plan.stop)))
-   return fail('Aktueller, richtungsgerechter Gold-Stopp-/Zielplan fehlt');
+   return fail('Aktueller, richtungsgerechter Gold-Stopp-/Zielplan fehlt','MODEL_GOLD_PLAN_INVALID');
  if(spots.is_genuine_xauusd_spot!==true||spots.spot_error||
     !positive(spots.xaus)||!age(spots.spot_price_as_of,now,60000)||
     Math.abs(spots.xaus-plan.entry)>.10)
-   return fail('Originaler Gold-Spot nicht frisch oder nicht an Planreferenz gebunden');
+   return fail('Originaler Gold-Spot nicht frisch oder nicht an Planreferenz gebunden','MODEL_GOLD_SPOT_UNCONFIRMED');
  const projected=quote.calculatedProduct||{};
  const dates=['priceAt','goldAt','fxDataAt','fxEffectiveAt','calculatedAt'];
  const aligned=dates.every(k=>age(projected[k],now,60000))&&
@@ -56,46 +66,47 @@ function calculate({quote,plan,spots,now=Date.now()}={}){
    Math.abs(projected.goldUsd-spots.xaus)<=.10&&
    projected.ratio===m.ratio&&projected.strikeUsd===m.strike&&
    aligned&&Number.isFinite(anchorAge)&&0<=anchorAge&&anchorAge<=anchorBound;
- let fx=(currency==='EUR'?spots.usd_eur_meta:spots.usd_chf_meta)||{};
- let fxTime=fx.fetchedAt||fx.dataAt||fx.at;
- let fxBasis='market-bundle';
- // Reuse the original FX observation already validated by the same product's
- // current research projection, not its calculation timestamp. This recovery
- // is strictly model-only; paper ledger conversion and broker gates stay separate.
- if(fx.error||!positive(fx.rate)||!age(fxTime,now,60000)){
-   const pair=spots.researchFxPairs?.[currency];
-   if(pair?.researchOnly===true&&pair.tradeApproved===false&&
-      ['biquote','exchangerate.dev'].includes(pair.source)&&
-      positive(pair.rate)&&age(pair.fetchedAt,now,60000)){
-     fx=pair;
-     fxTime=pair.fetchedAt;
-     fxBasis='research-pair-cache';
-   }else if(anchorIdentity&&projected.eligible===false&&projected.isDegiroQuote===false&&
-      !quote.sourceFailure&&!quote.quoteFailureCode){
-     fx={rate:projected.usdEur};
-     fxTime=clock(projected.fxDataAt)<=clock(projected.fxEffectiveAt)?
-       projected.fxDataAt:projected.fxEffectiveAt;
-     fxBasis='dated-product-projection';
-   }else return fail('Aktueller bestätigter USD/'+currency+'-Kurs fehlt');
+ // Prefer the newest independently admissible original FX clock, not the
+ // provider order. Equal clocks retain the previous market/pair/projection
+ // priority; no source timestamp or 60-second admission rule is changed.
+ const candidates=[];
+ const bundleFx=(currency==='EUR'?spots.usd_eur_meta:spots.usd_chf_meta)||{};
+ const bundleAt=bundleFx.fetchedAt||bundleFx.dataAt||bundleFx.at;
+ if(!bundleFx.error&&positive(bundleFx.rate)&&age(bundleAt,now,60000))
+   candidates.push({fx:bundleFx,at:bundleAt,basis:'market-bundle'});
+ const pair=spots.researchFxPairs?.[currency];
+ if(pair?.researchOnly===true&&pair.tradeApproved===false&&
+    ['biquote','exchangerate.dev'].includes(pair.source)&&
+    positive(pair.rate)&&age(pair.fetchedAt,now,60000))
+   candidates.push({fx:pair,at:pair.fetchedAt,basis:'research-pair-cache'});
+ if(anchorIdentity&&projected.eligible===false&&projected.isDegiroQuote===false&&
+    !quote.sourceFailure&&!quote.quoteFailureCode){
+   const at=clock(projected.fxDataAt)<=clock(projected.fxEffectiveAt)?
+     projected.fxDataAt:projected.fxEffectiveAt;
+   candidates.push({fx:{rate:projected.usdEur},at,basis:'dated-product-projection'});
  }
+ if(!candidates.length)return fail('Aktueller bestätigter USD/'+currency+'-Kurs fehlt','MODEL_FX_MISSING');
+ const selected=candidates.reduce((best,candidate)=>
+   clock(candidate.at)>clock(best.at)?candidate:best);
+ const {fx,at:fxTime,basis:fxBasis}=selected;
  if(m.tradingEndAt&&(!Number.isFinite(clock(m.tradingEndAt))||clock(m.tradingEndAt)<=now))
-   return fail('Produktmodell außerhalb seiner zeitlichen Gültigkeit');
+   return fail('Produktmodell außerhalb seiner zeitlichen Gültigkeit','MODEL_EXPIRED');
  const gold=spots.xaus,rate=fx.rate,sign=direction==='LONG'?1:-1;
  if(sign*(gold-m.ko)<=0||sign*(gold-m.strike)<=0)
-   return fail('Gold steht an oder jenseits der Knock-out-/Basispreisschwelle');
+   return fail('Gold steht an oder jenseits der Knock-out-/Basispreisschwelle','MODEL_KO_REACHED');
  if(sign*(plan.stop-m.ko)<=0||sign*(plan.stop-m.strike)<=0)
-   return fail('Geplanter Gold-Stopp liegt jenseits der KO-/Basispreisgrenze; anderes Produkt nötig');
+   return fail('Geplanter Gold-Stopp liegt jenseits der KO-/Basispreisgrenze; anderes Produkt nötig','MODEL_STOP_BEYOND_KO');
  const intrinsic=at=>sign*(at-m.strike)*m.ratio*rate;
  const intrinsicStop=intrinsic(plan.stop),intrinsicTarget=intrinsic(plan.target);
  if(!positive(intrinsicStop)||!positive(intrinsicTarget)||intrinsicTarget<=intrinsicStop)
-   return fail('Produkt-Stopp/Ziel aus verifizierten Vertragsbedingungen nicht sinnvoll berechenbar');
+   return fail('Produkt-Stopp/Ziel aus verifizierten Vertragsbedingungen nicht sinnvoll berechenbar','MODEL_INTRINSIC_GEOMETRY_INVALID');
 
  const anchored=anchorIdentity&&Math.abs(projected.usdEur-rate)<=.0002;
  const modelStop=anchored?projected.bidEur+sign*m.ratio*rate*(plan.stop-gold):intrinsicStop;
  const modelTarget=anchored?projected.bidEur+sign*m.ratio*rate*(plan.target-gold):intrinsicTarget;
  const modelEntry=anchored?projected.askEur:intrinsic(gold);
  if(![modelStop,modelTarget,modelEntry].every(positive)||modelStop>=modelEntry||modelTarget<=modelEntry)
-   return fail('Berechneter Produktkorridor unplausibel; keine Stückzahl oder Freigabe');
+   return fail('Berechneter Produktkorridor unplausibel; keine Stückzahl oder Freigabe','MODEL_PRICE_GEOMETRY_INVALID');
  const mode=anchored?'anchored-estimate':'intrinsic-only';
  const referenceAt=anchored?projected.referenceAt:spots.spot_price_as_of;
  return {available:true,mode,modelOnly:true,simulationPlanningUsable:true,

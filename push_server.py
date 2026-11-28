@@ -1099,7 +1099,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = read_db_report("research-status", __import__('research_readout').bounded_read)
                 send_json(self, 200, result)
                 return
-            if path in ("/diagnostics", "/simulation-status", "/comparison-status"):
+            if path in ("/diagnostics", "/simulation-status", "/comparison-status", "/trade-status"):
                 supplied = self.headers.get("X-Bob-Push-Token", "")
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN):
                     send_json(self, 401, {"error":"Unauthorized"})
@@ -1108,6 +1108,10 @@ class Handler(BaseHTTPRequestHandler):
                 def diagnostic_report(conn):
                     # Enforce the read boundary at the database as well.
                     conn.execute("SET TRANSACTION READ ONLY")
+                    if path == "/trade-status":
+                        conn.execute("SET LOCAL statement_timeout='500ms'")
+                        details = bob_diagnostics.stored_details(conn, trades_only=True)
+                        return {'status':details['status'], 'details':details}
                     if path == "/simulation-status":
                         conn.execute("SET LOCAL statement_timeout='3s'")
                         return bob_diagnostics.simulation_status(conn, evaluator_runtime, paper_health, paper_portfolios)
