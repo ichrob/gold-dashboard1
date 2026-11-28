@@ -28,3 +28,9 @@ Tests: `python -m unittest discover -s bob-entwickler -v` (aus Repository-Wurzel
 - [ ] Release-Pipeline, verifizierte APK, Downloadstatus, Push, Kostenwächter (keine kostenpflichtigen Dienste ohne Zustimmung).
 
 Ein erfasstes Issue bedeutet nicht, dass ein Agent gestartet wurde. Ein geschlossener Auftrag ist kein Release-Nachweis. Für reale Ausführung fehlen Agent, Infrastruktur und Abnahmetests.
+
+## Android-Testversion 0.1.0
+Der separate Workflow Bob Entwickler Android APK erstellt ein signaturgeprüftes Debug-Artefakt samt SHA256. Erfolgreicher Build vom 28.11.2026: https://github.com/ichrob/gold-dashboard1/actions/runs/46118748665 . Die App speichert Aufträge lokal und übergibt sie auf Wunsch per Android-Teilen oder an die lokale Web-Konsole. Sie enthält keinen eigenen KI-Server. Ein Gerätetest und eine dauerhaft signierte Release-APK stehen noch aus.
+
+## Automatische Dateisuche und Codevorschlag
+Die Web-Konsole sucht anhand deutscher Schlüsselwörter passende Pfade im GitHub-Baum (maximal 15 Kandidaten), lädt begrenzten Quelltext und erzeugt mit einem eingerichteten lokalen Modell einen Plan. Für eine ausgewählte Quelldatei kann sie einen strukturierten Änderungsvorschlag mit Unified Diff, SHA256 des Ausgangstexts, Testvorschlägen und ggf. Python-Syntaxprüfung erstellen. Der Vorschlag wird nicht ausgeführt oder automatisch veröffentlicht. Es fehlen weiterhin die isolierte Anwendung, vollständige Funktionsprüfung, Branch-/PR-Erstellung und die automatisierte Reparaturschleife. Modellantworten müssen fachlich geprüft werden; Syntaxprüfung bedeutet keine Sicherheits- oder Funktionsprüfung.
