@@ -160,6 +160,68 @@ class FocusedSimulationBudgetTests(unittest.TestCase):
         self.assertEqual(result['status'], 'partial')
         self.assertEqual(source, original)
 
+    def test_comparison_summary_survives_without_evicting_other_observed_areas(self):
+        cases = [{'status': 'inconclusive', 'startedAt': 5000 - i * 100,
+                  'lastAt': 6000, 'netReturnKnown': False,
+                  'evidenceChain': {'sourceAt': 4000, 'complete': False}}
+                 for i in range(5)]
+        accounts = [{'profile': 'paper-%02d' % i,
+                     'recentCases': {'status': 'observed',
+                                     'scope': 'latest-five-not-complete-history',
+                                     'items': copy.deepcopy(cases)},
+                     'forwardValidationStatus': 'observed',
+                     'forwardValidation': {'validation': {'cases': 3, 'netEur': -2},
+                                           'strategyWinnerConfirmed': False}}
+                    for i in range(15)]
+        accounts.append({'profile': 'unread', 'recentCases': {
+            'status': 'unavailable', 'reason': 'bounded-read-failed'},
+            'forwardValidationStatus': 'unavailable', 'forwardValidation': None})
+        comparison = {'status': 'partial', 'observedAt': '2026-11-27T12:00:00Z',
+                      'accountSamples': accounts, 'readOnly': True, 'realOrders': False,
+                      'gapEvidence': {'historicalReview': {'status': 'partial',
+                          'counts': {'sourceOnlyAfter': 1},
+                          'originalTradeReplayVerified': False,
+                          'items': [{'recordedAt': 5000, 'detail': 'X' * 20000}]}}}
+        source = {'focus': 'simulation', 'areas': {
+            'comparisonEvidence': comparison,
+            'newStudiesBrief': {'status': 'observed', 'detail': 'N' * 1200},
+            'simulationRuntimeBrief': {'status': 'observed', 'paper': {'accountsTotal': 15}}}}
+        original = copy.deepcopy(source)
+        fallback = diagnostics.comparison_summary_fallback(comparison)
+        self.assertIsNotNone(fallback)
+        # Size the budget to fit the brief but not the full comparison.
+        budget = len(json.dumps(fallback, ensure_ascii=False,
+                                separators=(',', ':')).encode('utf-8')) + 3500
+        report = diagnostics.bounded_report(source, budget)
+        projected = report['areas']['comparisonEvidence']
+        self.assertEqual(projected['status'], 'partial')
+        self.assertEqual(projected['sourceStatus'], 'partial')
+        self.assertEqual(projected['observedAt'], comparison['observedAt'])
+        self.assertEqual(len(projected['accountSamples']), 16)
+        first = projected['accountSamples'][0]
+        self.assertEqual(first['recentCases']['status'], 'unavailable')
+        self.assertNotIn('items', first['recentCases'])
+        self.assertEqual(first['caseSampleSummary']['sampleSize'], 5)
+        self.assertEqual(first['caseSampleSummary']['statusCounts'], {'inconclusive': 5})
+        self.assertEqual(first['caseSampleSummary']['productReturnKnownCounts']['unknown'], 5)
+        self.assertEqual(first['caseSampleSummary']['firstSampleClocks']['sourceAt'], 4000)
+        self.assertEqual(first['forwardValidation'], accounts[0]['forwardValidation'])
+        self.assertNotIn('caseSampleSummary', projected['accountSamples'][-1])
+        self.assertEqual(projected['accountSamples'][-1]['recentCases']['reason'],
+                         'bounded-read-failed')
+        self.assertFalse(projected['gapEvidence']['historicalReview']['originalTradeReplayVerified'])
+        self.assertEqual(report['areas']['newStudiesBrief'], source['areas']['newStudiesBrief'])
+        self.assertEqual(report['areas']['simulationRuntimeBrief'],
+                         source['areas']['simulationRuntimeBrief'])
+        self.assertNotIn('comparisonEvidence', report['omittedAreas'])
+        self.assertEqual(source, original)
+        self.assertLessEqual(len(json.dumps(report, ensure_ascii=False,
+                                           separators=(',', ':')).encode('utf-8')), budget)
+        tiny = diagnostics.bounded_report(source, 1500)
+        self.assertEqual(tiny['areas']['comparisonEvidence']['reason'],
+                         'omitted-response-size-limit')
+        self.assertIn('comparisonEvidence', tiny['omittedAreas'])
+
     def test_truly_tiny_budget_is_not_claimed_as_complete(self):
         original = {'areas': {'simulationAndPush': {
             'status': 'observed', 'accounts': [
