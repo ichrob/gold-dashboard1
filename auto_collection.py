@@ -96,7 +96,7 @@ def paused_report(now):
         report = dict(_report, enabled=True, state='paused', ready=False,
                       estimateAvailable=False, estimationReleased=True, estimatePriceUsd=None, estimateAt=None,
                       updateIntervalSeconds=30, evaluatedAt=now.isoformat(),
-                      reason='Futures-Sammlung und Spotarchiv werktags durchgehend; am Wochenende pausiert',
+                      reason='Futures-Sammlung und Spotarchiv bei Marktschließung pausiert',
                       retentionHours=168)
     if time.monotonic() >= _next_archive:
         _next_archive = time.monotonic() + 60
