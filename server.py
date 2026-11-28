@@ -3011,6 +3011,22 @@ if __name__ == "__main__":
     gold_research.start()
     start_healing_watch()
     start_agentmail_recovery()
+    if os.environ.get("BOB_OPENSEARCH_PILOT_ENABLED") == "1":
+        def _opensearch_probe_once():
+            try:
+                from bob_aiven_opensearch_probe import probe
+                status = probe(os.environ)
+                if status not in ("disabled", "invalid-configuration",
+                                  "authentication-not-confirmed", "http-not-confirmed",
+                                  "response-not-confirmed", "tls-not-confirmed",
+                                  "connection-not-confirmed", "cluster-green",
+                                  "cluster-yellow", "cluster-red"):
+                    status = "internal-error"
+            except Exception:
+                status = "internal-error"
+            print("BOB_OPENSEARCH_CANARY status=" + status, flush=True)
+        threading.Thread(target=_opensearch_probe_once,
+                         name="bob-opensearch-canary", daemon=True).start()
     import weekend_archive
     weekend_archive.start(build_live_bundle,market_cards.snapshot)
     if os.environ.get("BOB_AIVEN_TEST_DATABASE_URL"):
