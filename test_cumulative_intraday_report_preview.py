@@ -2,7 +2,7 @@ import os
 import unittest
 import uuid
 from datetime import date
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, patch
 
 import cumulative_intraday_report_preview as preview
 from test_cumulative_intraday_report import source
@@ -10,7 +10,7 @@ from test_cumulative_intraday_report import source
 
 class PreviewTests(unittest.TestCase):
     def test_measurements_and_no_raw_output(self):
-        conn=Mock()
+        conn=MagicMock()
         conn.autocommit=True
         conn.info.transaction_status=0
         rows=[source(2),source(1)]
@@ -29,7 +29,7 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(all(c.args[0].startswith(("SELECT ","SET ")) for c in conn.execute.call_args_list))
 
     def test_failure_does_not_publish_partial_sample(self):
-        conn=Mock()
+        conn=MagicMock()
         conn.autocommit=True
         conn.info.transaction_status=0
         conn.execute.return_value.fetchall.return_value=[(date(2026,11,2),"test-v1",123)]
@@ -38,7 +38,7 @@ class PreviewTests(unittest.TestCase):
                 "physicalBytesFreed":None,"deletionAuthorized":False})
 
     def test_invalid_bounds_before_database_access(self):
-        conn=Mock()
+        conn=MagicMock()
         for value in (0,8,True):
             with self.assertRaises(ValueError):
                 preview.preview(conn,limit=value)
