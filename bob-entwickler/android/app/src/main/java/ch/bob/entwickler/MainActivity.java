@@ -15,9 +15,18 @@ import org.json.JSONObject;
 import java.text.DateFormat;
 import java.util.Date;
 import java.util.UUID;
+import java.util.HashMap;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
     private static final String REPO = "https://github.com/ichrob/gold-dashboard1";
+    private static final int EXPORT_TASKS=701, IMPORT_TASKS=702;
+    private static final int MAX_BACKUP_BYTES=2*1024*1024;
+    private static final int MAX_TASKS=200;
+    private boolean queueReadable=true;
     private SharedPreferences store;
     private JSONArray tasks;
     private EditText input;
@@ -30,7 +39,8 @@ public class MainActivity extends Activity {
         try { tasks = new JSONArray(store.getString("queue", "[]")); }
         catch (Exception e) {
             tasks = new JSONArray();
-            new AlertDialog.Builder(this).setMessage("Die lokale Auftragsliste konnte nicht gelesen werden. Sie wird nicht überschrieben, bis ein neuer Auftrag gespeichert wird.").setPositiveButton("OK", null).show();
+            queueReadable=false;
+            new AlertDialog.Builder(this).setMessage("Die lokale Auftragsliste konnte nicht gelesen werden. Sie bleibt unverändert. Bitte die vorhandenen Daten sichern, bevor die App zurückgesetzt wird.").setPositiveButton("OK", null).show();
         }
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -66,6 +76,10 @@ public class MainActivity extends Activity {
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         page.addView(list);
+        label(page,"Auftragssicherung",20);
+        button(page,"Alle Aufträge exportieren",v->exportTasks());
+        button(page,"Aufträge aus Sicherung importieren",v->importTasks());
+        label(page,"Sicherungsdateien enthalten Auftragstexte im Klartext. Privat aufbewahren. Ein Import startet keine Aufträge.",13);
         label(page,"Entwicklungswerkzeuge",20);
         button(page,"Quellcode öffnen",v -> open(REPO));
         button(page,"Programmänderungen / Pull Requests",v -> open(REPO+"/pulls"));
@@ -85,6 +99,8 @@ public class MainActivity extends Activity {
         Button b=new Button(this); b.setAllCaps(false); b.setText(text); b.setOnClickListener(listener); parent.addView(b);
     }
     private boolean persist(JSONArray next) {
+        if(!queueReadable){notice.setText("Lokale Daten sind nicht lesbar; kein Überschreiben.");return false;}
+        if(next.length()>MAX_TASKS){notice.setText("Maximal "+MAX_TASKS+" lokale Aufträge. Bestehende Aufträge bleiben erhalten.");return false;}
         if (!store.edit().putString("queue",next.toString()).commit()) {
             notice.setText("Speichern fehlgeschlagen."); return false;
         }
@@ -123,6 +139,80 @@ public class MainActivity extends Activity {
         JSONArray next=new JSONArray();
         for(int i=0;i<tasks.length();i++){JSONObject t=tasks.optJSONObject(i);if(t!=null&&!id.equals(t.optString("id")))next.put(t);}
         if(persist(next))render();
+    }
+    private void exportTasks() {
+        if(!queueReadable){notice.setText("Auftragsliste nicht lesbar. Kein leerer Export erzeugt.");return;}
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE,"Bob-Entwickler-Auftraege.json");
+        try{startActivityForResult(intent,EXPORT_TASKS);}
+        catch(Exception e){notice.setText("Dateiauswahl für Export nicht verfügbar.");}
+    }
+    private void importTasks() {
+        if(!queueReadable){notice.setText("Auftragsliste nicht lesbar; Import würde vorhandene Daten überschreiben.");return;}
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        try{startActivityForResult(intent,IMPORT_TASKS);}
+        catch(Exception e){notice.setText("Dateiauswahl für Import nicht verfügbar.");}
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(request!=EXPORT_TASKS&&request!=IMPORT_TASKS)return;
+        if(result!=RESULT_OK||data==null||data.getData()==null){notice.setText("Dateiauswahl abgebrochen.");return;}
+        Uri uri=data.getData();
+        try {
+            if(request==EXPORT_TASKS){
+                JSONObject backup=new JSONObject();
+                backup.put("format","bob-entwickler-tasks-v1");
+                backup.put("tasks",tasks);
+                byte[] bytes=backup.toString(2).getBytes(StandardCharsets.UTF_8);
+                if(bytes.length>MAX_BACKUP_BYTES)throw new IllegalArgumentException("Sicherung zu groß.");
+                try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IllegalArgumentException("Datei nicht beschreibbar.");
+                    out.write(bytes);
+                }
+                notice.setText(tasks.length()+" Aufträge exportiert. Sicherung privat aufbewahren.");
+            }else{
+                ByteArrayOutputStream buffer=new ByteArrayOutputStream();
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IllegalArgumentException("Datei nicht lesbar.");
+                    byte[] chunk=new byte[8192];int n;
+                    while((n=in.read(chunk))!=-1){
+                        if(buffer.size()+n>MAX_BACKUP_BYTES)throw new IllegalArgumentException("Sicherung zu groß.");
+                        buffer.write(chunk,0,n);
+                    }
+                }
+                JSONObject backup=new JSONObject(new String(buffer.toByteArray(),StandardCharsets.UTF_8));
+                if(!"bob-entwickler-tasks-v1".equals(backup.optString("format")))throw new IllegalArgumentException("Unbekanntes Sicherungsformat.");
+                JSONArray incoming=backup.getJSONArray("tasks");
+                if(incoming.length()>MAX_TASKS)throw new IllegalArgumentException("Zu viele Aufträge.");
+                JSONArray merged=new JSONArray(tasks.toString());
+                HashMap<String,JSONObject> byId=new HashMap<>();
+                for(int i=0;i<tasks.length();i++){
+                    JSONObject entry=tasks.getJSONObject(i);byId.put(entry.getString("id"),entry);
+                }
+                int added=0;
+                for(int i=0;i<incoming.length();i++){
+                    JSONObject entry=incoming.getJSONObject(i);
+                    String id=entry.getString("id"),text=entry.getString("text");
+                    if(!UUID.fromString(id).toString().equals(id)||text.trim().isEmpty()||text.length()>6000||!(entry.get("created") instanceof Number)||entry.getLong("created")<=0)throw new IllegalArgumentException("Ungültiger Auftrag in Sicherung.");
+                    long created=entry.getLong("created");
+                    JSONObject existing=byId.get(id);
+                    if(existing!=null){
+                        if(!text.equals(existing.getString("text"))||created!=existing.getLong("created"))throw new IllegalArgumentException("Widersprüchliche Auftrags-ID. Nichts importiert.");
+                        continue;
+                    }
+                    if(merged.length()>=MAX_TASKS)throw new IllegalArgumentException("Auftragsgrenze erreicht. Nichts importiert.");
+                    JSONObject clean=new JSONObject();
+                    clean.put("id",id);clean.put("text",text);clean.put("created",created);
+                    merged.put(clean);byId.put(id,clean);added++;
+                }
+                if(persist(merged)){render();notice.setText(added+" neue Aufträge importiert. Keine Ausführung gestartet.");}
+            }
+        }catch(IllegalArgumentException e){notice.setText("Sicherungsvorgang fehlgeschlagen. Bestehende Aufträge unverändert.");}
+        catch(Exception e){notice.setText("Sicherung konnte nicht verarbeitet werden. Bestehende Aufträge unverändert.");}
     }
     private void openLocalTask(String text) {
         // Fragment is never part of the HTTP request. The local page imports it,
