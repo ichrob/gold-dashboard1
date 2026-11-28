@@ -220,7 +220,7 @@ def _collect(stop=None):
                     _health['state'] = ('closed' if background_push.weekend_quote_at_close(time.time() * 1000, source_ms)
                                         else 'paused')
                 _health['lastCheckedAt'] = time.time()
-            print('BOB_CFD weekend_paused', flush=True)
+            print('BOB_CFD market_closed_paused', flush=True)
             stop.wait(remaining)
             continue
         started = time.monotonic()
