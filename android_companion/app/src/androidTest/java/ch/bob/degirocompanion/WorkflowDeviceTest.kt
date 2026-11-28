@@ -366,10 +366,17 @@ class WorkflowDeviceTest {
             assertEquals(0L, org.json.JSONObject(reusable).optLong("verifiedAt"))
             assertEquals(source.getString("commands"), org.json.JSONObject(reusable).getString("commands"))
             assertEquals(source.toString(), store.getString("Quelle", null))
-            // Close the library reopened after saving before selecting the destination.
-            shell("input keyevent KEYCODE_BACK")
-            automation.waitForIdle(500, 5000)
-            open("Ziel")
+            // Wait for the actual reopened library, not just the preference commit.
+            // A blind BACK during the dialog transition can finish the Activity.
+            fun destinationRow() = automation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByText("Ziel")
+                ?.firstOrNull { it.text?.toString()?.startsWith("Ziel\n") == true }
+            await("Reopened library missing destination") { destinationRow() != null }
+            main { assertFalse("Library Activity finished during dialog transition", activity.isFinishing || activity.isDestroyed) }
+            val row = destinationRow() ?: error("Destination row disappeared")
+            val target = if (row.isClickable) row else row.parent
+            assertTrue("Could not select destination in reopened library",
+                target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
             click("Gespeicherte Fähigkeit einfügen / anhängen")
             click("Baustein · 1 Schritte · Entwurf")
             click("Am Ende anhängen")
