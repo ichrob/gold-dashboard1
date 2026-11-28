@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-_MAX_SECONDS = 1800
+_MAX_SECONDS = 2700
 _ZURICH = ZoneInfo("Europe/Zurich")
 _EXPIRY = re.compile(r"[0-9]{1,11}\Z")
 
