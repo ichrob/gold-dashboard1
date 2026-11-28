@@ -13,9 +13,10 @@ class WeekendMaintenancePauseTests(unittest.TestCase):
 
     def test_only_bounded_weekend_deadline(self):
         self.assertEqual(pause_seconds(self.env, self.now), 1200)
+        self.assertEqual(pause_seconds({"BOB_WEEKEND_MAINTENANCE_UNTIL_UNIX": str(int(self.now+2700))}, self.now), 2700)
         self.assertEqual(pause_seconds(self.env, self.now + 600), 600)
         self.assertEqual(pause_seconds(self.env, self.now + 1200), 0)
-        for value in ("", "no", "-1", str(int(self.now + 1801))):
+        for value in ("", "no", "-1", str(int(self.now + 2701))):
             self.assertEqual(pause_seconds(
                 {"BOB_WEEKEND_MAINTENANCE_UNTIL_UNIX": value}, self.now), 0)
 
