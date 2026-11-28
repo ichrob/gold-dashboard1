@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 from bob_aiven_cache_factory import AggregateCache, create_aiven_aggregate_cache
 from bob_free_research_cache import cache_key
@@ -75,6 +75,42 @@ class AivenCacheTests(unittest.TestCase):
         cache = create_aiven_aggregate_cache(ENV)
         self.assertIsNone(cache.get(DIGEST, "v1"))
         self.assertFalse(cache.put(DIGEST, "v1", VALID))
+
+
+    @patch("bob_aiven_cache_factory._build_client")
+    def test_configuration_diagnostic_without_network(self, build):
+        for override, category in [
+            ({"BOB_AIVEN_CACHE_URI": ""}, "uri-missing"),
+            ({"BOB_AIVEN_CACHE_HOST": "invalid"}, "invalid-host"),
+            ({"BOB_AIVEN_CACHE_URI": f"valkey://u:p@{HOST}:123"}, "invalid-tls-scheme"),
+            ({"BOB_AIVEN_CACHE_URI": "rediss://u:p@other.aivencloud.com:123"}, "host-mismatch"),
+            ({"BOB_AIVEN_CACHE_URI": f"rediss://{HOST}:123"}, "credentials-missing"),
+        ]:
+            cache = create_aiven_aggregate_cache({**ENV, **override})
+            self.assertFalse(cache.put(DIGEST, "v1", VALID))
+            self.assertEqual(cache.last_write_status, category)
+        build.assert_not_called()
+
+    @patch("bob_aiven_cache_factory._build_client")
+    def test_observes_single_write_without_exposing_exception(self, build):
+        import ssl
+        client = build.return_value
+        wrapped = ConnectionError("private-service-uri")
+        wrapped.__cause__ = ssl.SSLCertVerificationError("private-certificate")
+        client.set.side_effect = wrapped
+        cache = create_aiven_aggregate_cache(ENV)
+        self.assertFalse(cache.put(DIGEST, "v1", VALID))
+        self.assertEqual(cache.last_write_status, "tls-verification-failed")
+        client.set.assert_called_once()
+        client.getrange.assert_not_called()
+        client.ttl.assert_not_called()
+        client.set.side_effect = TimeoutError("secret")
+        self.assertFalse(cache.put(DIGEST, "v1", VALID))
+        self.assertEqual(cache.last_write_status, "network-timeout")
+        client.set.side_effect = None
+        client.set.return_value = True
+        self.assertTrue(cache.put(DIGEST, "v1", VALID))
+        self.assertEqual(cache.last_write_status, "write-confirmed")
 
 
 if __name__ == "__main__":

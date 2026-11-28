@@ -1,7 +1,8 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from bob_aiven_cache_canary import probe
+from bob_aiven_cache_factory import AggregateCache
 
 ENV = {"BOB_AIVEN_CACHE_PROBE_ON_START": "1",
        "BOB_AIVEN_CACHE_PILOT_ENABLED": "1",
@@ -49,3 +50,15 @@ class AivenCanaryTests(unittest.TestCase):
         factory.return_value.put.side_effect = RuntimeError("secret")
         self.assertEqual(probe(ENV, factory), "internal-error")
         factory.return_value.close.assert_called_once()
+
+    @patch("builtins.print")
+    def test_redacted_write_failure_log(self, output):
+        client = Mock()
+        client.set.side_effect = TimeoutError("must-not-appear-in-log")
+        cache = AggregateCache(client)
+        self.assertEqual(probe(ENV, lambda env: cache), "write-not-confirmed")
+        output.assert_called_once_with(
+            "BOB_AIVEN_VALKEY_DIAGNOSIS category=network-timeout", flush=True
+        )
+        client.set.assert_called_once()
+        client.close.assert_called_once()
