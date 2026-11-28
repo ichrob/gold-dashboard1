@@ -11,10 +11,11 @@ class FakeClient:
         self.ttl = None
         self.fail = False
 
-    def get(self, key):
+    def getrange(self, key, start, end):
         if self.fail:
             raise TimeoutError()
-        return self.data.get(key)
+        value = self.data.get(key, b"")
+        return value[start:end + 1]
 
     def set(self, key, value, *, ex):
         if self.fail:
