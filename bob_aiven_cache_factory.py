@@ -21,8 +21,82 @@ def _valid_summary(value):
     )
 
 
+_FAILURE_TYPES = {
+    "AuthenticationError": "authentication-rejected",
+    "AuthorizationError": "authorization-rejected",
+    "NoPermissionError": "authorization-rejected",
+    "SSLCertVerificationError": "tls-verification-failed",
+    "SSLError": "tls-failed",
+    "TimeoutError": "network-timeout",
+    "gaierror": "dns-failed",
+    "ConnectionRefusedError": "connection-refused",
+    "ConnectionError": "connection-failed",
+    "ResponseError": "server-rejected",
+}
+
+
+def _failure_category(error):
+    # Never serialize exception messages, arguments, URLs or traceback.
+    # A nested TLS/authentication cause is more specific than a connection wrapper.
+    categories = []
+    seen = set()
+    pending = [error]
+    while pending and len(seen) < 8:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        category = _FAILURE_TYPES.get(type(current).__name__)
+        if category:
+            categories.append(category)
+        pending.extend((current.__cause__, current.__context__))
+    for category in ("authentication-rejected", "authorization-rejected",
+                     "tls-verification-failed", "tls-failed", "dns-failed",
+                     "connection-refused", "network-timeout", "server-rejected",
+                     "connection-failed"):
+        if category in categories:
+            return category
+    return "provider-error"
+
+
+class _ObservedClient:
+    """Observe the existing SET, never send an additional diagnostic request."""
+
+    def __init__(self, client):
+        self._client = client
+        self.last_write_status = "not-attempted"
+
+    def set(self, *args, **kwargs):
+        try:
+            result = self._client.set(*args, **kwargs)
+            self.last_write_status = "write-confirmed" if result is True else "server-unconfirmed"
+            return result
+        except Exception as exc:
+            self.last_write_status = _failure_category(exc)
+            raise
+
+    def getrange(self, *args, **kwargs):
+        return self._client.getrange(*args, **kwargs)
+
+    def ttl(self, *args, **kwargs):
+        return self._client.ttl(*args, **kwargs)
+
+    def close(self):
+        return self._client.close()
+
+
 class AggregateCache(ResearchSummaryCache):
     """Reject all fields outside a fixed numeric count schema."""
+
+    def __init__(self, client=None, configuration_status="not-configured"):
+        super().__init__(_ObservedClient(client) if client is not None else None)
+        self._configuration_status = configuration_status
+
+    @property
+    def last_write_status(self):
+        if self._client is None:
+            return self._configuration_status
+        return self._client.last_write_status
 
     def get(self, input_digest, algorithm_version):
         value = super().get(input_digest, algorithm_version)
@@ -75,31 +149,38 @@ def create_aiven_aggregate_cache(env):
     if (env.get("BOB_AIVEN_CACHE_PILOT_ENABLED") != "1"
             or env.get("BOB_AIVEN_CACHE_PLAN_CONFIRMED") != "free"
             or env.get("RENDER") != "true"):
-        return AggregateCache()
+        return AggregateCache(configuration_status="pilot-disabled")
     expected = env.get("BOB_AIVEN_CACHE_HOST")
     uri = env.get("BOB_AIVEN_CACHE_URI")
     if not isinstance(expected, str) or not _HOST.fullmatch(expected):
-        return AggregateCache()
-    if not isinstance(uri, str) or len(uri) > 2048:
-        return AggregateCache()
-    if any(ord(c) < 33 or ord(c) == 127 for c in uri):
-        return AggregateCache()
+        return AggregateCache(configuration_status="invalid-host")
+    if not isinstance(uri, str) or not uri:
+        return AggregateCache(configuration_status="uri-missing")
+    if len(uri) > 2048 or any(ord(c) < 33 or ord(c) == 127 for c in uri):
+        return AggregateCache(configuration_status="invalid-uri")
     try:
         parsed = urlsplit(uri)
-        if (parsed.scheme not in {"valkeys", "rediss"}
-                or parsed.hostname != expected or parsed.port is None
-                or not 1 <= parsed.port <= 65535
+        if parsed.scheme not in {"valkeys", "rediss"}:
+            return AggregateCache(configuration_status="invalid-tls-scheme")
+        if parsed.hostname != expected:
+            return AggregateCache(configuration_status="host-mismatch")
+        if (parsed.port is None or not 1 <= parsed.port <= 65535
                 or parsed.path not in {"", "/", "/0"}
-                or parsed.query or parsed.fragment
-                or not parsed.username or not parsed.password):
-            return AggregateCache()
+                or parsed.query or parsed.fragment):
+            return AggregateCache(configuration_status="invalid-uri")
+        if not parsed.username or not parsed.password:
+            return AggregateCache(configuration_status="credentials-missing")
         username = unquote(parsed.username, errors="strict")
         password = unquote(parsed.password, errors="strict")
         if not username or not password:
-            return AggregateCache()
+            return AggregateCache(configuration_status="credentials-missing")
         if any(ord(c) < 32 or ord(c) == 127 for c in username + password):
-            return AggregateCache()
-        return AggregateCache(_build_client(expected, parsed.port, username, password))
+            return AggregateCache(configuration_status="invalid-uri")
     except Exception:
-        # Do not log the service URI or exception; it may contain credentials.
-        return AggregateCache()
+        return AggregateCache(configuration_status="invalid-uri")
+    try:
+        return AggregateCache(_build_client(expected, parsed.port, username, password))
+    except ImportError:
+        return AggregateCache(configuration_status="client-dependency-unavailable")
+    except Exception:
+        return AggregateCache(configuration_status="client-init-failed")
