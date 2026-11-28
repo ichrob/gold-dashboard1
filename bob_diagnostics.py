@@ -3144,11 +3144,36 @@ def bounded_report(report, max_bytes):
         original_marker = areas['comparisonEvidence']
         areas['comparisonEvidence'] = comparison_fallback
         original_omissions = result['omittedAreas']
+        original_summary = result['summary']
         result['omittedAreas'] = [name for name in original_omissions
                                   if name != 'comparisonEvidence']
+        # The original summary may still repeat dozens of individual case
+        # warnings from the now-omitted detailed comparison. Retain their
+        # severity and count as a clearly bounded aggregate, not as cleared
+        # issues; do not discard findings from any other area.
+        attention = original_summary.get('attention', [])
+        comparison_findings = [item for item in attention
+            if item.get('area', '').startswith('comparisonEvidence.')]
+        if comparison_findings:
+            counts = {}
+            for item in comparison_findings:
+                state = item.get('state', 'unknown')
+                counts[state] = counts.get(state, 0) + 1
+            retained = [item for item in attention
+                        if item not in comparison_findings]
+            retained.insert(0, {
+                'area': 'comparisonEvidence',
+                'state': comparison_fallback['sourceStatus'],
+                'severity': ('warning' if any(item.get('severity') == 'warning'
+                                for item in comparison_findings) else 'info'),
+                'meaning': 'bounded-original-comparison-findings-aggregated',
+                'sampledFindingCounts': counts,
+                'fullFindingCoverageVerified': False})
+            result['summary'] = dict(original_summary, attention=retained)
         if size(result) > max_bytes:
             areas['comparisonEvidence'] = original_marker
             result['omittedAreas'] = original_omissions
+            result['summary'] = original_summary
 
     # Report attribution is supplemental, never more important than a
     # degraded paper heartbeat. Under a tight cap omit it explicitly first.
