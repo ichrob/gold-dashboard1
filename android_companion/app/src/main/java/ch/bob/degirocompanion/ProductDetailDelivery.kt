@@ -45,21 +45,30 @@ internal object ProductDetailDelivery {
     }
 
     private enum class Outcome { SAVED, UNAVAILABLE, NOT_READY, NOT_CONFIRMED, HTTP_400 }
-    private data class Progress(var saved:Int=0, var deferred:Int=0, var localResearch:Int=0)
+    private data class Progress(var saved:Int=0, var deferred:Int=0, var localResearch:Int=0,
+                                var rejected:Int=0, val automatic:Boolean=false)
+
+    private fun appVersion(c:Context)=c.packageManager.getPackageInfo(c.packageName,0).versionCode
+    private fun payloadDigest(run:JSONObject)=RunOutbox.generation(mapOf("payload" to run.toString()))
+    private fun allowedHttp400(c:Context,digest:String):Boolean {
+        val p=pref(c)
+        return DetailAutoRetryPolicy.allowedHttp400(p.getStringSet("http400Digests",emptySet()).orEmpty(),
+            p.getInt("http400Version",-1),digest,appVersion(c))
+    }
+    private fun rememberHttp400(c:Context,digest:String) {
+        val p=pref(c);val version=appVersion(c)
+        val previous=if(p.getInt("http400Version",-1)==version)
+            p.getStringSet("http400Digests",emptySet()).orEmpty() else emptySet()
+        check(p.edit().putStringSet("http400Digests",DetailAutoRetryPolicy.rememberHttp400(previous,digest))
+            .putInt("http400Version",version).commit())
+    }
 
     /** Automatic callers must not continuously retry old batches whose
      * authenticated original receipt is unavailable. New outbox content and
      * every explicit user button press remain immediately eligible. */
     fun autoStart(c:Context, completed:(()->Unit)? = null):Boolean {
         val p=pref(c)
-        val generation=MorningReadRun.outboxGeneration(c)
-        val version=c.packageManager.getPackageInfo(c.packageName,0).versionCode
-        if(!DetailAutoRetryPolicy.allowedHttp400(p.getString("lastHttp400Generation",null),
-            p.getInt("lastHttp400Version",-1),generation,version)) {
-            completed?.invoke()
-            return false
-        }
-        val sameOutbox=p.getString("lastDeferredGeneration",null)==generation
+        val sameOutbox=p.getString("lastDeferredGeneration",null)==MorningReadRun.outboxGeneration(c)
         if(!DetailAutoRetryPolicy.allowed(p.getString("state",null),
             p.getLong("lastDeferredAtMillis",0L),sameOutbox,System.currentTimeMillis())) {
             // A JobService completion callback must always be released, even
@@ -67,18 +76,20 @@ internal object ProductDetailDelivery {
             completed?.invoke()
             return false
         }
-        start(c,completed)
+        startInternal(c,completed,true)
         return true
     }
 
-    fun start(c:Context, completed:(()->Unit)? = null) {
+    fun start(c:Context, completed:(()->Unit)? = null) = startInternal(c,completed,false)
+
+    private fun startInternal(c:Context, completed:(()->Unit)?, automatic:Boolean) {
         if(busy) { completed?.invoke();return }
         if(MorningReadRun.running || !PhoneDiagnostics.paired(c)) {
             record(c,"Detailübertragung nicht gestartet: Leselauf läuft oder Diagnosefreigabe fehlt. Alle lokalen Berichte bleiben erhalten.",State.BLOCKED)
             completed?.invoke();return
         }
         busy=true
-        next(c.applicationContext,mutableSetOf(),Progress(),completed)
+        next(c.applicationContext,mutableSetOf(),Progress(automatic=automatic),completed)
     }
 
     private var streaming=false
@@ -90,9 +101,12 @@ internal object ProductDetailDelivery {
         val run=runCatching { JSONObject(MorningReadRun.currentSnapshot() ?: return) }.getOrNull() ?: return
         val batch=run.optString("listBatchId")
         if(!batch.matches(Regex("[a-f0-9]{32}")) || run.optJSONArray("results")?.length()==0) return
+        val digest=payloadDigest(run)
+        if(!allowedHttp400(c,digest)) return
         streaming=true;streamAgain=false
         val app=c.applicationContext
         network.execute {
+            var rejected=false
             val confirmed=runCatching {
                 val status=PhoneDiagnostics.listStatus(app,JSONObject().put("batchId",batch))
                 check(DetailBatchReceiptPolicy.decide(batch,status.optString("batchId"),
@@ -100,9 +114,10 @@ internal object ProductDetailDelivery {
                 val response=PhoneDiagnostics.uploadDetails(app,JSONObject().put("batchId",batch).put("run",run))
                 response.optBoolean("saved") && response.optString("batchId")==run.getString("batchId") &&
                     response.optInt("revision")==run.getInt("revision")
-            }.getOrDefault(false)
+            }.getOrElse { rejected=it is PhoneDiagnostics.DetailUploadRejected;false }
             handler.post {
                 streaming=false
+                if(rejected) rememberHttp400(app,digest)
                 if(confirmed) {
                     pref(app).edit().putString("streamBatch",run.getString("batchId"))
                         .putInt("streamRevision",run.getInt("revision")).apply()
@@ -117,23 +132,25 @@ internal object ProductDetailDelivery {
 
     private fun finish(c:Context,p:Progress,completed:(()->Unit)?,limited:Boolean=false) {
         busy=false
-        if(p.deferred>0) {
+        if(p.deferred>0 || p.rejected>0) {
             val prefs=pref(c)
             check(prefs.edit().putString("lastDeferredGeneration",MorningReadRun.outboxGeneration(c))
                 .putLong("lastDeferredAtMillis",System.currentTimeMillis()).commit())
         }
         val localNote=if(p.localResearch>0) " ${p.localResearch} Recherchebericht(e) aus unbestätigten Listen sind auf dem Samsung gespeichert." else ""
+        val rejectionNote=if(p.rejected>0) " ${p.rejected} Bericht(e) mit HTTP 400 bleiben lokal; unveränderte automatische Übertragung beendet, manueller Versuch oder neue Version möglich." else ""
         record(c,when {
             limited -> "Übertragungsprüfung begrenzt. ${p.saved} Bericht(e) bestätigt, ${p.deferred} ältere zurückgestellt. Alle übrigen Berichte bleiben lokal gespeichert."
             p.deferred>0 -> "${p.saved} Detailbericht(e) von Bob bestätigt; ${p.deferred} ältere ohne gültigen ursprünglichen Listen-Nachweis zurückgestellt. Originale bleiben lokal gespeichert."
+            p.rejected>0 -> "${p.saved} Detailbericht(e) von Bob bestätigt; abgelehnte Originale bleiben lokal."
             p.saved>0 -> "${p.saved} Detailbericht(e) von Bob bestätigt. Kein weiterer offener nachgewiesener Listenbericht."
             else -> "Keine neuen Detailberichte übertragen. Bestehende Originalbeobachtungen bleiben erhalten."
-        }+localNote,when {
+        }+localNote+rejectionNote,when {
             limited -> State.LIMIT
-            p.deferred>0 -> State.DEFERRED
+            p.deferred>0 || p.rejected>0 -> State.DEFERRED
             p.saved>0 -> State.SAVED
             else -> State.NO_NEW
-        },p.saved,p.deferred)
+        },p.saved,p.deferred+p.rejected)
         completed?.invoke()
     }
 
@@ -162,7 +179,13 @@ internal object ProductDetailDelivery {
             next(c,visited,p,completed)
             return
         }
-        record(c,"Vorhandene Detailberichte werden anhand ihres ursprünglichen Listen-Nachweises geprüft.",State.SENDING,p.saved,p.deferred)
+        val digest=payloadDigest(run)
+        if(p.automatic && !allowedHttp400(c,digest)) {
+            p.rejected++
+            next(c,visited,p,completed)
+            return
+        }
+        record(c,"Vorhandene Detailberichte werden anhand ihres ursprünglichen Listen-Nachweises geprüft.",State.SENDING,p.saved,p.deferred+p.rejected)
         network.execute {
             val outcome=runCatching {
                 val status=PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch))
@@ -200,14 +223,11 @@ internal object ProductDetailDelivery {
                         next(c,visited,p,completed)
                     }
                     Outcome.HTTP_400 -> {
-                        busy=false
-                        // Do not remove the original or call it delivered.
-                        // New payloads/app versions and manual retry remain eligible.
-                        val version=c.packageManager.getPackageInfo(c.packageName,0).versionCode
-                        check(pref(c).edit().putString("lastHttp400Generation",MorningReadRun.outboxGeneration(c))
-                            .putInt("lastHttp400Version",version).commit())
-                        record(c,"Detailbericht vom Server mit HTTP 400 abgelehnt. Original bleibt lokal; unveränderte automatische Wiederholung gestoppt. Neue Berichte, App-Update oder manueller Versuch bleiben möglich.",State.NOT_CONFIRMED,p.saved,p.deferred)
-                        completed?.invoke()
+                        // Quarantine only the exact attempted report, not the
+                        // whole outbox. Other valid reports are still eligible.
+                        rememberHttp400(c,digest)
+                        p.rejected++
+                        next(c,visited,p,completed)
                     }
                     else -> {
                         busy=false

@@ -20,10 +20,13 @@ class DetailAutoRetryPolicyTest {
     }
 
     @Test fun fixedHttp400PayloadDoesNotRetryForever() {
-        assertFalse(DetailAutoRetryPolicy.allowedHttp400("old",11302,"old",11302))
-        assertTrue(DetailAutoRetryPolicy.allowedHttp400("old",11302,"new",11302))
-        assertTrue(DetailAutoRetryPolicy.allowedHttp400("old",11302,"old",11303))
-        assertTrue(DetailAutoRetryPolicy.allowedHttp400(null,-1,"old",11302))
+        assertFalse(DetailAutoRetryPolicy.allowedHttp400(setOf("old"),11302,"old",11302))
+        assertTrue(DetailAutoRetryPolicy.allowedHttp400(setOf("old"),11302,"new",11302))
+        assertTrue(DetailAutoRetryPolicy.allowedHttp400(setOf("old"),11302,"old",11303))
+        assertTrue(DetailAutoRetryPolicy.allowedHttp400(emptySet(),-1,"old",11302))
+        val bounded=DetailAutoRetryPolicy.rememberHttp400((1..240).map { it.toString() }.toSet(),"new")
+        assertEquals(240,bounded.size)
+        assertTrue("new" in bounded)
     }
 
     @Test fun localGenerationIsStableAndChangesForAddedOrRevisedReports() {
