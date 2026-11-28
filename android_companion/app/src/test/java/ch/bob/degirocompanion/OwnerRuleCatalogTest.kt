@@ -21,6 +21,17 @@ class OwnerRuleCatalogTest {
         assertEquals(snapshot.limits, next.limits)
     }
 
+    @Test fun expandedPresetPreservesSecurityPreferences() {
+        val initial = OwnerRuleCatalog.defaults().copy(security =
+            WorkflowSecurityPreferences(readOnlyWorkflows = true, offlineAiOnly = true))
+        val next = OwnerRuleCatalog.expandedLimits(initial)
+        assertEquals(48, next.limits.maxSteps)
+        assertEquals(15, next.limits.sessionMinutes)
+        assertEquals(120, next.limits.stepTimeoutSeconds)
+        assertEquals(200, next.limits.maxSavedWorkflows)
+        assertEquals(initial.security, next.security)
+    }
+
     @Test fun invalidLimitsAndProtectionChangesAreRejected() {
         val snapshot = OwnerRuleCatalog.defaults()
         assertNull(OwnerRuleCatalog.withLimit(snapshot, "workflow.steps", 0))
