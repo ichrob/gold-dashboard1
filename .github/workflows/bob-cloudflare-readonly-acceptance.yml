@@ -90,7 +90,51 @@ jobs:
           history_status, history = request("/accounts/" + account + "/billing/history?per_page=1")
           history_ok = history_status == "http-200" and isinstance(history,dict) and history.get("success") is True and not history.get("errors")
           print("billing-history: " + ("access-confirmed" if history_ok else history_status + "-unverified"))
-          subscriptions = rest("billing-subscriptions", "/subscriptions")
+          sub_status, sub = request("/accounts/" + account + "/subscriptions")
+          subscriptions = (sub_status=="http-200" and isinstance(sub,dict)
+                           and sub.get("success") is True and not sub.get("errors")
+                           and isinstance(sub.get("result"),list))
+          print("billing-subscriptions: " + ("access-confirmed" if subscriptions else "unverified"))
+          if subscriptions:
+              plans=sub["result"]
+              info=sub.get("result_info")
+              complete=(isinstance(info,dict) and
+                        type(info.get("total_count")) is int and
+                        info["total_count"]==len(plans) and info.get("page")==1)
+              print("subscription-inventory: " + ("single-complete-page" if complete else "coverage-unverified"))
+              valid=all(isinstance(row,dict) and type(row.get("price")) in (int,float)
+                        and row["price"]>=0 for row in plans)
+              print("subscription-base-price: " + ("positive-price-present" if valid and any(row["price"]>0 for row in plans)
+                  else "all-listed-base-prices-zero" if valid and plans else "unverified"))
+              worker_free=False
+              worker_other=False
+              worker_unknown=False
+              # Only fixed recognized labels, never output account-specific plan names or values.
+              for row in plans:
+                  if not isinstance(row,dict):
+                      continue
+                  plan=row.get("rate_plan")
+                  if not isinstance(plan,dict):
+                      worker_unknown=True
+                      continue
+                  labels=[str(plan.get(k,"")).strip().lower().replace("-"," ").replace("_"," ")
+                          for k in ("id","public_name")]
+                  if not any("worker" in value for value in labels):
+                      continue
+                  if any(value in ("workers free","cloudflare workers free","workers free plan") for value in labels):
+                      if type(row.get("price")) in (int,float) and row["price"]==0:
+                          worker_free=True
+                      else:
+                          worker_unknown=True
+                  else:
+                      worker_other=True
+              print("workers-plan: " + ("explicit-free-listed" if complete and worker_free and not worker_other and not worker_unknown
+                   else "conflicting-or-nonfree-worker-plan-listed" if worker_other
+                   else "unverified"))
+              print("subscription-period: " + ("all-listed-periods-present" if plans and all(
+                  isinstance(row,dict) and isinstance(row.get("current_period_start"),str)
+                  and isinstance(row.get("current_period_end"),str) for row in plans) else "unverified"))
+              print("Base price is not metered usage or an invoice total; no spend cap inferred.")
           now = datetime.now(timezone.utc)
           date = now.strftime("%Y-%m-%d")
           month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
