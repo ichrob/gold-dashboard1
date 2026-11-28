@@ -2452,13 +2452,6 @@ def focused_report(report, focus='overview'):
         if legacy['status'] != 'unconfigured':
             areas['storageBrief'] = dict(areas.get('storageBrief') or {},
                                          legacyRestoreInventory=legacy)
-        # Only this fixed storage focus may request the optional bounded sample.
-        # It returns aggregates, never SQL text, source rows or credentials.
-        from storage_metric_payload_sample import runtime_preview
-        preview = runtime_preview()
-        if preview.get('status') not in ('disabled', 'unconfigured'):
-            areas['storageBrief'] = dict(areas.get('storageBrief') or {},
-                                         metricPayloadPreview=preview)
     if focus in ('trades', 'signals', 'repairs'):
         sim = original.get('simulationAndPush')
         if isinstance(sim, dict):
