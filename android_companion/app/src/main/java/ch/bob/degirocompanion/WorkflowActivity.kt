@@ -194,6 +194,7 @@ class WorkflowActivity : Activity() {
                     } else status.text = "Standardgrenzen konnten nicht gespeichert werden"
                 }.setNegativeButton("Abbrechen", null).show()
         }
+        button(settingsPanel, "Sperrenverwaltung · Regelübersicht") { showOwnerRuleCatalog() }
         button(settingsPanel, "Hochschutzregeln verwalten") { showSecurityRules() }
         button(settingsPanel, "Bedienungshilfe einrichten") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         cloud = CheckBox(this).apply { text = "Bei Bedarf KI automatisch nutzen · einmal je App freigeben"; settingsPanel.addView(this) }
@@ -260,6 +261,51 @@ class WorkflowActivity : Activity() {
         }
         renderHistory()
         if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
+    }
+
+    private fun showOwnerRuleCatalog() {
+        panelDialog?.dismiss()
+        val snapshot = OwnerRuleCatalog.load(this)
+        val report = OwnerRuleCatalog.report(snapshot)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+        }
+        fun entry(textValue: String) {
+            layout.addView(TextView(this).apply {
+                text = textValue
+                textSize = 15f
+                setPadding(0, dp(6), 0, dp(6))
+            })
+        }
+        entry("Arbeitszentrale · vorhandene Regeln. Weitere Bob-Module sind noch nicht erfasst.")
+        OwnerRuleCatalog.Kind.values().forEach { kind ->
+            entry(when (kind) {
+                OwnerRuleCatalog.Kind.SWITCH -> "Optionale Einschränkungen"
+                OwnerRuleCatalog.Kind.LIMIT -> "Einstellbare Bedienungsgrenzen"
+                OwnerRuleCatalog.Kind.PROTECTION -> "Verbindliche Schutzprüfungen"
+                OwnerRuleCatalog.Kind.TECHNICAL -> "Technische Voraussetzungen"
+            })
+            OwnerRuleCatalog.rules(snapshot).filter { it.kind == kind }.forEach { rule ->
+                val value = when (kind) {
+                    OwnerRuleCatalog.Kind.SWITCH -> if (rule.current == "true") "Ein" else "Aus"
+                    else -> rule.current
+                }
+                entry(rule.title + ": " + value + (rule.unit?.let { " $it" } ?: "") +
+                    (rule.defaultValue?.let { " · Standard: $it" } ?: "") + "\nQuelle: " + rule.source)
+            }
+        }
+        button(layout, "Zeit- und Schrittgrenzen bearbeiten") { showPanel("Einstellungen", settingsPanel) }
+        button(layout, "Optionale Einschränkungen bearbeiten") { showSecurityRules() }
+        panelDialog = AlertDialog.Builder(this).setTitle("Sperrenverwaltung")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("Bericht kopieren") { _, _ ->
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Bob Regelübersicht", report))
+                status.text = "Regelübersicht kopiert"
+            }.setNegativeButton("Zurück", null)
+            .setNeutralButton("STOPP") { _, _ -> ownerOverride(); refresh() }.create()
+        panelDialog?.show()
     }
 
     private fun showSecurityRules() {
@@ -341,7 +387,7 @@ class WorkflowActivity : Activity() {
     }
     private fun showDirectory() {
         val areas = arrayOf("Aufträge", "Arbeitsabläufe", "Arbeitsgedächtnis", "Lernen", "Screenshot-Anweisungen",
-            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Werkzeugbibliothek", "Integrationsentwürfe", "Einstellungen", "Verlauf", "Fehlerzentrale")
+            "Routinen", "Zeitplanung", "Depot und Orders", "Produktdaten prüfen", "Gemeinsamer Prüfauftrag", "Werkzeugbibliothek", "Integrationsentwürfe", "Einstellungen", "Sperrenverwaltung", "Verlauf", "Fehlerzentrale")
         AlertDialog.Builder(this).setTitle("Arbeitszentrale").setItems(areas) { _, index ->
             when (areas[index]) {
                 "Aufträge" -> { goal.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
@@ -364,6 +410,7 @@ class WorkflowActivity : Activity() {
                 "Screenshot-Anweisungen" -> pickAttachment()
                 "Routinen", "Zeitplanung" -> showCenter()
                 "Einstellungen" -> showPanel("Einstellungen", settingsPanel)
+                "Sperrenverwaltung" -> showOwnerRuleCatalog()
                 "Verlauf" -> {
                     val entries = WorkflowResultStore.history(this, "").asReversed()
                     val list = AlertDialog.Builder(this).setTitle("Auftragsverlauf")
