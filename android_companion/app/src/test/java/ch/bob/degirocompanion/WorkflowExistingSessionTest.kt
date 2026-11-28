@@ -42,6 +42,15 @@ class WorkflowExistingSessionTest {
             WorkflowStep(WorkflowAction.WAIT, "Favoriten"), 0))
     }
 
+    @Test fun orderLabelDoesNotClaimAnObservedOrderFormOrGrantActions() {
+        val page = frame(node("Order bestätigen", true))
+        val diagnosis = WorkflowExistingSession.block(page)!!
+        assertTrue(diagnosis.startsWith("Order- oder Zahlungsformular"))
+        assertTrue(diagnosis.contains("tatsächliches Formular nicht bestätigt"))
+        assertFalse(WorkflowExistingSession.permits(page, WorkflowStep(WorkflowAction.CLICK, "Order bestätigen"), 0))
+        assertEquals("ORDER_FORM_LABEL_EVIDENCE", StopLossDiagnostic.sessionBlockCode(diagnosis))
+    }
+
     @Test fun normalPassivePageHasNoProtectionDiagnosis() {
         val page = frame(node("Portfolio", true), node("Produktdetails"), node(product))
         assertNull(WorkflowExistingSession.block(page))
