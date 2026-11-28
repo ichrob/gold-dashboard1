@@ -117,7 +117,9 @@ def offload_batch(conn, drive):
     with tempfile.TemporaryDirectory(prefix='bob-analysis-cold-') as tmp:
         blob=compress_batch(raw)
         if blob is None:
-            return {'status':'not-smaller','movedRows':0}
+            candidate_scan.commit_cursor(next_cursor)
+            return {'status':'not-smaller','movedRows':0,
+                    'scannedRows':scan_meta['scannedRows'], 'candidateScanBounded':True}
         if len(blob)>codec.MAX_FILE:raise ValueError('Archive size limit')
         plain=Path(tmp)/'original.gz'
         plain.write_bytes(blob);os.chmod(plain,0o600)
