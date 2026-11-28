@@ -142,3 +142,30 @@ for(const direction of ['LONG','SHORT']){
  assert.equal(calculate(untrusted).available,false);
 }
 console.log('Bounded EUR turbo model stop/target: LONG/SHORT, provenance, KO, stale, CHF, expiry, no model-order promotion passed');
+
+ // Exact codes report the gate that was actually evaluated; no new eligibility.
+ for(const [mutate,code] of [
+   [x=>delete x.quote,'MODEL_QUOTE_MISSING'],
+   [x=>delete x.plan,'MODEL_GOLD_PLAN_MISSING'],
+   [x=>delete x.quote.productModel,'MODEL_CONTRACT_MISSING'],
+   [x=>x.quote.productModel.isin='OTHER','MODEL_ISIN_MISMATCH'],
+   [x=>x.quote.productVerified=false,'MODEL_SOURCE_UNVERIFIED'],
+   [x=>x.quote.metadata.tradingHalted=true,'MODEL_MARKET_STATUS_UNCONFIRMED'],
+   [x=>x.quote.metadata.underlyingType='FUTURE','MODEL_UNDERLYING_MISMATCH'],
+   [x=>x.quote.metadata.direction='SHORT','MODEL_DIRECTION_MISMATCH'],
+   [x=>x.quote.metadata.currency='CHF','MODEL_CURRENCY_MISMATCH'],
+   [x=>x.quote.productModel.verifiedSimpleTurbo=false,'MODEL_CONTRACT_UNVERIFIED'],
+   [x=>delete x.quote.productModel.ratio,'MODEL_TERMS_INCOMPLETE'],
+   [x=>x.plan.available=false,'MODEL_GOLD_PLAN_INVALID'],
+   [x=>x.spots.spot_price_as_of=new Date(now-61000).toISOString(),'MODEL_GOLD_SPOT_UNCONFIRMED'],
+   [x=>delete x.spots.usd_eur_meta,'MODEL_FX_MISSING'],
+   [x=>x.quote.productModel.tradingEndAt=at,'MODEL_EXPIRED'],
+   [x=>x.plan.stop=x.quote.productModel.ko,'MODEL_STOP_BEYOND_KO']
+ ]){
+   const input=fixture();mutate(input);const before=JSON.stringify(input),out=calculate(input);
+   assert.equal(out.reasonCode,code);
+   assert.equal(out.available,false);
+   assert.equal(out.entryApproved,false);
+   assert.equal(out.simulationFillAllowed,false);
+   assert.equal(JSON.stringify(input),before);
+ }
