@@ -1,5 +1,7 @@
 import unittest
 from contextlib import contextmanager
+from unittest.mock import patch
+import storage_metric_payload_sample as preview_module
 from storage_metric_payload_sample import sample, SQL, WINDOW_MS
 from storage_metric_payload_benchmark import benchmark
 
@@ -70,6 +72,68 @@ class SampleTests(unittest.TestCase):
         self.assertTrue(r['roundtripVerified'])
         self.assertEqual(r['repeatedTemplateRows'], 99)
         self.assertGreater(r['logicalDifferenceBytes'], 0)
+
+
+class RuntimePreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.cache = patch.object(preview_module, '_RUNTIME_CACHE', None)
+        self.next = patch.object(preview_module, '_RUNTIME_NEXT', 0.0)
+        self.cache.start()
+        self.next.start()
+        self.addCleanup(self.cache.stop)
+        self.addCleanup(self.next.stop)
+
+    def test_disabled_does_not_connect(self):
+        def fail():
+            self.fail('connection attempted while disabled')
+        with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '0'}):
+            self.assertEqual(preview_module.runtime_preview(factory=fail)['status'],
+                             'disabled')
+
+    def test_caches_original_time_and_copies_result(self):
+        calls = []
+        @contextmanager
+        def factory():
+            calls.append(1)
+            yield Connection()
+        with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1'}), \
+                patch('ocr_workload_priority.status', return_value={
+                    'maintenancePaused': False, 'maintenanceRunning': 0}):
+            clock = 10 * WINDOW_MS / 1000
+            first = preview_module.runtime_preview(factory=factory,
+                monotonic=lambda: 100, wall_clock=lambda: clock)
+            self.assertEqual(first['status'], 'sampled')
+            first['status'] = 'changed-by-caller'
+            second = preview_module.runtime_preview(factory=factory,
+                monotonic=lambda: 101, wall_clock=lambda: clock + 30)
+            self.assertEqual(second['status'], 'sampled')
+            self.assertEqual(second['observedAtMs'], int(clock * 1000))
+            self.assertEqual(calls, [1])
+            self.assertIsNone(second['physicalBytesFreed'])
+
+    def test_defers_during_ocr(self):
+        def fail():
+            self.fail('connection attempted during OCR')
+        with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1'}), \
+                patch('ocr_workload_priority.status', return_value={
+                    'maintenancePaused': True, 'maintenanceRunning': 0}):
+            self.assertEqual(preview_module.runtime_preview(factory=fail)['status'],
+                             'deferred-workload')
+
+    def test_connection_error_is_redacted_and_cached(self):
+        calls = []
+        def factory():
+            calls.append(1)
+            raise RuntimeError('private connection data')
+        with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1'}), \
+                patch('ocr_workload_priority.status', return_value={
+                    'maintenancePaused': False, 'maintenanceRunning': 0}):
+            result = preview_module.runtime_preview(factory=factory,
+                monotonic=lambda: 10, wall_clock=lambda: 10000)
+            self.assertEqual(result['status'], 'unavailable')
+            self.assertNotIn('private connection data', str(result))
+            preview_module.runtime_preview(factory=factory, monotonic=lambda: 11)
+            self.assertEqual(calls, [1])
 
 
 if __name__ == '__main__':
