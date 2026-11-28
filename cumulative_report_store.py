@@ -204,13 +204,29 @@ def prune_snapshots(conn, family, *, enabled=False, limit=MAX_PRUNE):
             (generation-1,generation,family)).fetchone()
         if observed!=(count,retained[1][1],0):
             return {"status":"coverage-unconfirmed","removed":0}
-        # Only markers are redundant; entries are shared and remain untouched.
-        removed = conn.execute("""WITH candidates AS (
-            SELECT generation FROM bob_cumulative_report_snapshot_v1
+        # No new archive or backup for redundant envelope markers: the
+        # retained immutable entry library is the content, not a second copy.
+        # Verify every candidate's own prefix too, not just the latest two.
+        candidates = conn.execute("""SELECT generation,entry_count
+            FROM bob_cumulative_report_snapshot_v1
             WHERE family=%s AND generation<%s
               AND superseded_at<=clock_timestamp()-interval '24 hours'
-            ORDER BY generation LIMIT %s
-        ) DELETE FROM bob_cumulative_report_snapshot_v1 s USING candidates c
-            WHERE s.family=%s AND s.generation=c.generation
-            RETURNING s.generation""",(family,generation-1,limit,family)).fetchall()
+            ORDER BY generation LIMIT %s""",(family,generation-1,limit)).fetchall()
+        if not candidates:
+            return {"status":"checked","removed":0}
+        checked = conn.execute("""SELECT s.generation,s.entry_count,
+                (SELECT count(*) FROM bob_cumulative_report_entry_v1 e
+                 WHERE e.family=s.family AND e.first_generation<=s.generation)
+            FROM bob_cumulative_report_snapshot_v1 s
+            WHERE s.family=%s AND s.generation=ANY(%s)
+            ORDER BY s.generation""",(family,[g for g,_ in candidates])).fetchall()
+        if checked != [(g,n,n) for g,n in candidates]:
+            return {"status":"coverage-unconfirmed","removed":0}
+        # Same transaction and family lock; delete only verified marker IDs.
+        removed = conn.execute("""DELETE FROM bob_cumulative_report_snapshot_v1
+            WHERE family=%s AND generation=ANY(%s)
+              AND superseded_at<=clock_timestamp()-interval '24 hours'
+            RETURNING generation""",(family,[g for g,_ in candidates])).fetchall()
+        if sorted(g for (g,) in removed) != [g for g,_ in candidates]:
+            raise ValueError("retention candidate changed")
         return {"status":"checked","removed":len(removed)}
