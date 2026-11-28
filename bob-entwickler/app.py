@@ -180,10 +180,36 @@ def propose_change(task, path, save_draft=False):
         preview["draft_id"] = drafts.save(task, preview, original)
     return preview
 
+def start_task(task, path=""):
+    """One request from a natural-language task to a saved, unexecuted draft."""
+    task = validate_task(task)
+    if not MODEL:
+        raise ValueError("Lokales KI-Modell fehlt (BOB_LOCAL_MODEL).")
+    if not isinstance(path, str):
+        raise ValueError("Ungültiger Dateipfad.")
+    if path.strip():
+        selected = path.strip()
+        method = "Explizit ausgewählte Datei"
+    else:
+        index = find_sources(task)
+        candidates = [x for x in index["files"]
+                      if isinstance(x.get("size"), int) and 0 < x["size"] <= LIMIT
+                      and re.search(r"\.(py|java|kt|js|ts|tsx|jsx|html|css|md)$", x["path"], re.I)]
+        if not candidates:
+            return {"status":"needs_file","message":"Keine geeignete Datei gefunden. Bitte Dateipfad angeben.","candidates":[]}
+        top = candidates[0]
+        if index.get("truncated") or top["score"] < 3 or (len(candidates)>1 and top["score"]-candidates[1]["score"] < 3):
+            return {"status":"needs_file","message":"Dateizuordnung ist nicht eindeutig. Bitte passende Datei auswählen.","candidates":[x["path"] for x in candidates]}
+        selected = top["path"]
+        method = "Automatischer Dateikandidat anhand des Pfads; fachlich zu prüfen"
+    proposal = propose_change(task, selected, save_draft=True)
+    return {"status":"draft_ready","selection":method,"proposal":proposal}
+
 PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bob Entwickler</title>
 <style>body{background:#111b2b;color:#edf3fb;font:17px system-ui;margin:0}main{max-width:680px;margin:auto;padding:20px}section{background:#1e2c40;padding:18px;border-radius:14px;margin:16px 0}textarea,input,button{box-sizing:border-box;font:inherit;border-radius:8px;padding:12px}textarea,input:not([type=checkbox]){width:100%;background:#0e1826;color:white;border:1px solid #52647b}button{background:#a7d8ff;color:#10243a;border:0;margin:6px 0;cursor:pointer}button:disabled{opacity:.5}a{color:#a7d8ff}small{color:#b3c4d6}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:12px 0}label{display:block;margin:12px 0}</style></head><body><main>
 <h1>Bob Entwickler</h1><p>Deine persönliche Entwicklungszentrale</p>
 <section><h2>Was möchtest du verändern?</h2><textarea id="task" rows="5" maxlength="6000" placeholder="Beschreibe deinen Wunsch auf Deutsch"></textarea>
+<button id="start">Auftrag starten (lokaler Entwurf)</button><div id="choices"></div>
 <label>Optionale Quelldatei für KI-Plan<input id="path" placeholder="Pfad im Repository"></label>
 <button id="search">Programmstellen finden</button> <button id="plan">KI-Plan erstellen</button> <button id="proposal">Codevorschlag erstellen</button>
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
@@ -205,6 +231,9 @@ function draftButton(parent,name,fn){const b=document.createElement('button');b.
 async function refreshDrafts(){const rows=await api('/api/drafts');$('draftlist').replaceChildren();for(const row of rows){const li=document.createElement('li'),p=document.createElement('p');p.textContent=row.task+' · '+row.path+' · '+(row.archived?'Archiviert':'Entwurf')+' · '+row.created;li.append(p);draftButton(li,'Ansehen',async()=>{const d=await api('/api/drafts/get',{id:row.id});showProposal(d.proposal)});draftButton(li,'Quellversion prüfen',async()=>{const r=await api('/api/drafts/check',{id:row.id});$('output').textContent=r.status;$('copydiff').hidden=true;});draftButton(li,row.archived?'Wiederherstellen':'Archivieren',async()=>{await api('/api/drafts/archive',{id:row.id,archived:!row.archived});await refreshDrafts()});$('draftlist').append(li)}}
 $('refreshdrafts').onclick=()=>run($('refreshdrafts'),refreshDrafts);
 
+async function startDraft(task,path){$('choices').replaceChildren();$('copydiff').hidden=true;latestProposal=null;$('output').textContent='Dateien werden gesucht und ein lokaler Änderungsentwurf wird erstellt …';const r=await api('/api/start',{task,path});if(r.status==='draft_ready'){$('path').value=r.proposal.path;showProposal(r.proposal);$('output').textContent=r.selection+'\\n'+$('output').textContent;await refreshDrafts();return} $('output').textContent=r.message;for(const path of r.candidates){draftButton($('choices'),path,async()=>{ $('path').value=path;await startDraft(task,path) })}}
+$('start').onclick=()=>run($('start'),()=>startDraft($('task').value,$('path').value));
+$('task').addEventListener('input',()=>{$('path').value='';$('choices').replaceChildren()});
 $('proposal').onclick=()=>run($('proposal'),async()=>{latestProposal=null;$('copydiff').hidden=true;$('output').textContent='Lokaler Codevorschlag wird erstellt …';const r=await api('/api/proposal',{task:$('task').value,path:$('path').value});showProposal(r);await refreshDrafts()});
 $('copydiff').onclick=()=>run($('copydiff'),async()=>{if(latestProposal){await navigator.clipboard.writeText(latestProposal.diff);$('copydiff').textContent='Änderungsvergleich kopiert';}});
 $('submit').onclick=()=>run($('submit'),async()=>{const r=await api('/api/tasks',{task:$('task').value,public_ack:$('ack').checked});$('output').textContent='Auftrag #'+r.number+' erfasst. Keine Ausführung gestartet.';$('ack').checked=false;await refresh()});
@@ -244,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(201, submit(data.get("task"), data.get("public_ack")))
                 if path == "/api/search":
                     return self.respond(200, find_sources(data.get("task")))
+                if path == "/api/start":
+                    return self.respond(200, start_task(data.get("task"), data.get("path", "")))
                 if path == "/api/proposal":
                     return self.respond(200, propose_change(data.get("task"), data.get("path", ""), save_draft=True))
                 if path == "/api/drafts/get":
