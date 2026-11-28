@@ -87,5 +87,36 @@ class TestConsole(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     app.propose_change("Test","example.py")
 
+    def test_start_task_with_explicit_path(self):
+        with patch.object(app,"MODEL","test"), patch.object(app,"find_sources") as search, patch.object(app,"propose_change",return_value={"path":"example.py"}) as propose:
+            result=app.start_task("Beispiel verbessern","example.py")
+            self.assertEqual(result["status"],"draft_ready")
+            propose.assert_called_once_with("Beispiel verbessern","example.py",save_draft=True)
+            search.assert_not_called()
+
+    def test_start_task_automatic_selection(self):
+        candidates={"files":[{"path":"report.py","score":6,"size":100},{"path":"notes.md","score":2,"size":100}]}
+        with patch.object(app,"MODEL","test"), patch.object(app,"find_sources",return_value=candidates), patch.object(app,"propose_change",return_value={"path":"report.py"}) as propose:
+            self.assertEqual(app.start_task("Bericht")["status"],"draft_ready")
+            propose.assert_called_once_with("Bericht","report.py",save_draft=True)
+
+    def test_start_task_ambiguous_or_truncated(self):
+        for index in ({"files":[{"path":"a.py","score":6,"size":10},{"path":"b.py","score":5,"size":10}]},{"files":[{"path":"a.py","score":6,"size":10}],"truncated":True},{"files":[{"path":"a.py","score":1,"size":10}]}):
+            with patch.object(app,"MODEL","test"), patch.object(app,"find_sources",return_value=index), patch.object(app,"propose_change") as propose:
+                self.assertEqual(app.start_task("Test")["status"],"needs_file")
+                propose.assert_not_called()
+
+    def test_start_task_skips_unsupported_and_oversized_files(self):
+        index={"files":[{"path":"build.yml","score":12,"size":100},{"path":"big.py","score":9,"size":app.LIMIT+1}]}
+        with patch.object(app,"MODEL","test"), patch.object(app,"find_sources",return_value=index), patch.object(app,"propose_change") as propose:
+            self.assertEqual(app.start_task("Test")["candidates"],[])
+            propose.assert_not_called()
+
+    def test_start_task_model_missing(self):
+        with patch.object(app,"MODEL",""), patch.object(app,"find_sources") as search:
+            with self.assertRaisesRegex(ValueError,"KI-Modell"):
+                app.start_task("Test")
+            search.assert_not_called()
+
 if __name__=="__main__":
     unittest.main()
