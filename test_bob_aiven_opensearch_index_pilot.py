@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from bob_aiven_opensearch_index_pilot import run_pilot
+from bob_aiven_opensearch_index_pilot import run_pilot, inspect_retained_index, _SAMPLE
 
 HOST = "example.project.aivencloud.com"
 NONCE = "a" * 32
@@ -84,3 +84,53 @@ class IndexPilotTests(unittest.TestCase):
         self.assertEqual(second, {"status": "create-not-confirmed", "cleanup": "not-owned"})
         self.assertEqual(factory.call_count, 6)
         self.assertTrue(all(c.request.call_args.args[0] != "DELETE" for c in conns))
+
+
+class RetainedInspectionTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {**ENV, "BOB_OPENSEARCH_SYNTHETIC_PILOT_ENABLED": "0",
+                    "BOB_OPENSEARCH_SYNTHETIC_PILOT_ID": NONCE}
+        self.mapping = {INDEX: {"mappings": {"dynamic": "strict",
+            "_meta": {"bob_synthetic_pilot": NONCE},
+            "properties": {"kind": {"type": "keyword"},
+                           "family": {"type": "keyword"},
+                           "count": {"type": "integer"}}}}}
+        self.search = {"timed_out": False, "_shards": {"failed": 0},
+            "hits": {"total": {"value": 3, "relation": "eq"},
+                     "hits": [{"_index": INDEX, "_id": str(i), "_source": dict(doc)}
+                              for i, doc in enumerate(_SAMPLE)]}}
+
+    def test_inspection_read_only_and_exact(self):
+        factory, conns = responses([(200, self.mapping), (200, self.search)])
+        self.assertEqual(inspect_retained_index(self.env, factory),
+                         "synthetic-contents-confirmed")
+        self.assertEqual([c.request.call_args.args[:2] for c in conns],
+            [("GET", "/" + INDEX + "/_mapping"),
+             ("GET", "/" + INDEX + "/_search?size=4&track_total_hits=true")])
+        for c in conns:
+            c.close.assert_called_once()
+
+    def test_active_pilot_and_bad_id_never_connect(self):
+        factory = Mock()
+        self.assertEqual(inspect_retained_index(ENV, factory), "disabled")
+        self.assertEqual(inspect_retained_index(
+            {**self.env, "BOB_OPENSEARCH_SYNTHETIC_PILOT_ID": "*"}, factory),
+            "invalid-pilot-id")
+        factory.assert_not_called()
+
+    def test_wrong_owner_never_reads_documents(self):
+        self.mapping[INDEX]["mappings"]["_meta"]["bob_synthetic_pilot"] = "b"*32
+        factory, _ = responses([(200, self.mapping)])
+        self.assertEqual(inspect_retained_index(self.env, factory),
+                         "ownership-not-confirmed")
+        self.assertEqual(factory.call_count, 1)
+
+    def test_modified_or_extra_contents_not_confirmed(self):
+        self.search["hits"]["hits"][0]["_source"]["count"] = 99
+        factory, _ = responses([(200, self.mapping), (200, self.search)])
+        self.assertEqual(inspect_retained_index(self.env, factory),
+                         "contents-not-confirmed")
+        self.search["hits"]["total"]["value"] = 4
+        factory, _ = responses([(200, self.mapping), (200, self.search)])
+        self.assertEqual(inspect_retained_index(self.env, factory),
+                         "contents-not-confirmed")
