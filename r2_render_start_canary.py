@@ -41,3 +41,23 @@ def run_start_canary(claim_once, *, environ=None, now=None, send=probe_once):
     if status == "synthetic-probe-confirmed":
         return status
     return "probe-unconfirmed-no-retry"
+
+
+def init_claim_table(conn):
+    """Explicit isolated setup; never called by the start canary."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS bob_r2_render_canary_claim_v1 (
+        probe TEXT PRIMARY KEY CHECK(probe = 'bob-r2-render-canary-v1'),
+        claimed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    )""")
+
+
+def claim_postgres_once(conn, probe):
+    """Commit fixed-ID admission on a dedicated idle autocommit connection."""
+    if probe != PROBE or not getattr(conn,"autocommit",False) or conn.info.transaction_status != 0:
+        return False
+    with conn.transaction():
+        conn.execute("SET LOCAL lock_timeout = '2s'")
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        row=conn.execute("""INSERT INTO bob_r2_render_canary_claim_v1 (probe)
+            VALUES (%s) ON CONFLICT(probe) DO NOTHING RETURNING probe""",(probe,)).fetchone()
+    return row == (PROBE,)
