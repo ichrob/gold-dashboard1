@@ -38,6 +38,7 @@ class WorkflowActivity : Activity() {
     private var reviewReturned = false
     private var reviewAutoVersion: WorkflowReviewGoals.EvidenceVersion? = null
     private var panelDialog: AlertDialog? = null
+    private var libraryDialog: AlertDialog? = null
     private var shownDemonstration: Pair<String,List<WorkflowStep>>? = null
     private var expectedPrompt: WorkflowExpectedResultDialog? = null
     private var attachmentBoxes = emptyMap<String, android.graphics.Rect>()
@@ -50,7 +51,7 @@ class WorkflowActivity : Activity() {
     private var attachmentLabels = emptyList<String>()
     private var attachmentBusy = false
     private var pendingScreenshotSend: Pair<Int, String>? = null
-    private data class ScreenshotTicket(val app: String, val request: String, val at: Long)
+    private data class ScreenshotTicket(val reportId: String)
     private var screenshotTicket: ScreenshotTicket? = null
     private var attachmentGeneration = 0
     private lateinit var attachmentPreview: ImageView
@@ -62,9 +63,9 @@ class WorkflowActivity : Activity() {
     private val saved by lazy { getSharedPreferences("local_workflows_v1", MODE_PRIVATE) }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val ticketAt = state?.getLong("screenshotTicketAt") ?: 0L
-        if (ticketAt > 0) screenshotTicket = ScreenshotTicket(state?.getString("screenshotTicketApp").orEmpty(),
-            state?.getString("screenshotTicketRequest").orEmpty(),ticketAt)
+        state?.getString("screenshotTicketId")?.takeIf(WorkflowReportNotice::validId)?.let {
+            screenshotTicket = ScreenshotTicket(it)
+        }
         runCatching { WorkflowReminders.ensureScheduled(this) }
         fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
         fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -260,6 +261,7 @@ class WorkflowActivity : Activity() {
             }
         }
         renderHistory()
+        openNotifiedReport(intent)
         if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
     }
 
@@ -561,6 +563,7 @@ class WorkflowActivity : Activity() {
             updateRoutineResult()
             if (reviewReturned) resumeReview() else showRecordedDemonstration(false)
             showScreenshotResultIfReady()
+            showStopLossReturnReport()
             for (delay in listOf(500L,1500L,3000L)) history.postDelayed({
                 if (!isDestroyed && hasWindowFocus()) showScreenshotResultIfReady()
             },delay)
@@ -847,6 +850,13 @@ class WorkflowActivity : Activity() {
                 else showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
             }.setNegativeButton("Zurück", null).show()
     }
+    private var stopLossReturnPending = false
+    private fun showStopLossReturnReport() {
+        if (!stopLossReturnPending) return
+        stopLossReturnPending = false
+        WorkflowService.instance?.finishStopLossOnReturn()
+        showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
+    }
     private fun showStopLossPortfolioTest() {
         AlertDialog.Builder(this).setTitle(StopLossProductTest.TITLE)
             .setMessage("Bob prüft die vorhandene DEGIRO-Ansicht, sucht eine eindeutig belegte offene Position im Portfolio und versucht, die Produktdetails zu öffnen. Erfolg erst bei passender ISIN. Keine Order.")
@@ -870,7 +880,9 @@ class WorkflowActivity : Activity() {
             showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
             return
         }
+        stopLossReturnPending = true
         runCatching { startActivity(intent!!) }.onFailure {
+            stopLossReturnPending = false
             WorkflowService.stop()
             StopLossPortfolioReport.save(this, started, "APP_OPEN_FAILED", 0, 0)
             showCopyableWorkflowReport("Stop-Loss · Bericht", StopLossPortfolioReport.latest(this))
@@ -1202,6 +1214,8 @@ class WorkflowActivity : Activity() {
     }.getOrNull()
 
     private fun showLibrary() {
+        if (isFinishing || isDestroyed) return
+        libraryDialog?.dismiss()
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20,8,20,8) }
         val query = EditText(this).apply { hint = "Name oder App suchen"; setSingleLine() }
         layout.addView(query)
@@ -1242,10 +1256,14 @@ class WorkflowActivity : Activity() {
         render()
         dialog = AlertDialog.Builder(this).setTitle("Arbeitsabläufe").setView(layout)
             .setNegativeButton("Zurück",null).setNeutralButton("Verwalten / löschen") { _, _ -> chooseSaved(true) }.create()
-        dialog?.show()
+        val opened = dialog ?: return
+        libraryDialog = opened
+        opened.setOnDismissListener { if (libraryDialog === opened) libraryDialog = null }
+        opened.show()
     }
 
     private fun showLibraryItem(key: String) {
+        if (isFinishing || isDestroyed) return
         val d = savedRecord(key) ?: return
         val plan = LocalWorkflow.parse(d.getString("commands"), WorkflowOwnerSettings.load(this).maxSteps) ?: return
         val options = mutableListOf(if (d.optLong("verifiedAt") > 0) "Starten" else "Entwurf testen", "Eingabewert ändern und starten", "Bearbeiten", "Erinnerung planen", "Erinnerung entfernen")
@@ -1331,7 +1349,7 @@ class WorkflowActivity : Activity() {
                     if (!success) { input.error = "Name belegt, Bibliothek voll oder Quelle geändert"; return@setOnClickListener }
                     dialog.dismiss()
                     status.text = "Fähigkeit gespeichert: $newKey · Entwurf"
-                    showLibrary()
+                    window.decorView.post { if (!isFinishing && !isDestroyed) showLibrary() }
                 }
             }
             dialog.show()
@@ -1379,7 +1397,7 @@ class WorkflowActivity : Activity() {
                                 .put("goal", destination.optString("goal")).put("commands", combined).put("verifiedAt", 0))
                         }
                         status.text = if (success) "Ablauf erweitert · vor Nutzung erneut prüfen" else "Quelle oder Ziel geändert · nichts gespeichert"
-                        if (success) showLibrary()
+                        if (success) window.decorView.post { if (!isFinishing && !isDestroyed) showLibrary() }
                     }.setNegativeButton("Abbrechen", null).show()
             }.setNegativeButton("Abbrechen", null).show()
         }.setNegativeButton("Abbrechen", null).show()
@@ -1644,24 +1662,34 @@ class WorkflowActivity : Activity() {
         commands.setText(data.getString("commands")); goal.setText(data.optString("goal")); name.setText(key); status.text = "Geladen · noch nicht gestartet"; showPanel("Gespeicherten Ablauf prüfen",detailsPanel)
         true
     }.getOrElse { status.text = "Gespeicherter Auftrag ungültig; keine Ausführung"; false }
-    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false, repairId: String? = null) {
+    private fun launch(observe: Boolean, screenshot: Boolean, displayRequest: String = "", replay: Boolean = false, preserveRoutine: Boolean = false, repairId: String? = null, reportId: String? = null) {
         panelDialog?.dismiss()
         ownerOverride(preserveRoutine)
         if (!observe && PhoneTaskPlanParser.isStop(commands.text.toString())) { refresh(); return }
         val plan = if (observe) null else valid() ?: return
         if (!LocalWorkflow.allowedApp(selectedApp)) { status.text = "Bitte zuerst eine App wählen"; return }
-        val service = WorkflowService.instance ?: run { status.text = "Bitte zuerst Bobs Auftrags-Bedienungshilfe aktivieren"; return }
-        val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { status.text = "App nicht startbar"; return }
-        stopProductReader()
         val app = selectedApp; val title = name.text.toString()
+        fun startFailed(reason: String) {
+            status.text = reason
+            if (reportId != null && plan != null && WorkflowResultStore.byReportId(this,reportId) == null) {
+                val stopped = WorkflowRun(app,plan,android.os.SystemClock.elapsedRealtime())
+                stopped.stop(reason)
+                WorkflowResultStore.record(this,stopped,reason,displayRequest,reportId=reportId)
+                renderHistory()
+            }
+        }
+        val service = WorkflowService.instance ?: run { startFailed("Bitte zuerst Bobs Auftrags-Bedienungshilfe aktivieren"); return }
+        val intent = packageManager.getLaunchIntentForPackage(selectedApp) ?: run { startFailed("App nicht startbar"); return }
+        stopProductReader()
         if (WorkflowRepair.applies(app, plan) && attachmentBitmap != null) {
             if (!WorkflowRepair.rememberImage(this, attachmentBitmap!!)) {
-                status.text = "Lernbild konnte nicht lokal gespeichert werden."
+                startFailed("Lernbild konnte nicht lokal gespeichert werden.")
                 return
             }
         }
         beginOnCurrentPage(intent, onFailure = { reason ->
-            if (plan != null) {
+            if (reportId != null) startFailed(reason)
+            else if (plan != null) {
                 val stopped = WorkflowRun(app, plan, android.os.SystemClock.elapsedRealtime())
                 stopped.stop(reason)
                 if (WorkflowRepair.applies(app, plan)) WorkflowRepair.failed(this, reason)
@@ -1669,7 +1697,9 @@ class WorkflowActivity : Activity() {
                 renderHistory()
             }
         }) {
-            if (plan != null) service.beginReplay(app,plan,displayRequest,title,repairId)
+            if (plan != null) service.beginReplay(app,plan,displayRequest,title,repairId).also {
+                if (it && reportId != null) service.attachScreenshotReport(reportId)
+            }
             else service.begin(app, plan, screenshot, plan?.let { WorkflowAiPolicy.commands(it) }.orEmpty(), title, displayRequest)
         }
     }
@@ -1677,7 +1707,7 @@ class WorkflowActivity : Activity() {
      * flows remain separate; generic navigation never loads the local PIN. */
     private fun beginOnCurrentPage(intent: Intent, onFailure: ((String) -> Unit)? = null, begin: () -> Boolean) {
         if (isDestroyed) return
-        if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; return }
+        if (!begin()) { status.text = "Auftrag konnte nicht gestartet werden"; onFailure?.invoke(status.text.toString()); return }
         if (selectedApp == WorkflowAppRoute.DEGIRO) {
             WorkflowService.instance?.useExistingDegiroSession()
             WorkflowService.message = "Vorhandene DEGIRO-Ansicht verwenden · keine erneute Anmeldung"
@@ -2277,9 +2307,9 @@ class WorkflowActivity : Activity() {
 
     private fun startScreenshotRun(canonical: String, app: String, request: String) {
         commands.setText(canonical)
-        val started = System.currentTimeMillis()
-        launch(false,false,request,true)
-        screenshotTicket = ScreenshotTicket(app, request, started)
+        val id = WorkflowReportNotice.newId()
+        launch(false,false,request,true,reportId=id)
+        screenshotTicket = ScreenshotTicket(id)
         showScreenshotResultIfReady()
     }
     private fun copyWorkflowReport(body: String) {
@@ -2294,10 +2324,28 @@ class WorkflowActivity : Activity() {
     }
     private fun showScreenshotResultIfReady() {
         val ticket = screenshotTicket ?: return
-        val result = WorkflowResultStore.latest(this) ?: return
-        if (!ScreenshotQuickRun.matchingResult(ticket.app,ticket.request,ticket.at,
-                result.optString("app"),result.optString("request"),result.optLong("at"))) return
+        val result = WorkflowResultStore.byReportId(this,ticket.reportId) ?: return
         screenshotTicket = null
+        showWorkflowResult(result)
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openNotifiedReport(intent)
+    }
+    private fun openNotifiedReport(incoming: Intent) {
+        val id = incoming.getStringExtra(WorkflowReportNotice.EXTRA) ?: return
+        incoming.removeExtra(WorkflowReportNotice.EXTRA)
+        if (!WorkflowReportNotice.validId(id)) return
+        if (screenshotTicket?.reportId == id) screenshotTicket = null
+        val result = WorkflowResultStore.byReportId(this,id)
+        if (result == null) {
+            showCopyableWorkflowReport("Auftragsbericht","Dieser Bericht ist nicht mehr im lokalen Verlauf vorhanden.")
+            return
+        }
+        showWorkflowResult(result)
+    }
+    private fun showWorkflowResult(result: JSONObject) {
         val body = WorkflowResultStore.detail(result) + "\n\n" +
             WorkflowCenterPolicy.reportDiagnosis(result.optString("reason"),
                 result.optInt("clickAttempts").takeIf { result.has("clickAttempts") },
@@ -2356,7 +2404,7 @@ class WorkflowActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) {
-        screenshotTicket?.let { out.putString("screenshotTicketApp",it.app); out.putString("screenshotTicketRequest",it.request); out.putLong("screenshotTicketAt",it.at) }
+        screenshotTicket?.let { out.putString("screenshotTicketId",it.reportId) }
         out.putString("draftGoal", goal.text.toString())
         out.putString("draftCommands", commands.text.toString())
         revisionBase?.let { out.putString("draftRevision", WorkflowAiPolicy.commands(it)) }
@@ -2446,5 +2494,5 @@ class WorkflowActivity : Activity() {
     }
     private fun cancelFiles() { fileCancellation?.cancel(); runCatching { fileStream?.close() }; fileStream = null }
     override fun onStop() { pendingScreenshotSend = null; aiGeneration++; super.onStop() }
-    override fun onDestroy() { expectedPrompt?.dismiss(); expectedPrompt = null; WorkflowLoginHandoff.clear(); aiGeneration++; imageGeneration++; attachmentGeneration++; cancelFiles(); attachmentPreview.setImageDrawable(null); attachmentBitmap = null; super.onDestroy() }
+    override fun onDestroy() { libraryDialog?.dismiss(); libraryDialog = null; expectedPrompt?.dismiss(); expectedPrompt = null; WorkflowLoginHandoff.clear(); aiGeneration++; imageGeneration++; attachmentGeneration++; cancelFiles(); attachmentPreview.setImageDrawable(null); attachmentBitmap = null; super.onDestroy() }
 }

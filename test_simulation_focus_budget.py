@@ -51,6 +51,46 @@ class FocusedSimulationBudgetTests(unittest.TestCase):
                                            separators=(',', ':')).encode('utf-8')), 6800)
         self.assertEqual(original, snapshot)
 
+    def test_independent_paper_accounts_and_policy_survive_large_history(self):
+        rows = [
+            {'profile': 'model-%d' % i, 'initialEur': 1000,
+             'closedModelBalanceEur': 985.0, 'modelProfitEur': -15.0,
+             'entries': 2, 'exits': 1, 'wins': 0, 'losses': 1,
+             'inconclusive': 1, 'positionOpen': False,
+             'lastObservedAt': 1234, 'lastWait': 'minute-history-gap',
+             'modelOnly': True, 'realOrders': False,
+             'archivedEpochsRecent': ['H' * 12000]}
+            for i in range(3)]
+        independent = {'status': 'observed', 'checkedAt': 1234,
+            'accountCount': 3, 'accounts': rows, 'realOrders': False,
+            'productProfitVerified': False,
+            'safetyPolicy': {'paperStopRiskBudgetPct': 1.0,
+                             'modelRoundTripFixedCostEur': 2.0,
+                             'maxHoldMinutes': 300, 'noOrders': True},
+            'riskBudgetStudy': {'status': 'collecting', 'detail': 'R' * 8000}}
+        source = {'focus': 'simulation', 'areas': {
+            'independentIntradayPaper': independent,
+            'riskStudyBrief': {'status': 'collecting', 'arms': []}}}
+        original = copy.deepcopy(source)
+        limited = diagnostics.bounded_report(source, 6800)
+        projected = limited['areas']['independentIntradayPaper']
+        self.assertEqual(projected['status'], 'observed')
+        self.assertEqual(projected['checkedAt'], 1234)
+        self.assertEqual(len(projected['accounts']), 3)
+        self.assertEqual(projected['accounts'][0]['modelProfitEur'], -15.0)
+        self.assertEqual(projected['accounts'][0]['lastWait'], 'minute-history-gap')
+        self.assertEqual(projected['safetyPolicy']['paperStopRiskBudgetPct'], 1.0)
+        self.assertEqual(projected['safetyPolicy']['maxHoldMinutes'], 300)
+        self.assertFalse(projected['realOrders'])
+        self.assertTrue(projected['truncated'])
+        self.assertIn('riskBudgetStudy', projected['omittedSections'])
+        self.assertIn('accounts.nonessential-details', projected['omittedSections'])
+        self.assertNotIn('archivedEpochsRecent', projected['accounts'][0])
+        self.assertLessEqual(len(json.dumps(limited, ensure_ascii=False,
+                                           separators=(',', ':')).encode('utf-8')), 6800)
+        self.assertEqual(source, original)
+        self.assertEqual(diagnostics.bounded_report(source, 200000), source)
+
     def test_truly_tiny_budget_is_not_claimed_as_complete(self):
         original = {'areas': {'simulationAndPush': {
             'status': 'observed', 'accounts': [
