@@ -2884,6 +2884,58 @@ def bounded_report(report, max_bytes):
                     list(comparison.get('omittedSections') or []) + [name]))
 
 
+    # The independent paper report embeds long gate/epoch histories and the
+    # risk study already projected separately. Keep the actual account rows
+    # and effective non-secret study policy before omitting this whole area.
+    independent = areas.get('independentIntradayPaper')
+    independent_accounts = (independent.get('accounts')
+                            if isinstance(independent, dict) else None)
+    if (size(result) > max_bytes and result.get('focus') == 'simulation'
+            and isinstance(independent_accounts, list)
+            and all(isinstance(row, dict) for row in independent_accounts)):
+        fields = (
+            'status', 'version', 'checkedAt', 'startedAt', 'readOnly',
+            'realOrders', 'accountCount', 'productProfitVerified',
+            'brokerFillVerified', 'strategyWinnerConfirmed',
+            'missingProductQuoteAndKoProofNotWaived')
+        compact_independent = {k: independent[k] for k in fields if k in independent}
+        account_fields = (
+            'profile', 'referenceAccount', 'label', 'initialEur',
+            'accountStartedAt', 'emaPolicy', 'emaRejectedChecks',
+            'closedModelBalanceEur', 'modelProfitEur',
+            'markedSpotProxyEquityEur', 'entries', 'exits', 'wins', 'losses',
+            'inconclusive', 'opportunities', 'opportunitiesComplete',
+            'opportunitiesLowerBound', 'positionOpen', 'currentEpoch',
+            'priorEpochs', 'knownClosedNetSumAcrossIndependentEpochsEur',
+            'unknownPriorCapitalAtRiskEur', 'unknownPriorCapitalAtRiskComplete',
+            'knownNetSumIsNotContinuousAccountReturn',
+            'priorUnknownPositionOutcomesNotPriced', 'acrossEpochReturnVerified',
+            'unresolvedPosition', 'lastWait', 'lastObservedAt',
+            'minuteQualityGateCurrentlyFailed', 'modelOnly', 'realOrders',
+            'productProfitVerified', 'brokerFillVerified')
+        compact_independent['accounts'] = [
+            {k: row[k] for k in account_fields if k in row}
+            for row in independent_accounts]
+        policy = independent.get('safetyPolicy')
+        if isinstance(policy, dict):
+            policy_fields = (
+                'originalSpotRequired', 'quotedIssuerProductVerified',
+                'actualKoGapVerified', 'paperStopRiskBudgetPct',
+                'paperDayLossLimitPct', 'modelRoundTripVariableCostPct',
+                'modelRoundTripFixedCostEur', 'maxHoldMinutes', 'modelOnly',
+                'noOrders', 'unknownGapNotSettled',
+                'perEpochRiskLimitsCannotProveContinuousAccountRiskAfterReset')
+            compact_independent['safetyPolicy'] = {
+                k: policy[k] for k in policy_fields if k in policy}
+        compact_independent.update(truncated=True,
+            omissionReason='response-size-limit',
+            omittedSections=list(dict.fromkeys(
+                list(independent.get('omittedSections') or []) +
+                [k for k in independent if k not in compact_independent] +
+                ['accounts.nonessential-details'])))
+        if size(compact_independent) < size(independent):
+            areas['independentIntradayPaper'] = compact_independent
+
     optional = sorted((name for name in areas if name not in core),
                       key=lambda name: size(areas[name]), reverse=True)
     for name in optional:

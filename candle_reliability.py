@@ -184,6 +184,12 @@ def _read_ema_prefix(conn, key, rows, *, research=False):
 def handle(conn,action,payload):
     if action=='read':
         key=payload.get('key')
+        if payload.get('purpose') == 'hourly-gap-research':
+            # Reuse the existing authenticated checkpoint read path. A
+            # bounded exact-clock query only; no retention or candle writes.
+            from offline_bob_hour_archive import recover_original_hours
+            return recover_original_hours(conn, key, payload.get('missingClocks'),
+                                          now_ms=int(time.time()*1000))
         if key=='statistics':
             row=conn.execute('SELECT payload FROM bob_source_reliability WHERE id=1').fetchone()
             return {'statistics':row[0] if row else {}}
@@ -478,6 +484,54 @@ def cycle(server, now=None, paused=False):
     with _LOCK:_STORAGE.update(state='ready',lastSavedAt=now)
 
 
+# Process-local provider market state: only for the forward H1 count display.
+_HOUR_COUNT_STATE = None
+_HOUR_COUNT_ATTEMPT = None
+
+
+def refresh_hour_count(server, *, now=None):
+    """Existing checkpoint worker; bounded to one provider-state probe per 5 min."""
+    from datetime import datetime, timezone
+    import market_session_calendar as calendar
+    global _HOUR_COUNT_STATE, _HOUR_COUNT_ATTEMPT
+    now = time.time() if now is None else now
+    clock = datetime.fromtimestamp(now, timezone.utc)
+    with _LOCK:
+        previous = _HOUR_COUNT_STATE or {}
+        rows = _ROWS.get('biquote/1h', [])
+        # Holidays, an observed closure awaiting reopening, or absent/stale
+        # H1: normal healthy sessions require no additional provider probe.
+        stale = not rows or now*1000-rows[-1]['openTime']>7200000
+        if not (calendar.advisory(clock) or previous.get('providerState')=='closed' or stale):
+            return
+        if _HOUR_COUNT_ATTEMPT is not None and now-_HOUR_COUNT_ATTEMPT<300:
+            return
+        _HOUR_COUNT_ATTEMPT = now
+    try:
+        payload = server.fetch_json('https://biquote.io/api/XAUUSD', retries=0, timeout=5)
+        result = calendar.biquote_counting_status(payload, clock)
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError):
+        result = calendar.biquote_counting_status(None, clock)
+    with _LOCK:
+        _HOUR_COUNT_STATE = result
+
+
+def hourly_count_snapshot(now=None):
+    """Keep actual original H1 observations separate from expected hours."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        result = dict(_HOUR_COUNT_STATE or {
+            'status':'not-observed','countingPaused':None,'expectedNewHours':None,
+            'researchOnly':True,'tradeApproved':False,'historicalGapVerified':False})
+        age = now*1000-result.get('observedAt',0)
+        if result.get('observedAt') is not None and not 0<=age<=330000:
+            result.update(status='unknown',countingPaused=None,expectedNewHours=None)
+        rows = _ROWS.get('biquote/1h', [])
+        result['archivedClosedHours'] = len(rows)
+        result['lastOriginalHourOpenAt'] = rows[-1]['openTime'] if rows else None
+        return result
+
+
 def snapshot():
     with _LOCK:
         if _STORAGE.get('lastSavedAt') and time.time()-_STORAGE['lastSavedAt']>120:
@@ -487,7 +541,82 @@ def snapshot():
             row['availabilityWindows']=source_availability.windows(row,time.time())
             row.pop('availabilityHours',None)
         return {'status':'observed','storage':dict(_STORAGE),'sources':resources,
+        'dmiArchiveRecovery':copy.deepcopy(_DMI_ARCHIVE_STATUS),
+        'hourlyCounting':hourly_count_snapshot(),
         'note':'Beobachtete Ausfallzeiten seit Messbeginn; Überwachungslücken werden separat gezählt. Keine Handelsfreigabe.'}
+
+
+# Bounded process-local archive readback; never persisted or used by native candles.
+_DMI_ARCHIVE_READBACK = None
+_DMI_ARCHIVE_ATTEMPT = None
+_DMI_ARCHIVE_STATUS = {'status':'not-observed','researchOnly':True,'tradeApproved':False}
+
+
+def refresh_dmi_archive(server, *, now=None):
+    """Called only by the existing checkpoint worker during trading."""
+    global _DMI_ARCHIVE_READBACK, _DMI_ARCHIVE_ATTEMPT, _DMI_ARCHIVE_STATUS
+    from offline_bob_hour_archive import gap_plan
+    now = time.time() if now is None else now
+    live = getattr(server, '_live_cache', None) or {}
+    native = (live.get('history') or {}).get('bars_by_tf', {}).get('1h', [])
+    plan = gap_plan(native, now_ms=int(now*1000))
+    if plan is None:
+        return
+    key, clocks, _ = plan
+    with _LOCK:
+        if _DMI_ARCHIVE_ATTEMPT is not None and now-_DMI_ARCHIVE_ATTEMPT < 300:
+            return
+        _DMI_ARCHIVE_ATTEMPT = now
+        _DMI_ARCHIVE_READBACK = None
+        _DMI_ARCHIVE_STATUS = dict(status='checking', researchOnly=True, tradeApproved=False,
+                                   sourceKey=key, attemptedAt=int(now*1000),
+                                   requestedClocks=list(clocks), requested=len(clocks))
+    try:
+        result = request('read', {'key':key, 'purpose':'hourly-gap-research',
+                                  'missingClocks':clocks})
+        if (not isinstance(result,dict) or result.get('sourceKey') != key
+                or result.get('version') != 'bounded-original-hour-lookup-v1'
+                or result.get('researchOnly') is not True or result.get('tradeApproved') is not False
+                or not all(isinstance(result.get(k),list) for k in
+                           ('recovered','missingClocks','ambiguousClocks','invalidClocks'))):
+            raise ValueError('invalid archive readback')
+        recovered = [entry.get('originalOpenAt') for entry in result['recovered']
+                     if isinstance(entry,dict)]
+        categories = [recovered, result['missingClocks'], result['ambiguousClocks'],
+                      result['invalidClocks']]
+        all_clocks = [t for group in categories for t in group]
+        if (len(recovered) != len(result['recovered'])
+                or any(type(t) is not int for t in all_clocks)
+                or sorted(all_clocks) != sorted(clocks)
+                or result.get('complete') is not (len(recovered) == len(clocks))):
+            raise ValueError('inconsistent archive clocks')
+        with _LOCK:
+            _DMI_ARCHIVE_READBACK = result
+            _DMI_ARCHIVE_STATUS.update(status='complete' if result['complete'] else 'partial',
+                                       recovered=len(recovered), missing=len(categories[1]),
+                                       ambiguous=len(categories[2]), invalid=len(categories[3]),
+                                       recoveredClocks=recovered,
+                                       completedAt=int(time.time()*1000))
+        print('BOB_DMI_ARCHIVE_READ recovered=' + str(len(recovered))
+              + ' missing=' + str(len(categories[1])) + ' ambiguous=' + str(len(categories[2]))
+              + ' invalid=' + str(len(categories[3])), flush=True)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        with _LOCK:
+            _DMI_ARCHIVE_STATUS.update(status='unavailable', error=type(exc).__name__,
+                                       completedAt=int(time.time()*1000))
+        print('BOB_DMI_ARCHIVE_READ unavailable', flush=True)
+
+
+def dmi_archive_candidate(native, *, now=None):
+    """No I/O in bundle creation; validate against the current native series."""
+    from offline_bob_hour_archive import candidate_from_readback
+    now = time.time() if now is None else now
+    with _LOCK:
+        result = _DMI_ARCHIVE_READBACK
+        attempt = _DMI_ARCHIVE_ATTEMPT
+    if attempt is None or not 0 <= now-attempt <= 300:
+        return []
+    return candidate_from_readback(native, result, now_ms=int(now*1000))
 
 
 def _loop():
@@ -498,7 +627,11 @@ def _loop():
             if not restored:
                 restore(server)
                 restored=True
-            cycle(server,paused=background_push.degiro_session()!='trading')
+            paused=background_push.degiro_session()!='trading'
+            cycle(server,paused=paused)
+            if not paused:
+                refresh_hour_count(server)
+                refresh_dmi_archive(server)
         except Exception as exc:
             with _LOCK:_STORAGE['state']='unavailable'
             print('BOB_CANDLE_ARCHIVE state=unavailable error='+type(exc).__name__,flush=True)
