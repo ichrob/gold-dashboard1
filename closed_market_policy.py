@@ -16,28 +16,31 @@ def _windows(env, scope):
         return []
     try:
         items = json.loads(raw)
-        if not isinstance(items, list) or len(items) > 64:
-            return []
-        result = []
-        for item in items:
-            if not isinstance(item, dict) or set(item) != {
-                    "scope", "start", "end", "source", "confirmed"}:
-                continue
-            if (item["scope"] != scope or item["confirmed"] is not True
-                    or not isinstance(item["source"], str)
-                    or not item["source"].startswith("https://")
-                    or len(item["source"]) > 512):
-                continue
+    except ValueError:
+        return []
+    if not isinstance(items, list) or len(items) > 64:
+        return []
+    result = []
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {
+                "scope", "start", "end", "source", "confirmed"}:
+            continue
+        if (item["scope"] != scope or item["confirmed"] is not True
+                or not isinstance(item["source"], str)
+                or not item["source"].startswith("https://")
+                or len(item["source"]) > 512):
+            continue
+        try:
             start = datetime.fromisoformat(item["start"].replace("Z", "+00:00"))
             end = datetime.fromisoformat(item["end"].replace("Z", "+00:00"))
             if start.tzinfo is None or end.tzinfo is None:
                 continue
             a, b = start.timestamp(), end.timestamp()
-            if 0 < b-a <= 96*3600:
-                result.append((a,b))
-        return result
-    except (ValueError, TypeError, AttributeError, OverflowError, OSError):
-        return []
+        except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+            continue
+        if 0 < b-a <= 96*3600:
+            result.append((a,b))
+    return result
 
 
 def closed_seconds(scope, now_ms=None, env=None):

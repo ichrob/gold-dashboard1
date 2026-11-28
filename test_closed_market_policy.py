@@ -29,6 +29,15 @@ class ClosedMarketPolicyTests(unittest.TestCase):
         self.assertEqual(closed_seconds("gold",now,env),0)
         self.assertEqual(closed_seconds("products",ms("2026-11-27T22:00:00+01:00"),env),0)
 
+    def test_invalid_entry_preserves_verified_closure_in_either_order(self):
+        key = "BOB_CONFIRMED_MARKET_CLOSURES"
+        valid, = json.loads(env_for("products", "2026-11-27T18:00:00+01:00",
+                                    "2026-11-27T22:00:00+01:00")[key])
+        invalid = {**valid, "start": "invalid"}
+        for entries in ([valid, invalid], [invalid, valid]):
+            self.assertEqual(closed_seconds("products", ms("2026-11-27T19:00:00+01:00"),
+                                            {key: json.dumps(entries)}), 10800)
+
     def test_holiday_advisory_and_invalid_data_never_imply_closure(self):
         now=ms("2026-11-26T12:00:00+01:00")
         for env in ({}, {"BOB_CONFIRMED_MARKET_CLOSURES":"bad"},
