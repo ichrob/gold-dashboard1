@@ -2,7 +2,13 @@ import { WorkflowEntrypoint } from "cloudflare:workers";
 const PROBE="bob-archive-workflow-pilot-v1";
 export class BobArchiveWorkflow extends WorkflowEntrypoint {
  async run(event,step) {
-  if(event.payload?.probe!==PROBE||Object.keys(event.payload).length!==1)
+  let payload=event.payload;
+  // The REST API can supply its JSON-encoded params as a string.
+  if(typeof payload==="string"){
+   if(payload.length>128)return {status:"rejected",syntheticOnly:true};
+   try{payload=JSON.parse(payload);}catch{return {status:"rejected",syntheticOnly:true};}
+  }
+  if(!payload||typeof payload!=="object"||Array.isArray(payload)||payload.probe!==PROBE||Object.keys(payload).length!==1)
    return {status:"rejected",syntheticOnly:true};
   const receipt=await step.do("verify-fixed-synthetic-archive",{retries:{limit:0,delay:"1 second"},timeout:"20 seconds"},async()=>{
    const r=await this.env.BRIDGE.probeSyntheticArchive();
