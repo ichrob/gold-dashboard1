@@ -214,6 +214,13 @@ class FocusedSimulationBudgetTests(unittest.TestCase):
         self.assertEqual(report['areas']['simulationRuntimeBrief'],
                          source['areas']['simulationRuntimeBrief'])
         self.assertNotIn('comparisonEvidence', report['omittedAreas'])
+        aggregate = next(item for item in report['summary']['attention']
+                         if item.get('meaning') ==
+                         'bounded-original-comparison-findings-aggregated')
+        self.assertEqual(aggregate['severity'], 'warning')
+        self.assertGreater(aggregate['sampledFindingCounts']['inconclusive'], 0)
+        self.assertFalse(aggregate['fullFindingCoverageVerified'])
+        self.assertEqual(report['summary']['assessment'], 'needs-attention')
         self.assertEqual(source, original)
         self.assertLessEqual(len(json.dumps(report, ensure_ascii=False,
                                            separators=(',', ':')).encode('utf-8')), budget)
