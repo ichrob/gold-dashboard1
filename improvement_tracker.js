@@ -136,6 +136,11 @@
   const box=root?.querySelector('[data-operations]');if(!box)return;
   box.replaceChildren(el('h3','Tagesbericht · Nachweise und nächste Schritte'));
   const days=report.dailyReview||[],today=days.at(-1),costs=report.costEvidence,repairs=report.repairQuality,gate=report.releaseDossier;
+  if(report.dailyReviewAt){
+   const stamp=new Date(report.dailyReviewAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'});
+   const label=report.dailyReviewSource==='last-confirmed'?'Cloudflare nicht erreichbar · letzter gespeicherter Stand':'Cloudflare D1 · Datenstand';
+   box.append(el('p',label+' '+stamp+' (Zürich)'));
+  }
   if(today){
    box.append(el('p',today.day+' · '+(today.closed?'Tagesstand abgeschlossen':'Zwischenstand')+' · gültige Daten '+number(today.coveragePct,1)+' %'));
    box.append(el('p','Ausgewertete Signaltests: '+today.completed+' · positiv '+today.positive+' · negativ '+today.negative+'. Keine echten Trade-Ergebnisse.'));
