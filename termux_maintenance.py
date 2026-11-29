@@ -116,6 +116,18 @@ def handle(conn, payload):
         if row and os.environ.get("BOB_TERMUX_SCALAR_HEARTBEAT") == "1":
             old['seenAt'] = now
             if old == state:
+                # An authenticated idle poll does not need to persist every
+                # three-second observation. Keep the last *actual persisted*
+                # timestamp (never a future clock), and still refresh well
+                # within the existing 30s online/queue freshness bound.
+                # Results, STOP and every changed job/session bypass this.
+                value = payload['value']
+                persisted = row[1]
+                if (state['active'] and value['result'] is None
+                        and answer['command'] is None
+                        and type(persisted) is int
+                        and 0 <= now-persisted < 10):
+                    return answer
                 conn.execute('UPDATE bob_termux_maintenance SET seen_at=%s WHERE token_hash=%s',(now,digest))
                 return answer
         conn.execute("""INSERT INTO bob_termux_maintenance(token_hash,state,seen_at)

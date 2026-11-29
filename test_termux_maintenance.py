@@ -128,16 +128,35 @@ class HeartbeatPersistence(unittest.TestCase):
             t.init(conn)
             value = dict(sessionId=SID, expiresAt=NOW+1800, active=True, result=None)
             payload = dict(action="termux-exchange", token=token, value=value)
-            with patch.dict(os.environ, {"BOB_TERMUX_SCALAR_HEARTBEAT":"1"}), patch("time.time",return_value=NOW+40):
+            with patch.dict(os.environ, {"BOB_TERMUX_SCALAR_HEARTBEAT":"1"}), patch("time.time",return_value=NOW+40) as clock:
                 t.handle(conn, payload)
                 saved, seen = conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone()
                 self.assertEqual((saved["seenAt"],seen),(NOW,NOW+40))
+                # Idle polls inside ten seconds retain the true persisted
+                # clock; at the boundary refresh without rewriting JSONB.
+                for elapsed in (3, 6, 9):
+                    clock.return_value = NOW+40+elapsed
+                    self.assertIsNone(t.handle(conn,payload)["command"])
+                    after, seen = conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone()
+                    self.assertEqual((after,seen),(saved,NOW+40))
+                clock.return_value = NOW+50
+                t.handle(conn,payload)
+                after, seen = conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone()
+                self.assertEqual((after,seen),(saved,NOW+50))
                 device=t.handle(conn,dict(action="termux-mcp",name=t.TOOLS[0],arguments={}))["devices"][0]
                 self.assertTrue(device["online"])
                 queued=t.handle(conn,dict(action="termux-mcp",name=t.TOOLS[1],arguments={**job(),"deviceId":digest[:12]}))
                 self.assertEqual(queued["status"],"queued")
                 self.assertEqual(t.handle(conn,payload)["command"]["requestId"],RID)
                 self.assertIsNone(t.handle(conn,payload)["command"])
+                clock.return_value = NOW+51
+                value["result"] = dict(requestId=RID,status="completed",output="ok",exitCode=0)
+                t.handle(conn,payload)
+                saved, seen = conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone()
+                self.assertEqual(seen,NOW+51)
+                self.assertEqual(saved["jobs"][0]["status"],"completed")
+                value["result"] = None
+                clock.return_value = NOW+52
                 value["active"]=False
                 t.handle(conn,payload)
                 self.assertFalse(conn.execute("SELECT state FROM bob_termux_maintenance").fetchone()[0]["active"])
