@@ -1,0 +1,59 @@
+"""Cloudflare-backed source statistics for the authenticated checkpoint endpoint."""
+import json
+import os
+from urllib.error import HTTPError
+from urllib.request import Request, build_opener
+
+from bob_auth import NoRedirect
+import candle_reliability as candles
+
+ENDPOINT = 'https://bob-source-state.robsimon.workers.dev/v1/statistics'
+
+
+def exchange(method, token, packet=None):
+    data = None if packet is None else json.dumps(packet, allow_nan=False, separators=(',', ':')).encode()
+    req = Request(ENDPOINT, data=data, method=method, headers={
+        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+    with build_opener(NoRedirect()).open(req, timeout=3) as response:
+        if method == 'PUT':
+            if response.status != 204:
+                raise OSError('Source state write was not acknowledged')
+            return
+        raw = response.read(1048577)
+        if len(raw) > 1048576:
+            raise OSError('Source state exceeds interface limit')
+        return json.loads(raw)
+
+
+def handle(action, payload, db):
+    token = os.environ['BOB_SOURCE_D1_TOKEN']
+    if action == 'write':
+        owner, data = candles.statistics_input(payload)
+    for _ in range(3):
+        row = exchange('GET', token)
+        if row is None:
+            # Import the last committed state exactly once, before accepting writes.
+            with db() as conn:
+                record = conn.execute('SELECT payload,owner_started FROM bob_source_reliability WHERE id=1').fetchone()
+            saved, previous_owner = record if record else ({}, 0)
+            revision = 0
+        else:
+            saved, previous_owner, revision = row['payload'], row['owner'], row['revision']
+        if action == 'read' and revision:
+            return {'statistics': saved}
+        if action == 'write' and owner < previous_owner:
+            return {'ok': True, 'statistics': saved}
+        current_owner = previous_owner
+        if action == 'write':
+            candles.apply_statistics(saved, payload, data)
+            current_owner = owner
+        try:
+            exchange('PUT', token, {'payload': saved, 'revision': revision, 'owner': current_owner})
+        except HTTPError as exc:
+            if exc.code == 409:
+                continue
+            raise
+        if action == 'read':
+            return {'statistics': saved}
+        return {'ok': True, 'statistics': saved, 'acceptsObservationPair': True}
+    raise OSError('Concurrent source state update')
