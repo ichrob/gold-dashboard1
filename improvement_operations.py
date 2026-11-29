@@ -164,7 +164,7 @@ def observation_totals(conn, campaign, first_day, first_slot, cutoff):
     prices = {}
     for day, observed, valid, last, stamp, source in rows:
         n, v, latest, maximum = totals.get(day, (0, 0, last, None))
-        if source is not None and (maximum is None or source > maximum):
+        if source is not None and (maximum is None or math.isnan(source) or source > maximum):
             maximum = source
         totals[day] = (n + observed, v + valid, max(latest, last), maximum)
         if source is None or math.isfinite(source):
