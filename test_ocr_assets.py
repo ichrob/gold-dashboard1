@@ -28,9 +28,6 @@ class Handler:
 
 
 class AssetsTests(unittest.TestCase):
-    def setUp(self):
-        ocr_assets._cache.clear()
-
     def test_served_product_module_matches_tested_source(self):
         module = ast.parse(Path('server.py').read_text())
         assignment = next(n for n in module.body
@@ -49,15 +46,17 @@ class AssetsTests(unittest.TestCase):
                 self.assertEqual(handler.status, 404)
             fetch.assert_not_called()
 
-    def test_integrity_cache_and_no_forwarded_headers(self):
+    def test_integrity_and_source_fallback_without_forwarded_headers(self):
         data = b"verified OCR engine"
-        with patch.dict(ocr_assets.ASSETS, {"worker.min.js": ["https://cdn.jsdelivr.net/fixed", hashlib.sha256(data).hexdigest()]}):
-            with patch("ocr_assets.urlopen", return_value=io.BytesIO(data)) as fetch:
-                self.assertEqual(ocr_assets.load("worker.min.js"), data)
-                self.assertEqual(ocr_assets.load("worker.min.js"), data)
-                fetch.assert_called_once_with("https://cdn.jsdelivr.net/fixed", timeout=20)
+        digest = hashlib.sha256(data).hexdigest()
         handler = Handler()
-        ocr_assets.serve(handler, ocr_assets.PREFIX + "worker.min.js")
+        with patch.dict(ocr_assets.ASSETS, {"worker.min.js": ["https://cdn.jsdelivr.net/fixed", digest]}):
+            with patch("ocr_assets.urlopen", side_effect=[io.BytesIO(b"bad edge"), io.BytesIO(data)]) as fetch:
+                ocr_assets.serve(handler, ocr_assets.PREFIX + "worker.min.js")
+        self.assertEqual([call.args[0].full_url for call in fetch.call_args_list],
+                         [f"{ocr_assets.EDGE}/{digest}/worker.min.js", "https://cdn.jsdelivr.net/fixed"])
+        for call in fetch.call_args_list:
+            self.assertEqual(call.args[0].header_items(), [('User-agent', 'Bob-OCR-Assets/1.0')])
         self.assertEqual(handler.status, 200)
         self.assertEqual(handler.wfile.getvalue(), data)
         self.assertEqual(handler.headers["Cross-Origin-Resource-Policy"], "same-origin")
@@ -66,11 +65,10 @@ class AssetsTests(unittest.TestCase):
     def test_invalid_asset_is_not_cached_and_can_retry(self):
         for value in (b"tampered", b"x" * (ocr_assets.MAX_BYTES + 1)):
             handler = Handler()
-            with patch("ocr_assets.urlopen", return_value=io.BytesIO(value)):
+            with patch("ocr_assets.urlopen", side_effect=lambda *a, **kw: io.BytesIO(value)):
                 ocr_assets.serve(handler, ocr_assets.PREFIX + "tesseract.min.js")
             self.assertEqual(handler.status, 503)
             self.assertEqual(handler.wfile.getvalue(), b"")
-            self.assertNotIn("tesseract.min.js", ocr_assets._cache)
             self.assertEqual(handler.headers["Cache-Control"], "no-store")
 
 
