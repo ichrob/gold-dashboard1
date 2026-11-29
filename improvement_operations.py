@@ -158,8 +158,14 @@ def observation_totals(conn, campaign, first_day, first_slot, cutoff):
     global _daily_prices
     # Only changed half-hours need the original JSON. xmin and ctid distinguish
     # corrections, including multiple updates within the same transaction.
-    rows = conn.execute(_BUCKET_SQL, (campaign, first_day, first_slot, cutoff,
-                                     campaign, json.dumps(_daily_prices))).fetchall()
+    # The planner prices each possible cache miss. Compiling all those potential
+    # paths can cost more than the entire warm report. Scope JIT to this statement.
+    with conn.transaction():
+        previous_jit = conn.execute("SELECT current_setting('jit')").fetchone()[0]
+        conn.execute("SET LOCAL jit = off")
+        rows = conn.execute(_BUCKET_SQL, (campaign, first_day, first_slot, cutoff,
+                                         campaign, json.dumps(_daily_prices))).fetchall()
+        conn.execute("SELECT set_config('jit', %s, true)", (previous_jit,))
     totals = {}
     prices = {}
     for day, observed, valid, last, stamp, source in rows:
