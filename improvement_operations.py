@@ -61,39 +61,67 @@ def cost_review(snapshots,start):
 
 
 def repair_episodes(events):
-    active={};episodes=[];duplicates=0;orphaned=0
     order={'detected':0,'repair-attempt':1,'repair-failed':2,'repair-verified':3,'recovered':4}
-    for at,kind,code in sorted(events,key=lambda e:(e[0],order.get(e[1],5))):
-        if kind=='detected':
-            if code in active:duplicates+=1;continue
-            item=dict(code=code,at=at,end=None,verified=False,attempts=0)
-            active[code]=item;episodes.append(item)
-        elif code in active:
-            if kind=='repair-attempt':active[code]['attempts']+=1
-            elif kind in ('repair-verified','recovered'):
-                active[code]['end']=at;active[code]['verified']=kind=='repair-verified';del active[code]
-        elif kind=='repair-verified':orphaned+=1
-    verified=[x for x in episodes if x['verified']]
-    durations=[(x['end']-x['at']).total_seconds() for x in verified if x['end']>=x['at']]
-    types={x['code'] for x in episodes}
-    return dict(episodes=len(episodes),types=len(types),verified=len(verified),open=len(active),
-        recoveredWithoutVerifiedRepair=sum(x['end'] is not None and not x['verified'] for x in episodes),
-        repeatedDetections=duplicates,recurrences=len(episodes)-len(types),orphanedVerifications=orphaned,
-        verifiedPct=100*len(verified)/len(episodes) if episodes else None,
-        meanRepairSeconds=sum(durations)/len(durations) if durations else None)
+    return _ordered_episodes(sorted(events, key=lambda e:(e[0],order.get(e[1],5))))
+
+
+def _ordered_episodes(events):
+    active = {}
+    types = set()
+    episodes = duplicates = orphaned = verified = recovered = 0
+    seconds = 0.0
+    for at, kind, code in events:
+        if kind == 'detected':
+            if code in active:
+                duplicates += 1
+            else:
+                active[code] = at
+                types.add(code)
+                episodes += 1
+        elif kind == 'repair-verified':
+            if code in active:
+                seconds += (at - active.pop(code)).total_seconds()
+                verified += 1
+            else:
+                orphaned += 1
+        elif kind == 'recovered' and code in active:
+            del active[code]
+            recovered += 1
+    return dict(episodes=episodes, types=len(types), verified=verified, open=len(active),
+        recoveredWithoutVerifiedRepair=recovered, repeatedDetections=duplicates,
+        recurrences=episodes-len(types), orphanedVerifications=orphaned,
+        verifiedPct=100*verified/episodes if episodes else None,
+        meanRepairSeconds=seconds/verified if verified else None)
 
 
 def repairs(conn,now):
-    events=conn.execute('''SELECT event_at,kind,code FROM bob_self_heal_events
-        WHERE event_at>=to_timestamp(%s/1000.0)-interval '30 days' AND event_at<=to_timestamp(%s/1000.0)
-        ORDER BY event_at DESC,event_id DESC LIMIT 10001''',(now,now)).fetchall()
-    result=repair_episodes(list(reversed(events[:10000])))
+    # Limit newest first, then process this exact window in episode order.
+    # Row 10,001 is only a truncation marker and never participates in metrics.
+    with conn.cursor(name="bob_improvement_episode_stream") as cursor:
+        cursor.itersize = 256
+        cursor.execute('''SELECT event_at,kind,code,ordinal FROM (
+            SELECT event_at,kind,code,event_id,
+                row_number() OVER (ORDER BY event_at DESC,event_id DESC) AS ordinal
+            FROM bob_self_heal_events
+            WHERE event_at>=to_timestamp(%s/1000.0)-interval '30 days' AND event_at<=to_timestamp(%s/1000.0)
+            ORDER BY event_at DESC,event_id DESC LIMIT 10001
+        ) recent ORDER BY event_at, CASE kind WHEN 'detected' THEN 0 WHEN 'repair-attempt' THEN 1
+            WHEN 'repair-failed' THEN 2 WHEN 'repair-verified' THEN 3 WHEN 'recovered' THEN 4 ELSE 5 END,event_id''', (now,now))
+        truncated = False
+        def events():
+            nonlocal truncated
+            for at, kind, code, ordinal in cursor:
+                if ordinal > 10000:
+                    truncated = True
+                else:
+                    yield at, kind, code
+        result = _ordered_episodes(events())
     import training_handoff
     groups=training_handoff.problem_groups(conn)
     recurring=conn.execute('''SELECT count(*) FILTER (WHERE episode>1),COALESCE(sum(greatest(episode-1,0)),0)
         FROM bob_training_problem_groups''').fetchone()
     counts=dict(conn.execute('SELECT status,count(*) FROM bob_test_repairs GROUP BY status').fetchall())
-    result.update(status='ok',truncated=len(events)>10000,testProblemTypes=len(groups),
+    result.update(status='ok',truncated=truncated,testProblemTypes=len(groups),
         testCases=sum(g['cases'] for g in groups),recoveredTestCases=counts.get('recovered',0),
         recurringTestTypes=recurring[0],testRecurrences=int(recurring[1]),
         note='Betriebsfehler: letzte 30 Tage, maximal 10.000 Ereignisse, nach Fehlercode und Episode zusammengefasst. Wiederholte Meldungen derselben offenen Episode zählen nicht erneut. Verifiziert bedeutet protokollierter Reparaturnachweis, keine Garantie dauerhaft beseitigter Ursachen. Testfall-Reparaturen und Fehlerarten werden getrennt gezählt; behobene Testfälle bleiben höchstens 90 Tage gespeichert.')

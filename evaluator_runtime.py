@@ -55,13 +55,33 @@ def _wait_for(predicate):
     return _CONDITION.wait_for(predicate, OCR_QUEUE_GRACE_SECONDS)
 
 
+def _flight_key(args, options, runner):
+    # Market bundles and OCR inputs can already span several MiB. Hash the
+    # input separately so waiting callers never create a second full repr.
+    options = options.copy()
+    data = options.get('input')
+    if type(data) in (str, bytes):
+        del options['input']
+        digest = hashlib.sha256()
+        if isinstance(data, bytes):
+            digest.update(data)
+        else:
+            for offset in range(0, len(data), 65536):
+                digest.update(data[offset:offset+65536].encode('utf-8', 'surrogatepass'))
+        input_key = (type(data).__name__, digest.digest())
+    else:
+        input_key = None
+    metadata = (list(args), sorted(options.items()), runner, input_key)
+    return hashlib.sha256(repr(metadata).encode()).digest()
+
+
 def run(args, priority=1, runner=None, **kwargs):
     global _BUSY, _ACTIVE_KIND
     started = monotonic()
     kind = workload_kind(args)
     blocked_by = None
     # Include the full payload (trade settings, clocks and data) and process options.
-    key = hashlib.sha256(repr((list(args), sorted(kwargs.items()), runner)).encode()).digest()
+    key = _flight_key(args, kwargs, runner)
     with _CONDITION:
         flight = _FLIGHTS.get(key)
         if flight is not None:

@@ -58,6 +58,23 @@ class OperationsTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class OperationsDatabaseTests(unittest.TestCase):
+    def test_latest_ten_thousand_keep_tie_order_and_exclude_marker(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            conn.execute("CREATE TEMP TABLE bob_self_heal_events(event_at timestamptz, kind text, code text, event_id int)")
+            conn.execute("CREATE TEMP TABLE bob_training_problem_groups(episode int)")
+            conn.execute("CREATE TEMP TABLE bob_test_repairs(status text)")
+            now = at()
+            conn.execute("""INSERT INTO bob_self_heal_events
+                SELECT to_timestamp(%s/1000.0), CASE WHEN n = 2 THEN 'repair-verified' ELSE 'detected' END,
+                    CASE WHEN n = 1 THEN 'excluded' ELSE 'same' END,n
+                FROM generate_series(1,10001) n""", (now,))
+            with patch('training_handoff.problem_groups',return_value=[]):
+                report=o.repairs(conn,now)
+            self.assertTrue(report['truncated'])
+            self.assertEqual((report['episodes'],report['verified'],report['open']), (1,1,0))
+            self.assertEqual(report['repeatedDetections'],9998)
+
     def test_real_error_groups_and_episodes(self):
         import psycopg,uuid,bob_repair_store,evidence_repair
         with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
