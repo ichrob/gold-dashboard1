@@ -2441,13 +2441,14 @@ class Handler(BaseHTTPRequestHandler):
             # The legacy machine credential remains product-read-only.
             # Only explicit OAuth consent enables the separate push-test scope.
             # Legacy user-password access remains subject to the daily factor.
+            scopes = bob_oauth.bearer_scopes(self.headers, USER)
             products_allowed = (bob_mcp.service_authenticated(self.headers)
-                or bob_oauth.bearer_authenticated(self.headers, USER)
+                or bob_oauth.SCOPE in scopes
                 or (self.headers.get("Authorization", "").startswith("Basic ") and self.authenticated()))
-            diagnostics_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.DIAGNOSTICS_SCOPE)
-            push_test_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.PUSH_TEST_SCOPE)
-            phone_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.PHONE_SCOPE)
-            termux_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.TERMUX_SCOPE)
+            diagnostics_allowed = bob_oauth.DIAGNOSTICS_SCOPE in scopes
+            push_test_allowed = bob_oauth.PUSH_TEST_SCOPE in scopes
+            phone_allowed = bob_oauth.PHONE_SCOPE in scopes
+            termux_allowed = bob_oauth.TERMUX_SCOPE in scopes
             if not products_allowed and not diagnostics_allowed and not push_test_allowed and not phone_allowed and not termux_allowed:
                 # A dedicated, non-secret client hint opts into requesting BOTH
                 # read scopes during a new OAuth login. Authentication and PKCE

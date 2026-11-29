@@ -414,6 +414,16 @@ class HttpTests(unittest.TestCase):
         self.cookie = h['Set-Cookie'].split(';')[0]
         self.nonce = self.cookie.split('=',1)[1]
 
+    def test_mcp_checks_grant_once_per_request_and_observes_revocation(self):
+        headers = {'Authorization': 'Bearer boa_' + 'a' * 43, 'Content-Type': 'application/json'}
+        body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+        with patch.object(oauth, 'rpc', side_effect=[
+                {'valid': True, 'scope': store.SCOPE}, {'valid': False}]) as check:
+            self.assertEqual(self.request('POST', '/mcp', body, headers)[0], 200)
+            self.assertEqual(check.call_count, 1)
+            self.assertEqual(self.request('POST', '/mcp', body, headers)[0], 401)
+            self.assertEqual(check.call_count, 2)
+
     def test_discovery_and_no_anonymous_report(self):
         status,_,body = self.request('GET','/.well-known/oauth-authorization-server')
         self.assertEqual(status,200)
