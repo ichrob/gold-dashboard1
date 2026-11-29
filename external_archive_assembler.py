@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import subprocess
 import tempfile
 import zipfile
 
@@ -118,10 +117,16 @@ def assemble(staging, destination, expected_manifest_sha256):
         if hasattr(os, 'link'):
             os.link(candidate, destination)
         else:
-            # Android Python may omit link(); Termux coreutils ln -T retains
-            # atomic no-overwrite semantics, or fails without publishing.
-            subprocess.run(['ln', '-T', '--', str(candidate), str(destination)],
-                           check=True, capture_output=True, timeout=5)
+            # Android: atomic rename, never replace an existing target.
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            rename = libc.renameat2
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                               ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            if rename(-100, os.fsencode(candidate), -100, os.fsencode(destination), 1):
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), str(destination))
     return dict(sha256=digest, archiveBytes=size,
                 sourceBytes=sum(x['bytes'] for x in m['tables']),
                 segments=len(m['tables']), byteVerification=True,
