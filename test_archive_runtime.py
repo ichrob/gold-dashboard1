@@ -30,6 +30,30 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(result['status'],'prepared');self.assertFalse(result['archiveEnabled'])
             files.generateIds.assert_called_once();files.create.assert_not_called()
             self.assertNotIn('never-output',str(db.state));self.assertNotIn('never-output',str(result))
+    def test_existing_folder_uses_one_connection_and_closes_before_drive(self):
+        db=DB();db.state[r.KEY]=json.dumps({'folderId':'folder123456789'})
+        drive=Mock();drive.api.files.return_value.get.return_value.execute.return_value=self.folder()
+        calls=[];active=[]
+        from contextlib import contextmanager
+        @contextmanager
+        def metadata():
+            calls.append('open');active.append(True)
+            try:
+                yield db
+            finally:
+                active.pop()
+        def make_drive(**kwargs):
+            self.assertFalse(active)
+            return drive
+        def read_credentials(conn):
+            self.assertTrue(active)
+            self.assertIs(conn,db)
+            return {}
+        with patch.object(r,'credentials',side_effect=read_credentials),patch.object(d,'GoogleDrive',side_effect=make_drive),patch.dict(os.environ,BOB_ARCHIVE_PARENT_FOLDER_ID='parent'):
+            self.assertEqual(r.prepare(metadata)['status'],'prepared')
+        self.assertEqual(calls,['open'])
+        drive.api.files.return_value.generateIds.assert_not_called()
+
     def test_create_timeout_preserves_id_for_recovery(self):
         db=DB();drive=Mock();files=drive.api.files.return_value
         files.generateIds.return_value.execute.return_value={'ids':['folder123456789']}
