@@ -56,30 +56,15 @@ def closed_seconds(scope, now_ms=None, env=None):
     return remaining
 
 
-def history_caught_up(family, result):
-    """Only a positively observed end-of-page result can suppress repeat work."""
-    if not isinstance(result, dict):
-        return False
-    if family == "history":
-        areas = result.get("areas")
-        return (result.get("status") == "observed" and isinstance(areas, dict)
-                and set(areas) == {"diagnoses", "decisions"}
-                and all(v == "caught-up-as-observed" for v in areas.values()))
-    if family == "quality":
-        return (result.get("status") == "caught-up-as-observed"
-                and result.get("historicalReviewStatus") in
-                ("scope-traversed", "weekend-window-deferred"))
-    return family in ("paper", "improvement") and result.get("status") == "caught-up-as-observed"
-
-
-def historical_delay(family, result, now_ms=None, env=None):
-    """After actual backlog completion, defer until next market opening.
-
-    New evidence written during closure is picked up on reopening; explicit
-    operator replay remains independent. Busy/errors never mean caught up.
-    """
-    if not history_caught_up(family, result):
-        return 900
-    remaining = min(closed_seconds("gold", now_ms, env),
-                    closed_seconds("products", now_ms, env))
-    return remaining if remaining > 0 else 900
+def historical_ticks(start_delay):
+    """Yield only while a market is open, including on a fresh service start."""
+    time.sleep(start_delay)
+    while True:
+        now = int(time.time() * 1000)
+        remaining = min(closed_seconds("gold", now), closed_seconds("products", now))
+        if remaining > 0:
+            # Preserve the workers' stagger when they resume at the same opening.
+            time.sleep(remaining + start_delay)
+            continue
+        yield
+        time.sleep(900)

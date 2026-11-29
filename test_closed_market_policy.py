@@ -2,7 +2,9 @@ import json
 import unittest
 from datetime import datetime
 
-from closed_market_policy import closed_seconds, historical_delay, history_caught_up
+from unittest.mock import patch
+
+from closed_market_policy import closed_seconds, historical_ticks
 
 
 def ms(stamp):
@@ -45,26 +47,14 @@ class ClosedMarketPolicyTests(unittest.TestCase):
                     env_for("gold","2026-11-26T00:00:00","2026-11-27T00:00:00")):
             self.assertEqual(closed_seconds("gold",now,env),0)
 
-    def test_backlog_and_errors_never_count_as_completed(self):
-        now=ms("2026-11-28T12:00:00+01:00")
-        for family, result in (
-            ("history",{"status":"observed","areas":{"diagnoses":"page-recorded","decisions":"caught-up-as-observed"}}),
-            ("quality",{"status":"caught-up-as-observed","historicalReviewStatus":"memory-headroom-unavailable"}),
-            ("paper",{"status":"deferred"}),
-            ("improvement",{"status":"busy"})):
-            self.assertFalse(history_caught_up(family,result))
-            self.assertEqual(historical_delay(family,result,now,{}),900)
-
-    def test_caught_up_workers_sleep_through_common_closure(self):
-        now=ms("2026-11-28T12:00:00+01:00")
-        for family,result in (
-            ("history",{"status":"observed","areas":{"diagnoses":"caught-up-as-observed","decisions":"caught-up-as-observed"}}),
-            ("quality",{"status":"caught-up-as-observed","historicalReviewStatus":"scope-traversed"}),
-            ("paper",{"status":"caught-up-as-observed"}),
-            ("improvement",{"status":"caught-up-as-observed"})):
-            self.assertTrue(history_caught_up(family,result))
-            self.assertEqual(historical_delay(family,result,now,{}),36*3600)
-
-    def test_short_closure_does_not_delay_reopening_by_15_minutes(self):
-        now=ms("2026-11-29T23:59:00+01:00")
-        self.assertEqual(historical_delay("paper", {"status":"caught-up-as-observed"},now,{}),60)
+    def test_scheduled_history_waits_before_first_work_and_rechecks_each_cycle(self):
+        # Both closed, one open, both closed again, both open.
+        with patch("closed_market_policy.closed_seconds",
+                   side_effect=[300, 500, 0, 400, 240, 300, 0, 0]), \
+                patch("closed_market_policy.time.sleep") as sleep:
+            ticks = historical_ticks(30)
+            next(ticks)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [30, 330])
+            next(ticks)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],
+                             [30, 330, 900, 270])
