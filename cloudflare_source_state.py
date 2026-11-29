@@ -13,7 +13,8 @@ ENDPOINT = 'https://bob-source-state.robsimon.workers.dev/v1/statistics'
 def exchange(method, token, packet=None):
     data = None if packet is None else json.dumps(packet, allow_nan=False, separators=(',', ':')).encode()
     req = Request(ENDPOINT, data=data, method=method, headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+        'User-Agent': 'Bob-Source-State/1.0'})
     with build_opener(NoRedirect()).open(req, timeout=3) as response:
         if method == 'PUT':
             if response.status != 204:
