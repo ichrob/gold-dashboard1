@@ -52,9 +52,11 @@ def deadline(value, now):
         return None
 
 MEMORY_QUERIES = (
-    ('observerContexts', "SELECT sum(total_bytes),sum(used_bytes),sum(free_bytes) FROM pg_backend_memory_contexts",
+    ('observerContexts', 'pg_catalog.pg_backend_memory_contexts',
+     "SELECT sum(total_bytes),sum(used_bytes),sum(free_bytes) FROM pg_backend_memory_contexts",
      ('allocatedBytes','usedBytes','freeBytes')),
-    ('sharedAllocations', "SELECT sum(allocated_size),sum(size) FROM pg_shmem_allocations",
+    ('sharedAllocations', 'pg_catalog.pg_shmem_allocations',
+     "SELECT sum(allocated_size),sum(size) FROM pg_shmem_allocations",
      ('allocatedBytes','requestedBytes')),
 )
 
@@ -63,12 +65,18 @@ def memory_details(conn):
     Each restricted view is isolated; denied access remains unknown.
     """
     result={}
-    for key, sql, fields in MEMORY_QUERIES:
+    for key, relation, sql, fields in MEMORY_QUERIES:
         try:
             with conn.transaction():
                 conn.execute("SET TRANSACTION READ ONLY")
                 conn.execute("SET LOCAL statement_timeout='500ms'")
                 conn.execute("SET LOCAL lock_timeout='100ms'")
+                allowed=conn.execute(
+                    "SELECT has_table_privilege(current_user,%s,'SELECT')",
+                    (relation,)).fetchone()
+                if not allowed or not allowed[0]:
+                    result[key]={'status':'unavailable'}
+                    continue
                 row=conn.execute(sql).fetchone()
                 if not row or any(v is None for v in row):
                     result[key]={'status':'unavailable'}

@@ -39,16 +39,21 @@ class RamDetectiveTests(unittest.TestCase):
     def test_optional_memory_views_are_independent_and_redacted(self):
         conn=MagicMock()
         conn.execute.side_effect=[
-            None,None,None,RuntimeError('private-permission-error'),
-            None,None,None,MagicMock(**{'fetchone.return_value':(1000,900)})]
+            None,None,None,MagicMock(**{'fetchone.return_value':(False,)}),
+            None,None,None,MagicMock(**{'fetchone.return_value':(True,)}),
+            MagicMock(**{'fetchone.return_value':(1000,900)})]
         result=r.memory_details(conn)
         self.assertEqual(result['observerContexts'],{'status':'unavailable'})
         self.assertEqual(result['sharedAllocations']['allocatedBytes'],1000)
         self.assertNotIn('private',json.dumps(result))
+        executed=[call.args[0] for call in conn.execute.call_args_list]
+        self.assertNotIn(r.MEMORY_QUERIES[0][2],executed)
+        self.assertIn(r.MEMORY_QUERIES[1][2],executed)
 
     def test_memory_views_never_claim_resident_memory(self):
         conn=MagicMock()
-        conn.execute.return_value.fetchone.side_effect=[(300,200,100),(500,400)]
+        conn.execute.return_value.fetchone.side_effect=[
+            (True,),(300,200,100),(True,),(500,400)]
         result=r.memory_details(conn)
         self.assertEqual(result['observerContexts']['usedBytes'],200)
         self.assertEqual(result['sharedAllocations']['requestedBytes'],400)
