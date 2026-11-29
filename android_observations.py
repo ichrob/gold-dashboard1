@@ -115,6 +115,23 @@ def parse_draft(raw, isin, now, requested_fields=None, *, owned_list=False):
                 verified=False,tradeApproved=False,executable=False,sourceTime=None,source='DEGIRO-App',raw=raw,staleAtReceipt=(now-at).total_seconds()>86400)
 
 
+def validate_event_fields(run):
+    """Check bounded handset event fields without loading product or image data."""
+    if not isinstance(run, dict):
+        raise ValueError('Leselauf fehlt')
+    ids = run.get('isins')
+    events = run.get('events')
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 12:
+        raise ValueError('Ungültige Produktliste')
+    if not isinstance(events, list) or len(events) > 48:
+        raise ValueError('Leselauf unvollständig')
+    for event in events:
+        if (not isinstance(event, dict) or event.get('isin') not in ids
+                or not isinstance(event.get('code'), str) or event['code'] not in CODES
+                or type(event.get('attempt')) is not int or not 1 <= event['attempt'] <= 2):
+            raise ValueError('Ungültiger Fehlereintrag')
+
+
 def prepare(payload, feed, now=None, *, owned_list=False):
     now=now or datetime.now(timezone.utc)
     if not isinstance(payload,dict) or len(json.dumps(payload))>65536: raise ValueError('Leselauf zu groß')
@@ -162,9 +179,9 @@ def prepare(payload, feed, now=None, *, owned_list=False):
         results.append(dict(isin=row['isin'],code=code,attempts=attempts,observation=observation,
                             requestedFields=required_fields,
                             matchedCurrentList=row['isin'] in current))
+    validate_event_fields(payload)
     safe_events=[]
     for e in events:
-        if not isinstance(e,dict) or e.get('isin') not in ids or not isinstance(e.get('code'),str) or e.get('code') not in CODES or type(e.get('attempt')) is not int or not 1<=e['attempt']<=2: raise ValueError('Ungültiger Fehlereintrag')
         at=timestamp(e.get('at'))
         if at.year<2020 or (now-at).total_seconds() < -60: raise ValueError('Protokollzeit ungültig')
         safe_events.append(dict(isin=e['isin'],code=e['code'],attempt=e['attempt'],at=at.isoformat()))
