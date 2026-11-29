@@ -124,6 +124,7 @@ class RepairTests(unittest.TestCase):
         import push_server
         class Guard:
             def __call__(self):return self
+            def commit(self):pass
             def __enter__(self):return self
             def __exit__(self,*args):pass
             def execute(self,sql,args=()):
@@ -136,12 +137,13 @@ class RepairTests(unittest.TestCase):
              patch.object(push_server,'run_test_repair_once') as targeted, \
              patch.object(push_server.time,'time',return_value=0):
             self.assertTrue(push_server.run_audit_outcome_cycle(database))
-        targeted.assert_called_once_with(database)
+        targeted.assert_called_once()
 
     def test_deploy_overlap_skips_second_database_wide_repair_cycle(self):
         import push_server
         class Guard:
             def __call__(self):return self
+            def commit(self):pass
             def __enter__(self):return self
             def __exit__(self,*args):pass
             def execute(self,sql,args=()):
@@ -154,7 +156,7 @@ class RepairTests(unittest.TestCase):
              patch.object(push_server,'run_audit_harvest_once') as harvest, \
              patch.object(push_server,'run_test_repair_once') as repair:
             self.assertFalse(push_server.run_audit_outcome_cycle(database))
-        self.assertIn('pg_try_advisory_xact_lock',database.sql)
+        self.assertIn('pg_try_advisory_lock',database.sql)
         self.assertEqual(database.args,(push_server.AUDIT_OUTCOME_LOCK,))
         drills.assert_not_called()
         harvest.assert_not_called()
@@ -186,6 +188,29 @@ class RepairPersistenceTests(unittest.TestCase):
                 writer.execute('SELECT pg_advisory_unlock(hashtext(%s))',key)
             self.assertTrue(reader.execute('SELECT pg_try_advisory_xact_lock_shared(hashtext(%s))',key).fetchone()[0])
             reader.rollback()
+
+    def test_audit_reuses_backend_and_keeps_lock_after_stage_rollback(self):
+        import psycopg
+        import push_server
+        from contextlib import contextmanager
+        dsn = os.environ['BOB_TEST_DATABASE_URL']
+        args = (push_server.AUDIT_OUTCOME_LOCK,)
+        with psycopg.connect(dsn) as owner, psycopg.connect(dsn,autocommit=True) as other:
+            calls = []
+            @contextmanager
+            def database():
+                calls.append(1)
+                yield owner
+            with push_server._audit_session(database) as stage:
+                with self.assertRaises(psycopg.errors.DivisionByZero):
+                    with stage() as conn:
+                        conn.execute('SELECT 1/0')
+                with stage() as conn:
+                    self.assertIs(conn,owner)
+                    self.assertEqual(conn.execute('SELECT 1').fetchone(),(1,))
+                self.assertFalse(other.execute('SELECT pg_try_advisory_lock(hashtext(%s))',args).fetchone()[0])
+            self.assertEqual(calls,[1])
+            self.assertTrue(other.execute('SELECT pg_try_advisory_lock(hashtext(%s))',args).fetchone()[0])
 
     def test_deploy_overlap_advisory_lock_excludes_second_cycle(self):
         import psycopg
