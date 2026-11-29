@@ -173,6 +173,9 @@ def read_trade_diagnostics_for_mcp():
 # Include indirect inputs (worker analysis fallback, push receipt timing, gap
 # evidence and stored comparisons) used by the public focus projections.
 _DIAGNOSTIC_READ_INPUTS = {
+    # The mobile self-review uses stored research from the simulation response.
+    'mobile': ('androidTelemetry', 'androidReader', 'runtime', 'degiroSync',
+               'products', 'simulationAndPush'),
     'sources': ('market', 'sourceReliability', 'collection', 'background',
                 'analysis', 'simulationAndPush', 'pushDeliveries'),
     'products': ('products', 'degiroSync', 'simulationAndPush'),
@@ -250,6 +253,8 @@ def read_diagnostics_for_mcp(focus=None):
         report['areas']['entryBlockEvidence'] = comparison['entryBlockEvidence']
     report['areas']['newFeatures'] = bob_diagnostics.new_feature_snapshot(
         report['areas'], mobile_asset_loaded=bool(BOB_UNIFIED_WORKSPACE_JS))
+    if focus == 'mobile':
+        return report
     report['areas']['simulationEvidence'] = bob_diagnostics.simulation_evidence_snapshot(
         report['areas'].get('simulationAndPush'), comparison)
     if focus == 'simulation':
