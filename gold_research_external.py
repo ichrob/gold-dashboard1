@@ -1,6 +1,10 @@
 """One scheduled daily report on a private Linux/Termux executor."""
+import base64
 import json
 import os
+import subprocess
+import time
+from pathlib import Path
 from datetime import datetime, timezone
 from urllib import request
 from urllib.parse import urlsplit
@@ -24,8 +28,11 @@ def headroom():
                  if (parts := line.split()) and parts[0] in ("MemTotal:", "MemAvailable:")}
     total = sizes.get("MemTotal:")
     available = sizes.get("MemAvailable:")
-    return preflight.headroom(dict(containerMiB=total-available if total and available else None,
-                                   limitMiB=total))
+    # This is handset-wide memory, including Android and other apps. Use
+    # absolute available memory for this bounded worker on a shared device.
+    allowed = total is not None and available is not None and 512 <= available <= total
+    return dict(allowed=allowed, usedMiB=total-available if total and available else None,
+                limitMiB=total, reason="handset_available_memory" if allowed else "low_handset_memory")
 
 
 def main():
@@ -35,10 +42,11 @@ def main():
     local = now.astimezone(daily.ZONE)
     if local.weekday() >= 5 or local.hour != 20 or closed_seconds("gold", int(now.timestamp()*1000)):
         return 0
-    endpoint = os.environ["BOB_RESEARCH_DISPATCH_URL"].rstrip("/")
+    endpoint = os.environ.get("BOB_RESEARCH_DISPATCH_URL", "https://bob-intraday-dispatch.robsimon.workers.dev").rstrip("/")
     if urlsplit(endpoint).scheme != "https":
         raise ValueError("HTTPS dispatch endpoint required")
-    headers = {"Authorization": "Bearer " + os.environ["BOB_RESEARCH_DEVICE_TOKEN"]}
+    token = os.environ.get("BOB_RESEARCH_DEVICE_TOKEN")
+    key = Path.home() / ".config/bob-research/dispatch-pairing.pem"
 
     class NoRedirect(request.HTTPRedirectHandler):
         def redirect_request(self, *args):
@@ -46,7 +54,18 @@ def main():
 
     opener = request.build_opener(NoRedirect())
     def dispatch(path, extra=None):
-        req = request.Request(endpoint + path, method="POST", headers={**headers, **(extra or {})})
+        headers = dict(extra or {})
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        else:
+            stamp = str(int(time.time()))
+            message = "\n".join([stamp, "POST", path, headers.get("X-Report-Day", ""),
+                                 headers.get("X-Report-Lease", "")])
+            signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)],
+                                       input=message.encode(), capture_output=True, check=True, timeout=5)
+            headers.update({"X-Device-Time": stamp,
+                            "X-Device-Signature": base64.b64encode(signature.stdout).decode()})
+        req = request.Request(endpoint + path, method="POST", headers=headers)
         return opener.open(req, timeout=8)
 
     with dispatch("/claim") as response:
@@ -60,7 +79,11 @@ def main():
         return psycopg.connect(os.environ["BOB_RESEARCH_DATABASE_URL"],
                                sslmode="verify-full", connect_timeout=6,
                                application_name="bob_external_research")
-    result = daily.run_once(db, now=now, headroom=headroom)
+    if os.environ.get("BOB_RESEARCH_DATABASE_URL"):
+        result = daily.run_once(db, now=now, headroom=headroom)
+    else:
+        from gold_research_handset_data import run
+        result = run(opener, key, now, headroom)
     if result["status"] in ("stored", "already_stored"):
         with dispatch("/complete", {"X-Report-Day": claim["day"], "X-Report-Lease": claim["lease"]}):
             pass
