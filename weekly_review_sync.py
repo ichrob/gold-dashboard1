@@ -117,6 +117,10 @@ def batch(conn):
 
 
 def sync(db):
+    from closed_market_policy import closed_seconds
+    remaining = closed_seconds('gold')
+    if remaining > 0:
+        return remaining
     import improvement_operations as ops
     import improvement_tracker as tracker
     now=int(time.time()*1000)
