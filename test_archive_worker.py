@@ -151,4 +151,42 @@ class WorkerTests(unittest.TestCase):
                   'deletionPermitted':False,'receiptFileId':'test'},'verified')]:
                 self.assertEqual(worker.cycle(DB(),lambda:receipt)['status'],expected)
 
+@unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'), 'PostgreSQL integration')
+class ArchiveClaimDatabaseTests(unittest.TestCase):
+    def test_claim_visible_and_session_lock_held_during_export(self):
+        import psycopg
+        from uuid import uuid4
+
+        url = os.environ['BOB_TEST_DATABASE_URL']
+        schema = 'archive_claim_' + uuid4().hex
+        opened = []
+        with psycopg.connect(url, autocommit=True) as probe:
+            probe.execute('CREATE SCHEMA ' + schema)
+            try:
+                probe.execute('SET search_path TO ' + schema)
+                worker.init(probe)
+
+                def connect():
+                    conn = psycopg.connect(url, options='-c search_path=' + schema)
+                    opened.append(conn)
+                    return conn
+
+                def export():
+                    self.assertEqual(probe.execute('SELECT status FROM bob_archive_attempts').fetchone(),
+                                     ('running',))
+                    self.assertFalse(probe.execute(
+                        "SELECT pg_try_advisory_lock(hashtext('bob_storage_maintenance_v1'))").fetchone()[0])
+                    return dict(restoreVerified=True, remoteDownloadVerified=True,
+                                deletionPermitted=False, receiptFileId='fixture')
+
+                with patch.object(worker, 'readiness', return_value={'status': 'ready'}):
+                    self.assertEqual(worker.cycle(connect, export)['status'], 'verified')
+                    opened.clear()
+                    self.assertEqual(worker.cycle(connect, export)['status'], 'already-attempted-today')
+                    self.assertEqual(len(opened), 1)
+                    self.assertTrue(opened[0].closed)
+            finally:
+                probe.execute('DROP SCHEMA ' + schema + ' CASCADE')
+
+
 if __name__=='__main__':unittest.main()
