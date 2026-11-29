@@ -653,8 +653,17 @@ def record_market_observation(conn, market, bundle=None):
     return True
 
 
-def run_audit_harvest_once(database):
+def historical_markets_closed(now):
+    import closed_market_policy
+    return (closed_market_policy.closed_seconds('gold', now) > 0
+            and closed_market_policy.closed_seconds('products', now) > 0)
+
+
+def run_audit_harvest_once(database, *, scheduled_at=None):
     """Backfill real forward prices without blocking trade/Push request transactions."""
+    if scheduled_at is not None and historical_markets_closed(scheduled_at):
+        print('BOB_AUDIT_HARVEST market_closed_harvest_paused', flush=True)
+        return {'completed': [], 'failed': [], 'status': 'market-closed'}
     import product_precision
     failures=[]
     stages=(('decision',decision_audit.harvest),
@@ -675,10 +684,7 @@ def run_audit_harvest_once(database):
 
 
 def run_test_repair_once(database):
-    import closed_market_policy
-    now = int(time.time() * 1000)
-    if (closed_market_policy.closed_seconds('gold', now) > 0
-            and closed_market_policy.closed_seconds('products', now) > 0):
+    if historical_markets_closed(int(time.time() * 1000)):
         print('BOB_TEST_REPAIR market_closed_repair_paused', flush=True)
         return
     import evidence_repair
@@ -771,7 +777,7 @@ def run_audit_outcome_cycle(database):
         except Exception as exc:
             print("BOB_RESILIENCE error="+type(exc).__name__,flush=True)
         try:
-            run_audit_harvest_once(stage)
+            run_audit_harvest_once(stage, scheduled_at=int(time.time() * 1000))
         except Exception as exc:
             # Bulk backfill timeouts must not block targeted repair attempts.
             print('BOB_AUDIT_HARVEST error='+type(exc).__name__, flush=True)
