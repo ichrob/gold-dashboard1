@@ -152,3 +152,32 @@ class LiveProbeTests(unittest.TestCase):
             self.assertGreaterEqual(result['vacuumWorkers'],0)
             self.assertGreaterEqual(result['counters']['tempBytes'],0)
             self.assertEqual(conn.info.transaction_status,psycopg.pq.TransactionStatus.IDLE)
+
+    @unittest.skipUnless(os.environ.get('GITHUB_ACTIONS')=='true',
+                         'Extension installation only in isolated GitHub CI')
+    def test_real_buffer_cache_summary(self):
+        import psycopg
+        dsn=os.environ['BOB_TEST_DATABASE_URL']
+        self.assertNotEqual(dsn,os.environ.get('DATABASE_URL'),
+                            'Never install into the application database')
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            if conn.info.server_version < 160000:
+                self.skipTest('pg_buffercache_summary requires PostgreSQL 16+')
+            existed=conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_extension "
+                "WHERE extname='pg_buffercache')").fetchone()[0]
+            if not existed:
+                conn.execute('CREATE EXTENSION pg_buffercache')
+            try:
+                result=r.buffer_cache_once(conn)
+                self.assertEqual(result['status'],'observed',result)
+                self.assertGreater(result['totalBufferBytes'],0)
+                self.assertEqual(result['totalBufferBytes'],
+                    (result['buffersUsed']+result['buffersUnused'])*result['blockSizeBytes'])
+                self.assertEqual(result['usedBufferBytes'],
+                    result['buffersUsed']*result['blockSizeBytes'])
+                self.assertEqual(conn.info.transaction_status,
+                                 psycopg.pq.TransactionStatus.IDLE)
+            finally:
+                if not existed:
+                    conn.execute('DROP EXTENSION pg_buffercache')
