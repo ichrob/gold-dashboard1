@@ -137,6 +137,8 @@ class ArchivePostgres(unittest.TestCase):
                 receipt = archive.restore_check(path, proof['sha256'], dsn, temporary_session=True)
                 self.assertTrue(receipt['restoreVerified'])
                 self.assertEqual((receipt['tables'], receipt['rows']), (2, 2))
+                self.assertEqual(receipt['restoredResearchRows'],
+                                 {'bob_intraday_research_daily': 1, 'bob_candle_evidence': 1})
         finally:
             with psycopg.connect(dsn) as conn:
                 conn.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(schema))
@@ -162,6 +164,7 @@ class ArchivePostgres(unittest.TestCase):
                     archive.restore_check(path, proof['sha256'], dsn)
                 temporary_receipt = archive.restore_check(path, proof['sha256'], dsn, temporary_session=True)
                 self.assertTrue(temporary_receipt['restoreVerified'])
+                self.assertEqual(temporary_receipt['restoredResearchRows'], {})
                 self.assertEqual(temporary_receipt['restoredDiagnosticHistoryRows'], 0)
                 self.assertEqual(temporary_receipt['restoreIsolation'], 'session-temporary-tables')
                 # CI itself is isolated. Change ONLY the manifest's source label
