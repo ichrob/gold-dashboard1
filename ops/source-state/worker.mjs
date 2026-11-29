@@ -1,13 +1,14 @@
 const headers = {'Cache-Control': 'no-store'};
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
     const db = env.DB.withSession('first-primary');
     if (path.startsWith('/v1/window/')) return windowOperation(path.slice(11), request, db);
+    if (path === '/v1/operations') return operations(request, db, env, ctx);
     if (path === '/v1/handset') return handset(request, db);
     if (path === '/v1/simulation-status') return simulationReport(request, db);
     if (path !== '/v1/statistics') return new Response(null, {status: 403, headers});
@@ -140,4 +141,68 @@ async function handset(request, db) {
     return ok(true);
   }
   return bad();
+}
+
+async function operations(request, db, env, ctx) {
+  if (request.method !== 'POST') return reply(405);
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length < 1 || length > 32000) return reply(413);
+  const body = await request.json();
+  const now = Date.now()/1000;
+  if (body.op === 'put') {
+    const e = body.event;
+    if (!['health','transport'].includes(e?.stage) || !/^[a-f0-9]{32}$/.test(e.id) ||
+        !/^[a-f0-9]{32}$/.test(e.traceId) || !Number.isFinite(e.at) ||
+        e.at < now-86400 || e.at > now+60 || !e.payload) return reply(400);
+    const payload = JSON.stringify(e);
+    const batch = [db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+      .bind(e.id,e.stage,e.at,now,payload)];
+    // Derive repair evidence from the stored original, including on a retry.
+    if (e.stage === 'health') batch.push(db.prepare(`
+      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=?),
+      flags AS (
+        SELECT j.value AS code, (json_extract(event,'$.payload.evidenceVersion')=2) AS good,0 AS bad FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
+        UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text')
+      INSERT OR IGNORE INTO bob_operation_codes_v1(code,observed,event_id,good,bad)
+      SELECT code,original.observed,original.id,coalesce(max(good),0),max(bad) FROM flags,original GROUP BY code`).bind(e.id));
+    await db.batch(batch);
+    if (env.OPS_ARCHIVE && parseInt(e.id.slice(0,2),16) % 64 === 0)
+      ctx.waitUntil(archiveOperations(db,env.OPS_ARCHIVE,now));
+    return Response.json(true,{headers});
+  }
+  if (body.op !== 'report' || !Array.isArray(body.repairs) || body.repairs.length > 20 ||
+      body.repairs.some(r=>typeof r.code!=='string' || !Number.isFinite(r.after))) return reply(400);
+  const statements = ['health','transport'].map(stage=>db.prepare(
+    'SELECT event,received FROM bob_operations_v1 WHERE stage=? AND received>=? ORDER BY received DESC LIMIT 20').bind(stage,now-604800));
+  for (const r of body.repairs) statements.push(db.prepare(
+    'SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(observed) first,max(observed) last FROM bob_operation_codes_v1 WHERE code=? AND observed>?').bind(r.code,r.after));
+  const [health,transport,...totals] = await db.batch(statements);
+  const events = [...health.results,...transport.results].map(row=>{
+    const {at,...event}=JSON.parse(row.event);
+    return {...event,observedAt:at,_received:row.received};
+  });
+  return Response.json({events,totals:totals.map(r=>r.results[0])},{headers});
+}
+
+// Pack expired operational events in a separate KV namespace. Retry by content
+// hash and remove only the exact immutable rows whose archive was read back.
+async function archiveOperations(db, archive, now) {
+  const {results} = await db.prepare(
+    'SELECT id,received,event FROM bob_operations_v1 WHERE received<? ORDER BY received,id LIMIT 128'
+  ).bind(now-604800).all();
+  if (!results.length) return;
+  const data = JSON.stringify(results);
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
+  const key = 'operations/v1/'+new Date(results[0].received*1000).toISOString().slice(0,10)+'/'+
+    Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+  let stream = await archive.get(key,'stream');
+  if (!stream) {
+    const zipped = await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    await archive.put(key,zipped);
+    stream = await archive.get(key,'stream');
+  }
+  if (!stream || await new Response(stream.pipeThrough(new DecompressionStream('gzip'))).text() !== data)
+    throw new Error('Operational archive readback incomplete');
+  await db.prepare('DELETE FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(results.map(r=>r.id))).run();
 }
