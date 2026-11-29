@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tempfile
 import zipfile
 
@@ -114,7 +115,13 @@ def assemble(staging, destination, expected_manifest_sha256):
         size = candidate.stat().st_size
         with candidate.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        os.link(candidate, destination)
+        if hasattr(os, 'link'):
+            os.link(candidate, destination)
+        else:
+            # Android Python may omit link(); Termux coreutils ln -T retains
+            # atomic no-overwrite semantics, or fails without publishing.
+            subprocess.run(['ln', '-T', '--', str(candidate), str(destination)],
+                           check=True, capture_output=True, timeout=5)
     return dict(sha256=digest, archiveBytes=size,
                 sourceBytes=sum(x['bytes'] for x in m['tables']),
                 segments=len(m['tables']), byteVerification=True,
