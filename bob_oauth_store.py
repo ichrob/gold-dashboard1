@@ -254,7 +254,21 @@ def handle(conn, action, payload):
     account = payload.get('account','')
     if not isinstance(account,str) or not re.fullmatch('[a-f0-9]{64}',account):
         raise ValueError('Invalid account')
-    if action in ('check','pending','list'):
+    if action == 'check':
+        # Keep authorization current on every request, but return only the
+        # matching access token and grant, not the complete OAuth JSON state.
+        # The database may still need to detoast the state internally.
+        row = conn.execute("""SELECT token, state->'grants'->(token->>'grant')
+            FROM (SELECT state, state->'access'->%s AS token
+                  FROM bob_oauth WHERE account=%s) AS selected""",
+            (digest(payload.get('token','')),account)).fetchone()
+        now = time.time()
+        record, grant = row if row else (None,None)
+        valid = bool(record and grant and record['expires'] > now
+                     and grant['expires'] > now)
+        return {'valid':valid, 'scope':grant.get('scope', SCOPE) if valid else None,
+                'resource':RESOURCE if valid else None}
+    if action in ('pending','list'):
         row = conn.execute('SELECT state FROM bob_oauth WHERE account=%s',(account,)).fetchone()
         return transition(dict(row[0]) if row else {}, action, payload)
     conn.execute('INSERT INTO bob_oauth(account) VALUES(%s) ON CONFLICT DO NOTHING',(account,))
