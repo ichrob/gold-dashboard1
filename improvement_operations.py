@@ -229,7 +229,15 @@ def release_dossier(report,costs):
 
 def attach(conn,report,trial_rows,snapshots,now,start):
     costs=cost_review(snapshots,start)
-    report['dailyReview']=daily(conn,report['protocol']['version'],now,start,trial_rows)
+    import weekly_review_sync
+    remote = weekly_review_sync.read(conn) if report['protocol']['version']==weekly_review_sync.CAMPAIGN else None
+    if remote is None:
+        report['dailyReview']=daily(conn,report['protocol']['version'],now,start,trial_rows)
+    else:
+        result, source = remote
+        report['dailyReview']=[dict(row,note=weekly_review_sync.NOTE) for row in result['rows']]
+        report['dailyReviewSource']=source
+        report['dailyReviewAt']=result['at']
     report['costEvidence']=costs
     report['releaseDossier']=release_dossier(report,costs)
     try:
@@ -246,10 +254,12 @@ def attach(conn,report,trial_rows,snapshots,now,start):
 
 def archive(conn,report,now):
     campaign=report['protocol']['version']
+    daily_at=report.get('dailyReviewAt',now)
     for row in report['dailyReview']:
         conn.execute('''INSERT INTO bob_improvement_daily VALUES(%s,%s,%s,%s::jsonb)
-            ON CONFLICT(campaign,day) DO UPDATE SET at=excluded.at,payload=excluded.payload''',
-            (campaign,row['day'],now,json.dumps(row)))
+            ON CONFLICT(campaign,day) DO UPDATE SET at=excluded.at,payload=excluded.payload
+            WHERE bob_improvement_daily.at<excluded.at''',
+            (campaign,row['day'],daily_at,json.dumps(row)))
     day=datetime.fromtimestamp(now/1000,ZONE).date().isoformat()
     conn.execute('''INSERT INTO bob_improvement_release_dossiers VALUES(%s,%s,%s,%s::jsonb)
         ON CONFLICT(campaign,day) DO UPDATE SET at=excluded.at,payload=excluded.payload''',
@@ -258,5 +268,5 @@ def archive(conn,report,now):
         conn.execute('INSERT INTO bob_research_priorities VALUES(%s,%s,%s::jsonb) ON CONFLICT(day) DO UPDATE SET at=excluded.at,payload=excluded.payload',
             (day,now,json.dumps(report['resilience']['priorities'])))
     latest=next((r for r in report['dailyReview'] if r['day']==day),None)
-    return dict(version=campaign,at=now,persisted=True,day=day,
+    return dict(version=campaign,at=daily_at,persisted=True,day=day,
         **{k:latest[k] if latest else None for k in ('observed','valid','expected','lastSlot','lastValidSourceAt','coveragePct')})
