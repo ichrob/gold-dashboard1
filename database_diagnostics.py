@@ -3,6 +3,7 @@
 Called inside the existing authenticated read-only storage report. No original
 payloads, query text, credentials, client addresses, mutations or ANALYZE.
 """
+import re
 import math
 import time
 
@@ -43,6 +44,18 @@ def project(data):
         if type(row) is dict and row.get('table') in TABLES:
             out['tables'].append({'table': row['table'], **{key: number(row.get(key))
                 for key in TABLE_METRICS}})
+    # Only local Bob relation identifiers and aggregate catalog counters.
+    out['recentToastMaintenance'] = []
+    rows = data.get('recentToastMaintenance')
+    for row in rows[:12] if isinstance(rows, list) else ():
+        if (isinstance(row, dict) and isinstance(row.get('table'), str)
+                and re.fullmatch(r'bob_[a-z0-9_]{1,59}', row['table'])
+                and isinstance(row.get('toast'), str)
+                and re.fullmatch(r'pg_toast_[0-9]{1,10}', row['toast'])):
+            out['recentToastMaintenance'].append({
+                'table': row['table'], 'toast': row['toast'],
+                **{k: number(row.get(k)) for k in (
+                    'lastAutovacuumAt','vacuumCount','chunksInserted','chunksDeleted')}})
     activity = data.get('activity') if type(data.get('activity')) is dict else {}
     out['activity'] = {key: number(activity.get(key)) for key in
                        ACTIVITY_METRICS}
@@ -143,6 +156,23 @@ def report(conn):
                             for key, value in zip(CACHE_METRICS, cache)}}
             except Exception:
                 result['cache'] = {'status': 'unavailable'}
+            try:
+                with conn.transaction():
+                    maintenance = conn.execute("""SELECT parent.relname, t.relname,
+                        extract(epoch FROM t.last_autovacuum), t.autovacuum_count,
+                        t.n_tup_ins, t.n_tup_del
+                        FROM pg_stat_all_tables t
+                        JOIN pg_class parent ON parent.reltoastrelid=t.relid
+                        WHERE t.schemaname='pg_toast' AND t.last_autovacuum IS NOT NULL
+                          AND parent.relnamespace=current_schema()::regnamespace
+                          AND parent.relname ~ '^bob_[a-z0-9_]+$'
+                        ORDER BY t.last_autovacuum DESC, parent.relname LIMIT 12""").fetchall()
+                    result['recentToastMaintenance'] = [
+                        dict(table=name, toast=toast, lastAutovacuumAt=float(at),
+                             vacuumCount=count, chunksInserted=inserted, chunksDeleted=deleted)
+                        for name,toast,at,count,inserted,deleted in maintenance]
+            except Exception:
+                pass  # Optional catalog visibility must not invalidate the base report.
             conn.execute("SELECT set_config('statement_timeout',%s,true)", (previous,))
     except Exception:
         # Savepoint rollback restores the caller's timeout and transaction.
