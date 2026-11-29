@@ -61,10 +61,17 @@ class HTTPSParts:
                     or reply.getheader('Content-Encoding', 'identity') != 'identity'
                     or reply.getheader('Content-Type') != 'application/octet-stream'):
                 raise ValueError('Archive response rejected')
-            data = reply.read(int(length) + 1)
-            if len(data) != int(length) or time.time() >= self._expiry:
-                raise ValueError('Incomplete or expired archive response')
-            return data
+            data = bytearray()
+            while len(data) < int(length):
+                if time.time() >= self._expiry:
+                    raise TimeoutError('Archive grant expired')
+                block = reply.read1(min(64 * 1024, int(length) - len(data)))
+                if not block:
+                    raise ValueError('Incomplete archive response')
+                data.extend(block)
+            if time.time() >= self._expiry:
+                raise TimeoutError('Archive grant expired')
+            return bytes(data)
         finally:
             conn.close()
 
