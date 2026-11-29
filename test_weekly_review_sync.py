@@ -5,6 +5,18 @@ from unittest.mock import Mock, patch
 import weekly_review_sync as weekly
 
 
+class ClosureTests(unittest.TestCase):
+    def test_database_is_first_opened_after_market_reopens(self):
+        db = Mock(side_effect=RuntimeError('database reached'))
+        with patch('closed_market_policy.closed_seconds', side_effect=[7200, 0]) as schedule:
+            self.assertEqual(weekly.sync(db), 7200)
+            db.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'database reached'):
+                weekly.sync(db)
+        db.assert_called_once_with()
+        self.assertEqual([entry.args for entry in schedule.call_args_list], [('gold',), ('gold',)])
+
+
 class Fallback(unittest.TestCase):
     def test_outage_uses_dated_last_confirmed_result(self):
         conn=Mock()
