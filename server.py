@@ -2228,7 +2228,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not token:
                     raise ValueError("missing configuration")
                 req = Request("https://bob-research-coverage.robsimon.workers.dev/daily",
-                              headers={"Authorization": "Bearer " + token})
+                              headers={"Authorization": "Bearer " + token,
+                                       "User-Agent": "Bob-Research-Coverage/1.0"})
                 with build_opener(NoRedirect()).open(req, timeout=3) as response:
                     payload = response.read(16385)
                 if len(payload) > 16384 or not isinstance(json.loads(payload)["days"], list):
