@@ -107,6 +107,42 @@ class Policy(unittest.TestCase):
     def test_signed_asset_matches(self):
         self.assertEqual(Path('bob_termux_runner.py').read_bytes(),Path('android_companion/app/src/main/assets/bob_termux_runner.py').read_bytes())
 
+@unittest.skipUnless(os.getenv("BOB_TEST_DATABASE_URL"), "requires isolated PostgreSQL")
+class HeartbeatPersistence(unittest.TestCase):
+    def test_legacy_state_idle_poll_and_stop(self):
+        import psycopg
+        from psycopg import sql
+        with psycopg.connect(os.environ["BOB_TEST_DATABASE_URL"]) as conn:
+            import uuid
+            schema = sql.Identifier("termux_heartbeat_" + uuid.uuid4().hex)
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+            conn.execute(sql.SQL("SET LOCAL search_path TO {}").format(schema))
+            token = "a" * 64
+            digest = t.token_hash(token)
+            conn.execute("""CREATE TABLE bob_android_diagnostic_devices
+                (token_hash text PRIMARY KEY, revoked boolean, expires_at timestamptz, created_at timestamptz)""")
+            conn.execute("INSERT INTO bob_android_diagnostic_devices VALUES (%s,false,now()+interval '1 day',now())", (digest,))
+            conn.execute("CREATE TABLE bob_termux_maintenance(token_hash text PRIMARY KEY, state jsonb NOT NULL)")
+            conn.execute("INSERT INTO bob_termux_maintenance VALUES (%s,%s::jsonb)", (digest,json.dumps(state())))
+            t.init(conn)
+            t.init(conn)
+            value = dict(sessionId=SID, expiresAt=NOW+1800, active=True, result=None)
+            payload = dict(action="termux-exchange", token=token, value=value)
+            with patch.dict(os.environ, {"BOB_TERMUX_SCALAR_HEARTBEAT":"1"}), patch("time.time",return_value=NOW+40):
+                t.handle(conn, payload)
+                saved, seen = conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone()
+                self.assertEqual((saved["seenAt"],seen),(NOW,NOW+40))
+                device=t.handle(conn,dict(action="termux-mcp",name=t.TOOLS[0],arguments={}))["devices"][0]
+                self.assertTrue(device["online"])
+                queued=t.handle(conn,dict(action="termux-mcp",name=t.TOOLS[1],arguments={**job(),"deviceId":digest[:12]}))
+                self.assertEqual(queued["status"],"queued")
+                self.assertEqual(t.handle(conn,payload)["command"]["requestId"],RID)
+                self.assertIsNone(t.handle(conn,payload)["command"])
+                value["active"]=False
+                t.handle(conn,payload)
+                self.assertFalse(conn.execute("SELECT state FROM bob_termux_maintenance").fetchone()[0]["active"])
+            conn.rollback()
+
 class Runner(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
