@@ -841,6 +841,28 @@ class FocusedReadAccessTests(unittest.TestCase):
         self.assertFalse(data['realOrders'])
         self.assertEqual(diagnostics_reader.call_count,1)
 
+    def test_storage_focus_reads_only_storage_and_keeps_projection(self):
+        import server
+        req = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+               'params': {'name': 'bob_diagnostics', 'arguments': {'focus': 'storage'}}}
+        full = Mock(side_effect=AssertionError('unexpected full report'))
+        from unittest.mock import patch
+        for value in ({'status': 'observed', 'databaseBytes': 12345}, None):
+            with self.subTest(value=value), patch.object(server, 'read_private_report_for_mcp') as read:
+                if value is None:
+                    read.side_effect = RuntimeError('unavailable')
+                else:
+                    read.return_value = value
+                _, reply = bob_mcp.handle(req, Mock(), full,
+                                          storage_reader=server.read_storage_diagnostics_for_mcp)
+                result = json.loads(reply['result']['content'][0]['text'])
+                read.assert_called_once_with('/storage-health')
+                full.assert_not_called()
+                self.assertEqual(set(result['areas']), {'storageBrief'})
+                self.assertTrue(result['readOnly'])
+                self.assertEqual(result['areas']['storageBrief']['databaseBytes'],
+                                 12345 if value else None)
+
     def test_trade_focus_uses_small_dedicated_reader(self):
         full = Mock(side_effect=AssertionError('full report must not run'))
         trades = Mock(return_value=diagnostics.collect({

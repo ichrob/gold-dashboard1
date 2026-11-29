@@ -221,7 +221,7 @@ def error(request_id, code, message):
             "error": {"code": code, "message": message}}
 
 
-def handle(request, report_reader, diagnostics_reader=None, products=True, signal_history_reader=None, push_history_reader=None, remote_push=False, push_reader=None, push_sender=None, remote_phone=False, phone_handler=None, research_reader=None, remote_termux=False, termux_handler=None, trade_reader=None):
+def handle(request, report_reader, diagnostics_reader=None, products=True, signal_history_reader=None, push_history_reader=None, remote_push=False, push_reader=None, push_sender=None, remote_phone=False, phone_handler=None, research_reader=None, remote_termux=False, termux_handler=None, trade_reader=None, storage_reader=None):
     """Return (HTTP status, JSON-RPC result). Only tool calls read the database."""
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return 400, error(None, -32600, "Invalid Request")
@@ -321,7 +321,7 @@ def handle(request, report_reader, diagnostics_reader=None, products=True, signa
                 else simulation_audit(full_report))
     elif params["name"] == "bob_diagnostics":
         from bob_diagnostics import bounded_report, focused_report
-        # Focus is projected only after the complete private snapshot exists.
+        # Use dedicated readers when the focused projection has fewer dependencies.
         # Serialize that expensive reader across ThreadingHTTPServer requests;
         # this changes no evidence or safety rule and prevents concurrent copies
         # from exhausting the scanner's fixed memory budget.
@@ -331,6 +331,8 @@ def handle(request, report_reader, diagnostics_reader=None, products=True, signa
                 reader = research_reader
             elif args.get('focus') == 'trades' and trade_reader is not None:
                 reader = trade_reader
+            elif args.get('focus') == 'storage' and storage_reader is not None:
+                reader = storage_reader
             full_report = _read_diagnostics_with_memory(
                 reader, args.get("focus", "overview"))
         data = bounded_report(focused_report(
