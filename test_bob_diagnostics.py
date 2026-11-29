@@ -841,6 +841,51 @@ class FocusedReadAccessTests(unittest.TestCase):
         self.assertFalse(data['realOrders'])
         self.assertEqual(diagnostics_reader.call_count,1)
 
+    def test_selected_focus_keeps_evidence_and_reads_only_required_routes(self):
+        import server
+        from unittest.mock import patch
+        simulation = {'status':'observed', 'modelPlanAudit':{'status':'observed'},
+                      'gapEvidence':{'status':'partial'}, 'accounts':[],
+                      'analysis':{'status':'observed', 'timeframes':{}}}
+        def remote(path):
+            if path == '/simulation-status':
+                return simulation
+            return {'status':'observed'}
+        routes = {
+            'sources': {'/simulation-status', '/push-delivery-history'},
+            'products': {'/simulation-status'},
+            'simulation': {'/simulation-status', '/comparison-status', '/risk-paper'},
+        }
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for owner, name in ((server, 'background_health'),
+                                (server.auto_collection, 'status'),
+                                (server.degiro_sync, 'status'),
+                                (server.candle_reliability, 'snapshot'),
+                                (diagnostics, 'analysis_snapshot'),
+                                (diagnostics, 'market_snapshot')):
+                stack.enter_context(patch.object(owner, name, return_value={'status':'unavailable'}))
+            self._compare_focused_inputs(server, remote, routes)
+
+    def _compare_focused_inputs(self, server, remote, routes):
+        from unittest.mock import patch
+        with patch('time.time', return_value=1795910000), patch.object(
+            server, 'read_private_report_for_mcp', side_effect=remote
+        ) as read, patch.object(server, 'read_private_product_audit_for_mcp',
+                                return_value={'status':'observed'}) as audit:
+            full = server.read_diagnostics_for_mcp()
+            for focus, expected in routes.items():
+                with self.subTest(focus=focus):
+                    read.reset_mock()
+                    audit.reset_mock()
+                    report = server.read_diagnostics_for_mcp(focus)
+                    self.assertCountEqual([c.args[0] for c in read.call_args_list], expected)
+                    self.assertEqual(audit.call_count, int(focus == 'products'))
+                    projected = diagnostics.focused_report(report, focus)
+                    reference = diagnostics.focused_report(full, focus)
+                    self.assertEqual(projected['areas'], reference['areas'])
+                    self.assertEqual(projected['summary'], reference['summary'])
+
     def test_storage_focus_reads_only_storage_and_keeps_projection(self):
         import server
         req = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',

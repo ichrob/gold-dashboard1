@@ -170,7 +170,18 @@ def read_trade_diagnostics_for_mcp():
     })
 
 
-def read_diagnostics_for_mcp():
+# Include indirect inputs (worker analysis fallback, push receipt timing, gap
+# evidence and stored comparisons) used by the public focus projections.
+_DIAGNOSTIC_READ_INPUTS = {
+    'sources': ('market', 'sourceReliability', 'collection', 'background',
+                'analysis', 'simulationAndPush', 'pushDeliveries'),
+    'products': ('products', 'degiroSync', 'simulationAndPush'),
+    'simulation': ('simulationAndPush', 'comparisonEvidence', 'riskPaper',
+                   'background', 'collection'),
+}
+
+
+def read_diagnostics_for_mcp(focus=None):
     # Cached observations only: do not call service_health (it observes/repairs),
     # live_bundle (fetches prices), demos, simulations or notification senders.
     def collection():
@@ -186,7 +197,7 @@ def read_diagnostics_for_mcp():
                 'repairFlowSummary':__import__('repair_flow').summary(value),
                 'items':[__import__('repair_flow').diagnostic_item(item)
                          for item in value.get('problems', [])[:100]]}
-    report = bob_diagnostics.collect({
+    readers = {
         'market':lambda:bob_diagnostics.market_snapshot(_live_cache, _live_cache_at),
         'analysis':bob_diagnostics.analysis_snapshot,
         'degiroSync':lambda:bob_diagnostics.broker_sync_snapshot(degiro_sync.status()),
@@ -221,12 +232,17 @@ def read_diagnostics_for_mcp():
         'pushDeliveries':lambda:read_private_report_for_mcp('/push-delivery-history'),
         'research':research,
         'problems':problems,
-    })
+    }
+    if focus is not None:
+        readers = {name: readers[name] for name in _DIAGNOSTIC_READ_INPUTS[focus]}
+    report = bob_diagnostics.collect(readers)
     sim_status = report['areas'].get('simulationAndPush') or {}
     if isinstance(sim_status.get('modelPlanAudit'), dict):
         report['areas']['modelPlanAudit'] = sim_status['modelPlanAudit']
     if isinstance(sim_status.get('modelPaperTrials'), dict):
         report['areas']['modelPaperTrials'] = sim_status['modelPaperTrials']
+    if focus in ('sources', 'products'):
+        return report
     comparison = report['areas'].get('comparisonEvidence') or {}
     if isinstance(comparison.get('comparisonHealth'), dict):
         report['areas']['comparisonHealth'] = comparison['comparisonHealth']
@@ -236,6 +252,8 @@ def read_diagnostics_for_mcp():
         report['areas'], mobile_asset_loaded=bool(BOB_UNIFIED_WORKSPACE_JS))
     report['areas']['simulationEvidence'] = bob_diagnostics.simulation_evidence_snapshot(
         report['areas'].get('simulationAndPush'), comparison)
+    if focus == 'simulation':
+        return report
     report['areas']['diagnosticTriage'] = bob_diagnostics.triage_snapshot(report['areas'])
     report['areas']['operationsSummary'] = __import__('bob_operations').snapshot(report)
     report['summary'] = bob_diagnostics.summary(report['areas'])
@@ -2420,6 +2438,8 @@ class Handler(BaseHTTPRequestHandler):
                     remote_push=True, push_reader=remote_push_rpc if diagnostics_allowed else None,
                     push_sender=remote_push_rpc if push_test_allowed else None,
                     research_reader=read_research_diagnostics_for_mcp if diagnostics_allowed else None,
+                    focused_readers={name: (lambda focus=name: read_diagnostics_for_mcp(focus))
+                                     for name in _DIAGNOSTIC_READ_INPUTS} if diagnostics_allowed else None,
                     storage_reader=read_storage_diagnostics_for_mcp if diagnostics_allowed else None,
                     trade_reader=read_trade_diagnostics_for_mcp if diagnostics_allowed else None,
                     signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args)) if diagnostics_allowed else None,
