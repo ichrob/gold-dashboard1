@@ -492,19 +492,22 @@ def _report(conn):
             AND recorded_at >= now()-interval '7 days'
             ORDER BY recorded_at DESC LIMIT 20) h ORDER BY h.recorded_at DESC""").fetchall()
     events=[dict(id=r[0],traceId=r[1],decisionId=r[2],stage=r[3],observedAt=r[4],build=r[5],_received=r[7],payload=diag.project(__import__('cold_analysis').resolve(conn,r[6],(r[0],r[3],r[4],r[5])),SCHEMAS[r[3]])) for r in rows]
-    repairs=conn.execute('''SELECT e.code,e.kind,e.event_at,
-        count(*) FILTER (WHERE h.payload->>'evidenceVersion'='2' AND h.payload->'goodCodes' ? e.code),
-        count(*) FILTER (WHERE h.payload->'badCodes' ? e.code),
-        max(h.observed_at),min(h.observed_at),
-        (SELECT count(*) FROM bob_self_heal_events again WHERE again.code=e.code
-            AND again.kind='detected' AND again.event_at>e.event_at)
-        FROM (SELECT code,kind,event_at FROM bob_self_heal_events
-              WHERE kind IN ('repair-verified','recovered') AND event_at>now()-interval '7 days'
-              ORDER BY event_at DESC LIMIT 20) e
-        LEFT JOIN bob_diagnostic_history h ON h.stage='health' AND h.observed_at>extract(epoch FROM e.event_at)
-          AND (h.payload->'goodCodes' ? e.code OR h.payload->'badCodes' ? e.code)
-        GROUP BY e.code,e.kind,e.event_at ORDER BY e.event_at DESC''').fetchall()
     import operational_journal
+    if operational_journal.enabled():
+        repairs = __import__('operations_ledger').legacy_health(conn)
+    else:
+        repairs=conn.execute('''SELECT e.code,e.kind,e.event_at,
+            count(*) FILTER (WHERE h.payload->>'evidenceVersion'='2' AND h.payload->'goodCodes' ? e.code),
+            count(*) FILTER (WHERE h.payload->'badCodes' ? e.code),
+            max(h.observed_at),min(h.observed_at),
+            (SELECT count(*) FROM bob_self_heal_events again WHERE again.code=e.code
+                AND again.kind='detected' AND again.event_at>e.event_at)
+            FROM (SELECT code,kind,event_at FROM bob_self_heal_events
+                  WHERE kind IN ('repair-verified','recovered') AND event_at>now()-interval '7 days'
+                  ORDER BY event_at DESC LIMIT 20) e
+            LEFT JOIN bob_diagnostic_history h ON h.stage='health' AND h.observed_at>extract(epoch FROM e.event_at)
+              AND (h.payload->'goodCodes' ? e.code OR h.payload->'badCodes' ? e.code)
+            GROUP BY e.code,e.kind,e.event_at ORDER BY e.event_at DESC''').fetchall()
     if operational_journal.enabled():
         events, repairs = operational_journal.merge(events, repairs)
     for event in events:
