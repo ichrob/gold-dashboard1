@@ -20,6 +20,7 @@ def encode(value):
 def exchange(op, **args):
     body = encode(dict(op=op, **args)).encode()
     req = Request(URL, data=body, headers={'Content-Type':'application/json',
+                  'User-Agent':'Bob-Handset-Archive/1.0',
                   'Authorization':'Bearer ' + os.environ['BOB_SOURCE_D1_TOKEN']})
     with build_opener(NoRedirect()).open(req, timeout=5) as response:
         raw = response.read(2500001)
