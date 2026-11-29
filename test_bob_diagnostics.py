@@ -845,6 +845,8 @@ class FocusedReadAccessTests(unittest.TestCase):
         import server
         from unittest.mock import patch
         simulation = {'status':'observed', 'modelPlanAudit':{'status':'observed'},
+                      'researchReports':{'items':[{'calculatedAt':42, 'report':{
+                          'learningCycle':{'selfReview':{'mode':'RESEARCH_ONLY'}}}}]},
                       'gapEvidence':{'status':'partial'}, 'accounts':[],
                       'analysis':{'status':'observed', 'timeframes':{}}}
         def remote(path):
@@ -852,6 +854,7 @@ class FocusedReadAccessTests(unittest.TestCase):
                 return simulation
             return {'status':'observed'}
         routes = {
+            'mobile': {'/android-diagnostic-status', '/android-read-status', '/simulation-status'},
             'sources': {'/simulation-status', '/push-delivery-history'},
             'products': {'/simulation-status'},
             'simulation': {'/simulation-status', '/comparison-status', '/risk-paper'},
@@ -869,7 +872,7 @@ class FocusedReadAccessTests(unittest.TestCase):
 
     def _compare_focused_inputs(self, server, remote, routes):
         from unittest.mock import patch
-        with patch('time.time', return_value=1795910000), patch.object(
+        with patch('time.monotonic', return_value=123456), patch('time.time', return_value=1795910000), patch.object(
             server, 'read_private_report_for_mcp', side_effect=remote
         ) as read, patch.object(server, 'read_private_product_audit_for_mcp',
                                 return_value={'status':'observed'}) as audit:
@@ -880,7 +883,7 @@ class FocusedReadAccessTests(unittest.TestCase):
                     audit.reset_mock()
                     report = server.read_diagnostics_for_mcp(focus)
                     self.assertCountEqual([c.args[0] for c in read.call_args_list], expected)
-                    self.assertEqual(audit.call_count, int(focus == 'products'))
+                    self.assertEqual(audit.call_count, int(focus in ('products', 'mobile')))
                     projected = diagnostics.focused_report(report, focus)
                     reference = diagnostics.focused_report(full, focus)
                     self.assertEqual(projected['areas'], reference['areas'])
