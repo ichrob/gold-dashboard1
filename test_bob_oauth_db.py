@@ -47,3 +47,35 @@ class OAuthDatabaseTests(unittest.TestCase):
         self.call('revoke-all')
         self.assertEqual(self.call('list')['grants'],[])
 
+    def test_check_matches_transition_and_reads_current_revocation_and_expiry(self):
+        from psycopg.types.json import Jsonb
+        from unittest.mock import patch
+        now = 1800000000
+        token = 'synthetic-access'
+        key = store.digest(token)
+        cases = [
+            ({'access': {key: {'grant': 'g', 'expires': now+1}},
+              'grants': {'g': {'expires': now+2, 'scope': store.DIAGNOSTICS_SCOPE}}}, True),
+            ({'access': {key: {'grant': 'g', 'expires': now}},
+              'grants': {'g': {'expires': now+2}}}, False),
+            ({'access': {key: {'grant': 'g', 'expires': now+1}},
+              'grants': {'g': {'expires': now}}}, False),
+            ({'access': {key: {'grant': 'g', 'expires': now+1}}, 'grants': {}}, False),
+            ({}, False),
+        ]
+        import copy
+        with self.psycopg.connect(self.dsn) as conn:
+            conn.execute('SET search_path TO '+self.schema)
+            for state, valid in cases:
+                conn.execute('INSERT INTO bob_oauth(account,state) VALUES (%s,%s) '
+                             'ON CONFLICT(account) DO UPDATE SET state=EXCLUDED.state',
+                             (self.account, Jsonb(state)))
+                with patch.object(store.time,'time',return_value=now):
+                    actual=store.handle(conn,'check',{'account':self.account,'token':token})
+                expected=store.transition(copy.deepcopy(state),'check',{'token':token},now)
+                self.assertEqual(actual,expected)
+                self.assertEqual(actual['valid'],valid)
+                self.assertEqual(conn.execute('SELECT state FROM bob_oauth WHERE account=%s',
+                                             (self.account,)).fetchone()[0],state)
+            conn.execute('DELETE FROM bob_oauth')
+            self.assertFalse(store.handle(conn,'check',{'account':self.account,'token':token})['valid'])
