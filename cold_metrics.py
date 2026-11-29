@@ -241,6 +241,9 @@ def connect():
 
 @__import__("ocr_workload_priority").maintenance
 def run_once(factory=connect):
+    guard = __import__('storage_pressure').provider_writer_preflight()
+    if guard is not None:
+        return guard
     with factory() as conn:
         guard = __import__('storage_pressure').verified_writer_preflight(conn)
         if guard is not None:
