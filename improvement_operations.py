@@ -128,15 +128,62 @@ def repairs(conn,now):
     return result
 
 
+# A process-local cache of source-clock maxima for the most recent report.
+# The database still counts every visible row in the caller's statement snapshot.
+_daily_prices = {}
+
+_BUCKET_SQL = """
+    WITH buckets AS MATERIALIZED (
+        SELECT day, slot / 1800000 AS bucket, min(slot) AS first_slot, max(slot) AS last_slot,
+               count(*) AS observed, count(*) FILTER (WHERE valid) AS valid_count,
+               encode(sha256(convert_to(concat_ws('|',current_database(),tableoid::text,
+                    pg_relation_filenode(tableoid)::text,campaign,day,
+                    string_agg(concat_ws(':',slot,xmin::text,ctid::text),',' ORDER BY slot)
+                        FILTER (WHERE valid)), 'UTF8')), 'hex') AS stamp
+        FROM bob_improvement_observations
+        WHERE campaign=%s AND day>=%s AND slot>=%s AND slot<%s
+        GROUP BY tableoid,campaign,day,slot / 1800000)
+    SELECT day,observed,valid_count,last_slot,stamp,
+           CASE WHEN valid_count=0 THEN NULL
+                WHEN memo ? stamp THEN (memo->>stamp)::double precision
+                ELSE (SELECT max((o.payload->>'priceAt')::double precision)
+                      FROM bob_improvement_observations o
+                      WHERE o.campaign=%s AND o.day=b.day AND o.valid
+                        AND o.slot BETWEEN b.first_slot AND b.last_slot) END
+    FROM buckets b CROSS JOIN (SELECT %s::jsonb AS memo) cached
+"""
+
+
+def observation_totals(conn, campaign, first_day, first_slot, cutoff):
+    global _daily_prices
+    # Only changed half-hours need the original JSON. xmin and ctid distinguish
+    # corrections, including multiple updates within the same transaction.
+    # The planner prices each possible cache miss. Compiling all those potential
+    # paths can cost more than the entire warm report. Scope JIT to this statement.
+    with conn.transaction():
+        previous_jit = conn.execute("SELECT current_setting('jit')").fetchone()[0]
+        conn.execute("SET LOCAL jit = off")
+        rows = conn.execute(_BUCKET_SQL, (campaign, first_day, first_slot, cutoff,
+                                         campaign, json.dumps(_daily_prices))).fetchall()
+        conn.execute("SELECT set_config('jit', %s, true)", (previous_jit,))
+    totals = {}
+    prices = {}
+    for day, observed, valid, last, stamp, source in rows:
+        n, v, latest, maximum = totals.get(day, (0, 0, last, None))
+        if source is not None and (maximum is None or math.isnan(source) or source > maximum):
+            maximum = source
+        totals[day] = (n + observed, v + valid, max(latest, last), maximum)
+        if source is None or math.isfinite(source):
+            prices[stamp] = source
+    _daily_prices = prices if len(prices) <= 512 else {}
+    return totals
+
+
 def daily(conn,campaign,now,start,trial_rows):
     today=datetime.fromtimestamp(now/1000,ZONE).date();first=max(datetime.fromtimestamp(start/1000,ZONE).date(),today-timedelta(days=6))
     # Capture derives day and slot from the same instant. Bound the indexed slot in local time.
     first_slot = int(datetime.combine(first, datetime.min.time(), tzinfo=ZONE).timestamp() * 1000)
-    stats={day:(observed,valid,last,source) for day,observed,valid,last,source in conn.execute('''
-        SELECT day,count(*),count(*) FILTER (WHERE valid),max(slot),
-        max((payload->>'priceAt')::double precision) FILTER (WHERE valid)
-        FROM bob_improvement_observations WHERE campaign=%s AND day>=%s AND slot>=%s AND slot<%s GROUP BY day''',
-        (campaign,first.isoformat(),first_slot,now//30000*30000)).fetchall()}
+    stats=observation_totals(conn,campaign,first.isoformat(),first_slot,now//30000*30000)
     result=[];day=first
     while day<=today:
         if day.weekday()<5:
