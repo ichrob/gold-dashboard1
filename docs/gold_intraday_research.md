@@ -320,6 +320,11 @@ The DSN must refer to the database containing the original candle evidence.
 Aiven is suitable only if those inputs and the authoritative result table are
 available there. Do not copy the Render application's general-purpose login.
 
+Configure BOB_RESEARCH_DISPATCH_URL for the private dispatch Worker and
+BOB_RESEARCH_DEVICE_TOKEN to match its DEVICE_TOKEN secret. The Worker offers
+one dated job with an expiring lease. The handset checks verified closures
+before claiming. PostgreSQL enforces the final unique report key on retries.
+
 Run `BOB_INTRADAY_RESEARCH_ENABLED=1 python -m gold_research_external` from
 the checkout with psycopg installed. Schedule it every fifteen minutes with
 the device scheduler. The program checks Zurich time and confirmed gold

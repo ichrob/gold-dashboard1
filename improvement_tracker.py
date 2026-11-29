@@ -323,9 +323,6 @@ def archive_review(conn,now=None,*,background=False):
     now=int(time.time()*1000) if now is None else now
     if now<START:return
     if background:
-        from closed_market_policy import closed_seconds
-        if closed_seconds("gold", now) and closed_seconds("products", now):
-            return
         # The enclosing audit-cycle lock serializes background writers across
         # deployments. This timestamp commits together with the full report.
         day = clock(now).date().isoformat()

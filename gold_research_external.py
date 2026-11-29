@@ -1,5 +1,11 @@
 """One scheduled daily report on a private Linux/Termux executor."""
+import json
 import os
+from datetime import datetime, timezone
+from urllib import request
+from urllib.parse import urlsplit
+
+from closed_market_policy import closed_seconds
 
 import psycopg
 
@@ -25,11 +31,39 @@ def headroom():
 def main():
     if os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"):
         raise SystemExit("External executor required")
+    now = datetime.now(timezone.utc)
+    local = now.astimezone(daily.ZONE)
+    if local.weekday() >= 5 or local.hour != 20 or closed_seconds("gold", int(now.timestamp()*1000)):
+        return 0
+    endpoint = os.environ["BOB_RESEARCH_DISPATCH_URL"].rstrip("/")
+    if urlsplit(endpoint).scheme != "https":
+        raise ValueError("HTTPS dispatch endpoint required")
+    headers = {"Authorization": "Bearer " + os.environ["BOB_RESEARCH_DEVICE_TOKEN"]}
+
+    class NoRedirect(request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    opener = request.build_opener(NoRedirect())
+    def dispatch(path, extra=None):
+        req = request.Request(endpoint + path, method="POST", headers={**headers, **(extra or {})})
+        return opener.open(req, timeout=8)
+
+    with dispatch("/claim") as response:
+        if response.status == 204:
+            return 0
+        claim = json.loads(response.read(512))
+    if claim["day"] != local.date().isoformat():
+        raise ValueError("dispatch day mismatch")
+
     def db():
         return psycopg.connect(os.environ["BOB_RESEARCH_DATABASE_URL"],
                                sslmode="verify-full", connect_timeout=6,
                                application_name="bob_external_research")
-    result = daily.run_once(db, headroom=headroom)
+    result = daily.run_once(db, now=now, headroom=headroom)
+    if result["status"] in ("stored", "already_stored"):
+        with dispatch("/complete", {"X-Report-Day": claim["day"], "X-Report-Lease": claim["lease"]}):
+            pass
     print("BOB_EXTERNAL_RESEARCH", result["status"], flush=True)
     return 0 if result["status"] in ("stored", "already_stored", "outside_window",
                                      "market_closed") else 1
