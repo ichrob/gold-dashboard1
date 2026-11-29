@@ -187,9 +187,10 @@ def start():
     with _LOCK:
         if _THREAD is not None:
             return
+        from closed_market_policy import historical_ticks
+
         def loop():
-            time.sleep(210)
-            while True:
+            for _ in historical_ticks(210):
                 try:
                     if __import__("archive_worker").status().get("status")=="running":
                         result={"status":"archive-running"}
@@ -200,7 +201,6 @@ def start():
                 print("BOB_PAPER_EVALUATION "+json.dumps({
                     "status":result["status"],"grossModelOnly":True,
                     "deletionAuthorized":False},sort_keys=True),flush=True)
-                time.sleep(__import__('closed_market_policy').historical_delay('paper', result))
         _THREAD=threading.Thread(target=loop,name="bob-paper-evaluation",
                                  daemon=True)
         _THREAD.start()
