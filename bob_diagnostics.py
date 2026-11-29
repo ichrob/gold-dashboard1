@@ -658,6 +658,31 @@ def entry_opportunity_brief(control):
     return result
 
 
+def ko_entry_diagnostics_brief(control):
+    """Only prospective, bounded counters; missing evidence is not zero."""
+    if not isinstance(control, dict) or type(control.get('version')) is not int or control['version'] != 1:
+        return {'status':'not-observed'}
+    stages=('analysis-not-ready','price-not-fresh','invalid-spot-or-source-clock',
+            'no-confirmed-market-direction','no-verified-stop-target-plan',
+            'evaluated-issuer-candidates','no-ranked-candidates',
+            'no-verified-issuer-pair','verified-issuer-pair')
+    counters=('candidateRows','proofChecks','proofAccepted','eligibleBands')
+    def count(v):
+        return v if type(v) is int and 0<=v<=1e12 else None
+    def clock(v):
+        return v if type(v) in (int,float) and math.isfinite(v) and 0<v<=1e15 else None
+    stage_counts=control.get('stageCounts')
+    last=control.get('last')
+    return dict(status='observed',version=1,startedAt=clock(control.get('startedAt')),
+        evaluations=count(control.get('evaluations')),
+        **{key:count(control.get(key)) for key in counters},
+        stageCounts={key:count(stage_counts[key]) for key in stages if key in stage_counts}
+            if isinstance(stage_counts,dict) else None,
+        last=dict(checkedAt=clock(last.get('checkedAt')),dataAt=clock(last.get('dataAt')),
+            stage=last.get('stage') if isinstance(last.get('stage'),str) and last['stage'] in stages else None,
+            **{key:count(last.get(key)) for key in counters}) if isinstance(last,dict) else None)
+
+
 def ko_leverage_brief(control):
     """Sanitized bounded paper-only leverage comparison; never leak ISINs."""
     if not isinstance(control,dict):
@@ -667,6 +692,10 @@ def ko_leverage_brief(control):
     summary=fields(control,('version','status','checkedAt','policyCount','armCount',
                             'highestModeledLeverage','maxWorstCaseKoStakePct',
                             'stopBudgetPct','maximumHoldingMinutes','opportunities'))
+    evidence=control.get('entryDiagnostics')
+    summary['entryDiagnostics']={name:ko_entry_diagnostics_brief(
+        evidence.get(name) if isinstance(evidence,dict) else None)
+        for name in ('balanced','high-safe')}
     rows=control.get('studies')
     summary['studies']=[fields(row,('policy','koTier','started','closed','open',
         'activeLeverage','trailingStopUpdates','unknownIssuerExitBids',
@@ -720,6 +749,9 @@ def ko_distance_brief(control):
         checkedAt=epoch_ms(checked),arms=arms,tiersReported=len(arms),
         eligiblePricePairs=n(control.get('eligiblePricePairs')),
         originalQuoteChecks=n(control.get('originalQuoteChecks')),
+        originalQuoteChecksMeaning='market-ready-cycles-not-issuer-pair-checks',
+        eligiblePricePairsMeaning='virtual-entries-not-all-eligible-candidates',
+        entryDiagnostics=ko_entry_diagnostics_brief(control.get('entryDiagnostics')),
         productReturnVerified=False,brokerExecutionVerified=False,
         strategyWinnerConfirmed=False,noHistoricalBackfill=True,
         scope='bounded-eur-issuer-quote-model-without-executable-broker-fills')
