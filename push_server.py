@@ -2170,6 +2170,8 @@ if __name__ == "__main__":
     print("BOB_PUSH startup=database", flush=True)
     init_db()
     diagnostic_history.configure(db)
+    if __import__("operational_journal").enabled():
+        __import__("capacity_history").start(db)
     __import__("report_window").start(PORT, db)
     __import__("simulation_status_window").start_publisher(load_simulation_view)
     __import__("handset_cloud").start_maintenance(db)

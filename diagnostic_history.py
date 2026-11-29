@@ -145,7 +145,8 @@ def write(conn,event,*,received_at=None):
     conn.execute('''INSERT INTO bob_diagnostic_history(id,trace_id,decision_id,stage,observed_at,build,payload)
         VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(id) DO NOTHING''',
         (e['id'],e['traceId'],e['decisionId'],e['stage'],e['at'],e['build'],json.dumps(e['payload'],allow_nan=False)))
-    __import__("storage_budget").maybe_observe(conn)
+    if not __import__("operational_journal").enabled():
+        __import__("storage_budget").maybe_observe(conn)
     source=original_spot(e['payload'],e['at']) if e['stage']=='input' else None
     if (time.monotonic()-_LAST_PRUNE>=_PRUNE_NEXT_INTERVAL_SECONDS
             and _PRUNE_LOCK.acquire(blocking=False)):
