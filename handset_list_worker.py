@@ -893,7 +893,10 @@ def loop(connect):
             observe("queue-error", type(exc).__name__)
             print("BOB_HANDSET_LIST error="+type(exc).__name__,flush=True)
         # Give imports priority after startup and back off under database pressure.
-        if time.monotonic() >= next_image_gc:
+        # Keep optional expiry and video discovery out of the daily DB quiet period.
+        from report_window import active
+        quiet = active(time.time())
+        if not quiet and time.monotonic() >= next_image_gc:
             try:
                 freed=android_image_retention.sweep_once(connect, image_cursor)
                 if 'checkedPairs' in freed:
@@ -912,7 +915,7 @@ def loop(connect):
             else:
                 image_gc_interval = 600
             next_image_gc = time.monotonic() + image_gc_interval
-        if time.monotonic()-last_video>=120:
+        if not quiet and time.monotonic()-last_video>=120:
             try:print('BOB_VIDEO_OCR status='+video_schedule.check(connect),flush=True)
             except Exception as exc:print('BOB_VIDEO_OCR error='+type(exc).__name__,flush=True)
             last_video=time.monotonic()

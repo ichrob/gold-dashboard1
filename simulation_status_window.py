@@ -16,8 +16,8 @@ LIMIT = 950000
 
 def window_start(now):
     local = datetime.fromtimestamp(now, ZONE)
-    if local.hour == 16 and local.minute in (10, 11):
-        return local.replace(minute=10, second=0, microsecond=0).timestamp()
+    if local.hour == 16 and 8 <= local.minute <= 13:
+        return local.replace(minute=8, second=0, microsecond=0).timestamp()
     if local.minute == 20:
         return local.replace(second=0, microsecond=0).timestamp()
     return None
@@ -45,7 +45,7 @@ def read(start):
     report = exchange()
     observed = datetime.fromisoformat(report['observedAt']).timestamp()
     now = time.time()
-    if not start-60 <= observed <= now or now-observed > 180:
+    if not start-60 <= observed <= now or now-observed > 420:
         raise ValueError('Simulation view outside requested window')
     report['statusSource'] = {'provider':'Cloudflare D1', 'observedAt':report['observedAt'],
                               'ageSeconds':round(now-observed), 'snapshot':True}
