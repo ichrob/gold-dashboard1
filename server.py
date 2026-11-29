@@ -2220,6 +2220,31 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"Authentication required.")
             return
 
+        if path == '/api/research/coverage-daily':
+            from urllib.request import build_opener
+            from bob_auth import NoRedirect
+            token = os.environ.get("BOB_DAILY_COVERAGE_TOKEN")
+            try:
+                if not token:
+                    raise ValueError("missing configuration")
+                req = Request("https://bob-research-coverage.robsimon.workers.dev/daily",
+                              headers={"Authorization": "Bearer " + token,
+                                       "User-Agent": "Bob-Research-Coverage/1.0"})
+                with build_opener(NoRedirect()).open(req, timeout=3) as response:
+                    payload = response.read(16385)
+                if len(payload) > 16384 or not isinstance(json.loads(payload)["days"], list):
+                    raise ValueError("invalid coverage")
+                status = 200
+            except Exception:
+                payload = b'{"days":[],"available":false}'
+                status = 503
+            self.send_response(status)
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
         if path == '/api/trade-reference':
             try:
                 import trade_reference
@@ -3032,6 +3057,14 @@ def _aiven_canary_once():
             status = "internal-error"
     except Exception:
         status = "internal-error"
+    coverage_day = os.environ.get("BOB_AIVEN_COVERAGE_DAY")
+    if coverage_day and status == "connected-read-only":
+        try:
+            from datetime import date
+            coverage = probe(coverage_day=date.fromisoformat(coverage_day))
+            print("BOB_AIVEN_DAY_COVERAGE " + json.dumps(coverage), flush=True)
+        except ValueError:
+            print("BOB_AIVEN_DAY_COVERAGE invalid-date", flush=True)
     # Never log URI, host, certificate, raw database exception, or credential.
     print("BOB_AIVEN_CANARY status=" + status, flush=True)
 
