@@ -1034,6 +1034,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         try:
+            import report_window
+            now = time.time()
+            name = path[1:]
+            if name in report_window.REPORTS and not urlparse(self.path).query and report_window.active(now):
+                supplied = self.headers.get('X-Bob-Push-Token','')
+                if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
+                    send_json(self,401,{'error':'Unauthorized'})
+                    return
+                try:
+                    result = report_window.read_report(name,now)
+                except (OSError,ValueError,KeyError,TypeError):
+                    send_json(self,503,{'error':'Zeitfensterbericht nicht verfügbar','retryable':True})
+                    return
+                send_json(self,200,result)
+                return
             if path == "/health":
                 vapid()
                 with db() as conn:
@@ -1363,6 +1378,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
                     send_json(self,401,{'error':'Unauthorized'});return
                 payload=json_body(self)
+                import report_window
+                if report_window.active(time.time()):
+                    event = diagnostic_history.validate(payload)
+                    report_window.request('journal','POST',event)
+                    send_json(self,200,{'ok':True})
+                    return
                 with db() as conn:
                     conn.execute("SET LOCAL statement_timeout='1500ms'")
                     diagnostic_history.write(conn,payload)
@@ -2136,6 +2157,7 @@ if __name__ == "__main__":
     print("BOB_PUSH startup=database", flush=True)
     init_db()
     diagnostic_history.configure(db)
+    __import__("report_window").start(PORT, db)
     __import__("simulation_status_window").start_publisher(load_simulation_view)
     __import__("handset_cloud").start_maintenance(db)
     __import__("weekly_review_sync").start(db)
