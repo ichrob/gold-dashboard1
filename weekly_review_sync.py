@@ -15,6 +15,7 @@ URL = 'https://bob-weekly-review.robsimon.workers.dev'
 NOTE = ('Signal-Fälle nach angenommenen Standardkosten, keine echten Trade-Gewinne. '
         'Verschiedene Regelstände werden hier nur gezählt, nicht als gemeinsamer Vorteil bewertet.')
 TOKEN = 'BOB_WEEKLY_D1_TOKEN'
+SCHEMA_APPROVAL = 'BOB_WEEKLY_D1_SCHEMA_APPROVED'
 LOCK = 736981039
 
 
@@ -174,6 +175,9 @@ def sync(db):
 
 def start(db):
     if not os.environ.get(TOKEN):
+        return
+    if os.environ.get(SCHEMA_APPROVAL) != '1':
+        print('BOB_WEEKLY_D1 state=waiting-schema-approval', flush=True)
         return
     def loop():
         while True:
