@@ -7,13 +7,29 @@ export function dueDay(now) {
   return p.hour === '20' && !['Sat','Sun'].includes(p.weekday) ? [p.year,p.month,p.day].join('-') : null;
 }
 
+async function deviceAuthorized(request, env) {
+  if (env.DEVICE_TOKEN && request.headers.get('Authorization') === 'Bearer ' + env.DEVICE_TOKEN) return true;
+  const stamp = request.headers.get('X-Device-Time');
+  const sig = request.headers.get('X-Device-Signature');
+  if (!env.DEVICE_PUBLIC_KEY || !/^\d{10}$/.test(stamp || '') || !sig || sig.length > 512 ||
+      Math.abs(Date.now()/1000 - Number(stamp)) > 60) return false;
+  const payload = [stamp, request.method, new URL(request.url).pathname,
+    request.headers.get('X-Report-Day') || '', request.headers.get('X-Report-Lease') || ''].join('\n');
+  const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  try {
+    const key = await crypto.subtle.importKey('spki', bytes(env.DEVICE_PUBLIC_KEY),
+      {name:'RSASSA-PKCS1-v1_5', hash:'SHA-256'}, false, ['verify']);
+    return await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes(sig), new TextEncoder().encode(payload));
+  } catch { return false; }
+}
+
 export default {
   async scheduled(event, env) {
     const day = dueDay(event.scheduledTime);
     if (day) await env.DB.prepare('INSERT OR IGNORE INTO bob_intraday_dispatch_v1(report_day) VALUES (?)').bind(day).run();
   },
   async fetch(request, env) {
-    if (!env.DEVICE_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.DEVICE_TOKEN)
+    if (!await deviceAuthorized(request, env))
       return new Response(null, {status:403});
     if (request.method !== 'POST') return new Response(null, {status:405});
     const path = new URL(request.url).pathname;
