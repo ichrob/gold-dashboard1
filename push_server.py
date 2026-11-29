@@ -1666,10 +1666,15 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self,401,{'error':'Unauthorized'});return
                 payload=json_body(self)
                 if not isinstance(payload,dict):raise ValueError('Invalid candle payload')
-                with db() as conn:
-                    conn.execute("SET LOCAL statement_timeout='1500ms'")
-                    result=candle_reliability.handle(conn,path.rsplit('/',1)[-1],payload)
-                    conn.commit()
+                if (payload.get('key') == 'statistics' and not payload.get('purpose')
+                        and os.environ.get('BOB_SOURCE_D1_TOKEN')):
+                    import cloudflare_source_state
+                    result = cloudflare_source_state.handle(path.rsplit('/', 1)[-1], payload, db)
+                else:
+                    with db() as conn:
+                        conn.execute("SET LOCAL statement_timeout='1500ms'")
+                        result=candle_reliability.handle(conn,path.rsplit('/',1)[-1],payload)
+                        conn.commit()
                 send_json(self,200,result)
                 return
             if path in ('/market-spots/read','/market-spots/write'):
