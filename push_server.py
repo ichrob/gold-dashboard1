@@ -782,6 +782,8 @@ def run_audit_outcome_cycle(database):
 
 
 def audit_outcome_loop():
+    # Leave one audit interval for the previous deployment to drain connections.
+    time.sleep(120)
     while True:
         try:
             run_audit_outcome_cycle(db)
