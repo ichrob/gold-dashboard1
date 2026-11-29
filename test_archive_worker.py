@@ -1,4 +1,5 @@
 import os
+from contextlib import nullcontext
 import unittest
 from unittest.mock import patch
 import archive_worker as worker
@@ -7,6 +8,7 @@ from test_aiven_readonly_probe import URI as AIVEN_TEST_URI
 class DB:
     def __init__(self): self.claimed=False; self.calls=[]; self.lock_ok=True
     def __call__(self): return self
+    def transaction(self): return nullcontext()
     def __enter__(self): return self
     def __exit__(self,*args): pass
     def execute(self,sql,args=()):
@@ -80,6 +82,16 @@ class WorkerTests(unittest.TestCase):
         runner.assert_not_called()
         self.assertFalse(any('UPDATE' in sql for sql, args in db.calls))
         self.assertEqual(db.calls[-1][1], db.calls[-2][1])
+
+    def test_prior_attempt_check_uses_only_the_coordination_connection(self):
+        from unittest.mock import Mock
+        existing = DB()
+        existing.claimed = True
+        connect = Mock(return_value=existing)
+        with self.env():
+            result = worker.cycle(connect, Mock())
+        self.assertEqual(result['status'], 'already-attempted-today')
+        connect.assert_called_once_with()
 
     def test_concurrent_status_check_preserves_current_progress(self):
         with self.env(), patch.object(worker, '_STATE', {'status':'running','phase':'export'}):
