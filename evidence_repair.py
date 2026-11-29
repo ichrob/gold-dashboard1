@@ -279,9 +279,12 @@ def tick(conn,now=None):
         conn.execute('''UPDATE bob_test_repairs SET status=%s,attempts=%s,next_at=%s,payload=%s::jsonb WHERE id=%s''',
                      (status,attempts,now+INTERVAL,json.dumps(payload),key))
     # A model failure cannot roll back original-evidence recovery.
-    import model_gap_review
+    import closed_market_policy
     try:
-        with conn.transaction():model_gap_review.tick(conn,now)
+        if not closed_market_policy.closed_seconds("gold", now):
+            import model_gap_review
+            with conn.transaction():
+                model_gap_review.tick(conn, now)
     except Exception as exc:
         print('BOB_GAP_MODEL error='+type(exc).__name__,flush=True)
     conn.execute('UPDATE bob_test_repair_control SET last_at=%s WHERE id=1',(now,))

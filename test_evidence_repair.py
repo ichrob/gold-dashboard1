@@ -6,6 +6,31 @@ from unittest.mock import patch
 import evidence_repair as repair
 
 class RepairTests(unittest.TestCase):
+    def test_scheduled_model_pauses_at_market_close_and_resumes_on_reopening(self):
+        from datetime import datetime
+        from unittest.mock import MagicMock
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = (True,)
+        conn.execute.return_value.fetchall.return_value = []
+        with patch.dict(os.environ, {"BOB_CONFIRMED_MARKET_CLOSURES": json.dumps([{
+                "scope":"gold", "confirmed":True, "source":"https://example.org/calendar",
+                "start":"2026-11-30T16:00:00Z", "end":"2026-11-30T18:00:00Z"}])}), \
+                patch.object(repair, "reconcile") as reconcile, \
+                patch.object(repair, "discover") as discover, patch("model_gap_review.tick") as model:
+            for instant, should_run in [
+                    ("2026-11-29T08:29:00+00:00", False),
+                    ("2026-11-30T17:59:59+00:00", False),
+                    ("2026-11-30T18:00:00+00:00", True)]:
+                with self.subTest(instant=instant):
+                    now = int(datetime.fromisoformat(instant).timestamp()*1000)
+                    repair.tick(conn, now)
+                    reconcile.assert_called_with(conn, now)
+                    discover.assert_called_with(conn, now)
+                    if should_run:
+                        model.assert_called_once_with(conn, now)
+                    else:
+                        model.assert_not_called()
+
     def test_compaction_defers_repair_without_touching_queue(self):
         from unittest.mock import MagicMock
         conn=MagicMock()
