@@ -13,6 +13,27 @@ BASE = 'https://bob-source-state.robsimon.workers.dev/v1/window/'
 REPORTS = ('product-audit','storage-health','android-diagnostic-status','android-read-status',
            'research-status','push-delivery-history','comparison-status','risk-paper')
 
+# Resolve external input only to predeclared destinations; never interpolate it into a URL.
+_REPORT_URLS = {
+    'report/product-audit': BASE+'report/product-audit',
+    'report/storage-health': BASE+'report/storage-health',
+    'report/android-diagnostic-status': BASE+'report/android-diagnostic-status',
+    'report/android-read-status': BASE+'report/android-read-status',
+    'report/research-status': BASE+'report/research-status',
+    'report/push-delivery-history': BASE+'report/push-delivery-history',
+    'report/comparison-status': BASE+'report/comparison-status',
+    'report/risk-paper': BASE+'report/risk-paper',
+}
+_JOURNAL_URL = BASE+'journal'
+
+
+def _endpoint(path, method):
+    if path == 'journal' and method in ('GET', 'POST', 'DELETE'):
+        return _JOURNAL_URL
+    if method in ('GET', 'PUT') and path in _REPORT_URLS:
+        return _REPORT_URLS[path]
+    raise ValueError('Unsupported Cloudflare window operation')
+
 
 def daily_start(now):
     local = datetime.fromtimestamp(now, ZONE)
@@ -24,8 +45,9 @@ def active(now):
 
 
 def request(path, method='GET', value=None):
+    url = _endpoint(path, method)
     data = None if value is None else json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
-    req = Request(BASE+path, method=method, data=data, headers={
+    req = Request(url, method=method, data=data, headers={
         'User-Agent':'Bob-Report-Window/1.0', 'Content-Type':'application/json',
         'Authorization':'Bearer '+os.environ['BOB_SOURCE_D1_TOKEN']})
     with build_opener(NoRedirect()).open(req,timeout=6) as response:
