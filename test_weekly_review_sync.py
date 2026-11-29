@@ -17,6 +17,16 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual([entry.args for entry in schedule.call_args_list], [('gold',), ('gold',)])
 
 
+class SchemaApprovalTests(unittest.TestCase):
+    def test_start_does_not_open_database_or_start_worker_without_approval(self):
+        db = Mock()
+        with patch.dict(os.environ, {weekly.TOKEN: 'test'}, clear=True), \
+                patch.object(weekly.threading, 'Thread') as thread:
+            weekly.start(db)
+        db.assert_not_called()
+        thread.assert_not_called()
+
+
 class Fallback(unittest.TestCase):
     def test_outage_uses_dated_last_confirmed_result(self):
         conn=Mock()
