@@ -65,8 +65,9 @@ class OperationsDatabaseTests(unittest.TestCase):
                 (campaign text,slot bigint,day text,valid boolean,payload jsonb,PRIMARY KEY(campaign,slot))""")
             conn.execute("""INSERT INTO bob_improvement_observations
                 SELECT 'c',n::bigint*30000,'day',n%9<>0,
-                       jsonb_build_object('priceAt',n*100,'evidence',repeat(md5(n::text),100))
-                FROM generate_series(0,8399) n""")
+                       jsonb_build_object('priceAt',n*100,'evidence',noise.body)
+                FROM generate_series(0,8399) n CROSS JOIN (SELECT string_agg(md5(j::text),'') AS body
+                    FROM generate_series(1,128) j) noise""")
             conn.execute('ANALYZE bob_improvement_observations')
             args=('c','day',0,8400*30000)
             def checked():
@@ -86,6 +87,13 @@ class OperationsDatabaseTests(unittest.TestCase):
                         return node['Actual Loops']
                     nodes.extend(node.get('Plans',[]))
                 self.fail('missing payload subquery')
+            legacy_ms=conn.execute("""EXPLAIN (ANALYZE,FORMAT JSON) SELECT day,count(*),
+                count(*) FILTER (WHERE valid),max(slot),max((payload->>'priceAt')::double precision)
+                FILTER (WHERE valid) FROM bob_improvement_observations WHERE campaign=%s AND day>=%s
+                AND slot>=%s AND slot<%s GROUP BY day""",args).fetchone()[0][0]['Execution Time']
+            warm_ms=conn.execute('EXPLAIN (ANALYZE,FORMAT JSON) '+o._BUCKET_SQL,
+                                 (*args,'c',json.dumps(o._daily_prices))).fetchone()[0][0]['Execution Time']
+            print(f'BOB_DAILY_SQL_TEST rows=8400 originalMs={legacy_ms} warmMs={warm_ms}',flush=True)
             self.assertEqual(measured(),0)
             conn.execute("""UPDATE bob_improvement_observations SET payload='{"priceAt":9999999}'
                 WHERE slot=30000""")
