@@ -432,6 +432,27 @@ class ReliabilityTests(unittest.TestCase):
         self.assertNotIn('example.invalid', log)
         self.assertNotIn('https://', log)
 
+    def test_negotiated_statistics_pair_preserves_observation_clocks(self):
+        from types import SimpleNamespace
+        server = SimpleNamespace(_live_cache={})
+        now = time.time()
+        requests = []
+        def acknowledge(action, packet):
+            requests.append(packet)
+            return {'ok':True, 'acceptsObservationPair':True}
+        with patch.object(c, 'request', side_effect=acknowledge), patch.object(c, '_ROWS', {}), \
+             patch.object(c, '_BATCH_SUPPORTED', False), patch.object(c, '_LAST_STATS_ACK', None), \
+             patch.object(c, '_PENDING_STATS', None), patch.object(c, '_STARTED', now - 1000):
+            for delta in (0, 30, 60):
+                c.cycle(server, now + delta, paused=True)
+            self.assertEqual(len(requests), 2)
+            packet = requests[-1]
+            self.assertEqual(packet['previousObservation']['analysis/1m']['checkedAt'], now + 30)
+            self.assertEqual(packet['statistics']['analysis/1m']['checkedAt'], now + 60)
+            self.assertNotIn('availabilityHours', packet['statistics']['analysis/1m'])
+            c.cycle(server, now + 90, paused=False)
+            self.assertEqual(len(requests), 3)
+
     def test_statistics_write_error_identified_without_payload(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -615,8 +636,15 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(recovered['statistics']['analysis/1m']['badSeconds'],30)
             ignored=write(now-100,'stale',now)
             self.assertEqual(ignored['statistics']['analysis/1m']['state'],'current')
+            packet = {'key':'statistics', 'ownerStartedAt':now-50,
+                      'previousObservation':{'analysis/1m':{'state':'incomplete','checkedAt':now-15}},
+                      'statistics':{'analysis/1m':{'state':'current','checkedAt':now}}}
+            for _ in range(2):
+                reply = c.handle(conn, 'write', packet)
+                self.assertTrue(reply['acceptsObservationPair'])
+                self.assertEqual(reply['statistics']['analysis/1m']['badSeconds'], 45)
         with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
             conn.execute('SET search_path TO '+schema)
             self.assertEqual(len(c.handle(conn,'read',{'key':'biquote/1m'})['rows']),220)
-            self.assertEqual(c.handle(conn,'read',{'key':'statistics'})['statistics']['analysis/1m']['incidents'],1)
+            self.assertEqual(c.handle(conn,'read',{'key':'statistics'})['statistics']['analysis/1m']['incidents'],2)
             conn.execute('DROP SCHEMA '+schema+' CASCADE')

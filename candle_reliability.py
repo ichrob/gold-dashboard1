@@ -22,6 +22,9 @@ _SAVED = {}
 _EVIDENCE_SCAN = {}
 _STORAGE = {'state':'starting','lastSavedAt':None,'restoredSeries':0}
 _STARTED = time.time()
+_BATCH_SUPPORTED = False
+_PENDING_STATS = None
+_LAST_STATS_ACK = None
 
 
 def _safe_failure(stage, key, row_count, began, exc, batch=None):
@@ -211,16 +214,21 @@ def handle(conn,action,payload):
         saved,old_owner=conn.execute('SELECT payload,owner_started FROM bob_source_reliability WHERE id=1 FOR UPDATE').fetchone()
         if owner<old_owner:return {'ok':True,'statistics':saved}
         allowed=KEYS|{'analysis/'+tf for tf in FRAMES}|{'spot/Gold-API'}
-        for key,row in data.items():
-            if key not in allowed or not isinstance(row,dict):raise ValueError('Invalid monitor key')
-            state=row.get('state');at=row.get('checkedAt')
-            if state not in ('current','stale','unavailable','incomplete','paused','unknown') or type(at) not in (int,float) or not math.isfinite(at) or not 0<=time.time()-at<=180:
-                raise ValueError('Invalid observation')
-            if at>=saved.get(key,{}).get('checkedAt',0):
-                saved[key]=transition(saved.get(key),state,at,row.get('sourceAt'))
+        prior = payload.get('previousObservation')
+        observations = [data] if prior is None else [prior, data]
+        for observation in observations:
+            if not isinstance(observation, dict) or len(observation) > len(allowed):
+                raise ValueError('Invalid observation batch')
+            for key,row in observation.items():
+                if key not in allowed or not isinstance(row,dict):raise ValueError('Invalid monitor key')
+                state=row.get('state');at=row.get('checkedAt')
+                if state not in ('current','stale','unavailable','incomplete','paused','unknown') or type(at) not in (int,float) or not math.isfinite(at) or not 0<=time.time()-at<=180:
+                    raise ValueError('Invalid observation')
+                if at>=saved.get(key,{}).get('checkedAt',0):
+                    saved[key]=transition(saved.get(key),state,at,row.get('sourceAt'))
         conn.execute('UPDATE bob_source_reliability SET payload=%s::jsonb,owner_started=%s,saved_at=now() WHERE id=1',
                      (json.dumps(saved,allow_nan=False),owner))
-        return {'ok':True,'statistics':saved}
+        return {'ok':True,'statistics':saved,'acceptsObservationPair':True}
     else:
         rows=validated(key,payload.get('rows'))
         if not rows:raise ValueError('Empty checkpoint')
@@ -468,15 +476,32 @@ def cycle(server, now=None, paused=False):
                 failed = exc
             continue
         _SAVED[key]=digest
-    with _LOCK:stats=copy.deepcopy(_STATS)
+    global _BATCH_SUPPORTED, _PENDING_STATS, _LAST_STATS_ACK
+    with _LOCK:
+        stats = {key: {field: row.get(field) for field in ('state', 'checkedAt', 'sourceAt')}
+                 for key, row in _STATS.items()}
+    states = {key: row['state'] for key, row in stats.items()}
+    # Only the single checkpoint worker owns this buffer. Flush changes at once.
+    # Keep both original observations so outage durations survive batching.
+    if (_BATCH_SUPPORTED and _PENDING_STATS is None and _LAST_STATS_ACK
+            and 0 < now - _LAST_STATS_ACK[0] < 45 and states == _LAST_STATS_ACK[1]
+            and failed is None):
+        _PENDING_STATS = (now, stats)
+        return
+    packet = {'key':'statistics', 'statistics':stats, 'ownerStartedAt':_STARTED}
+    if _PENDING_STATS and 0 <= now - _PENDING_STATS[0] < 150:
+        packet['previousObservation'] = _PENDING_STATS[1]
     request_started = time.perf_counter()
     try:
-        result=request('write',{'key':'statistics','statistics':stats,'ownerStartedAt':_STARTED})
+        result = request('write', packet)
         if result.get('ok') is not True:
             raise ValueError('Statistics write not acknowledged')
     except (OSError, ValueError, TypeError) as exc:
         _safe_failure('statistics', 'statistics', len(stats), request_started, exc)
         raise
+    _BATCH_SUPPORTED = result.get('acceptsObservationPair') is True
+    _PENDING_STATS = None
+    _LAST_STATS_ACK = (now, states)
     with _LOCK:
         if isinstance(result.get('statistics'),dict):_STATS.update(result['statistics'])
     if failed is not None:
