@@ -71,3 +71,74 @@ class ExternalArchiveAssemblyTests(unittest.TestCase):
         self.seal()
         with self.assertRaises(ValueError):
             assembly.assemble(self.src, self.dest, '0' * 64)
+
+
+class ExternalHandoffTests(ExternalArchiveAssemblyTests):
+    def _parts(self, corrupt=False, short=False):
+        raw = (self.src / 'manifest.json').read_bytes()
+        data = self.data
+        class Parts:
+            calls = 0
+            def manifest(self):
+                return raw
+            def part(self, index, offset, length):
+                self.calls += 1
+                assert index == 0
+                block = data[offset:offset + length]
+                if short:
+                    return block[:-1]
+                if corrupt:
+                    return b'x' + block[1:]
+                return block
+        return Parts()
+
+    def test_receive_and_verify(self):
+        import external_archive_handoff as handoff
+        digest = self.seal()
+        parts = self._parts()
+        receipt = handoff.receive(parts, digest, self.dest)
+        self.assertEqual(parts.calls, 1)
+        self.assertTrue(receipt['byteVerification'])
+        self.assertFalse(receipt['restoreVerified'])
+        self.assertFalse(receipt['deletionPermitted'])
+
+    def test_receive_corrupt_or_short(self):
+        import external_archive_handoff as handoff
+        digest = self.seal()
+        for parts in (self._parts(corrupt=True), self._parts(short=True)):
+            with self.assertRaises(ValueError):
+                handoff.receive(parts, digest, self.dest)
+            self.assertFalse(self.dest.exists())
+
+    def test_manifest_pinned_before_fetch(self):
+        import external_archive_handoff as handoff
+        self.seal()
+        parts = self._parts()
+        with self.assertRaises(ValueError):
+            handoff.receive(parts, '0' * 64, self.dest)
+        self.assertEqual(parts.calls, 0)
+
+    def test_reject_unbounded_pilot(self):
+        import external_archive_handoff as handoff
+        self.item['bytes'] = handoff.MAX_PILOT + 1
+        digest = self.seal()
+        parts = self._parts()
+        with self.assertRaises(ValueError):
+            handoff.receive(parts, digest, self.dest)
+        self.assertEqual(parts.calls, 0)
+
+    def test_transport_refuses_invalid_grant_and_paths(self):
+        import time
+        import external_archive_handoff as handoff
+        now = int(time.time())
+        with self.assertRaises(ValueError):
+            handoff.HTTPSParts('../bad', 'x' * 43, expires_at=now + 60)
+        with self.assertRaises(ValueError):
+            handoff.HTTPSParts('a' * 32, 'x', expires_at=now + 60)
+        with self.assertRaises(ValueError):
+            handoff.HTTPSParts('a' * 32, 'x' * 43, expires_at=now - 1)
+        parts = handoff.HTTPSParts('a' * 32, 'x' * 43, expires_at=now + 60)
+        with self.assertRaises(ValueError):
+            parts.part(0, 0, handoff.BLOCK + 1)
+        with self.assertRaises(ValueError):
+            parts.part(-1, 0, 1)
