@@ -103,7 +103,7 @@ internal object ProductDetailDelivery {
         val batch=run.optString("listBatchId")
         if(!batch.matches(Regex("[a-f0-9]{32}")) || run.optJSONArray("results")?.length()==0) return
         val digest=payloadDigest(run)
-        if(!allowedHttp400(c,digest)) return
+        if(!DetailRunPreflight.accepts(run) || !allowedHttp400(c,digest)) return
         streaming=true;streamAgain=false
         val app=c.applicationContext
         network.execute {
@@ -140,7 +140,7 @@ internal object ProductDetailDelivery {
                 .putLong("lastDeferredAtMillis",System.currentTimeMillis()).commit())
         }
         val localNote=if(p.localResearch>0) " ${p.localResearch} Recherchebericht(e) aus unbestätigten Listen sind auf dem Samsung gespeichert." else ""
-        val rejectionNote=if(p.rejected>0) " ${p.rejected} Bericht(e) mit HTTP 400 bleiben lokal; unveränderte automatische Übertragung beendet, manueller Versuch oder neue Version möglich." else ""
+        val rejectionNote=if(p.rejected>0) " ${p.rejected} Bericht(e) lokal zurückgehalten (Vorprüfung oder frühere Serverablehnung). Originale bleiben erhalten." else ""
         record(c,when {
             limited -> "Übertragungsprüfung begrenzt. ${p.saved} Bericht(e) bestätigt, ${p.deferred} ältere zurückgestellt. Alle übrigen Berichte bleiben lokal gespeichert."
             p.deferred>0 -> "${p.saved} Detailbericht(e) von Bob bestätigt; ${p.deferred} ältere ohne gültigen ursprünglichen Listen-Nachweis zurückgestellt. Originale bleiben lokal gespeichert."
@@ -182,7 +182,7 @@ internal object ProductDetailDelivery {
             return
         }
         val digest=payloadDigest(run)
-        if(p.automatic && !allowedHttp400(c,digest)) {
+        if(!DetailRunPreflight.accepts(run) || (p.automatic && !allowedHttp400(c,digest))) {
             p.rejected++
             next(c,visited,p,completed)
             return

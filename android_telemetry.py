@@ -1,4 +1,5 @@
 """Explicitly paired, write-only phone diagnostics. No screen or account content."""
+import handset_cloud
 import hashlib
 import json
 import re
@@ -372,11 +373,39 @@ def token_hash(token):
     if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{64}',token):raise PermissionError('Invalid device credential')
     return hashlib.sha256(token.encode()).hexdigest()
 
+def _retire_cloud(conn, predicate):
+    # Queue cleanup transactionally with revocation, including during provider outages.
+    rows = conn.execute('SELECT token_hash,created_at FROM bob_android_diagnostic_devices WHERE '+predicate+' FOR UPDATE').fetchall()
+    for digest, created in rows:
+        conn.execute('INSERT INTO bob_handset_cleanup(scope) VALUES(%s) ON CONFLICT DO NOTHING',
+                     (handset_cloud.scope(digest,created),))
+
+
+def _cloud_status(conn, rows):
+    result = []
+    now = datetime.now(timezone.utc)
+    for digest, revoked, expires, received, report, flows, created in rows:
+        if not revoked and expires > now:
+            data = handset_cloud.exchange('status',scope=handset_cloud.scope(digest,created))
+            snap = data['snapshot']
+            if snap:
+                remote = json.loads(snap['payload'])
+                if not report or timestamp(remote['observedAt']) >= timestamp(report['observedAt']):
+                    report, received = remote, timestamp(snap['received'])
+            by_id = {f['reportId']:f for f in flows}
+            for flow in data['workflows']:
+                by_id[flow['reportId']] = flow
+            flows = list(by_id.values())[-WORKFLOW_REPORT_CAPACITY:]
+        result.append((digest,revoked,expires,received,report,flows))
+    return result
+
+
 def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_android_diagnostic_devices (
         token_hash TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '90 days',
         revoked BOOLEAN NOT NULL DEFAULT false, received_at TIMESTAMPTZ, payload JSONB)''')
+    conn.execute("CREATE TABLE IF NOT EXISTS bob_handset_cleanup(scope text PRIMARY KEY)")
     conn.execute("ALTER TABLE bob_android_diagnostic_devices ADD COLUMN IF NOT EXISTS workflow_reports JSONB NOT NULL DEFAULT '[]'::jsonb")
 
 def handle(conn, payload):
@@ -387,6 +416,8 @@ def handle(conn, payload):
         if set(payload)!={'action','tokenHash'} or not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):raise ValueError('Invalid pairing')
         # Bounded registrations; explicit re-registration never un-revokes a key.
         conn.execute('LOCK TABLE bob_android_diagnostic_devices IN EXCLUSIVE MODE')
+        if handset_cloud.enabled():
+            _retire_cloud(conn, 'revoked OR expires_at<now()')
         conn.execute("DELETE FROM bob_android_diagnostic_devices WHERE revoked OR expires_at<now()")
         prior=conn.execute('SELECT revoked FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()
         if prior:
@@ -397,12 +428,16 @@ def handle(conn, payload):
         return {'ok':True,'paired':True,'expiresDays':90}
     if action=='revokeAll':
         if set(payload)!={'action'}:raise ValueError('Invalid revoke')
+        if handset_cloud.enabled():
+            _retire_cloud(conn, 'NOT revoked')
         conn.execute("UPDATE bob_android_diagnostic_devices SET revoked=true,payload=NULL,workflow_reports='[]'::jsonb")
         return {'ok':True,'revoked':True}
     if action!='report' or set(payload)!={'action','token','report'}:raise ValueError('Invalid operation')
     digest=token_hash(payload['token'])
     # Validate authentication before parsing any report. Device tokens cannot register/read.
-    device=conn.execute('SELECT token_hash,workflow_reports FROM bob_android_diagnostic_devices WHERE token_hash=%s AND NOT revoked AND expires_at>now() FOR UPDATE', (digest,)).fetchone()
+    cloud = handset_cloud.enabled()
+    columns = 'created_at' if cloud else 'token_hash,workflow_reports'
+    device=conn.execute('SELECT '+columns+' FROM bob_android_diagnostic_devices WHERE token_hash=%s AND NOT revoked AND expires_at>now() FOR UPDATE', (digest,)).fetchone()
     if not device:raise PermissionError('Device not paired or revoked')
     # A dedicated technical result is independent of the latest status snapshot.
     # The authenticated device row is locked above, so duplicate IDs and receipts
@@ -410,6 +445,16 @@ def handle(conn, payload):
     raw=payload['report']
     if isinstance(raw,dict) and set(raw)=={'workflowReport'}:
         report=validate_workflow_report(raw['workflowReport'])
+        if cloud:
+            # Check legacy report IDs only for workflow uploads, never for heartbeats.
+            old = conn.execute('SELECT workflow_reports FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()[0]
+            prior = next((item for item in old if item['reportId']==report['reportId']),None)
+            if prior is not None and prior != report:
+                raise ValueError('Conflicting technical report ID')
+            if prior is None and not handset_cloud.exchange('workflow',scope=handset_cloud.scope(digest,device[0]),
+                    reportId=report['reportId'],payload=handset_cloud.encode(report)):
+                raise ValueError('Conflicting technical report ID')
+            return {'ok':True,'saved':True,'reportId':report['reportId']}
         retained=device[1]
         if not isinstance(retained,list) or len(retained)>WORKFLOW_REPORT_CAPACITY:
             raise ValueError('Invalid stored technical reports')
@@ -424,12 +469,18 @@ def handle(conn, payload):
         return {'ok':True,'saved':True,'reportId':report['reportId']}
     report=validate_report(raw)
     # Keep the latest observation; delayed retries cannot replace newer snapshots.
-    updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
-        WHERE token_hash=%s AND NOT revoked AND expires_at>now()
-        AND (payload IS NULL OR (payload->>'observedAt')::timestamptz<=%s::timestamptz)''',
-        (json.dumps(report),digest,report['observedAt']))
+    if cloud:
+        accepted = handset_cloud.exchange('snapshot',scope=handset_cloud.scope(digest,device[0]),
+                       observed=int(timestamp(report['observedAt']).timestamp()*1000000),
+                       payload=handset_cloud.encode(report))
+    else:
+        updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
+            WHERE token_hash=%s AND NOT revoked AND expires_at>now()
+            AND (payload IS NULL OR (payload->>'observedAt')::timestamptz<=%s::timestamptz)''',
+            (json.dumps(report),digest,report['observedAt']))
+        accepted = bool(updated.rowcount)
     workflow = report.get('workflow') or {}
-    if (updated.rowcount and workflow.get('state') == 'STOPPED' and
+    if (accepted and workflow.get('state') == 'STOPPED' and
             workflow.get('reason') in {'TIMEOUT', 'AMBIGUOUS_TARGET', 'ACTION_REJECTED',
                                        'SERVICE_INTERRUPTED', 'SCREEN_UNSTABLE', 'CONNECTION_ERROR'}):
         # A phone may re-send the same workflow event in subsequent reports.
@@ -443,7 +494,11 @@ def handle(conn, payload):
     return {'ok':True,'saved':True,'reportId':report['reportId']}
 
 def status(conn):
-    rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports
+    if handset_cloud.enabled():
+        rows = conn.execute("SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports,created_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20").fetchall()
+        rows = _cloud_status(conn,rows)
+    else:
+        rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports
         FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20''').fetchall()
     now=datetime.now(timezone.utc)
     return {'status':'observed' if rows else 'not-paired','readOnly':True,'remoteControl':False,

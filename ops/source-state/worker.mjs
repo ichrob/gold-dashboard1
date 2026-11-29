@@ -8,6 +8,7 @@ export default {
       return new Response(null, {status: 403, headers});
     const db = env.DB.withSession('first-primary');
     if (path.startsWith('/v1/window/')) return windowOperation(path.slice(11), request, db);
+    if (path === '/v1/handset') return handset(request, db);
     if (path === '/v1/simulation-status') return simulationReport(request, db);
     if (path !== '/v1/statistics') return new Response(null, {status: 403, headers});
     if (request.method === 'GET') {
@@ -89,4 +90,54 @@ async function windowOperation(path, request, db) {
     return reply(204);
   }
   return reply(405);
+}
+
+async function handset(request, db) {
+  if (request.method !== 'POST') return new Response(null, {status:405, headers});
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length < 1 || length > 250000)
+    return new Response(null, {status:413, headers});
+  const {op, scope, digest, keys, payload, observed, reportId} = await request.json();
+  const key = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const ok = data => Response.json(data, {headers});
+  const bad = () => new Response(null, {status:400, headers});
+  if (op === 'run-put' && key(digest) && typeof payload === 'string') {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+    if (Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('') !== digest) return bad();
+    await db.prepare('INSERT INTO bob_handset_runs_v1 VALUES(?,?) ON CONFLICT DO NOTHING').bind(digest,payload).run();
+    return ok(true);
+  }
+  if (op === 'run-get' && Array.isArray(keys) && keys.length > 0 && keys.length <= 10 && keys.every(key)) {
+    const rows = await db.prepare('SELECT digest,payload FROM bob_handset_runs_v1 WHERE digest IN ('+
+      keys.map(()=>'?').join(',')+')').bind(...keys).all();
+    return ok(Object.fromEntries(rows.results.map(r=>[r.digest,r.payload])));
+  }
+  if (!key(scope)) return bad();
+  if (op === 'snapshot' && Number.isSafeInteger(observed) && typeof payload === 'string') {
+    const saved = await db.prepare('INSERT INTO bob_handset_snapshot_v1 VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET observed=excluded.observed,received=excluded.received,payload=excluded.payload WHERE excluded.observed>=bob_handset_snapshot_v1.observed')
+      .bind(scope,observed,new Date().toISOString(),payload).run();
+    return ok(saved.meta.changes === 1);
+  }
+  if (op === 'workflow' && typeof reportId === 'string' && /^[a-f0-9]{32}$/.test(reportId) && typeof payload === 'string') {
+    const statements = [
+      db.prepare('INSERT OR IGNORE INTO bob_handset_workflow_v1 VALUES(?,?,?)').bind(scope,reportId,payload),
+      db.prepare('SELECT payload FROM bob_handset_workflow_v1 WHERE scope=? AND report_id=?').bind(scope,reportId),
+      db.prepare('DELETE FROM bob_handset_workflow_v1 WHERE scope=? AND rowid NOT IN (SELECT rowid FROM bob_handset_workflow_v1 WHERE scope=? ORDER BY rowid DESC LIMIT 32)').bind(scope,scope)
+    ];
+    const results = await db.batch(statements);
+    return ok(results[1].results[0].payload === payload);
+  }
+  if (op === 'status') {
+    const [snap,flows] = await db.batch([
+      db.prepare('SELECT received,payload FROM bob_handset_snapshot_v1 WHERE scope=?').bind(scope),
+      db.prepare('SELECT payload FROM bob_handset_workflow_v1 WHERE scope=? ORDER BY rowid').bind(scope)
+    ]);
+    return ok({snapshot:snap.results[0] ?? null, workflows:flows.results.map(r=>JSON.parse(r.payload))});
+  }
+  if (op === 'erase') {
+    await db.batch([db.prepare('DELETE FROM bob_handset_snapshot_v1 WHERE scope=?').bind(scope),
+      db.prepare('DELETE FROM bob_handset_workflow_v1 WHERE scope=?').bind(scope)]);
+    return ok(true);
+  }
+  return bad();
 }
