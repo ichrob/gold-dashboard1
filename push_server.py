@@ -2137,6 +2137,7 @@ if __name__ == "__main__":
     init_db()
     diagnostic_history.configure(db)
     __import__("simulation_status_window").start_publisher(load_simulation_view)
+    __import__("handset_cloud").start_maintenance(db)
     __import__("weekly_review_sync").start(db)
     __import__("archive_worker").start(db)
     # Optional single short read of the archival attempt receipt (redacted).

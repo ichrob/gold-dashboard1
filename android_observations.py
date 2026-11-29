@@ -1,4 +1,5 @@
 """Private app-screen observations, isolated from quotes, approvals and simulations."""
+import handset_cloud
 import hashlib
 import json
 import re
@@ -203,7 +204,7 @@ def research_summary(conn, list_uploaded_at, isins, now=None):
         list_time = timestamp(list_uploaded_at)
         universe = {v for v in isins if isinstance(v, str) and valid_isin(v)}
         if not universe: return {}
-        rows = conn.execute(_LATEST_RUNS_50_SQL).fetchall()
+        rows = handset_cloud.resolve(conn.execute(_LATEST_RUNS_50_SQL).fetchall())
     except (ValueError, TypeError, AttributeError):
         return {}
     result = {}
@@ -301,7 +302,7 @@ def handle(conn,payload, *, original_list=None):
     if payload.get('action') in ('plan-read','plan-save'):
         return __import__('handset_planning').handle(conn,payload)
     if payload.get('action')=='read':
-        rows=conn.execute(_LATEST_RUNS_20_SQL).fetchall()
+        rows=handset_cloud.resolve(conn.execute(_LATEST_RUNS_20_SQL).fetchall())
         return dict(ok=True,runs=[r[0] for r in rows],verified=False,tradeApproved=False)
     if payload.get('action')!='save': raise ValueError('Unbekannte Aktion')
     run=payload.get('run')
@@ -329,7 +330,7 @@ def handle(conn,payload, *, original_list=None):
     result['importAssessment']=assess(result)
     result['transferHash']=digest
     conn.execute('''INSERT INTO bob_android_read_runs(batch_id,payload) VALUES(%s,%s::jsonb)
-        ON CONFLICT(batch_id) DO NOTHING''',(key,json.dumps(result)))
+        ON CONFLICT(batch_id) DO NOTHING''',(key,json.dumps(handset_cloud.store_run(result))))
     stored=conn.execute('SELECT payload FROM bob_android_read_runs WHERE batch_id=%s',(key,)).fetchone()
     if not stored or stored[0].get('transferHash')!=digest: raise ValueError('Speicherung nicht bestätigt')
     return dict(ok=True,saved=True,batchId=batch,revision=revision,verified=False,tradeApproved=False)
@@ -337,7 +338,7 @@ def handle(conn,payload, *, original_list=None):
 
 def status(conn):
     """Bounded read-only AI/guardian diagnosis; no broker account data or raw text."""
-    rows=conn.execute(_LATEST_RUNS_50_SQL).fetchall()
+    rows=handset_cloud.resolve(conn.execute(_LATEST_RUNS_50_SQL).fetchall())
     from handset_evidence_chain import project
     chain=project([row[0] for row in rows])
     runs=[]
