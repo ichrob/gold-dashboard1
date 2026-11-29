@@ -36,6 +36,29 @@ class RamDetectiveTests(unittest.TestCase):
         self.assertEqual(conn.execute.call_args_list[0].args[0],'SET TRANSACTION READ ONLY')
         self.assertNotIn('query,',r.SQL.lower())
 
+    def test_optional_memory_views_are_independent_and_redacted(self):
+        conn=MagicMock()
+        conn.execute.side_effect=[
+            None,None,None,MagicMock(**{'fetchone.return_value':(False,)}),
+            None,None,None,MagicMock(**{'fetchone.return_value':(True,)}),
+            MagicMock(**{'fetchone.return_value':(1000,900)})]
+        result=r.memory_details(conn)
+        self.assertEqual(result['observerContexts'],{'status':'unavailable'})
+        self.assertEqual(result['sharedAllocations']['allocatedBytes'],1000)
+        self.assertNotIn('private',json.dumps(result))
+        executed=[call.args[0] for call in conn.execute.call_args_list]
+        self.assertNotIn(r.MEMORY_QUERIES[0][2],executed)
+        self.assertIn(r.MEMORY_QUERIES[1][2],executed)
+
+    def test_memory_views_never_claim_resident_memory(self):
+        conn=MagicMock()
+        conn.execute.return_value.fetchone.side_effect=[
+            (True,),(300,200,100),(True,),(500,400)]
+        result=r.memory_details(conn)
+        self.assertEqual(result['observerContexts']['usedBytes'],200)
+        self.assertEqual(result['sharedAllocations']['requestedBytes'],400)
+        self.assertNotIn('rss',json.dumps(result).lower())
+
     def test_expired_run_never_connects(self):
         connect=MagicMock()
         output=MagicMock()
@@ -67,7 +90,8 @@ class LiveProbeTests(unittest.TestCase):
     def test_real_catalogs(self):
         import psycopg
         with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL'],autocommit=True) as conn:
-            result=r.sample(conn)
+            result=r.sample(conn,detail=True)
+            self.assertIn(result['memoryDetails']['observerContexts']['status'], ('observed','unavailable'))
             self.assertEqual(result['status'],'observed')
             self.assertGreaterEqual(result['vacuumWorkers'],0)
             self.assertGreaterEqual(result['counters']['tempBytes'],0)
