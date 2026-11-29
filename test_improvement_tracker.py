@@ -179,3 +179,31 @@ class TrackerDatabaseTests(unittest.TestCase):
                 conn.execute('DROP SCHEMA IF EXISTS '+schema+' CASCADE');conn.commit()
 
 if __name__=='__main__':unittest.main()
+
+class ClosedMarketReviewTests(unittest.TestCase):
+    def test_background_uses_committed_dossier_only_while_both_markets_are_closed(self):
+        now = at(24, 12)
+        for gold, products, background, saved, skip in (
+            (60, 60, True, (now - 1,), True),
+            (60, 60, True, (now - m.CLOSED_REVIEW_INTERVAL_MS,), False),
+            (60, 60, True, (now + 1,), False),
+            (60, 60, True, None, False),
+            (60, 0, True, (now,), False),
+            (0, 60, True, (now,), False),
+            (60, 60, False, (now,), False),
+        ):
+            with self.subTest(gold=gold, products=products, background=background, saved=saved):
+                conn = Mock()
+                conn.execute.return_value.fetchone.return_value = saved
+                with patch('closed_market_policy.closed_seconds', side_effect=[gold, products]), \
+                     patch.object(m, 'report', side_effect=RuntimeError('report invoked')) as report:
+                    if skip:
+                        self.assertIsNone(m.archive_review(conn, now, background=background))
+                        report.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'report invoked'):
+                            m.archive_review(conn, now, background=background)
+                    if background and gold and products:
+                        self.assertEqual(conn.execute.call_args.args[1], (m.VERSION, '2026-10-24'))
+                    else:
+                        conn.execute.assert_not_called()
