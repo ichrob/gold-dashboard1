@@ -31,6 +31,7 @@ import trade_email_import
 import decision_audit
 import decision_evidence
 import improvement_tracker
+import status_views
 import report_admission
 import hashlib
 import ranking_learning
@@ -406,6 +407,13 @@ def json_body(handler):
     return json.loads(handler.rfile.read(length).decode("utf-8"))
 
 def send_json(handler, status, payload):
+    if status==200 and getattr(handler,'command',None)=='POST':
+        route = urlparse(handler.path).path
+        affected = status_views.WRITES.get(route)
+        if getattr(handler,'push_delivery_written',False):
+            affected = ('push-delivery-history',)
+        if affected:
+            status_views.invalidate(*affected)
     from json_response import encoded_response, BUFFER_BYTES
     with encoded_response(payload) as (body, length):
         handler.send_response(status)
@@ -1037,18 +1045,49 @@ class Handler(BaseHTTPRequestHandler):
             import report_window
             now = time.time()
             name = path[1:]
-            if name in report_window.REPORTS and not urlparse(self.path).query and report_window.active(now):
+            query = urlparse(self.path).query
+            cloud = bool(os.environ.get('BOB_SOURCE_D1_TOKEN'))
+            if cloud and (name in status_views.TTL or name=='status-overview'):
                 supplied = self.headers.get('X-Bob-Push-Token','')
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
                     send_json(self,401,{'error':'Unauthorized'})
                     return
-                try:
-                    result = report_window.read_report(name,now)
-                except (OSError,ValueError,KeyError,TypeError):
-                    send_json(self,503,{'error':'Zeitfensterbericht nicht verfügbar','retryable':True})
+                origin = (self.headers.get('X-Bob-Report-Origin')=='1' and
+                          self.client_address[0] in ('127.0.0.1','::1'))
+                def eligible(report_name, report):
+                    return (report_name!='android-diagnostic-status' or
+                            status_views.pairing_matches(db,report))
+                if name=='status-overview':
+                    names = query.split(',')
+                    if not names or len(names)>len(status_views.TTL) or not set(names)<=status_views.TTL.keys():
+                        send_json(self,400,{'error':'Unknown overview report'})
+                        return
+                    # Preserve the dedicated preparation windows and their source-time rules.
+                    import simulation_status_window as sim_view
+                    views = [status_views.describe(n) for n in dict.fromkeys(names)
+                             if not (n in report_window.REPORTS and report_window.active(now))
+                             and not (n=='simulation-status' and sim_view.window_start(now) is not None)]
+                    found = status_views.lookup(views) if views else {}
+                    send_json(self,200,{k:v for k,v in found.items() if eligible(k,v)})
                     return
-                send_json(self,200,result)
-                return
+                if not origin and name in report_window.REPORTS and not query and report_window.active(now):
+                    try:
+                        result = report_window.read_report(name,now)
+                        result['statusSource'].update(maxAgeSeconds=status_views.TTL[name],
+                                                     stale=result['statusSource']['ageSeconds']>status_views.TTL[name])
+                        if not eligible(name,result):
+                            raise ValueError('Changed pairing')
+                    except (OSError,ValueError,KeyError,TypeError):
+                        send_json(self,503,{'error':'Zeitfensterbericht nicht verfügbar','retryable':True})
+                        return
+                    send_json(self,200,result)
+                    return
+                import simulation_status_window as sim_view
+                if not origin and not (name=='simulation-status' and sim_view.window_start(now) is not None):
+                    args = status_views.history_args(name,query)
+                    result = status_views.single(name,args,PORT,PUSH_SERVICE_TOKEN,eligible)
+                    send_json(self,200,result)
+                    return
             if path == "/health":
                 vapid()
                 with db() as conn:
@@ -1381,6 +1420,7 @@ class Handler(BaseHTTPRequestHandler):
                 import report_window
                 import operational_journal
                 event = diagnostic_history.validate(payload)
+                self.push_delivery_written = event.get('stage')=='push-delivery'
                 if operational_journal.store(event):
                     send_json(self,200,{'ok':True})
                     return
@@ -1512,6 +1552,8 @@ class Handler(BaseHTTPRequestHandler):
                             """, (body['value'].get('batchId'),)).fetchone()
                             if checked:
                                 completed_access = phone_access_handoff.completed(conn)
+                    if path=='/android-diagnostics' or body.get('action') in ('list-details','list-receipt'):
+                        status_views.invalidate('android-diagnostic-status','android-read-status')
                     send_json(self,200,result)
                     if completed_access:
                         threading.Thread(target=send_phone_access_completion,

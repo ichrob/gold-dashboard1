@@ -73,7 +73,7 @@ def refresh(name, port):
     at = time.time()
     if not 35 < daily_start(at)-at <= 300:
         return
-    req = Request(f'http://127.0.0.1:{port}/'+name, headers={'X-Bob-Push-Token':os.environ['PUSH_SERVICE_TOKEN']})
+    req = Request(f'http://127.0.0.1:{port}/'+name, headers={'X-Bob-Push-Token':os.environ['PUSH_SERVICE_TOKEN'],'X-Bob-Report-Origin':'1'})
     with build_opener(NoRedirect()).open(req, timeout=25) as response:
         raw = response.read(1950001)
     if len(raw)>1950000:
