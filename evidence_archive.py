@@ -308,7 +308,15 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
                 if restored != {k:item[k] for k in ('bytes','rows','sha256')}:
                     raise ValueError('Restored PostgreSQL values differ from original export')
                 conn.rollback()  # Release all objects and disk for this segment.
+    # Include only tables actually restored, so a missing table in an older
+    # snapshot remains distinguishable from an archived table with zero rows.
+    research_rows = {}
+    for item in manifest['tables']:
+        name = item['name']
+        if name in ('bob_candle_evidence', 'bob_intraday_research_daily'):
+            research_rows[name] = research_rows.get(name, 0) + item['rows']
     return dict(version=VERSION, archiveSha256=expected_sha256, restoreVerified=True,
+                restoredResearchRows=research_rows,
                 verifiedAt=datetime.now(timezone.utc).isoformat(), tables=len({t['name'] for t in manifest['tables']}), segments=len(manifest['tables']),
                 restoreIsolation='session-temporary-tables' if temporary_session else 'separate-database',
                 rows=sum(t['rows'] for t in manifest['tables']),
