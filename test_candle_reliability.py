@@ -532,6 +532,34 @@ class ReliabilityTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class DatabaseTests(unittest.TestCase):
+    def test_migration_and_retries_preserve_observations_without_row_rewrites(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            schema = 'source_rows_' + str(time.time_ns())
+            conn.execute('CREATE SCHEMA '+schema)
+            conn.execute('SET search_path TO '+schema)
+            c.init(conn)
+            now = time.time()
+            packet = {'key':'statistics', 'ownerStartedAt':now-100, 'statistics':{
+                key:{'checkedAt':now-30, 'state':'current'} for key in ('analysis/1m','biquote/1m')}}
+            with patch.dict(os.environ, BOB_SOURCE_ROWS_ENABLE='0'):
+                legacy = c.handle(conn,'write',packet)['statistics']
+            with patch.dict(os.environ, BOB_SOURCE_ROWS_ENABLE='1'):
+                self.assertEqual(c.handle(conn,'write',packet)['statistics'], legacy)
+            def versions():
+                return dict(conn.execute('SELECT source,ctid::text FROM bob_source_state'))
+            original = versions()
+            self.assertEqual(c.handle(conn,'write',packet)['acceptedObservations'],0)
+            self.assertEqual(versions(),original)
+            del packet['statistics']['biquote/1m']
+            packet['statistics']['analysis/1m']['checkedAt'] = now
+            fresh = c.handle(conn,'write',packet)
+            self.assertEqual(fresh['acceptedObservations'],1)
+            self.assertEqual(fresh['statistics'],c.handle(conn,'read',{'key':'statistics'})['statistics'])
+            self.assertEqual(versions()['biquote/1m'],original['biquote/1m'])
+            self.assertNotEqual(versions()['analysis/1m'],original['analysis/1m'])
+            conn.rollback()
+
     def test_short_4h_checkpoint_restores_only_unambiguous_originals(self):
         import psycopg
         schema = 'candle_prefix_' + str(time.time_ns())

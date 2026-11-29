@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import source_availability
+import source_reliability_store
 from urllib.request import Request, build_opener
 from bob_auth import NoRedirect
 
@@ -144,6 +145,7 @@ def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_source_reliability (
         id INTEGER PRIMARY KEY CHECK (id=1), owner_started DOUBLE PRECISION NOT NULL DEFAULT 0, payload JSONB NOT NULL,
         saved_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
+    source_reliability_store.init(conn)
 
 
 def _read_ema_prefix(conn, key, rows, *, research=False):
@@ -194,8 +196,7 @@ def handle(conn,action,payload):
             return recover_original_hours(conn, key, payload.get('missingClocks'),
                                           now_ms=int(time.time()*1000))
         if key=='statistics':
-            row=conn.execute('SELECT payload FROM bob_source_reliability WHERE id=1').fetchone()
-            return {'statistics':row[0] if row else {}}
+            return {'statistics':source_reliability_store.read(conn)}
         if key not in KEYS:raise ValueError('Invalid checkpoint key')
         row=conn.execute('SELECT payload FROM bob_candle_checkpoints WHERE key=%s',(key,)).fetchone()
         research = payload.get('purpose') == 'hourly-research'
@@ -211,7 +212,11 @@ def handle(conn,action,payload):
         if type(owner) not in (int,float) or not math.isfinite(owner) or not 0<owner<=time.time()+5:
             raise ValueError('Invalid monitor identity')
         conn.execute("INSERT INTO bob_source_reliability(id,payload) VALUES(1,'{}'::jsonb) ON CONFLICT DO NOTHING")
-        saved,old_owner=conn.execute('SELECT payload,owner_started FROM bob_source_reliability WHERE id=1 FOR UPDATE').fetchone()
+        old_owner, split = conn.execute('SELECT owner_started,split FROM bob_source_reliability WHERE id=1 FOR UPDATE').fetchone()
+        saved = source_reliability_store.read(conn)
+        original = saved.copy()
+        changes = {}
+        accepted = 0
         if owner<old_owner:return {'ok':True,'statistics':saved}
         allowed=KEYS|{'analysis/'+tf for tf in FRAMES}|{'spot/Gold-API'}
         prior = payload.get('previousObservation')
@@ -224,11 +229,25 @@ def handle(conn,action,payload):
                 state=row.get('state');at=row.get('checkedAt')
                 if state not in ('current','stale','unavailable','incomplete','paused','unknown') or type(at) not in (int,float) or not math.isfinite(at) or not 0<=time.time()-at<=180:
                     raise ValueError('Invalid observation')
-                if at>=saved.get(key,{}).get('checkedAt',0):
+                if at>saved.get(key,{}).get('checkedAt',0):
                     saved[key]=transition(saved.get(key),state,at,row.get('sourceAt'))
-        conn.execute('UPDATE bob_source_reliability SET payload=%s::jsonb,owner_started=%s,saved_at=now() WHERE id=1',
-                     (json.dumps(saved,allow_nan=False),owner))
-        return {'ok':True,'statistics':saved,'acceptsObservationPair':True}
+                    changes[key] = saved[key]
+                    accepted += 1
+        # Enable only after the pool of pre-migration writers has drained.
+        # The stored flag makes the selected format persistent across restarts.
+        if not split and os.environ.get('BOB_SOURCE_ROWS_ENABLE') == '1':
+            source_reliability_store.write_changes(conn, {}, saved)
+            conn.execute('UPDATE bob_source_reliability SET split=true,owner_started=%s,saved_at=now() WHERE id=1', (owner,))
+            split = True
+        elif split:
+            source_reliability_store.write_changes(conn, original, changes)
+            if owner != old_owner:
+                conn.execute('UPDATE bob_source_reliability SET owner_started=%s WHERE id=1', (owner,))
+        elif changes or owner != old_owner:
+            conn.execute('UPDATE bob_source_reliability SET payload=%s::jsonb,owner_started=%s,saved_at=now() WHERE id=1',
+                         (json.dumps(saved,allow_nan=False),owner))
+        return {'ok':True,'statistics':saved,'acceptsObservationPair':True,
+                'sourceLayout':'per-source' if split else 'legacy', 'acceptedObservations':accepted}
     else:
         rows=validated(key,payload.get('rows'))
         if not rows:raise ValueError('Empty checkpoint')
@@ -499,6 +518,10 @@ def cycle(server, now=None, paused=False):
     except (OSError, ValueError, TypeError) as exc:
         _safe_failure('statistics', 'statistics', len(stats), request_started, exc)
         raise
+    layout = result.get('sourceLayout')
+    accepted = result.get('acceptedObservations')
+    if layout in ('per-source', 'legacy') and type(accepted) is int:
+        print(f'BOB_SOURCE_ROWS committed layout={layout} observations={accepted}', flush=True)
     _BATCH_SUPPORTED = result.get('acceptsObservationPair') is True
     _PENDING_STATS = None
     _LAST_STATS_ACK = (now, states)

@@ -56,6 +56,13 @@ def project(data):
                 'table': row['table'], 'toast': row['toast'],
                 **{k: number(row.get(k)) for k in (
                     'lastAutovacuumAt','vacuumCount','chunksInserted','chunksDeleted')}})
+    out['sourceWriteCounters'] = [
+        {'table': row['table'], 'chunksInserted': number(row.get('chunksInserted')),
+         'chunksDeleted': number(row.get('chunksDeleted'))}
+        for row in (data.get('sourceWriteCounters') or [])[:3]
+        if isinstance(row, dict) and row.get('table') in
+           ('bob_source_reliability', 'bob_source_state', 'bob_source_hour_history')
+    ] if isinstance(data.get('sourceWriteCounters'), list) else []
     activity = data.get('activity') if type(data.get('activity')) is dict else {}
     out['activity'] = {key: number(activity.get(key)) for key in
                        ACTIVITY_METRICS}
@@ -173,6 +180,17 @@ def report(conn):
                         for name,toast,at,count,inserted,deleted in maintenance]
             except Exception:
                 pass  # Optional catalog visibility must not invalidate the base report.
+            try:
+                with conn.transaction():
+                    rows = conn.execute("""SELECT p.relname,t.n_tup_ins,t.n_tup_del
+                        FROM pg_class p JOIN pg_stat_all_tables t ON p.reltoastrelid=t.relid
+                        WHERE p.relnamespace=current_schema()::regnamespace AND p.relname IN
+                        ('bob_source_reliability','bob_source_state','bob_source_hour_history')""").fetchall()
+                    result['sourceWriteCounters'] = [
+                        dict(table=name,chunksInserted=ins,chunksDeleted=deleted)
+                        for name,ins,deleted in rows]
+            except Exception:
+                pass
             conn.execute("SELECT set_config('statement_timeout',%s,true)", (previous,))
     except Exception:
         # Savepoint rollback restores the caller's timeout and transaction.

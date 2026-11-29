@@ -264,6 +264,12 @@ def read_diagnostics_for_mcp(focus=None):
     report['summary'] = bob_diagnostics.summary(report['areas'])
     return report
 
+# Stable callbacks identify identical authorized, in-flight reads.
+_FOCUSED_DIAGNOSTIC_READERS = {
+    name: (lambda focus=name: read_diagnostics_for_mcp(focus))
+    for name in _DIAGNOSTIC_READ_INPUTS
+}
+
 FIB_MONITOR_HEALTH = {"configured": bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN), "status": "starting", "lastCheckedAt": None, "lastSuccessAt": None}
 
 PROCESS_STARTED_AT = time.time()
@@ -2468,8 +2474,7 @@ class Handler(BaseHTTPRequestHandler):
                     remote_push=True, push_reader=remote_push_rpc if diagnostics_allowed else None,
                     push_sender=remote_push_rpc if push_test_allowed else None,
                     research_reader=read_research_diagnostics_for_mcp if diagnostics_allowed else None,
-                    focused_readers={name: (lambda focus=name: read_diagnostics_for_mcp(focus))
-                                     for name in _DIAGNOSTIC_READ_INPUTS} if diagnostics_allowed else None,
+                    focused_readers=_FOCUSED_DIAGNOSTIC_READERS if diagnostics_allowed else None,
                     storage_reader=read_storage_diagnostics_for_mcp if diagnostics_allowed else None,
                     trade_reader=read_trade_diagnostics_for_mcp if diagnostics_allowed else None,
                     signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args)) if diagnostics_allowed else None,
