@@ -37,7 +37,10 @@ class QueryBoundTests(unittest.TestCase):
         sql,args=conn.execute.call_args_list[0].args
         self.assertIn('WITH candidates AS MATERIALIZED',sql)
         self.assertLess(sql.index('LIMIT 128'),sql.index('LEFT JOIN bob_decision_audit'))
-        self.assertTrue(sql.rstrip().endswith('LIMIT 24'))
+        self.assertIn('picked AS MATERIALIZED',sql)
+        self.assertLess(sql.index('LIMIT 24'),sql.index('jsonb_build_object'))
+        self.assertLess(sql.index('LIMIT 24'),sql.index('FROM picked p'))
+        self.assertIn("c.ref->>'horizon'='60' AND priority.id=",sql)
         self.assertEqual(args,(1699996400000,1699992800000))
 
     def test_archived_decision_is_marked_unavailable_and_rotates(self):
