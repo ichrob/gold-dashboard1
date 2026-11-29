@@ -1379,8 +1379,12 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self,401,{'error':'Unauthorized'});return
                 payload=json_body(self)
                 import report_window
+                import operational_journal
+                event = diagnostic_history.validate(payload)
+                if operational_journal.store(event):
+                    send_json(self,200,{'ok':True})
+                    return
                 if report_window.active(time.time()):
-                    event = diagnostic_history.validate(payload)
                     report_window.request('journal','POST',event)
                     send_json(self,200,{'ok':True})
                     return

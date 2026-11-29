@@ -13,6 +13,8 @@ import bob_diagnostics as diag
 
 STAGES = ('input','analysis','analysis-failed','push','push-delivery','paper-input','health','transport')
 _QUEUE = deque(maxlen=256)
+_OPERATIONS_QUEUE = deque(maxlen=256)
+_OPERATIONS_RUNNING = False
 _LOCK = threading.Lock()
 _PRUNE_LOCK = threading.Lock()
 _RUNNING = False
@@ -316,29 +318,45 @@ def prune(conn, archive_cutoff=None):
 
 def emit(stage,trace_id,payload,decision_id=None,event_id=None):
     """Failure-isolated enqueue; no database/network work in caller."""
-    global _RUNNING
+    global _RUNNING, _OPERATIONS_RUNNING
+    import operational_journal
+    operational = stage in operational_journal.STAGES
+    queue = _OPERATIONS_QUEUE if operational else _QUEUE
     try:
         event=validate({'id':event_id or uuid.uuid4().hex,'traceId':trace_id,'decisionId':decision_id,
             'stage':stage,'at':time.time(),'build':os.environ.get('RENDER_GIT_COMMIT'),'payload':payload})
         with _LOCK:
-            if len(_QUEUE)==_QUEUE.maxlen:_STATS['dropped']+=1
-            _QUEUE.append(event)
-            if not _RUNNING and (_DATABASE or os.environ.get('PUSH_SERVICE_TOKEN')):
-                _RUNNING=True
-                threading.Thread(target=_sender,daemon=True,name='bob-diagnostic-history').start()
+            if len(queue)==queue.maxlen:_STATS['dropped']+=1
+            queue.append(event)
+            running = _OPERATIONS_RUNNING if operational else _RUNNING
+            if not running and (_DATABASE or os.environ.get('PUSH_SERVICE_TOKEN')):
+                if operational:
+                    _OPERATIONS_RUNNING = True
+                else:
+                    _RUNNING = True
+                threading.Thread(target=_sender,args=(operational,),daemon=True,name='bob-diagnostic-history').start()
     except Exception:
         with _LOCK:_STATS['failures']+=1
 
 
-def _sender():
-    global _RUNNING
+def _sender(operational=False):
+    global _RUNNING, _OPERATIONS_RUNNING
+    queue = _OPERATIONS_QUEUE if operational else _QUEUE
     while True:
         with _LOCK:
-            if not _QUEUE:_RUNNING=False;return
-            event=_QUEUE[0]
+            if not queue:
+                if operational:
+                    _OPERATIONS_RUNNING = False
+                else:
+                    _RUNNING = False
+                return
+            event=queue[0]
         try:
             import report_window
-            if _DATABASE and report_window.active(time.time()):
+            import operational_journal
+            if _DATABASE and operational_journal.store(event):
+                pass
+            elif _DATABASE and report_window.active(time.time()):
                 report_window.request('journal','POST',event)
             elif _DATABASE:
                 with _DATABASE() as conn:
@@ -354,7 +372,7 @@ def _sender():
                 with build_opener(NoRedirect()).open(req,timeout=5) as response:
                     if json.loads(response.read(1024)).get('ok') is not True:raise ValueError('No acknowledgement')
             with _LOCK:
-                if _QUEUE and _QUEUE[0]['id']==event['id']:_QUEUE.popleft()
+                if queue and queue[0]['id']==event['id']:queue.popleft()
                 _STATS['stored']+=1;_STATS['lastStoredAt']=time.time()
         except Exception:
             with _LOCK:_STATS['failures']+=1
@@ -362,7 +380,7 @@ def _sender():
 
 
 def status():
-    with _LOCK:return {**_STATS,'queued':len(_QUEUE),'running':_RUNNING,'scope':'process-local-delivery-counters'}
+    with _LOCK:return {**_STATS,'queued':len(_QUEUE)+len(_OPERATIONS_QUEUE),'running':_RUNNING or _OPERATIONS_RUNNING,'scope':'process-local-delivery-counters'}
 
 
 def _recent_original_success(value, now=None, freshness_seconds=650):
@@ -467,13 +485,13 @@ def _report(conn):
     # provider-accepted push is not handset-delivered, and a paper worker's
     # captured input is not a real product fill. Bounded 20 rows per stage,
     # explicitly within seven days even when best-effort pruning is delayed.
-    rows=conn.execute("""SELECT h.id,h.trace_id,h.decision_id,h.stage,h.observed_at,h.build,h.payload
+    rows=conn.execute("""SELECT h.id,h.trace_id,h.decision_id,h.stage,h.observed_at,h.build,h.payload,extract(epoch FROM h.recorded_at)::double precision
         FROM (VALUES ('input'),('analysis'),('analysis-failed'),('push'),
                      ('push-delivery'),('paper-input'),('health'),('transport')) stages(stage)
         CROSS JOIN LATERAL (SELECT * FROM bob_diagnostic_history WHERE stage=stages.stage
             AND recorded_at >= now()-interval '7 days'
             ORDER BY recorded_at DESC LIMIT 20) h ORDER BY h.recorded_at DESC""").fetchall()
-    events=[dict(id=r[0],traceId=r[1],decisionId=r[2],stage=r[3],observedAt=r[4],build=r[5],payload=diag.project(__import__('cold_analysis').resolve(conn,r[6],(r[0],r[3],r[4],r[5])),SCHEMAS[r[3]])) for r in rows]
+    events=[dict(id=r[0],traceId=r[1],decisionId=r[2],stage=r[3],observedAt=r[4],build=r[5],_received=r[7],payload=diag.project(__import__('cold_analysis').resolve(conn,r[6],(r[0],r[3],r[4],r[5])),SCHEMAS[r[3]])) for r in rows]
     repairs=conn.execute('''SELECT e.code,e.kind,e.event_at,
         count(*) FILTER (WHERE h.payload->>'evidenceVersion'='2' AND h.payload->'goodCodes' ? e.code),
         count(*) FILTER (WHERE h.payload->'badCodes' ? e.code),
@@ -486,6 +504,11 @@ def _report(conn):
         LEFT JOIN bob_diagnostic_history h ON h.stage='health' AND h.observed_at>extract(epoch FROM e.event_at)
           AND (h.payload->'goodCodes' ? e.code OR h.payload->'badCodes' ? e.code)
         GROUP BY e.code,e.kind,e.event_at ORDER BY e.event_at DESC''').fetchall()
+    import operational_journal
+    if operational_journal.enabled():
+        events, repairs = operational_journal.merge(events, repairs)
+    for event in events:
+        event.pop("_received", None)
     followups=[]
     for code,kind,at,good,bad,last,first,recorded_recurrences in repairs:
         state=('recurred' if bad or recorded_recurrences else 'observed-stable' if good>=2 and last-first>=300 and time.time()-last<=120
@@ -502,7 +525,7 @@ def _report(conn):
     sample_counts = {stage: sum(item['stage'] == stage for item in events)
                      for stage in STAGES}
     stage_coverage = {
-        'status': 'observed' if rows else 'warming',
+        'status': 'observed' if events else 'warming',
         'readOnly': True, 'realOrders': False,
         'totalSampled': len(events), 'limitPerStage': 20,
         'counts': sample_counts,
@@ -512,7 +535,7 @@ def _report(conn):
         'note': 'Missing captures, older events and asynchronous drops are not '
                 'proof that no push was sent or that no simulation ran.',
     }
-    return {'status':'observed' if rows else 'warming','retentionDays':7,'maxEvents':60000,
+    return {'status':'observed' if events else 'warming','retentionDays':7,'maxEvents':60000,
             'events':events,'reportLimitPerStage':20,'repairFollowups':followups,'delivery':status(),
             'stateComparison':comparison['stateComparison'],
             'deploymentComparison':comparison['deploymentComparison'],
