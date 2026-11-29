@@ -2472,6 +2472,40 @@ def risk_study_brief(independent):
     out['arms'] = arms(risk, ('control3','extended5','researchOnly'),
         ('closed','wins','losses','unknown','knownNetAcrossIsolatedEpochsEur',
          'uniqueDailyCapBlocked'))
+    # The loss study already records these aggregate observations. Preserve
+    # them through the response cap instead of requiring the full ledger.
+    # No additional data collection; absent evidence is not a zero outcome.
+    loss_keys = ('startedAt','lastClosedAt','closed','totalStudyClosures',
+                 'wins','losses','flat','netEur','assumedCostsEur',
+                 'costTurnedGrossGainIntoLoss','observedStopRiskExceeded',
+                 'lossAfterFavorableMove','excursionCoveredClosures')
+    for arm in out['arms']:
+        matches = [row for row in risk['arms']
+                   if isinstance(row,dict) and row.get('arm') == arm['arm']]
+        if len(matches) != 1 or 'lossLearning' not in matches[0]:
+            continue
+        loss = matches[0]['lossLearning']
+        if not isinstance(loss,dict) or loss.get('status') not in (
+                'descriptive-only','awaiting-instrumented-closures'):
+            arm['lossLearning'] = {'status':'unavailable'}
+            continue
+        projected = dict(status=loss['status'], causalConclusion=False,
+                         automaticPolicyChanges=False,
+                         **numbers(loss,loss_keys))
+        for key in ('coverageComplete','observedPricesOnly'):
+            if type(loss.get(key)) is bool:
+                projected[key] = loss[key]
+        for field, names in (
+                ('byExit', ('stop-observed','target-observed',
+                            'session-end-observed','time-limit-observed',
+                            'no-progress-observed','other')),
+                ('byDirection', ('LONG','SHORT','other'))):
+            source = loss.get(field)
+            if isinstance(source,dict):
+                projected[field] = {
+                    name: numbers(source[name],('closed','losses','netEur'))
+                    for name in names if isinstance(source.get(name),dict)}
+        arm['lossLearning'] = projected
     for name, keys in (
         ('positionSizing', ('pairedClosed','unknown','startedAt')),
         ('dailyEvidence', ()),
