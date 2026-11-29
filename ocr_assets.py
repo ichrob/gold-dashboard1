@@ -9,7 +9,7 @@ import shutil
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 PREFIX = "/ocr-assets/v5/"
 ASSETS = json.loads(Path(__file__).with_name("ocr_assets.json").read_text())
@@ -18,13 +18,32 @@ EDGE = "https://bob-ocr-assets.robsimon.workers.dev/v1"
 CHUNK = 64 * 1024
 
 
+# Build complete outbound destinations exclusively from the bundled manifest.
+# The incoming route may select an entry, but never contributes URL text.
+def _fixed_targets(assets):
+    return {name: (source, expected, f"{EDGE}/{expected}/{name}")
+            for name, (source, expected) in assets.items()}
+
+
+TARGETS = _fixed_targets(ASSETS)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Redirects are not part of the pinned manifest; treat them as fetch failures.
+urlopen = build_opener(_NoRedirect()).open
+
+
 @contextmanager
 def verified_file(name):
-    source, expected = ASSETS[name]
+    source, expected, edge_url = TARGETS[name]
     # Stage before serving so the browser can never execute a partial or
     # unverified engine. TemporaryFile stores bytes outside the Python heap.
     with tempfile.TemporaryFile() as file:
-        for url in (f"{EDGE}/{expected}/{name}", source):
+        for url in (edge_url, source):
             digest = hashlib.sha256()
             size = 0
             try:
@@ -49,7 +68,7 @@ def verified_file(name):
 
 def serve(handler, path):
     name = path[len(PREFIX):]
-    if name not in ASSETS:
+    if name not in TARGETS:
         handler.send_error(404)
         return
     try:
