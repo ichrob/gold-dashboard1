@@ -19,6 +19,21 @@
   const refresh=el('button','Stand aktualisieren');refresh.type='button';refresh.onclick=load;
   const download=el('button','Nachweise als Datei speichern');download.type='button';download.onclick=()=>{if(!last)return;const blob=new Blob([JSON.stringify(last,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='Bob-Besser-werden-'+new Date(last.generatedAt).toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   const tools=el('details');tools.append(el('summary','Details · Erfassung und Bericht'),explanation,status,refresh,download);intro.append(tools);root.append(intro);
+  const history=el('details');history.className='card';
+  history.append(el('summary','Historische Abdeckung · 30-Sekunden-Beobachtungen'));
+  const days=el('div');history.append(days);root.append(history);
+  history.ontoggle=async()=>{
+   if(!history.open||history.dataset.loading)return;
+   history.dataset.loading='1';days.textContent='Tagesstände werden geladen …';
+   try{
+    const response=await fetch('/api/research/coverage-daily',{cache:'no-store'});
+    if(!response.ok)throw new Error();
+    const data=await response.json();
+    days.replaceChildren(...data.days.map(row=>el('p',row.day+' · '+row.valid+' gültig · '+row.observed+' erfasst · '+row.expected+' geplant · Stand '+new Date(row.reported_at).toLocaleString('de-CH',{timeZone:'Europe/Zurich'}))));
+    if(!data.days.length)days.textContent='Noch keine gespeicherten Tagesstände.';
+   }catch{days.textContent='Historische Tagesstände momentan nicht erreichbar.';}
+   finally{delete history.dataset.loading;}
+  };
   const operating=el('section');operating.className='card';operating.dataset.operating='';root.append(operating);renderOperating();
   const quality=el('section');quality.className='card';quality.dataset.quality='';quality.style.overflowWrap='anywhere';root.append(quality);renderQuality();
   for(let i=0;i<4;i++){
