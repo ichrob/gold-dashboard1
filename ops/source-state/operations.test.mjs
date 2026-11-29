@@ -38,3 +38,35 @@ test('original times, immutable retries, repair evidence, verified archive', asy
   assert.equal(sql.prepare('SELECT count(*) n FROM bob_operations_v1').get().n,1);
   sql.close();
 });
+
+test('repair summaries, episode ordering, signed-receipt lookup and paged delivery history',async()=>{
+  const sql=new DatabaseSync(':memory:');
+  for(const f of ['operations-schema.sql','ledger-schema.sql'])
+    sql.exec(readFileSync(new URL('./'+f,import.meta.url),'utf8'));
+  const session={prepare(q) {
+    const make=(args)=>({all:()=>({results:sql.prepare(q).all(...args)}),
+      run:()=>({meta:{changes:sql.prepare(q).run(...args).changes}})});
+    return {...make([]),bind:(...args)=>make(args)};
+  },batch:stmts=>stmts.map(s=>{const rows=s.all();return {...rows,meta:{changes:sql.prepare('SELECT changes() n').get().n}}})};
+  const env={DB:{withSession:()=>session},WRITE_TOKEN:'test'};
+  async function call(op,data={},path='ledger') {
+    const body=JSON.stringify({op,...data});
+    const response=await worker.fetch(new Request('https://example.invalid/v1/'+path,{method:'POST',
+      headers:{Authorization:'Bearer test','Content-Length':String(Buffer.byteLength(body))},body}),env);
+    assert.equal(response.status,200);
+    return response.json();
+  }
+  const now=Date.now()/1000, a='a'.repeat(32), b='b'.repeat(32), c='c'.repeat(32);
+  const repair=(id,kind,at)=>({type:'repair',id,kind,code:'worker-check',at,received:at});
+  await call('seed',{rows:[repair(a,'detected',now-300),repair(b,'repair-verified',now-180)]});
+  const stats=await call('episodes',{now}); assert.equal(stats.verified,1);assert.equal(stats.meanRepairSeconds,120);
+  assert.equal((await call('repair-summary')).last[0].kind,'repair-verified');
+  assert.equal((await call('recoveries'))[0].recurrences,0);
+  const event=(id,traceId,payload)=>({id,traceId,at:now-15,stage:'push-delivery',payload});
+  const original=event(a,b,{receiptId:c,outcome:'provider-accepted'});
+  const receipt=event(b,c,{receiptId:c,receiptState:'clicked',outcome:'browser-receipt'});
+  await call('seed',{rows:[original,receipt].map(e=>({id:e.id,type:'delivery',received:e.at,at:e.at,event:e}))});
+  const page=await call('delivery-page',{start:now-30,end:now,offset:0});
+  assert.deepEqual(page.map(r=>r.id),[a]);assert.equal((await call('receipt-keys',{ids:[b]}))[0].state,'clicked');
+  assert.deepEqual(await call('test-receipts',{trace:b}),['clicked']);
+});

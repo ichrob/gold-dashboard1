@@ -1884,7 +1884,7 @@ def stored_details(conn, trades_only=False):
             shape('video','updatedAt','frameAttempt','summaryAttempt','frameStatus','summaryError','summaryFailures',
                 frames=[shape('at','requestedAt','isCover','userProvided','width','height')],
                 summary=shape('kind','model','partial',visualNotes=[shape('at','kind','reason')]))),
-        'repairs':lambda:rows("SELECT jsonb_build_object('at',event_at,'recordedAt',recorded_at,'kind',kind,'code',code) FROM bob_self_heal_events ORDER BY recorded_at DESC LIMIT 20",
+        'repairs':lambda:__import__('operations_ledger').details() if __import__('operational_journal').enabled() else rows("SELECT jsonb_build_object('at',event_at,'recordedAt',recorded_at,'kind',kind,'code',code) FROM bob_self_heal_events ORDER BY recorded_at DESC LIMIT 20",
             shape('at','recordedAt','kind','code')),
     })
 

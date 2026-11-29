@@ -1037,7 +1037,7 @@ class Handler(BaseHTTPRequestHandler):
             import report_window
             now = time.time()
             name = path[1:]
-            if name in report_window.REPORTS and not urlparse(self.path).query and report_window.active(now):
+            if name != 'push-delivery-history' and name in report_window.REPORTS and not urlparse(self.path).query and report_window.active(now):
                 supplied = self.headers.get('X-Bob-Push-Token','')
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
                     send_json(self,401,{'error':'Unauthorized'})
@@ -1111,7 +1111,10 @@ class Handler(BaseHTTPRequestHandler):
                 def delivery_history_report(conn):
                     conn.execute("SET TRANSACTION READ ONLY")
                     return push_delivery_history.report(conn, args)
-                result = read_db_report(key, delivery_history_report)
+                if __import__('operational_journal').enabled():
+                    result = report_admission.read(key, lambda: push_delivery_history.report(None, args))
+                else:
+                    result = read_db_report(key, delivery_history_report)
                 send_json(self, 200, result)
                 return
             if path == "/risk-paper":
@@ -1362,9 +1365,10 @@ class Handler(BaseHTTPRequestHandler):
                 # Existing unique event id makes network retries idempotent.
                 # Database failures return 503 so the service worker can retry.
                 try:
-                    with db() as conn:
-                        conn.execute("SET LOCAL statement_timeout='1500ms'")
-                        diagnostic_history.write(conn, event)
+                    if not __import__('operational_journal').store(diagnostic_history.validate(event)):
+                        with db() as conn:
+                            conn.execute("SET LOCAL statement_timeout='1500ms'")
+                            diagnostic_history.write(conn, event)
                 except Exception as exc:
                     # Never turn a failed commit into a receipt. 503 tells the
                     # service worker to keep its signed claim for later retry.
@@ -1398,6 +1402,11 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {"error": "Unauthorized"})
                     return
                 payload = json_body(self)
+                if __import__('operational_journal').enabled():
+                    import operations_ledger
+                    result = operations_ledger.write_repair(payload) if path.endswith('/write') else operations_ledger.summary()
+                    send_json(self,200,result)
+                    return
                 with db() as conn:
                     result = bob_repair_store.handle(conn, path.rsplit("/", 1)[-1], payload)
                     conn.commit()
