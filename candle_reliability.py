@@ -184,6 +184,31 @@ def _read_ema_prefix(conn, key, rows, *, research=False):
     return original + rows
 
 
+def statistics_input(payload):
+    data=payload.get('statistics')
+    if not isinstance(data,dict) or len(json.dumps(data))>300000:raise ValueError('Invalid statistics')
+    owner=payload.get('ownerStartedAt')
+    if type(owner) not in (int,float) or not math.isfinite(owner) or not 0<owner<=time.time()+5:
+        raise ValueError('Invalid monitor identity')
+    return owner, data
+
+
+def apply_statistics(saved, payload, data):
+    allowed=KEYS|{'analysis/'+tf for tf in FRAMES}|{'spot/Gold-API'}
+    prior = payload.get('previousObservation')
+    observations = [data] if prior is None else [prior, data]
+    for observation in observations:
+        if not isinstance(observation, dict) or len(observation) > len(allowed):
+            raise ValueError('Invalid observation batch')
+        for key,row in observation.items():
+            if key not in allowed or not isinstance(row,dict):raise ValueError('Invalid monitor key')
+            state=row.get('state');at=row.get('checkedAt')
+            if state not in ('current','stale','unavailable','incomplete','paused','unknown') or type(at) not in (int,float) or not math.isfinite(at) or not 0<=time.time()-at<=180:
+                raise ValueError('Invalid observation')
+            if at>=saved.get(key,{}).get('checkedAt',0):
+                saved[key]=transition(saved.get(key),state,at,row.get('sourceAt'))
+
+
 def handle(conn,action,payload):
     if action=='read':
         key=payload.get('key')
@@ -205,27 +230,11 @@ def handle(conn,action,payload):
     if action!='write':raise ValueError('Invalid checkpoint action')
     key=payload.get('key')
     if key=='statistics':
-        data=payload.get('statistics')
-        if not isinstance(data,dict) or len(json.dumps(data))>300000:raise ValueError('Invalid statistics')
-        owner=payload.get('ownerStartedAt')
-        if type(owner) not in (int,float) or not math.isfinite(owner) or not 0<owner<=time.time()+5:
-            raise ValueError('Invalid monitor identity')
+        owner,data=statistics_input(payload)
         conn.execute("INSERT INTO bob_source_reliability(id,payload) VALUES(1,'{}'::jsonb) ON CONFLICT DO NOTHING")
         saved,old_owner=conn.execute('SELECT payload,owner_started FROM bob_source_reliability WHERE id=1 FOR UPDATE').fetchone()
         if owner<old_owner:return {'ok':True,'statistics':saved}
-        allowed=KEYS|{'analysis/'+tf for tf in FRAMES}|{'spot/Gold-API'}
-        prior = payload.get('previousObservation')
-        observations = [data] if prior is None else [prior, data]
-        for observation in observations:
-            if not isinstance(observation, dict) or len(observation) > len(allowed):
-                raise ValueError('Invalid observation batch')
-            for key,row in observation.items():
-                if key not in allowed or not isinstance(row,dict):raise ValueError('Invalid monitor key')
-                state=row.get('state');at=row.get('checkedAt')
-                if state not in ('current','stale','unavailable','incomplete','paused','unknown') or type(at) not in (int,float) or not math.isfinite(at) or not 0<=time.time()-at<=180:
-                    raise ValueError('Invalid observation')
-                if at>=saved.get(key,{}).get('checkedAt',0):
-                    saved[key]=transition(saved.get(key),state,at,row.get('sourceAt'))
+        apply_statistics(saved, payload, data)
         conn.execute('UPDATE bob_source_reliability SET payload=%s::jsonb,owner_started=%s,saved_at=now() WHERE id=1',
                      (json.dumps(saved,allow_nan=False),owner))
         return {'ok':True,'statistics':saved,'acceptsObservationPair':True}
@@ -559,7 +568,7 @@ def hourly_count_snapshot(now=None):
 
 def snapshot():
     with _LOCK:
-        if _STORAGE.get('lastSavedAt') and time.time()-_STORAGE['lastSavedAt']>120:
+        if _STORAGE.get('state') != 'weekend-paused' and _STORAGE.get('lastSavedAt') and time.time()-_STORAGE['lastSavedAt']>120:
             _STORAGE['state']='stale'
         resources=copy.deepcopy(_STATS)
         for row in resources.values():
@@ -649,6 +658,12 @@ def _loop():
     restored=False
     while True:
         try:
+            weekend_left = background_push.gold_weekend_seconds_remaining()
+            if weekend_left > 0:
+                with _LOCK:
+                    _STORAGE['state'] = 'weekend-paused'
+                time.sleep(weekend_left)
+                continue
             if not restored:
                 restore(server)
                 restored=True
