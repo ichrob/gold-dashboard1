@@ -693,7 +693,7 @@ def run_test_repair_once(database):
 
 def run_improvement_review_once(database):
     with database() as conn:
-        status=improvement_tracker.archive_review(conn)
+        status=improvement_tracker.archive_review(conn,background=True)
         conn.commit()
     if status:
         print('BOB_IMPROVEMENT_STATUS '+json.dumps(status,allow_nan=False),flush=True)
