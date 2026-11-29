@@ -20,6 +20,31 @@ def _result(status):
     return {"status": status, "syntheticOnly": True, "persisted": False}
 
 
+# Deterministic 10-hour, one-minute synthetic research workload. No market
+# originals or account data. Small fixed shape; no caller-supplied SQL.
+ANALYTICS_ROWS = 600
+ANALYTICS_BUDGET = 256 * 1024
+ANALYTICS_SQL = """WITH points AS (
+    SELECT n, 400000 + ((n * 37) % 211) - ((n * 13) % 89) AS price
+    FROM generate_series(1, 600) AS s(n)
+), windows AS (
+    SELECT n, price,
+      sum(price) OVER (ORDER BY n ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) AS s5,
+      sum(price) OVER (ORDER BY n ROWS BETWEEN 14 PRECEDING AND CURRENT ROW) AS s15,
+      sum(price) OVER (ORDER BY n ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS s60
+    FROM points
+)
+SELECT count(*), sum(price), sum(s5), sum(s15), sum(s60) FROM windows"""
+
+
+def analytics_reference():
+    prices = [400000 + (n*37)%211 - (n*13)%89
+              for n in range(1, ANALYTICS_ROWS+1)]
+    return (len(prices), sum(prices), *(
+        sum(sum(prices[max(0,i-width+1):i+1]) for i in range(len(prices)))
+        for width in (5,15,60)))
+
+
 def run(environ=None, connect=None, metrics_reader=None):
     env = os.environ if environ is None else environ
     if env.get("BOB_AIVEN_SYNTHETIC_CHECK") != "1":
@@ -62,7 +87,7 @@ def run(environ=None, connect=None, metrics_reader=None):
             evidence["host"] = metrics["host"]
         admission = assess(
             evidence.get("host"), evidence.get("sql"), evidence.get("archive"),
-            requested_bytes=1024,
+            requested_bytes=(ANALYTICS_BUDGET if env.get('BOB_AIVEN_SYNTHETIC_ANALYTICS') == '1' else 1024),
         )
         if admission["status"] != "candidate-for-manual-synthetic-test-only":
             return _result("capacity-evidence-unverified")
@@ -104,6 +129,16 @@ def run(environ=None, connect=None, metrics_reader=None):
                     ).fetchone()
                     if count != (2,):
                         return _result("scratch-not-confirmed")
+                    if env.get("BOB_AIVEN_SYNTHETIC_ANALYTICS") == "1":
+                        # Only run after the existing fresh evidence gate and
+                        # exclusive restore lock. No persistent writes.
+                        conn.execute("SET LOCAL work_mem='256kB'")
+                        result = conn.execute(ANALYTICS_SQL).fetchone()
+                        if result != analytics_reference():
+                            return _result("synthetic-analytics-mismatch")
+                        return {**_result("synthetic-analytics-rolled-back"),
+                                "rows": ANALYTICS_ROWS, "referenceMatched": True,
+                                "sourceDatabaseQueried": False}
                     return _result("synthetic-scratch-rolled-back")
                 finally:
                     if started:
@@ -115,7 +150,7 @@ def run(environ=None, connect=None, metrics_reader=None):
 def main():
     result = run()
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "synthetic-scratch-rolled-back" else 2
+    return 0 if result["status"] in ("synthetic-scratch-rolled-back", "synthetic-analytics-rolled-back") else 2
 
 
 if __name__ == "__main__":
