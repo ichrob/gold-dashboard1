@@ -127,15 +127,26 @@ class ReadReportUnavailable(TimeoutError):
     """A read-only report is temporarily unavailable and safe to retry."""
 
 
-def read_db_report(key, reader):
+def read_db_report(key, reader, before_borrowing=None):
     """Admit a read-only report before it borrows a pooled connection."""
     def load():
+        if before_borrowing:
+            before_borrowing()
         with db() as conn:
             return reader(conn)
     try:
         return report_admission.read(key, load)
     except TimeoutError as exc:
         raise ReadReportUnavailable from exc
+
+
+def load_simulation_view(before_borrowing=None):
+    import bob_diagnostics, paper_portfolios
+    def read(conn):
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout='3s'")
+        return bob_diagnostics.simulation_status(conn, evaluator_runtime, paper_health, paper_portfolios)
+    return read_db_report('simulation-status', read, before_borrowing)
 
 
 def read_video_evidence(payload):
@@ -1170,6 +1181,24 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {"error":"Unauthorized"})
                     return
                 import bob_diagnostics, paper_portfolios
+                if path == "/simulation-status":
+                    import simulation_status_window as view
+                    start = view.window_start(time.time())
+                    if start is not None and os.environ.get('BOB_SOURCE_D1_TOKEN'):
+                        try:
+                            result = view.read(start)
+                        except (OSError, ValueError, KeyError, TypeError):
+                            send_json(self, 503, {'error':'Simulationsstand im Zeitfenster nicht verfügbar',
+                                                  'retryable':True,'dataComplete':False})
+                            return
+                    else:
+                        try:
+                            result = load_simulation_view()
+                        except TimeoutError as exc:
+                            raise ReadReportUnavailable from exc
+                    result['runtimeWatchdog'] = __import__('runtime_watchdog').snapshot()
+                    send_json(self, 200, result)
+                    return
                 def diagnostic_report(conn):
                     # Enforce the read boundary at the database as well.
                     conn.execute("SET TRANSACTION READ ONLY")
@@ -1177,9 +1206,6 @@ class Handler(BaseHTTPRequestHandler):
                         conn.execute("SET LOCAL statement_timeout='500ms'")
                         details = bob_diagnostics.stored_details(conn, trades_only=True)
                         return {'status':details['status'], 'details':details}
-                    if path == "/simulation-status":
-                        conn.execute("SET LOCAL statement_timeout='3s'")
-                        return bob_diagnostics.simulation_status(conn, evaluator_runtime, paper_health, paper_portfolios)
                     if path == "/comparison-status":
                         conn.execute("SET LOCAL statement_timeout='3s'")
                         return bob_diagnostics.comparison_status(conn, paper_portfolios)
@@ -2110,6 +2136,7 @@ if __name__ == "__main__":
     print("BOB_PUSH startup=database", flush=True)
     init_db()
     diagnostic_history.configure(db)
+    __import__("simulation_status_window").start_publisher(load_simulation_view)
     __import__("weekly_review_sync").start(db)
     __import__("archive_worker").start(db)
     # Optional single short read of the archival attempt receipt (redacted).
