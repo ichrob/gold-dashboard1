@@ -47,15 +47,15 @@ class AssetsTests(unittest.TestCase):
             fetch.assert_not_called()
 
     def test_redirects_are_rejected(self):
-        from urllib.error import HTTPError
         from urllib.request import Request
         from email.message import Message
         headers = Message()
         headers["Location"] = "https://example.invalid/unlisted"
-        with self.assertRaises(HTTPError):
-            ocr_assets._NoRedirect().http_error_302(
-                Request("https://cdn.jsdelivr.net/fixed"), io.BytesIO(),
-                302, "Found", headers)
+        self.assertIsNone(ocr_assets._NoRedirect().http_error_302(
+            Request("https://cdn.jsdelivr.net/fixed"), io.BytesIO(),
+            302, "Found", headers))
+        self.assertTrue(any(isinstance(h, ocr_assets._NoRedirect)
+                            for h in ocr_assets.urlopen.__self__.handlers))
 
     def test_targets_match_bundled_manifest(self):
         self.assertEqual(set(ocr_assets.TARGETS), set(ocr_assets.ASSETS))
