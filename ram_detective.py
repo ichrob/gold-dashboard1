@@ -51,7 +51,43 @@ def deadline(value, now):
     except (ValueError,TypeError,AttributeError,OverflowError):
         return None
 
-def sample(conn):
+MEMORY_QUERIES = (
+    ('observerContexts', 'pg_catalog.pg_backend_memory_contexts',
+     "SELECT sum(total_bytes),sum(used_bytes),sum(free_bytes) FROM pg_backend_memory_contexts",
+     ('allocatedBytes','usedBytes','freeBytes')),
+    ('sharedAllocations', 'pg_catalog.pg_shmem_allocations',
+     "SELECT sum(allocated_size),sum(size) FROM pg_shmem_allocations",
+     ('allocatedBytes','requestedBytes')),
+)
+
+def memory_details(conn):
+    """Optional SQL allocator counts, never RSS or OS page cache.
+    Each restricted view is isolated; denied access remains unknown.
+    """
+    result={}
+    for key, relation, sql, fields in MEMORY_QUERIES:
+        try:
+            with conn.transaction():
+                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute("SET LOCAL statement_timeout='500ms'")
+                conn.execute("SET LOCAL lock_timeout='100ms'")
+                allowed=conn.execute(
+                    "SELECT has_table_privilege(current_user,%s,'SELECT')",
+                    (relation,)).fetchone()
+                if not allowed or not allowed[0]:
+                    result[key]={'status':'unavailable'}
+                    continue
+                row=conn.execute(sql).fetchone()
+                if not row or any(v is None for v in row):
+                    result[key]={'status':'unavailable'}
+                else:
+                    result[key]={'status':'observed', **{
+                        field:int(v) for field,v in zip(fields,row)}}
+        except Exception:
+            result[key]={'status':'unavailable'}
+    return result
+
+def sample(conn, detail=False):
     # One read-only transaction per observation, no held transaction during sleep.
     with conn.transaction():
         conn.execute("SET TRANSACTION READ ONLY")
@@ -60,7 +96,7 @@ def sample(conn):
         rows = conn.execute(SQL).fetchall()
         counters = conn.execute(COUNTERS).fetchone()
         vacuum = conn.execute(VACUUM).fetchone()
-    return dict(status='observed', atUtc=dt.datetime.now(dt.timezone.utc).isoformat(),
+    result = dict(status='observed', atUtc=dt.datetime.now(dt.timezone.utc).isoformat(),
       scope='sql-activity-not-resident-memory', observerConnections=1,
       groups=[dict(backend=b if b in BACKENDS else 'other',
                    state=s if s in STATES else 'unknown',
@@ -68,6 +104,9 @@ def sample(conn):
               for b,s,w,n in rows],
       counters={k:int(v) if v is not None else None for k,v in zip(NAMES,counters or ())},
       vacuumWorkers=int(vacuum[0]) if vacuum else None)
+    if detail:
+        result['memoryDetails'] = memory_details(conn)
+    return result
 
 def emit(data):
     print('BOB_RAM_DETECTIVE '+json.dumps(data,separators=(',',':'),allow_nan=False),
@@ -86,7 +125,7 @@ def run(end, connect=None, clock=time.time, sleep=time.sleep, output=emit):
         # One persistent observer connection; no pooling, no reconnection storm.
         with connect() as conn:
             while clock() < end and count < MAX_WINDOW // INTERVAL:
-                output(sample(conn))
+                output(sample(conn, detail=(count % 4 == 0)))
                 count += 1
                 sleep(max(0,min(INTERVAL,end-clock())))
     except Exception as exc:
