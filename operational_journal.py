@@ -6,7 +6,7 @@ from urllib.request import Request, build_opener
 from bob_auth import NoRedirect
 
 URL = 'https://bob-source-state.robsimon.workers.dev/v1/operations'
-STAGES = ('health', 'transport')
+STAGES = ('health', 'transport', 'push-delivery')
 
 
 def enabled():
@@ -14,7 +14,13 @@ def enabled():
 
 
 def exchange(body):
-    req = Request(URL, method='POST', data=json.dumps(body, allow_nan=False).encode(),
+    return call(URL, body)
+
+
+def call(url, body):
+    if url not in (URL, "https://bob-source-state.robsimon.workers.dev/v1/ledger"):
+        raise ValueError("Unknown operations service")
+    req = Request(url, method='POST', data=json.dumps(body, allow_nan=False).encode(),
                   headers={'Content-Type': 'application/json', 'User-Agent': 'Bob-Operations/1.0',
                            'Authorization': 'Bearer ' + os.environ['BOB_SOURCE_D1_TOKEN']})
     with build_opener(NoRedirect()).open(req, timeout=6) as response:

@@ -8,6 +8,7 @@ export default {
       return new Response(null, {status: 403, headers});
     const db = env.DB.withSession('first-primary');
     if (path.startsWith('/v1/window/')) return windowOperation(path.slice(11), request, db);
+    if (path === '/v1/ledger') return ledger(request, db);
     if (path === '/v1/operations') return operations(request, db, env, ctx);
     if (path === '/v1/status-views') return statusViews(request, db);
     if (path === '/v1/handset') return handset(request, db);
@@ -152,7 +153,7 @@ async function operations(request, db, env, ctx) {
   const now = Date.now()/1000;
   if (body.op === 'put') {
     const e = body.event;
-    if (!['health','transport'].includes(e?.stage) || !/^[a-f0-9]{32}$/.test(e.id) ||
+    if (!['health','transport','push-delivery'].includes(e?.stage) || !/^[a-f0-9]{32}$/.test(e.id) ||
         !/^[a-f0-9]{32}$/.test(e.traceId) || !Number.isFinite(e.at) ||
         e.at < now-86400 || e.at > now+60 || !e.payload) return reply(400);
     const payload = JSON.stringify(e);
@@ -173,12 +174,12 @@ async function operations(request, db, env, ctx) {
   }
   if (body.op !== 'report' || !Array.isArray(body.repairs) || body.repairs.length > 20 ||
       body.repairs.some(r=>typeof r.code!=='string' || !Number.isFinite(r.after))) return reply(400);
-  const statements = ['health','transport'].map(stage=>db.prepare(
+  const statements = ['health','transport','push-delivery'].map(stage=>db.prepare(
     'SELECT event,received FROM bob_operations_v1 WHERE stage=? AND received>=? ORDER BY received DESC LIMIT 20').bind(stage,now-604800));
   for (const r of body.repairs) statements.push(db.prepare(
     'SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(observed) first,max(observed) last FROM bob_operation_codes_v1 WHERE code=? AND observed>?').bind(r.code,r.after));
-  const [health,transport,...totals] = await db.batch(statements);
-  const events = [...health.results,...transport.results].map(row=>{
+  const [health,transport,deliveries,...totals] = await db.batch(statements);
+  const events = [...health.results,...transport.results,...deliveries.results].map(row=>{
     const {at,...event}=JSON.parse(row.event);
     return {...event,observedAt:at,_received:row.received};
   });
@@ -271,4 +272,92 @@ async function statusViews(request, db) {
     }
   }
   return Response.json(output,{headers});
+}
+
+async function ledger(request,db) {
+  if (request.method!=='POST') return reply(405);
+  const len=Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(len)||len<=0||len>200000) return reply(413);
+  const b=await request.json();
+  const now=Date.now()/1000;
+  const output=data=>Response.json(data,{headers});
+  const id=v=>typeof v==='string' && /^[a-f0-9]{32}$/.test(v);
+  const repairKinds=['detected','repair-attempt','repair-failed','repair-verified','recovered'];
+  if (b.op==='repair-put'||b.op==='seed') {
+    if (!Array.isArray(b.rows)||b.rows.length<1||b.rows.length>32) return reply(400);
+    const statements=[];
+    for (const row of b.rows) {
+      if (!id(row.id)||!Number.isFinite(row.at)||!Number.isFinite(row.received)) return reply(400);
+      if (row.type==='repair' && repairKinds.includes(row.kind) && /^[a-z0-9-]{1,80}$/.test(row.code)) {
+        statements.push(db.prepare('INSERT INTO bob_repairs_v1(id,kind,code,at,received) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+          .bind(row.id,row.kind,row.code,row.at,b.op==='repair-put'?now:row.received));
+      } else if (b.op==='seed' && row.type==='delivery' && row.event?.stage==='push-delivery' && row.event.id===row.id) {
+        statements.push(db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+          .bind(row.id,'push-delivery',row.at,row.received,JSON.stringify(row.event)));
+      } else return reply(400);
+    }
+    const results=await db.batch(statements);
+    return output(results.map(r=>r.meta.changes===1));
+  }
+  if (b.op==='verify' && Array.isArray(b.ids) && b.ids.length<=32 && b.ids.every(id)) {
+    const ids=JSON.stringify(b.ids);
+    const [rep,del]=await db.batch([
+      db.prepare("SELECT 'repair' type,id,kind,code,at,received FROM bob_repairs_v1 WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
+      db.prepare("SELECT 'delivery' type,id,observed at,received,event FROM bob_operations_v1 WHERE stage='push-delivery' AND id IN (SELECT value FROM json_each(?))").bind(ids)]);
+    return output([...rep.results,...del.results.map(r=>({...r,event:JSON.parse(r.event)}))]);
+  }
+  if (b.op==='repair-summary') {
+    const [totals,last]=await db.batch([
+      db.prepare('SELECT kind,count(*) n FROM bob_repairs_v1 GROUP BY kind'),
+      db.prepare('SELECT kind,code,at,received FROM bob_repairs_v1 ORDER BY received DESC,id DESC LIMIT 20')]);
+    return output({totals:totals.results,last:last.results});
+  }
+  if (b.op==='recoveries') {
+    const rows=await db.prepare(`SELECT r.code,r.kind,r.at,(SELECT count(*) FROM bob_repairs_v1 d
+      WHERE d.code=r.code AND d.kind='detected' AND d.at>r.at) recurrences FROM bob_repairs_v1 r
+      WHERE kind IN ('repair-verified','recovered') AND at>? ORDER BY at DESC LIMIT 20`).bind(now-604800).all();
+    return output(rows.results);
+  }
+  if (b.op==='episodes' && Number.isFinite(b.now)) {
+    const sql=`WITH recent AS (SELECT at,kind,code,id FROM bob_repairs_v1 WHERE at BETWEEN ? AND ?
+      ORDER BY at DESC,id DESC LIMIT 10001) SELECT at,kind,code,id FROM recent ORDER BY at DESC,id DESC`;
+    const rows=(await db.prepare(sql).bind(b.now-2592000,b.now).all()).results;
+    const truncated=rows.length>10000; rows.length=Math.min(10000,rows.length);
+    rows.sort((a,c)=>a.at-c.at||repairKinds.indexOf(a.kind)-repairKinds.indexOf(c.kind)||a.id.localeCompare(c.id));
+    const active=new Map(), types=new Set();
+    let episodes=0,duplicates=0,verified=0,recovered=0,orphaned=0,seconds=0;
+    for(const r of rows) {
+      if(r.kind==='detected') {
+        if(active.has(r.code)) duplicates++;
+        else {active.set(r.code,r.at);types.add(r.code);episodes++;}
+      } else if(r.kind==='repair-verified') {
+        if(active.has(r.code)){seconds+=r.at-active.get(r.code);active.delete(r.code);verified++;}
+        else orphaned++;
+      } else if(r.kind==='recovered' && active.delete(r.code)) recovered++;
+    }
+    return output({truncated,episodes,types:types.size,verified,open:active.size,recoveredWithoutVerifiedRepair:recovered,
+      repeatedDetections:duplicates,recurrences:episodes-types.size,orphanedVerifications:orphaned,
+      verifiedPct:episodes?100*verified/episodes:null,meanRepairSeconds:verified?seconds/verified:null});
+  }
+  if(b.op==='delivery-page' && Number.isFinite(b.start) && Number.isFinite(b.end) &&
+     b.end>b.start && b.end-b.start<=86400.000001 && Number.isInteger(b.offset) && b.offset>=0 && b.offset<=9900) {
+    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload') payload FROM bob_operations_v1 WHERE stage='push-delivery'
+        AND json_extract(event,'$.payload.outcome') IS NOT 'browser-receipt' AND received>=? AND received<? ORDER BY received,id LIMIT 101 OFFSET ?`)
+      .bind(b.start,b.end,b.offset).all();
+    return output(rows.results.map(r=>({...r,payload:JSON.parse(r.payload)})));
+  }
+  if(b.op==='receipt-keys' && Array.isArray(b.ids) && b.ids.length<=200 && b.ids.every(id)) {
+    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload.receiptId') rid,json_extract(event,'$.payload.receiptState') state
+      FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?)) AND stage='push-delivery'
+      AND json_extract(event,'$.payload.outcome')='browser-receipt' AND received>=?`).bind(JSON.stringify(b.ids),now-604800).all();
+    return output(rows.results);
+  }
+  if(b.op==='test-receipts' && id(b.trace)) {
+    const rows=await db.prepare(`SELECT DISTINCT json_extract(r.event,'$.payload.receiptState') state FROM bob_operations_v1 a
+      JOIN bob_operations_v1 r ON json_extract(r.event,'$.traceId')=json_extract(a.event,'$.payload.receiptId')
+      WHERE a.stage='push-delivery' AND r.stage='push-delivery' AND json_extract(a.event,'$.traceId')=?
+      AND json_extract(r.event,'$.payload.outcome')='browser-receipt'`).bind(b.trace).all();
+    return output(rows.results.map(r=>r.state));
+  }
+  return reply(400);
 }

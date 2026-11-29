@@ -97,25 +97,29 @@ def _ordered_episodes(events):
 def repairs(conn,now):
     # Limit newest first, then process this exact window in episode order.
     # Row 10,001 is only a truncation marker and never participates in metrics.
-    with conn.cursor(name="bob_improvement_episode_stream") as cursor:
-        cursor.itersize = 256
-        cursor.execute('''SELECT event_at,kind,code,ordinal FROM (
-            SELECT event_at,kind,code,event_id,
-                row_number() OVER (ORDER BY event_at DESC,event_id DESC) AS ordinal
-            FROM bob_self_heal_events
-            WHERE event_at>=to_timestamp(%s/1000.0)-interval '30 days' AND event_at<=to_timestamp(%s/1000.0)
-            ORDER BY event_at DESC,event_id DESC LIMIT 10001
-        ) recent ORDER BY event_at, CASE kind WHEN 'detected' THEN 0 WHEN 'repair-attempt' THEN 1
-            WHEN 'repair-failed' THEN 2 WHEN 'repair-verified' THEN 3 WHEN 'recovered' THEN 4 ELSE 5 END,event_id''', (now,now))
-        truncated = False
-        def events():
-            nonlocal truncated
-            for at, kind, code, ordinal in cursor:
-                if ordinal > 10000:
-                    truncated = True
-                else:
-                    yield at, kind, code
-        result = _ordered_episodes(events())
+    if __import__('operational_journal').enabled():
+        result = __import__('operations_ledger').query('episodes',now=now/1000)
+        truncated = result.pop('truncated')
+    else:
+        with conn.cursor(name="bob_improvement_episode_stream") as cursor:
+            cursor.itersize = 256
+            cursor.execute('''SELECT event_at,kind,code,ordinal FROM (
+                SELECT event_at,kind,code,event_id,
+                    row_number() OVER (ORDER BY event_at DESC,event_id DESC) AS ordinal
+                FROM bob_self_heal_events
+                WHERE event_at>=to_timestamp(%s/1000.0)-interval '30 days' AND event_at<=to_timestamp(%s/1000.0)
+                ORDER BY event_at DESC,event_id DESC LIMIT 10001
+            ) recent ORDER BY event_at, CASE kind WHEN 'detected' THEN 0 WHEN 'repair-attempt' THEN 1
+                WHEN 'repair-failed' THEN 2 WHEN 'repair-verified' THEN 3 WHEN 'recovered' THEN 4 ELSE 5 END,event_id''', (now,now))
+            truncated = False
+            def events():
+                nonlocal truncated
+                for at, kind, code, ordinal in cursor:
+                    if ordinal > 10000:
+                        truncated = True
+                    else:
+                        yield at, kind, code
+            result = _ordered_episodes(events())
     import training_handoff
     groups=training_handoff.problem_groups(conn)
     recurring=conn.execute('''SELECT count(*) FILTER (WHERE episode>1),COALESCE(sum(greatest(episode-1,0)),0)

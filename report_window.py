@@ -109,6 +109,8 @@ def start(port, database):
             now = time.time()
             target = daily_start(now)
             for index, name in enumerate(REPORTS):
+                if name == 'push-delivery-history':
+                    continue
                 if 35 < target-now <= 300-index*22 and prepared.get(name) != target and now >= retry_at.get(name,0):
                     try:
                         refresh(name, port)
