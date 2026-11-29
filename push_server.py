@@ -2098,6 +2098,7 @@ if __name__ == "__main__":
     print("BOB_PUSH startup=database", flush=True)
     init_db()
     diagnostic_history.configure(db)
+    __import__("weekly_review_sync").start(db)
     __import__("archive_worker").start(db)
     # Optional single short read of the archival attempt receipt (redacted).
     # No external DB port or HTTP endpoint; opt-in diagnosis only.
