@@ -44,6 +44,7 @@ _GENERATION = 0
 _LOADED = False
 _THREAD = None
 _WAKE = threading.Event()
+_MANUAL_REFRESH = threading.Event()
 _NEXT = 0.0
 _LAST_ATTEMPT = 0.0
 _INTERACTIVE_UNTIL = 0.0
@@ -191,6 +192,7 @@ def configure(payload):
         _CATALOG_STATE.clear(); _CATALOG_STATE.update(code='NOT_TESTED')
         _SYMBOL_PROBED, _SYMBOL_ACCOUNT_ID = False, None
         _SYMBOL_STATE.clear(); _SYMBOL_STATE.update(code='NOT_TESTED')
+    _MANUAL_REFRESH.set()
     start()
     _WAKE.set()
     return status()
@@ -1227,15 +1229,30 @@ def auto_probe_catalog():
 
 
 def _loop():
+    from background_push import gold_weekend_seconds_remaining
+    from closed_market_policy import closed_seconds
+
+    paused = False
     while True:
-        # Account configuration, holdings and explicit UI checks are not
-        # Gold product research; preserve the existing read-only refresh.
-        refresh()
-        if not __import__('closed_market_policy').closed_seconds('products'):
-            auto_probe_catalog()
-            auto_probe_account_symbol()
-        _WAKE.wait(60)
         _WAKE.clear()
+        weekend = gold_weekend_seconds_remaining()
+        if weekend and not paused:
+            print('BOB_SNAPTRADE_BACKGROUND state=weekend-paused', flush=True)
+        paused = bool(weekend)
+        if not weekend or _MANUAL_REFRESH.is_set():
+            _MANUAL_REFRESH.clear()
+            refresh()
+            if not closed_seconds('products'):
+                auto_probe_catalog()
+                auto_probe_account_symbol()
+        else:
+            # Restore configuration for the UI without fetching or recording holdings.
+            try:
+                load_config()
+            except ReadError:
+                _WAKE.wait(min(weekend, 60))
+                continue
+        _WAKE.wait(weekend or 60)
 
 
 def start():
@@ -1264,6 +1281,7 @@ def handle(action, payload):
     if action == 'catalog-probe':
         return probe_broker_catalog()
     if action == 'check':
+        _MANUAL_REFRESH.set()
         start()
         mark_interactive()
         _WAKE.set()
