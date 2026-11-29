@@ -268,6 +268,32 @@ class MainActivity : Activity() {
         // Termux is NOT an unrestricted remote terminal. This bridge permits
         // only fixed local Python help / offline encrypted backup actions.
         // Passwords remain in Termux's foreground session, never in Bob Handy.
+        label("SPEICHERWARTUNG · ohne Termux")
+        val nativeArchiveStatus = label(NativeArchiveMaintenance.status(this))
+        button("Automatische Wochenendwartung aktivieren") {
+            AlertDialog.Builder(this).setTitle("Lokalen Archivtest automatisch ausführen?")
+                .setMessage("Bob Handy prüft am Wochenende bei WLAN und Ladestrom die lokale ZIP-Komprimierung. " +
+                    "Nur synthetische Testdaten; noch kein Produktionsarchiv oder Datentransfer. Android bestimmt den Startzeitpunkt. " +
+                    "Keine Termux-Sitzung, keine DEGIRO-Bedienung. STOPP deaktiviert die Planung.")
+                .setNegativeButton("Abbrechen", null)
+                .setPositiveButton("Aktivieren") { _, _ ->
+                    val ok = NativeArchiveMaintenance.enable(this)
+                    nativeArchiveStatus.text = if (ok) NativeArchiveMaintenance.status(this)
+                        else "Automatik nicht eingeplant."
+                }.show()
+        }
+        button("Lokalen Archivtest jetzt einplanen") {
+            nativeArchiveStatus.text = if (NativeArchiveMaintenance.test(this))
+                "Test eingeplant. Status nach Abschluss aktualisieren."
+                else "Bitte zuerst die Archivautomatik aktivieren."
+        }
+        button("Archivwartung – Status aktualisieren") {
+            nativeArchiveStatus.text = NativeArchiveMaintenance.status(this)
+        }
+        button("Archivwartung STOPP") {
+            NativeArchiveMaintenance.stop(this)
+            nativeArchiveStatus.text = NativeArchiveMaintenance.status(this)
+        }
         val termuxStatus = label(TermuxBridge.displayStatus(this))
         termuxCheckLabel = termuxStatus
         val maintenanceStatus=label(TermuxMaintenance.message)
@@ -995,6 +1021,7 @@ class MainActivity : Activity() {
         GeminiLocalSession.stop()
         WorkflowService.stop()
         TermuxMaintenance.stop(this)
+        NativeArchiveMaintenance.stop(this)
         getSharedPreferences("product_reader", MODE_PRIVATE).edit().putBoolean("enabled", false).apply()
         ProductReadRequest.cancel(); ProductReadSession.clear(); ProductReadDiagnostics.clear()
         remoteCoupling.stopped()
