@@ -46,11 +46,29 @@ class AssetsTests(unittest.TestCase):
                 self.assertEqual(handler.status, 404)
             fetch.assert_not_called()
 
+    def test_redirects_are_rejected(self):
+        from urllib.request import Request
+        from email.message import Message
+        headers = Message()
+        headers["Location"] = "https://example.invalid/unlisted"
+        self.assertIsNone(ocr_assets._NoRedirect().http_error_302(
+            Request("https://cdn.jsdelivr.net/fixed"), io.BytesIO(),
+            302, "Found", headers))
+        self.assertTrue(any(isinstance(h, ocr_assets._NoRedirect)
+                            for h in ocr_assets.urlopen.__self__.handlers))
+
+    def test_targets_match_bundled_manifest(self):
+        self.assertEqual(set(ocr_assets.TARGETS), set(ocr_assets.ASSETS))
+        for name, (source, digest) in ocr_assets.ASSETS.items():
+            self.assertEqual(ocr_assets.TARGETS[name],
+                             (source, digest, f"{ocr_assets.EDGE}/{digest}/{name}"))
+
     def test_integrity_and_source_fallback_without_forwarded_headers(self):
         data = b"verified OCR engine"
         digest = hashlib.sha256(data).hexdigest()
         handler = Handler()
-        with patch.dict(ocr_assets.ASSETS, {"worker.min.js": ["https://cdn.jsdelivr.net/fixed", digest]}):
+        with patch.dict(ocr_assets.TARGETS, ocr_assets._fixed_targets(
+                {"worker.min.js": ["https://cdn.jsdelivr.net/fixed", digest]})):
             with patch("ocr_assets.urlopen", side_effect=[io.BytesIO(b"bad edge"), io.BytesIO(data)]) as fetch:
                 ocr_assets.serve(handler, ocr_assets.PREFIX + "worker.min.js")
         self.assertEqual([call.args[0].full_url for call in fetch.call_args_list],
