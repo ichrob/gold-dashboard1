@@ -84,6 +84,25 @@ class CommitTelemetryTests(unittest.TestCase):
         conn=Mock();conn.commit.side_effect=RuntimeError('commit failed')
         @contextmanager
         def database():yield conn
-        with patch.object(push_server.improvement_tracker,'archive_review',return_value={'persisted':True}),patch('builtins.print') as emit:
+        with patch('closed_market_policy.closed_seconds', return_value=0), patch.object(push_server.improvement_tracker,'archive_review',return_value={'persisted':True}),patch('builtins.print') as emit:
             with self.assertRaises(RuntimeError):push_server.run_improvement_review_once(database)
             emit.assert_not_called()
+
+
+class WeekendReviewTests(unittest.TestCase):
+    def test_friday_close_sunday_and_monday_reopening(self):
+        import push_server
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import MagicMock
+        database = MagicMock()
+        for day, hour, expected in ((27,22,True),(27,23,False),(29,12,False),(30,0,True)):
+            with self.subTest(day=day, hour=hour):
+                stamp = datetime(2026,11,day,hour,tzinfo=ZoneInfo('Europe/Zurich')).timestamp()
+                database.reset_mock()
+                with patch('time.time', return_value=stamp), patch.dict(os.environ, clear=True), patch.object(
+                    push_server.improvement_tracker, 'archive_review', return_value=None
+                ) as report:
+                    push_server.run_improvement_review_once(database)
+                    self.assertEqual(database.called, expected)
+                    self.assertEqual(report.called, expected)
