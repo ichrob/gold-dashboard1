@@ -54,6 +54,7 @@ def selected_tables():
     # These tables are optional before the first explicitly approved pilot.
     # A restored pointer without its ledger would be unresolvable history.
     cold_ledgers = {
+        'bob_source_state', 'bob_source_hour_history',
         'bob_cold_metric_batches', 'bob_cold_analysis_batches',
         'bob_cold_observation_objects', 'bob_cold_observation_scan',
         'bob_cold_decision_product_objects', 'bob_cold_decision_product_refs',
