@@ -189,10 +189,11 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(report['connectionWatch']['pushesSent'],0)
         self.assertEqual(report['connectionWatch']['emailsSent'],0)
 
-    def test_closed_gold_market_preserves_account_refresh(self):
+    def test_weekday_gold_closure_preserves_account_refresh(self):
         # Exercise exactly one loop iteration, no provider call or real wait.
         for closed in (3600, 0):
             with self.subTest(closed=closed), \
+                    patch('background_push.gold_weekend_seconds_remaining', return_value=0), \
                     patch('closed_market_policy.closed_seconds', return_value=closed), \
                     patch.object(b, 'refresh') as refresh, \
                     patch.object(b, 'auto_probe_catalog') as catalog, \
