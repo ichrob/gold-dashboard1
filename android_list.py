@@ -236,6 +236,28 @@ def rejection_code(error):
     if reason=='Capture rate limit':return 'RATE_LIMIT'
     return 'LIST_REJECTED'
 
+def _png_summary(encoded):
+    """Keep only the header and digest while validating the captured bytes."""
+    digest = hashlib.sha256()
+    header = b''
+    size = 0
+    block = 65536  # Complete Base64 quartets.
+    for start in range(0, len(encoded), block):
+        part = encoded[start:start + block]
+        # Hand over the entire tail on padding. The decoder must also see
+        # any trailing data, even if it crosses a block boundary.
+        if '=' in part:
+            part = encoded[start:]
+        raw = base64.b64decode(part, validate=True)
+        if start == 0:
+            header = raw[:24]
+        digest.update(raw)
+        size += len(raw)
+        if '=' in part:
+            break
+    return header, size, digest.digest()
+
+
 def non_evidentiary_footer_indices(images):
     """The fourth real cropped footer photo may be byte-identical to the third.
     It is retained for audit but NEVER counts as another image or OCR source.
@@ -243,11 +265,11 @@ def non_evidentiary_footer_indices(images):
     """
     if len(images)!=4:return set()
     try:
-        third=base64.b64decode(images[2]['png'],validate=True)
-        fourth=base64.b64decode(images[3]['png'],validate=True)
+        third=_png_summary(images[2]['png'])[2]
+        fourth=_png_summary(images[3]['png'])[2]
     except (TypeError,ValueError,KeyError):
         return set()
-    return {3} if hashlib.sha256(third).digest()==hashlib.sha256(fourth).digest() else set()
+    return {3} if third==fourth else set()
 
 def validate(value, now):
     if not isinstance(value,dict) or set(value)!={'batchId','sessionId','images'}:
@@ -284,7 +306,7 @@ def validate(value, now):
             for reading in passes:
                 if not isinstance(reading,list) or len(reading)!=len(ids):
                     raise ValueError('Invalid local OCR rows')
-                for index,row in enumerate(reading):
+                for row_index,row in enumerate(reading):
                     if type(row) is not str or not 1<=len(row)<=800:
                         raise ValueError('Invalid local OCR text')
                     line=row.lower()
@@ -295,7 +317,7 @@ def validate(value, now):
                                 'portfolio','order bestätigen','stückzahl kaufen'))):
                         raise ValueError('OCR row outside permitted product layout')
                     found=[canonical_ocr_identity(m.group()) for m in OCR_IDENTITY_TOKEN.finditer(row)]
-                    if found!=[ids[index]]:
+                    if found!=[ids[row_index]]:
                         raise ValueError('OCR product identity mismatch')
         try:stamp=datetime.fromisoformat(image['at'].replace('Z','+00:00'))
         except (ValueError,TypeError,KeyError,AttributeError):
@@ -304,11 +326,10 @@ def validate(value, now):
         prior_stamp=previous
         previous=stamp.timestamp()
         if not isinstance(image['png'],str) or len(image['png'])>2000000:raise ValueError('Image too large')
-        raw=base64.b64decode(image['png'],validate=True)
-        if len(raw)<33 or raw[:8]!=b'\x89PNG\r\n\x1a\n' or raw[12:16]!=b'IHDR':raise ValueError('PNG required')
-        w,h=struct.unpack('>II',raw[16:24])
+        header,size,digest=_png_summary(image['png'])
+        if size<33 or header[:8]!=b'\x89PNG\r\n\x1a\n' or header[12:16]!=b'IHDR':raise ValueError('PNG required')
+        w,h=struct.unpack('>II',header[16:24])
         if not 200<=w<=5000 or not 200<=h<=5000 or w*h>16000000:raise ValueError('Invalid dimensions')
-        digest=hashlib.sha256(raw).hexdigest()
         if digest in seen:
             # The owner-started fourth photograph can be a literal repeat of
             # the same verified Gold footer (no scrolling or order gesture).
