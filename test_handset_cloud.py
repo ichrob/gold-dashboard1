@@ -31,3 +31,63 @@ class HandsetArchive(unittest.TestCase):
     def test_android_event_codes_match_importer(self):
         kt = next(Path('android_companion').rglob('DetailRunPreflight.kt')).read_text()
         self.assertEqual(set(re.search('eventCodes = """(.*?)"""',kt,re.S)[1].split()),android_observations.CODES)
+
+
+class PostgresOffload(unittest.TestCase):
+    def test_private_snapshot_and_run_archive_with_real_postgres_receipts(self):
+        import os
+        import uuid
+        import android_telemetry as telemetry
+        from test_android_observations import run
+        from test_android_telemetry import report
+
+        url = os.environ.get('BOB_TEST_DATABASE_URL')
+        if not url:
+            self.skipTest('CI PostgreSQL not configured')
+        import psycopg
+        objects = {}
+        snapshots = {}
+        def exchange(op, **args):
+            if op == 'snapshot':
+                snapshots[args['scope']] = {'received':json.loads(args['payload'])['observedAt'],
+                                            'payload':args['payload']}
+                return True
+            if op == 'status':
+                return {'snapshot':snapshots.get(args['scope']), 'workflows':[]}
+            if op == 'run-put':
+                objects[args['digest']] = args['payload']
+                return True
+            if op == 'run-get':
+                return {key:objects[key] for key in args['keys']}
+            raise AssertionError(op)
+
+        with psycopg.connect(url) as conn, patch.object(cloud,'enabled',return_value=True), patch.object(cloud,'exchange',exchange):
+            try:
+                schema = 'handset_offload_' + uuid.uuid4().hex
+                conn.execute('CREATE SCHEMA ' + schema)
+                conn.execute('SET LOCAL search_path TO ' + schema)
+                telemetry.init(conn)
+                android_observations.init(conn)
+                conn.execute('CREATE TABLE bob_paper_products(id integer PRIMARY KEY,payload jsonb)')
+                token = 'b'*64
+                telemetry.handle(conn,{'action':'register','tokenHash':telemetry.token_hash(token)})
+                observation = report()
+                device_request = {'action':'report','token':token,'report':observation}
+                telemetry.handle(conn,device_request)
+                self.assertIsNone(conn.execute('SELECT payload FROM bob_android_diagnostic_devices').fetchone()[0])
+                self.assertEqual(telemetry.status(conn)['devices'][0]['report']['reportId'],observation['reportId'])
+                telemetry.handle(conn,{'action':'revokeAll'})
+                with self.assertRaises(PermissionError):
+                    telemetry.handle(conn,device_request)
+                self.assertIsNone(telemetry.status(conn)['devices'][0]['report'])
+                self.assertEqual(conn.execute('SELECT scope FROM bob_handset_cleanup').fetchone()[0],next(iter(snapshots)))
+                request = {'action':'save','run':run()}
+                android_observations.handle(conn,request)
+                self.assertTrue(android_observations.handle(conn,request)['duplicate'])
+                pointer = conn.execute('SELECT payload FROM bob_android_read_runs').fetchone()[0]
+                self.assertEqual(set(pointer),{'transferHash','d1Digest'})
+                restored = android_observations.handle(conn,{'action':'read'})['runs'][0]
+                self.assertEqual(restored['batchId'], request['run']['batchId'])
+                self.assertEqual(restored['results'][0]['observation']['raw'],request['run']['results'][0]['draft'])
+            finally:
+                conn.rollback()
