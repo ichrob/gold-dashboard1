@@ -43,6 +43,7 @@ import paper_health
 import manual_paper_watch
 import evaluator_runtime
 import intraday_comparison
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from bob_http import BobHTTPServer
 from urllib.parse import urlparse
@@ -714,38 +715,67 @@ def run_improvement_review_once(database):
 AUDIT_OUTCOME_LOCK = 'bob_audit_outcome_loop_v1'
 
 
-def run_audit_outcome_cycle(database):
-    """Run one DB-wide repair cycle; overlapping deploy instances skip safely."""
-    # Render keeps the prior revision alive briefly during a zero-downtime
-    # rollout. A process-local thread guard therefore cannot prevent two
-    # instances from starting the same repair/harvest work. Hold a
-    # transaction-scoped advisory lock on a dedicated pooled connection while
-    # the existing bounded workers use their own transactions. The lock is
-    # released automatically on commit, rollback, disconnect or process exit.
-    with database() as guard:
-        acquired = guard.execute(
-            'SELECT pg_try_advisory_xact_lock(hashtext(%s))',
-            (AUDIT_OUTCOME_LOCK,)).fetchone()[0]
+@contextmanager
+def _audit_session(database):
+    # These stages run sequentially. Keep a session lock across their short
+    # transactions on one backend, including across rolling deployments.
+    with database() as conn:
+        args = (AUDIT_OUTCOME_LOCK,)
+        try:
+            acquired = conn.execute('SELECT pg_try_advisory_lock(hashtext(%s))', args).fetchone()[0]
+            conn.commit()
+        except BaseException:
+            conn.close()  # The server might already have granted the lock.
+            raise
         if not acquired:
+            yield None
+            return
+
+        @contextmanager
+        def stage():
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+        try:
+            yield stage
+        finally:
+            try:
+                unlocked = conn.execute('SELECT pg_advisory_unlock(hashtext(%s))', args).fetchone()[0]
+                if not unlocked:
+                    raise RuntimeError('Audit session lock lost')
+                conn.commit()
+            except BaseException:
+                conn.close()  # Never return an uncertain lock to the pool.
+                raise
+
+
+def run_audit_outcome_cycle(database):
+    """Run all stages on one pooled connection; commit each independently."""
+    with _audit_session(database) as stage:
+        if stage is None:
             print('BOB_AUDIT_CYCLE state=overlap-skipped', flush=True)
             return False
         try:
             import improvement_resilience
-            improvement_resilience.run_drills(database)
+            improvement_resilience.run_drills(stage)
         except Exception as exc:
             print("BOB_RESILIENCE error="+type(exc).__name__,flush=True)
         try:
-            run_audit_harvest_once(database)
+            run_audit_harvest_once(stage)
         except Exception as exc:
             # Bulk backfill timeouts must not block targeted repair attempts.
             print('BOB_AUDIT_HARVEST error='+type(exc).__name__, flush=True)
         try:
-            run_test_repair_once(database)
+            run_test_repair_once(stage)
         except Exception as exc:
             print('BOB_TEST_REPAIR error='+type(exc).__name__,flush=True)
         try:
             if int(time.time()*1000)>=improvement_tracker.START:
-                run_improvement_review_once(database)
+                run_improvement_review_once(stage)
         except Exception as exc:
             print('BOB_IMPROVEMENT review_error='+type(exc).__name__,flush=True)
         return True
