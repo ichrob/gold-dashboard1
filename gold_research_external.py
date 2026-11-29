@@ -79,7 +79,11 @@ def main():
         return psycopg.connect(os.environ["BOB_RESEARCH_DATABASE_URL"],
                                sslmode="verify-full", connect_timeout=6,
                                application_name="bob_external_research")
-    result = daily.run_once(db, now=now, headroom=headroom)
+    if os.environ.get("BOB_RESEARCH_DATABASE_URL"):
+        result = daily.run_once(db, now=now, headroom=headroom)
+    else:
+        from gold_research_handset_data import run
+        result = run(opener, key, now, headroom)
     if result["status"] in ("stored", "already_stored"):
         with dispatch("/complete", {"X-Report-Day": claim["day"], "X-Report-Lease": claim["lease"]}):
             pass

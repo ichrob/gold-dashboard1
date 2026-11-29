@@ -1196,6 +1196,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         try:
+            if path == "/intraday-research/handset":
+                import gold_research_handoff as handoff
+                length = int(self.headers.get("Content-Length", 0))
+                if not 0 < length <= 68*1024:
+                    send_json(self, 400, {"error":"Invalid size"})
+                    return
+                body = self.rfile.read(length)
+                if not handoff.authorized(self.headers, body):
+                    send_json(self, 401, {"error":"Unauthorized"})
+                    return
+                payload = json.loads(body)
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid report request")
+                import datetime as dt
+                send_json(self, 200, handoff.handle(db, payload, dt.datetime.now(dt.timezone.utc)))
+                return
             if path == '/phone-access':
                 supplied = self.headers.get('X-Bob-Push-Token', '')
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN):

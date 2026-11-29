@@ -334,3 +334,11 @@ is off and verify the stored report through Bob. Then set
 `BOB_INTRADAY_RESEARCH_EXECUTOR=external` on the service running the audit
 loop. Keep BOB_INTRADAY_RESEARCH_ENABLED enabled so existing reports remain
 readable. An offline handset delays the next report until a scheduled window.
+
+On a paired Samsung, the alternative to a direct PostgreSQL connection is the
+signed HTTPS handoff on the existing push service. Only the public device key
+is installed on Render and Cloudflare. The phone reads pages of up to 128
+original candles, computes locally and submits a bounded versioned report.
+Every query has a fixed source, cutoff, row limit and timeout. The unique
+daily report key makes a retry after a lost acknowledgement safe. The
+published push endpoint accepts a signed ping even while the market is closed.
