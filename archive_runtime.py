@@ -46,19 +46,25 @@ def drive_client(db):
 def prepare(db):
     """Persist a generated Drive ID before creation: retries cannot duplicate folders."""
     from drive_evidence_archive import GoogleDrive
+    # Credentials and the persisted folder ID use the same short metadata
+    # transaction. Do not keep a connection open while verifying an existing
+    # folder remotely. First-time ID generation still holds the original
+    # transaction lock so concurrent processes cannot duplicate folders.
+    drive = None
     with db() as conn:
         info = credentials(conn)
-    drive = GoogleDrive(info=info, folder_id='')
-    with db() as conn:
         conn.execute('SELECT pg_advisory_xact_lock(736981025)')
         state = load(conn)
         if not state.get('folderId'):
+            drive = GoogleDrive(info=info, folder_id='')
             reply = drive.api.files().generateIds(count=1, space='drive', type='files').execute()
             folder_id = reply['ids'][0]
             if not re.fullmatch(r'[A-Za-z0-9_-]{10,200}', folder_id):
                 raise ValueError('Invalid generated folder ID')
             state = {'folderId': folder_id}
             save(conn, state)
+    if drive is None:
+        drive = GoogleDrive(info=info, folder_id='')
     folder_id = state['folderId']
     fields = 'id,mimeType,trashed,shared,parents,capabilities(canAddChildren),appProperties'
     try:
