@@ -180,30 +180,27 @@ class TrackerDatabaseTests(unittest.TestCase):
 
 if __name__=='__main__':unittest.main()
 
-class ClosedMarketReviewTests(unittest.TestCase):
-    def test_background_uses_committed_dossier_only_while_both_markets_are_closed(self):
+class BackgroundReviewTests(unittest.TestCase):
+    def test_background_uses_only_a_recent_committed_dossier(self):
         now = at(24, 12)
-        for gold, products, background, saved, skip in (
-            (60, 60, True, (now - 1,), True),
-            (60, 60, True, (now - m.CLOSED_REVIEW_INTERVAL_MS,), False),
-            (60, 60, True, (now + 1,), False),
-            (60, 60, True, None, False),
-            (60, 0, True, (now,), False),
-            (0, 60, True, (now,), False),
-            (60, 60, False, (now,), False),
+        for background, saved, skip in (
+            (True, (now - 1,), True),
+            (True, (now - m.BACKGROUND_REVIEW_INTERVAL_MS,), False),
+            (True, (now + 1,), False),
+            (True, None, False),
+            (False, (now,), False),
         ):
-            with self.subTest(gold=gold, products=products, background=background, saved=saved):
+            with self.subTest(background=background, saved=saved):
                 conn = Mock()
                 conn.execute.return_value.fetchone.return_value = saved
-                with patch('closed_market_policy.closed_seconds', side_effect=[gold, products]), \
-                     patch.object(m, 'report', side_effect=RuntimeError('report invoked')) as report:
+                with patch.object(m, 'report', side_effect=RuntimeError('report invoked')) as report:
                     if skip:
                         self.assertIsNone(m.archive_review(conn, now, background=background))
                         report.assert_not_called()
                     else:
                         with self.assertRaisesRegex(RuntimeError, 'report invoked'):
                             m.archive_review(conn, now, background=background)
-                    if background and gold and products:
+                    if background:
                         self.assertEqual(conn.execute.call_args.args[1], (m.VERSION, '2026-10-24'))
                     else:
                         conn.execute.assert_not_called()

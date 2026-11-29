@@ -692,8 +692,13 @@ def run_test_repair_once(database):
 
 
 def run_improvement_review_once(database):
+    import closed_market_policy
+    now = int(time.time() * 1000)
+    if closed_market_policy.closed_seconds('gold', now) > 0:
+        print('BOB_IMPROVEMENT market_closed_review_paused', flush=True)
+        return
     with database() as conn:
-        status=improvement_tracker.archive_review(conn,background=True)
+        status=improvement_tracker.archive_review(conn,now,background=True)
         conn.commit()
     if status:
         print('BOB_IMPROVEMENT_STATUS '+json.dumps(status,allow_nan=False),flush=True)
