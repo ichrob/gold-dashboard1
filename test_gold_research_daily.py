@@ -10,6 +10,14 @@ class DailyTest(unittest.TestCase):
     def setUp(self):
         self.now=datetime(2026,11,25,19,30,tzinfo=timezone.utc)
 
+    def test_external_executor_never_ticks_local_work_or_probe(self):
+        with patch.dict("os.environ", {"BOB_INTRADAY_RESEARCH_EXECUTOR": "external",
+                                       daily.FLAG: "1", daily.PROBE_FLAG: "1"}), patch.object(
+                daily, "run_once") as run, patch.object(daily.preflight, "probe") as probe:
+            daily.tick(None, now=self.now)
+            run.assert_not_called()
+            probe.assert_not_called()
+
     def test_disabled_no_db(self):
         with patch.object(daily,"enabled",return_value=False):
             self.assertEqual(daily.run_once(None,now=self.now)["status"],"disabled")

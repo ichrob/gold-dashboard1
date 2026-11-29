@@ -182,7 +182,7 @@ if __name__=='__main__':unittest.main()
 
 class BackgroundReviewTests(unittest.TestCase):
     def test_background_uses_only_a_recent_committed_dossier(self):
-        now = at(24, 12)
+        now = at(23, 12)
         for background, saved, skip in (
             (True, (now - 1,), True),
             (True, (now - m.BACKGROUND_REVIEW_INTERVAL_MS,), False),
@@ -201,6 +201,11 @@ class BackgroundReviewTests(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, 'report invoked'):
                             m.archive_review(conn, now, background=background)
                     if background:
-                        self.assertEqual(conn.execute.call_args.args[1], (m.VERSION, '2026-10-24'))
+                        self.assertEqual(conn.execute.call_args.args[1], (m.VERSION, '2026-10-23'))
                     else:
                         conn.execute.assert_not_called()
+
+    def test_closed_session_skips_background_before_database(self):
+        conn = Mock()
+        m.archive_review(conn, at(24, 12), background=True)
+        conn.execute.assert_not_called()
