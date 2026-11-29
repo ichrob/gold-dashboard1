@@ -697,6 +697,12 @@ def run_improvement_review_once(database):
     if closed_market_policy.closed_seconds('gold', now) > 0:
         print('BOB_IMPROVEMENT market_closed_review_paused', flush=True)
         return
+    # A full optional dossier competes with live jobs in this same cgroup.
+    # Retry on the normal audit tick, before reserving a database connection.
+    import memory_watch
+    if memory_watch.background_report_pressure():
+        print('BOB_IMPROVEMENT deferred_container_memory', flush=True)
+        return
     with database() as conn:
         status=improvement_tracker.archive_review(conn,now,background=True)
         conn.commit()

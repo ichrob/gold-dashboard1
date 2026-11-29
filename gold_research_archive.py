@@ -44,7 +44,11 @@ def read_rows(conn, *, as_of, limit=MAX_RECORDS):
         boundary=keys[-1][0]
         keys=[r for r in keys[:limit] if r[0]!=boundary]
 
-    records=[]
+    import candle_reliability as archive
+    counts = Counter(clock for clock, _ in keys)
+    ambiguous = sum(n > 1 for n in counts.values())
+    keys.reverse()  # Fetch and validate pages oldest first.
+    checked = []
     for start in range(0,len(keys),PAYLOAD_PAGE):
         page=keys[start:start+PAYLOAD_PAGE]
         clocks=[row[0] for row in page]
@@ -63,23 +67,14 @@ def read_rows(conn, *, as_of, limit=MAX_RECORDS):
                 (clocks,fingerprints,SOURCE,as_of)).fetchall()
         if [(row[0],row[1]) for row in rows]!=page:
             raise ValueError("archive payload page incomplete")
-        records.extend((clock,payload) for clock,_,payload in rows)
-    counts=Counter(t for t,_ in records)
-    ambiguous=sum(n>1 for n in counts.values())
-    raw=[]
-    for clock,bar in reversed(records):
-        if counts[clock]!=1:
-            continue
-        if (type(clock) is not int or not isinstance(bar,dict)
-                or bar.get("openTime")!=clock):
-            raise ValueError("archive clock mismatch")
-        raw.append(dict(bar,openTime=clock))
-    import candle_reliability as archive
-    checked=[]
-    # Existing provenance validator is intentionally capped at 2,000 rows.
-    for i in range(0,len(raw),2000):
-        checked.extend(archive.validated(SOURCE,raw[i:i+2000],now=as_of.timestamp()))
-    checked=[dict(b,openTime=int(b["openTime"])) for b in checked]
+        batch = []
+        for clock, _, bar in rows:
+            if counts[clock] != 1:
+                continue
+            if type(clock) is not int or not isinstance(bar, dict) or bar.get("openTime") != clock:
+                raise ValueError("archive clock mismatch")
+            batch.append(dict(bar, openTime=clock))
+        checked.extend(archive.validated(SOURCE, batch, now=as_of.timestamp()))
     center.lab.normalize(checked)
     return checked,dict(sourceKey=SOURCE,archiveAsOf=as_of.isoformat(),
                         rowLimit=limit,clipped=clipped,ambiguousClocks=ambiguous,

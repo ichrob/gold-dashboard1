@@ -310,3 +310,27 @@ action is reachable. Before any individual retirement, verify preserved
 original evidence, scope equivalence, production center operation, open
 position reconciliation and rollback/receipt. The new changes require fresh
 full CI and production read-only validation. No production change performed.
+
+### Private Termux executor
+
+Use the existing daily-report table and a dedicated TLS PostgreSQL login with
+SELECT on the research inputs and SELECT/INSERT on the daily report table.
+Configure BOB_RESEARCH_DATABASE_URL and the server CA privately on the device.
+The DSN must refer to the database containing the original candle evidence.
+Aiven is suitable only if those inputs and the authoritative result table are
+available there. Do not copy the Render application's general-purpose login.
+
+Configure BOB_RESEARCH_DISPATCH_URL for the private dispatch Worker and
+BOB_RESEARCH_DEVICE_TOKEN to match its DEVICE_TOKEN secret. The Worker offers
+one dated job with an expiring lease. The handset checks verified closures
+before claiming. PostgreSQL enforces the final unique report key on retries.
+
+Run `BOB_INTRADAY_RESEARCH_ENABLED=1 python -m gold_research_external` from
+the checkout with psycopg installed. Schedule it every fifteen minutes with
+the device scheduler. The program checks Zurich time and confirmed gold
+closures before opening a connection. Configure the same verified closures
+on the handset as on the service. Confirm a successful run while the display
+is off and verify the stored report through Bob. Then set
+`BOB_INTRADAY_RESEARCH_EXECUTOR=external` on the service running the audit
+loop. Keep BOB_INTRADAY_RESEARCH_ENABLED enabled so existing reports remain
+readable. An offline handset delays the next report until a scheduled window.

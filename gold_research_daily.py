@@ -134,7 +134,7 @@ def report_stage(name):
         raise
 
 
-def run_once(db, *, now=None):
+def run_once(db, *, now=None, headroom=None):
     """Use short transactions; release the archive connection before CPU work."""
     if not enabled():
         return dict(status="disabled")
@@ -144,11 +144,15 @@ def run_once(db, *, now=None):
     local=now.astimezone(ZONE)
     if local.weekday()>=5 or local.hour!=20:
         return dict(status="outside_window")
+    from closed_market_policy import closed_seconds
+    if closed_seconds("gold", int(now.timestamp()*1000)):
+        return dict(status="market_closed")
+    headroom = headroom or preflight.headroom
     day=local.date()
     # A process mutex prevents duplicate work; DB unique key prevents duplicate
     # writes during overlapping instances. No old report can be overwritten.
     with _lock:
-        if not preflight.headroom()["allowed"]:
+        if not headroom()["allowed"]:
             return dict(status="deferred_memory")
         with report_stage('lookup'), db() as conn:
             found=conn.execute("""SELECT 1 FROM bob_intraday_research_daily
@@ -160,7 +164,7 @@ def run_once(db, *, now=None):
             return dict(status="already_stored",day=day.isoformat())
         with report_stage('archive'), db() as conn:
             raw,provenance=archive.read_rows(conn,as_of=now)
-        if not preflight.headroom()["allowed"]:
+        if not headroom()["allowed"]:
             return dict(status="deferred_memory")
         started=time.monotonic()
         with report_stage('calculation'):
@@ -168,7 +172,7 @@ def run_once(db, *, now=None):
             result["archiveEvidence"]=provenance
             result["forwardReview"]=forward.advance(raw,result,previous[0] if previous else None,now=now)
         elapsed=time.monotonic()-started
-        after=preflight.headroom()
+        after=headroom()
         result["operatingSample"]=dict(calculationSeconds=round(elapsed,3),
             afterCalculation=after,sustainedHeadroomVerified=False)
         if not after["allowed"] or elapsed>preflight.MAX_CALC_SECONDS:
@@ -202,6 +206,8 @@ def run_once(db, *, now=None):
 def tick(db, *, now=None):
     """Call from an existing background loop, not a price or HTTP request."""
     global _last_day,_retry_at,_probe_day
+    if os.environ.get("BOB_INTRADAY_RESEARCH_EXECUTOR") == "external":
+        return
     now=now or datetime.now(timezone.utc)
     local=now.astimezone(ZONE)
     if not enabled():
