@@ -36,7 +36,7 @@ class OperationsTests(unittest.TestCase):
         r=o.repair_episodes([(t,'recovered','a'),(t,'detected','a')])
         self.assertEqual(r['verified'],0);self.assertEqual(r['recoveredWithoutVerifiedRepair'],1)
     def test_daily_outages_use_scheduled_denominator(self):
-        conn=Mock();conn.execute.return_value.fetchall.return_value=[('2026-10-19',7,5,at(19,8,4),at(19,8,4))]
+        conn=Mock();conn.execute.return_value.fetchall.return_value=[('2026-10-19',7,5,at(19,8,4),'stamp',at(19,8,4))]
         r=o.daily(conn,m.VERSION,at(19,8,5),m.START,[])[0]
         self.assertEqual((r['expected'],r['missingSlots'],r['invalidSlots']),(10,3,2))
         self.assertEqual(r['coveragePct'],50)
@@ -58,6 +58,44 @@ class OperationsTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class OperationsDatabaseTests(unittest.TestCase):
+    def test_daily_clock_cache_matches_original_and_skips_payload_rescan(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn, patch.object(o,'_daily_prices',{}):
+            conn.execute("""CREATE TEMP TABLE bob_improvement_observations
+                (campaign text,slot bigint,day text,valid boolean,payload jsonb,PRIMARY KEY(campaign,slot))""")
+            conn.execute("""INSERT INTO bob_improvement_observations
+                SELECT 'c',n::bigint*30000,'day',n%9<>0,
+                       jsonb_build_object('priceAt',n*100,'evidence',repeat(md5(n::text),100))
+                FROM generate_series(0,8399) n""")
+            conn.execute('ANALYZE bob_improvement_observations')
+            args=('c','day',0,8400*30000)
+            def checked():
+                original=conn.execute("""SELECT count(*),count(*) FILTER(WHERE valid),max(slot),
+                    max((payload->>'priceAt')::double precision) FILTER(WHERE valid)
+                    FROM bob_improvement_observations WHERE campaign=%s AND day>=%s AND slot>=%s AND slot<%s""",args).fetchone()
+                self.assertEqual(o.observation_totals(conn,*args)['day'],original)
+
+            checked()
+            def measured():
+                plan=conn.execute('EXPLAIN (ANALYZE,FORMAT JSON) '+o._BUCKET_SQL,
+                                  (*args,'c',json.dumps(o._daily_prices))).fetchone()[0][0]
+                nodes=[plan['Plan']]
+                while nodes:
+                    node=nodes.pop()
+                    if node.get('Parent Relationship')=='SubPlan':
+                        return node['Actual Loops']
+                    nodes.extend(node.get('Plans',[]))
+                self.fail('missing payload subquery')
+            self.assertEqual(measured(),0)
+            conn.execute("""UPDATE bob_improvement_observations SET payload='{"priceAt":9999999}'
+                WHERE slot=30000""")
+            self.assertEqual(measured(),1)
+            checked()
+            conn.execute('DELETE FROM bob_improvement_observations WHERE slot=30000')
+            checked()
+            conn.execute("UPDATE bob_improvement_observations SET valid=false WHERE slot>=8300*30000")
+            checked()
+
     def test_latest_ten_thousand_keep_tie_order_and_exclude_marker(self):
         import psycopg
         with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
