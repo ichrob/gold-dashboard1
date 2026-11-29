@@ -149,6 +149,12 @@ def read_research_diagnostics_for_mcp():
     return report
 
 
+def read_storage_diagnostics_for_mcp():
+    return bob_diagnostics.collect({
+        'storage': lambda: read_private_report_for_mcp('/storage-health'),
+    })
+
+
 def read_trade_diagnostics_for_mcp():
     """Small, dedicated read-only position report; no simulation/history scan."""
     def holdings():
@@ -2414,6 +2420,7 @@ class Handler(BaseHTTPRequestHandler):
                     remote_push=True, push_reader=remote_push_rpc if diagnostics_allowed else None,
                     push_sender=remote_push_rpc if push_test_allowed else None,
                     research_reader=read_research_diagnostics_for_mcp if diagnostics_allowed else None,
+                    storage_reader=read_storage_diagnostics_for_mcp if diagnostics_allowed else None,
                     trade_reader=read_trade_diagnostics_for_mcp if diagnostics_allowed else None,
                     signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args)) if diagnostics_allowed else None,
                     push_history_reader=(lambda args:read_private_report_for_mcp("/push-delivery-history", args)) if diagnostics_allowed else None)
