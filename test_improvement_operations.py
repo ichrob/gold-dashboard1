@@ -1,6 +1,6 @@
 import unittest,os,json
 from datetime import datetime,timezone,timedelta
-from unittest.mock import Mock,patch
+from unittest.mock import Mock,MagicMock,patch
 import improvement_operations as o
 import improvement_tracker as m
 from test_improvement_tracker import at
@@ -36,7 +36,7 @@ class OperationsTests(unittest.TestCase):
         r=o.repair_episodes([(t,'recovered','a'),(t,'detected','a')])
         self.assertEqual(r['verified'],0);self.assertEqual(r['recoveredWithoutVerifiedRepair'],1)
     def test_daily_outages_use_scheduled_denominator(self):
-        conn=Mock();conn.execute.return_value.fetchall.return_value=[('2026-10-19',7,5,at(19,8,4),'stamp',at(19,8,4))]
+        conn=MagicMock();conn.execute.return_value.fetchall.return_value=[('2026-10-19',7,5,at(19,8,4),'stamp',at(19,8,4))]
         r=o.daily(conn,m.VERSION,at(19,8,5),m.START,[])[0]
         self.assertEqual((r['expected'],r['missingSlots'],r['invalidSlots']),(10,3,2))
         self.assertEqual(r['coveragePct'],50)
@@ -91,9 +91,16 @@ class OperationsDatabaseTests(unittest.TestCase):
                 count(*) FILTER (WHERE valid),max(slot),max((payload->>'priceAt')::double precision)
                 FILTER (WHERE valid) FROM bob_improvement_observations WHERE campaign=%s AND day>=%s
                 AND slot>=%s AND slot<%s GROUP BY day""",args).fetchone()[0][0]['Execution Time']
+            import time
+            before_jit = conn.execute("SHOW jit").fetchone()[0]
+            start = time.perf_counter()
+            o.observation_totals(conn,*args)
+            full_call_ms = (time.perf_counter() - start) * 1000
+            self.assertEqual(conn.execute("SHOW jit").fetchone()[0], before_jit)
+            conn.execute("SET LOCAL jit = off")
             warm_ms=conn.execute('EXPLAIN (ANALYZE,FORMAT JSON) '+o._BUCKET_SQL,
                                  (*args,'c',json.dumps(o._daily_prices))).fetchone()[0][0]['Execution Time']
-            print(f'BOB_DAILY_SQL_TEST rows=8400 originalMs={legacy_ms} warmMs={warm_ms}',flush=True)
+            print(f'BOB_DAILY_SQL_TEST rows=8400 originalMs={legacy_ms} warmMs={warm_ms} fullCallMs={full_call_ms:.3f}',flush=True)
             self.assertEqual(measured(),0)
             conn.execute("""UPDATE bob_improvement_observations SET payload='{"priceAt":9999999}'
                 WHERE slot=30000""")
