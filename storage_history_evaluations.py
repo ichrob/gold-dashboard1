@@ -181,9 +181,10 @@ def start():
     with _START_LOCK:
         if _THREAD is not None:
             return
+        from closed_market_policy import historical_ticks
+
         def loop():
-            time.sleep(180)
-            while True:
+            for _ in historical_ticks(180):
                 try:
                     if __import__("archive_worker").status().get("status")=="running":
                         result={"areas":{},"status":"archive-running"}
@@ -198,7 +199,6 @@ def start():
                     "deferred":sum(v in ("busy","deferred") for v in states.values()),
                     "sourceRowsChangedByThisWorker":False,"deletionAuthorized":False},
                     sort_keys=True),flush=True)
-                time.sleep(__import__('closed_market_policy').historical_delay('history', result))
         _THREAD=threading.Thread(target=loop,name="bob-history-evaluation",
                                  daemon=True)
         _THREAD.start()
