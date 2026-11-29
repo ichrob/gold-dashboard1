@@ -208,6 +208,25 @@ class DetailsTest(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 remote.handle(None, {'action':'list-details'})
 
+    def test_invalid_detail_event_only_reads_device_credential(self):
+        class CredentialOnly:
+            def execute(self, sql, params):
+                if not sql.startswith('SELECT token_hash FROM bob_android_diagnostic_devices'):
+                    raise AssertionError('unexpected database read: ' + sql)
+                return self
+
+            def fetchone(self):
+                return ('paired-device',)
+
+        for bad_fields in ({'isin': 'outside-list'}, {'code': 'UNKNOWN'}, {'attempt': True}):
+            with self.subTest(bad_fields=bad_fields):
+                details = run()
+                details['events'] = [dict({'isin': ISIN, 'code': 'READ_TIMEOUT', 'attempt': 1}, **bad_fields)]
+                payload = {'action': 'list-details', 'token': 'a' * 64,
+                           'value': {'batchId': 'b' * 32, 'run': details}}
+                with self.assertRaisesRegex(ValueError, 'Ungültiger Fehlereintrag'):
+                    a.handle(CredentialOnly(), payload, NOW)
+
     def test_details_require_device_credential(self):
         h=Handler({},auth=True)
         http.route(h,'POST','/api/android-list/details',lambda *_:self.fail('cookie cannot upload'))
