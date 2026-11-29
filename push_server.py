@@ -2269,6 +2269,8 @@ if __name__ == "__main__":
     # This is a bounded 120s opt-in; no live Python objects or product evidence
     # are removed. Keeps reserve for strict 480-MiB handset OCR admission.
     memory_watch.start(reclaim=True)
+    # Time-bounded SQL diagnostics; disabled unless explicitly scheduled.
+    __import__('ram_detective').start()
     import runtime_watchdog
     runtime_watchdog.start()
     paper_simulation.start_preflight(db)
