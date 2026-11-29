@@ -1065,12 +1065,12 @@ class Handler(BaseHTTPRequestHandler):
                     # Preserve the dedicated preparation windows and their source-time rules.
                     import simulation_status_window as sim_view
                     views = [status_views.describe(n) for n in dict.fromkeys(names)
-                             if not (n != "push-delivery-history" and n in report_window.REPORTS and report_window.active(now))
+                             if not (n != 'push-delivery-history' and n in report_window.REPORTS and report_window.active(now))
                              and not (n=='simulation-status' and sim_view.window_start(now) is not None)]
                     found = status_views.lookup(views) if views else {}
                     send_json(self,200,{k:v for k,v in found.items() if eligible(k,v)})
                     return
-                if not origin and name != "push-delivery-history" and name in report_window.REPORTS and not query and report_window.active(now):
+                if not origin and name != 'push-delivery-history' and name in report_window.REPORTS and not query and report_window.active(now):
                     try:
                         result = report_window.read_report(name,now)
                         result['statusSource'].update(maxAgeSeconds=status_views.TTL[name],
@@ -2212,6 +2212,8 @@ if __name__ == "__main__":
     print("BOB_PUSH startup=database", flush=True)
     init_db()
     diagnostic_history.configure(db)
+    if __import__("operational_journal").enabled():
+        __import__("capacity_history").start(db)
     __import__("report_window").start(PORT, db)
     __import__("simulation_status_window").start_publisher(load_simulation_view)
     __import__("handset_cloud").start_maintenance(db)

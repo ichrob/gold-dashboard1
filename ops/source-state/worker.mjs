@@ -8,6 +8,7 @@ export default {
       return new Response(null, {status: 403, headers});
     const db = env.DB.withSession('first-primary');
     if (path.startsWith('/v1/window/')) return windowOperation(path.slice(11), request, db);
+    if (path === '/v1/capacity') return capacity(request,db,env,ctx);
     if (path === '/v1/ledger') return ledger(request, db);
     if (path === '/v1/operations') return operations(request, db, env, ctx);
     if (path === '/v1/status-views') return statusViews(request, db);
@@ -208,6 +209,136 @@ async function archiveOperations(db, archive, now) {
   await db.prepare('DELETE FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?))')
     .bind(JSON.stringify(results.map(r=>r.id))).run();
 }
+
+async function ledger(request,db) {
+  if (request.method!=='POST') return reply(405);
+  const len=Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(len)||len<=0||len>200000) return reply(413);
+  const b=await request.json();
+  const now=Date.now()/1000;
+  const output=data=>Response.json(data,{headers});
+  const id=v=>typeof v==='string' && /^[a-f0-9]{32}$/.test(v);
+  const repairKinds=['detected','repair-attempt','repair-failed','repair-verified','recovered'];
+  if (b.op==='repair-put'||b.op==='seed') {
+    if (!Array.isArray(b.rows)||b.rows.length<1||b.rows.length>32) return reply(400);
+    const statements=[];
+    for (const row of b.rows) {
+      if (!id(row.id)||!Number.isFinite(row.at)||!Number.isFinite(row.received)) return reply(400);
+      if (row.type==='repair' && repairKinds.includes(row.kind) && /^[a-z0-9-]{1,80}$/.test(row.code)) {
+        statements.push(db.prepare('INSERT INTO bob_repairs_v1(id,kind,code,at,received) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+          .bind(row.id,row.kind,row.code,row.at,b.op==='repair-put'?now:row.received));
+      } else if (b.op==='seed' && row.type==='delivery' && row.event?.stage==='push-delivery' && row.event.id===row.id) {
+        statements.push(db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+          .bind(row.id,'push-delivery',row.at,row.received,JSON.stringify(row.event)));
+      } else return reply(400);
+    }
+    const results=await db.batch(statements);
+    return output(results.map(r=>r.meta.changes===1));
+  }
+  if (b.op==='verify' && Array.isArray(b.ids) && b.ids.length<=32 && b.ids.every(id)) {
+    const ids=JSON.stringify(b.ids);
+    const [rep,del]=await db.batch([
+      db.prepare("SELECT 'repair' type,id,kind,code,at,received FROM bob_repairs_v1 WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
+      db.prepare("SELECT 'delivery' type,id,observed at,received,event FROM bob_operations_v1 WHERE stage='push-delivery' AND id IN (SELECT value FROM json_each(?))").bind(ids)]);
+    return output([...rep.results,...del.results.map(r=>({...r,event:JSON.parse(r.event)}))]);
+  }
+  if (b.op==='diagnosis-sample') {
+    const rows=await db.prepare("SELECT id,stage,received,json_extract(event,'$.payload.outcome') outcome FROM bob_operations_v1 ORDER BY received DESC LIMIT 64").all();
+    return output(rows.results);
+  }
+  if (b.op==='repair-summary') {
+    const [totals,last]=await db.batch([
+      db.prepare('SELECT kind,count(*) n FROM bob_repairs_v1 GROUP BY kind'),
+      db.prepare('SELECT kind,code,at,received FROM bob_repairs_v1 ORDER BY received DESC,id DESC LIMIT 20')]);
+    return output({totals:totals.results,last:last.results});
+  }
+  if (b.op==='recoveries') {
+    const rows=await db.prepare(`SELECT r.code,r.kind,r.at,(SELECT count(*) FROM bob_repairs_v1 d
+      WHERE d.code=r.code AND d.kind='detected' AND d.at>r.at) recurrences FROM bob_repairs_v1 r
+      WHERE kind IN ('repair-verified','recovered') AND at>? ORDER BY at DESC LIMIT 20`).bind(now-604800).all();
+    return output(rows.results);
+  }
+  if (b.op==='episodes' && Number.isFinite(b.now)) {
+    const sql=`WITH recent AS (SELECT at,kind,code,id FROM bob_repairs_v1 WHERE at BETWEEN ? AND ?
+      ORDER BY at DESC,id DESC LIMIT 10001) SELECT at,kind,code,id FROM recent ORDER BY at DESC,id DESC`;
+    const rows=(await db.prepare(sql).bind(b.now-2592000,b.now).all()).results;
+    const truncated=rows.length>10000; rows.length=Math.min(10000,rows.length);
+    rows.sort((a,c)=>a.at-c.at||repairKinds.indexOf(a.kind)-repairKinds.indexOf(c.kind)||a.id.localeCompare(c.id));
+    const active=new Map(), types=new Set();
+    let episodes=0,duplicates=0,verified=0,recovered=0,orphaned=0,seconds=0;
+    for(const r of rows) {
+      if(r.kind==='detected') {
+        if(active.has(r.code)) duplicates++;
+        else {active.set(r.code,r.at);types.add(r.code);episodes++;}
+      } else if(r.kind==='repair-verified') {
+        if(active.has(r.code)){seconds+=r.at-active.get(r.code);active.delete(r.code);verified++;}
+        else orphaned++;
+      } else if(r.kind==='recovered' && active.delete(r.code)) recovered++;
+    }
+    return output({truncated,episodes,types:types.size,verified,open:active.size,recoveredWithoutVerifiedRepair:recovered,
+      repeatedDetections:duplicates,recurrences:episodes-types.size,orphanedVerifications:orphaned,
+      verifiedPct:episodes?100*verified/episodes:null,meanRepairSeconds:verified?seconds/verified:null});
+  }
+  if(b.op==='delivery-page' && Number.isFinite(b.start) && Number.isFinite(b.end) &&
+     b.end>b.start && b.end-b.start<=86400.000001 && Number.isInteger(b.offset) && b.offset>=0 && b.offset<=9900) {
+    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload') payload FROM bob_operations_v1 WHERE stage='push-delivery'
+        AND json_extract(event,'$.payload.outcome') IS NOT 'browser-receipt' AND received>=? AND received<? ORDER BY received,id LIMIT 101 OFFSET ?`)
+      .bind(b.start,b.end,b.offset).all();
+    return output(rows.results.map(r=>({...r,payload:JSON.parse(r.payload)})));
+  }
+  if(b.op==='receipt-keys' && Array.isArray(b.ids) && b.ids.length<=200 && b.ids.every(id)) {
+    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload.receiptId') rid,json_extract(event,'$.payload.receiptState') state
+      FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?)) AND stage='push-delivery'
+      AND json_extract(event,'$.payload.outcome')='browser-receipt' AND received>=?`).bind(JSON.stringify(b.ids),now-604800).all();
+    return output(rows.results);
+  }
+  if(b.op==='test-receipts' && id(b.trace)) {
+    const rows=await db.prepare(`SELECT DISTINCT json_extract(r.event,'$.payload.receiptState') state FROM bob_operations_v1 a
+      JOIN bob_operations_v1 r ON json_extract(r.event,'$.traceId')=json_extract(a.event,'$.payload.receiptId')
+      WHERE a.stage='push-delivery' AND r.stage='push-delivery' AND json_extract(a.event,'$.traceId')=?
+      AND json_extract(r.event,'$.payload.outcome')='browser-receipt'`).bind(b.trace).all();
+    return output(rows.results.map(r=>r.state));
+  }
+  return reply(400);
+}
+
+async function capacity(request,db,env,ctx) {
+  if(request.method!=='POST') return reply(405);
+  const length=Number(request.headers.get('Content-Length'));
+  if(!Number.isSafeInteger(length)||length<1||length>950000) return reply(413);
+  const b=await request.json();
+  const slot=v=>Number.isSafeInteger(v)&&v>0&&v%1800===0;
+  if(b.op==='slots') {
+    const r=await db.prepare('SELECT slot FROM bob_capacity_v1 ORDER BY slot DESC LIMIT 336').all();
+    return Response.json(r.results.map(row=>row.slot),{headers});
+  }
+  if(b.op==='get' && Array.isArray(b.slots) && b.slots.length<=6 && b.slots.every(slot)) {
+    const r=await db.prepare('SELECT slot,packed FROM bob_capacity_v1 WHERE slot IN (SELECT value FROM json_each(?)) ORDER BY slot DESC')
+      .bind(JSON.stringify(b.slots)).all();
+    return Response.json(r.results,{headers});
+  }
+  if(b.op==='put' && Array.isArray(b.rows) && b.rows.length>0 && b.rows.length<=16 &&
+     b.rows.every(r=>slot(r.slot)&&typeof r.packed==='string'&&r.packed.length<=140000&&/^[A-Za-z0-9+/]+=*$/.test(r.packed))) {
+    await db.batch(b.rows.map(r=>db.prepare('INSERT INTO bob_capacity_v1(slot,packed) VALUES(?,?) ON CONFLICT(slot) DO NOTHING').bind(r.slot,r.packed)));
+    if(env.OPS_ARCHIVE) ctx.waitUntil(archiveCapacity(db,env.OPS_ARCHIVE));
+    return Response.json(true,{headers});
+  }
+  return reply(400);
+}
+
+async function archiveCapacity(db,archive) {
+  const {results}=await db.prepare('SELECT slot,packed FROM bob_capacity_v1 WHERE slot<? ORDER BY slot LIMIT 12')
+    .bind(Date.now()/1000-90*86400).all();
+  if(!results.length) return;
+  const packed=JSON.stringify(results);
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(packed));
+  const key='capacity/v1/'+results[0].slot+'/'+Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+  if(await archive.get(key)!==packed) await archive.put(key,packed);
+  if(await archive.get(key)!==packed) return;
+  await db.prepare('DELETE FROM bob_capacity_v1 WHERE slot IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(results.map(r=>r.slot))).run();
+}
+
 const statusNames = new Set([...reports, 'signal-history','simulation-status','trade-status',
   'candidate-proofs','monitor-status','diagnostics']);
 const validKey = k => k === 'default' || typeof k === 'string' && /^[0-9a-f]{64}$/.test(k);
@@ -272,92 +403,4 @@ async function statusViews(request, db) {
     }
   }
   return Response.json(output,{headers});
-}
-
-async function ledger(request,db) {
-  if (request.method!=='POST') return reply(405);
-  const len=Number(request.headers.get('Content-Length'));
-  if (!Number.isSafeInteger(len)||len<=0||len>200000) return reply(413);
-  const b=await request.json();
-  const now=Date.now()/1000;
-  const output=data=>Response.json(data,{headers});
-  const id=v=>typeof v==='string' && /^[a-f0-9]{32}$/.test(v);
-  const repairKinds=['detected','repair-attempt','repair-failed','repair-verified','recovered'];
-  if (b.op==='repair-put'||b.op==='seed') {
-    if (!Array.isArray(b.rows)||b.rows.length<1||b.rows.length>32) return reply(400);
-    const statements=[];
-    for (const row of b.rows) {
-      if (!id(row.id)||!Number.isFinite(row.at)||!Number.isFinite(row.received)) return reply(400);
-      if (row.type==='repair' && repairKinds.includes(row.kind) && /^[a-z0-9-]{1,80}$/.test(row.code)) {
-        statements.push(db.prepare('INSERT INTO bob_repairs_v1(id,kind,code,at,received) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
-          .bind(row.id,row.kind,row.code,row.at,b.op==='repair-put'?now:row.received));
-      } else if (b.op==='seed' && row.type==='delivery' && row.event?.stage==='push-delivery' && row.event.id===row.id) {
-        statements.push(db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
-          .bind(row.id,'push-delivery',row.at,row.received,JSON.stringify(row.event)));
-      } else return reply(400);
-    }
-    const results=await db.batch(statements);
-    return output(results.map(r=>r.meta.changes===1));
-  }
-  if (b.op==='verify' && Array.isArray(b.ids) && b.ids.length<=32 && b.ids.every(id)) {
-    const ids=JSON.stringify(b.ids);
-    const [rep,del]=await db.batch([
-      db.prepare("SELECT 'repair' type,id,kind,code,at,received FROM bob_repairs_v1 WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
-      db.prepare("SELECT 'delivery' type,id,observed at,received,event FROM bob_operations_v1 WHERE stage='push-delivery' AND id IN (SELECT value FROM json_each(?))").bind(ids)]);
-    return output([...rep.results,...del.results.map(r=>({...r,event:JSON.parse(r.event)}))]);
-  }
-  if (b.op==='repair-summary') {
-    const [totals,last]=await db.batch([
-      db.prepare('SELECT kind,count(*) n FROM bob_repairs_v1 GROUP BY kind'),
-      db.prepare('SELECT kind,code,at,received FROM bob_repairs_v1 ORDER BY received DESC,id DESC LIMIT 20')]);
-    return output({totals:totals.results,last:last.results});
-  }
-  if (b.op==='recoveries') {
-    const rows=await db.prepare(`SELECT r.code,r.kind,r.at,(SELECT count(*) FROM bob_repairs_v1 d
-      WHERE d.code=r.code AND d.kind='detected' AND d.at>r.at) recurrences FROM bob_repairs_v1 r
-      WHERE kind IN ('repair-verified','recovered') AND at>? ORDER BY at DESC LIMIT 20`).bind(now-604800).all();
-    return output(rows.results);
-  }
-  if (b.op==='episodes' && Number.isFinite(b.now)) {
-    const sql=`WITH recent AS (SELECT at,kind,code,id FROM bob_repairs_v1 WHERE at BETWEEN ? AND ?
-      ORDER BY at DESC,id DESC LIMIT 10001) SELECT at,kind,code,id FROM recent ORDER BY at DESC,id DESC`;
-    const rows=(await db.prepare(sql).bind(b.now-2592000,b.now).all()).results;
-    const truncated=rows.length>10000; rows.length=Math.min(10000,rows.length);
-    rows.sort((a,c)=>a.at-c.at||repairKinds.indexOf(a.kind)-repairKinds.indexOf(c.kind)||a.id.localeCompare(c.id));
-    const active=new Map(), types=new Set();
-    let episodes=0,duplicates=0,verified=0,recovered=0,orphaned=0,seconds=0;
-    for(const r of rows) {
-      if(r.kind==='detected') {
-        if(active.has(r.code)) duplicates++;
-        else {active.set(r.code,r.at);types.add(r.code);episodes++;}
-      } else if(r.kind==='repair-verified') {
-        if(active.has(r.code)){seconds+=r.at-active.get(r.code);active.delete(r.code);verified++;}
-        else orphaned++;
-      } else if(r.kind==='recovered' && active.delete(r.code)) recovered++;
-    }
-    return output({truncated,episodes,types:types.size,verified,open:active.size,recoveredWithoutVerifiedRepair:recovered,
-      repeatedDetections:duplicates,recurrences:episodes-types.size,orphanedVerifications:orphaned,
-      verifiedPct:episodes?100*verified/episodes:null,meanRepairSeconds:verified?seconds/verified:null});
-  }
-  if(b.op==='delivery-page' && Number.isFinite(b.start) && Number.isFinite(b.end) &&
-     b.end>b.start && b.end-b.start<=86400.000001 && Number.isInteger(b.offset) && b.offset>=0 && b.offset<=9900) {
-    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload') payload FROM bob_operations_v1 WHERE stage='push-delivery'
-        AND json_extract(event,'$.payload.outcome') IS NOT 'browser-receipt' AND received>=? AND received<? ORDER BY received,id LIMIT 101 OFFSET ?`)
-      .bind(b.start,b.end,b.offset).all();
-    return output(rows.results.map(r=>({...r,payload:JSON.parse(r.payload)})));
-  }
-  if(b.op==='receipt-keys' && Array.isArray(b.ids) && b.ids.length<=200 && b.ids.every(id)) {
-    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload.receiptId') rid,json_extract(event,'$.payload.receiptState') state
-      FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?)) AND stage='push-delivery'
-      AND json_extract(event,'$.payload.outcome')='browser-receipt' AND received>=?`).bind(JSON.stringify(b.ids),now-604800).all();
-    return output(rows.results);
-  }
-  if(b.op==='test-receipts' && id(b.trace)) {
-    const rows=await db.prepare(`SELECT DISTINCT json_extract(r.event,'$.payload.receiptState') state FROM bob_operations_v1 a
-      JOIN bob_operations_v1 r ON json_extract(r.event,'$.traceId')=json_extract(a.event,'$.payload.receiptId')
-      WHERE a.stage='push-delivery' AND r.stage='push-delivery' AND json_extract(a.event,'$.traceId')=?
-      AND json_extract(r.event,'$.payload.outcome')='browser-receipt'`).bind(b.trace).all();
-    return output(rows.results.map(r=>r.state));
-  }
-  return reply(400);
 }
