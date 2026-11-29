@@ -46,19 +46,24 @@ def drive_client(db):
 def prepare(db):
     """Persist a generated Drive ID before creation: retries cannot duplicate folders."""
     from drive_evidence_archive import GoogleDrive
+    # The folder ID is write-once. Read it alongside credentials and
+    # avoid a second connection/lock on the normal, already prepared path.
     with db() as conn:
         info = credentials(conn)
-    drive = GoogleDrive(info=info, folder_id='')
-    with db() as conn:
-        conn.execute('SELECT pg_advisory_xact_lock(736981025)')
         state = load(conn)
-        if not state.get('folderId'):
-            reply = drive.api.files().generateIds(count=1, space='drive', type='files').execute()
-            folder_id = reply['ids'][0]
-            if not re.fullmatch(r'[A-Za-z0-9_-]{10,200}', folder_id):
-                raise ValueError('Invalid generated folder ID')
-            state = {'folderId': folder_id}
-            save(conn, state)
+    drive = GoogleDrive(info=info, folder_id='')
+    if not state.get('folderId'):
+        with db() as conn:
+            conn.execute('SELECT pg_advisory_xact_lock(736981025)')
+            # Another worker may have initialized the folder in the meantime.
+            state = load(conn)
+            if not state.get('folderId'):
+                reply = drive.api.files().generateIds(count=1, space='drive', type='files').execute()
+                folder_id = reply['ids'][0]
+                if not re.fullmatch(r'[A-Za-z0-9_-]{10,200}', folder_id):
+                    raise ValueError('Invalid generated folder ID')
+                state = {'folderId': folder_id}
+                save(conn, state)
     folder_id = state['folderId']
     fields = 'id,mimeType,trashed,shared,parents,capabilities(canAddChildren),appProperties'
     try:
