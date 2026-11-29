@@ -184,6 +184,32 @@ _DIAGNOSTIC_READ_INPUTS = {
 }
 
 
+_OVERVIEW_REPORTS = {
+    'products':'product-audit','storage':'storage-health','androidTelemetry':'android-diagnostic-status',
+    'androidReader':'android-read-status','simulationAndPush':'simulation-status','riskPaper':'risk-paper',
+    'comparisonEvidence':'comparison-status','pushDeliveries':'push-delivery-history',
+}
+
+
+def read_overview_bundle(names):
+    if not names or not PUSH_SERVICE_TOKEN or not PUSH_SERVICE_URL:
+        return {}
+    base = PUSH_SERVICE_URL.rstrip('/')
+    if not base.startswith(('https://','http://')):
+        base = 'https://' + base
+    # Only caller-independent, allowlisted operations enter this private request.
+    selected = [value for value in _OVERVIEW_REPORTS.values() if value in names]
+    req = Request(base+'/status-overview?'+','.join(selected),
+                  headers={'X-Bob-Push-Token':PUSH_SERVICE_TOKEN,'Accept':'application/json'})
+    try:
+        with urlopen(req,timeout=8) as response:
+            raw = response.read(6000001)
+        result = json.loads(raw) if len(raw)<=6000000 else {}
+        return result if isinstance(result,dict) else {}
+    except (OSError,ValueError):
+        return {}
+
+
 def read_diagnostics_for_mcp(focus=None):
     # Cached observations only: do not call service_health (it observes/repairs),
     # live_bundle (fetches prices), demos, simulations or notification senders.
@@ -238,6 +264,18 @@ def read_diagnostics_for_mcp(focus=None):
     }
     if focus is not None:
         readers = {name: readers[name] for name in _DIAGNOSTIC_READ_INPUTS[focus]}
+    requested = {area:name for area,name in _OVERVIEW_REPORTS.items() if area in readers}
+    bundle = read_overview_bundle(requested.values())
+    for area,name in requested.items():
+        if isinstance(bundle.get(name),dict):
+            value = bundle[name]
+            if area=='products':
+                projected = bob_diagnostics.product_snapshot(value)
+                value = dict(projected,statusSource=value['statusSource'])
+            elif area=='riskPaper':
+                projected = bob_diagnostics.risk_paper_snapshot(value)
+                value = dict(projected,statusSource=value['statusSource'])
+            readers[area] = lambda value=value: value
     report = bob_diagnostics.collect(readers)
     sim_status = report['areas'].get('simulationAndPush') or {}
     if isinstance(sim_status.get('modelPlanAudit'), dict):
@@ -2478,8 +2516,8 @@ class Handler(BaseHTTPRequestHandler):
                     focused_readers=_FOCUSED_DIAGNOSTIC_READERS if diagnostics_allowed else None,
                     storage_reader=read_storage_diagnostics_for_mcp if diagnostics_allowed else None,
                     trade_reader=read_trade_diagnostics_for_mcp if diagnostics_allowed else None,
-                    signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args)) if diagnostics_allowed else None,
-                    push_history_reader=(lambda args:read_private_report_for_mcp("/push-delivery-history", args)) if diagnostics_allowed else None)
+                    signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args if payload["params"].get("arguments") else None)) if diagnostics_allowed else None,
+                    push_history_reader=(lambda args:read_private_report_for_mcp("/push-delivery-history", args if payload["params"].get("arguments") else None)) if diagnostics_allowed else None)
             except (ValueError, UnicodeError):
                 status, output = 400, bob_mcp.error(None, -32700, "Invalid JSON request")
             except (HTTPError, URLError, OSError, TimeoutError, RuntimeError):

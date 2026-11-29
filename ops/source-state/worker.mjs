@@ -11,6 +11,7 @@ export default {
     if (path === '/v1/capacity') return capacity(request,db,env,ctx);
     if (path === '/v1/ledger') return ledger(request, db);
     if (path === '/v1/operations') return operations(request, db, env, ctx);
+    if (path === '/v1/status-views') return statusViews(request, db);
     if (path === '/v1/handset') return handset(request, db);
     if (path === '/v1/simulation-status') return simulationReport(request, db);
     if (path !== '/v1/statistics') return new Response(null, {status: 403, headers});
@@ -336,4 +337,70 @@ async function archiveCapacity(db,archive) {
   if(await archive.get(key)!==packed) return;
   await db.prepare('DELETE FROM bob_capacity_v1 WHERE slot IN (SELECT value FROM json_each(?))')
     .bind(JSON.stringify(results.map(r=>r.slot))).run();
+}
+
+const statusNames = new Set([...reports, 'signal-history','simulation-status','trade-status',
+  'candidate-proofs','monitor-status','diagnostics']);
+const validKey = k => k === 'default' || typeof k === 'string' && /^[0-9a-f]{64}$/.test(k);
+
+function instant(value) {
+  // Compare source timestamps at microsecond resolution, including zero-fraction Python ISO dates.
+  const match = typeof value === 'string' && value.match(/^(.*?:\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d:\d\d)$/);
+  return match ? Date.parse(match[1]+match[3])*1000 + Number((match[2]||'').padEnd(6,'0')) : NaN;
+}
+
+function historySubset(name, p, f) {
+  if (!f || !p.window || p.window.offset !== 0 || p.nextOffset != null || p.scanTruncated ||
+      !Array.isArray(p.records) || !(instant(p.window.start)<=instant(f.start) &&
+      instant(p.window.end)>=instant(f.end))) return null;
+  const signal = name === 'signal-history';
+  const timeKey = signal ? 'recordedAt' : 'attemptedAt';
+  const start = instant(f.start), end = instant(f.end);
+  const rows = p.records.filter(row=>instant(row[timeKey])>=start && instant(row[timeKey])<end);
+  const result = {...p, window:f, records:rows.slice(f.offset,f.offset+100),
+    nextOffset:f.offset+100<rows.length?f.offset+100:null, status:rows.length?'observed':'empty'};
+  if (signal) {
+    const previous = new Map(), transitions = [], counts = {};
+    for (const row of rows) {
+      const group = JSON.stringify([row.origin,row.ruleVersion]);
+      const state = JSON.stringify([row.direction,row.earlyImpulse.direction,row.earlyImpulse.available]);
+      counts[row.direction||'unknown'] = (counts[row.direction||'unknown']||0)+1;
+      if (previous.get(group)!==state) transitions.push(row);
+      previous.set(group,state);
+    }
+    Object.assign(result,{recordsInWindow:rows.length,scannedRecords:rows.length,
+      counts,transitions:transitions.slice(0,100),transitionsTruncated:transitions.length>100});
+  }
+  return result;
+}
+
+async function statusViews(request, db) {
+  if (request.method !== 'POST') return reply(405);
+  const size = Number(request.headers.get('Content-Length'));
+  if (!(size>0 && size<=1950000)) return reply(413);
+  const value = await request.json();
+  if (value.op === 'save') {
+    const {name,key,at,report} = value;
+    if (!statusNames.has(name) || !validKey(key) || !Number.isFinite(at) ||
+        at<Date.now()/1000-120 || at>Date.now()/1000+5 || !report || typeof report!=='object' || Array.isArray(report)) return reply(400);
+    await db.batch([db.prepare('INSERT INTO bob_status_views_v1 VALUES(?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>bob_status_views_v1.at').bind(name,key,at,JSON.stringify(report)),
+      db.prepare("DELETE FROM bob_status_views_v1 WHERE name=? AND key!='default' AND key NOT IN (SELECT key FROM bob_status_views_v1 WHERE name=? AND key!='default' ORDER BY at DESC LIMIT 32)").bind(name,name)]);
+    return Response.json(true,{headers});
+  }
+  if (value.op!=='read' || !Array.isArray(value.views) || value.views.length<1 ||
+      value.views.length>statusNames.size) return reply(400);
+  const output = {}; let bytes=0;
+  for (const v of value.views) {
+    if (!statusNames.has(v.name) || !validKey(v.key) || !Number.isFinite(v.since)) return reply(400);
+    let row = await db.prepare('SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key=? AND at>=?').bind(v.name,v.key,v.since).first();
+    let report = row && JSON.parse(row.payload);
+    if (!row && v.filter && ['push-delivery-history','signal-history'].includes(v.name)) {
+      row = await db.prepare("SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key='default' AND at>=?").bind(v.name,v.since).first();
+      if (row) report = historySubset(v.name,JSON.parse(row.payload),v.filter);
+    }
+    if (report && bytes+row.payload.length*3<5800000) {
+      output[v.name]={at:row.at,report}; bytes+=row.payload.length*3;
+    }
+  }
+  return Response.json(output,{headers});
 }
