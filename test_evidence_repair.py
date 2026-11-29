@@ -6,6 +6,27 @@ from unittest.mock import patch
 import evidence_repair as repair
 
 class RepairTests(unittest.TestCase):
+    def test_scheduled_repairs_wait_for_either_market_to_open_before_sql(self):
+        from unittest.mock import Mock
+        import push_server
+
+        class DatabaseRequested(Exception):
+            pass
+
+        for gold, products in [(120, 120), (120, 0), (0, 120), (0, 0)]:
+            with self.subTest(gold=gold, products=products):
+                database = Mock(side_effect=DatabaseRequested)
+                remaining = {'gold': gold, 'products': products}
+                with patch('closed_market_policy.closed_seconds',
+                           side_effect=lambda scope, now: remaining[scope]):
+                    if gold and products:
+                        push_server.run_test_repair_once(database)
+                        database.assert_not_called()
+                    else:
+                        with self.assertRaises(DatabaseRequested):
+                            push_server.run_test_repair_once(database)
+                        database.assert_called_once_with()
+
     def test_scheduled_model_pauses_at_market_close_and_resumes_on_reopening(self):
         from datetime import datetime
         from unittest.mock import MagicMock

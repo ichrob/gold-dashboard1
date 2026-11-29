@@ -675,6 +675,12 @@ def run_audit_harvest_once(database):
 
 
 def run_test_repair_once(database):
+    import closed_market_policy
+    now = int(time.time() * 1000)
+    if (closed_market_policy.closed_seconds('gold', now) > 0
+            and closed_market_policy.closed_seconds('products', now) > 0):
+        print('BOB_TEST_REPAIR market_closed_repair_paused', flush=True)
+        return
     import evidence_repair
     print('BOB_TEST_REPAIR phase=start',flush=True)
     with database() as conn:
