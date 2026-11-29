@@ -110,14 +110,15 @@ def trace(bundle):
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
-def validate(event):
+def validate(event, received_at=None):
+    now = time.time() if received_at is None else received_at
     if not isinstance(event,dict) or event.get('stage') not in STAGES:raise ValueError('Invalid stage')
     for key in ('id','traceId'):
         if not re.fullmatch('[a-f0-9]{32}',str(event.get(key,''))):raise ValueError('Invalid identifier')
     decision=event.get('decisionId')
     if decision is not None and not re.fullmatch('[a-f0-9]{32}',str(decision)):raise ValueError('Invalid decision')
     at=event.get('at')
-    if type(at) not in (int,float) or not time.time()-86400 <= at <= time.time()+60:raise ValueError('Invalid time')
+    if type(at) not in (int,float) or not now-86400 <= at <= now+60:raise ValueError('Invalid time')
     build=event.get('build')
     if not re.fullmatch('[a-f0-9]{7,64}',str(build)):build=None
     return {**{k:event.get(k) for k in ('id','traceId','decisionId','stage','at')},'build':build,
@@ -136,9 +137,9 @@ def original_spot(payload, observed_at):
         return None
 
 
-def write(conn,event):
+def write(conn,event,*,received_at=None):
     global _LAST_PRUNE, _PRUNE_NEXT_INTERVAL_SECONDS
-    e=validate(event)
+    e=validate(event,received_at)
     conn.execute('''INSERT INTO bob_diagnostic_history(id,trace_id,decision_id,stage,observed_at,build,payload)
         VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(id) DO NOTHING''',
         (e['id'],e['traceId'],e['decisionId'],e['stage'],e['at'],e['build'],json.dumps(e['payload'],allow_nan=False)))
@@ -336,7 +337,10 @@ def _sender():
             if not _QUEUE:_RUNNING=False;return
             event=_QUEUE[0]
         try:
-            if _DATABASE:
+            import report_window
+            if _DATABASE and report_window.active(time.time()):
+                report_window.request('journal','POST',event)
+            elif _DATABASE:
                 with _DATABASE() as conn:
                     conn.execute("SET LOCAL statement_timeout='1500ms'")
                     write(conn,event)
