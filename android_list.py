@@ -439,6 +439,8 @@ def handle(conn,payload,now):
     if payload['action']=='list-details':
         value=payload.get('value')
         if not isinstance(value,dict) or set(value)!={'batchId','run'} or not isinstance(value['batchId'],str) or not re.fullmatch('[a-f0-9]{32}',value['batchId']):raise ValueError('Invalid detail batch')
+        from android_observations import validate_event_fields
+        validate_event_fields(value['run'])
         row=conn.execute("SELECT import_receipt, parsed_items, payload->'images'->-1->>'at' FROM bob_android_list_images WHERE batch_id=%s AND token_hash=%s",(value['batchId'],digest)).fetchone()
         if not row or not row[0] or row[0].get('stage') not in ('synced','superseded'):raise PermissionError('No owned imported list')
         run=value['run']
