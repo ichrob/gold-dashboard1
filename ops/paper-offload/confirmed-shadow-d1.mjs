@@ -52,12 +52,22 @@ function splitState(state) {
   return [checkedAt, payload];
 }
 
+function validateFence(stream, checkpoint) {
+  if (!checkpoint || typeof stream !== 'string' || stream.length === 0
+      || checkpoint.stream !== stream
+      || !Number.isSafeInteger(checkpoint.ownerEpoch) || checkpoint.ownerEpoch <= 0
+      || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision <= 0)
+    throw new Error('Invalid stream checkpoint fence');
+}
+
 export async function readCheckpoint(db, stream) {
   const row = await db.prepare(statements.read).bind(stream).first();
   if (!row) return null;
   const state = {...JSON.parse(row.payload), checkedAt: row.checked_at};
   splitState(state); // Reject incomplete persisted snapshots before reuse.
-  return {ownerEpoch: row.owner_epoch, revision: row.revision, state};
+  const checkpoint = {stream, ownerEpoch: row.owner_epoch, revision: row.revision, state};
+  validateFence(stream, checkpoint);
+  return checkpoint;
 }
 
 export async function initializeCheckpoint(db, stream, state) {
@@ -68,7 +78,12 @@ export async function initializeCheckpoint(db, stream, state) {
 
 export async function persistTick(db, stream, checkpoint, state) {
   const [checkedAt, body] = splitState(state);
+  validateFence(stream, checkpoint);
   const [, previousBody] = splitState(checkpoint.state);
+  if (state.startedAt !== checkpoint.state.startedAt
+      || state.scenarios < checkpoint.state.scenarios
+      || state.capacityRejected < checkpoint.state.capacityRejected)
+    throw new Error('Invalid checkpoint continuity');
   const args = [checkedAt, stream, checkpoint.ownerEpoch, checkpoint.revision];
   const heartbeat = body === previousBody;
   if (!heartbeat) args.push(body);
@@ -78,6 +93,7 @@ export async function persistTick(db, stream, checkpoint, state) {
 }
 
 export async function transferOwner(db, stream, checkpoint) {
+  validateFence(stream, checkpoint);
   const result = await db.prepare(statements.transfer)
     .bind(stream, checkpoint.ownerEpoch, checkpoint.revision).run();
   return result.meta.changes === 1;
