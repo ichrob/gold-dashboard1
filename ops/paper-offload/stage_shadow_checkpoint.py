@@ -1,0 +1,105 @@
+"""Copy one complete confirmed-shadow snapshot into the D1 rehearsal slot.
+
+Run once with DATABASE_URL, CLOUDFLARE_ACCOUNT_ID, BOB_D1_CATALOG_ID and
+CLOUDFLARE_API_TOKEN supplied by the execution environment. No scheduler.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import uuid
+from decimal import Decimal
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+VERSION = "confirmed-scenario-shadow-v1"
+SLOT = "rehearsal-confirmed-shadow-v1"
+SOURCE = "SELECT payload::text FROM bob_confirmed_scenario_shadow WHERE id = %s"
+WRITE = """INSERT INTO bob_confirmed_shadow_state_v1
+(stream, owner_epoch, revision, checked_at, payload)
+VALUES (?, 1, 1, ?, json_remove(?, '$.checkedAt'))
+ON CONFLICT(stream) DO UPDATE SET revision = revision + 1,
+checked_at = excluded.checked_at, payload = excluded.payload
+WHERE owner_epoch = 1 AND excluded.checked_at > checked_at"""
+READ = """SELECT revision, owner_epoch, checked_at, payload
+FROM bob_confirmed_shadow_state_v1 WHERE stream = ?"""
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def validate(raw):
+    if len(raw.encode("utf-8")) > 512 * 1024:
+        raise ValueError("checkpoint exceeds transfer limit")
+    state = json.loads(raw, parse_float=Decimal)
+    if not isinstance(state, dict) or state.get("version") != VERSION or state.get("realOrders") is not False:
+        raise ValueError("unexpected checkpoint identity")
+    for key, kind in (("checkedAt", int), ("startedAt", int), ("active", list),
+                      ("recent", list), ("profiles", dict), ("lastBars", dict),
+                      ("scenarios", int), ("capacityRejected", int)):
+        if type(state.get(key)) is not kind:
+            raise ValueError("incomplete checkpoint: " + key)
+    if not 0 < state["startedAt"] <= state["checkedAt"] < 2**53:
+        raise ValueError("invalid checkpoint clock")
+    return state
+
+
+def stage(raw, query):
+    state = validate(raw)
+    at = state["checkedAt"]
+    query(WRITE, [SLOT, at, raw])
+    rows = query(READ, [SLOT])
+    if len(rows) != 1 or rows[0]["owner_epoch"] != 1 or rows[0]["checked_at"] != at:
+        raise ValueError("snapshot no longer matches rehearsal slot")
+    restored = json.loads(rows[0]["payload"], parse_float=Decimal)
+    restored["checkedAt"] = rows[0]["checked_at"]
+    if restored != state:
+        raise ValueError("full checkpoint comparison failed")
+    return dict(checkedAt=at, revision=rows[0]["revision"],
+                sourceSha256=hashlib.sha256(raw.encode()).hexdigest(),
+                fullStateVerified=True, stream=SLOT)
+
+
+def api_query():
+    account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    if not re.fullmatch(r"[a-f0-9]{32}", account):
+        raise ValueError("invalid Cloudflare account ID")
+    database = str(uuid.UUID(os.environ["BOB_D1_CATALOG_ID"]))
+    token = os.environ["CLOUDFLARE_API_TOKEN"]
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{database}/query"
+    opener = build_opener(NoRedirect())
+
+    def query(sql, params):
+        request = Request(url, data=json.dumps(dict(sql=sql, params=params)).encode(),
+                          headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        with opener.open(request, timeout=12) as response:
+            body = json.load(response)
+        if not body.get("success") or not body["result"][0].get("success"):
+            raise RuntimeError("D1 query failed")
+        return body["result"][0]["results"]
+    return query
+
+
+def main():
+    import psycopg
+    query = api_query()
+    with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5,
+                         application_name="bob_shadow_staging",
+                         options="-c default_transaction_read_only=on -c statement_timeout=3000") as conn:
+        row = conn.execute(SOURCE, (VERSION,)).fetchone()
+    if row is None:
+        raise ValueError("original checkpoint unavailable")
+    print(json.dumps(stage(row[0], query)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except HTTPError as error:
+        sys.exit(f"D1 request failed: HTTP {error.code}")
+    except Exception as error:
+        # Driver errors may include connection details. Never print their raw text.
+        sys.exit(f"Staging failed ({type(error).__name__})")
