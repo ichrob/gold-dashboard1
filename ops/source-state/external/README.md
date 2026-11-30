@@ -1,0 +1,13 @@
+# Bob Entwickler · Externe Betriebsdaten
+
+Stand 30. November 2026. Der produktive Speicher ist D1. Der isolierte Turso-Worker verarbeitet dieselben Operations-, Ledger- und Statusanfragen wie der vorhandene Worker. Er benötigt eine eigene Free-Testdatenbank und ein eigenes WRITE_TOKEN. Es gibt keine Verbindung zu Render. In der Testdatenbank die drei benachbarten Dateien operations-schema.sql, ledger-schema.sql und status-schema.sql anwenden. TURSO_DATABASE_URL und TURSO_AUTH_TOKEN als private Bindings konfigurieren. staging.mjs ist der Einstiegspunkt, ohne Cron. Der Worker verarbeitet ausschließlich die drei unterstützten Pfade.
+
+Lokal: npm ci und node --test staging.test.mjs. Der Test verwendet echtes lokales libSQL und prüft Originalnachweise, Wiederholung, Status und atomaren Rollback. Er misst keine Netzwerkverfügbarkeit.
+
+## Nachweis vor Umschaltung
+
+D1-Zwischenstand am 30. November: 83.663 geschriebene Zeilen, davon 83.624 im Forschungskatalog. Von 14 bis 15 Uhr UTC: 5.088 Writes. Die abgefragten Pläne verwenden den zusammengesetzten Code-Schlüssel, bob_operations_sample, bob_operations_age und bob_status_views_recent. Diese vier Indizes unterstützen produktive Abfragen.
+
+Ein konsistenter Export muss mindestens die vier Tabellen bob_operations_v1, bob_operation_codes_v1, bob_repairs_v1 und bob_status_views_v1 enthalten. B2-Free-Kapazität einschließlich alter Objektversionen und Kostenlimits kontoweit prüfen. Privaten Bucket und darauf beschränkten Schlüssel verwenden. verify_archive.py benötigt boto3, B2_ENDPOINT, B2_REGION, B2_KEY_ID und B2_APPLICATION_KEY. Aufruf: python verify_archive.py snapshot.sql --bucket BUCKET. Es sichert komprimiert und prüft SHA-256, Tabellenzahlen, SQLite-Integrität und Fremdschlüssel nach erneutem Download. Wiederholungen seriell ausführen.
+
+Produktivfreigabe offen: Konto und Kapazität beider Ziele, echter Backup-Restore, Import, Abgleich aller Zeilen und zwischenzeitlichen Änderungen, Fehler-/Latenzmessung und Rücksynchronisierung für den Rückweg. Schreibende und lesende Aufrufer der drei Pfade gemeinsam umstellen. Tatsächliche Writes pro voller Marktstunde und UTC-Tag sowie Zielreserven anschließend prüfen. Stilllegung der D1-Kopie erst nach bestätigter Abnahme.
