@@ -21,7 +21,13 @@ WRITE = """INSERT INTO bob_confirmed_shadow_state_v1
 VALUES (?, 1, 1, ?, json_remove(?, '$.checkedAt'))
 ON CONFLICT(stream) DO UPDATE SET revision = revision + 1,
 checked_at = excluded.checked_at, payload = excluded.payload
-WHERE owner_epoch = 1 AND excluded.checked_at > checked_at"""
+WHERE owner_epoch = 1 AND excluded.checked_at > checked_at
+AND json_type(payload, '$.startedAt') = 'integer'
+AND json_type(payload, '$.scenarios') = 'integer'
+AND json_type(payload, '$.capacityRejected') = 'integer'
+AND json_extract(payload, '$.startedAt') = json_extract(excluded.payload, '$.startedAt')
+AND json_extract(payload, '$.scenarios') <= json_extract(excluded.payload, '$.scenarios')
+AND json_extract(payload, '$.capacityRejected') <= json_extract(excluded.payload, '$.capacityRejected')"""
 READ = """SELECT revision, owner_epoch, checked_at, payload
 FROM bob_confirmed_shadow_state_v1 WHERE stream = ?"""
 
@@ -62,6 +68,9 @@ def validate(raw):
             raise ValueError("incomplete checkpoint: " + key)
     if not 0 < state["startedAt"] <= state["checkedAt"] < 2**53:
         raise ValueError("invalid checkpoint clock")
+    for key in ("scenarios", "capacityRejected"):
+        if not 0 <= state[key] < 2**53:
+            raise ValueError("invalid checkpoint counter: " + key)
     return state
 
 
