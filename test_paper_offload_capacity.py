@@ -64,6 +64,34 @@ class CapacityTests(unittest.TestCase):
             self.assertEqual(opened["startedAt"],initial["startedAt"])
 
 
+    def test_missing_worker_tzdata_uses_exact_pinned_iana_zone(self):
+        from datetime import timezone, timedelta
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        import paper_offload_worker_probe as worker
+        def missing(key):
+            raise ZoneInfoNotFoundError(key)
+        fallback = worker.probe_zoneinfo(missing)
+        actual = fallback("Europe/Zurich")
+        expected = ZoneInfo("Europe/Zurich")
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        # Include every UTC hour of both 2026 DST boundaries.
+        for i in range(365 * 24):
+            instant = start + timedelta(hours=i)
+            self.assertEqual(instant.astimezone(actual), instant.astimezone(expected))
+            self.assertEqual(instant.astimezone(actual).utcoffset(),
+                             instant.astimezone(expected).utcoffset())
+        with self.assertRaises(ZoneInfoNotFoundError):
+            fallback("UTC")
+        old = study.ZoneInfo
+        try:
+            study.ZoneInfo = fallback
+            for path, raw in worker.FIXTURES.items():
+                req = pilot.decode(raw)
+                state = study.advance(req["state"], req["bundle"], req["market"], req["now"])
+                self.assertEqual(worker.run_probe(path)["nextStateDigest"], pilot.digest(state))
+        finally:
+            study.ZoneInfo = old
+
     def test_fixed_worker_probe_and_reference_digests(self):
         import paper_offload_worker_probe as worker
         for path, raw in worker.FIXTURES.items():
