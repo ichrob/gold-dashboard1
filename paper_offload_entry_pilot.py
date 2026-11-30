@@ -44,14 +44,19 @@ def subset(obj, keys):
     return {key: obj[key] for key in keys if key in obj}
 
 
+def scalar_subset(obj, keys):
+    values = subset(obj, keys)
+    if any(type(v) not in (str, int, float, bool, type(None)) for v in values.values()):
+        raise ValueError("unsupported-study-scalar")
+    return values
+
+
 def checked_nested(obj, keys):
     if obj is None:
         return None
     if not isinstance(obj, dict) or not obj.keys() <= keys:
         raise ValueError("unsupported-study-evidence-schema")
-    if any(isinstance(v, (dict, list)) for v in obj.values()):
-        raise ValueError("unsupported-study-evidence-value")
-    return dict(obj)
+    return scalar_subset(obj, keys)
 
 
 def compact_request(state, bundle, market, now):
@@ -65,15 +70,19 @@ def compact_request(state, bundle, market, now):
     small_bundle = {}
     if "spots" in bundle:
         spots = bundle["spots"]
-        small_bundle["spots"] = subset(spots, SPOT_FIELDS) if isinstance(spots, dict) else spots
-    small_market = subset(market, MARKET_FIELDS)
+        if not isinstance(spots, dict):
+            raise ValueError("unsupported-spot-shape")
+        small_bundle["spots"] = scalar_subset(spots, SPOT_FIELDS)
+    small_market = scalar_subset(market, MARKET_FIELDS)
     if "session" in market:
         session = market["session"]
-        small_market["session"] = subset(session, {"entryAllowed"}) if isinstance(session, dict) else session
+        if not isinstance(session, dict):
+            raise ValueError("unsupported-session-shape")
+        small_market["session"] = scalar_subset(session, {"entryAllowed"})
     if "entryOpportunityStudy" in market:
         trial = market["entryOpportunityStudy"]
         if isinstance(trial, dict):
-            small_trial = subset(trial, TRIAL_FIELDS)
+            small_trial = scalar_subset(trial, TRIAL_FIELDS)
             if "arms" in trial:
                 arms = trial["arms"]
                 if isinstance(arms, dict):
@@ -83,18 +92,22 @@ def compact_request(state, bundle, market, now):
                     for name, arm in arms.items():
                         if not isinstance(arm, dict):
                             raise ValueError("unsupported-study-arm-shape")
-                        chosen = subset(arm, ARM_FIELDS)
+                        chosen = scalar_subset(arm, {"allowed", "reason"})
+                        if not arm.keys() <= ARM_FIELDS:
+                            raise ValueError("unsupported-study-arm-evidence")
                         for key, fields in (("plan", PLAN_FIELDS), ("gate", GATE_FIELDS),
                                             ("zone", ZONE_FIELDS)):
-                            if key in chosen:
-                                chosen[key] = checked_nested(chosen[key], fields)
+                            if key in arm:
+                                chosen[key] = checked_nested(arm[key], fields)
                         projected[name] = chosen
                     small_trial["arms"] = projected
                 else:
-                    small_trial["arms"] = arms
+                    raise ValueError("unsupported-study-arms-shape")
             small_market["entryOpportunityStudy"] = small_trial
         else:
-            small_market["entryOpportunityStudy"] = trial
+            if trial is not None:
+                raise ValueError("unsupported-study-shape")
+            small_market["entryOpportunityStudy"] = None
     # The expected digest binds the complete existing checkpoint. No seeding,
     # resetting, price interpolation or source-clock changes.
     return {"protocol": PROTOCOL, "expectedStateDigest": digest(state),
