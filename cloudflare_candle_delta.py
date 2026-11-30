@@ -72,7 +72,7 @@ def plan(key, old, new, expected_revision, *, now, operation=None):
     # missing head. All statements must be executed by a single atomic batch.
     claim="""INSERT INTO bob_candle_d1_head_v1
       (source_key,revision,digest,latest,row_count,op)
-      SELECT ?,?,?,?,?,? WHERE ?=0 OR EXISTS(
+      SELECT ?,?,?,?,?,? WHERE CAST(? AS INTEGER)=0 OR EXISTS(
         SELECT 1 FROM bob_candle_d1_head_v1 WHERE source_key=? AND revision=? AND digest=?)
       ON CONFLICT(source_key) DO UPDATE SET revision=excluded.revision,
       digest=excluded.digest,latest=excluded.latest,row_count=excluded.row_count,op=excluded.op
