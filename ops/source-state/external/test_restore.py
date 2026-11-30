@@ -22,7 +22,7 @@ class RestoreTest(unittest.TestCase):
         snapshot = gzip.compress((self.schema + self.rows).encode())
         with tempfile.TemporaryDirectory() as directory:
             counts = restore(gzip.decompress(snapshot), directory)
-        self.assertEqual(sorted(counts.values()), [1, 1, 1, 1])
+        self.assertEqual(sorted(counts.values()), [0, 0, 1, 1, 1, 1])
 
     def test_incomplete_export_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
