@@ -65,6 +65,20 @@ class CandleD1DeltaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.plan(KEY,corrected,corrected[1:],3,now=NOW)
 
+    def test_rest_string_bound_revision_parameters(self):
+        bars = candles(4)
+        def rest_apply(plan):
+            with self.db:
+                return [self.db.execute(sql, tuple(str(arg) for arg in args)).fetchall()
+                        for sql, args in plan["batch"]]
+        old = bars[:3]
+        rest_apply(d.plan(KEY, [], old, 0, now=NOW))
+        self.assertTrue(d.check_readback(KEY, old, self.read(), now=NOW))
+        new = bars[1:]
+        rest_apply(d.plan(KEY, old, new, 1, now=NOW))
+        self.assertTrue(d.check_readback(KEY, new, self.read(), now=NOW))
+        self.assertEqual(self.count("bob_candle_d1_revision_v1"), 4)
+
     def test_wrong_prior_digest_and_transaction_rollback(self):
         bars=candles(4)
         old=bars[:3]
