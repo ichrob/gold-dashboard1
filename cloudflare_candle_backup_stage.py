@@ -84,7 +84,10 @@ def stage(archive, expected_sha, scratch, *, now):
             raise ValueError("missing or nonconsecutive candle segments")
         if len({x["file"] for x in segments}) != len(segments):
             raise ValueError("duplicate segment")
+        if scratch.in_transaction:
+            raise ValueError("isolated idle scratch connection required")
         with scratch:
+            scratch.execute("BEGIN")
             scratch.execute("CREATE TABLE candle_stage(source_key TEXT NOT NULL, open_time INTEGER NOT NULL, fingerprint TEXT NOT NULL, row_json TEXT NOT NULL, PRIMARY KEY(source_key,open_time,fingerprint)) WITHOUT ROWID")
             total = 0
             for seg in segments:
