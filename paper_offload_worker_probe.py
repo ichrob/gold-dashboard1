@@ -5,12 +5,52 @@ calls, scheduled entrypoint or production wiring. Only fixed synthetic fixtures.
 Cloudflare's actual CPU metric must be read separately, never inferred from wall time.
 """
 from datetime import datetime, timezone
+import base64
+import hashlib
+import io
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlsplit
 
 import entry_opportunity_study as study
 import paper_offload_entry_pilot as pilot
 
 PROBE_VERSION = "bob-paper-worker-synthetic-v1"
+
+# Exact IANA Europe/Zurich TZif from CPython's tzdata 2026.2 (IANA 2026b).
+# The IANA compiled timezone data is public domain. No hand-written DST rule.
+# https://pypi.org/project/tzdata/2026.2/ ; https://www.iana.org/time-zones
+# Cloudflare validation 10021: Pyodide lacks the tzdata package. Use this
+# pinned file only for the isolated probe when system zoneinfo is absent.
+ZURICH_TZIF_B64 = "VFppZjIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAVFppZjIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlAAAABAAAABH/////JPDqgP////9x1AaG/////8oXagD/////yuJxAP/////L90wA/////8zCUwAAAAAAFSPrkAAAAAAWE9yQAAAAABcDzZAAAAAAF/O+kAAAAAAY46+QAAAAABnToJAAAAAAGsORkAAAAAAbvL0QAAAAABysrhAAAAAAHZyfEAAAAAAejJAQAAAAAB98gRAAAAAAIGxyEAAAAAAhXGMQAAAAACJMVBAAAAAAIzxFEAAAAAAkLDYQAAAAACUcJxAAAAAAJgwYEAAAAAAnBUOQAAAAACf1NJAAAAAAKOUlkAAAAAAp1RaQAAAAACrFB5AAAAAAK7T4kAAAAAAspOmQAAAAAC2U2pAAAAAALoTLkAAAAAAvdLyQAAAAADBkrZAAAAAAMV3ZEAEDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIAAAgAAAAAAAb6AAQAABwgAQgAAA4QAA1MTVQAQk1UAENFU1QAQ0VUAApDRVQtMUNFU1QsTTMuNS4wLE0xMC41LjAvMwo="
+ZURICH_TZIF_SHA256 = "199062b1c30cfeb2375ec84c56df52be51891986a6293b7a124d3a62509f45e9"
+
+
+def embedded_zurich():
+    data = base64.b64decode(ZURICH_TZIF_B64, validate=True)
+    if hashlib.sha256(data).hexdigest() != ZURICH_TZIF_SHA256:
+        raise ValueError("zurich-tzdata-digest")
+    return ZoneInfo.from_file(io.BytesIO(data), key="Europe/Zurich")
+
+
+def probe_zoneinfo(factory=ZoneInfo):
+    try:
+        factory("Europe/Zurich")
+    except ZoneInfoNotFoundError:
+        exact = embedded_zurich()
+        def only_zurich(key):
+            if key != "Europe/Zurich":
+                raise ZoneInfoNotFoundError(key)
+            return exact
+        return only_zurich
+    return factory
+
+
+# This adapter is applied only in the isolated Worker module; the production
+# study and its decision rules remain unmodified.
+if study.ZoneInfo is ZoneInfo:
+    study.ZoneInfo = probe_zoneinfo()
+
+
 
 
 def inputs(now, price=2600, direction="LONG"):
