@@ -155,3 +155,21 @@ This optional adapter is designed to be validated against the **actual**
 service-metrics response schema after authorized credentials become available.
 An unfamiliar provider JSON schema keeps the pilot blocked, and must not be
 silently mapped to percentages.
+
+
+## Historical compute pilot (29 November)
+
+Optional `BOB_AIVEN_SYNTHETIC_ANALYTICS=1` in the same manually supervised
+scratch test executes fixed rolling 5/15/60-point SQL sums across 600
+deterministic synthetic minute observations on Aiven, not Render.
+It checks all aggregates against an independent integer Python reference,
+with a 256 KiB requested admission budget (not a guaranteed RAM ceiling)
+and transaction-local work_mem of 256 kB. Existing TLS, fresh host/SQL/
+restore evidence, lock, timeout and rollback requirements remain.
+No source DB connection, credentials transfer, original market rows,
+persistent research schema, or automatic startup. A successful isolated CI
+test proves SQL correctness only, not live Aiven capacity or Render savings.
+Live pilot remains blocked without fresh genuine Aiven capacity and recovery
+evidence. A subsequent separate low-privilege data-transfer pilot must use
+a bounded authorized export, keep originals on Render, and verify parity
+and resource usage before any recurring workload is moved.
