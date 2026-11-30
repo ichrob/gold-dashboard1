@@ -33,3 +33,16 @@ test('heartbeat, competing writer, ownership transfer and exact checkpoint readb
   assert.deepEqual(await store.readCheckpoint(db, key), {ownerEpoch: 2, revision: 4, state: next});
   sqlite.close();
 });
+
+test('invalid nested numeric values and omitted fields never reach a write', async () => {
+  let prepares = 0;
+  const db = { prepare() { prepares++; throw new Error('unexpected SQL'); }};
+  const initial = {version: 'confirmed-scenario-shadow-v1', checkedAt: 100, active: []};
+  const checkpoint = {ownerEpoch: 1, revision: 1, state: initial};
+  for (const invalid of [NaN, Infinity, -Infinity, undefined]) {
+    const candidate = {...initial, checkedAt: 101, active: [{netEur: invalid}]};
+    await assert.rejects(store.initializeCheckpoint(db, 'fixture', candidate), /shadow checkpoint value/);
+    await assert.rejects(store.persistTick(db, 'fixture', checkpoint, candidate), /shadow checkpoint value/);
+  }
+  assert.equal(prepares, 0);
+});
