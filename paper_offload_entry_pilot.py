@@ -27,6 +27,80 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+# Only fields read by entry_opportunity_study.advance. The study's nested
+# plan/gate/zone values also become durable research evidence: do not truncate
+# or silently rewrite them. Unknown nested schemas require a local fallback.
+SPOT_FIELDS = {"xaus", "is_genuine_xauusd_spot", "spot_price_as_of", "spot_error"}
+MARKET_FIELDS = {"ready", "priceFresh", "direction", "price", "dataAt"}
+TRIAL_FIELDS = {"version", "comparisonOnly", "status", "direction",
+                "checkedAt", "sourceAt", "barAt"}
+ARM_FIELDS = {"allowed", "reason", "plan", "gate", "zone"}
+PLAN_FIELDS = {"direction", "entry", "stop", "target"}
+GATE_FIELDS = {"deviationAtr", "atr5m", "signalAgeMinutes", "barAt", "setup"}
+ZONE_FIELDS = {"entrySuitable", "obstacle", "weakZones", "strongZones"}
+
+
+def subset(obj, keys):
+    return {key: obj[key] for key in keys if key in obj}
+
+
+def checked_nested(obj, keys):
+    if obj is None:
+        return None
+    if not isinstance(obj, dict) or not obj.keys() <= keys:
+        raise ValueError("unsupported-study-evidence-schema")
+    if any(isinstance(v, (dict, list)) for v in obj.values()):
+        raise ValueError("unsupported-study-evidence-value")
+    return dict(obj)
+
+
+def compact_request(state, bundle, market, now):
+    """Prepare a minimal snapshot; no products, raw candles or other accounts.
+
+    Not an external sender. A schema rejection must leave the original local
+    path available; it must not become a fabricated neutral decision.
+    """
+    if not isinstance(bundle, dict) or not isinstance(market, dict):
+        raise ValueError("input-shape")
+    small_bundle = {}
+    if "spots" in bundle:
+        spots = bundle["spots"]
+        small_bundle["spots"] = subset(spots, SPOT_FIELDS) if isinstance(spots, dict) else spots
+    small_market = subset(market, MARKET_FIELDS)
+    if "session" in market:
+        session = market["session"]
+        small_market["session"] = subset(session, {"entryAllowed"}) if isinstance(session, dict) else session
+    if "entryOpportunityStudy" in market:
+        trial = market["entryOpportunityStudy"]
+        if isinstance(trial, dict):
+            small_trial = subset(trial, TRIAL_FIELDS)
+            if "arms" in trial:
+                arms = trial["arms"]
+                if isinstance(arms, dict):
+                    if not arms.keys() <= set(study.ARMS):
+                        raise ValueError("unsupported-study-arm")
+                    projected = {}
+                    for name, arm in arms.items():
+                        if not isinstance(arm, dict):
+                            raise ValueError("unsupported-study-arm-shape")
+                        chosen = subset(arm, ARM_FIELDS)
+                        for key, fields in (("plan", PLAN_FIELDS), ("gate", GATE_FIELDS),
+                                            ("zone", ZONE_FIELDS)):
+                            if key in chosen:
+                                chosen[key] = checked_nested(chosen[key], fields)
+                        projected[name] = chosen
+                    small_trial["arms"] = projected
+                else:
+                    small_trial["arms"] = arms
+            small_market["entryOpportunityStudy"] = small_trial
+        else:
+            small_market["entryOpportunityStudy"] = trial
+    # The expected digest binds the complete existing checkpoint. No seeding,
+    # resetting, price interpolation or source-clock changes.
+    return {"protocol": PROTOCOL, "expectedStateDigest": digest(state),
+            "state": state, "bundle": small_bundle, "market": small_market, "now": now}
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
