@@ -16,7 +16,8 @@ test('heartbeat, competing writer, ownership transfer and exact checkpoint readb
     }};
   }};
   const key = 'fixture';
-  const initial = {version: 'confirmed-scenario-shadow-v1', checkedAt: 100, active: []};
+  const initial = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
+    active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 0, capacityRejected: 0, realOrders: false};
   assert.equal(await store.readCheckpoint(db, key), null);
   assert.equal(await store.initializeCheckpoint(db, key, initial), true);
   assert.equal(await store.initializeCheckpoint(db, key, initial), false);
@@ -37,12 +38,35 @@ test('heartbeat, competing writer, ownership transfer and exact checkpoint readb
 test('invalid nested numeric values and omitted fields never reach a write', async () => {
   let prepares = 0;
   const db = { prepare() { prepares++; throw new Error('unexpected SQL'); }};
-  const initial = {version: 'confirmed-scenario-shadow-v1', checkedAt: 100, active: []};
+  const initial = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
+    active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 0, capacityRejected: 0, realOrders: false};
   const checkpoint = {ownerEpoch: 1, revision: 1, state: initial};
   for (const invalid of [NaN, Infinity, -Infinity, undefined]) {
     const candidate = {...initial, checkedAt: 101, active: [{netEur: invalid}]};
     await assert.rejects(store.initializeCheckpoint(db, 'fixture', candidate), /shadow checkpoint value/);
     await assert.rejects(store.persistTick(db, 'fixture', checkpoint, candidate), /shadow checkpoint value/);
+  }
+  assert.equal(prepares, 0);
+});
+
+test('incomplete or wrong-identity checkpoints cannot overwrite or initialize a stream', async () => {
+  let prepares = 0;
+  const db = { prepare() { prepares++; throw new Error('unexpected SQL'); }};
+  const initial = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
+    active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 0, capacityRejected: 0, realOrders: false};
+  const checkpoint = {ownerEpoch: 1, revision: 1, state: initial};
+  const candidates = [
+    {version: initial.version, checkedAt: 101},
+    {...initial, checkedAt: 101, realOrders: true},
+    {...initial, checkedAt: 101, startedAt: 102},
+    {...initial, checkedAt: 101, active: {}},
+    {...initial, checkedAt: 101, profiles: []},
+    {...initial, checkedAt: 101, scenarios: -1},
+    {...initial, checkedAt: 101, capacityRejected: 0.5},
+  ];
+  for (const candidate of candidates) {
+    await assert.rejects(store.initializeCheckpoint(db, 'fixture', candidate), /Invalid shadow checkpoint/);
+    await assert.rejects(store.persistTick(db, 'fixture', checkpoint, candidate), /Invalid shadow checkpoint/);
   }
   assert.equal(prepares, 0);
 });
