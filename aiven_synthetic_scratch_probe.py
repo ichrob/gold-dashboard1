@@ -37,6 +37,21 @@ ANALYTICS_SQL = """WITH points AS (
 SELECT count(*), sum(price), sum(s5), sum(s15), sum(s60) FROM windows"""
 
 
+def current_sql_health(conn):
+    row = conn.execute("""SELECT statement_timestamp(), pg_database_size(current_database()),
+        current_setting('max_connections')::int, count(*),
+        count(*) FILTER (WHERE state LIKE 'idle in transaction%'),
+        count(*) FILTER (WHERE state='active' AND query_start < now()-interval '60 seconds'),
+        count(*) FILTER (WHERE state IS NULL)
+        FROM pg_stat_activity
+        WHERE backend_type='client backend' AND pid <> pg_backend_pid()""").fetchone()
+    if row[6]:
+        return {"status": "activity-visibility-incomplete"}
+    return dict(status="observed", observedAt=row[0].isoformat(), databaseBytes=row[1],
+                maxConnections=row[2], clientConnections=row[3], idleTransactions=row[4],
+                longActiveClients=row[5])
+
+
 def analytics_reference():
     prices = [400000 + (n*37)%211 - (n*13)%89
               for n in range(1, ANALYTICS_ROWS+1)]
@@ -85,11 +100,15 @@ def run(environ=None, connect=None, metrics_reader=None):
             if metrics.get("status") != "observed" or not isinstance(metrics.get("host"), dict):
                 return _result("capacity-evidence-unverified")
             evidence["host"] = metrics["host"]
+        analytics = env.get("BOB_AIVEN_SYNTHETIC_ANALYTICS") == "1"
+        budget = ANALYTICS_BUDGET if analytics else 1024
         admission = assess(
-            evidence.get("host"), evidence.get("sql"), evidence.get("archive"),
-            requested_bytes=(ANALYTICS_BUDGET if env.get('BOB_AIVEN_SYNTHETIC_ANALYTICS') == '1' else 1024),
+            evidence.get("host"), None if analytics else evidence.get("sql"), evidence.get("archive"),
+            requested_bytes=budget,
         )
-        if admission["status"] != "candidate-for-manual-synthetic-test-only":
+        # The analytics session measures its own SQL counters under the restore lock.
+        expected = ["aiven-sql-freshness-unverified"] if analytics else []
+        if admission["reasons"] != expected:
             return _result("capacity-evidence-unverified")
     except (ValueError, TypeError, KeyError):
         return _result("capacity-evidence-unverified")
@@ -116,6 +135,11 @@ def run(environ=None, connect=None, metrics_reader=None):
                     ).fetchone()
                     if locked != (True,):
                         return _result("restore-busy")
+                    if analytics:
+                        admission = assess(evidence["host"], current_sql_health(conn),
+                                           evidence["archive"], requested_bytes=budget)
+                        if admission["reasons"]:
+                            return _result("capacity-evidence-unverified")
                     conn.execute(
                         "CREATE TEMP TABLE bob_aiven_synthetic_scratch "
                         "(tag text NOT NULL) ON COMMIT DROP"
@@ -129,7 +153,7 @@ def run(environ=None, connect=None, metrics_reader=None):
                     ).fetchone()
                     if count != (2,):
                         return _result("scratch-not-confirmed")
-                    if env.get("BOB_AIVEN_SYNTHETIC_ANALYTICS") == "1":
+                    if analytics:
                         # Only run after the existing fresh evidence gate and
                         # exclusive restore lock. No persistent writes.
                         conn.execute("SET LOCAL work_mem='256kB'")
