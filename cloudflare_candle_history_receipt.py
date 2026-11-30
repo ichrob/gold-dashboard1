@@ -63,6 +63,9 @@ def receipt(rows, *, now, after=None):
 
 def verify_page(source_receipt, destination_rows, *, now, after=None):
     """Do not acknowledge missing rows, changed metadata or reordered evidence."""
-    if receipt(destination_rows, now=now, after=after) != source_receipt:
+    actual = receipt(destination_rows, now=now, after=after)
+    # JSON manifest storage turns identity tuples into arrays. Compare their
+    # canonical JSON representation and return the verified cursor as a tuple.
+    if canonical(actual) != canonical(source_receipt):
         raise ValueError("archive page verification failed")
-    return source_receipt["last"]
+    return actual["last"]
