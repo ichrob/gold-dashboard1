@@ -64,5 +64,31 @@ class CapacityTests(unittest.TestCase):
             self.assertEqual(opened["startedAt"],initial["startedAt"])
 
 
+    def test_fixed_worker_probe_and_reference_digests(self):
+        import paper_offload_worker_probe as worker
+        for path, raw in worker.FIXTURES.items():
+            request = pilot.decode(raw)
+            expected = study.advance(request["state"], request["bundle"],
+                                     request["market"], request["now"])
+            status, body = worker.response_for("GET", "https://example.invalid"+path)
+            self.assertEqual(status, 200)
+            proof = pilot.decode(body)
+            self.assertEqual(proof["nextStateDigest"], pilot.digest(expected))
+            self.assertEqual(proof["reportDigest"], pilot.digest(study.brief(expected)))
+            self.assertEqual(proof["inputDigest"], pilot.digest(request))
+            self.assertEqual(proof["history"], 20)
+            self.assertEqual(proof["arms"], 6)
+            self.assertTrue(proof["active"])
+            self.assertTrue(proof["syntheticOnly"])
+            self.assertFalse(proof["persisted"])
+            self.assertFalse(proof["realOrders"])
+            self.assertFalse(proof["providerCpuVerified"])
+            self.assertEqual(worker.response_for("GET", "https://example.invalid"+path),
+                             (status, body))
+            print("BOB_PAPER_WORKER_REFERENCE " + body.decode("ascii"))
+        for method, path in (("POST", "/probe/winter"), ("GET", "/"),
+                             ("GET", "/probe/winter?data=anything")):
+            self.assertEqual(worker.response_for(method, "https://example.invalid"+path)[0],404)
+
 if __name__ == "__main__":
     unittest.main()
