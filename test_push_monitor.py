@@ -204,6 +204,8 @@ class PushMonitorTests(unittest.TestCase):
             self.assertEqual(send.call_args.kwargs['subscription_info'],sub)
             data=json.loads(send.call_args.kwargs['data'])
             self.assertEqual(len(data['data']['events']),6);self.assertIn('Kerzenschluss',data['body'])
+            statement=next(call.args[0] for call in conn.execute.call_args_list if 'trade_monitor IS NOT NULL' in call.args[0])
+            self.assertIn('ORDER BY id FOR UPDATE SKIP LOCKED',' '.join(statement.split()))
             self.assertTrue(any('UPDATE subscriptions SET trade_monitor=' in c.args[0] for c in conn.execute.call_args_list))
     def test_monitor_overlap_uses_nonblocking_ordered_row_locks(self):
         _,payload=self.monitor();db,conn=self.connection()
