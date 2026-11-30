@@ -54,7 +54,7 @@ def run(env):
     budget = 256 * 1024
     if not configured(env):
         return {"status": "target-unavailable"}
-    if assess(host, None, archive, requested_bytes=budget)["reasons"] != ["aiven-sql-freshness-unverified"]:
+    if assess(host, None, archive, requested_bytes=budget, ram_max_pct=75.0)["reasons"] != ["aiven-sql-freshness-unverified"]:
         return {"status": "capacity-or-recovery-unverified"}
     options = "-c default_transaction_read_only=on -c statement_timeout=1500 -c lock_timeout=250"
     uri = env["BOB_ARCHIVE_RESTORE_DATABASE_URL"]
@@ -64,7 +64,7 @@ def run(env):
         if target.execute(TARGET_LOCK_SQL).fetchone() != (True,):
             return {"status": "restore-busy"}
         def check():
-            return assess(host, current_sql_health(target), archive, requested_bytes=budget)["reasons"]
+            return assess(host, current_sql_health(target), archive, requested_bytes=budget, ram_max_pct=75.0)["reasons"]
         reasons = check()
         if reasons:
             return {"status": "blocked", "reasons": reasons}
