@@ -1,3 +1,24 @@
+async function tursoQuery(env,sql,args=[]){
+ const host='bob-operations-staging-ichrob.aws-eu-central-1.turso.io';
+ if(env.TURSO_DATABASE_URL!=='libsql://'+host)throw Error('unexpected database URL');
+ const encoded=args.map(v=>typeof v==='number'?{type:'float',value:v}:{type:'text',value:v});
+ const r=await fetch('https://'+host+'/v2/pipeline',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.TURSO_AUTH_TOKEN},body:JSON.stringify({requests:[{type:'execute',stmt:{sql,args:encoded}},{type:'close'}]})});
+ if(!r.ok)throw Error('Turso HTTP '+r.status);
+ const item=(await r.json()).results[0];if(item.type!=='ok')throw Error('Turso SQL '+item.error.code);
+ const {cols,rows}=item.response.result;return rows.map(row=>Object.fromEntries(cols.map((col,i)=>[col.name,row[i].type==='integer'?Number(row[i].value):row[i].value])));
+}
+const externalScope=(name,key)=>key==='default';
+function statusOrder(at){
+ const buf=new ArrayBuffer(8);new DataView(buf).setFloat64(0,at,false);
+ return Array.from(new Uint8Array(buf),n=>n.toString(16).padStart(2,'0')).join('');
+}
+async function writeExternalStatus(env,name,key,at,payload){
+ await tursoQuery(env,'INSERT INTO bob_current_status_v2(name,key,ord,stamp,payload) VALUES(?,?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET ord=excluded.ord,stamp=excluded.stamp,payload=excluded.payload WHERE excluded.ord>bob_current_status_v2.ord',[name,key,statusOrder(at),String(at),payload]);
+}
+async function readExternalStatus(env,name,key,since){
+ const [row]=await tursoQuery(env,'SELECT stamp,payload FROM bob_current_status_v2 WHERE name=? AND key=? AND ord>=?',[name,key,statusOrder(Math.max(0,since))]);return row?{at:Number(row.stamp),payload:row.payload}:null;
+}
+
 const headers = {'Cache-Control': 'no-store'};
 
 export default {
@@ -11,7 +32,7 @@ export default {
     if (path === '/v1/capacity') return capacity(request,db,env,ctx);
     if (path === '/v1/ledger') return ledger(request, db);
     if (path === '/v1/operations') return operations(request, db, env, ctx);
-    if (path === '/v1/status-views') return statusViews(request, db);
+    if (path === '/v1/status-views') return statusViews(request, db, env);
     if (path === '/v1/handset') return handset(request, db);
     if (path === '/v1/simulation-status') return simulationReport(request, db);
     if (path !== '/v1/statistics') return new Response(null, {status: 403, headers});
@@ -401,7 +422,7 @@ function historySubset(name, p, f) {
   return result;
 }
 
-async function statusViews(request, db) {
+async function statusViews(request, db, env) {
   if (request.method !== 'POST') return reply(405);
   const size = Number(request.headers.get('Content-Length'));
   if (!(size>0 && size<=1950000)) return reply(413);
@@ -410,6 +431,10 @@ async function statusViews(request, db) {
     const {name,key,at,report} = value;
     if (!statusNames.has(name) || !validKey(key) || !Number.isFinite(at) ||
         at<Date.now()/1000-120 || at>Date.now()/1000+5 || !report || typeof report!=='object' || Array.isArray(report)) return reply(400);
+    if (env.TURSO_DATABASE_URL && externalScope(name,key)) {
+      await writeExternalStatus(env,name,key,at,JSON.stringify(report));
+      return Response.json(true,{headers});
+    }
     await db.batch([db.prepare('INSERT INTO bob_status_views_v1 VALUES(?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>bob_status_views_v1.at').bind(name,key,at,JSON.stringify(report)),
       db.prepare("DELETE FROM bob_status_views_v1 WHERE name=? AND key!='default' AND key NOT IN (SELECT key FROM bob_status_views_v1 WHERE name=? AND key!='default' ORDER BY at DESC LIMIT 32)").bind(name,name)]);
     return Response.json(true,{headers});
@@ -419,10 +444,13 @@ async function statusViews(request, db) {
   const output = {}; let bytes=0;
   for (const v of value.views) {
     if (!statusNames.has(v.name) || !validKey(v.key) || !Number.isFinite(v.since)) return reply(400);
-    let row = await db.prepare('SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key=? AND at>=?').bind(v.name,v.key,v.since).first();
+    let row = env.TURSO_DATABASE_URL && externalScope(v.name,v.key)
+      ? await readExternalStatus(env,v.name,v.key,v.since)
+      : await db.prepare('SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key=? AND at>=?').bind(v.name,v.key,v.since).first();
     let report = row && JSON.parse(row.payload);
     if (!row && v.filter && ['push-delivery-history','signal-history'].includes(v.name)) {
-      row = await db.prepare("SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key='default' AND at>=?").bind(v.name,v.since).first();
+      row = env.TURSO_DATABASE_URL ? await readExternalStatus(env,v.name,'default',v.since)
+        : await db.prepare("SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key='default' AND at>=?").bind(v.name,v.since).first();
       if (row) report = historySubset(v.name,JSON.parse(row.payload),v.filter);
     }
     if (report && bytes+row.payload.length*3<5800000) {
