@@ -49,7 +49,8 @@ export async function readCheckpoint(db, stream) {
 }
 
 export async function initializeCheckpoint(db, stream, state) {
-  const result = await db.prepare(statements.initialize).bind(stream, ...splitState(state)).run();
+  const [checkedAt, payload] = splitState(state);
+  const result = await db.prepare(statements.initialize).bind(stream, checkedAt, payload).run();
   return result.meta.changes === 1;
 }
 
