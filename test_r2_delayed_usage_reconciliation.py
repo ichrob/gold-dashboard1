@@ -48,6 +48,11 @@ class DelayedUsageTests(unittest.TestCase):
             self.gap, through=self.now-timedelta(minutes=6)), self.now),
             ("gap-evidence-stale", None))
 
+    def test_recent_but_uncovered_tail_denied(self):
+        self.assertEqual(reconcile(self.base, replace(
+            self.gap, through=self.now-timedelta(seconds=1)), self.now),
+            ("uncovered-admission-tail", None))
+
     def test_future_denied(self):
         self.assertEqual(reconcile(self.base, replace(
             self.gap, through=self.now+timedelta(seconds=1)), self.now),
