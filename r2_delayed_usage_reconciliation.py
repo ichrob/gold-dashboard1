@@ -64,6 +64,10 @@ def reconcile(baseline, gap, now):
         return "gap-or-clock-mismatch", None
     if now - gap.through > MAX_AGE:
         return "gap-evidence-stale", None
+    # A recent measurement is not proof that the remaining interval is covered.
+    # The caller must include all in-flight/reserved usage up to its locked now.
+    if gap.through != now:
+        return "uncovered-admission-tail", None
     counts = (baseline.peak_bytes_upper, baseline.class_a_upper,
               baseline.class_b_upper, gap.added_bytes_upper,
               gap.class_a_upper, gap.class_b_upper)
