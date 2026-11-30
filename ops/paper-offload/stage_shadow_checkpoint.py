@@ -31,10 +31,28 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate checkpoint field")
+        result[key] = value
+    return result
+
+
+def invalid_constant(value):
+    raise ValueError("non-finite checkpoint value")
+
+
+def decode_checkpoint(raw):
+    return json.loads(raw, parse_float=Decimal, parse_constant=invalid_constant,
+                      object_pairs_hook=strict_object)
+
+
 def validate(raw):
     if len(raw.encode("utf-8")) > 512 * 1024:
         raise ValueError("checkpoint exceeds transfer limit")
-    state = json.loads(raw, parse_float=Decimal)
+    state = decode_checkpoint(raw)
     if not isinstance(state, dict) or state.get("version") != VERSION or state.get("realOrders") is not False:
         raise ValueError("unexpected checkpoint identity")
     for key, kind in (("checkedAt", int), ("startedAt", int), ("active", list),
@@ -54,7 +72,7 @@ def stage(raw, query):
     rows = query(READ, [SLOT])
     if len(rows) != 1 or rows[0]["owner_epoch"] != 1 or rows[0]["checked_at"] != at:
         raise ValueError("snapshot no longer matches rehearsal slot")
-    restored = json.loads(rows[0]["payload"], parse_float=Decimal)
+    restored = decode_checkpoint(rows[0]["payload"])
     restored["checkedAt"] = rows[0]["checked_at"]
     if restored != state:
         raise ValueError("full checkpoint comparison failed")
