@@ -15,3 +15,7 @@ Produktivfreigabe offen: Konto und Kapazität beider Ziele, echter Backup-Restor
 ## Live-Prüfung vom 30. November 2026
 
 Im Konto ichrob (Free) ist bob-operations-staging in Frankfurt eingerichtet. Der SQL-Katalog meldet vier Bob-Tabellen und acht benannte Indizes. Ein synthetischer Diagnoseeintrag wurde über die Turso-Konsole geschrieben und in einer getrennten Abfrage genau einmal mit Zustand ok gelesen. Der Einzeltest belegt die SQL-Anbindung über die Konsole. Worker-Zugriff, Lastmessung, B2-Restore echter Daten und produktive Umschaltung stehen aus.
+
+## Backblaze B2 · 30. November 2026
+
+Privater, verschlüsselter Bucket `ichrob-bob-operations-archive` in `eu-central-003`. Der Konto-Bereich Caps & Alerts zeigt 0 USD für 10 GB Speicher sowie 0 USD für 1 GB Download am Tag und je 2.500 Klasse-B-/C-Transaktionen pro Tag. Bei Einrichtung 0 Dateien und 0 Bytes. Der Zugriff vom Sicherungsprogramm und der Restore aus diesem Bucket sind offen.
