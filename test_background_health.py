@@ -27,6 +27,7 @@ class BackgroundHealthTests(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 server.fibonacci_monitor_loop()
 
+    @patch('background_push.trade_monitor_open', lambda: True)
     def test_only_completed_cycles_advance_success(self):
         for background_failure, monitor_failure in ((True, False), (False, True), (False, False)):
             with self.subTest(background_failure=background_failure, monitor_failure=monitor_failure), patch.dict(server.FIB_MONITOR_HEALTH, configured=True, status='active', lastSuccessAt=900):
