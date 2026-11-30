@@ -77,9 +77,8 @@ class CapacityTests(unittest.TestCase):
         # Include every UTC hour of both 2026 DST boundaries.
         for i in range(365 * 24):
             instant = start + timedelta(hours=i)
-            self.assertEqual(instant.astimezone(actual), instant.astimezone(expected))
-            self.assertEqual(instant.astimezone(actual).utcoffset(),
-                             instant.astimezone(expected).utcoffset())
+            left, right = instant.astimezone(actual), instant.astimezone(expected)
+            # PEP 495: aware datetime equality across different tzinfo instances\n            # intentionally returns False in an ambiguous hour, even with equal offsets.\n            self.assertEqual(left.replace(tzinfo=None), right.replace(tzinfo=None))\n            self.assertEqual(left.utcoffset(), right.utcoffset())\n            self.assertEqual(left.dst(), right.dst())\n            self.assertEqual(left.fold, right.fold)\n            self.assertEqual(left.timestamp(), instant.timestamp())\n            self.assertEqual(right.timestamp(), instant.timestamp())
         with self.assertRaises(ZoneInfoNotFoundError):
             fallback("UTC")
         old = study.ZoneInfo
