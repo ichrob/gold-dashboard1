@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import * as store from './confirmed-shadow-d1.mjs';
+
+test('heartbeat, competing writer, ownership transfer and exact checkpoint readback', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(store.schema);
+  const db = { prepare(sql) {
+    const statement = sqlite.prepare(sql);
+    return { bind(...args) {
+      return {
+        first: () => statement.get(...args),
+        run: () => ({meta: statement.run(...args)})
+      };
+    }};
+  }};
+  const key = 'fixture';
+  const initial = {version: 'confirmed-scenario-shadow-v1', checkedAt: 100, active: []};
+  assert.equal(await store.readCheckpoint(db, key), null);
+  assert.equal(await store.initializeCheckpoint(db, key, initial), true);
+  assert.equal(await store.initializeCheckpoint(db, key, initial), false);
+  const first = await store.readCheckpoint(db, key);
+  assert.equal(await store.persistTick(db, key, first, {...initial, checkedAt: 101}), true);
+  assert.equal(await store.persistTick(db, key, first, {...initial, checkedAt: 102}), false);
+  const second = await store.readCheckpoint(db, key);
+  assert.equal(await store.persistTick(db, key, second, initial), false);
+  assert.equal(await store.transferOwner(db, key, second), true);
+  assert.equal(await store.persistTick(db, key, second, {...initial, checkedAt: 103}), false);
+  const transferred = await store.readCheckpoint(db, key);
+  const next = {...initial, checkedAt: 104, active: [{status: 'pending'}]};
+  assert.equal(await store.persistTick(db, key, transferred, next), true);
+  assert.deepEqual(await store.readCheckpoint(db, key), {ownerEpoch: 2, revision: 4, state: next});
+  sqlite.close();
+});
