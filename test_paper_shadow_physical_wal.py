@@ -193,5 +193,87 @@ class ShadowPersistenceProof(unittest.TestCase):
                 conn.execute(sql.SQL("DROP SCHEMA {}").format(sql.Identifier(ns)))
 
 
+    def test_compact_writer_handoff(self):
+        """Compact heartbeat must never overwrite a newer trade or owner."""
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import conninfo_to_dict
+        from psycopg.types.json import Jsonb
+
+        dsn = os.environ["BOB_TEST_DATABASE_URL"]
+        self.assertNotEqual(dsn, os.environ.get("DATABASE_URL"))
+        info = conninfo_to_dict(dsn)
+        self.assertIn(info.get("host"), ("localhost", "127.0.0.1", "::1"))
+        self.assertEqual(info.get("dbname"), "bob_auth_test")
+        state, step, now, profiles = synthetic_history()
+        schema = "paper_shadow_handoff_" + uuid.uuid4().hex
+        ns = sql.Identifier(schema)
+        table = sql.Identifier(schema, "state")
+
+        def read(conn):
+            payload, at, rev, epoch = conn.execute(sql.SQL(
+                "SELECT payload,checked_at,revision,owner_epoch FROM {} WHERE id=1"
+            ).format(table)).fetchone()
+            payload["checkedAt"] = at
+            return payload, rev, epoch
+
+        def save(conn, previous, nxt, rev, epoch):
+            self.assertGreater(nxt["checkedAt"], previous["checkedAt"])
+            if body(previous) == body(nxt):
+                stmt = sql.SQL("UPDATE {} SET checked_at=%s,revision=revision+1 "
+                               "WHERE id=1 AND revision=%s AND owner_epoch=%s AND checked_at=%s")
+                args = (nxt["checkedAt"],rev,epoch,previous["checkedAt"])
+            else:
+                stmt = sql.SQL("UPDATE {} SET payload=%s,checked_at=%s,revision=revision+1 "
+                               "WHERE id=1 AND revision=%s AND owner_epoch=%s AND checked_at=%s")
+                args = (Jsonb(body(nxt)),nxt["checkedAt"],rev,epoch,previous["checkedAt"])
+            return conn.execute(stmt.format(table), args).rowcount
+
+        with psycopg.connect(dsn, autocommit=True) as a:
+            a.execute(sql.SQL("CREATE SCHEMA {}").format(ns))
+            try:
+                a.execute(sql.SQL("CREATE TABLE {} (id integer PRIMARY KEY, payload jsonb NOT NULL, "
+                                  "checked_at bigint NOT NULL, revision bigint NOT NULL, owner_epoch bigint NOT NULL)"
+                                  ).format(table))
+                a.execute(sql.SQL("INSERT INTO {} VALUES(1,%s,%s,0,1)").format(table),
+                          (Jsonb(body(state)),state["checkedAt"]))
+                with psycopg.connect(dsn, autocommit=True) as b:
+                    stale, rev, epoch = read(b)
+                    pending = step(state,now,side="LONG",profiles=profiles)
+                    self.assertEqual(save(a,state,pending,0,1),1)
+                    stale_tick = step(stale,now+30000)
+                    self.assertEqual(body(stale_tick),body(stale))
+                    self.assertEqual(save(b,stale,stale_tick,rev,epoch),0)
+                    self.assertEqual(read(b),(pending,1,1))
+                    opened = step(pending,now+30000)
+                    self.assertTrue(any(c["status"]=="open" for c in opened["active"]))
+                    self.assertEqual(save(a,pending,opened,1,1),1)
+                    # Handoff increments owner epoch and revision atomically.
+                    self.assertEqual(b.execute(sql.SQL("UPDATE {} SET owner_epoch=2,revision=revision+1 "
+                                      "WHERE id=1 AND owner_epoch=1 AND revision=2 AND checked_at=%s"
+                                      ).format(table),(opened["checkedAt"],)).rowcount,1)
+                    closed = step(opened,now+60000,2604.)
+                    self.assertEqual(save(a,opened,closed,2,1),0)
+                    # Even an old owner who knows the new revision is rejected.
+                    self.assertEqual(save(a,opened,closed,3,1),0)
+                    with b.transaction(force_rollback=True):
+                        self.assertEqual(save(b,opened,closed,3,2),1)
+                        self.assertEqual(read(b),(closed,4,2))
+                        self.assertEqual(read(a),(opened,3,2))
+                    self.assertEqual(read(a),(opened,3,2))
+                    self.assertEqual(save(b,opened,closed,3,2),1)
+                    self.assertEqual(save(b,opened,closed,3,2),0)
+                    with psycopg.connect(dsn) as restart:
+                        self.assertEqual(read(restart),(closed,4,2))
+                    self.assertEqual(closed["scenarios"],state["scenarios"]+1)
+                    self.assertEqual(closed["active"],[])
+                    self.assertEqual(closed["recent"][-1]["exitReason"],"target")
+                    print("BOB_SHADOW_COMPACT_CAS stale_heartbeat=blocked old_owner=blocked "
+                          "rollback=verified lost_ack=blocked restart=identical")
+            finally:
+                a.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(table))
+                a.execute(sql.SQL("DROP SCHEMA {}").format(ns))
+
+
 if __name__ == "__main__":
     unittest.main()
