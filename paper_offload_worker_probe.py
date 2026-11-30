@@ -116,6 +116,42 @@ def run_probe(path):
                 providerCpuVerified=False)
 
 
+# Frozen reference digests independently logged by native CPython CI
+# 46386888827 (09:04:53 UTC). A provider version upload executes this module
+# at startup: mismatch must reject the version before any network deployment.
+STARTUP_REFERENCE = {
+    "/probe/winter": (
+        "2c89daeaa5d8310df5096e5e6bc690d9f2c1f8f9c7bd4fe9b7b00bb0b30d2550",
+        "4176008642e7bac94fef1ff918f676aa66572a39b6c491b2f0a73f4a5184c010",
+        "aefa5eae7dc90d048ea3180ddd609963d8ec55307a8b22ecb5279be484c0bfe6",
+        "4e994300a27fe3fd0724fd2606157b0c6e593c69ad60c723495d0413e793f813"),
+    "/probe/summer": (
+        "34a31951ee6b835682ed0a591cbcd9b7bd95d99810529383cd1b15e21cf47834",
+        "a9dc0585c4acd8d773de8d3b75f6d152abe6eb5499bc572126780a50962a7cf0",
+        "50f8c745ffc83a70a5b125e5ac44ddb4be6c2a27981c39c740861f4053c473a5",
+        "f9ef14231450fc47468bc22eb781506c32aa3d5d65ec9456248bec82e9c41a8b"),
+}
+
+
+def validate_startup(reference=STARTUP_REFERENCE):
+    if set(reference) != set(FIXTURES):
+        raise ValueError("startup-reference-scope")
+    for path, expected in reference.items():
+        proof = run_probe(path)
+        found = tuple(proof[k] for k in ("inputDigest", "previousStateDigest",
+                      "nextStateDigest", "reportDigest"))
+        if (found != expected or proof["history"] != 20 or proof["arms"] != 6
+                or not proof["active"] or not proof["syntheticOnly"]
+                or proof["persisted"] or proof["realOrders"]):
+            raise ValueError("startup-parity-mismatch:" + path)
+    return True
+
+
+# This is deliberately not an HTTP call or CPU measurement. The upload must
+# fail if the real provider startup cannot reproduce both fixed transitions.
+STARTUP_PARITY = validate_startup()
+
+
 def response_for(method, url):
     parsed = urlsplit(url)
     if method != "GET" or parsed.query or parsed.path not in FIXTURES:
