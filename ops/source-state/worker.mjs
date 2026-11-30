@@ -161,13 +161,33 @@ async function operations(request, db, env, ctx) {
     const batch = [db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
       .bind(e.id,e.stage,e.at,now,payload)];
     // Derive repair evidence from the stored original, including on a retry.
-    if (e.stage === 'health') batch.push(db.prepare(`
-      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=?),
+    if (e.stage === 'health' && env.HEALTH_CODE_STORAGE !== 'compact') batch.push(db.prepare(`
+      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM bob_health_samples_v2 WHERE event_id=bob_operations_v1.id)),
       flags AS (
         SELECT j.value AS code, (json_extract(event,'$.payload.evidenceVersion')=2) AS good,0 AS bad FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
         UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text')
       INSERT OR IGNORE INTO bob_operation_codes_v1(code,observed,event_id,good,bad)
       SELECT code,original.observed,original.id,coalesce(max(good),0),max(bad) FROM flags,original GROUP BY code`).bind(e.id));
+
+    if (e.stage === 'health' && env.HEALTH_CODE_STORAGE === 'compact') {
+      // Canonical flags are shared across events. All clocks and IDs remain independent.
+      batch.push(db.prepare(`
+        WITH original AS (
+          SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND stage='health'
+          AND NOT EXISTS (SELECT 1 FROM bob_operation_codes_v1 WHERE event_id=bob_operations_v1.id)
+        ), bits AS (
+          SELECT j.value code,coalesce(json_extract(event,'$.payload.evidenceVersion')=2,0) good,0 bad
+          FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
+          UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text'
+        ), grouped AS (SELECT code,max(good) good,max(bad) bad FROM bits GROUP BY code ORDER BY code)
+        INSERT OR IGNORE INTO bob_health_samples_v2(flags,observed,event_id)
+        SELECT (SELECT json_group_array(json_array(code,good,bad)) FROM grouped),observed,id
+        FROM original WHERE EXISTS (SELECT 1 FROM grouped)`).bind(e.id));
+      batch.push(db.prepare(`
+        INSERT OR IGNORE INTO bob_health_flags_v2(code,flags,good,bad)
+        SELECT j.value->>0,s.flags,j.value->>1,j.value->>2
+        FROM bob_health_samples_v2 s,json_each(s.flags) j WHERE s.event_id=?`).bind(e.id));
+    }
     await db.batch(batch);
     if (env.OPS_ARCHIVE && parseInt(e.id.slice(0,2),16) % 64 === 0)
       ctx.waitUntil(archiveOperations(db,env.OPS_ARCHIVE,now));
@@ -178,7 +198,14 @@ async function operations(request, db, env, ctx) {
   const statements = ['health','transport','push-delivery'].map(stage=>db.prepare(
     'SELECT event,received FROM bob_operations_v1 WHERE stage=? AND received>=? ORDER BY received DESC LIMIT 20').bind(stage,now-604800));
   for (const r of body.repairs) statements.push(db.prepare(
-    'SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(observed) first,max(observed) last FROM bob_operation_codes_v1 WHERE code=? AND observed>?').bind(r.code,r.after));
+    `SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(first) first,max(last) last FROM (
+        SELECT sum(good) good,sum(bad) bad,min(observed) first,max(observed) last
+        FROM bob_operation_codes_v1 WHERE code=? AND observed>?
+        UNION ALL
+        SELECT sum(f.good) good,sum(f.bad) bad,min(s.observed) first,max(s.observed) last
+        FROM bob_health_flags_v2 f CROSS JOIN bob_health_samples_v2 s
+        WHERE f.code=? AND s.flags=f.flags AND s.observed>?
+    )`).bind(r.code,r.after,r.code,r.after));
   const [health,transport,deliveries,...totals] = await db.batch(statements);
   const events = [...health.results,...transport.results,...deliveries.results].map(row=>{
     const {at,...event}=JSON.parse(row.event);
@@ -404,3 +431,4 @@ async function statusViews(request, db) {
   }
   return Response.json(output,{headers});
 }
+
