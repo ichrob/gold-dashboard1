@@ -17,7 +17,7 @@ CONFIG = {
     "name": PROBE_NAME,
     "main": "src/paper_offload_worker_probe.py",
     "compatibility_date": "2026-11-30",
-    "compatibility_flags": ["python_workers"],
+    "compatibility_flags": ["python_workers", "disable_python_external_sdk"],
     "workers_dev": False,
     "preview_urls": False,
 }
