@@ -29,7 +29,16 @@ function splitState(state) {
   if (!state || state.version !== 'confirmed-scenario-shadow-v1'
       || !Number.isSafeInteger(state.checkedAt)) throw new Error('Invalid shadow checkpoint');
   const {checkedAt, ...body} = state;
-  return [checkedAt, JSON.stringify(body)];
+  // JSON.stringify would silently turn NaN/Infinity into null and omit
+  // undefined object fields. Never acknowledge such a changed checkpoint.
+  const payload = JSON.stringify(body, (_key, value) => {
+    if (typeof value === 'number' && !Number.isFinite(value))
+      throw new Error('Non-finite shadow checkpoint value');
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol')
+      throw new Error('Non-JSON shadow checkpoint value');
+    return value;
+  });
+  return [checkedAt, payload];
 }
 
 export async function readCheckpoint(db, stream) {
