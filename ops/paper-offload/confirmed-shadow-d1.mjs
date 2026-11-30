@@ -1,0 +1,62 @@
+// Storage adapter for confirmed_scenario_shadow. Bind a private D1 database.
+export const schema = `CREATE TABLE IF NOT EXISTS bob_confirmed_shadow_state_v1 (
+  stream TEXT PRIMARY KEY,
+  owner_epoch INTEGER NOT NULL CHECK(owner_epoch > 0),
+  revision INTEGER NOT NULL CHECK(revision > 0),
+  checked_at INTEGER NOT NULL,
+  payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload) = 'object'
+    AND json_type(payload, '$.checkedAt') IS NULL)
+) STRICT`;
+
+export const statements = {
+  initialize: `INSERT INTO bob_confirmed_shadow_state_v1
+    (stream, owner_epoch, revision, checked_at, payload) VALUES (?, 1, 1, ?, ?)
+    ON CONFLICT(stream) DO NOTHING`,
+  heartbeat: `UPDATE bob_confirmed_shadow_state_v1
+    SET checked_at = ?1, revision = revision + 1
+    WHERE stream = ?2 AND owner_epoch = ?3 AND revision = ?4 AND checked_at < ?1`,
+  transition: `UPDATE bob_confirmed_shadow_state_v1
+    SET checked_at = ?1, revision = revision + 1, payload = ?5
+    WHERE stream = ?2 AND owner_epoch = ?3 AND revision = ?4 AND checked_at < ?1`,
+  transfer: `UPDATE bob_confirmed_shadow_state_v1
+    SET owner_epoch = owner_epoch + 1, revision = revision + 1
+    WHERE stream = ? AND owner_epoch = ? AND revision = ?`,
+  read: `SELECT owner_epoch, revision, checked_at, payload
+    FROM bob_confirmed_shadow_state_v1 WHERE stream = ?`
+};
+
+function splitState(state) {
+  if (!state || state.version !== 'confirmed-scenario-shadow-v1'
+      || !Number.isSafeInteger(state.checkedAt)) throw new Error('Invalid shadow checkpoint');
+  const {checkedAt, ...body} = state;
+  return [checkedAt, JSON.stringify(body)];
+}
+
+export async function readCheckpoint(db, stream) {
+  const row = await db.prepare(statements.read).bind(stream).first();
+  if (!row) return null;
+  return {ownerEpoch: row.owner_epoch, revision: row.revision,
+    state: {...JSON.parse(row.payload), checkedAt: row.checked_at}};
+}
+
+export async function initializeCheckpoint(db, stream, state) {
+  const result = await db.prepare(statements.initialize).bind(stream, ...splitState(state)).run();
+  return result.meta.changes === 1;
+}
+
+export async function persistTick(db, stream, checkpoint, state) {
+  const [checkedAt, body] = splitState(state);
+  const [, previousBody] = splitState(checkpoint.state);
+  const args = [checkedAt, stream, checkpoint.ownerEpoch, checkpoint.revision];
+  const heartbeat = body === previousBody;
+  if (!heartbeat) args.push(body);
+  const result = await db.prepare(heartbeat ? statements.heartbeat : statements.transition)
+    .bind(...args).run();
+  return result.meta.changes === 1;
+}
+
+export async function transferOwner(db, stream, checkpoint) {
+  const result = await db.prepare(statements.transfer)
+    .bind(stream, checkpoint.ownerEpoch, checkpoint.revision).run();
+  return result.meta.changes === 1;
+}
