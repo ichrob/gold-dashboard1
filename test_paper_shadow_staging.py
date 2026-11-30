@@ -55,6 +55,25 @@ class ShadowStaging(unittest.TestCase):
             stage.stage(json.dumps(state(106)), self.query)
         self.assertEqual(self.query(stage.READ, [stage.SLOT])[0]["checked_at"], 105)
 
+    def test_newer_clock_cannot_reset_start_or_counters(self):
+        initial = dict(state(), scenarios=5, capacityRejected=2)
+        stage.stage(json.dumps(initial), self.query)
+        original = self.query(stage.READ, [stage.SLOT])
+        for candidate in (
+                dict(initial, checkedAt=105, startedAt=101),
+                dict(initial, checkedAt=105, scenarios=4),
+                dict(initial, checkedAt=105, capacityRejected=1),
+                dict(initial, checkedAt=105, scenarios=-1),
+                dict(initial, checkedAt=105, capacityRejected=2**53)):
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(ValueError):
+                    stage.stage(json.dumps(candidate), self.query)
+                self.assertEqual(self.query(stage.READ, [stage.SLOT]), original)
+        valid = dict(initial, checkedAt=106, scenarios=6, capacityRejected=3)
+        result = stage.stage(json.dumps(valid), self.query)
+        self.assertTrue(result["fullStateVerified"])
+        self.assertEqual(result["revision"], 2)
+
     def test_bad_input_never_reaches_writer(self):
         def forbidden(*args):
             self.fail("malformed checkpoint reached storage")
