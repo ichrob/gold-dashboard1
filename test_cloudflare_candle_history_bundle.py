@@ -1,4 +1,5 @@
 import copy
+import json
 import unittest
 
 import cloudflare_candle_history_bundle as b
@@ -11,6 +12,8 @@ class HistoryBundleTests(unittest.TestCase):
         manifest, data = b.pack(rows, now=NOW)
         self.assertEqual((manifest, data), b.pack(copy.deepcopy(rows), now=NOW))
         self.assertEqual(b.restore(manifest, data, now=NOW), rows)
+        stored_manifest = json.loads(json.dumps(manifest))
+        self.assertEqual(b.restore(stored_manifest, data, now=NOW), rows)
         first, _ = b.pack(rows[:1], now=NOW)
         cursor = first["sourceReceipt"]["last"]
         second, compressed = b.pack(rows[1:], now=NOW, after=cursor)
