@@ -1,6 +1,10 @@
 import copy
 import json
 import unittest
+import subprocess
+import sys
+import time
+from pathlib import Path
 from datetime import datetime, timezone
 
 import entry_opportunity_study as study
@@ -119,6 +123,64 @@ class PilotTests(unittest.TestCase):
         opened = pilot.evaluate(req)["state"]
         with self.assertRaises(ValueError):
             pilot.evaluate(request(opened, self.now - 1))
+
+    def test_compact_input_preserves_actual_tick_and_removes_unrelated_data(self):
+        full = request(self.state, self.now)
+        full["bundle"]["history"] = {"bars_by_tf": {"1m": [{"close": 2600}] * 600}}
+        full["bundle"]["spots"]["unrelated"] = "excluded"
+        full["market"]["otherAccount"] = "excluded"
+        full["market"]["session"]["unrelated"] = "excluded"
+        trial = full["market"]["entryOpportunityStudy"]
+        trial["confirmationAt"] = self.now
+        trial["arms"]["reference"]["gate"] = dict(deviationAtr=1.25, atr5m=2,
+            signalAgeMinutes=3, barAt=trial["barAt"], setup="continuation")
+        trial["arms"]["reference"]["zone"] = dict(entrySuitable=True, obstacle=None,
+            weakZones=0, strongZones=1)
+        small = pilot.compact_request(self.state, full["bundle"], full["market"], self.now)
+        expected = pilot.evaluate(full)
+        actual = pilot.evaluate(small)
+        self.assertEqual(actual["state"], expected["state"])
+        self.assertEqual(actual["report"], expected["report"])
+        self.assertEqual(actual["nextStateDigest"], expected["nextStateDigest"])
+        self.assertNotIn(b"excluded", pilot.canonical(small))
+        self.assertLess(len(pilot.canonical(small)), len(pilot.canonical(full)))
+        # A newer evidence schema cannot silently lose stored plan fields.
+        trial["arms"]["reference"]["plan"]["newEvidence"] = "unsupported"
+        with self.assertRaises(ValueError):
+            pilot.compact_request(self.state, full["bundle"], full["market"], self.now)
+
+    def test_real_process_transport_and_bounded_measurement(self):
+        state = self.state
+        script = Path(pilot.__file__).resolve()
+        elapsed = []
+        sizes = []
+        # Six synthetic observations; use the actual independent Python process
+        # boundary, not a mock. No secrets, network, production state or data.
+        for i in range(6):
+            now = self.now + i * 30000
+            bundle, market = inputs(now, 2604 if i % 2 else 2600)
+            full = request(state, now, 2604 if i % 2 else 2600)
+            compact = pilot.compact_request(state, bundle, market, now)
+            raw = pilot.canonical(compact)
+            started = time.perf_counter_ns()
+            response = subprocess.run([sys.executable, str(script)], input=raw,
+                capture_output=True, timeout=10, check=True)
+            elapsed.append((time.perf_counter_ns()-started)/1_000_000)
+            actual = pilot.decode(response.stdout.rstrip(b"\\n"))
+            expected = pilot.evaluate(full)
+            self.assertEqual(actual["state"], expected["state"])
+            self.assertEqual(actual["report"], expected["report"])
+            self.assertEqual(actual["nextStateDigest"], expected["nextStateDigest"])
+            self.assertFalse(actual["persisted"])
+            self.assertFalse(actual["realOrders"])
+            sizes.append(len(raw))
+            state = actual["state"]
+        rejected = subprocess.run([sys.executable, str(script)], input=b'{"x":NaN}',
+            capture_output=True, timeout=10)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertEqual(rejected.stdout, b"")
+        print("BOB_PAPER_PROCESS_PROOF matched=6/6 maxRequestBytes=%d maxRoundtripMs=%.3f"
+              % (max(sizes), max(elapsed)))
 
     def test_bounded_strict_json(self):
         for raw in (b'{"x":1,"x":2}', b'{"x":NaN}', b' ' * (pilot.MAX_BYTES + 1)):
