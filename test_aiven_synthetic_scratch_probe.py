@@ -31,6 +31,8 @@ class FakeConnection:
         sql = self.sql[-1]
         if "pg_try_advisory_lock" in sql:
             return (not self.busy,)
+        if "FROM pg_stat_activity" in sql:
+            return (datetime.now(timezone.utc), 9541311, 20, 1, 0, 0, 0)
         if "count(*)" in sql:
             return (self.count,)
         raise AssertionError("Unexpected SQL")
@@ -112,6 +114,19 @@ class SyntheticScratchTests(unittest.TestCase):
         self.assertFalse(result["sourceDatabaseQueried"])
         self.assertEqual(conn.sql[-1], "ROLLBACK")
         self.assertTrue(conn.closed)
+
+    def test_analytics_blocks_busy_live_sample_before_temp_write(self):
+        class BusyConnection(FakeConnection):
+            def fetchone(self):
+                if "FROM pg_stat_activity" in self.sql[-1]:
+                    return (datetime.now(timezone.utc), 9541311, 20, 4, 0, 0, 0)
+                return super().fetchone()
+
+        conn = BusyConnection()
+        result = run(configured(BOB_AIVEN_SYNTHETIC_ANALYTICS="1"), lambda *_a, **_kw: conn)
+        self.assertEqual(result["status"], "capacity-evidence-unverified")
+        self.assertFalse(any("CREATE TEMP" in sql for sql in conn.sql))
+        self.assertEqual(conn.sql[-1], "ROLLBACK")
 
     def test_analytics_mismatch_is_not_success(self):
         class WrongResult(FakeConnection):
