@@ -2009,7 +2009,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Kerzendaten fehlen")
                 sent = 0
                 with db() as conn:
-                    rows = conn.execute("SELECT id, subscription, trade_monitor FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE AND trade_monitor IS NOT NULL FOR UPDATE").fetchall()
+                    # Overlapping scanner cycles carry the same monitor work. Rows
+                    # already owned by another cycle must not block this request or
+                    # duplicate alerts; the next natural cycle retries any skipped row.
+                    rows = conn.execute("""
+                        SELECT id, subscription, trade_monitor
+                        FROM subscriptions
+                        WHERE trade_enabled=TRUE AND active_trade=TRUE
+                          AND trade_monitor IS NOT NULL
+                        ORDER BY id
+                        FOR UPDATE SKIP LOCKED
+                    """).fetchall()
                     key = vapid() if rows else None
                     for sid, sub, monitor in rows:
                         monitor_bars = bars_by_tf.get(monitor['timeframe'], [])
