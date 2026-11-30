@@ -26,8 +26,19 @@ export const statements = {
 };
 
 function splitState(state) {
-  if (!state || state.version !== 'confirmed-scenario-shadow-v1'
-      || !Number.isSafeInteger(state.checkedAt)) throw new Error('Invalid shadow checkpoint');
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  // Match the complete checkpoint contract of stage_shadow_checkpoint.py.
+  // A valid version and clock alone are not sufficient to replace a ledger.
+  if (!object(state) || state.version !== 'confirmed-scenario-shadow-v1'
+      || state.realOrders !== false
+      || !Number.isSafeInteger(state.checkedAt)
+      || !Number.isSafeInteger(state.startedAt)
+      || state.startedAt <= 0 || state.startedAt > state.checkedAt
+      || !Array.isArray(state.active) || !Array.isArray(state.recent)
+      || !object(state.profiles) || !object(state.lastBars)
+      || !count(state.scenarios) || !count(state.capacityRejected))
+    throw new Error('Invalid shadow checkpoint');
   const {checkedAt, ...body} = state;
   // JSON.stringify would silently turn NaN/Infinity into null and omit
   // undefined object fields. Never acknowledge such a changed checkpoint.
@@ -44,8 +55,9 @@ function splitState(state) {
 export async function readCheckpoint(db, stream) {
   const row = await db.prepare(statements.read).bind(stream).first();
   if (!row) return null;
-  return {ownerEpoch: row.owner_epoch, revision: row.revision,
-    state: {...JSON.parse(row.payload), checkedAt: row.checked_at}};
+  const state = {...JSON.parse(row.payload), checkedAt: row.checked_at};
+  splitState(state); // Reject incomplete persisted snapshots before reuse.
+  return {ownerEpoch: row.owner_epoch, revision: row.revision, state};
 }
 
 export async function initializeCheckpoint(db, stream, state) {
