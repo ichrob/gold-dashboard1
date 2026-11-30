@@ -182,7 +182,7 @@ async function operations(request, db, env, ctx) {
       .bind(e.id,e.stage,e.at,now,payload)];
     // Derive repair evidence from the stored original, including on a retry.
     if (e.stage === 'health' && env.HEALTH_CODE_STORAGE !== 'compact') batch.push(db.prepare(`
-      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM bob_health_samples_v2 WHERE event_id=bob_operations_v1.id)),
+      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND stage='health' AND NOT EXISTS (SELECT 1 FROM bob_health_samples_v2 WHERE event_id=bob_operations_v1.id)),
       flags AS (
         SELECT j.value AS code, (json_extract(event,'$.payload.evidenceVersion')=2) AS good,0 AS bad FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
         UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text')
