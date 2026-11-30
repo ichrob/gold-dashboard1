@@ -31,7 +31,7 @@ test('heartbeat, competing writer, ownership transfer and exact checkpoint readb
   const transferred = await store.readCheckpoint(db, key);
   const next = {...initial, checkedAt: 104, active: [{status: 'pending'}]};
   assert.equal(await store.persistTick(db, key, transferred, next), true);
-  assert.deepEqual(await store.readCheckpoint(db, key), {ownerEpoch: 2, revision: 4, state: next});
+  assert.deepEqual(await store.readCheckpoint(db, key), {stream: key, ownerEpoch: 2, revision: 4, state: next});
   sqlite.close();
 });
 
@@ -40,7 +40,7 @@ test('invalid nested numeric values and omitted fields never reach a write', asy
   const db = { prepare() { prepares++; throw new Error('unexpected SQL'); }};
   const initial = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
     active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 0, capacityRejected: 0, realOrders: false};
-  const checkpoint = {ownerEpoch: 1, revision: 1, state: initial};
+  const checkpoint = {stream: 'fixture', ownerEpoch: 1, revision: 1, state: initial};
   for (const invalid of [NaN, Infinity, -Infinity, undefined]) {
     const candidate = {...initial, checkedAt: 101, active: [{netEur: invalid}]};
     await assert.rejects(store.initializeCheckpoint(db, 'fixture', candidate), /shadow checkpoint value/);
@@ -54,7 +54,7 @@ test('incomplete or wrong-identity checkpoints cannot overwrite or initialize a 
   const db = { prepare() { prepares++; throw new Error('unexpected SQL'); }};
   const initial = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
     active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 0, capacityRejected: 0, realOrders: false};
-  const checkpoint = {ownerEpoch: 1, revision: 1, state: initial};
+  const checkpoint = {stream: 'fixture', ownerEpoch: 1, revision: 1, state: initial};
   const candidates = [
     {version: initial.version, checkedAt: 101},
     {...initial, checkedAt: 101, realOrders: true},
@@ -69,4 +69,38 @@ test('incomplete or wrong-identity checkpoints cannot overwrite or initialize a 
     await assert.rejects(store.persistTick(db, 'fixture', checkpoint, candidate), /Invalid shadow checkpoint/);
   }
   assert.equal(prepares, 0);
+});
+
+test('stream fence and immutable start/cumulative counters survive competing checkpoints', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(store.schema);
+  const db = { prepare(sql) {
+    const statement = sqlite.prepare(sql);
+    return { bind(...args) { return {
+      first: () => statement.get(...args),
+      run: () => ({meta: statement.run(...args)})
+    }; }};
+  }};
+  try {
+    const initial = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
+      active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 3, capacityRejected: 1, realOrders: false};
+    const other = {...initial, startedAt: 95};
+    assert.equal(await store.initializeCheckpoint(db, 'one', initial), true);
+    assert.equal(await store.initializeCheckpoint(db, 'two', other), true);
+    const first = await store.readCheckpoint(db, 'one');
+    const second = await store.readCheckpoint(db, 'two');
+    await assert.rejects(store.persistTick(db, 'two', first, {...initial, checkedAt: 101}), /stream checkpoint/);
+    await assert.rejects(store.transferOwner(db, 'two', first), /stream checkpoint/);
+    for (const candidate of [
+      {...other, checkedAt: 101, startedAt: 96},
+      {...other, checkedAt: 101, scenarios: 2},
+      {...other, checkedAt: 101, capacityRejected: 0}
+    ]) {
+      await assert.rejects(store.persistTick(db, 'two', second, candidate), /checkpoint continuity/);
+    }
+    assert.deepEqual(await store.readCheckpoint(db, 'one'), first);
+    assert.deepEqual(await store.readCheckpoint(db, 'two'), second);
+    assert.equal(await store.persistTick(db, 'two', second, {...other, checkedAt: 102, scenarios: 4}), true);
+    assert.equal((await store.readCheckpoint(db, 'two')).state.startedAt, 95);
+  } finally { sqlite.close(); }
 });
