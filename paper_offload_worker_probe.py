@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import base64
 import hashlib
 import io
+import zlib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlsplit
 
@@ -21,12 +22,12 @@ PROBE_VERSION = "bob-paper-worker-synthetic-v1"
 # https://pypi.org/project/tzdata/2026.2/ ; https://www.iana.org/time-zones
 # Cloudflare validation 10021: Pyodide lacks the tzdata package. Use this
 # pinned file only for the isolated probe when system zoneinfo is absent.
-ZURICH_TZIF_B64 = "VFppZjIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAVFppZjIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlAAAABAAAABH/////JPDqgP////9x1AaG/////8oXagD/////yuJxAP/////L90wA/////8zCUwAAAAAAFSPrkAAAAAAWE9yQAAAAABcDzZAAAAAAF/O+kAAAAAAY46+QAAAAABnToJAAAAAAGsORkAAAAAAbvL0QAAAAABysrhAAAAAAHZyfEAAAAAAejJAQAAAAAB98gRAAAAAAIGxyEAAAAAAhXGMQAAAAACJMVBAAAAAAIzxFEAAAAAAkLDYQAAAAACUcJxAAAAAAJgwYEAAAAAAnBUOQAAAAACf1NJAAAAAAKOUlkAAAAAAp1RaQAAAAACrFB5AAAAAAK7T4kAAAAAAspOmQAAAAAC2U2pAAAAAALoTLkAAAAAAvdLyQAAAAADBkrZAAAAAAMV3ZEAEDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIDAgMCAwIAAAgAAAAAAAb6AAQAABwgAQgAAA4QAA1MTVQAQk1UAENFU1QAQ0VUAApDRVQtMUNFU1QsTTMuNS4wLE0xMC41LjAvMwo="
+ZURICH_TZIF_ZLIB_B64 = "eNoLicpMM2IgCBihGARCCGtRBWIWIBb8DwQqH141gOjCK2xtIPqUeBYDmH5UCKZPf/cB02cOBYM1iyq/ngCixYTvgGlx5rMQ+vM+MC3xeD2Ylry8AExLHZ4IpqX37BUA0TJr1oFp2TnzwbRczwQwLV/TCKYVcorAtGJMMphW8gkB08o2rmBaRccMTKvKqINpNR4JMK3O6gy2R/2rCZjWeKoKpjWvioFpraPsYFp7yw8wrbPkJZjWnXILTOu1nAbT+iV7wLRBylowbRh7U4CRmYkwZGDgAAcQ2y9Q4MooMAK5fAIMvD6+IQxOQOzsGgwiQhi4gISuIYir42usZ6pnoONraACi9Y25AJQrYgs="
 ZURICH_TZIF_SHA256 = "199062b1c30cfeb2375ec84c56df52be51891986a6293b7a124d3a62509f45e9"
 
 
 def embedded_zurich():
-    data = base64.b64decode(ZURICH_TZIF_B64, validate=True)
+    data = zlib.decompress(base64.b64decode(ZURICH_TZIF_ZLIB_B64, validate=True))
     if hashlib.sha256(data).hexdigest() != ZURICH_TZIF_SHA256:
         raise ValueError("zurich-tzdata-digest")
     return ZoneInfo.from_file(io.BytesIO(data), key="Europe/Zurich")
