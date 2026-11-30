@@ -19,3 +19,7 @@ Im Konto ichrob (Free) ist bob-operations-staging in Frankfurt eingerichtet. Der
 ## Backblaze B2 · 30. November 2026
 
 Privater, verschlüsselter Bucket `ichrob-bob-operations-archive` in `eu-central-003`. Der Konto-Bereich Caps & Alerts zeigt 0 USD für 10 GB Speicher sowie 0 USD für 1 GB Download am Tag und je 2.500 Klasse-B-/C-Transaktionen pro Tag. Bei Einrichtung 0 Dateien und 0 Bytes. Der Zugriff vom Sicherungsprogramm und der Restore aus diesem Bucket sind offen.
+
+## B2-Wiederherstellungsnachweis vom 30. November 2026
+
+Ein konsistenter D1-Export der vier Betriebstabellen wurde komprimiert und im privaten EU-Bucket gespeichert (AES256/SSE-B2). Das erneut von B2 heruntergeladene Objekt ergab nach Dekomprimierung denselben SHA-256 wie das Original: 1d8d6296c59f2c6f3ad4dcf9146dc721f9d5fd8d7fb977fba7395826484b5930. Archivgröße 766.804 Bytes bei 8.515.500 Bytes SQL. SQLite-Integrität und Fremdschlüssel geprüft. Restore: 5.539 Betriebsereignisse, 16.470 zugehörige Code-Nachweise, 124 Reparaturzeilen und 23 Statuszeilen. Dieser manuelle Ende-zu-Ende-Test deckt die Bestandsdaten zum Exportzeitpunkt ab. Automatische Sicherung, laufende Replikation und Umschaltung sind separat abzunehmen.
