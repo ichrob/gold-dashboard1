@@ -85,6 +85,49 @@ class ShadowPersistenceProof(unittest.TestCase):
             self.assertEqual(a, p)
             return p
 
+        def verify_reader_and_restore(expected):
+            # Exercise the unchanged public report against both storage shapes.
+            # Temporary views shadow the original table name only in the local
+            # CI connections. No source code or production reader is altered.
+            name = sql.Identifier("bob_confirmed_scenario_shadow")
+            with psycopg.connect(dsn) as reader:
+                reader.execute(sql.SQL("CREATE TEMP VIEW {} AS SELECT {} AS id, "
+                                       "payload FROM {} WHERE id=1").format(
+                                           name, sql.Literal(shadow.VERSION), full))
+                original_report = shadow.report(reader)
+                reader.execute(sql.SQL("DROP VIEW {}").format(name))
+                reader.execute(sql.SQL("CREATE TEMP VIEW {} AS SELECT {} AS id, "
+                                       "payload || jsonb_build_object('checkedAt',checked_at) "
+                                       "AS payload FROM {} WHERE id=1").format(
+                                           name, sql.Literal(shadow.VERSION), split))
+                self.assertEqual(shadow.report(reader), original_report)
+                checkpoint = reader.execute(sql.SQL("SELECT payload FROM {}").format(
+                    name)).fetchone()[0]
+                self.assertEqual(checkpoint, expected)
+            encoded = json.dumps(checkpoint, sort_keys=True, separators=(",", ":"),
+                                 allow_nan=False).encode("utf-8")
+            expected_digest = hashlib.sha256(encoded).hexdigest()
+            # Restore a detached serialized checkpoint into independent temporary
+            # storage with no access to the original rows through the new reader.
+            restored = json.loads(encoded)
+            with psycopg.connect(dsn) as target:
+                target.execute("CREATE TEMP TABLE shadow_restore_ci "
+                               "(id text PRIMARY KEY, payload jsonb NOT NULL, "
+                               "checked_at bigint NOT NULL)")
+                target.execute("INSERT INTO shadow_restore_ci VALUES(%s,%s,%s)",
+                               (shadow.VERSION, Jsonb(body(restored)), restored["checkedAt"]))
+                target.execute(sql.SQL("CREATE TEMP VIEW {} AS SELECT id, "
+                                       "payload || jsonb_build_object('checkedAt',checked_at) "
+                                       "AS payload FROM shadow_restore_ci").format(name))
+                state_read = target.execute(sql.SQL("SELECT payload FROM {}").format(
+                    name)).fetchone()[0]
+                encoded_read = json.dumps(state_read, sort_keys=True, separators=(",", ":"),
+                                          allow_nan=False).encode("utf-8")
+                self.assertEqual(hashlib.sha256(encoded_read).hexdigest(), expected_digest)
+                self.assertEqual(state_read, expected)
+                self.assertEqual(shadow.report(target), original_report)
+            return state_read
+
         def toast_bytes(conn, name):
             return conn.execute("SELECT pg_relation_size(reltoastrelid) FROM pg_class "
                                 "WHERE oid=%s::regclass", (ns+"."+name,)).fetchone()[0]
@@ -131,7 +174,15 @@ class ShadowPersistenceProof(unittest.TestCase):
                                      (Jsonb(body(nxt)),nxt["checkedAt"]))
                         self.assertEqual(read_pair(conn),nxt)
                     state = nxt
+                    if at == t+30000:
+                        self.assertTrue(any(c["status"] == "open" for c in state["active"]))
+                        restored_open = verify_reader_and_restore(state)
+                        self.assertEqual(step(restored_open, t+60000, 2604.),
+                                         step(state, t+60000, 2604.))
                 self.assertEqual(state["recent"][-1]["exitReason"],"observation-gap")
+                verify_reader_and_restore(state)
+                print("BOB_SHADOW_READER_RESTORE original_report=identical active_checkpoint=verified "
+                      "closed_checkpoint=verified next_transition=identical external_restore_verified=false")
                 self.assertEqual(step(state,state["checkedAt"]),state)
                 self.assertEqual(step(state,state["checkedAt"]-1),state)
                 with psycopg.connect(dsn) as restart:
