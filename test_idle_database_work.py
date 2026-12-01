@@ -53,3 +53,43 @@ class PushWakeups(unittest.TestCase):
                     push_server.background_test_loop()
                 signal.wait.assert_called_once_with(wait)
                 self.assertEqual(deliver.call_count, int(wait == 15))
+
+class DatabaseResume(unittest.TestCase):
+    def test_late_quote_replays_and_idle_check_preserves_row(self):
+        import os
+        from unittest.mock import patch
+        dsn = os.environ.get("BOB_TEST_DATABASE_URL")
+        if os.environ.get("GITHUB_ACTIONS") != "true" or not dsn:
+            self.skipTest("isolated CI database")
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict
+        info = conninfo_to_dict(dsn)
+        self.assertIn(info.get("host"), ("localhost","127.0.0.1","::1"))
+        self.assertEqual(info.get("dbname"), "bob_auth_test")
+        start = datetime.now(timezone.utc) - timedelta(seconds=40)
+        plan = dict(kind="candidate",direction="LONG",entry=100,stop=95,target=110,unit="USD/oz")
+        with psycopg.connect(dsn) as conn, patch.object(audit,"_last_check",0), patch.object(audit,"_batch_after",""):
+            conn.execute("""CREATE TEMP TABLE bob_stop_target_tests (id text PRIMARY KEY, started_at timestamptz,
+                ends_at timestamptz, plan jsonb, result jsonb, checked_at timestamptz, complete bool DEFAULT false)""")
+            conn.execute("""CREATE TEMP TABLE bob_spot_observations (stream text, quote_at timestamptz,
+                price double precision, PRIMARY KEY(stream,quote_at))""")
+            conn.execute("INSERT INTO bob_stop_target_tests(id,started_at,ends_at,plan,result) VALUES ('k',%s,%s,%s,%s)",
+                         (start,start+timedelta(hours=4),json.dumps(plan),'{"lifecycleEnabled":true}'))
+            def quote(second,price):
+                conn.execute("INSERT INTO bob_spot_observations VALUES ('gold-api-xau-usd-v1',%s,%s)",
+                             (start+timedelta(seconds=second),price))
+            def run():
+                audit._last_check=0
+                audit.harvest(conn)
+                return conn.execute("SELECT result,ctid::text FROM bob_stop_target_tests").fetchone()
+            quote(25,102)
+            before,tid=run()
+            self.assertEqual(before["samples"],1)
+            self.assertEqual(run()[1],tid)
+            quote(35,104)
+            self.assertEqual(run()[0]["samples"],2)
+            quote(10,111)
+            final,_=run()
+            self.assertEqual(final["status"],"observed-target")
+            self.assertEqual(final["observedAt"],(start+timedelta(seconds=10)).isoformat())
+            self.assertNotIn("_progress",final)
