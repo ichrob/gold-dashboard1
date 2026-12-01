@@ -109,9 +109,13 @@ class HeldStopLossReviewActivity : Activity() {
             setOnClickListener { prepare() }
         }
         content.addView(start)
-        label("3. Nach dem Eintragen: DEGIRO-Werte selbst kontrollieren, zu Bob Handy zurückkehren und ausschließlich diese eine Order freigeben.")
+        label(if (BuildConfig.DEBUG)
+            "3. Prüfe die eingetragenen Werte in DEGIRO und kehre für die Laborprüfung zu Bob Handy zurück."
+            else "3. Nach dem Eintragen: DEGIRO-Werte selbst kontrollieren, zu Bob Handy zurückkehren und ausschließlich diese eine Order freigeben.")
         submissionConsent=CheckBox(this).apply {
-            text="Ich habe die konkrete Verkaufsorder selbst kontrolliert: ISIN, meine gehaltene Position, Stückzahl, Ordertyp Stop Loss und Stoppreis. Ich will diese eine ECHTE DEGIRO-Verkaufsorder jetzt verbindlich absenden. Eine Ausführung kann finanzielle Folgen haben."
+            text=if (BuildConfig.DEBUG)
+                "Ich habe ISIN, Stückzahl, Ordertyp und Stoppreis meiner bestehenden Position kontrolliert. Bob darf den Orderknopf für diesen Labortest erkennen. Der Test sendet keine Order."
+                else "Ich habe die konkrete Verkaufsorder selbst kontrolliert: ISIN, meine gehaltene Position, Stückzahl, Ordertyp Stop Loss und Stoppreis. Ich will diese eine ECHTE DEGIRO-Verkaufsorder jetzt verbindlich absenden. Eine Ausführung kann finanzielle Folgen haben."
             isChecked=false
         }
         content.addView(submissionConsent)
@@ -216,7 +220,9 @@ class HeldStopLossReviewActivity : Activity() {
             return
         }
         if(!confirmation.isChecked || !submissionConsent.isChecked) {
-            status.text="Bestehende Position und diese konkrete echte Order ausdrücklich freigeben."
+            status.text=if (BuildConfig.DEBUG)
+                "Bestätige deine bestehende Position und die kontrollierten Werte für die Laborprüfung."
+                else "Bestehende Position und diese konkrete echte Order ausdrücklich freigeben."
             return
         }
         if(!StopLossPrefillSession.canAuthorize(draft,SystemClock.elapsedRealtime())) {
