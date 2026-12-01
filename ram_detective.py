@@ -87,6 +87,52 @@ def memory_details(conn):
             result[key]={'status':'unavailable'}
     return result
 
+BUFFER_FUNCTION = """SELECT n.nspname,
+ pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE'),
+ pg_catalog.has_function_privilege(current_user,p.oid,'EXECUTE')
+ FROM pg_catalog.pg_extension e
+ JOIN pg_catalog.pg_depend d ON d.refobjid=e.oid
+   AND d.refclassid='pg_catalog.pg_extension'::regclass
+   AND d.classid='pg_catalog.pg_proc'::regclass AND d.deptype='e'
+ JOIN pg_catalog.pg_proc p ON p.oid=d.objid
+ JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+ WHERE e.extname='pg_buffercache' AND p.proname='pg_buffercache_summary'
+   AND p.pronargs=0 AND p.prokind='f'"""
+
+def buffer_cache_once(conn):
+    """Aggregate shared-buffer occupancy only. Never install, grant or evict."""
+    result = {'status':'unavailable', 'scope':'shared-buffer-occupancy-not-resident-memory'}
+    try:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            conn.execute("SET LOCAL lock_timeout='100ms'")
+            conn.execute("SET LOCAL search_path=pg_catalog")
+            candidates = conn.execute(BUFFER_FUNCTION).fetchall()
+            if len(candidates) != 1:
+                return dict(result, reason='summary-missing-or-ambiguous')
+            schema, usage, execute = candidates[0]
+            if not (usage and execute):
+                return dict(result, reason='permission-not-confirmed')
+            # Only the extension-owned function discovered above; quote identifier.
+            qualified = '"' + schema.replace('"','""') + '".pg_buffercache_summary()'
+            row = conn.execute(
+                "SELECT buffers_used,buffers_unused,buffers_dirty,buffers_pinned,"
+                "pg_catalog.current_setting('block_size')::bigint FROM " + qualified
+            ).fetchone()
+            if not row or len(row) != 5 or any(v is None for v in row):
+                return dict(result, reason='invalid-summary')
+            used, unused, dirty, pinned, block = map(int,row)
+            if min(used,unused,dirty,pinned) < 0 or block <= 0:
+                return dict(result, reason='invalid-summary')
+            return dict(result, status='observed', buffersUsed=used,
+                        buffersUnused=unused, buffersDirty=dirty, buffersPinned=pinned,
+                        blockSizeBytes=block, usedBufferBytes=used*block,
+                        totalBufferBytes=(used+unused)*block)
+    except Exception:
+        # Do not leak SQL, role names or credentials, and do not retry.
+        return dict(result, reason='query-unavailable')
+
 def sample(conn, detail=False):
     # One read-only transaction per observation, no held transaction during sleep.
     with conn.transaction():
@@ -112,7 +158,8 @@ def emit(data):
     print('BOB_RAM_DETECTIVE '+json.dumps(data,separators=(',',':'),allow_nan=False),
           flush=True)
 
-def run(end, connect=None, clock=time.time, sleep=time.sleep, output=emit):
+def run(end, connect=None, clock=time.time, sleep=time.sleep, output=emit,
+        buffer_cache_only=False):
     if connect is None:
         import psycopg
         def connect():
@@ -124,6 +171,13 @@ def run(end, connect=None, clock=time.time, sleep=time.sleep, output=emit):
             return
         # One persistent observer connection; no pooling, no reconnection storm.
         with connect() as conn:
+            if buffer_cache_only:
+                if clock() < end:
+                    detail = buffer_cache_once(conn)
+                    output(dict(status=detail['status'], atUtc=dt.datetime.now(dt.timezone.utc).isoformat(),
+                                scope='one-shot-buffer-cache', bufferCache=detail))
+                    count = 1
+                return
             while clock() < end and count < MAX_WINDOW // INTERVAL:
                 output(sample(conn, detail=(count % 4 == 0)))
                 count += 1
@@ -145,6 +199,8 @@ def start():
         if _started:
             return False
         _started=True
-        threading.Thread(target=run,args=(end,),name='bob-ram-detective',
+        threading.Thread(target=run,args=(end,),
+                         kwargs={'buffer_cache_only':os.environ.get('BOB_RAM_BUFFERCACHE_ONCE')=='1'},
+                         name='bob-ram-detective',
                          daemon=True).start()
     return True
