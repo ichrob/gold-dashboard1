@@ -1,0 +1,245 @@
+"""Bounded synthetic PostgreSQL-18 memory mechanism proof, CI ONLY.
+
+No application DB access, production trigger, memory pressure injection,
+cache eviction or settings change. Host counters describe the isolated
+database container, not Render. Observations never prove production cause.
+"""
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import unittest
+import uuid
+
+from urllib.parse import urlparse
+
+
+def cgroup_snapshot(text, current):
+    """Return available nonnegative byte/event counters; missing != zero."""
+    allowed = ("anon", "file", "kernel", "pgscan", "pgsteal",
+               "workingset_refault_file")
+    values = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] in allowed:
+            if fields[0] in values:
+                raise ValueError("duplicate cgroup field")
+            value = int(fields[1])
+            if value < 0:
+                raise ValueError("negative cgroup field")
+            values[fields[0]] = value
+    if current is not None:
+        value = int(current.strip())
+        if value < 0:
+            raise ValueError("negative memory.current")
+        values["current"] = value
+    return values
+
+
+def stable_delta(before, after):
+    """Group-complete, same-reset-epoch monotonic counter deltas only."""
+    if not before or before.keys() != after.keys():
+        return None
+    total = None
+    for key, (epoch, values) in before.items():
+        new_epoch, new = after[key]
+        if epoch is None or epoch != new_epoch or len(values) != len(new):
+            return None
+        if any(a is None or b is None or b < a
+               for a, b in zip(values, new)):
+            return None
+        delta = [int(b-a) for a, b in zip(values, new)]
+        total = delta if total is None else [a+b for a,b in zip(total,delta)]
+    return total
+
+
+class RamCauseCounterTests(unittest.TestCase):
+    def test_missing_cgroup_fields_remain_missing(self):
+        self.assertEqual(cgroup_snapshot("anon 100\nfile 80\n", "200"),
+                         {"anon": 100, "file": 80, "current": 200})
+        self.assertEqual(cgroup_snapshot("kernel 10\n", None), {"kernel": 10})
+
+    def test_invalid_or_duplicate_counter(self):
+        for raw in ("anon -1", "anon 1\nanon 2"):
+            with self.assertRaises(ValueError):
+                cgroup_snapshot(raw, None)
+
+    def test_reset_and_incomplete_groups_rejected(self):
+        self.assertIsNone(stable_delta({"a": (1, [2])}, {"a": (2, [4])}))
+        self.assertIsNone(stable_delta({"a": (1, [2])}, {"b": (1, [4])}))
+        self.assertIsNone(stable_delta({"a": (1, [2])}, {"a": (1, [1])}))
+        self.assertIsNone(stable_delta({"a": (None, [2])}, {"a": (None, [4])}))
+        self.assertIsNone(stable_delta({"a": (1, [2])}, {"a": (1, [None])}))
+        self.assertEqual(stable_delta({"a": (1, [2]), "b": (2, [4])},
+                                      {"a": (1, [3]), "b": (2, [8])}), [5])
+
+
+@unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") == "true"
+                     and os.environ.get("BOB_TEST_DATABASE_URL"),
+                     "isolated PostgreSQL CI only")
+class IsolatedRamMechanismTests(unittest.TestCase):
+    def test_synthetic_mechanisms(self):
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict
+        import ram_detective
+        dsn = os.environ["BOB_TEST_DATABASE_URL"]
+        self.assertNotEqual(dsn, os.environ.get("DATABASE_URL"))
+        cfg = conninfo_to_dict(dsn)
+        # Fail closed before connecting: only the existing CI service.
+        if (cfg.get("host") not in ("localhost", "127.0.0.1", "postgres")
+                or cfg.get("hostaddr") not in (None, "", "127.0.0.1")
+                or cfg.get("port", "5432") != "5432"
+                or cfg.get("dbname") != "bob_auth_test"
+                or cfg.get("service") or cfg.get("passfile")):
+            self.skipTest("CI database identity not independently established")
+        def docker(*args):
+            return subprocess.check_output(["docker", *args], text=True,
+                                           timeout=5, stderr=subprocess.DEVNULL)
+        try:
+            ids = docker("ps", "--filter", "ancestor=postgres:18-alpine",
+                         "--format", "{{.ID}}").split()
+            if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
+                self.skipTest("unique isolated postgres container unavailable")
+            cid = ids[0]
+            # Match both endpoint and test database in the service container.
+            ports = docker("port", cid, "5432/tcp")
+            if not re.search(r":5432\s*$", ports, re.M):
+                self.skipTest("test service port not verified")
+            name = docker("exec", cid, "printenv", "POSTGRES_DB").strip()
+            if name != "bob_auth_test":
+                self.skipTest("test container identity mismatch")
+        except (OSError, subprocess.SubprocessError):
+            self.skipTest("isolated Docker service unavailable")
+
+        def physical():
+            # Read only the matched PostgreSQL service cgroup, never runner
+            # memory. Missing cgroup v2 counters are unknown, not zero.
+            try:
+                raw = docker("exec", cid, "cat", "/sys/fs/cgroup/memory.stat")
+                cur = docker("exec", cid, "cat", "/sys/fs/cgroup/memory.current")
+                return cgroup_snapshot(raw, cur)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return {}
+
+        def stats(conn):
+            io = {tuple(row[:3]): (row[3], list(row[4:]))
+                  for row in conn.execute(
+                    "SELECT backend_type,object,context,stats_reset,"
+                    "coalesce(read_bytes,0),coalesce(write_bytes,0),"
+                    "coalesce(evictions,0) FROM pg_stat_io").fetchall()}
+            wal = conn.execute("SELECT stats_reset,wal_bytes FROM pg_stat_wal").fetchone()
+            return {"io": io, "wal": {"wal": (wal[0], [wal[1]])}}
+
+        phases = []
+        schema = "ram_proof_" + uuid.uuid4().hex
+        ext_created = False
+        thread = None
+        errors = []
+        def sample(conn, phase):
+            conn.execute("SELECT pg_stat_clear_snapshot()")
+            cache = ram_detective.buffer_cache_once(conn)
+            phases.append((phase, physical(), stats(conn),
+                           {k:cache.get(k) for k in
+                            ("status","buffersUsed","buffersUnused","buffersDirty",
+                             "blockSizeBytes","usedBufferBytes")}))
+        with psycopg.connect(dsn, autocommit=True, connect_timeout=3) as conn:
+            self.assertEqual(conn.info.server_version // 10000, 18)
+            self.assertEqual(conn.execute("SELECT current_database()").fetchone()[0],
+                             "bob_auth_test")
+            conn.execute("SET statement_timeout='5s'")
+            conn.execute("SET lock_timeout='500ms'")
+            existed = conn.execute("SELECT EXISTS(SELECT 1 FROM pg_extension "
+                                   "WHERE extname='pg_buffercache')").fetchone()[0]
+            try:
+                if not existed:
+                    conn.execute("CREATE EXTENSION pg_buffercache")
+                    ext_created = True
+                conn.execute("CREATE SCHEMA " + schema)
+                conn.execute("CREATE TABLE " + schema + ".payload "
+                             "(id int PRIMARY KEY, value jsonb)")
+                sample(conn, "baseline")
+                # ~2 MiB of synthetic uncompressible-ish values. No production
+                # data, unlimited loop, artificial memory pressure or eviction.
+                conn.execute("INSERT INTO " + schema + ".payload "
+                             "SELECT i, jsonb_build_object('data',"
+                             "(SELECT string_agg(md5(i::text || ':' || j::text),'') "
+                             "FROM generate_series(1,128) j)) "
+                             "FROM generate_series(1,512) i")
+                conn.execute("SELECT pg_stat_force_next_flush()")
+                sample(conn, "jsonb_insert")
+                conn.execute("UPDATE " + schema + ".payload SET value="
+                             "jsonb_set(value,'{revision}','1'::jsonb)")
+                conn.execute("SELECT pg_stat_force_next_flush()")
+                sample(conn, "jsonb_update")
+                conn.execute("VACUUM (ANALYZE) " + schema + ".payload")
+                sample(conn, "vacuum_end")
+                conn.execute("SELECT sum(length(value->>'data')) FROM " +
+                             schema + ".payload").fetchone()
+                conn.execute("SELECT pg_stat_force_next_flush()")
+                sample(conn, "read_end")
+
+                # One bounded backend lifetime, observed during a natural
+                # pg_sleep after an aggregate. No assertion of memory direction.
+                ready = threading.Event()
+                holder = {}
+                def workload():
+                    try:
+                        with psycopg.connect(dsn, autocommit=True,
+                                             connect_timeout=3) as worker:
+                            worker.execute("SET statement_timeout='5s'")
+                            holder["pid"] = worker.info.backend_pid
+                            ready.set()
+                            worker.execute(
+                                "WITH held AS MATERIALIZED (SELECT "
+                                "string_agg(md5(i::text),'') AS payload FROM "
+                                "generate_series(1,65536) i) "
+                                "SELECT octet_length(payload), pg_sleep(2) FROM held").fetchone()
+                    except Exception as exc:
+                        errors.append(type(exc).__name__)
+                        ready.set()
+                thread = threading.Thread(target=workload, daemon=True)
+                thread.start()
+                self.assertTrue(ready.wait(4))
+                seen = False
+                until = time.monotonic() + 2
+                while "pid" in holder and time.monotonic() < until:
+                    row = conn.execute(
+                        "SELECT wait_event FROM pg_stat_activity WHERE pid=%s",
+                        (holder["pid"],)).fetchone()
+                    if row and row[0] == "PgSleep":
+                        # Capture cgroup before expensive SQL/log processing.
+                        phys = physical()
+                        phases.append(("backend_sleep", phys, stats(conn), {}))
+                        seen = True
+                        break
+                    time.sleep(0.05)
+                thread.join(8)
+                self.assertFalse(thread.is_alive(), "bounded backend failed to finish")
+                self.assertFalse(errors, errors)
+                sample(conn, "backend_closed")
+                self.assertTrue(all(x[3].get("status") == "observed"
+                                    for x in phases if x[0] != "backend_sleep"))
+            finally:
+                if thread is not None and thread.is_alive():
+                    thread.join(8)
+                conn.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE")
+                if ext_created:
+                    conn.execute("DROP EXTENSION pg_buffercache")
+        # Values only; never identities/DSNs/queries or instance details.
+        results = []
+        prior = None
+        for phase, phys, counters, cache in phases:
+            item = {"phase":phase,"cgroup":phys or None,"logicalCache":cache or None}
+            if prior:
+                item["ioDeltaReadWriteBytesEvictions"] = stable_delta(
+                    prior[2]["io"], counters["io"])
+                item["walDeltaBytes"] = stable_delta(prior[2]["wal"], counters["wal"])
+            results.append(item)
+            prior = (phase,phys,counters,cache)
+        print("BOB_RAM_ISOLATED_MECHANISM_PROOF " + json.dumps({
+            "scope":"isolated-ci-not-production-causality",
+            "status":"passed", "server_major":18, "backendSleepObserved":seen,
+            "cgroupCoverage":sum(bool(x[1]) for x in phases),
+            "phases":results}, separators=(",",":"), allow_nan=False), flush=True)
