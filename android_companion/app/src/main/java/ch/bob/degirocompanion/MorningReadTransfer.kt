@@ -32,7 +32,10 @@ class MorningReadTransfer : Activity() {
                 "/ack" -> {
                     check(MorningReadRun.acknowledge(this,uri.getQueryParameter("batch").orEmpty(),uri.getQueryParameter("revision")?.toIntOrNull() ?: -1)) { "Keine passende offene Übertragung." }
                     Toast.makeText(this,"Leselauf in Bob gespeichert.",Toast.LENGTH_LONG).show()
-                    startActivity(Intent(this,ProductReadActivity::class.java))
+                    val reader = Intent(this,ProductReadActivity::class.java)
+                    if (ProductReadActivity.pendingReviewReturn()) reader.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    startActivity(reader)
                 }
                 "/open" -> startActivity(Intent(this,ProductReadActivity::class.java))
                 else -> error("Ungültige Übergabe")

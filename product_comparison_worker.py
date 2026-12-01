@@ -58,7 +58,8 @@ def tick(db, bundle, quote_fetch=None, now=None):
     from product_quotes import get_quote
     now = now or datetime.now(timezone.utc)
     local = now.astimezone(ZoneInfo('Europe/Zurich'))
-    if local.weekday() >= 5 or not 8 <= local.hour < 22:return
+    if (local.weekday() >= 5 or not 8 <= local.hour < 22
+            or __import__('closed_market_policy').closed_seconds('products', int(now.timestamp()*1000))):return
     with db() as conn:
         trades = conn.execute('SELECT id,settings FROM bob_real_trades WHERE active=TRUE').fetchall()
     import product_list_study

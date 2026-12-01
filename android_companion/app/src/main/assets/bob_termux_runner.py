@@ -9,16 +9,31 @@ import sys
 import time
 
 
+def launch_failure(code):
+    return dict(status='launch-failed', output=code, exitCode=-999)
+
+
 def execute(script, timeout=20, output_limit=8192):
     if not isinstance(script,str) or not 1<=len(script.encode())<=6000 or '\x00' in script:
         raise ValueError('Invalid task')
     prefix=os.environ.get('PREFIX','/data/data/com.termux/files/usr')
-    work=Path.home()/'bob-work';work.mkdir(mode=0o700,exist_ok=True)
+    try:
+        work=Path.home()/'bob-work'
+        work.mkdir(mode=0o700,exist_ok=True)
+    except (OSError, RuntimeError):
+        return launch_failure('TERMUX_RUNNER_WORKDIR_FAILED')
     # No inherited tokens or stdin/password prompts. This is still the Termux UID.
     env={k:v for k,v in os.environ.items() if k in ('HOME','PREFIX','PATH','TMPDIR','LANG','ANDROID_ROOT','ANDROID_DATA','LD_LIBRARY_PATH')}
     shell=str(Path(prefix)/'bin/bash')
-    process=subprocess.Popen([shell,'--noprofile','--norc','-c',script],cwd=work,env=env,
-        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+    try:
+        process=subprocess.Popen([shell,'--noprofile','--norc','-c',script],cwd=work,env=env,
+            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+    except FileNotFoundError:
+        return launch_failure('TERMUX_RUNNER_SHELL_MISSING')
+    except PermissionError:
+        return launch_failure('TERMUX_RUNNER_SHELL_DENIED')
+    except OSError:
+        return launch_failure('TERMUX_RUNNER_SHELL_START_FAILED')
     output=bytearray();status='completed';deadline=time.monotonic()+timeout
     selector=selectors.DefaultSelector();selector.register(process.stdout,selectors.EVENT_READ)
     try:
@@ -46,5 +61,5 @@ def execute(script, timeout=20, output_limit=8192):
 
 if __name__=='__main__':
     try:result=execute(sys.argv[1])
-    except Exception:result=dict(status='launch-failed',output='',exitCode=-999)
+    except Exception:result=launch_failure('TERMUX_RUNNER_INTERNAL_FAILED')
     print(json.dumps(result,ensure_ascii=True))

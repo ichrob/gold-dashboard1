@@ -18,8 +18,8 @@ class LoginMarketsReadinessTest {
 
     @Test fun blockedLoginOrMissingSearchCannotConfirmEvenWithMarketLabels() {
         val gate=LoginMarketsReadiness()
-        val negatives=listOf("Haben Sie Ihren Code vergessen?", "PassCode",
-            "Schließen", LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER)
+        val negatives=listOf(setOf("Fingerabdruck"), setOf("Biometric"), setOf("PassCode","Haben Sie Ihren Code vergessen?"),
+            setOf("Schließen", LoginDialogPolicy.NOTICE), setOf("Abbrechen", LoginDialogPolicy.OFFER))
         assertEquals(LoginMarketsReadiness.State.ABSENT,
             gate.observe(1000L,1,true,markets - "Mit Namen, ISIN oder Symbol suchen"))
         for (marker in negatives) {

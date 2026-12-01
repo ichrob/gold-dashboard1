@@ -17,6 +17,22 @@ def isin(value):
     return value if total % 10 == 0 else None
 
 
+def provider_position_isin(instrument):
+    """Candidate from provider fields only; a matching MIC suffix is not issuer proof."""
+    exchange = instrument.get('exchange')
+    candidates = set()
+    for key in ('raw_symbol', 'symbol'):
+        value = instrument.get(key)
+        candidate = isin(value)
+        if candidate is None and isinstance(value, str) and isinstance(exchange, str):
+            match = re.fullmatch(r'([A-Z]{2}[A-Z0-9]{9}[0-9])\.([A-Z0-9]{4})', value)
+            if match and match[2] == exchange:
+                candidate = isin(match[1])
+        if candidate:
+            candidates.add(candidate)
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def enrich_position(row, item, number, text):
     instrument = row['instrument']
     item['positionKey'] = identity(instrument.get('id') or (instrument.get('kind'), instrument.get('symbol'), instrument.get('raw_symbol')))
@@ -26,7 +42,9 @@ def enrich_position(row, item, number, text):
     figi = instrument.get('figi_instrument') or {}
     item['figi'] = text(figi.get('figi_code'), 32) if isinstance(figi, dict) else ''
     # Exact provider symbol only. Never extract identifiers from descriptions.
-    item['isin'] = isin(instrument.get('raw_symbol')) or isin(instrument.get('symbol'))
+    item['isin'] = provider_position_isin(instrument)
+    if item['isin']:
+        item['missing'] = [key for key in item.get('missing', []) if key != 'isin']
     item['identityVerified'] = False
     item['marketValue'] = item['unrealizedPnl'] = item['unrealizedPercent'] = None
     # No guessed contract multipliers for options/futures/CFDs/bonds/unknown.

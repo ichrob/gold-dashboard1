@@ -12,6 +12,12 @@ import strategy_lab
 ZONE = ZoneInfo("Europe/Zurich")
 MAX_REPORT_BYTES = 220000
 
+REPORT_READ_SQL = """SELECT run_day, calculated_at,last_bar_at,status,version,
+    CASE WHEN run_day=(SELECT max(run_day) FROM bob_strategy_lab_daily)
+         THEN report ELSE NULL END AS latest_report,
+    report->'closedBars' AS closed_bars
+    FROM bob_strategy_lab_daily ORDER BY run_day DESC LIMIT 14"""
+
 
 def init(conn):
     __import__("research_replay").init(conn)
@@ -108,8 +114,10 @@ def handle(conn, action, payload):
     if action == "read":
         if payload.get('replayId') is not None:
             return __import__('research_replay').read(conn,payload['replayId'])
-        rows = conn.execute("""SELECT run_day, calculated_at,last_bar_at,status,version,report
-            FROM bob_strategy_lab_daily ORDER BY run_day DESC LIMIT 14""").fetchall()
+        # Only latestReport consumes the full JSON document. Older history
+        # rows need closedBars and metadata, not complete research payloads.
+        # One statement preserves the same MVCC snapshot and ordering.
+        rows = conn.execute(REPORT_READ_SQL).fetchall()
         latest = rows[0] if rows else None
         # A legacy server during rolling deploy may have stored only the report.
         # Availability must follow the actual package, never the report flag alone.
@@ -126,7 +134,7 @@ def handle(conn, action, payload):
                 "lastDay": latest[0].isoformat() if latest else None,
                 "lastRunAt": latest[1].isoformat() if latest else None,
                 "history": [dict(day=r[0].isoformat(),at=r[1].isoformat(),status=r[3],
-                                 version=r[4],closedBars=r[5].get("closedBars"),
+                                 version=r[4],closedBars=r[6],
                                  lastBarAt=r[2]) for r in rows],
             },
             "latestReport": latest[5] if latest else None,

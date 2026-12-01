@@ -128,7 +128,17 @@ def evaluate_and_store(fetcher, marker, *, now=None, storage=request):
         # fully verified ONE-provider archive is available for research only.
         archived=verified_hourly_research_archive(closed,now=local)
         research_rows=archived if archived is not None else closed
+        wall_start = time.monotonic_ns()
+        cpu_start = time.thread_time_ns()
         report=strategy_lab.run(research_rows)
+        cpu_ms = (time.thread_time_ns() - cpu_start) / 1_000_000
+        wall_ms = (time.monotonic_ns() - wall_start) / 1_000_000
+        print("BOB_STRATEGY_COMPUTE " + json.dumps({
+            "day": day, "version": report.get("version"), "status": report.get("status"),
+            "closedBars": report.get("closedBars"), "folds": len(report.get("folds", [])),
+            "rangeMs": report.get("rangeMs"), "threadCpuMs": round(cpu_ms, 3),
+            "wallMs": round(wall_ms, 3),
+        }), flush=True)
         if report.get("status") not in ("evaluated","insufficient"):
             raise ValueError("Forschungsbericht nicht speicherfähig")
         report=research_learning.enrich(report,research_rows,old,day=day)

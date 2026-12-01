@@ -1,4 +1,5 @@
 import os
+from contextlib import nullcontext
 import unittest
 from unittest.mock import patch
 import archive_worker as worker
@@ -7,6 +8,7 @@ from test_aiven_readonly_probe import URI as AIVEN_TEST_URI
 class DB:
     def __init__(self): self.claimed=False; self.calls=[]; self.lock_ok=True
     def __call__(self): return self
+    def transaction(self): return nullcontext()
     def __enter__(self): return self
     def __exit__(self,*args): pass
     def execute(self,sql,args=()):
@@ -124,6 +126,16 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(any('UPDATE' in sql for sql, args in db.calls))
         self.assertEqual(db.calls[-1][1], db.calls[-2][1])
 
+    def test_prior_attempt_check_uses_only_the_coordination_connection(self):
+        from unittest.mock import Mock
+        existing = DB()
+        existing.claimed = True
+        connect = Mock(return_value=existing)
+        with self.env():
+            result = worker.cycle(connect, Mock())
+        self.assertEqual(result['status'], 'already-attempted-today')
+        connect.assert_called_once_with()
+
     def test_concurrent_status_check_preserves_current_progress(self):
         with self.env(), patch.object(worker, '_STATE', {'status':'running','phase':'export'}):
             with worker._LOCK:
@@ -181,5 +193,43 @@ class WorkerTests(unittest.TestCase):
                 ({'restoreVerified':True,'remoteDownloadVerified':True,
                   'deletionPermitted':False,'receiptFileId':'test'},'verified')]:
                 self.assertEqual(worker.cycle(DB(),lambda:receipt)['status'],expected)
+
+@unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'), 'PostgreSQL integration')
+class ArchiveClaimDatabaseTests(unittest.TestCase):
+    def test_claim_visible_and_session_lock_held_during_export(self):
+        import psycopg
+        from uuid import uuid4
+
+        url = os.environ['BOB_TEST_DATABASE_URL']
+        schema = 'archive_claim_' + uuid4().hex
+        opened = []
+        with psycopg.connect(url, autocommit=True) as probe:
+            probe.execute('CREATE SCHEMA ' + schema)
+            try:
+                probe.execute('SET search_path TO ' + schema)
+                worker.init(probe)
+
+                def connect():
+                    conn = psycopg.connect(url, options='-c search_path=' + schema)
+                    opened.append(conn)
+                    return conn
+
+                def export():
+                    self.assertEqual(probe.execute('SELECT status FROM bob_archive_attempts').fetchone(),
+                                     ('running',))
+                    self.assertFalse(probe.execute(
+                        "SELECT pg_try_advisory_lock(hashtext('bob_storage_maintenance_v1'))").fetchone()[0])
+                    return dict(restoreVerified=True, remoteDownloadVerified=True,
+                                deletionPermitted=False, receiptFileId='fixture')
+
+                with patch.object(worker, 'readiness', return_value={'status': 'ready'}):
+                    self.assertEqual(worker.cycle(connect, export)['status'], 'verified')
+                    opened.clear()
+                    self.assertEqual(worker.cycle(connect, export)['status'], 'already-attempted-today')
+                    self.assertEqual(len(opened), 1)
+                    self.assertTrue(opened[0].closed)
+            finally:
+                probe.execute('DROP SCHEMA ' + schema + ' CASCADE')
+
 
 if __name__=='__main__':unittest.main()

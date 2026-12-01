@@ -12,6 +12,8 @@ class ConnectionErrorPolicyTest {
         assertTrue(MorningReadUiPolicy.reason(result.code).contains("Verbindungsfehler"))
     }
     @Test fun ordinaryContentIsNotAnErrorAndVariantsAreRecognized() {
+        assertFalse(ConnectionErrorPolicy.errorPage(listOf("Verbindungsfehler","Favoriten")))
+        assertTrue(ConnectionErrorPolicy.errorPage(listOf("Verbindungsfehler","Erneut versuchen")))
         assertFalse(ConnectionErrorPolicy.detected(listOf("Gold", "Refresh")))
         assertFalse(ConnectionErrorPolicy.detected(listOf("News about connection error recovery")))
         for(label in listOf(" Connection ERROR ","Verbindungsfehler","Keine Internetverbindung"))

@@ -60,7 +60,7 @@ class BackgroundRules(unittest.TestCase):
         self.assertEqual(b.degiro_poll_seconds(at(10,12,7,29)),60)
         self.assertEqual(b.degiro_poll_seconds(at(10,12,7,30)),30)
         self.assertEqual(b.degiro_poll_seconds(at(10,12,22)),300)
-        self.assertEqual(b.degiro_poll_seconds(at(10,12,23),True),30)
+        self.assertEqual(b.degiro_poll_seconds(at(10,12,23),True),300)
         self.assertEqual(b.degiro_poll_seconds(at(10,12,8)),30)
 
     def test_study_source_edge_catches_new_original_before_old_one_expires(self):
@@ -171,6 +171,57 @@ class BackgroundRules(unittest.TestCase):
         state, _ = b.advance({}, self.settings, stale, True, False, now=now)
         self.assertEqual(state['dataStatus'], 'unavailable')
         self.assertFalse(state['continuedCalculation']['marketClosed'])
+
+    def test_holiday_candle_warning_keeps_unavailable_status_and_source_time(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        for day, expected_holiday, analysis_error, price_fresh in (
+                (26, True, False, True), (27, True, False, True),
+                (25, False, False, True), (26, False, True, True),
+                (26, False, False, False)):
+            with self.subTest(day=day, analysis_error=analysis_error, price_fresh=price_fresh):
+                now = int(datetime(2026, 11, day, 20, 50,
+                                   tzinfo=ZoneInfo('Europe/Zurich')).timestamp()*1000)
+                market = {**self.market, 'ready': False, 'priceFresh': price_fresh,
+                          'analysisError': analysis_error, 'dataAt': now,
+                          'analysisBarAt': now-1800000, 'decisionReason': '5m: veraltet'}
+                state = {}
+                for delta in (0, 30000, 60000):
+                    state, events = b.advance(state, self.settings, market,
+                                              True, False, now=now+delta, log=False)
+                warning = next(e for e in events if e['data']['eventKind']=='data-unavailable')
+                self.assertEqual('Feiertag' in warning['title'], expected_holiday)
+                if expected_holiday:
+                    self.assertIn('Sonderhandelszeiten möglich', warning['body'])
+                    self.assertIn('nicht bestätigt', warning['body'])
+                    self.assertIn('5m: veraltet', warning['body'])
+                self.assertEqual(warning['data']['dataAt'], now)
+                self.assertEqual(state['dataStatus'], 'unavailable')
+                self.assertFalse(state['healthy'])
+                self.assertFalse(state['continuedCalculation']['marketClosed'])
+
+    def test_personal_money_warning_requires_dated_fx_but_gold_stop_stays_active(self):
+        from datetime import datetime, timezone
+        now=1800000000000
+        stamp=datetime.fromtimestamp(now/1000,timezone.utc).isoformat()
+        product=dict(isin='DE000FG4JXV7',direction='LONG',simpleSpotTurbo=True,
+                     referenceConfirmed=True,currency='EUR',bid=20,goldReference=100,
+                     fxReference=.9,fxScenario=.9,ratio=.1,strike=50,ko=50,
+                     entry=25,quantity=10,source='fixture',referenceAt=stamp)
+        self.settings['trade'].update(product=product,personalRisk={'account':100,'percent':5})
+        self.settings=b.config(self.settings)
+        market={**self.market,'price':89,'dataAt':now}
+        for fx in ({}, {'rate':.9,'fetchedAt':stamp,'error':'stale'},
+                   {'rate':.9,'fetchedAt':'2026-01-01T00:00:00Z'},
+                   {'rate':.9,'fetchedAt':stamp.split('+')[0]}):
+            state,events=b.advance({},self.settings,{**market,'fx':fx},False,True,now=now,log=False)
+            self.assertIn('stop-hit',self.kinds(events))
+            self.assertNotIn('personal-risk',self.kinds(events))
+            self.assertTrue(state['trade']['product']['fxDelayed'])
+        state,events=b.advance({},self.settings,{**market,'fx':{'rate':.9,'fetchedAt':stamp}},False,True,now=now,log=False)
+        self.assertIn('stop-hit',self.kinds(events))
+        self.assertIn('personal-risk',self.kinds(events))
+        self.assertFalse(state['trade']['product']['fxDelayed'])
 
     def test_stop_once_per_trade(self):
         m={**self.market,'price':89}

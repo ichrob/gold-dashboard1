@@ -94,23 +94,22 @@ def runtime_preview(*, factory=None, monotonic=None, wall_clock=None):
         now = monotonic()
         if _RUNTIME_CACHE is not None and now < _RUNTIME_NEXT:
             return copy.deepcopy(_RUNTIME_CACHE)
-        # No optional sample during observed OCR/other maintenance activity.
-        from ocr_workload_priority import status
-        activity = status()
-        if activity['maintenancePaused'] or activity['maintenanceRunning']:
-            return {'status': 'deferred-workload', 'readOnly': True}
-        _RUNTIME_NEXT = now + 6 * 3600
-        result = {'status': 'unavailable', 'readOnly': True,
-                  'physicalBytesFreed': None, 'productionWriterChanged': False}
-        observed = int(wall_clock() * 1000)
-        try:
-            with (factory or _runtime_connect)() as conn:
-                result = sample(conn, now_ms=observed)
-        except Exception:
-            pass
-        result['observedAtMs'] = observed
-        _RUNTIME_CACHE = result
-        return copy.deepcopy(result)
+        from ocr_workload_priority import try_maintenance_slot
+        with try_maintenance_slot() as admitted:
+            if not admitted:
+                return {'status': 'deferred-workload', 'readOnly': True}
+            _RUNTIME_NEXT = now + 6 * 3600
+            result = {'status': 'unavailable', 'readOnly': True,
+                      'physicalBytesFreed': None, 'productionWriterChanged': False}
+            observed = int(wall_clock() * 1000)
+            try:
+                with (factory or _runtime_connect)() as conn:
+                    result = sample(conn, now_ms=observed)
+            except Exception:
+                pass
+            result['observedAtMs'] = observed
+            _RUNTIME_CACHE = result
+            return copy.deepcopy(result)
     finally:
         _RUNTIME_LOCK.release()
 

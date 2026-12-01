@@ -129,6 +129,44 @@ def handle(conn, payload):
     return dict(ok=True, config=config, revision=row[0], result=None, resultFresh=False, realOrders=False)
 
 
+def model_spots_at_cycle(spots, now):
+    """Refresh only the research FX view from existing process-local evidence.
+
+    The cached live bundle can predate a successful standby observation.
+    Never modify the shared bundle, legacy FX, source clocks or network cadence.
+    """
+    from datetime import timezone
+    from fx_data import research_pair_snapshot, stamp
+    result = dict(spots or {})
+    at = datetime.fromtimestamp(now/1000, timezone.utc)
+    pairs = {}
+
+    def consider(currency, row):
+        if (currency not in ('EUR', 'CHF') or not isinstance(row, dict)
+                or row.get('researchOnly') is not True or row.get('tradeApproved') is not False
+                or row.get('source') not in ('biquote', 'exchangerate.dev')
+                or type(row.get('rate')) not in (int, float)
+                or not math.isfinite(row['rate']) or row['rate'] <= 0):
+            return
+        try:
+            original = stamp(row.get('fetchedAt'))
+            if not 0 <= (at-original).total_seconds() <= 60:
+                return
+        except (ValueError, TypeError, OverflowError):
+            return
+        if currency not in pairs or original > stamp(pairs[currency]['fetchedAt']):
+            pairs[currency] = dict(row)
+
+    bundled = result.get('researchFxPairs')
+    if isinstance(bundled, dict):
+        for currency, row in bundled.items():
+            consider(currency, row)
+    for currency, row in research_pair_snapshot(at).items():
+        consider(currency, row)
+    result['researchFxPairs'] = pairs
+    return result
+
+
 def tick(conn, evidence, quotes, market, bundle, now):
     """Reuse the existing paper worker cycle, source snapshot and bounded runtime."""
     import degiro_product_audit
@@ -160,7 +198,7 @@ def tick(conn, evidence, quotes, market, bundle, now):
     # Private copies only; never publish these comparison models to rankings.
     comparison_quotes={row['isin']:prepare(quotes.get(row['isin']),clock) for row in rows[:12]}
     request = dict(report=report, products=evidence.get('products', [])[:12], quotes=comparison_quotes,
-                   plans=market.get('handsetPlans') or {}, spots=bundle.get('spots') or {},
+                   plans=market.get('handsetPlans') or {}, spots=model_spots_at_cycle(bundle.get('spots'),now),
                    config=state.get('effectiveConfig',state['config']),
                    accountEvidenceConditional=state.get('accountEvidenceConditional',False),
                    now=now)
@@ -259,12 +297,32 @@ def model_plan_audit(conn, now=None):
             if gold_ok else dict(state='unavailable',unit='USD/oz',
                 entry=None,stop=None,target=None,sourceAt=None,
                 productPriceApproved=False,modelTradeApproved=False))
+        # Preserve source clocks separately from the calculation clock. The
+        # existing display grace period is not a 60s fresh-input proof.
+        fx_evidence = None
+        if current and mode and not terminated and not excluded:
+            fx_at = source.get('modelFxAt')
+            gold_at = source.get('modelOriginalGoldAt')
+            computed_at = source.get('modelCalculatedAt')
+            fx_basis = source.get('modelFxBasis')
+            fx_at = fx_at if clock_within(fx_at, 86400000) else None
+            gold_at = gold_at if clock_within(gold_at, 86400000) else None
+            computed_at = computed_at if clock_within(computed_at, 86400000) else None
+            fx_age = ((now-datetime.fromisoformat(fx_at.replace('Z','+00:00')).timestamp()*1000)/1000
+                      if fx_at else None)
+            fx_evidence = dict(
+                basis=fx_basis if fx_basis in ('market-bundle','dated-product-projection','research-pair-cache') else None,
+                originalFxAt=fx_at, originalGoldAt=gold_at, calculatedAt=computed_at,
+                fxAgeSeconds=round(fx_age,3) if fx_age is not None else None,
+                freshAtRead=clock_within(fx_at,60000),
+                modelOnly=True, tradeApproved=False)
         rows.append(dict(isin=isin, direction=item.get('direction'),
             status=status,mode=mode if status=='modeled-reference' else None,
             currency=source.get('modelCurrency') if display_ready else None,
             modelStop=source['modelStop'] if display_ready else None,
             modelTarget=source['modelTarget'] if display_ready else None,
             referenceAt=source.get('modelReferenceAt') if display_ready else None,
+            fxEvidence=fx_evidence,
             reason=str(reason)[:240] if status not in ('modeled-reference','observed-input-reference') else None,
             goldReference=gold_projection,modelEvidenceCode=(
                 source.get('modelEvidenceCode') if status=='unavailable'

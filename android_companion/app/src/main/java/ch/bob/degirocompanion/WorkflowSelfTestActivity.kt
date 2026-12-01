@@ -17,6 +17,8 @@ class WorkflowSelfTestActivity : Activity() {
     private lateinit var surface: LinearLayout
     private lateinit var status: TextView
     private var started = false
+    private var dialogConfirmed = false
+    private val runId = java.util.UUID.randomUUID().toString()
     private var phase = 0
     private var deadline = 0L
     private val marker = "Bob Test " + java.util.UUID.randomUUID().toString().filter { it.isDigit() }.take(6).padEnd(6,'7')
@@ -28,16 +30,17 @@ class WorkflowSelfTestActivity : Activity() {
                 val run = WorkflowService.run
                 if (run?.finished == true) {
                     if (!WorkflowAiPolicy.verified(run)) { complete(false,WorkflowService.message); return }
+                    if (!dialogConfirmed) { complete(false,"Übungsdialog nicht unabhängig bestätigt"); return }
                     // The actual edit field was verified by the service; now test OCR separately.
                     phase = 1
                     surface.removeAllViews()
                     surface.addView(TextView(this@WorkflowSelfTestActivity).apply { text=marker; textSize=30f })
-                    addStatus("Klicken und Eingabe bestätigt. Bildtext wird geprüft.")
+                    addStatus("Klicken, Eingabe und Bestätigen geprüft. Bildtext wird geprüft.")
                     addStop()
                     if (WorkflowService.instance?.beginSelfTest(true) != true) { complete(false,"Lesedienst nicht verfügbar"); return }
                 }
             } else if (WorkflowService.screenshotText.contains(marker)) {
-                complete(true,"Selbsttest bestanden: Klicken, Texteingabe, Ergebnisprüfung und Screenshot-Lesen bestätigt."); return
+                complete(true,"Selbsttest bestanden: Klicken, Texteingabe, Bestätigen, Ergebnisprüfung und Screenshot-Lesen bestätigt."); return
             }
             handler.postDelayed(this,250)
         }
@@ -52,8 +55,26 @@ class WorkflowSelfTestActivity : Activity() {
             text="Suche"
             setOnClickListener {
                 surface.removeView(this)
-                surface.addView(EditText(this@WorkflowSelfTestActivity).apply {
+                val field = EditText(this@WorkflowSelfTestActivity).apply {
                     id=R.id.selftest_search; hint="Suchfeld"; showSoftInputOnFocus=false
+                }
+                surface.addView(field)
+                surface.addView(Button(this@WorkflowSelfTestActivity).apply {
+                    text = WorkflowCenterPolicy.LOCAL_CONFIRM_LABEL; isAllCaps = false
+                    setOnClickListener {
+                        // Independent fixture oracle: receiving a click is not proof that
+                        // the preceding write succeeded. Never emit the success marker
+                        // unless the actual displayed test input is correct.
+                        if (!WorkflowCenterPolicy.localTestInputMatches(field.text.toString())) {
+                            status.text = "Übungseingabe stimmt nicht"
+                            return@setOnClickListener
+                        }
+                        if (dialogConfirmed) return@setOnClickListener
+                        dialogConfirmed = true
+                        isEnabled = false
+                        surface.removeView(this)
+                        status.text = WorkflowCenterPolicy.LOCAL_CONFIRM_RESULT
+                    }
                 })
             }
         })
@@ -70,6 +91,11 @@ class WorkflowSelfTestActivity : Activity() {
         super.onResume(); active=true
         if (!started) {
             started=true; deadline=SystemClock.elapsedRealtime()+45_000
+            // Replace any old success before starting a new observation.
+            getSharedPreferences("workflow_selftest",0).edit()
+                .putString("runId",runId).putString("state","RUNNING")
+                .putBoolean("success",false).remove("at")
+                .putString("detail","Lokaler Selbsttest läuft").apply()
             if (WorkflowService.instance?.beginSelfTest(false) != true) {
                 complete(false,"Bitte zuerst die Auftrags-Bedienungshilfe einschalten."); return
             }
@@ -77,12 +103,13 @@ class WorkflowSelfTestActivity : Activity() {
         }
     }
     private fun complete(success: Boolean, detail: String) {
-        val confirmed = if (success) 3 else if (phase == 1) 2 else WorkflowService.run?.index ?: 0
+        val confirmed = if (success) 4 else if (phase == 1) 3 else WorkflowService.run?.index ?: 0
         phase=2; handler.removeCallbacks(check); WorkflowService.stop()
         WorkflowHealth.record(this,if(success) "SUCCEEDED" else "STOPPED","LOCAL",
-            confirmed.coerceIn(0,3),3,if(success) "NONE" else WorkflowFailure.code(detail))
+            confirmed.coerceIn(0,4),4,if(success) "NONE" else WorkflowFailure.code(detail))
         status.text=detail
         getSharedPreferences("workflow_selftest",0).edit()
+            .putString("runId",runId).putString("state",if(success) "SUCCEEDED" else "FAILED")
             .putBoolean("success",success).putString("at",java.time.Instant.now().toString()).putString("detail",detail).apply()
     }
     override fun onPause() {

@@ -373,6 +373,13 @@ def simulation_runtime_brief(paper):
         'note':'Durable account checks are not verified signal quality, product '
                'fills, profit or complete historical test coverage.'
     }
+    # Optional attribution must not consume the core heartbeat budget when
+    # older push builds or a fresh process have no observation yet.
+    attribution = fields(admission, ('activeReportClass','activeReportAgeSeconds',
+        'lastCapacityAt','lastCapacityWaitingClass','lastCapacityActiveClass',
+        'lastCapacityActiveAgeSeconds'))
+    projection['reportAdmission'].update({k:v for k,v in attribution.items()
+                                         if v is not None})
     return projection
 
 
@@ -574,7 +581,8 @@ def new_studies_brief(paper, now_ms=None):
             and modeled.get('status') == 'completed-review-required')
         for name, at, terminal in (
                 ('quality',quality.get('checkedAt'),quality_terminal),
-                ('intraday',timing.get('checkedAt'),False),
+                ('intraday',timing.get('checkedAt'),
+                 timing.get('status') == 'completed-review-required'),
                 ('entry-exit',observation.get('checkedAt'),False)):
             if (not terminal and type(at) in (int,float) and math.isfinite(at)
                     and 0 <= now_ms-at and now_ms-at > 180000):
@@ -650,6 +658,31 @@ def entry_opportunity_brief(control):
     return result
 
 
+def ko_entry_diagnostics_brief(control):
+    """Only prospective, bounded counters; missing evidence is not zero."""
+    if not isinstance(control, dict) or type(control.get('version')) is not int or control['version'] != 1:
+        return {'status':'not-observed'}
+    stages=('analysis-not-ready','price-not-fresh','invalid-spot-or-source-clock',
+            'no-confirmed-market-direction','no-verified-stop-target-plan',
+            'evaluated-issuer-candidates','no-ranked-candidates',
+            'no-verified-issuer-pair','verified-issuer-pair')
+    counters=('candidateRows','proofChecks','proofAccepted','eligibleBands')
+    def count(v):
+        return v if type(v) is int and 0<=v<=1e12 else None
+    def clock(v):
+        return v if type(v) in (int,float) and math.isfinite(v) and 0<v<=1e15 else None
+    stage_counts=control.get('stageCounts')
+    last=control.get('last')
+    return dict(status='observed',version=1,startedAt=clock(control.get('startedAt')),
+        evaluations=count(control.get('evaluations')),
+        **{key:count(control.get(key)) for key in counters},
+        stageCounts={key:count(stage_counts[key]) for key in stages if key in stage_counts}
+            if isinstance(stage_counts,dict) else None,
+        last=dict(checkedAt=clock(last.get('checkedAt')),dataAt=clock(last.get('dataAt')),
+            stage=last.get('stage') if isinstance(last.get('stage'),str) and last['stage'] in stages else None,
+            **{key:count(last.get(key)) for key in counters}) if isinstance(last,dict) else None)
+
+
 def ko_leverage_brief(control):
     """Sanitized bounded paper-only leverage comparison; never leak ISINs."""
     if not isinstance(control,dict):
@@ -659,6 +692,10 @@ def ko_leverage_brief(control):
     summary=fields(control,('version','status','checkedAt','policyCount','armCount',
                             'highestModeledLeverage','maxWorstCaseKoStakePct',
                             'stopBudgetPct','maximumHoldingMinutes','opportunities'))
+    evidence=control.get('entryDiagnostics')
+    summary['entryDiagnostics']={name:ko_entry_diagnostics_brief(
+        evidence.get(name) if isinstance(evidence,dict) else None)
+        for name in ('balanced','high-safe')}
     rows=control.get('studies')
     summary['studies']=[fields(row,('policy','koTier','started','closed','open',
         'activeLeverage','trailingStopUpdates','unknownIssuerExitBids',
@@ -712,6 +749,9 @@ def ko_distance_brief(control):
         checkedAt=epoch_ms(checked),arms=arms,tiersReported=len(arms),
         eligiblePricePairs=n(control.get('eligiblePricePairs')),
         originalQuoteChecks=n(control.get('originalQuoteChecks')),
+        originalQuoteChecksMeaning='market-ready-cycles-not-issuer-pair-checks',
+        eligiblePricePairsMeaning='virtual-entries-not-all-eligible-candidates',
+        entryDiagnostics=ko_entry_diagnostics_brief(control.get('entryDiagnostics')),
         productReturnVerified=False,brokerExecutionVerified=False,
         strategyWinnerConfirmed=False,noHistoricalBackfill=True,
         scope='bounded-eur-issuer-quote-model-without-executable-broker-fills')
@@ -1091,6 +1131,11 @@ def collect(readers):
         areas['strategyReport'] = stored_research
         areas['simulationAndPush'] = dict(areas['simulationAndPush'])
         areas['simulationAndPush'].pop('researchReports', None)
+    daily = (areas.get('simulationAndPush') or {}).get('intradayDailyReport')
+    if isinstance(daily, dict):
+        areas['intradayDailyReport'] = daily
+        areas['simulationAndPush'] = dict(areas['simulationAndPush'])
+        areas['simulationAndPush'].pop('intradayDailyReport', None)
     if (areas.get('analysis') or {}).get('status') == 'unavailable' and isinstance(worker_analysis, dict) and worker_analysis.get('status') == 'observed':
         areas['analysis'] = {**worker_analysis, 'observationSource':'push-worker'}
     import signal_freshness
@@ -1202,7 +1247,7 @@ def entry_block_evidence(conn, portfolios, limit=5):
                     and isinstance(raw_windows, dict)):
                 allowed_codes = {
                     'ema-stretch-and-signal-age', 'ema-stretch', 'signal-age',
-                    'gold-stale', 'gold-plan-missing', 'no-direction', 'five-minute-bar-stale', 'plan-or-timing',
+                    'gold-stale', 'gold-plan-missing', 'no-direction', 'five-minute-bar-stale', 'candle-history-stale', 'plan-or-timing',
                     'spot-close-distance', 'weak-trend-confirmation',
                     'crv-obstacle', 'ko-safety', 'product-or-quote', 'capital-risk',
                     'entry-checklist', 'duplicate-bar', 'two-candle-wait', 'other'}
@@ -1418,6 +1463,7 @@ def push_snapshot(conn, evaluator, paper_health, portfolios, extended=False):
         # Keep the research report independently addressable when oversized
         # operational history/details are omitted by the response budget.
         result['researchReports'] = result['details']['areas'].get('learning', {'status':'unavailable'})
+        result['intradayDailyReport'] = result['details']['areas'].get('intradayDaily', {'status':'unavailable'})
         result['gapEvidence'] = result['details']['areas'].get('gapModels', {}).get('evidenceSummary', {'status':'unavailable'})
         result['analysis'] = analysis_snapshot()
         try:
@@ -1760,8 +1806,12 @@ ANALYSIS = shape('ready','priceFresh','dataAt','analysisBarAt','price','directio
             'previousCandleAligned','latestCandleAligned','previousCloseProgress',
             'closedBreakout','minimumFollowThrough','spotHoldsBreakout')),session=shape('phase','entryAllowed','reason'),
     dmi=shape('available','mode','direction','reason',
-        frames={tf:shape('available','adx','plusDI','minusDI','direction','reason','barAt')
-                for tf in ('5m','15m','1h')}),continuedPlan=PLAN)
+        frames={tf:shape('available','adx','plusDI','minusDI','direction','reason','barAt','confirmedClosedBars','lastOriginalBarAt','inputSource','inputKind','derivedFrom','nativeConfirmedClosedBars','recoveryCalculatedAt',
+            nativeBoundary=shape('previousOpenAt','nextOpenAt','missingIntervals','previousSource','nextSource','reason'),
+            boundary=shape('previousOpenAt','nextOpenAt','missingIntervals','previousSource','nextSource','reason'))
+                for tf in ('5m','15m','1h')},
+        partialHourModel=shape('available','version','modelOnly','tradeApproved','source','derivedFrom','exactDerivedHours','estimatedHours','missingChildSlots','firstHourAt','lastHourAt','lastOriginalChildAt','calculatedAt','assumption','sensitivityStable','reason',
+            scenarios=[shape('multiplier','adx','plusDI','minusDI','direction')])),continuedPlan=PLAN)
 STATE = shape('healthy','dataStatus','direction','mtf','journalCheckedAt',lastAnalysis=ANALYSIS,
     continuedCalculation=shape('available','stale','marketClosed','computedAt','dataAt','price','score','analysisBarAt','stopDistance','targetDistance','productEstimate',plan=PLAN),
     trade=shape('dir','entry','stop','target','initialRisk'),
@@ -1788,7 +1838,7 @@ def analysis_snapshot():
             'scope':'actual-evaluator-results-since-process-start-not-recomputed'}
 
 
-def stored_details(conn):
+def stored_details(conn, trades_only=False):
     """Bounded SELECTs in savepoints isolate unavailable tables. No repair calls."""
     def rows(sql, schema, *, decision_archive=False):
         with conn.transaction():
@@ -1798,31 +1848,43 @@ def stored_details(conn):
             values = [(cold_decision_products.resolve(conn,row[0],row[1]),) for row in values]
         return {'status':'observed','items':[project(row[0],schema) for row in values],
                 'bounded':True, 'emptyMeans':'no-stored-observations'}
-    def gap_models():
-        import model_gap_review
-        with conn.transaction():return model_gap_review.report(conn)
-    def research_report(conn):
-        from research_readout import read
-        with conn.transaction():return read(conn)
-    return collect({
-        'gapModels':gap_models,
-        'decisionArchive':lambda:rows("SELECT id,payload FROM bob_decision_audit ORDER BY recorded_at DESC LIMIT 20",
-            shape('recordedAt','barAt','priceAt','price','direction','baseDirection','shadowDirection','reason','score','ruleVersion','build','origin','marketEvaluable',
-                decisionContext=shape('version','ready','priceFresh',indicators=shape('timeframe','barAt','score','rsi','macd','signal','hist','atr','adx','ema20','ema50','ema200','bbPos'),
-                    entryTiming=shape('allowed','reason','status'),session=shape('entryAllowed','reason','phase'),dmi=shape('available','mode','direction','reason')),
-                indicators=INDICATORS,gateReasons=[None],plan=shape('kind','direction','entry','stop','target','unit','at')),decision_archive=True),
+    trade_readers = {
         'tradeMonitoring':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'active',active,'direction',snapshot->'dir','product',snapshot->'product','state',state) FROM bob_real_trades ORDER BY updated_at DESC LIMIT 10",
             shape('updatedAt','active','direction',product=shape('isin','currency','entry'),state=STATE)),
         'tradeEvents':lambda:rows("SELECT jsonb_build_object('at',recorded_at,'kind',kind,'evidence',payload) FROM bob_real_trade_events ORDER BY seq DESC LIMIT 20",
             shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS))),
         'pushObservations':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'generalEnabled',general_enabled,'tradeEnabled',trade_enabled,'activeTrade',active_trade,'state',background_state) FROM subscriptions ORDER BY updated_at DESC LIMIT 10",
             shape('updatedAt','generalEnabled','tradeEnabled','activeTrade',state=STATE)),
+    }
+    if trades_only:
+        return collect(trade_readers)
+    def gap_models():
+        import model_gap_review
+        with conn.transaction():return model_gap_review.report(conn)
+    def research_report(conn):
+        from research_readout import read
+        with conn.transaction():return read(conn)
+    def daily_report():
+        from gold_research_daily import diagnostic_summary
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='1500ms'")
+            conn.execute("SET LOCAL lock_timeout='200ms'")
+            return diagnostic_summary(conn)
+    return collect({
+        'intradayDaily':daily_report,
+        'gapModels':gap_models,
+        'decisionArchive':lambda:rows("SELECT id,payload FROM bob_decision_audit ORDER BY recorded_at DESC LIMIT 20",
+            shape('recordedAt','barAt','priceAt','price','direction','baseDirection','shadowDirection','reason','score','ruleVersion','build','origin','marketEvaluable',
+                decisionContext=shape('version','ready','priceFresh',indicators=shape('timeframe','barAt','score','rsi','macd','signal','hist','atr','adx','ema20','ema50','ema200','bbPos'),
+                    entryTiming=shape('allowed','reason','status'),session=shape('entryAllowed','reason','phase'),dmi=shape('available','mode','direction','reason')),
+                indicators=INDICATORS,gateReasons=[None],plan=shape('kind','direction','entry','stop','target','unit','at')),decision_archive=True),
+        **trade_readers,
         'learning':lambda:research_report(conn),
         'researchMedia':lambda:rows("SELECT jsonb_build_object('video',video_id,'updatedAt',updated_at,'frameAttempt',frame_attempt,'summaryAttempt',summary_attempt,'frameStatus',frame_status,'summaryError',summary_error,'summaryFailures',summary_failures,'frames',frames,'summary',summary) FROM bob_research_enhancements ORDER BY updated_at DESC LIMIT 10",
             shape('video','updatedAt','frameAttempt','summaryAttempt','frameStatus','summaryError','summaryFailures',
                 frames=[shape('at','requestedAt','isCover','userProvided','width','height')],
                 summary=shape('kind','model','partial',visualNotes=[shape('at','kind','reason')]))),
-        'repairs':lambda:rows("SELECT jsonb_build_object('at',event_at,'recordedAt',recorded_at,'kind',kind,'code',code) FROM bob_self_heal_events ORDER BY recorded_at DESC LIMIT 20",
+        'repairs':lambda:__import__('operations_ledger').details() if __import__('operational_journal').enabled() else rows("SELECT jsonb_build_object('at',event_at,'recordedAt',recorded_at,'kind',kind,'code',code) FROM bob_self_heal_events ORDER BY recorded_at DESC LIMIT 20",
             shape('at','recordedAt','kind','code')),
     })
 
@@ -2160,6 +2222,11 @@ def summary(areas):
     brief = areas.get('storageBrief') if isinstance(areas, dict) else None
     early = brief.get('earlyWarning') if isinstance(brief, dict) else None
     if isinstance(early, dict) and early.get('readOnly') is True:
+        rotation = (brief.get('archive') or {}).get('rotationState')
+        if rotation in ('verification-incomplete','scratch-insufficient','drive-version-changed',
+                        'proof-incomplete','version-precondition-unavailable'):
+            findings.insert(0, {'area':'storageBrief.archive','state':rotation,
+                                'severity':'warning','meaning':'drive-backup-rotation-deferred'})
         drive_state = early.get('driveForecastState')
         if drive_state in ('below-upload-headroom', 'reserve-approaching', 'stale', 'unavailable'):
             findings.insert(0, {'area': 'storageBrief.earlyWarning', 'state': drive_state,
@@ -2219,12 +2286,12 @@ _FOCUS_AREAS = {
                    'comparisonHealth', 'entryBlockEvidence', 'background', 'collection',
                    'gapEvidence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
     'sources': ('signalFreshness', 'market', 'sourceReliability', 'collection', 'background', 'analysis'),
-    'research': ('research', 'strategyResearch', 'strategyReport', 'newFeatures'),
+    'research': ('intradayDailyReport', 'research', 'strategyResearch', 'strategyReport', 'newFeatures'),
     'mobile': ('androidTelemetry', 'androidReader', 'newFeatures', 'runtime', 'degiroSync', 'products'),
     'products': ('products', 'modelPlanAudit', 'degiroSync', 'gapEvidence'),
     'repairs': ('signalFreshness', 'selfHealing', 'problems', 'background', 'diagnosticTriage', 'operationsSummary',
                 'healthCadence', 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
-    'trades': ('background', 'diagnosticTriage'),
+    'trades': ('background', 'diagnosticTriage', 'holdingMonitor'),
     'signals': ('signalFreshness', 'analysis', 'background', 'diagnosticTriage', 'pushDeliveries',
                 'diagnosticStageCoverage', 'diagnosticCaptureHandoff'),
 }
@@ -2405,6 +2472,40 @@ def risk_study_brief(independent):
     out['arms'] = arms(risk, ('control3','extended5','researchOnly'),
         ('closed','wins','losses','unknown','knownNetAcrossIsolatedEpochsEur',
          'uniqueDailyCapBlocked'))
+    # The loss study already records these aggregate observations. Preserve
+    # them through the response cap instead of requiring the full ledger.
+    # No additional data collection; absent evidence is not a zero outcome.
+    loss_keys = ('startedAt','lastClosedAt','closed','totalStudyClosures',
+                 'wins','losses','flat','netEur','assumedCostsEur',
+                 'costTurnedGrossGainIntoLoss','observedStopRiskExceeded',
+                 'lossAfterFavorableMove','excursionCoveredClosures')
+    for arm in out['arms']:
+        matches = [row for row in risk['arms']
+                   if isinstance(row,dict) and row.get('arm') == arm['arm']]
+        if len(matches) != 1 or 'lossLearning' not in matches[0]:
+            continue
+        loss = matches[0]['lossLearning']
+        if not isinstance(loss,dict) or loss.get('status') not in (
+                'descriptive-only','awaiting-instrumented-closures'):
+            arm['lossLearning'] = {'status':'unavailable'}
+            continue
+        projected = dict(status=loss['status'], causalConclusion=False,
+                         automaticPolicyChanges=False,
+                         **numbers(loss,loss_keys))
+        for key in ('coverageComplete','observedPricesOnly'):
+            if type(loss.get(key)) is bool:
+                projected[key] = loss[key]
+        for field, names in (
+                ('byExit', ('stop-observed','target-observed',
+                            'session-end-observed','time-limit-observed',
+                            'no-progress-observed','other')),
+                ('byDirection', ('LONG','SHORT','other'))):
+            source = loss.get(field)
+            if isinstance(source,dict):
+                projected[field] = {
+                    name: numbers(source[name],('closed','losses','netEur'))
+                    for name in names if isinstance(source.get(name),dict)}
+        arm['lossLearning'] = projected
     for name, keys in (
         ('positionSizing', ('pairedClosed','unknown','startedAt')),
         ('dailyEvidence', ()),
@@ -2677,6 +2778,210 @@ def compact_comparison_evidence(source):
     return result
 
 
+def compact_comparison_samples(source):
+    """Keep bounded comparison cases and forward metrics without long case detail."""
+    if not isinstance(source, dict):
+        return source
+    accounts = source.get('accountSamples')
+    if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
+        return source
+    case_fields = (
+        'status', 'startedAt', 'closedAt', 'lastAt', 'direction', 'modelOnly',
+        'performanceEligible', 'performanceExclusionReason',
+        'modelSettlementGrossPct', 'netReturnKnown', 'productReturnKnown',
+        'productGrossPct', 'goldR', 'capitalMode', 'ledgerCostsDebited',
+        'ledgerFeesEur', 'ledgerSlippageEur', 'ledgerModelNetEur')
+    result = dict(source, accountSamples=[])
+    changed = False
+    for account in accounts:
+        recent = account.get('recentCases')
+        items = recent.get('items') if isinstance(recent, dict) else None
+        if not isinstance(items, list) or not all(isinstance(c, dict) for c in items):
+            result['accountSamples'].append(account)
+            continue
+        compact_cases = []
+        removed = False
+        for case in items:
+            item = {k: case[k] for k in case_fields if k in case}
+            for name, fields in (
+                    ('evidenceChain', ('version', 'sourceAt', 'startedAt', 'complete',
+                                       'performanceExcluded', 'pushLinkVerified',
+                                       'brokerExecutionVerified')),
+                    ('administrativeReview', ('status', 'decidedAt', 'resultVerified',
+                                               'reopenOnlyWithOriginalEvidence')),
+                    ('ledgerCostModel', ('version', 'feeEurPerOrder',
+                                         'slippageBpsPerSide', 'extraHoldingBpsPerDay'))):
+                value = case.get(name)
+                if isinstance(value, dict):
+                    item[name] = {k: value[k] for k in fields if k in value}
+            omitted = [k for k in case if k not in item
+                       and k not in ('truncated', 'omittedSections')]
+            for name in ('evidenceChain', 'administrativeReview', 'ledgerCostModel'):
+                if isinstance(case.get(name), dict) and isinstance(item.get(name), dict):
+                    if set(case[name]) - set(item[name]):
+                        omitted.append(name + '.nonessential-details')
+            if omitted or case.get('truncated'):
+                item.update(truncated=True, omittedSections=list(dict.fromkeys(
+                    list(case.get('omittedSections') or []) + omitted)))
+            removed = removed or bool(omitted)
+            compact_cases.append(item)
+        if removed:
+            recent = dict(recent, items=compact_cases, truncated=True,
+                          omittedSections=list(dict.fromkeys(
+                              list(recent.get('omittedSections') or []) +
+                              ['items.nonessential-details'])))
+            changed = True
+        result['accountSamples'].append(dict(account, recentCases=recent))
+    if changed:
+        result.update(truncated=True, omissionReason='response-size-limit',
+                      omittedSections=list(dict.fromkeys(
+                          list(source.get('omittedSections') or []) +
+                          ['accountSamples.recentCases.items.nonessential-details'])))
+    return result
+
+
+def compact_entry_windows(source, keep=3):
+    """Keep newest stored buckets and all aggregate reasons; mark view omissions."""
+    if not isinstance(source, dict) or not isinstance(source.get('accounts'), list):
+        return source
+    rows, changed = [], False
+    for account in source['accounts']:
+        windows = account.get('timeWindows15m') if isinstance(account, dict) else None
+        if isinstance(windows, list) and len(windows) > keep:
+            # The existing projection orders newest first. Preserve that order
+            # and original clocks. Do not alter source truncation or counts.
+            account = dict(account, timeWindows15m=windows[:keep],
+                           timeWindowsProjectionOmitted=len(windows) - keep,
+                           timeWindowsProjectionReason='response-size-limit')
+            changed = True
+        rows.append(account)
+    if not changed:
+        return source
+    return dict(source, accounts=rows, truncated=True,
+                omittedSections=list(dict.fromkeys(
+                    list(source.get('omittedSections') or []) +
+                    ['accounts.timeWindows15m.nonlatest'])))
+
+
+
+def compact_entry_latest(source):
+    """Retain aggregates and newest stored block; distinguish view omissions."""
+    if not isinstance(source, dict) or not isinstance(source.get('accounts'), list):
+        return source
+    rows, changed = [], False
+    for account in source['accounts']:
+        latest = account.get('latest') if isinstance(account, dict) else None
+        if (isinstance(latest, list) and len(latest) > 1
+                and all(isinstance(item, dict) for item in latest)
+                and type(account.get('storedRecords')) is int
+                and account.get('returnedRecords') == len(latest)
+                and account.get('omittedRecords') == account['storedRecords'] - len(latest)
+                and account['storedRecords'] >= len(latest)):
+            # entry_block_evidence reads blocks[-limit:] in stored order.
+            # The last returned record is the newest stored record.
+            account = dict(account, latest=latest[-1:], returnedRecords=1,
+                           omittedRecords=account['storedRecords'] - 1,
+                           latestProjectionOmitted=len(latest) - 1,
+                           latestProjectionReason='response-size-limit')
+            changed = True
+        rows.append(account)
+    if not changed:
+        return source
+    return dict(source, accounts=rows, truncated=True,
+                omittedSections=list(dict.fromkeys(
+                    list(source.get('omittedSections') or []) +
+                    ['accounts.latest.nonlatest'])))
+
+
+def comparison_summary_fallback(source):
+    """Last-resort bounded sample summary, not a case ledger or replay proof."""
+    if not isinstance(source, dict) or source.get('status') not in ('observed', 'partial'):
+        return None
+    accounts = source.get('accountSamples')
+    if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
+        return None
+    result = {k: source[k] for k in ('observedAt', 'readOnly', 'realOrders', 'scope')
+              if k in source}
+    result.update(status='partial', sourceStatus=source['status'],
+                  truncated=True, omissionReason='response-size-limit',
+                  accountSamples=[])
+    omissions = list(source.get('omittedSections') or [])
+    for account in accounts:
+        row = {k: account[k] for k in ('profile', 'forwardValidationStatus',
+                                      'forwardValidation') if k in account}
+        recent = account.get('recentCases')
+        if isinstance(recent, dict):
+            items = recent.get('items')
+            if isinstance(items, list) and all(isinstance(c, dict) for c in items):
+                # Separate summary explicitly from missing per-case evidence.
+                # Do not turn an unread sample into an observed empty sample.
+                row['recentCases'] = {'status': 'unavailable',
+                                      'sourceStatus': recent.get('status', 'unknown'),
+                                      'reason': 'omitted-response-size-limit'}
+                sample = {'sampleSize': len(items),
+                          'scope': recent.get('scope', 'bounded-sample-only'),
+                          'fullHistoryVerified': False}
+                statuses = {}
+                for case in items:
+                    status = case.get('status')
+                    key = status if status in ('open', 'closed', 'inconclusive',
+                                               'pending', 'pending-exit') else 'other-or-unknown'
+                    statuses[key] = statuses.get(key, 0) + 1
+                sample['statusCounts'] = statuses
+                for key in ('netReturnKnown', 'productReturnKnown'):
+                    sample[key + 'Counts'] = {
+                        'true': sum(c.get(key) is True for c in items),
+                        'false': sum(c.get(key) is False for c in items),
+                        'unknown': sum(type(c.get(key)) is not bool for c in items)}
+                if items:
+                    # Existing query is ordered by started_at DESC; this is
+                    # only its first sampled case, not a new observation.
+                    first = items[0]
+                    sample['firstSampleClocks'] = {k: first[k] for k in
+                        ('startedAt', 'closedAt', 'lastAt') if k in first}
+                    chain = first.get('evidenceChain')
+                    if isinstance(chain, dict) and 'sourceAt' in chain:
+                        sample['firstSampleClocks']['sourceAt'] = chain['sourceAt']
+                row['caseSampleSummary'] = sample
+                omissions.append('accountSamples.recentCases.items')
+            else:
+                row['recentCases'] = {k: recent[k] for k in ('status', 'reason', 'sourceStatus')
+                                      if k in recent}
+        result['accountSamples'].append(row)
+    archives = source.get('gapEvidence')
+    if isinstance(archives, dict):
+        result['gapEvidence'] = {}
+        for name in ('spotGapArchive', 'analysisGapArchive', 'paperInputArchive',
+                     'paperInputLatest', 'historicalReview'):
+            original = archives.get(name)
+            if not isinstance(original, dict):
+                continue
+            entry = {k: original[k] for k in (
+                'status', 'readOnly', 'realOrders', 'reason', 'source', 'scope',
+                'windowSeconds', 'sampledDistinctClocks', 'totalDistinctClocks',
+                'sampledDistinctGapInstants', 'counts', 'observedAt', 'ageSeconds',
+                'sessionMode', 'state', 'profilesObserved', 'profilesChecked',
+                'profilesFreshReady', 'profilesExpected', 'archiveClockSetsMatched',
+                'fullHistoricalGapCoverageVerified', 'originalTradeReplayVerified',
+                'productBidVerified', 'profitOrLossVerified') if k in original}
+            if 'truncated' in original:
+                entry['sourceTruncated'] = original['truncated']
+            dropped = [k for k in original if k not in entry and k != 'truncated']
+            if dropped:
+                entry.update(truncated=True, omittedSections=dropped)
+                omissions.append('gapEvidence.' + name + '.details')
+            result['gapEvidence'][name] = entry
+    for key in ('comparisonHealth', 'entryBlockEvidence'):
+        value = source.get(key)
+        if isinstance(value, dict):
+            result[key] = {k: value[k] for k in
+                           ('status', 'sourceStatus', 'sourceArea', 'reason') if k in value}
+            omissions.append(key + '.details')
+    omissions.extend(k for k in source if k not in result and k != 'omittedSections')
+    result['omittedSections'] = list(dict.fromkeys(omissions))
+    return result
+
+
 def bounded_report(report, max_bytes):
     """Omit oversized diagnostic areas explicitly, retaining small status areas."""
     import json
@@ -2758,7 +3063,7 @@ def bounded_report(report, max_bytes):
             # The stored research summary is a separate compact section
             # projected from the original simulation source; never discard
             # that small proof merely because the account body is oversized.
-            'strategyReport')
+            'strategyReport', 'intradayDailyReport')
     # A real 11-account simulation can exceed the response cap even *after*
     # dropping every optional area. Preserve a bounded, truthful account
     # projection before discarding simulationAndPush altogether. No new SQL:
@@ -2849,6 +3154,79 @@ def bounded_report(report, max_bytes):
                     list(comparison.get('omittedSections') or []) + [name]))
 
 
+    # The independent paper report embeds long gate/epoch histories and the
+    # risk study already projected separately. Keep the actual account rows
+    # and effective non-secret study policy before omitting this whole area.
+    independent = areas.get('independentIntradayPaper')
+    independent_accounts = (independent.get('accounts')
+                            if isinstance(independent, dict) else None)
+    if (size(result) > max_bytes and result.get('focus') == 'simulation'
+            and isinstance(independent_accounts, list)
+            and all(isinstance(row, dict) for row in independent_accounts)):
+        fields = (
+            'status', 'version', 'checkedAt', 'startedAt', 'readOnly',
+            'realOrders', 'accountCount', 'productProfitVerified',
+            'brokerFillVerified', 'strategyWinnerConfirmed',
+            'missingProductQuoteAndKoProofNotWaived')
+        compact_independent = {k: independent[k] for k in fields if k in independent}
+        account_fields = (
+            'profile', 'referenceAccount', 'label', 'initialEur',
+            'accountStartedAt', 'emaPolicy', 'emaRejectedChecks',
+            'closedModelBalanceEur', 'modelProfitEur',
+            'markedSpotProxyEquityEur', 'entries', 'exits', 'wins', 'losses',
+            'inconclusive', 'opportunities', 'opportunitiesComplete',
+            'opportunitiesLowerBound', 'positionOpen', 'currentEpoch',
+            'priorEpochs', 'knownClosedNetSumAcrossIndependentEpochsEur',
+            'unknownPriorCapitalAtRiskEur', 'unknownPriorCapitalAtRiskComplete',
+            'knownNetSumIsNotContinuousAccountReturn',
+            'priorUnknownPositionOutcomesNotPriced', 'acrossEpochReturnVerified',
+            'unresolvedPosition', 'lastWait', 'lastObservedAt',
+            'minuteQualityGateCurrentlyFailed', 'modelOnly', 'realOrders',
+            'productProfitVerified', 'brokerFillVerified')
+        compact_independent['accounts'] = [
+            {k: row[k] for k in account_fields if k in row}
+            for row in independent_accounts]
+        policy = independent.get('safetyPolicy')
+        if isinstance(policy, dict):
+            policy_fields = (
+                'originalSpotRequired', 'quotedIssuerProductVerified',
+                'actualKoGapVerified', 'paperStopRiskBudgetPct',
+                'paperDayLossLimitPct', 'modelRoundTripVariableCostPct',
+                'modelRoundTripFixedCostEur', 'maxHoldMinutes', 'modelOnly',
+                'noOrders', 'unknownGapNotSettled',
+                'perEpochRiskLimitsCannotProveContinuousAccountRiskAfterReset')
+            compact_independent['safetyPolicy'] = {
+                k: policy[k] for k in policy_fields if k in policy}
+        compact_independent.update(truncated=True,
+            omissionReason='response-size-limit',
+            omittedSections=list(dict.fromkeys(
+                list(independent.get('omittedSections') or []) +
+                [k for k in independent if k not in compact_independent] +
+                ['accounts.nonessential-details'])))
+        if size(compact_independent) < size(independent):
+            areas['independentIntradayPaper'] = compact_independent
+
+    # The remaining comparison case details can still displace the entire
+    # optional report. Retain per-profile original evidence and stored
+    # forward-validation metrics before falling back to whole-area omission.
+    if result.get('focus') == 'simulation' and size(result) > max_bytes:
+        comparison = areas.get('comparisonEvidence')
+        compact = compact_comparison_samples(comparison)
+        if isinstance(compact, dict) and size(compact) < size(comparison):
+            areas['comparisonEvidence'] = compact
+        if size(result) > max_bytes and isinstance(areas.get('entryBlockEvidence'), dict):
+            blocks = areas['entryBlockEvidence']
+            compact_blocks = compact_entry_windows(blocks)
+            if size(compact_blocks) < size(blocks):
+                areas['entryBlockEvidence'] = compact_blocks
+
+    # If the comparison is still too large, try a small, explicit sample
+    # summary rather than discarding the entire area. Keep the full compact
+    # representation when it fits. Do not evict another area for this summary.
+    comparison_fallback = None
+    if result.get('focus') == 'simulation' and size(result) > max_bytes:
+        comparison_fallback = comparison_summary_fallback(areas.get('comparisonEvidence'))
+
     optional = sorted((name for name in areas if name not in core),
                       key=lambda name: size(areas[name]), reverse=True)
     for name in optional:
@@ -2856,6 +3234,66 @@ def bounded_report(report, max_bytes):
             break
         areas[name] = {'status':'unavailable', 'reason':'omitted-response-size-limit'}
         result['omittedAreas'].append(name)
+
+    if (comparison_fallback is not None
+            and 'comparisonEvidence' in result['omittedAreas']):
+        original_marker = areas['comparisonEvidence']
+        areas['comparisonEvidence'] = comparison_fallback
+        original_omissions = result['omittedAreas']
+        original_summary = result['summary']
+        result['omittedAreas'] = [name for name in original_omissions
+                                  if name != 'comparisonEvidence']
+        # The original summary may still repeat dozens of individual case
+        # warnings from the now-omitted detailed comparison. Retain their
+        # severity and count as a clearly bounded aggregate, not as cleared
+        # issues; do not discard findings from any other area.
+        attention = original_summary.get('attention', [])
+        comparison_findings = [item for item in attention
+            if item.get('area', '').startswith('comparisonEvidence.')]
+        if comparison_findings:
+            counts = {}
+            for item in comparison_findings:
+                state = item.get('state', 'unknown')
+                counts[state] = counts.get(state, 0) + 1
+            retained = [item for item in attention
+                        if item not in comparison_findings]
+            retained.insert(0, {
+                'area': 'comparisonEvidence',
+                'state': comparison_fallback['sourceStatus'],
+                'severity': ('warning' if any(item.get('severity') == 'warning'
+                                for item in comparison_findings) else 'info'),
+                'meaning': 'bounded-original-comparison-findings-aggregated',
+                'sampledFindingCounts': counts,
+                'fullFindingCoverageVerified': False})
+            result['summary'] = dict(original_summary, attention=retained)
+        # The actual 15-profile weekend response still filled the cap with
+        # five individual block records per profile, alongside their aggregate
+        # counts and windows. Only try a smaller projection when the summary
+        # otherwise cannot fit; preserve the previous projection on failure.
+        original_blocks = areas.get('entryBlockEvidence')
+        if size(result) > max_bytes and isinstance(original_blocks, dict):
+            areas['entryBlockEvidence'] = compact_entry_latest(original_blocks)
+        if size(result) > max_bytes:
+            areas['comparisonEvidence'] = original_marker
+            result['omittedAreas'] = original_omissions
+            result['summary'] = original_summary
+            if isinstance(original_blocks, dict):
+                areas['entryBlockEvidence'] = original_blocks
+
+    # Report attribution is supplemental, never more important than a
+    # degraded paper heartbeat. Under a tight cap omit it explicitly first.
+    heartbeat = areas.get('simulationRuntimeBrief')
+    if size(result) > max_bytes and isinstance(heartbeat, dict):
+        admission = heartbeat.get('reportAdmission')
+        if isinstance(admission, dict):
+            optional_keys = ('activeReportClass','activeReportAgeSeconds',
+                'lastCapacityAt','lastCapacityWaitingClass','lastCapacityActiveClass',
+                'lastCapacityActiveAgeSeconds')
+            if any(key in admission for key in optional_keys):
+                areas['simulationRuntimeBrief'] = dict(heartbeat,
+                    reportAdmission={k:v for k,v in admission.items()
+                                     if k not in optional_keys},
+                    reportAttributionOmitted='response-size-limit')
 
     essential = sorted((name for name in areas if name in core),
                        key=lambda name: size(areas[name]), reverse=True)

@@ -56,10 +56,36 @@ internal object WorkflowNamedActions {
     fun request(raw: String): Request? {
         val text = raw.trim()
         val save = Regex("(?iu)^speichere (?:den )?letzten (?:auftrag|ablauf) als(?:\\s|$)").find(text)
-        val start = Regex("(?iu)^starte (?:den )?ablauf(?:\\s|$)").find(text)
+        val start = Regex("(?iu)^(?:starte|teste) (?:den )?ablauf(?:\\s|$)").find(text)
         val prefix = save ?: start ?: return null
         return Request(save != null, text.substring(prefix.range.last + 1).trim().removeSurrounding("\""))
     }
+    data class IntegrationRequest(val target: String, val append: Boolean)
+    /** Explicit owner instruction, not arbitrary text from a screen. */
+    fun integrationRequest(raw: String): IntegrationRequest? {
+        val match = Regex("""(?iu)^speichere\s+(?:das,?\s+was wir gerade entwickelt haben|das gelernte|(?:den |das |die )?(?:letzten|letzte|neuen|neue) (?:auftrag|ablauf|fähigkeit)),?\s+und\s+(integriere|füge|hänge)\s+(?:es|ihn|sie)\s+(?:in|an)\s+(?:(?:die|den|das|meine[n]?)\s+)?(.+)$""")
+            .matchEntire(raw.trim().trimEnd('.', '!')) ?: return null
+        val verb = match.groupValues[1].lowercase(java.util.Locale.ROOT)
+        val target = match.groupValues[2].trim().let {
+            when (verb) {
+                "füge" -> if (it.endsWith(" ein", true)) it.dropLast(4) else return null
+                "hänge" -> if (it.endsWith(" an", true)) it.dropLast(3) else return null
+                else -> it
+            }
+        }.trim().removeSurrounding("\"").takeIf(::validName) ?: return null
+        return IntegrationRequest(target, verb == "hänge")
+    }
+
+    /** Routine revisions preserve the old routine and immutable stage fingerprints. */
+    fun extendRoutine(stages: List<WorkflowRoutines.Stage>, source: WorkflowRoutines.Stage,
+                      current: Map<String, String>, position: Int): List<WorkflowRoutines.Stage>? {
+        if (stages.size !in 2..11 || position !in 0..stages.size ||
+            stages.any { current[it.key] != it.fingerprint } ||
+            current[source.key] != source.fingerprint ||
+            stages.any { it.key == source.key || it.fingerprint == source.fingerprint }) return null
+        return stages.take(position) + source + stages.drop(position)
+    }
+
     fun insertionName(raw: String): String? =
         Regex("(?iu)^füge (?:diesen |den )?(?:neuen |letzten )?schritt in (?:meine[n]? |den ablauf )?(.+) ein$")
             .matchEntire(raw.trim())?.groupValues?.get(1)?.trim()?.removeSurrounding("\"")?.takeIf(::validName)
@@ -73,6 +99,25 @@ internal object WorkflowNamedActions {
         val plan = LocalWorkflow.parse(commands, maxSteps) ?: return null
         return plan.takeIf { total == it.size && confirmed == total }
     }
+    /** A unique exact result-to-target match suggests a position, never executes or saves. */
+    fun suggestedInsertion(original: List<WorkflowStep>, addition: List<WorkflowStep>): Int? {
+        val target = addition.firstOrNull()?.target?.let(LocalWorkflow::normalize) ?: return null
+        if (target.isBlank()) return null
+        return original.mapIndexedNotNull { index, step ->
+            val result = if (step.action == WorkflowAction.WAIT) step.target else step.expected
+            (index + 1).takeIf { result.isNotBlank() && LocalWorkflow.normalize(result) == target }
+        }.singleOrNull()
+    }
+
+    /** Only a verified boundary at the end of a stage suggests a routine insertion. */
+    fun suggestedRoutineInsertion(stages: List<List<WorkflowStep>>, addition: List<WorkflowStep>): Int? {
+        val first = addition.firstOrNull() ?: return null
+        return stages.mapIndexedNotNull { index, steps ->
+            val last = steps.lastOrNull() ?: return@mapIndexedNotNull null
+            (index + 1).takeIf { suggestedInsertion(listOf(last), listOf(first)) == 1 }
+        }.singleOrNull()
+    }
+
     fun append(app: String, otherApp: String, first: String, second: List<WorkflowStep>,
                maxSteps: Int): String? {
         if (app != otherApp || !LocalWorkflow.allowedApp(app)) return null

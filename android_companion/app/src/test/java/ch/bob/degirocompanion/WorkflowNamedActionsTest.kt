@@ -20,7 +20,23 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowNamedActions.planGoals("Schreibe Plane Gold suchen"))
     }
 
+    @Test fun combinedOwnerIntegrationRecognizesSpokenRequest() {
+        val request = WorkflowNamedActions.IntegrationRequest("morgendliche Einlesung", false)
+        assertEquals(request, WorkflowNamedActions.integrationRequest(
+            "Speichere das, was wir gerade entwickelt haben, und integriere es in die morgendliche Einlesung."))
+        assertEquals(request, WorkflowNamedActions.integrationRequest(
+            "Speichere den letzten Auftrag und füge ihn in die morgendliche Einlesung ein"))
+        assertEquals(WorkflowNamedActions.IntegrationRequest("Morgenliste", true),
+            WorkflowNamedActions.integrationRequest("Speichere die neue Fähigkeit und hänge sie an Morgenliste an"))
+        assertNull(WorkflowNamedActions.integrationRequest("Schreibe Speichere den letzten Auftrag und integriere ihn in Morgenliste"))
+        assertNull(WorkflowNamedActions.integrationRequest("Speichere den letzten Auftrag und füge ihn in Morgenliste"))
+        assertNull(WorkflowNamedActions.integrationRequest("Speichere den letzten Auftrag als Morgenliste"))
+    }
+
     @Test fun explicitOwnerCommands() {
+        assertEquals(WorkflowNamedActions.request("Starte Ablauf Morgenroutine"),
+            WorkflowNamedActions.request("Teste den Ablauf Morgenroutine"))
+        assertNull(WorkflowNamedActions.request("Schreibe Teste den Ablauf Morgenroutine in Suchfeld"))
         assertEquals("Morgenroutine", WorkflowNamedActions.insertionName("Füge diesen neuen Schritt in meine Morgenroutine ein"))
         assertNull(WorkflowNamedActions.insertionName("Tippe auf Morgenroutine"))
         assertEquals(WorkflowNamedActions.Request(true, "Morgenroutine"),
@@ -55,6 +71,56 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowNamedActions.verifiedPlan(app,app,true,13,13,longer,12))
     }
 
+    @Test fun registeredIntegrationTargetsAreStableAndUnambiguous() {
+        val targets = WorkflowIntegrationTargets.all
+        assertEquals(targets.size, targets.map { it.id }.distinct().size)
+        for (target in targets) {
+            assertEquals(target, WorkflowIntegrationTargets.byId(target.id))
+            assertEquals(target, WorkflowIntegrationTargets.resolve(target.title))
+            for (alias in target.aliases) assertEquals(target, WorkflowIntegrationTargets.resolve(alias))
+        }
+        assertEquals("server.research", WorkflowIntegrationTargets.resolve("Forschungszentrale")?.id)
+        assertEquals("server.archive", WorkflowIntegrationTargets.resolve("Archivierung")?.id)
+        assertEquals("phone.morning-reader", WorkflowIntegrationTargets.resolve("Morgendliche Einlesung")?.id)
+        assertNull(WorkflowIntegrationTargets.resolve("Unbekannter Ablauf"))
+        assertNull(WorkflowIntegrationTargets.byId("arbitrary.execution"))
+    }
+
+    @Test fun routineInsertionIsAutomaticOnlyForUniqueStageEnd() {
+        val route = LocalWorkflow.parse("Tippe auf \"Menü\" -> \"Suche\"")!!
+        val unrelated = LocalWorkflow.parse("Warte auf \"Ergebnis\"")!!
+        val addition = LocalWorkflow.parse("Schreibe \"Gold\" in \"Suche\"")!!
+        assertEquals(1, WorkflowNamedActions.suggestedRoutineInsertion(listOf(route, unrelated), addition))
+        assertEquals(2, WorkflowNamedActions.suggestedRoutineInsertion(listOf(emptyList(), route), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(route, route), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(route + unrelated), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(unrelated), addition))
+        assertNull(WorkflowNamedActions.suggestedRoutineInsertion(listOf(route), emptyList()))
+        assertEquals(WorkflowNamedActions.IntegrationRequest("Abendroutine", false),
+            WorkflowNamedActions.integrationRequest("Speichere das Gelernte und integriere es in die Abendroutine."))
+    }
+
+    @Test fun anyNamedRoutineCanBeExtendedWithoutRewritingItsStages() {
+        val a = WorkflowRoutines.Stage("A", "a")
+        val b = WorkflowRoutines.Stage("B", "b")
+        val c = WorkflowRoutines.Stage("C", "c")
+        val current = mapOf("A" to "a", "B" to "b", "C" to "c")
+        val original = listOf(a, b)
+        assertEquals(listOf(c, a, b), WorkflowNamedActions.extendRoutine(original, c, current, 0))
+        assertEquals(listOf(a, c, b), WorkflowNamedActions.extendRoutine(original, c, current, 1))
+        assertEquals(listOf(a, b, c), WorkflowNamedActions.extendRoutine(original, c, current, 2))
+        assertEquals(listOf(a, b), original)
+        assertNull(WorkflowNamedActions.extendRoutine(original, a, current, 1))
+        assertNull(WorkflowNamedActions.extendRoutine(original, c, current - "A", 1))
+        assertNull(WorkflowNamedActions.extendRoutine(original, c, current - "C", 1))
+        assertNull(WorkflowNamedActions.extendRoutine(original, c, current, 3))
+        assertNull(WorkflowNamedActions.extendRoutine(List(12) { a }, c, current, 12))
+        for (target in listOf("Abendroutine", "Marktanalyse", "Produktprüfung", "Archivierung")) {
+            assertEquals(target, WorkflowNamedActions.integrationRequest(
+                "Speichere den letzten Auftrag und integriere ihn in $target")?.target)
+        }
+    }
+
     @Test fun wholeRoutinesCanBeComposedWithIndividualRecipes() {
         val a = WorkflowRoutines.Stage("Suche", "a")
         val b = WorkflowRoutines.Stage("Lesen", "b")
@@ -81,6 +147,17 @@ class WorkflowNamedActionsTest {
         assertNull(WorkflowNamedActions.fuse(app,listOf(app to first,"com.other.reader" to second),12))
         assertNull(WorkflowNamedActions.fuse(app,listOf(app to first,app to "Tippe auf \"Order\" -> \"Erfolg\""),12))
         assertNull(WorkflowNamedActions.fuse(app,emptyList(),12))
+    }
+
+    @Test fun insertionSuggestionRequiresUniqueExactObservedBoundary() {
+        val a = LocalWorkflow.parse("Tippe auf \"Menü\" -> \"Suche\"")!!
+        val b = LocalWorkflow.parse("Warte auf \"Suche\"")!!
+        val c = LocalWorkflow.parse("Schreibe \"Gold\" in \"Suche\"")!!
+        assertEquals(1, WorkflowNamedActions.suggestedInsertion(a, c))
+        assertEquals(1, WorkflowNamedActions.suggestedInsertion(b, c))
+        assertNull(WorkflowNamedActions.suggestedInsertion(a + b, c))
+        assertNull(WorkflowNamedActions.suggestedInsertion(a, LocalWorkflow.parse(second)!!))
+        assertNull(WorkflowNamedActions.suggestedInsertion(a, emptyList()))
     }
 
     @Test fun screenshotInsertionAtBeginningMiddleAndEnd() {

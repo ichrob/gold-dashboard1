@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS twelve_research_originals (
 """
 
 
+class ProviderPayload(dict):
+    """Validated transport metadata stays separate from original provider JSON."""
+
+    def __init__(self, payload, credits):
+        super().__init__(payload)
+        self.credits_observed = credits
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -216,14 +224,19 @@ def request_json(url, api_key):
     if len(data) > MAX_RESPONSE:
         raise ValueError("Response too large")
     # Unexpected cost fails closed, and the reservation remains consumed.
+    observed = None
     if weight is not None:
         try:
-            if not 0 < int(weight) <= RESERVED_CREDITS:
+            observed = int(weight)
+            if not 0 < observed <= RESERVED_CREDITS:
                 raise ValueError("Unexpected API credit cost")
         except (ValueError, TypeError):
             raise ValueError("Unexpected API credit cost") from None
     try:
-        return json.loads(data)
+        payload = json.loads(data)
+        if not isinstance(payload, dict):
+            raise ValueError("Expected provider object")
+        return ProviderPayload(payload, observed)
     except (ValueError, UnicodeError):
         raise ValueError("Invalid provider response") from None
 
@@ -253,9 +266,13 @@ def run(db, kind, symbol, interval, start=None, end=None, *, env=None,
               VALUES(?,?,?,?,?,?,?,?,?,1)""",
               (digest, stamp, kind, symbol, interval, start, end, raw,
                "Twelve Data Basic manual non-display research"))
+        observed = payload.credits_observed if isinstance(payload, ProviderPayload) else None
         return {"status": "stored-research-only", "rows": count,
                 "digestPrefix": digest[:10], "usableAsLiveBar": False,
-                "usableForTrading": False}
+                "usableForTrading": False,
+                "reservedCredits": RESERVED_CREDITS,
+                "providerCreditsObserved": observed,
+                "creditEvidence": "header-observed" if observed is not None else "not-observed"}
     except (ValueError, TypeError, KeyError, sqlite3.Error):
         return {"status": "provider-or-validation-failed"}
 

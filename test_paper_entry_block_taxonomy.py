@@ -86,6 +86,31 @@ class NovemberPaperEntryClassificationTests(unittest.TestCase):
         self.assertEqual(profit.entry_block_code(reason + ' · Goldkurs nicht aktuell bestätigt'),
                          'source-not-fresh')
 
+    def test_observed_stale_technical_history_is_not_unknown(self):
+        reason=("Marktanalyse wartet: Technikhistorie: veraltet – Stand: 26.11.2026, 20:00:00 (Zürich); "
+                "5m: veraltet – Stand: 26.11.2026, 20:20:00 (Zürich); 15m: veraltet")
+        self.assertEqual(profit.entry_block_code(reason), "source-not-fresh")
+        self.assertEqual(simulation.paper_entry_reason_code(reason), "five-minute-bar-stale")
+        for reason in ("Marktanalyse wartet: Technikhistorie: veraltet",
+                       "Marktanalyse wartet: 15m: veraltet"):
+            self.assertEqual(profit.entry_block_code(reason), "source-not-fresh")
+            self.assertEqual(simulation.paper_entry_reason_code(reason), "candle-history-stale")
+        self.assertEqual(profit.entry_block_code("Marktanalyse wartet: nicht klassifizierte Ursache"),
+                         "other-or-unclassified")
+        db=MemoryDb()
+        simulation.day_update(db,'2026-11-16',now=at(),
+            wait="Marktanalyse wartet: Technikhistorie: veraltet",
+            capital={'portfolio':'trend800nov','cash':800,'equity':800,
+                     'initialCapital':800,'realizedProfit':0},entry={'direction':'NEUTRAL'})
+        class Portfolios:
+            POLICIES={'trend800nov':{}}
+            @staticmethod
+            def names(_):
+                return {'bob_paper_days':'bob_paper_test_days'}
+        result=bob_diagnostics.entry_block_evidence(db,Portfolios())
+        self.assertEqual(result['accounts'][0]['timeWindows15m'][0]['reasonCodes'],
+                         {'candle-history-stale':1})
+
     def test_forward_only_bounded_one_bucket_per_november_profile(self):
         messages=[
             'Einstieg wartet: Aktueller Spot und letzter Kerzenschluss weichen über 0,8 ATR ab',

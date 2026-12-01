@@ -32,6 +32,24 @@ class Connection:
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_provider_pressure_defers_both_jobs_before_connecting(self):
+        with patch('archive_worker.status', return_value={}), \
+             patch('render_memory_guard.report', return_value={'status':'memory-pressure'}), \
+             patch.object(maintenance, 'run_once') as routine, \
+             patch('storage_tail_once.run_once') as tail:
+            self.assertEqual(maintenance.scheduled_cycle()['status'], 'render-memory-pressure')
+            routine.assert_not_called()
+            tail.assert_not_called()
+
+    def test_other_provider_states_preserve_scheduled_maintenance(self):
+        for state in ('memory-headroom-observed', 'memory-proof-unavailable'):
+            with self.subTest(state=state), patch('archive_worker.status', return_value={}), \
+                 patch('render_memory_guard.report', return_value={'status':state}), \
+                 patch.object(maintenance, 'run_once', return_value={'status':'checked'}), \
+                 patch('storage_tail_once.configuration', return_value={'id':'fixture'}), \
+                 patch('storage_tail_once.run_once', return_value={'status':'already-claimed'}):
+                self.assertEqual(maintenance.scheduled_cycle()['tailReclaimOnce']['status'], 'already-claimed')
+
     def test_busy_never_vacuums(self):
         conn = Connection(locked=False)
         self.assertEqual(maintenance.run_once(lambda: conn)['status'], 'busy')

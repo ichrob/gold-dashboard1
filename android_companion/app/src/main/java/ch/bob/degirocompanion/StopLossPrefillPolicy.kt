@@ -29,8 +29,9 @@ internal object StopLossDraftCodec {
     fun parse(raw: String, nowMs: Long, allowBuyTest: Boolean = false, allowPreview: Boolean = false): StopLossPrefillDraft? {
         val parts = raw.trim().split('|')
         val unitPreview = allowBuyTest && allowPreview && parts.firstOrNull()=="BOB-UNIT-PREVIEW/1"
-        val preview = unitPreview || allowBuyTest && allowPreview && parts.firstOrNull() == "BOB-PREVIEW/1"
-        val budgetForm = allowBuyTest && parts.firstOrNull() == "BOB-BUDGET-FORM/1"
+        val budgetPreview = allowBuyTest && allowPreview && parts.firstOrNull() == "BOB-BUDGET-PREVIEW/1"
+        val preview = budgetPreview || unitPreview || allowBuyTest && allowPreview && parts.firstOrNull() == "BOB-PREVIEW/1"
+        val budgetForm = budgetPreview || allowBuyTest && parts.firstOrNull() == "BOB-BUDGET-FORM/1"
         if (parts.size != (if (budgetForm) 7 else 6) || (!budgetForm && !preview && parts[0] != "BOB-STOP/1" && !(allowBuyTest && parts[0]=="BOB-BUY-TEST/1")) || parts[2] != "EUR" ||
             !isinPattern.matches(parts[1]) || !amountPattern.matches(parts[4])) return null
         val quantity = parts[3].toIntOrNull()?.takeIf { it in 1..1_000_000 } ?: return null
@@ -40,7 +41,7 @@ internal object StopLossDraftCodec {
             BigDecimal(parts[4]).movePointRight(2).setScale(0, RoundingMode.UNNECESSARY).longValueExact()
         }.getOrNull() ?: return null
         if (cents !in 1..100_000_000L) return null
-        if (preview && (quantity != 1 || !unitPreview && cents !in 1L..100L)) return null
+        if (preview && !budgetPreview && (quantity != 1 || !unitPreview && cents !in 1L..100L)) return null
         val budgetCents = if (budgetForm) parts[6].toLongOrNull()?.takeIf { it in (cents * quantity)..9_007_199_254_740_991L } ?: return null else null
         return StopLossPrefillDraft(parts[1],quantity,cents,at,budgetForm || preview || parts[0]=="BOB-BUY-TEST/1",preview,unitPreview,budgetCents)
     }

@@ -54,7 +54,9 @@ def entry_block_code(value):
     if signal_age:
         return 'signal-age'
     if any(word in reason for word in ('goldkurs nicht aktuell','quellenzeit','marktdaten',
-                                      'daten fehlen','quellenlücke','5m-daten veraltet')):
+                                      'daten fehlen','quellenlücke','5m-daten veraltet',
+                                      'technikhistorie: veraltet','5m: veraltet',
+                                      '15m: veraltet')):
         return 'source-not-fresh'
     if ('aktueller spot und letzter kerzenschluss weichen über' in reason
             and 'atr ab' in reason):

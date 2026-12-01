@@ -59,18 +59,19 @@ def market_input(kind):
                 from fx_data import age, peek_backup
                 now = datetime.now(timezone.utc)
                 try:
-                    usable = (age(cached[1], now) <= 90
+                    cached_age = age(cached[1], now)
+                    usable = (cached_age <= 90
                               and cached[1].get('market_session') == 'open'
                               and all(cached[1].get('sources', {}).get(c) == 'live'
                                       for c in ('EUR', 'CHF')))
                 except (ValueError, KeyError, TypeError, OverflowError):
                     usable = False
-                if not usable:
+                if not usable or cached_age > 60:
                     # Recovery can finish after this cached request. Consume its
                     # ready observation without waiting for the HTTP TTL, adding
                     # a request, renewing source clocks or extending that TTL.
                     standby = peek_backup(now)
-                    if standby is not None:
+                    if standby is not None and (not usable or age(standby, now) <= 60):
                         return copy.deepcopy(standby)
             return cached[1]
         failure = _INPUT_ERRORS.get(kind)

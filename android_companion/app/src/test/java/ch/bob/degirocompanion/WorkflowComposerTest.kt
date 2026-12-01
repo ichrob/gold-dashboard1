@@ -30,11 +30,11 @@ class WorkflowComposerTest {
         run.tick(filled,5,true) { _, _ -> fail("wait must not act");false }
         assertTrue(WorkflowAiPolicy.verified(run));assertEquals(2,issued)
     }
-    @Test fun degiroStillStopsOnTradingScreen() {
+    @Test fun degiroStopsOnBiometricScreen() {
         val step = WorkflowStep(WorkflowAction.WRITE,"Suche","Silber")
         val run = WorkflowRun("nl.degiro.trader",listOf(step),0)
         run.tick(WorkflowFrame("nl.degiro.trader",1,listOf(
-            WorkflowNode("Suche","query",true,true), WorkflowNode("Kaufen","buy",false,true))),1,true) { _, _ -> fail("No trade-screen action");false }
+            WorkflowNode("Suche","query",true,true), WorkflowNode("Fingerabdruck","auth",false,true))),1,true) { _, _ -> fail("No trade-screen action");false }
         assertTrue(run.finished);assertEquals(0,run.index)
     }
 }

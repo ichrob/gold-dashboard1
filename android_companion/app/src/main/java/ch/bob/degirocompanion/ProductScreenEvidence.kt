@@ -7,8 +7,16 @@ internal object ProductScreenEvidence {
     enum class Reason { NONE, OTHER_APP, PROTECTED, TOO_LARGE, LOGIN_OR_ORDER,
         ISIN_MISSING, ISIN_AMBIGUOUS, ISIN_INVALID, CURRENCY_AMBIGUOUS, QUOTES_MISSING, QUOTES_INVALID }
     data class Result(val draft: String = "", val message: String, val reason: Reason = Reason.NONE)
+    fun productSurface(labels: List<String>, isin: String?): Boolean {
+        if (isin == null || !SeriesEvidence.validIsin(isin) || LoginDialogPolicy.modalEvidence(labels.toSet())) return false
+        val section = labels.any { it.trim() in setOf("Produktdetails","Kursdaten") }
+        val quote = labels.any { DegiroVocabulary.quoteLabel(it.trim()) != null ||
+            it.trim().startsWith("Geld ", true) || it.trim().startsWith("Brief ", true) }
+        return section && quote
+    }
+
     fun read(packageName: String, lines: List<QuoteLayout.Line>, observedAt: String,
-             sensitive: Boolean = false, allowTermsOnly: Boolean = false): Result {
+             sensitive: Boolean = false, allowTermsOnly: Boolean = false, requiresSourceCheck: Boolean = false): Result {
         if (packageName != PACKAGE) return Result(message = "Nur eine sichtbare DEGIRO-Produktseite wird gelesen.", reason = Reason.OTHER_APP)
         if (sensitive) return Result(message = "Eingabe-, Login- oder geschützte Ansicht: nichts übernommen.", reason = Reason.PROTECTED)
         if (lines.size > 500 || lines.sumOf { it.text.length } > 20000)
@@ -16,9 +24,12 @@ internal object ProductScreenEvidence {
         val text = lines.joinToString("\n") { it.text }
         if (VerificationChallenge.detected(text))
             return Result(message = "Sicherheitsabfrage erkannt: bitte selbst in DEGIRO prüfen. Nichts übernommen.", reason = Reason.PROTECTED)
-        if (Regex("(?i)passwort|password|anmelden|einloggen|login|bestätigungscode|verification code|order platzieren|order bestätigen|place order|confirm order|orderart|ordertyp|order type|limitpreis|limit price|stückzahl|anzahl kaufen").containsMatchIn(text))
-            return Result(message = "Login oder Orderansicht erkannt: nichts übernommen.", reason = Reason.LOGIN_OR_ORDER)
+        if (LocalWorkflow.biometricWord.containsMatchIn(text))
+            return Result(message = "Biometrische Abfrage sichtbar.", reason = Reason.PROTECTED)
         val ids = Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(text.uppercase()).map { it.value }.distinct().toList()
+        if (requiresSourceCheck && Regex("(?i)passwort|password|anmelden|einloggen|login|bestätigungscode|verification code|order platzieren|order bestätigen|place order|confirm order|orderart|ordertyp|order type|limitpreis|limit price|stückzahl|anzahl kaufen").containsMatchIn(text) &&
+            !productSurface(lines.map { it.text }, ids.singleOrNull()))
+            return Result(message = "Produktkontext für die Zuordnung noch nicht bestätigt.", reason = Reason.LOGIN_OR_ORDER)
         if (ids.isEmpty()) return Result(message = "ISIN fehlt im sichtbaren Ausschnitt. Kurse ohne Produktkennung werden nicht zugeordnet.", reason = Reason.ISIN_MISSING)
         if (ids.size != 1) return Result(message = "Mehrere ISINs sichtbar; bitte ein einzelnes Produkt öffnen.", reason = Reason.ISIN_AMBIGUOUS)
         if (!SeriesEvidence.validIsin(ids.single())) return Result(message = "ISIN-Prüfziffer ungültig; nichts übernommen.", reason = Reason.ISIN_INVALID)

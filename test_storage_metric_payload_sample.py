@@ -6,6 +6,11 @@ from storage_metric_payload_sample import sample, SQL, WINDOW_MS
 from storage_metric_payload_benchmark import benchmark
 
 
+@contextmanager
+def admitted_slot(value):
+    yield value
+
+
 class Connection:
     autocommit = True
 
@@ -97,8 +102,8 @@ class RuntimePreviewTests(unittest.TestCase):
             calls.append(1)
             yield Connection()
         with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1'}), \
-                patch('ocr_workload_priority.status', return_value={
-                    'maintenancePaused': False, 'maintenanceRunning': 0}):
+                patch('ocr_workload_priority.try_maintenance_slot',
+                      side_effect=lambda: admitted_slot(True)):
             clock = 10 * WINDOW_MS / 1000
             first = preview_module.runtime_preview(factory=factory,
                 monotonic=lambda: 100, wall_clock=lambda: clock)
@@ -115,8 +120,8 @@ class RuntimePreviewTests(unittest.TestCase):
         def fail():
             self.fail('connection attempted during OCR')
         with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1'}), \
-                patch('ocr_workload_priority.status', return_value={
-                    'maintenancePaused': True, 'maintenanceRunning': 0}):
+                patch('ocr_workload_priority.try_maintenance_slot',
+                      side_effect=lambda: admitted_slot(False)):
             self.assertEqual(preview_module.runtime_preview(factory=fail)['status'],
                              'deferred-workload')
 
@@ -126,8 +131,8 @@ class RuntimePreviewTests(unittest.TestCase):
             calls.append(1)
             raise RuntimeError('private connection data')
         with patch.dict('os.environ', {'BOB_STORAGE_METRIC_PREVIEW': '1'}), \
-                patch('ocr_workload_priority.status', return_value={
-                    'maintenancePaused': False, 'maintenanceRunning': 0}):
+                patch('ocr_workload_priority.try_maintenance_slot',
+                      side_effect=lambda: admitted_slot(True)):
             result = preview_module.runtime_preview(factory=factory,
                 monotonic=lambda: 10, wall_clock=lambda: 10000)
             self.assertEqual(result['status'], 'unavailable')
@@ -137,6 +142,18 @@ class RuntimePreviewTests(unittest.TestCase):
 
 
 class PrivateReportTests(unittest.TestCase):
+    def test_real_maintenance_admission_excludes_other_work(self):
+        from ocr_workload_priority import try_maintenance_slot, status, ocr_slot
+        with try_maintenance_slot() as first:
+            self.assertTrue(first)
+            self.assertEqual(status()['maintenanceRunning'], 1)
+            with try_maintenance_slot() as second:
+                self.assertFalse(second)
+        self.assertEqual(status()['maintenanceRunning'], 0)
+        with ocr_slot():
+            with try_maintenance_slot() as during_ocr:
+                self.assertFalse(during_ocr)
+
     def test_projection_only_fixed_aggregates(self):
         from storage_brief import _metric_payload_preview
         r = _metric_payload_preview({

@@ -1,0 +1,461 @@
+async function tursoQuery(env,sql,args=[]){
+ const host='bob-operations-staging-ichrob.aws-eu-central-1.turso.io';
+ if(env.TURSO_DATABASE_URL!=='libsql://'+host)throw Error('unexpected database URL');
+ const encoded=args.map(v=>typeof v==='number'?{type:'float',value:v}:{type:'text',value:v});
+ const r=await fetch('https://'+host+'/v2/pipeline',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.TURSO_AUTH_TOKEN},body:JSON.stringify({requests:[{type:'execute',stmt:{sql,args:encoded}},{type:'close'}]})});
+ if(!r.ok)throw Error('Turso HTTP '+r.status);
+ const item=(await r.json()).results[0];if(item.type!=='ok')throw Error('Turso SQL '+item.error.code);
+ const {cols,rows}=item.response.result;return rows.map(row=>Object.fromEntries(cols.map((col,i)=>[col.name,row[i].type==='integer'?Number(row[i].value):row[i].value])));
+}
+function statusOrder(at){
+ const buf=new ArrayBuffer(8);new DataView(buf).setFloat64(0,at,false);
+ return Array.from(new Uint8Array(buf),n=>n.toString(16).padStart(2,'0')).join('');
+}
+async function writeExternalStatus(env,name,key,at,payload){
+ await tursoQuery(env,'INSERT INTO bob_current_status_v2(name,key,ord,stamp,payload) VALUES(?,?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET ord=excluded.ord,stamp=excluded.stamp,payload=excluded.payload WHERE excluded.ord>bob_current_status_v2.ord',[name,key,statusOrder(at),String(at),payload]);
+}
+async function readExternalStatus(env,name,key,since){
+ const [row]=await tursoQuery(env,'SELECT stamp,payload FROM bob_current_status_v2 WHERE name=? AND key=? AND ord>=?',[name,key,statusOrder(Math.max(0,since))]);return row?{at:Number(row.stamp),payload:row.payload}:null;
+}
+
+const headers = {'Cache-Control': 'no-store'};
+
+export default {
+  async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname;
+    if (!env.WRITE_TOKEN ||
+        request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
+      return new Response(null, {status: 403, headers});
+    const db = env.DB.withSession('first-primary');
+    if (path.startsWith('/v1/window/')) return windowOperation(path.slice(11), request, db);
+    if (path === '/v1/capacity') return capacity(request,db,env,ctx);
+    if (path === '/v1/ledger') return ledger(request, db);
+    if (path === '/v1/operations') return operations(request, db, env, ctx);
+    if (path === '/v1/status-views') return statusViews(request, db, env);
+    if (path === '/v1/handset') return handset(request, db);
+    if (path === '/v1/simulation-status') return simulationReport(request, db);
+    if (path !== '/v1/statistics') return new Response(null, {status: 403, headers});
+    if (request.method === 'GET') {
+      const row = await db.prepare('SELECT revision, owner, payload FROM bob_source_state_v1 WHERE id = 1').first();
+      return Response.json(row ? {...row, payload: JSON.parse(row.payload)} : null, {headers});
+    }
+    if (request.method !== 'PUT') return new Response(null, {status: 405, headers});
+    const length = Number(request.headers.get('Content-Length'));
+    if (!length || length > 950000) return new Response(null, {status: 413, headers});
+    const {revision, owner, payload} = await request.json();
+    if (!Number.isSafeInteger(revision) || revision < 0 || !Number.isFinite(owner) ||
+        owner < 0 || !payload || typeof payload !== 'object' || Array.isArray(payload))
+      return new Response(null, {status: 400, headers});
+    const data = JSON.stringify(payload);
+    const result = revision === 0
+      ? await db.prepare('INSERT INTO bob_source_state_v1(id, revision, owner, payload) VALUES(1, 1, ?, ?) ON CONFLICT(id) DO NOTHING').bind(owner, data).run()
+      : await db.prepare('UPDATE bob_source_state_v1 SET revision=revision+1, owner=?, payload=? WHERE id=1 AND revision=? AND owner<=?').bind(owner, data, revision, owner).run();
+    return new Response(null, {status: result.meta.changes === 1 ? 204 : 409, headers});
+  }
+};
+
+async function simulationReport(request, db) {
+  if (request.method === 'GET') {
+    const row = await db.prepare('SELECT payload FROM bob_simulation_status_v1 WHERE id=1').first();
+    return new Response(row?.payload ?? null, {status: row ? 200 : 404,
+      headers: {...headers, 'Content-Type':'application/json'}});
+  }
+  if (request.method !== 'PUT') return new Response(null, {status:405, headers});
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length <= 0 || length > 950000)
+    return new Response(null, {status:413, headers});
+  const raw = await request.text();
+  let report;
+  try { report = JSON.parse(raw); } catch { return new Response(null, {status:400, headers}); }
+  const observed = Date.parse(report?.observedAt);
+  if (!Number.isSafeInteger(observed) || observed <= 0 || observed > Date.now()+5000 ||
+      report?.scope !== 'live-controls-and-current-day-case-sample' || !Array.isArray(report.accounts))
+    return new Response(null, {status:400, headers});
+  await db.prepare('INSERT INTO bob_simulation_status_v1(id, observed_at_ms, payload) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET observed_at_ms=excluded.observed_at_ms, payload=excluded.payload WHERE excluded.observed_at_ms>bob_simulation_status_v1.observed_at_ms').bind(observed,raw).run();
+  return new Response(null,{status:204,headers});
+}
+
+const reports = new Set(['product-audit','storage-health','android-diagnostic-status','android-read-status',
+  'research-status','push-delivery-history','comparison-status','risk-paper']);
+const reply = status => new Response(null,{status,headers});
+
+async function windowOperation(path, request, db) {
+  const report = path.startsWith('report/') && reports.has(path.slice(7)) ? path.slice(7) : null;
+  if (!report && path !== 'journal') return reply(404);
+  if (request.method === 'GET') {
+    if (report) {
+      const row = await db.prepare('SELECT at,payload FROM bob_window_report WHERE name=?').bind(report).first();
+      return row ? Response.json({at:row.at,report:JSON.parse(row.payload)},{headers}) : reply(404);
+    }
+    const {results} = await db.prepare('SELECT received,payload FROM bob_window_inbox ORDER BY received,id LIMIT 5').all();
+    return Response.json(results.map(r=>({received:r.received,event:JSON.parse(r.payload)})),{headers});
+  }
+  const len = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(len) || len <= 0 || len > (report ? 1951000 : 100000)) return reply(413);
+  let value;
+  try { value = await request.json(); } catch { return reply(400); }
+  const now = Date.now()/1000;
+  if (report && request.method === 'PUT') {
+    if (!Number.isFinite(value?.at) || value.at > now+5 || value.at < now-600 ||
+        !value.report || typeof value.report !== 'object' || Array.isArray(value.report)) return reply(400);
+    await db.prepare('INSERT INTO bob_window_report(name,at,payload) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>bob_window_report.at')
+      .bind(report,value.at,JSON.stringify(value.report)).run();
+    return reply(204);
+  }
+  if (!report && request.method === 'POST') {
+    if (!/^[a-f0-9]{32}$/.test(value?.id) || !Number.isFinite(value.at) || value.at < now-86400 || value.at > now+60) return reply(400);
+    await db.prepare('INSERT INTO bob_window_inbox(id,received,payload) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING').bind(value.id,now,JSON.stringify(value)).run();
+    return reply(204);
+  }
+  if (!report && request.method === 'DELETE') {
+    value = value?.ids;
+    if (!Array.isArray(value) || value.length < 1 || value.length > 5 || value.some(id=>typeof id!=='string' || !/^[a-f0-9]{32}$/.test(id))) return reply(400);
+    await db.prepare('DELETE FROM bob_window_inbox WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(value)).run();
+    return reply(204);
+  }
+  return reply(405);
+}
+
+async function handset(request, db) {
+  if (request.method !== 'POST') return new Response(null, {status:405, headers});
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length < 1 || length > 250000)
+    return new Response(null, {status:413, headers});
+  const {op, scope, digest, keys, payload, observed, reportId} = await request.json();
+  const key = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const ok = data => Response.json(data, {headers});
+  const bad = () => new Response(null, {status:400, headers});
+  if (op === 'run-put' && key(digest) && typeof payload === 'string') {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+    if (Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('') !== digest) return bad();
+    await db.prepare('INSERT INTO bob_handset_runs_v1 VALUES(?,?) ON CONFLICT DO NOTHING').bind(digest,payload).run();
+    return ok(true);
+  }
+  if (op === 'run-get' && Array.isArray(keys) && keys.length > 0 && keys.length <= 10 && keys.every(key)) {
+    const rows = await db.prepare('SELECT digest,payload FROM bob_handset_runs_v1 WHERE digest IN ('+
+      keys.map(()=>'?').join(',')+')').bind(...keys).all();
+    return ok(Object.fromEntries(rows.results.map(r=>[r.digest,r.payload])));
+  }
+  if (!key(scope)) return bad();
+  if (op === 'snapshot' && Number.isSafeInteger(observed) && typeof payload === 'string') {
+    const saved = await db.prepare('INSERT INTO bob_handset_snapshot_v1 VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET observed=excluded.observed,received=excluded.received,payload=excluded.payload WHERE excluded.observed>=bob_handset_snapshot_v1.observed')
+      .bind(scope,observed,new Date().toISOString(),payload).run();
+    return ok(saved.meta.changes === 1);
+  }
+  if (op === 'workflow' && typeof reportId === 'string' && /^[a-f0-9]{32}$/.test(reportId) && typeof payload === 'string') {
+    const statements = [
+      db.prepare('INSERT OR IGNORE INTO bob_handset_workflow_v1 VALUES(?,?,?)').bind(scope,reportId,payload),
+      db.prepare('SELECT payload FROM bob_handset_workflow_v1 WHERE scope=? AND report_id=?').bind(scope,reportId),
+      db.prepare('DELETE FROM bob_handset_workflow_v1 WHERE scope=? AND rowid NOT IN (SELECT rowid FROM bob_handset_workflow_v1 WHERE scope=? ORDER BY rowid DESC LIMIT 32)').bind(scope,scope)
+    ];
+    const results = await db.batch(statements);
+    return ok(results[1].results[0].payload === payload);
+  }
+  if (op === 'status') {
+    const [snap,flows] = await db.batch([
+      db.prepare('SELECT received,payload FROM bob_handset_snapshot_v1 WHERE scope=?').bind(scope),
+      db.prepare('SELECT payload FROM bob_handset_workflow_v1 WHERE scope=? ORDER BY rowid').bind(scope)
+    ]);
+    return ok({snapshot:snap.results[0] ?? null, workflows:flows.results.map(r=>JSON.parse(r.payload))});
+  }
+  if (op === 'erase') {
+    await db.batch([db.prepare('DELETE FROM bob_handset_snapshot_v1 WHERE scope=?').bind(scope),
+      db.prepare('DELETE FROM bob_handset_workflow_v1 WHERE scope=?').bind(scope)]);
+    return ok(true);
+  }
+  return bad();
+}
+
+async function operations(request, db, env, ctx) {
+  if (request.method !== 'POST') return reply(405);
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length < 1 || length > 32000) return reply(413);
+  const body = await request.json();
+  const now = Date.now()/1000;
+  if (body.op === 'put') {
+    const e = body.event;
+    if (!['health','transport','push-delivery'].includes(e?.stage) || !/^[a-f0-9]{32}$/.test(e.id) ||
+        !/^[a-f0-9]{32}$/.test(e.traceId) || !Number.isFinite(e.at) ||
+        e.at < now-86400 || e.at > now+60 || !e.payload) return reply(400);
+    const payload = JSON.stringify(e);
+    const batch = [db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+      .bind(e.id,e.stage,e.at,now,payload)];
+    // Derive repair evidence from the stored original, including on a retry.
+    if (e.stage === 'health' && env.HEALTH_CODE_STORAGE !== 'compact') batch.push(db.prepare(`
+      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND stage='health' AND NOT EXISTS (SELECT 1 FROM bob_health_samples_v2 WHERE event_id=bob_operations_v1.id)),
+      flags AS (
+        SELECT j.value AS code, (json_extract(event,'$.payload.evidenceVersion')=2) AS good,0 AS bad FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
+        UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text')
+      INSERT OR IGNORE INTO bob_operation_codes_v1(code,observed,event_id,good,bad)
+      SELECT code,original.observed,original.id,coalesce(max(good),0),max(bad) FROM flags,original GROUP BY code`).bind(e.id));
+
+    if (e.stage === 'health' && env.HEALTH_CODE_STORAGE === 'compact') {
+      // Canonical flags are shared across events. All clocks and IDs remain independent.
+      batch.push(db.prepare(`
+        WITH original AS (
+          SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND stage='health'
+          AND NOT EXISTS (SELECT 1 FROM bob_operation_codes_v1 WHERE event_id=bob_operations_v1.id)
+        ), bits AS (
+          SELECT j.value code,coalesce(json_extract(event,'$.payload.evidenceVersion')=2,0) good,0 bad
+          FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
+          UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text'
+        ), grouped AS (SELECT code,max(good) good,max(bad) bad FROM bits GROUP BY code ORDER BY code)
+        INSERT OR IGNORE INTO bob_health_samples_v2(flags,observed,event_id)
+        SELECT (SELECT json_group_array(json_array(code,good,bad)) FROM grouped),observed,id
+        FROM original WHERE EXISTS (SELECT 1 FROM grouped)`).bind(e.id));
+      batch.push(db.prepare(`
+        INSERT OR IGNORE INTO bob_health_flags_v2(code,flags,good,bad)
+        SELECT j.value->>0,s.flags,j.value->>1,j.value->>2
+        FROM bob_health_samples_v2 s,json_each(s.flags) j WHERE s.event_id=?`).bind(e.id));
+    }
+    await db.batch(batch);
+    if (env.OPS_ARCHIVE && parseInt(e.id.slice(0,2),16) % 64 === 0)
+      ctx.waitUntil(archiveOperations(db,env.OPS_ARCHIVE,now));
+    return Response.json(true,{headers});
+  }
+  if (body.op !== 'report' || !Array.isArray(body.repairs) || body.repairs.length > 20 ||
+      body.repairs.some(r=>typeof r.code!=='string' || !Number.isFinite(r.after))) return reply(400);
+  const statements = ['health','transport','push-delivery'].map(stage=>db.prepare(
+    'SELECT event,received FROM bob_operations_v1 WHERE stage=? AND received>=? ORDER BY received DESC LIMIT 20').bind(stage,now-604800));
+  for (const r of body.repairs) statements.push(db.prepare(
+    `SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(first) first,max(last) last FROM (
+        SELECT sum(good) good,sum(bad) bad,min(observed) first,max(observed) last
+        FROM bob_operation_codes_v1 WHERE code=? AND observed>?
+        UNION ALL
+        SELECT sum(f.good) good,sum(f.bad) bad,min(s.observed) first,max(s.observed) last
+        FROM bob_health_flags_v2 f CROSS JOIN bob_health_samples_v2 s
+        WHERE f.code=? AND s.flags=f.flags AND s.observed>?
+    )`).bind(r.code,r.after,r.code,r.after));
+  const [health,transport,deliveries,...totals] = await db.batch(statements);
+  const events = [...health.results,...transport.results,...deliveries.results].map(row=>{
+    const {at,...event}=JSON.parse(row.event);
+    return {...event,observedAt:at,_received:row.received};
+  });
+  return Response.json({events,totals:totals.map(r=>r.results[0])},{headers});
+}
+
+// Pack expired operational events in a separate KV namespace. Retry by content
+// hash and remove only the exact immutable rows whose archive was read back.
+async function archiveOperations(db, archive, now) {
+  const {results} = await db.prepare(
+    'SELECT id,received,event FROM bob_operations_v1 WHERE received<? ORDER BY received,id LIMIT 128'
+  ).bind(now-604800).all();
+  if (!results.length) return;
+  const data = JSON.stringify(results);
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
+  const key = 'operations/v1/'+new Date(results[0].received*1000).toISOString().slice(0,10)+'/'+
+    Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+  let stream = await archive.get(key,'stream');
+  if (!stream) {
+    const zipped = await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    await archive.put(key,zipped);
+    stream = await archive.get(key,'stream');
+  }
+  if (!stream || await new Response(stream.pipeThrough(new DecompressionStream('gzip'))).text() !== data)
+    throw new Error('Operational archive readback incomplete');
+  await db.prepare('DELETE FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(results.map(r=>r.id))).run();
+}
+
+async function ledger(request,db) {
+  if (request.method!=='POST') return reply(405);
+  const len=Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(len)||len<=0||len>200000) return reply(413);
+  const b=await request.json();
+  const now=Date.now()/1000;
+  const output=data=>Response.json(data,{headers});
+  const id=v=>typeof v==='string' && /^[a-f0-9]{32}$/.test(v);
+  const repairKinds=['detected','repair-attempt','repair-failed','repair-verified','recovered'];
+  if (b.op==='repair-put'||b.op==='seed') {
+    if (!Array.isArray(b.rows)||b.rows.length<1||b.rows.length>32) return reply(400);
+    const statements=[];
+    for (const row of b.rows) {
+      if (!id(row.id)||!Number.isFinite(row.at)||!Number.isFinite(row.received)) return reply(400);
+      if (row.type==='repair' && repairKinds.includes(row.kind) && /^[a-z0-9-]{1,80}$/.test(row.code)) {
+        statements.push(db.prepare('INSERT INTO bob_repairs_v1(id,kind,code,at,received) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+          .bind(row.id,row.kind,row.code,row.at,b.op==='repair-put'?now:row.received));
+      } else if (b.op==='seed' && row.type==='delivery' && row.event?.stage==='push-delivery' && row.event.id===row.id) {
+        statements.push(db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+          .bind(row.id,'push-delivery',row.at,row.received,JSON.stringify(row.event)));
+      } else return reply(400);
+    }
+    const results=await db.batch(statements);
+    return output(results.map(r=>r.meta.changes===1));
+  }
+  if (b.op==='verify' && Array.isArray(b.ids) && b.ids.length<=32 && b.ids.every(id)) {
+    const ids=JSON.stringify(b.ids);
+    const [rep,del]=await db.batch([
+      db.prepare("SELECT 'repair' type,id,kind,code,at,received FROM bob_repairs_v1 WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
+      db.prepare("SELECT 'delivery' type,id,observed at,received,event FROM bob_operations_v1 WHERE stage='push-delivery' AND id IN (SELECT value FROM json_each(?))").bind(ids)]);
+    return output([...rep.results,...del.results.map(r=>({...r,event:JSON.parse(r.event)}))]);
+  }
+  if (b.op==='diagnosis-sample') {
+    const rows=await db.prepare("SELECT id,stage,received,json_extract(event,'$.payload.outcome') outcome FROM bob_operations_v1 ORDER BY received DESC LIMIT 64").all();
+    return output(rows.results);
+  }
+  if (b.op==='repair-summary') {
+    const [totals,last]=await db.batch([
+      db.prepare('SELECT kind,count(*) n FROM bob_repairs_v1 GROUP BY kind'),
+      db.prepare('SELECT kind,code,at,received FROM bob_repairs_v1 ORDER BY received DESC,id DESC LIMIT 20')]);
+    return output({totals:totals.results,last:last.results});
+  }
+  if (b.op==='recoveries') {
+    const rows=await db.prepare(`SELECT r.code,r.kind,r.at,(SELECT count(*) FROM bob_repairs_v1 d
+      WHERE d.code=r.code AND d.kind='detected' AND d.at>r.at) recurrences FROM bob_repairs_v1 r
+      WHERE kind IN ('repair-verified','recovered') AND at>? ORDER BY at DESC LIMIT 20`).bind(now-604800).all();
+    return output(rows.results);
+  }
+  if (b.op==='episodes' && Number.isFinite(b.now)) {
+    const sql=`WITH recent AS (SELECT at,kind,code,id FROM bob_repairs_v1 WHERE at BETWEEN ? AND ?
+      ORDER BY at DESC,id DESC LIMIT 10001) SELECT at,kind,code,id FROM recent ORDER BY at DESC,id DESC`;
+    const rows=(await db.prepare(sql).bind(b.now-2592000,b.now).all()).results;
+    const truncated=rows.length>10000; rows.length=Math.min(10000,rows.length);
+    rows.sort((a,c)=>a.at-c.at||repairKinds.indexOf(a.kind)-repairKinds.indexOf(c.kind)||a.id.localeCompare(c.id));
+    const active=new Map(), types=new Set();
+    let episodes=0,duplicates=0,verified=0,recovered=0,orphaned=0,seconds=0;
+    for(const r of rows) {
+      if(r.kind==='detected') {
+        if(active.has(r.code)) duplicates++;
+        else {active.set(r.code,r.at);types.add(r.code);episodes++;}
+      } else if(r.kind==='repair-verified') {
+        if(active.has(r.code)){seconds+=r.at-active.get(r.code);active.delete(r.code);verified++;}
+        else orphaned++;
+      } else if(r.kind==='recovered' && active.delete(r.code)) recovered++;
+    }
+    return output({truncated,episodes,types:types.size,verified,open:active.size,recoveredWithoutVerifiedRepair:recovered,
+      repeatedDetections:duplicates,recurrences:episodes-types.size,orphanedVerifications:orphaned,
+      verifiedPct:episodes?100*verified/episodes:null,meanRepairSeconds:verified?seconds/verified:null});
+  }
+  if(b.op==='delivery-page' && Number.isFinite(b.start) && Number.isFinite(b.end) &&
+     b.end>b.start && b.end-b.start<=86400.000001 && Number.isInteger(b.offset) && b.offset>=0 && b.offset<=9900) {
+    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload') payload FROM bob_operations_v1 WHERE stage='push-delivery'
+        AND json_extract(event,'$.payload.outcome') IS NOT 'browser-receipt' AND received>=? AND received<? ORDER BY received,id LIMIT 101 OFFSET ?`)
+      .bind(b.start,b.end,b.offset).all();
+    return output(rows.results.map(r=>({...r,payload:JSON.parse(r.payload)})));
+  }
+  if(b.op==='receipt-keys' && Array.isArray(b.ids) && b.ids.length<=200 && b.ids.every(id)) {
+    const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload.receiptId') rid,json_extract(event,'$.payload.receiptState') state
+      FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?)) AND stage='push-delivery'
+      AND json_extract(event,'$.payload.outcome')='browser-receipt' AND received>=?`).bind(JSON.stringify(b.ids),now-604800).all();
+    return output(rows.results);
+  }
+  if(b.op==='test-receipts' && id(b.trace)) {
+    const rows=await db.prepare(`SELECT DISTINCT json_extract(r.event,'$.payload.receiptState') state FROM bob_operations_v1 a
+      JOIN bob_operations_v1 r ON json_extract(r.event,'$.traceId')=json_extract(a.event,'$.payload.receiptId')
+      WHERE a.stage='push-delivery' AND r.stage='push-delivery' AND json_extract(a.event,'$.traceId')=?
+      AND json_extract(r.event,'$.payload.outcome')='browser-receipt'`).bind(b.trace).all();
+    return output(rows.results.map(r=>r.state));
+  }
+  return reply(400);
+}
+
+async function capacity(request,db,env,ctx) {
+  if(request.method!=='POST') return reply(405);
+  const length=Number(request.headers.get('Content-Length'));
+  if(!Number.isSafeInteger(length)||length<1||length>950000) return reply(413);
+  const b=await request.json();
+  const slot=v=>Number.isSafeInteger(v)&&v>0&&v%1800===0;
+  if(b.op==='slots') {
+    const r=await db.prepare('SELECT slot FROM bob_capacity_v1 ORDER BY slot DESC LIMIT 336').all();
+    return Response.json(r.results.map(row=>row.slot),{headers});
+  }
+  if(b.op==='get' && Array.isArray(b.slots) && b.slots.length<=6 && b.slots.every(slot)) {
+    const r=await db.prepare('SELECT slot,packed FROM bob_capacity_v1 WHERE slot IN (SELECT value FROM json_each(?)) ORDER BY slot DESC')
+      .bind(JSON.stringify(b.slots)).all();
+    return Response.json(r.results,{headers});
+  }
+  if(b.op==='put' && Array.isArray(b.rows) && b.rows.length>0 && b.rows.length<=16 &&
+     b.rows.every(r=>slot(r.slot)&&typeof r.packed==='string'&&r.packed.length<=140000&&/^[A-Za-z0-9+/]+=*$/.test(r.packed))) {
+    await db.batch(b.rows.map(r=>db.prepare('INSERT INTO bob_capacity_v1(slot,packed) VALUES(?,?) ON CONFLICT(slot) DO NOTHING').bind(r.slot,r.packed)));
+    if(env.OPS_ARCHIVE) ctx.waitUntil(archiveCapacity(db,env.OPS_ARCHIVE));
+    return Response.json(true,{headers});
+  }
+  return reply(400);
+}
+
+async function archiveCapacity(db,archive) {
+  const {results}=await db.prepare('SELECT slot,packed FROM bob_capacity_v1 WHERE slot<? ORDER BY slot LIMIT 12')
+    .bind(Date.now()/1000-90*86400).all();
+  if(!results.length) return;
+  const packed=JSON.stringify(results);
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(packed));
+  const key='capacity/v1/'+results[0].slot+'/'+Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+  if(await archive.get(key)!==packed) await archive.put(key,packed);
+  if(await archive.get(key)!==packed) return;
+  await db.prepare('DELETE FROM bob_capacity_v1 WHERE slot IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(results.map(r=>r.slot))).run();
+}
+
+const statusNames = new Set([...reports, 'signal-history','simulation-status','trade-status',
+  'candidate-proofs','monitor-status','diagnostics']);
+const validKey = k => k === 'default' || typeof k === 'string' && /^[0-9a-f]{64}$/.test(k);
+
+function instant(value) {
+  // Compare source timestamps at microsecond resolution, including zero-fraction Python ISO dates.
+  const match = typeof value === 'string' && value.match(/^(.*?:\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d:\d\d)$/);
+  return match ? Date.parse(match[1]+match[3])*1000 + Number((match[2]||'').padEnd(6,'0')) : NaN;
+}
+
+function historySubset(name, p, f) {
+  if (!f || !p.window || p.window.offset !== 0 || p.nextOffset != null || p.scanTruncated ||
+      !Array.isArray(p.records) || !(instant(p.window.start)<=instant(f.start) &&
+      instant(p.window.end)>=instant(f.end))) return null;
+  const signal = name === 'signal-history';
+  const timeKey = signal ? 'recordedAt' : 'attemptedAt';
+  const start = instant(f.start), end = instant(f.end);
+  const rows = p.records.filter(row=>instant(row[timeKey])>=start && instant(row[timeKey])<end);
+  const result = {...p, window:f, records:rows.slice(f.offset,f.offset+100),
+    nextOffset:f.offset+100<rows.length?f.offset+100:null, status:rows.length?'observed':'empty'};
+  if (signal) {
+    const previous = new Map(), transitions = [], counts = {};
+    for (const row of rows) {
+      const group = JSON.stringify([row.origin,row.ruleVersion]);
+      const state = JSON.stringify([row.direction,row.earlyImpulse.direction,row.earlyImpulse.available]);
+      counts[row.direction||'unknown'] = (counts[row.direction||'unknown']||0)+1;
+      if (previous.get(group)!==state) transitions.push(row);
+      previous.set(group,state);
+    }
+    Object.assign(result,{recordsInWindow:rows.length,scannedRecords:rows.length,
+      counts,transitions:transitions.slice(0,100),transitionsTruncated:transitions.length>100});
+  }
+  return result;
+}
+
+async function statusViews(request, db, env) {
+  if (request.method !== 'POST') return reply(405);
+  const size = Number(request.headers.get('Content-Length'));
+  if (!(size>0 && size<=1950000)) return reply(413);
+  const value = await request.json();
+  if (value.op === 'save') {
+    const {name,key,at,report} = value;
+    if (!statusNames.has(name) || !validKey(key) || !Number.isFinite(at) ||
+        at<Date.now()/1000-120 || at>Date.now()/1000+5 || !report || typeof report!=='object' || Array.isArray(report)) return reply(400);
+    if (env.TURSO_DATABASE_URL) {
+      await writeExternalStatus(env,name,key,at,JSON.stringify(report));
+      return Response.json(true,{headers});
+    }
+    await db.batch([db.prepare('INSERT INTO bob_status_views_v1 VALUES(?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>bob_status_views_v1.at').bind(name,key,at,JSON.stringify(report)),
+      db.prepare("DELETE FROM bob_status_views_v1 WHERE name=? AND key!='default' AND key NOT IN (SELECT key FROM bob_status_views_v1 WHERE name=? AND key!='default' ORDER BY at DESC LIMIT 32)").bind(name,name)]);
+    return Response.json(true,{headers});
+  }
+  if (value.op!=='read' || !Array.isArray(value.views) || value.views.length<1 ||
+      value.views.length>statusNames.size) return reply(400);
+  const output = {}; let bytes=0;
+  for (const v of value.views) {
+    if (!statusNames.has(v.name) || !validKey(v.key) || !Number.isFinite(v.since)) return reply(400);
+    let row = env.TURSO_DATABASE_URL
+      ? await readExternalStatus(env,v.name,v.key,v.since)
+      : await db.prepare('SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key=? AND at>=?').bind(v.name,v.key,v.since).first();
+    let report = row && JSON.parse(row.payload);
+    if (!row && v.filter && ['push-delivery-history','signal-history'].includes(v.name)) {
+      row = env.TURSO_DATABASE_URL ? await readExternalStatus(env,v.name,'default',v.since)
+        : await db.prepare("SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key='default' AND at>=?").bind(v.name,v.since).first();
+      if (row) report = historySubset(v.name,JSON.parse(row.payload),v.filter);
+    }
+    if (report && bytes+row.payload.length*3<5800000) {
+      output[v.name]={at:row.at,report}; bytes+=row.payload.length*3;
+    }
+  }
+  return Response.json(output,{headers});
+}
+

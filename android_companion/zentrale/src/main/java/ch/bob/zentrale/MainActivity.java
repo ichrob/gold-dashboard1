@@ -69,7 +69,7 @@ public final class MainActivity extends Activity {
                         && request.getUrl().getQueryParameterNames().size() == 1
                         && request.getUrl().getQueryParameters("draft").size() == 1) {
                     String draft = request.getUrl().getQueryParameter("draft");
-                    if (draft != null && draft.length() <= 160 && draft.startsWith("BOB-BUDGET-FORM/1|")) {
+                    if (draft != null && draft.length() <= 160 && (draft.startsWith("BOB-BUDGET-FORM/1|") || draft.startsWith("BOB-BUDGET-PREVIEW/1|"))) {
                         try {
                             android.content.Intent launch = new android.content.Intent(android.content.Intent.ACTION_VIEW, request.getUrl());
                             launch.setPackage("ch.bob.degirocompanion.stable");

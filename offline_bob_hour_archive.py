@@ -1,0 +1,140 @@
+"""Read-only bounded recovery from Bob's EXISTING candle evidence archive.
+
+No schema changes, new retention, network, or live wiring. Archived candles use
+Bob's original source identity; quote side is unspecified in the existing
+schema and is never invented. Any conflicting historical revision is rejected.
+"""
+import candle_reliability as archive
+
+HOUR = 3_600_000
+MAX_MISSING = 12
+
+
+def recover_original_hours(conn, source_key, missing_clocks, *, now_ms):
+    """Return an isolated research candidate for exactly requested H1 clocks.
+
+    The caller owns an existing read-only/statement-timeout-bounded connection.
+    At most 12 primary-key-prefix probes and two revisions per clock. A missing
+    or ambiguous clock never becomes a generated candle. No whole-table scan.
+    """
+    if (source_key not in ("biquote/1h", "xaus/1h")
+            or type(now_ms) is not int
+            or not isinstance(missing_clocks, (list, tuple))
+            or not 0 < len(missing_clocks) <= MAX_MISSING
+            or any(type(t) is not int or t <= 0 or t % HOUR
+                   or t + HOUR > now_ms for t in missing_clocks)
+            or len(set(missing_clocks)) != len(missing_clocks)):
+        raise ValueError("invalid bounded archive request")
+    recovered, missing, ambiguous, invalid = [], [], [], []
+    for clock in sorted(missing_clocks):
+        rows = conn.execute("""SELECT open_time,payload,fingerprint,
+                   encode(sha256(convert_to(payload::text,'UTF8')),'hex')
+            FROM bob_candle_evidence WHERE source_key=%s AND open_time=%s
+            ORDER BY fingerprint LIMIT 2""", (source_key, clock)).fetchall()
+        if not rows:
+            missing.append(clock)
+            continue
+        if len(rows) != 1:
+            ambiguous.append(clock)
+            continue
+        at, payload, fingerprint, calculated_fingerprint = rows[0]
+        try:
+            if (at != clock or not isinstance(payload, dict)
+                    or payload.get("openTime") != clock
+                    or not isinstance(fingerprint, str) or len(fingerprint) != 64
+                    or any(c not in "0123456789abcdef" for c in fingerprint)
+                    or fingerprint != calculated_fingerprint):
+                raise ValueError("archive identity mismatch")
+            bar = archive.validated(source_key, [payload], now=now_ms/1000)[0]
+        except (ValueError, TypeError, KeyError):
+            invalid.append(clock)
+            continue
+        recovered.append({"bar": bar, "fingerprint": fingerprint,
+                          "originalOpenAt": clock,
+                          "kind": "archive-original"})
+    return {"version": "bounded-original-hour-lookup-v1",
+            "researchOnly": True, "tradeApproved": False,
+            "sourceKey": source_key, "calculatedAt": now_ms,
+            "recovered": recovered, "missingClocks": missing,
+            "ambiguousClocks": ambiguous, "invalidClocks": invalid,
+            "complete": len(recovered) == len(missing_clocks)}
+
+
+def gap_plan(native, *, now_ms):
+    """Find only bounded interior gaps of the newest 31 closed source bars.
+
+    Known weekday maintenance adjacency is left intact. Large/unknown session
+    boundaries are not expanded into a mass lookup. No future or stale source.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    if not isinstance(native, (list, tuple)):
+        return None
+    rows = [b for b in native[-64:] if isinstance(b, dict)
+            and b.get("isOpen") is False and not b.get("providerIsOpen")]
+    rows = rows[-31:]
+    if len(rows) != 31:
+        return None
+    key = next((k+"/1h" for k,v in archive.SOURCES.items()
+                if v == rows[-1].get("source")), None)
+    if key is None:
+        return None
+    try:
+        rows = archive.validated(key, rows, now=now_ms/1000)
+    except (ValueError, TypeError, KeyError):
+        return None
+    if now_ms - rows[-1]["openTime"] > 2*HOUR:
+        return None
+    missing = []
+    ny = ZoneInfo("America/New_York")
+    for a,b in zip(rows, rows[1:]):
+        gap = int((b["openTime"]-a["openTime"])//HOUR)
+        if gap > MAX_MISSING+1:
+            return None
+        if gap == 2:
+            clock = int(a["openTime"])+HOUR
+            local = datetime.fromtimestamp(clock/1000, ny)
+            if local.hour == 17 and local.weekday() < 4:
+                continue
+        missing.extend(range(int(a["openTime"])+HOUR, int(b["openTime"]), HOUR))
+        if len(missing)>MAX_MISSING:
+            return None
+    return (key, missing, rows) if missing else None
+
+
+def candidate_from_readback(native, response, *, now_ms):
+    """Detached same-source candidate; final shadow DMI still validates it."""
+    plan = gap_plan(native, now_ms=now_ms)
+    if plan is None or not isinstance(response, dict):
+        return []
+    key, missing, rows = plan
+    if (response.get("version") != "bounded-original-hour-lookup-v1"
+            or response.get("sourceKey") != key
+            or response.get("researchOnly") is not True
+            or response.get("tradeApproved") is not False
+            or response.get("complete") is not True
+            or any(response.get(k) != [] for k in
+                   ("missingClocks","ambiguousClocks","invalidClocks"))):
+        return []
+    recovered = response.get("recovered")
+    if not isinstance(recovered,list) or len(recovered)!=len(missing):
+        return []
+    extra = []
+    for entry in recovered:
+        if not isinstance(entry,dict) or entry.get("kind")!="archive-original":
+            return []
+        b = entry.get("bar")
+        if not isinstance(b,dict) or entry.get("originalOpenAt")!=b.get("openTime"):
+            return []
+        fp = entry.get("fingerprint")
+        if not isinstance(fp,str) or len(fp)!=64 or any(c not in "0123456789abcdef" for c in fp):
+            return []
+        extra.append(b)
+    if sorted(b["openTime"] for b in extra)!=missing:
+        return []
+    try:
+        combined = archive.validated(key, sorted(rows+extra,key=lambda b:b["openTime"]),
+                                     now=now_ms/1000)
+    except (ValueError,TypeError,KeyError):
+        return []
+    return combined

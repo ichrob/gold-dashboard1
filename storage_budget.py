@@ -62,6 +62,19 @@ def _report_sample_slots(available):
 
 
 def _load_report_samples(conn):
+    if __import__('operational_journal').enabled():
+        import capacity_history
+        available=capacity_history.query('slots')
+        if len(available)>=_REPORT_SAMPLE_LIMIT:
+            return capacity_history.rows(_report_sample_slots(available))
+        legacy=conn.execute('SELECT slot FROM bob_storage_samples ORDER BY slot DESC LIMIT 336').fetchall()
+        slots=_report_sample_slots(available+[r[0] for r in legacy])
+        remote=set(available)
+        local=[slot for slot in slots if slot not in remote]
+        rows=capacity_history.rows([slot for slot in slots if slot in remote])
+        if local:
+            rows+=conn.execute('SELECT slot,database_bytes,relation_bytes,writer_stats,entry_exit_metrics,sampled_at FROM bob_storage_samples WHERE slot=ANY(%s::bigint[])',(local,)).fetchall()
+        return sorted(rows,key=lambda r:r[0],reverse=True)
     # The first query is index-only and contains no JSON/TOAST payload.
     available=conn.execute('''SELECT slot FROM bob_storage_samples
         ORDER BY slot DESC LIMIT 336''').fetchall()
@@ -120,9 +133,23 @@ def maybe_observe(conn,now=None):
     if now<_NEXT or not _LOCK.acquire(blocking=False):return
     try:
         _NEXT=now+1800
+        slot=int(now//_SAMPLE_SLOT_SECONDS)*_SAMPLE_SLOT_SECONDS
         # SAVEPOINT protects the diagnostic event if metadata maintenance is unavailable.
         with conn.transaction():
             conn.execute("SET LOCAL statement_timeout='3s'")
+            # A process-local timer resets at every deploy. Serialize the
+            # expensive catalog/summary work across instances and check the
+            # durable half-hour slot before scanning any source tables.
+            acquired=conn.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtext('bob_storage_sample_v1'))"
+            ).fetchone()
+            if acquired != (True,):
+                _NEXT=now+60
+                return
+            if not __import__('operational_journal').enabled() and conn.execute(
+                    'SELECT 1 FROM bob_storage_samples WHERE slot=%s',(slot,)).fetchone():
+                _NEXT=slot+_SAMPLE_SLOT_SECONDS
+                return
             size=conn.execute('SELECT pg_database_size(current_database())').fetchone()[0]
             relations=conn.execute('''SELECT relname,pg_total_relation_size(relid)
                 FROM pg_stat_user_tables WHERE schemaname=current_schema()''').fetchall()
@@ -138,12 +165,19 @@ def maybe_observe(conn,now=None):
                 # Never lose the core capacity sample when the optional fixed
                 # comparison aggregate is temporarily unavailable.
                 entry_exit={}
-            conn.execute('''INSERT INTO bob_storage_samples(slot,database_bytes,relation_bytes,writer_stats,entry_exit_metrics)
-                VALUES(%s,%s,%s::jsonb,%s::jsonb,%s::jsonb) ON CONFLICT DO NOTHING''',
-                (int(now//1800)*1800,size,json.dumps(relation_bytes,sort_keys=True),
-                 json.dumps(counters,sort_keys=True),json.dumps(entry_exit,sort_keys=True)))
-            # Only capacity telemetry expires. Never delete test/market evidence.
-            conn.execute('DELETE FROM bob_storage_samples WHERE slot<%s',(int(now)-90*86400,))
+            if __import__('operational_journal').enabled():
+                import capacity_history
+                at=datetime.fromtimestamp(now,_REPORT_ZURICH)
+                packet=capacity_history.encode((slot,size,relation_bytes,counters,entry_exit,at))
+                if capacity_history.query('put',rows=[packet]) is not True:
+                    raise OSError('Capacity write unconfirmed')
+            else:
+                conn.execute('''INSERT INTO bob_storage_samples(slot,database_bytes,relation_bytes,writer_stats,entry_exit_metrics)
+                    VALUES(%s,%s,%s::jsonb,%s::jsonb,%s::jsonb) ON CONFLICT DO NOTHING''',
+                    (slot,size,json.dumps(relation_bytes,sort_keys=True),
+                     json.dumps(counters,sort_keys=True),json.dumps(entry_exit,sort_keys=True)))
+                # Only capacity telemetry expires. Never delete test/market evidence.
+                conn.execute('DELETE FROM bob_storage_samples WHERE slot<%s',(int(now)-90*86400,))
         # Separate bounded savepoints: failed/slow summaries never undo telemetry,
         # block diagnostic delivery, or alter original market/test evidence.
         try:
@@ -227,6 +261,19 @@ def archive_status(conn):
             output['driveForecast'] = quota_history(conn)
     except Exception:
         output['driveForecast'] = {'state': 'unavailable'}
+    try:
+        with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
+            row = conn.execute("""SELECT receipt#>>'{rotation,status}', receipt#>>'{rotation,checkedAt}'
+                FROM bob_archive_attempts WHERE receipt#>>'{rotation,checkedAt}' IS NOT NULL
+                ORDER BY receipt#>>'{rotation,checkedAt}' DESC LIMIT 1""").fetchone()
+        if row:
+            state = row[0]
+            allowed = ('covered-backup-removed','unique-history-retained','no-storage-gain',
+                       'historical-revisions-retained','version-precondition-unavailable',
+                       'drive-version-changed','proof-incomplete','scratch-insufficient')
+            output['rotationState'] = state if state in allowed else 'verification-incomplete'
+    except Exception:
+        pass
     if latest[0] == 'running':
         # An old 'running' claim can mean a rolling service deploy interrupted
         # the process. Only mark it as a *review candidate*, not a proven error.

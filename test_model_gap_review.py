@@ -37,7 +37,10 @@ class QueryBoundTests(unittest.TestCase):
         sql,args=conn.execute.call_args_list[0].args
         self.assertIn('WITH candidates AS MATERIALIZED',sql)
         self.assertLess(sql.index('LIMIT 128'),sql.index('LEFT JOIN bob_decision_audit'))
-        self.assertTrue(sql.rstrip().endswith('LIMIT 24'))
+        self.assertIn('picked AS MATERIALIZED',sql)
+        self.assertLess(sql.index('LIMIT 24'),sql.index('jsonb_build_object'))
+        self.assertLess(sql.index('LIMIT 24'),sql.index('FROM picked p'))
+        self.assertIn("c.ref->>'horizon'='60' AND priority.id=",sql)
         self.assertEqual(args,(1699996400000,1699992800000))
 
     def test_archived_decision_is_marked_unavailable_and_rotates(self):
@@ -57,6 +60,30 @@ class QueryBoundTests(unittest.TestCase):
         self.assertEqual((key,checked),('orphan',now))
         self.assertEqual(saved['status'],'unavailable')
         self.assertIn('nicht mehr im Archiv',saved['reason'])
+
+
+    @unittest.skipUnless(__import__('os').environ.get('BOB_TEST_DATABASE_URL'), 'PostgreSQL integration')
+    def test_priority_page_with_missing_and_large_originals(self):
+        import os
+        import psycopg
+        now = 1700000000000
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            conn.execute('CREATE TEMP TABLE bob_test_repairs(id text PRIMARY KEY,kind text,status text,ref jsonb)')
+            conn.execute('CREATE TEMP TABLE bob_gap_models(id text PRIMARY KEY,checked_at bigint,payload jsonb)')
+            conn.execute('CREATE TEMP TABLE bob_decision_audit(id text PRIMARY KEY,payload jsonb)')
+            conn.execute('CREATE TEMP TABLE bob_spot_observations(stream text,quote_at timestamptz,price numeric)')
+            conn.execute("""INSERT INTO bob_test_repairs
+                SELECT lpad(i::text,2,'0'),'signal','escalated',
+                       jsonb_build_object('decision',i::text,'horizon',CASE WHEN i=30 THEN 60 ELSE 15 END)
+                FROM generate_series(1,30) i""")
+            conn.execute("""INSERT INTO bob_decision_audit VALUES
+                ('30',jsonb_build_object('recordedAt',%s::bigint,'direction','LONG','extra',repeat('x',20000)))""",
+                         (now-4000000,))
+            model.tick(conn,now)
+            ids=[r[0] for r in conn.execute('SELECT id FROM bob_gap_models ORDER BY id')]
+            self.assertEqual(ids,[f'{i:02d}' for i in range(1,24)]+['30'])
+            self.assertEqual(conn.execute("SELECT payload->>'status' FROM bob_gap_models WHERE id='30'").fetchone()[0],
+                             'unavailable')
 
 
 class EvidenceSummaryTests(unittest.TestCase):
