@@ -11,6 +11,7 @@ import math
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import paper_checkpoint as checkpoint
 import intraday_timing_study as timing
 import rapid_leverage_study as rapid
 import paper_ema_paired_cohort as paired_cohort
@@ -1595,14 +1596,9 @@ def init(conn):
 
 
 def tick(conn,bundle,market,now):
-    row=conn.execute("SELECT payload FROM bob_independent_intraday_paper WHERE id=%s FOR UPDATE",
-                     (VERSION,)).fetchone()
-    state=advance(row[0] if row else seed(now),bundle,market,now)
-    conn.execute("""INSERT INTO bob_independent_intraday_paper(id,payload)
-        VALUES(%s,%s::jsonb) ON CONFLICT(id) DO UPDATE
-        SET payload=EXCLUDED.payload
-        WHERE bob_independent_intraday_paper.payload IS DISTINCT FROM EXCLUDED.payload""",
-        (VERSION,json.dumps(state,allow_nan=False)))
+    old = checkpoint.locked_checkpoint(conn, checkpoint.INTRADAY, VERSION)
+    state = advance(old if old is not None else seed(now), bundle, market, now)
+    checkpoint.store(conn, checkpoint.INTRADAY, VERSION, old, state)
 
 
 
@@ -1796,7 +1792,7 @@ def _ema_paired_model_outcomes(state):
 
 
 def report(conn):
-    row=conn.execute("SELECT payload FROM bob_independent_intraday_paper WHERE id=%s",
+    row=conn.execute(checkpoint.read_sql(checkpoint.INTRADAY),
                      (VERSION,)).fetchone()
     if not row:
         return dict(status="awaiting-first-live-check",readOnly=True,
