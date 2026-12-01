@@ -15,7 +15,7 @@ export default class extends WorkerEntrypoint {
     // Optional, explicit diagnostic epoch. An invalid or expired configuration
     // fails closed, never falls through to the original comparison chain.
     if (this.env.PAPER_CPU_COMPARE_EPOCH !== undefined)
-      return this.compareCpuEpoch(family, snapshot, expectedNextDigest);
+      return this.#compareCpuEpoch(family, snapshot, expectedNextDigest);
     const input = JSON.parse(snapshot);
     const expectedVersion = family === "confirmed-scenario" ? "confirmed-scenario-shadow-v1" : "independent-intraday-paper-20261123-v1";
     if (input.state?.version !== expectedVersion) throw new Error("wrong family");
@@ -67,7 +67,7 @@ export default class extends WorkerEntrypoint {
   // This fixed namespace is a comparison only, not a ledger or a reset of v1.
   // The trusted gateway is unchanged: only its authenticated post-commit feed
   // can call compare. No caller-selected epoch or unbounded new object keys.
-  async compareCpuEpoch(family, snapshot, expectedNextDigest) {
+  async #compareCpuEpoch(family, snapshot, expectedNextDigest) {
     const epoch = "cpu-2386-v1";
     const revision = "4e31498ff8c01aebe7ec49e26bba6d8c6f6d0fad";
     const config = JSON.parse(this.env.PAPER_CPU_COMPARE_EPOCH);
