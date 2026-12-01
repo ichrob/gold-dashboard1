@@ -1,0 +1,7 @@
+{
+  "name": "bob-runtime-observer",
+  "main": "entry.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "kv_namespaces": [{"binding": "RECEIPTS", "id": "ac4958b2eb354290b1a5bcbe8ad8e002"}]
+}

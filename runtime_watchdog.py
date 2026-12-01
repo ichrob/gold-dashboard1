@@ -86,6 +86,40 @@ def snapshot(now=None):
     return result
 
 
+def external_tick(now=None, reader=watchdog.decode):
+    """Consume the provider's clock and keep all existing health classifications."""
+    now = now or datetime.now(timezone.utc)
+    packet = reader('https://bob-runtime-observer.robsimon.workers.dev/health')['latest']
+    observed = datetime.fromtimestamp(packet['at']/1000, timezone.utc)
+    if not 0 <= (now-observed).total_seconds() <= INTERVAL+120:
+        raise ValueError('Stale external observation')
+    inputs = packet['inputs']
+    source = {watchdog.APP+'/health':inputs['scanner'], watchdog.PUSH+'/health':inputs['push'],
+              watchdog.APP+'/health/background':inputs['background']}
+    health, scanner, push = check_health(source.__getitem__, observed)
+    checked = packet['release']
+    checked_at = datetime.fromtimestamp(checked['at']/1000, timezone.utc)
+    verified = (checked.get('state') == 'verified' and release.SHA.fullmatch(checked.get('head') or '')
+                and 0 <= (now-checked_at).total_seconds() <= RELEASE_INTERVAL+120)
+    with _lock:
+        prior = _report.get('deployment', {})
+    last = release.utc_time(prior.get('checkedAt'))
+    if verified:
+        deployment = dict(state='verified', reason='exact-healthy-builds', services={'scanner':'verified','push':'verified'},
+                          commit=checked['head'][:12], checkedAt=checked_at.isoformat(), source='cloudflare')
+    elif last is None or (now-last).total_seconds() >= RELEASE_INTERVAL or prior.get('source') == 'cloudflare':
+        deployment = check_release(scanner, push, observed)
+    else:
+        deployment = None
+    with _lock:
+        _report['health'] = health
+        samples = _report.get('samples', [])
+        if not samples or samples[-1].get('checkedAt') != health['checkedAt']:
+            _report['samples'] = (samples+[health])[-12:]
+        if deployment is not None:
+            _report['deployment'] = deployment
+
+
 def _loop():
     # Let HTTP/database warmup complete; the public health route reads only
     # snapshot() and never recursively invokes this check.
@@ -94,7 +128,10 @@ def _loop():
     while not _stop.is_set():
         started = time.monotonic()
         try:
-            tick()
+            try:
+                external_tick()
+            except (OSError, ValueError, KeyError, TypeError, OverflowError):
+                tick()
         except Exception:
             # Keep the previous clock: a failed attempt is not a fresh success.
             print('BOB_RUNTIME_WATCHDOG check_failed', flush=True)

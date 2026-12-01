@@ -39,6 +39,21 @@ class RuntimeWatchdogTests(unittest.TestCase):
         self.assertTrue(r['independentOfGitHubSchedule'])
         self.assertNotIn('product-ko-validity-missing', str(r))
 
+    def test_external_clock_preserves_market_checks_without_render_polls(self):
+        at = int(NOW.timestamp()*1000)
+        packet = {'latest':{'at':at, 'inputs':{
+            'scanner':{'status':'ok','repairSupervision':{'state':'stalled'}},
+            'background':{'status':'ok'},'push':{'ok':True}},
+            'release':{'state':'verified','at':at,'head':SHA}}}
+        read = unittest.mock.Mock(return_value=packet)
+        w.external_tick(NOW, read)
+        self.assertEqual(read.call_count,1)
+        report=w.snapshot(NOW.timestamp())
+        self.assertEqual(report['health']['codes'],['repair-watch-stalled'])
+        self.assertEqual(report['deployment']['source'],'cloudflare')
+        with self.assertRaises(ValueError):
+            w.external_tick(NOW+timedelta(minutes=8),read)
+
     def test_github_failure_never_erases_health_or_causes_fast_retries(self):
         with patch.object(w.release, 'read_ci_evidence', side_effect=OSError('private error')) as ci:
             for n in range(7):
