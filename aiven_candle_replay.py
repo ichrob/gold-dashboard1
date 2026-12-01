@@ -1,6 +1,4 @@
 """One bounded read-only parity check on original closed BiQuote minutes."""
-import hashlib
-import hmac
 import json
 import os
 import time
@@ -12,6 +10,7 @@ from aiven_health import TARGET_LOCK_SQL, configured
 from aiven_research_admission import assess
 from aiven_synthetic_scratch_probe import current_sql_health
 from candle_reliability import validated
+from cloudflare_candle_publish import verified_rows
 
 KEY = "biquote/1m"
 SIZE = 600
@@ -26,7 +25,10 @@ SQL = """WITH windows AS (
 
 
 def latest_window(rows):
-    bars = validated(KEY, rows)
+    return _contiguous_window(validated(KEY, rows))
+
+
+def _contiguous_window(bars):
     length = 0
     end = None
     previous = None
@@ -50,17 +52,7 @@ def reference(prices):
 
 def external_window(snapshot):
     """Verify the committed D1 window before selecting contiguous original minutes."""
-    head, rows = snapshot['head'], snapshot['rows']
-    if (not isinstance(rows, list) or not 1 <= len(rows) <= 2000 or
-            head['row_count'] != len(rows) or type(head['revision']) is not int or head['revision'] < 1):
-        raise ValueError('Invalid external candle window')
-    digest = hashlib.sha256(('[' + ','.join(rows) + ']').encode('utf-8')).hexdigest()
-    if not hmac.compare_digest(digest, head['digest']):
-        raise ValueError('External candle checksum mismatch')
-    parsed = [json.loads(row) for row in rows]
-    if parsed[-1]['openTime'] != head['latest']:
-        raise ValueError('External candle clock mismatch')
-    return latest_window(parsed)
+    return _contiguous_window(verified_rows(KEY, snapshot))
 
 
 def run(env):
