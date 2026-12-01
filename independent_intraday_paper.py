@@ -11,7 +11,6 @@ import math
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import paper_checkpoint as checkpoint
 import intraday_timing_study as timing
 import rapid_leverage_study as rapid
 import paper_ema_paired_cohort as paired_cohort
@@ -1596,6 +1595,7 @@ def init(conn):
 
 
 def tick(conn,bundle,market,now):
+    import paper_checkpoint as checkpoint
     old = checkpoint.locked_checkpoint(conn, checkpoint.INTRADAY, VERSION)
     state = advance(old if old is not None else seed(now), bundle, market, now)
     checkpoint.store(conn, checkpoint.INTRADAY, VERSION, old, state)
@@ -1792,6 +1792,7 @@ def _ema_paired_model_outcomes(state):
 
 
 def report(conn):
+    import paper_checkpoint as checkpoint
     row=conn.execute(checkpoint.read_sql(checkpoint.INTRADAY),
                      (VERSION,)).fetchone()
     if not row:

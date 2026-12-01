@@ -9,7 +9,6 @@ import math
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import paper_checkpoint as checkpoint
 import intraday_timing_study as timing
 
 VERSION = "confirmed-scenario-shadow-v1"
@@ -193,6 +192,7 @@ def advance(old, bundle, market, now, profiles):
 
 
 def active_profiles(conn, now):
+    import paper_checkpoint as checkpoint
     import paper_portfolios as portfolios
     import independent_intraday_paper as independent
     result = {}
@@ -225,6 +225,7 @@ def active_profiles(conn, now):
 
 
 def tick(conn, bundle, market, now):
+    import paper_checkpoint as checkpoint
     conn.execute("""CREATE TABLE IF NOT EXISTS bob_confirmed_scenario_shadow
                     (id TEXT PRIMARY KEY, payload JSONB NOT NULL)""")
     previous = checkpoint.locked_checkpoint(conn, checkpoint.SHADOW, VERSION)
@@ -236,6 +237,7 @@ def tick(conn, bundle, market, now):
 
 
 def report(conn):
+    import paper_checkpoint as checkpoint
     row = conn.execute(checkpoint.read_sql(checkpoint.SHADOW),
                        (VERSION,)).fetchone()
     if not row:
