@@ -62,6 +62,30 @@ def degiro_session(now_ms=None):
     return 'night'
 
 
+def trade_monitor_open(now_ms=None):
+    """Zurich monitoring window, including confirmed product-market closures."""
+    from closed_market_policy import closed_seconds
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if degiro_session(now_ms) != 'trading':
+        return False
+    day = datetime.fromtimestamp(now_ms / 1000, ZoneInfo('Europe/Zurich')).date()
+    # Bob's product holiday policy: fixed year-end dates and Easter closures.
+    if (day.month, day.day) in {(1, 1), (5, 1), (12, 24), (12, 25), (12, 26), (12, 31)}:
+        return False
+    if day.month in (3, 4):
+        # Gregorian Easter (Oudin algorithm), evaluated only in March and April.
+        year = day.year
+        century = year // 100
+        golden = year % 19
+        epact = (century - century // 4 - (8 * century + 13) // 25 + 19 * golden + 15) % 30
+        offset = epact - (epact // 28) * (1 - (epact // 28) * (29 // (epact + 1)) * ((21 - golden) // 11))
+        weekday = (year + year // 4 + offset + 2 - century + century // 4) % 7
+        easter_sunday = day.replace(month=3, day=28) + timedelta(days=offset - weekday)
+        if (day - easter_sunday).days in (-2, 1):
+            return False
+    return not closed_seconds('products', now_ms)
+
+
 def degiro_entry_allowed(now_ms=None):
     return degiro_session(now_ms) == 'trading'
 
@@ -90,7 +114,7 @@ def degiro_poll_seconds(now_ms=None, active_trade=False):
     phase = degiro_session(now_ms)
     if phase == 'weekend':
         return gold_weekend_seconds_remaining(now_ms)
-    if active_trade or phase in ('trading', 'preparation'):
+    if phase in ('trading', 'preparation'):
         return 30
     return min(300, degiro_seconds_to_transition(now_ms))
 
