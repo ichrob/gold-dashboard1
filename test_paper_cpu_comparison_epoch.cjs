@@ -1,0 +1,147 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const {webcrypto, createHash} = require('node:crypto');
+const {TextEncoder} = require('node:util');
+
+const source = fs.readFileSync('ops/paper-shadow/checkpoint.mjs','utf8')
+  .replace('import { WorkerEntrypoint } from "cloudflare:workers";','const WorkerEntrypoint = MockEntrypoint;')
+  .replace('export default class','globalThis.Worker = class');
+const sha = s => createHash('sha256').update(s).digest('hex');
+const versions = {'confirmed-scenario':'confirmed-scenario-shadow-v1',
+  'independent-intraday':'independent-intraday-paper-20261123-v1'};
+const epoch = 'cpu-2386-v1';
+const revision = '4e31498ff8c01aebe7ec49e26bba6d8c6f6d0fad';
+const base = 1796198400000;
+let wall = base;
+const ctx = {MockEntrypoint:class {constructor(env){this.env=env;}},
+  crypto:webcrypto, TextEncoder, Date:{now:()=>wall}};
+vm.runInNewContext(source, ctx);
+
+function fixture() {
+  const store = new Map(), anchors = {}, legacy = new Map();
+  let sequence = 0, modelCalls = 0, writes = 0;
+  const state = (family, checkedAt) => ({version:versions[family],checkedAt,
+    startedAt:base-3000000, syntheticBalance:1234,realOrders:false});
+  for (const family of Object.keys(versions)) {
+    const stateJson = JSON.stringify(state(family,base-600000));
+    const body = JSON.stringify({stateJson,checkedAt:base-600000,nextDigest:sha(stateJson)});
+    const key = 'simulation-shadow/v1/'+family+'.json';
+    store.set(key,{body,etag:'legacy-'+family});
+    legacy.set(key,body);
+    anchors[family] = {checkedAt:base-600000,nextDigest:sha(stateJson)};
+  }
+  const env = {
+    PAPER_CPU_COMPARE_EPOCH:JSON.stringify({epoch,revision,issuedAt:base-1000,
+      expiresAt:base+60000,anchors}),
+    CHECKPOINTS:{
+      async get(key) {
+        const v=store.get(key);
+        return v && {etag:v.etag,json:async()=>JSON.parse(v.body)};
+      },
+      async put(key,body,{onlyIf}) {
+        const v=store.get(key);
+        if (onlyIf.etagDoesNotMatch==='*' ? !!v : v?.etag!==onlyIf.etagMatches) return null;
+        store.set(key,{body,etag:'write-'+(++sequence)});
+        writes++;
+        return {etag:'write-'+sequence};
+      }
+    },
+    MODEL:{async fetch(_url,{body}) {
+      modelCalls++;
+      const envelope=JSON.parse(body), packet=JSON.parse(envelope.snapshot);
+      const predecessor=envelope.saved===undefined?packet.state:JSON.parse(envelope.saved);
+      assert.equal(sha(JSON.stringify(predecessor)),packet.expectedStateDigest);
+      const stateJson=JSON.stringify({...predecessor,checkedAt:packet.now});
+      return {ok:true,json:async()=>({stateJson,nextStateDigest:sha(stateJson),realOrders:false})};
+    }}
+  };
+  const packet=(family,previousAt,now)=>{
+    const old=state(family,previousAt);
+    const raw=JSON.stringify({state:old,now,expectedStateDigest:sha(JSON.stringify(old))});
+    const expected=sha(JSON.stringify({...old,checkedAt:now}));
+    return [family,raw,expected];
+  };
+  return {env,store,anchors,packet,legacy,calls:()=>modelCalls,writes:()=>writes,
+    worker:()=>new ctx.Worker(env)};
+}
+
+(async()=>{
+  for (const family of Object.keys(versions)) {
+    const f=fixture();
+    const first=f.packet(family,base-30000,base);
+    const second=f.packet(family,base,base+30000);
+    const third=f.packet(family,base+30000,base+45000);
+    const legacyKey='simulation-shadow/v1/'+family+'.json';
+    const epochKey='simulation-shadow/comparison/'+epoch+'/'+family+'.json';
+    const legacyBefore=f.store.get(legacyKey).body;
+    // Default/legacy chain still refuses a non-contiguous predecessor.
+    const config=f.env.PAPER_CPU_COMPARE_EPOCH;
+    delete f.env.PAPER_CPU_COMPARE_EPOCH;
+    await assert.rejects(f.worker().compare(...first),/checkpoint gap/);
+    assert.equal(f.calls(),0);
+    f.env.PAPER_CPU_COMPARE_EPOCH=config;
+    // Reject old anchor and altered seed digest; no new checkpoint.
+    await assert.rejects(f.worker().compare(...f.packet(family,base-600000,base)),/invalid epoch observation/);
+    const bad=JSON.parse(config);
+    bad.anchors[family].nextDigest='0'.repeat(64);
+    f.env.PAPER_CPU_COMPARE_EPOCH=JSON.stringify(bad);
+    await assert.rejects(f.worker().compare(...first),/legacy anchor mismatch/);
+    assert.equal(f.calls(),0);
+    f.env.PAPER_CPU_COMPARE_EPOCH=config;
+    assert.equal((await f.worker().compare(...first)).status,'matched');
+    assert.equal((await f.worker().compare(...first)).status,'replayed');
+    assert.equal(f.calls(),1);
+    assert.equal(f.writes(),1);
+    await assert.rejects(f.worker().compare(...f.packet(family,base+1000,base+30000)),/epoch checkpoint gap/);
+    assert.equal(f.calls(),1);
+    // Independent worker instance reads the saved R2 predecessor.
+    assert.equal((await f.worker().compare(...second)).status,'matched');
+    assert.equal((await f.worker().compare(...second)).status,'replayed');
+    await assert.rejects(f.worker().compare(...third),/epoch budget exhausted/);
+    assert.equal(f.calls(),2);
+    assert.equal(f.writes(),2);
+    const cp=JSON.parse(f.store.get(epochKey).body);
+    assert.equal(cp.comparisonOnly,true);
+    assert.equal(cp.measurementGap,true);
+    assert.equal(cp.realOrders,false);
+    assert.equal(cp.matched,2);
+    assert.equal(cp.seedCheckedAt,base-30000);
+    assert.equal(cp.seedDigest,JSON.parse(first[1]).expectedStateDigest);
+    assert.equal(cp.legacyDigest,f.anchors[family].nextDigest);
+    assert.equal(cp.nextDigest,second[2]);
+    assert.equal(sha(cp.stateJson),second[2]);
+    assert.equal(f.store.get(legacyKey).body,legacyBefore);
+    // Same fixed epoch cannot be reset by moving the time window.
+    const expired=JSON.parse(config);
+    expired.expiresAt=base;
+    f.env.PAPER_CPU_COMPARE_EPOCH=JSON.stringify(expired);
+    await assert.rejects(f.worker().compare(...third),/invalid comparison epoch/);
+    assert.equal(f.writes(),2);
+  }
+  const f=fixture();
+  const family='confirmed-scenario';
+  const first=f.packet(family,base-30000,base);
+  const both=await Promise.allSettled([f.worker().compare(...first),f.worker().compare(...first)]);
+  assert.ok(both.some(x=>x.status==='fulfilled'&&x.value.status==='matched'));
+  assert.equal(f.writes(),1);
+  const key='simulation-shadow/comparison/'+epoch+'/'+family+'.json';
+  const old=f.store.get(key);
+  const cp=JSON.parse(old.body);
+  cp.stateJson+=' ';
+  f.store.set(key,{...old,body:JSON.stringify(cp)});
+  const calls=f.calls();
+  await assert.rejects(f.worker().compare(...f.packet(family,base,base+30000)),/epoch checkpoint integrity/);
+  assert.equal(f.calls(),calls);
+  const other=fixture();
+  const original=other.env.MODEL.fetch;
+  other.env.MODEL.fetch=async(...args)=>{
+    const r=await original(...args);
+    const out=await r.json();
+    out.stateJson+=' ';
+    return {ok:true,json:async()=>out};
+  };
+  await assert.rejects(other.worker().compare(...first),/epoch result mismatch/);
+  assert.equal(other.writes(),0);
+  console.log('BOB_PAPER_CPU_EPOCH_TEST two_families=true legacy_preserved=true restart_replay=true gap_rejected=true budget=2 cas=true integrity=true mock_provider=true');
+})().catch(e=>{console.error(e);process.exitCode=1;});
