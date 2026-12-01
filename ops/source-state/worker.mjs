@@ -7,7 +7,6 @@ async function tursoQuery(env,sql,args=[]){
  const item=(await r.json()).results[0];if(item.type!=='ok')throw Error('Turso SQL '+item.error.code);
  const {cols,rows}=item.response.result;return rows.map(row=>Object.fromEntries(cols.map((col,i)=>[col.name,row[i].type==='integer'?Number(row[i].value):row[i].value])));
 }
-const externalScope=(name,key)=>key==='default';
 function statusOrder(at){
  const buf=new ArrayBuffer(8);new DataView(buf).setFloat64(0,at,false);
  return Array.from(new Uint8Array(buf),n=>n.toString(16).padStart(2,'0')).join('');
@@ -183,7 +182,7 @@ async function operations(request, db, env, ctx) {
       .bind(e.id,e.stage,e.at,now,payload)];
     // Derive repair evidence from the stored original, including on a retry.
     if (e.stage === 'health' && env.HEALTH_CODE_STORAGE !== 'compact') batch.push(db.prepare(`
-      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM bob_health_samples_v2 WHERE event_id=bob_operations_v1.id)),
+      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND stage='health' AND NOT EXISTS (SELECT 1 FROM bob_health_samples_v2 WHERE event_id=bob_operations_v1.id)),
       flags AS (
         SELECT j.value AS code, (json_extract(event,'$.payload.evidenceVersion')=2) AS good,0 AS bad FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
         UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text')
@@ -431,7 +430,7 @@ async function statusViews(request, db, env) {
     const {name,key,at,report} = value;
     if (!statusNames.has(name) || !validKey(key) || !Number.isFinite(at) ||
         at<Date.now()/1000-120 || at>Date.now()/1000+5 || !report || typeof report!=='object' || Array.isArray(report)) return reply(400);
-    if (env.TURSO_DATABASE_URL && externalScope(name,key)) {
+    if (env.TURSO_DATABASE_URL) {
       await writeExternalStatus(env,name,key,at,JSON.stringify(report));
       return Response.json(true,{headers});
     }
@@ -444,7 +443,7 @@ async function statusViews(request, db, env) {
   const output = {}; let bytes=0;
   for (const v of value.views) {
     if (!statusNames.has(v.name) || !validKey(v.key) || !Number.isFinite(v.since)) return reply(400);
-    let row = env.TURSO_DATABASE_URL && externalScope(v.name,v.key)
+    let row = env.TURSO_DATABASE_URL
       ? await readExternalStatus(env,v.name,v.key,v.since)
       : await db.prepare('SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key=? AND at>=?').bind(v.name,v.key,v.since).first();
     let report = row && JSON.parse(row.payload);

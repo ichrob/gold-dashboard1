@@ -39,3 +39,35 @@ test('libSQL preserves immutable health evidence, status freshness and atomic wr
     client.close();
   }
 });
+
+for (const mode of ['legacy', 'compact']) {
+  test(mode+' retry keeps a transport original out of health evidence', async () => {
+    const client = createClient({url:'file::memory:'});
+    try {
+      await client.executeMultiple(await readFile(new URL('../operations-schema.sql', import.meta.url),'utf8'));
+      const db = session(client);
+      const env = {DB:{withSession:()=>db}, WRITE_TOKEN:'test', HEALTH_CODE_STORAGE:mode};
+      async function call(data) {
+        const body = JSON.stringify(data);
+        const req = new Request('https://example.invalid/v1/operations', {
+          method:'POST', body, headers:{Authorization:'Bearer test','Content-Length':String(Buffer.byteLength(body))}
+        });
+        const response = await worker.fetch(req,env,{});
+        assert.equal(response.status,200);
+        return response.json();
+      }
+      const event = {id:'a'.repeat(32), traceId:'b'.repeat(32), stage:'transport',
+        at:Date.now()/1000-1, payload:{evidenceVersion:2,goodCodes:['original']}};
+      await call({op:'put',event});
+      await call({op:'put',event:{...event,stage:'health',payload:{badCodes:['retry']}}});
+      const health = {...event,stage:'health',id:'c'.repeat(32)};
+      await call({op:'put',event:health});
+      await call({op:'put',event:{...health,payload:{badCodes:['retry']}}});
+      const report = await call({op:'report',repairs:['original','retry'].map(code=>({code,after:event.at-1}))});
+      assert.deepEqual(report.totals,[{good:1,bad:0,first:event.at,last:event.at},{good:0,bad:0,first:null,last:null}]);
+      assert.deepEqual(report.events.map(e=>[e.stage,e.id]),[['health',health.id],['transport',event.id]]);
+      const sample = await db.prepare('SELECT count(*) n FROM bob_health_samples_v2').first();
+      assert.equal(sample.n,mode==='compact'?1:0);
+    } finally { client.close(); }
+  });
+}

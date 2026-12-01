@@ -31,6 +31,7 @@ export default {
     const client = createClient({url: env.TURSO_DATABASE_URL, authToken: env.TURSO_AUTH_TOKEN});
     try {
       return await worker.fetch(request, {WRITE_TOKEN: env.WRITE_TOKEN,
+        HEALTH_CODE_STORAGE: env.HEALTH_CODE_STORAGE,
         DB: {withSession: () => session(client)}}, ctx);
     } finally {
       client.close();
