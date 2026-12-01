@@ -1131,7 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
                             'reportAdmission':report_admission.status(),
                         }
                     send_json(self,200,{k:v for k,v in found.items()
-                                        if k.startswith('_') or eligible(k,v)})
+                                        if k == '_simulationStatusAdmission' or eligible(k,v)})
                     return
                 if not origin and name != 'push-delivery-history' and name in report_window.REPORTS and not query and report_window.active(now):
                     try:
