@@ -49,8 +49,26 @@ jobs:
         if: github.event_name == 'push'
         run: |
           python - <<'PYTHON'
-          from aiven_provider_host_metrics import read
-          result = read()
+          from aiven_provider_host_metrics import _request_once, read
+          def observe(*args):
+              payload = _request_once(*args)
+              metrics = payload.get("metrics", {})
+              print("Metric groups:", sorted(metrics))
+              for name in ("mem_usage", "mem_available", "disk_usage"):
+                  group = metrics.get(name)
+                  if isinstance(group, dict):
+                      print(name, "fields:", sorted(group))
+                      for key, value in group.items():
+                          if isinstance(value, dict):
+                              print(key, "chart fields:", sorted(value))
+                          if key == "rows" and value:
+                              print(name, "sample:", value[-1])
+                          if key == "cols":
+                              print(name, "columns:", value)
+                  elif isinstance(group, list) and group:
+                      print(name, "series fields:", sorted(group[0]))
+              return payload
+          result = read(request_once=observe)
           if result["status"] != "observed":
               raise SystemExit(result["status"])
           host = result["host"]
