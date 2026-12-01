@@ -168,6 +168,9 @@ def start():
         if _THREAD is not None:
             return
         def work():
+            if os.environ.get("BOB_AIVEN_CANDLE_PILOT"):
+                from aiven_candle_replay import report_once
+                report_once()
             time.sleep(90)
             while True:
                 try:

@@ -1,3 +1,23 @@
+async function tursoQuery(env,sql,args=[]){
+ const host='bob-operations-staging-ichrob.aws-eu-central-1.turso.io';
+ if(env.TURSO_DATABASE_URL!=='libsql://'+host)throw Error('unexpected database URL');
+ const encoded=args.map(v=>typeof v==='number'?{type:'float',value:v}:{type:'text',value:v});
+ const r=await fetch('https://'+host+'/v2/pipeline',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.TURSO_AUTH_TOKEN},body:JSON.stringify({requests:[{type:'execute',stmt:{sql,args:encoded}},{type:'close'}]})});
+ if(!r.ok)throw Error('Turso HTTP '+r.status);
+ const item=(await r.json()).results[0];if(item.type!=='ok')throw Error('Turso SQL '+item.error.code);
+ const {cols,rows}=item.response.result;return rows.map(row=>Object.fromEntries(cols.map((col,i)=>[col.name,row[i].type==='integer'?Number(row[i].value):row[i].value])));
+}
+function statusOrder(at){
+ const buf=new ArrayBuffer(8);new DataView(buf).setFloat64(0,at,false);
+ return Array.from(new Uint8Array(buf),n=>n.toString(16).padStart(2,'0')).join('');
+}
+async function writeExternalStatus(env,name,key,at,payload){
+ await tursoQuery(env,'INSERT INTO bob_current_status_v2(name,key,ord,stamp,payload) VALUES(?,?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET ord=excluded.ord,stamp=excluded.stamp,payload=excluded.payload WHERE excluded.ord>bob_current_status_v2.ord',[name,key,statusOrder(at),String(at),payload]);
+}
+async function readExternalStatus(env,name,key,since){
+ const [row]=await tursoQuery(env,'SELECT stamp,payload FROM bob_current_status_v2 WHERE name=? AND key=? AND ord>=?',[name,key,statusOrder(Math.max(0,since))]);return row?{at:Number(row.stamp),payload:row.payload}:null;
+}
+
 const headers = {'Cache-Control': 'no-store'};
 
 export default {
@@ -11,7 +31,7 @@ export default {
     if (path === '/v1/capacity') return capacity(request,db,env,ctx);
     if (path === '/v1/ledger') return ledger(request, db);
     if (path === '/v1/operations') return operations(request, db, env, ctx);
-    if (path === '/v1/status-views') return statusViews(request, db);
+    if (path === '/v1/status-views') return statusViews(request, db, env);
     if (path === '/v1/handset') return handset(request, db);
     if (path === '/v1/simulation-status') return simulationReport(request, db);
     if (path !== '/v1/statistics') return new Response(null, {status: 403, headers});
@@ -161,13 +181,33 @@ async function operations(request, db, env, ctx) {
     const batch = [db.prepare('INSERT INTO bob_operations_v1(id,stage,observed,received,event) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
       .bind(e.id,e.stage,e.at,now,payload)];
     // Derive repair evidence from the stored original, including on a retry.
-    if (e.stage === 'health') batch.push(db.prepare(`
-      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=?),
+    if (e.stage === 'health' && env.HEALTH_CODE_STORAGE !== 'compact') batch.push(db.prepare(`
+      WITH original AS (SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND stage='health' AND NOT EXISTS (SELECT 1 FROM bob_health_samples_v2 WHERE event_id=bob_operations_v1.id)),
       flags AS (
         SELECT j.value AS code, (json_extract(event,'$.payload.evidenceVersion')=2) AS good,0 AS bad FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
         UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text')
       INSERT OR IGNORE INTO bob_operation_codes_v1(code,observed,event_id,good,bad)
       SELECT code,original.observed,original.id,coalesce(max(good),0),max(bad) FROM flags,original GROUP BY code`).bind(e.id));
+
+    if (e.stage === 'health' && env.HEALTH_CODE_STORAGE === 'compact') {
+      // Canonical flags are shared across events. All clocks and IDs remain independent.
+      batch.push(db.prepare(`
+        WITH original AS (
+          SELECT id,observed,event FROM bob_operations_v1 WHERE id=? AND stage='health'
+          AND NOT EXISTS (SELECT 1 FROM bob_operation_codes_v1 WHERE event_id=bob_operations_v1.id)
+        ), bits AS (
+          SELECT j.value code,coalesce(json_extract(event,'$.payload.evidenceVersion')=2,0) good,0 bad
+          FROM original,json_each(event,'$.payload.goodCodes') j WHERE j.type='text'
+          UNION ALL SELECT j.value,0,1 FROM original,json_each(event,'$.payload.badCodes') j WHERE j.type='text'
+        ), grouped AS (SELECT code,max(good) good,max(bad) bad FROM bits GROUP BY code ORDER BY code)
+        INSERT OR IGNORE INTO bob_health_samples_v2(flags,observed,event_id)
+        SELECT (SELECT json_group_array(json_array(code,good,bad)) FROM grouped),observed,id
+        FROM original WHERE EXISTS (SELECT 1 FROM grouped)`).bind(e.id));
+      batch.push(db.prepare(`
+        INSERT OR IGNORE INTO bob_health_flags_v2(code,flags,good,bad)
+        SELECT j.value->>0,s.flags,j.value->>1,j.value->>2
+        FROM bob_health_samples_v2 s,json_each(s.flags) j WHERE s.event_id=?`).bind(e.id));
+    }
     await db.batch(batch);
     if (env.OPS_ARCHIVE && parseInt(e.id.slice(0,2),16) % 64 === 0)
       ctx.waitUntil(archiveOperations(db,env.OPS_ARCHIVE,now));
@@ -178,7 +218,14 @@ async function operations(request, db, env, ctx) {
   const statements = ['health','transport','push-delivery'].map(stage=>db.prepare(
     'SELECT event,received FROM bob_operations_v1 WHERE stage=? AND received>=? ORDER BY received DESC LIMIT 20').bind(stage,now-604800));
   for (const r of body.repairs) statements.push(db.prepare(
-    'SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(observed) first,max(observed) last FROM bob_operation_codes_v1 WHERE code=? AND observed>?').bind(r.code,r.after));
+    `SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(first) first,max(last) last FROM (
+        SELECT sum(good) good,sum(bad) bad,min(observed) first,max(observed) last
+        FROM bob_operation_codes_v1 WHERE code=? AND observed>?
+        UNION ALL
+        SELECT sum(f.good) good,sum(f.bad) bad,min(s.observed) first,max(s.observed) last
+        FROM bob_health_flags_v2 f CROSS JOIN bob_health_samples_v2 s
+        WHERE f.code=? AND s.flags=f.flags AND s.observed>?
+    )`).bind(r.code,r.after,r.code,r.after));
   const [health,transport,deliveries,...totals] = await db.batch(statements);
   const events = [...health.results,...transport.results,...deliveries.results].map(row=>{
     const {at,...event}=JSON.parse(row.event);
@@ -374,7 +421,7 @@ function historySubset(name, p, f) {
   return result;
 }
 
-async function statusViews(request, db) {
+async function statusViews(request, db, env) {
   if (request.method !== 'POST') return reply(405);
   const size = Number(request.headers.get('Content-Length'));
   if (!(size>0 && size<=1950000)) return reply(413);
@@ -383,6 +430,10 @@ async function statusViews(request, db) {
     const {name,key,at,report} = value;
     if (!statusNames.has(name) || !validKey(key) || !Number.isFinite(at) ||
         at<Date.now()/1000-120 || at>Date.now()/1000+5 || !report || typeof report!=='object' || Array.isArray(report)) return reply(400);
+    if (env.TURSO_DATABASE_URL) {
+      await writeExternalStatus(env,name,key,at,JSON.stringify(report));
+      return Response.json(true,{headers});
+    }
     await db.batch([db.prepare('INSERT INTO bob_status_views_v1 VALUES(?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>bob_status_views_v1.at').bind(name,key,at,JSON.stringify(report)),
       db.prepare("DELETE FROM bob_status_views_v1 WHERE name=? AND key!='default' AND key NOT IN (SELECT key FROM bob_status_views_v1 WHERE name=? AND key!='default' ORDER BY at DESC LIMIT 32)").bind(name,name)]);
     return Response.json(true,{headers});
@@ -392,10 +443,13 @@ async function statusViews(request, db) {
   const output = {}; let bytes=0;
   for (const v of value.views) {
     if (!statusNames.has(v.name) || !validKey(v.key) || !Number.isFinite(v.since)) return reply(400);
-    let row = await db.prepare('SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key=? AND at>=?').bind(v.name,v.key,v.since).first();
+    let row = env.TURSO_DATABASE_URL
+      ? await readExternalStatus(env,v.name,v.key,v.since)
+      : await db.prepare('SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key=? AND at>=?').bind(v.name,v.key,v.since).first();
     let report = row && JSON.parse(row.payload);
     if (!row && v.filter && ['push-delivery-history','signal-history'].includes(v.name)) {
-      row = await db.prepare("SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key='default' AND at>=?").bind(v.name,v.since).first();
+      row = env.TURSO_DATABASE_URL ? await readExternalStatus(env,v.name,'default',v.since)
+        : await db.prepare("SELECT at,payload FROM bob_status_views_v1 WHERE name=? AND key='default' AND at>=?").bind(v.name,v.since).first();
       if (row) report = historySubset(v.name,JSON.parse(row.payload),v.filter);
     }
     if (report && bytes+row.payload.length*3<5800000) {
@@ -404,3 +458,4 @@ async function statusViews(request, db) {
   }
   return Response.json(output,{headers});
 }
+
