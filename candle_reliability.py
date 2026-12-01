@@ -530,7 +530,7 @@ def cycle(server, now=None, paused=False):
         raise
     layout = result.get('sourceLayout')
     accepted = result.get('acceptedObservations')
-    if layout in ('per-source', 'legacy') and type(accepted) is int:
+    if layout in ('per-source', 'legacy', 'cloudflare-d1') and type(accepted) is int:
         print(f'BOB_SOURCE_ROWS committed layout={layout} observations={accepted}', flush=True)
     _BATCH_SUPPORTED = result.get('acceptsObservationPair') is True
     _PENDING_STATS = None
