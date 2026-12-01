@@ -54,7 +54,7 @@ def main():
 
     opener = request.build_opener(NoRedirect())
     def dispatch(path, extra=None):
-        headers = dict(extra or {})
+        headers = {"User-Agent": "Bob-Samsung-Research/1.0", **(extra or {})}
         if token:
             headers["Authorization"] = "Bearer " + token
         else:
