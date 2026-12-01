@@ -80,6 +80,8 @@ def _metrics_pairs(payload, name):
     if not isinstance(payload, dict) or not isinstance(payload.get("metrics"), dict):
         return []
     metric = payload["metrics"].get(name)
+    if isinstance(metric, dict) and "data" in metric:
+        metric = metric["data"]
     return _chart_pairs(metric)
 
 
