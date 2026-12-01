@@ -5,6 +5,9 @@ days. Descriptive counts only; neither causality nor actual net profit is
 established by a change in historical direction accuracy.
 """
 from datetime import datetime, timedelta, timezone
+import hashlib
+import os
+import time
 from storage_decision_learning import project as daily_project, _window, RULE, HORIZONS, LABELS, MAX_HOURS
 
 DAY = 86400
@@ -95,6 +98,20 @@ def report(conn, now=None):
         if result.get('endSlotExclusive') == end_slot and project(result).get('status') == 'observed':
             return result
         return {'status': 'not-observed'}
+    # Closed slots are immutable in the daily capture loop. A new UTC day
+    # gets a new key. Only the first reader needs the 14 seed projections.
+    external = bool(os.getenv('BOB_SOURCE_D1_TOKEN'))
+    key = hashlib.sha256(f'weekly-decisions-v1/{end_slot}'.encode()).hexdigest()
+    if external:
+        from status_views import rpc
+        try:
+            packet = rpc({'op':'read','views':[{'name':'storage-health','key':key,'since':end_slot}]})
+            cached = packet.get('storage-health', {}).get('report', {})
+            if (cached.get('endSlotExclusive') == end_slot and cached.get('calculationProvider') == 'cloudflare'
+                    and project(cached)['status'] == 'observed'):
+                return dict(cached, resultReadFrom='turso')
+        except (KeyError, TypeError, ValueError, OSError):
+            pass
     try:
         with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL statement_timeout='500ms'")
@@ -103,7 +120,18 @@ def report(conn, now=None):
                 FROM bob_knowledge_snapshots
                 WHERE area='decisions' AND slot >= %s AND slot < %s
                 ORDER BY slot LIMIT 15""", (end_slot-14*DAY, end_slot)).fetchall()
-            return summarize(rows, end_slot)
+        baseline = summarize(rows, end_slot)
+        if external and baseline['status'] == 'observed':
+            try:
+                clean = [(slot,daily_project(item)) for slot,item in rows]
+                result = rpc({'op':'weekly-compute','end':end_slot,'rows':clean})
+                if result == baseline:
+                    result['calculationProvider'] = 'cloudflare'
+                    rpc({'op':'save','name':'storage-health','key':key,'at':time.time(),'report':result})
+                    return result
+            except (KeyError, TypeError, ValueError, OSError):
+                pass
+        return baseline
     except Exception:
         return {"status": "not-observed"}
 
@@ -162,6 +190,10 @@ def project(value):
         if not any(w["observedWeekdays"] for w in out.values()):
             return missing
         # Even two fully observed windows are descriptive, not causal.
+        if value.get('calculationProvider') == 'cloudflare':
+            out['calculationProvider'] = 'cloudflare'
+            if value.get('resultReadFrom') == 'turso':
+                out['resultReadFrom'] = 'turso'
         return dict(out, status="observed", scope=SCOPE, ruleVersion=RULE,
                     independentReplayVerified=False, improvementVerified=False,
                     netProfitVerified=False, deletionAuthorized=False)
