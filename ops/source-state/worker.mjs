@@ -55,6 +55,7 @@ export default {
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
+    if (path === '/v1/candle-history/biquote/1m') return historicalMinute(request, env);
     const archive = /^\/v1\/candle-archive\/(pages|snapshots)\/([a-f0-9]{64})$/.exec(path);
     if (archive) return immutableCandleArchive(request, env.CANDLE_ARCHIVE, archive[1], archive[2]);
     const db = env.DB.withSession('first-primary');
@@ -981,4 +982,46 @@ export async function immutableCandleArchive(request, bucket, kind, digest) {
   if (body.byteLength !== length || hex !== digest) return new Response(null,{status:400,headers});
   await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},sha256:sum});
   return new Response(null,{status:204,headers});
+}
+
+async function historicalMinute(request, env) {
+  if (request.method !== 'GET') return new Response(null,{status:405,headers});
+  const params=new URL(request.url).searchParams;
+  const manifestId=params.get('manifest'), clock=Number(params.get('openTime')), asOf=params.get('asOf');
+  if (!/^[0-9a-f]{64}$/.test(manifestId || '') || !Number.isSafeInteger(clock) || clock<=0 ||
+      clock%60000 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
+      !Number.isFinite(Date.parse(asOf)) || Date.parse(asOf)>Date.now() || clock+60000>Date.parse(asOf))
+    return new Response(null,{status:400,headers});
+  const prefix='gold-candle-history/v1/';
+  const saved=await env.CANDLE_ARCHIVE.get(prefix+'snapshots/'+manifestId+'.json');
+  if (!saved) return new Response(null,{status:404,headers});
+  const raw=await saved.text();
+  if (await candleHash(raw)!==manifestId) return new Response(null,{status:503,headers});
+  const manifest=JSON.parse(raw), key='biquote/1m';
+  if (manifest.version!==1 || manifest.key!==key || !Array.isArray(manifest.pages))
+    return new Response(null,{status:400,headers});
+  const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=clock);
+  if (pages.length > 16) return new Response(null,{status:503,headers});
+  const revisions=[];
+  for (const p of pages) {
+    if (!/^[a-f0-9]{64}$/.test(p.compressedSha256) ||
+        p.key!==prefix+p.compressedSha256+'.json.gz' || p.uncompressedBytes>1500000)
+      return new Response(null,{status:503,headers});
+    const obj=await env.CANDLE_ARCHIVE.get(p.key);
+    if (!obj || obj.size!==p.compressedBytes) return new Response(null,{status:503,headers});
+    let total=0;
+    const bounded=new TransformStream({transform(chunk,controller) {
+      total+=chunk.byteLength;
+      if(total>p.uncompressedBytes) throw Error('Oversized archive page');
+      controller.enqueue(chunk);
+    }});
+    const text=await new Response(obj.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text();
+    if (text.length!==p.uncompressedBytes || await candleHash(text)!==p.sourceReceipt.sha256)
+      return new Response(null,{status:503,headers});
+    for(const row of JSON.parse(text)) {
+      if(row.source_key===key && row.open_time===clock && row.recorded_at<=asOf) revisions.push(row);
+    }
+  }
+  return Response.json({key,openTime:clock,asOf,manifest:manifestId,
+    status:revisions.length===0?'absent':revisions.length===1?'unique':'ambiguous',revisions},{headers});
 }
