@@ -1,5 +1,7 @@
 """Transfer one committed BiQuote checkpoint from the archive worker to D1."""
 import argparse
+import hashlib
+import hmac
 import json
 import os
 from urllib.error import HTTPError
@@ -29,6 +31,21 @@ def exchange(key, token, method, packet=None):
         if exc.code == 404 and method == 'HEAD':
             return None
         raise
+
+
+def verified_rows(key, snapshot):
+    """Return closed source rows after verifying the committed D1 window."""
+    head, rows = snapshot['head'], snapshot['rows']
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= 2000 or
+            head['row_count'] != len(rows) or type(head['revision']) is not int or head['revision'] < 1):
+        raise ValueError('Invalid external candle window')
+    digest = hashlib.sha256(('[' + ','.join(rows) + ']').encode('utf-8')).hexdigest()
+    if not hmac.compare_digest(digest, head['digest']):
+        raise ValueError('External candle checksum mismatch')
+    parsed = [json.loads(row) for row in rows]
+    if parsed[-1]['openTime'] != head['latest']:
+        raise ValueError('External candle clock mismatch')
+    return validated(key, parsed)
 
 
 def publish(key, token, rows, head):
