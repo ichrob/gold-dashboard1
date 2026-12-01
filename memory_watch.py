@@ -74,6 +74,17 @@ def _mib(value):
     return round(value / _MIB, 1) if value is not None else None
 
 
+def background_report_pressure():
+    """Reserve 20 percent for live work before starting an optional dossier."""
+    for current_file, limit_file in (("memory.current", "memory.max"),
+                                     ("memory/memory.usage_in_bytes", "memory/memory.limit_in_bytes")):
+        current = _number(f"{_CGROUP}/{current_file}")
+        limit = _number(f"{_CGROUP}/{limit_file}")
+        if current is not None and limit is not None and 0 < limit <= (1 << 55):
+            return current * 5 >= limit * 4
+    return False
+
+
 def snapshot():
     """Best-effort cgroup usage and direct-child attribution (not additive PSS)."""
     pid = os.getpid()

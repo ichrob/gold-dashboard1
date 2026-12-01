@@ -27,7 +27,7 @@ class DegiroNightTests(unittest.TestCase):
         self.assertTrue(b.degiro_entry_allowed(self.at(12,21,59)))
         self.assertFalse(b.degiro_entry_allowed(self.at(12,22)))
         self.assertEqual(b.degiro_poll_seconds(self.at(12,22)),300)
-        self.assertEqual(b.degiro_poll_seconds(self.at(12,22),True),30)
+        self.assertEqual(b.degiro_poll_seconds(self.at(12,22),True),300)
         self.assertEqual(b.degiro_session(self.at(9,23)), 'weekend')
         self.assertEqual(b.degiro_session(self.at(26,7,30)), 'preparation')
 

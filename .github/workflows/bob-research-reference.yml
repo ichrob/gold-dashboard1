@@ -1,0 +1,40 @@
+name: Bob private research reference check
+on:
+  workflow_dispatch:
+    inputs:
+      day:
+        description: Stored reference day (YYYY-MM-DD)
+        required: true
+        default: '2026-11-27'
+  push:
+    branches: [main]
+    paths: ['gold_research*.py', 'gold_*research.py']
+permissions:
+  contents: read
+concurrency:
+  group: bob-research-reference
+  cancel-in-progress: false
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.BOB_REFERENCE_REPLAY_ENABLED == '1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'psycopg[binary]==3.2.10'
+      - name: Compare the stored report without publishing research data
+        env:
+          BOB_RESEARCH_DATABASE_URL: ${{ secrets.BOB_RESEARCH_READONLY_DATABASE_URL }}
+          PGSSLROOTCERT_PEM: ${{ secrets.BOB_RESEARCH_CA_PEM }}
+          REFERENCE_DAY: ${{ inputs.day || '2026-11-27' }}
+        run: |
+          if [ -n "$PGSSLROOTCERT_PEM" ]; then
+            export PGSSLROOTCERT="$RUNNER_TEMP/research-ca.pem"
+            printf '%s\n' "$PGSSLROOTCERT_PEM" > "$PGSSLROOTCERT"
+          fi
+          python gold_research_reference.py --replay "$REFERENCE_DAY"

@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import source_availability
+import source_reliability_store
 from urllib.request import Request, build_opener
 from bob_auth import NoRedirect
 
@@ -22,6 +23,9 @@ _SAVED = {}
 _EVIDENCE_SCAN = {}
 _STORAGE = {'state':'starting','lastSavedAt':None,'restoredSeries':0}
 _STARTED = time.time()
+_BATCH_SUPPORTED = False
+_PENDING_STATS = None
+_LAST_STATS_ACK = None
 
 
 def _safe_failure(stage, key, row_count, began, exc, batch=None):
@@ -141,6 +145,7 @@ def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_source_reliability (
         id INTEGER PRIMARY KEY CHECK (id=1), owner_started DOUBLE PRECISION NOT NULL DEFAULT 0, payload JSONB NOT NULL,
         saved_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
+    source_reliability_store.init(conn)
 
 
 def _read_ema_prefix(conn, key, rows, *, research=False):
@@ -181,6 +186,36 @@ def _read_ema_prefix(conn, key, rows, *, research=False):
     return original + rows
 
 
+def statistics_input(payload):
+    data=payload.get('statistics')
+    if not isinstance(data,dict) or len(json.dumps(data))>300000:raise ValueError('Invalid statistics')
+    owner=payload.get('ownerStartedAt')
+    if type(owner) not in (int,float) or not math.isfinite(owner) or not 0<owner<=time.time()+5:
+        raise ValueError('Invalid monitor identity')
+    return owner, data
+
+
+def apply_statistics(saved, payload, data):
+    changes = {}
+    accepted = 0
+    allowed=KEYS|{'analysis/'+tf for tf in FRAMES}|{'spot/Gold-API'}
+    prior = payload.get('previousObservation')
+    observations = [data] if prior is None else [prior, data]
+    for observation in observations:
+        if not isinstance(observation, dict) or len(observation) > len(allowed):
+            raise ValueError('Invalid observation batch')
+        for key,row in observation.items():
+            if key not in allowed or not isinstance(row,dict):raise ValueError('Invalid monitor key')
+            state=row.get('state');at=row.get('checkedAt')
+            if state not in ('current','stale','unavailable','incomplete','paused','unknown') or type(at) not in (int,float) or not math.isfinite(at) or not 0<=time.time()-at<=180:
+                raise ValueError('Invalid observation')
+            if at>saved.get(key,{}).get('checkedAt',0):
+                saved[key]=transition(saved.get(key),state,at,row.get('sourceAt'))
+                changes[key] = saved[key]
+                accepted += 1
+    return changes, accepted
+
+
 def handle(conn,action,payload):
     if action=='read':
         key=payload.get('key')
@@ -191,8 +226,7 @@ def handle(conn,action,payload):
             return recover_original_hours(conn, key, payload.get('missingClocks'),
                                           now_ms=int(time.time()*1000))
         if key=='statistics':
-            row=conn.execute('SELECT payload FROM bob_source_reliability WHERE id=1').fetchone()
-            return {'statistics':row[0] if row else {}}
+            return {'statistics':source_reliability_store.read(conn)}
         if key not in KEYS:raise ValueError('Invalid checkpoint key')
         row=conn.execute('SELECT payload FROM bob_candle_checkpoints WHERE key=%s',(key,)).fetchone()
         research = payload.get('purpose') == 'hourly-research'
@@ -202,25 +236,28 @@ def handle(conn,action,payload):
     if action!='write':raise ValueError('Invalid checkpoint action')
     key=payload.get('key')
     if key=='statistics':
-        data=payload.get('statistics')
-        if not isinstance(data,dict) or len(json.dumps(data))>300000:raise ValueError('Invalid statistics')
-        owner=payload.get('ownerStartedAt')
-        if type(owner) not in (int,float) or not math.isfinite(owner) or not 0<owner<=time.time()+5:
-            raise ValueError('Invalid monitor identity')
+        owner,data=statistics_input(payload)
         conn.execute("INSERT INTO bob_source_reliability(id,payload) VALUES(1,'{}'::jsonb) ON CONFLICT DO NOTHING")
-        saved,old_owner=conn.execute('SELECT payload,owner_started FROM bob_source_reliability WHERE id=1 FOR UPDATE').fetchone()
+        old_owner, split = conn.execute('SELECT owner_started,split FROM bob_source_reliability WHERE id=1 FOR UPDATE').fetchone()
+        saved = source_reliability_store.read(conn)
+        original = saved.copy()
         if owner<old_owner:return {'ok':True,'statistics':saved}
-        allowed=KEYS|{'analysis/'+tf for tf in FRAMES}|{'spot/Gold-API'}
-        for key,row in data.items():
-            if key not in allowed or not isinstance(row,dict):raise ValueError('Invalid monitor key')
-            state=row.get('state');at=row.get('checkedAt')
-            if state not in ('current','stale','unavailable','incomplete','paused','unknown') or type(at) not in (int,float) or not math.isfinite(at) or not 0<=time.time()-at<=180:
-                raise ValueError('Invalid observation')
-            if at>=saved.get(key,{}).get('checkedAt',0):
-                saved[key]=transition(saved.get(key),state,at,row.get('sourceAt'))
-        conn.execute('UPDATE bob_source_reliability SET payload=%s::jsonb,owner_started=%s,saved_at=now() WHERE id=1',
-                     (json.dumps(saved,allow_nan=False),owner))
-        return {'ok':True,'statistics':saved}
+        changes,accepted=apply_statistics(saved, payload, data)
+        # Enable only after the pool of pre-migration writers has drained.
+        # The stored flag makes the selected format persistent across restarts.
+        if not split and os.environ.get('BOB_SOURCE_ROWS_ENABLE') == '1':
+            source_reliability_store.write_changes(conn, {}, saved)
+            conn.execute('UPDATE bob_source_reliability SET split=true,owner_started=%s,saved_at=now() WHERE id=1', (owner,))
+            split = True
+        elif split:
+            source_reliability_store.write_changes(conn, original, changes)
+            if owner != old_owner:
+                conn.execute('UPDATE bob_source_reliability SET owner_started=%s WHERE id=1', (owner,))
+        elif changes or owner != old_owner:
+            conn.execute('UPDATE bob_source_reliability SET payload=%s::jsonb,owner_started=%s,saved_at=now() WHERE id=1',
+                         (json.dumps(saved,allow_nan=False),owner))
+        return {'ok':True,'statistics':saved,'acceptsObservationPair':True,
+                'sourceLayout':'per-source' if split else 'legacy', 'acceptedObservations':accepted}
     else:
         rows=validated(key,payload.get('rows'))
         if not rows:raise ValueError('Empty checkpoint')
@@ -468,15 +505,36 @@ def cycle(server, now=None, paused=False):
                 failed = exc
             continue
         _SAVED[key]=digest
-    with _LOCK:stats=copy.deepcopy(_STATS)
+    global _BATCH_SUPPORTED, _PENDING_STATS, _LAST_STATS_ACK
+    with _LOCK:
+        stats = {key: {field: row.get(field) for field in ('state', 'checkedAt', 'sourceAt')}
+                 for key, row in _STATS.items()}
+    states = {key: row['state'] for key, row in stats.items()}
+    # Only the single checkpoint worker owns this buffer. Flush changes at once.
+    # Keep both original observations so outage durations survive batching.
+    if (_BATCH_SUPPORTED and _PENDING_STATS is None and _LAST_STATS_ACK
+            and 0 < now - _LAST_STATS_ACK[0] < 45 and states == _LAST_STATS_ACK[1]
+            and failed is None):
+        _PENDING_STATS = (now, stats)
+        return
+    packet = {'key':'statistics', 'statistics':stats, 'ownerStartedAt':_STARTED}
+    if _PENDING_STATS and 0 <= now - _PENDING_STATS[0] < 150:
+        packet['previousObservation'] = _PENDING_STATS[1]
     request_started = time.perf_counter()
     try:
-        result=request('write',{'key':'statistics','statistics':stats,'ownerStartedAt':_STARTED})
+        result = request('write', packet)
         if result.get('ok') is not True:
             raise ValueError('Statistics write not acknowledged')
     except (OSError, ValueError, TypeError) as exc:
         _safe_failure('statistics', 'statistics', len(stats), request_started, exc)
         raise
+    layout = result.get('sourceLayout')
+    accepted = result.get('acceptedObservations')
+    if layout in ('per-source', 'legacy') and type(accepted) is int:
+        print(f'BOB_SOURCE_ROWS committed layout={layout} observations={accepted}', flush=True)
+    _BATCH_SUPPORTED = result.get('acceptsObservationPair') is True
+    _PENDING_STATS = None
+    _LAST_STATS_ACK = (now, states)
     with _LOCK:
         if isinstance(result.get('statistics'),dict):_STATS.update(result['statistics'])
     if failed is not None:
@@ -534,7 +592,7 @@ def hourly_count_snapshot(now=None):
 
 def snapshot():
     with _LOCK:
-        if _STORAGE.get('lastSavedAt') and time.time()-_STORAGE['lastSavedAt']>120:
+        if _STORAGE.get('state') != 'weekend-paused' and _STORAGE.get('lastSavedAt') and time.time()-_STORAGE['lastSavedAt']>120:
             _STORAGE['state']='stale'
         resources=copy.deepcopy(_STATS)
         for row in resources.values():
@@ -624,6 +682,12 @@ def _loop():
     restored=False
     while True:
         try:
+            weekend_left = background_push.gold_weekend_seconds_remaining()
+            if weekend_left > 0:
+                with _LOCK:
+                    _STORAGE['state'] = 'weekend-paused'
+                time.sleep(weekend_left)
+                continue
             if not restored:
                 restore(server)
                 restored=True

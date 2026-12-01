@@ -149,6 +149,12 @@ def read_research_diagnostics_for_mcp():
     return report
 
 
+def read_storage_diagnostics_for_mcp():
+    return bob_diagnostics.collect({
+        'storage': lambda: read_private_report_for_mcp('/storage-health'),
+    })
+
+
 def read_trade_diagnostics_for_mcp():
     """Small, dedicated read-only position report; no simulation/history scan."""
     def holdings():
@@ -164,7 +170,47 @@ def read_trade_diagnostics_for_mcp():
     })
 
 
-def read_diagnostics_for_mcp():
+# Include indirect inputs (worker analysis fallback, push receipt timing, gap
+# evidence and stored comparisons) used by the public focus projections.
+_DIAGNOSTIC_READ_INPUTS = {
+    # The mobile self-review uses stored research from the simulation response.
+    'mobile': ('androidTelemetry', 'androidReader', 'runtime', 'degiroSync',
+               'products', 'simulationAndPush'),
+    'sources': ('market', 'sourceReliability', 'collection', 'background',
+                'analysis', 'simulationAndPush', 'pushDeliveries'),
+    'products': ('products', 'degiroSync', 'simulationAndPush'),
+    'simulation': ('simulationAndPush', 'comparisonEvidence', 'riskPaper',
+                   'background', 'collection'),
+}
+
+
+_OVERVIEW_REPORTS = {
+    'products':'product-audit','storage':'storage-health','androidTelemetry':'android-diagnostic-status',
+    'androidReader':'android-read-status','simulationAndPush':'simulation-status','riskPaper':'risk-paper',
+    'comparisonEvidence':'comparison-status','pushDeliveries':'push-delivery-history',
+}
+
+
+def read_overview_bundle(names):
+    if not names or not PUSH_SERVICE_TOKEN or not PUSH_SERVICE_URL:
+        return {}
+    base = PUSH_SERVICE_URL.rstrip('/')
+    if not base.startswith(('https://','http://')):
+        base = 'https://' + base
+    # Only caller-independent, allowlisted operations enter this private request.
+    selected = [value for value in _OVERVIEW_REPORTS.values() if value in names]
+    req = Request(base+'/status-overview?'+','.join(selected),
+                  headers={'X-Bob-Push-Token':PUSH_SERVICE_TOKEN,'Accept':'application/json'})
+    try:
+        with urlopen(req,timeout=8) as response:
+            raw = response.read(6000001)
+        result = json.loads(raw) if len(raw)<=6000000 else {}
+        return result if isinstance(result,dict) else {}
+    except (OSError,ValueError):
+        return {}
+
+
+def read_diagnostics_for_mcp(focus=None):
     # Cached observations only: do not call service_health (it observes/repairs),
     # live_bundle (fetches prices), demos, simulations or notification senders.
     def collection():
@@ -180,7 +226,7 @@ def read_diagnostics_for_mcp():
                 'repairFlowSummary':__import__('repair_flow').summary(value),
                 'items':[__import__('repair_flow').diagnostic_item(item)
                          for item in value.get('problems', [])[:100]]}
-    report = bob_diagnostics.collect({
+    readers = {
         'market':lambda:bob_diagnostics.market_snapshot(_live_cache, _live_cache_at),
         'analysis':bob_diagnostics.analysis_snapshot,
         'degiroSync':lambda:bob_diagnostics.broker_sync_snapshot(degiro_sync.status()),
@@ -215,12 +261,29 @@ def read_diagnostics_for_mcp():
         'pushDeliveries':lambda:read_private_report_for_mcp('/push-delivery-history'),
         'research':research,
         'problems':problems,
-    })
+    }
+    if focus is not None:
+        readers = {name: readers[name] for name in _DIAGNOSTIC_READ_INPUTS[focus]}
+    requested = {area:name for area,name in _OVERVIEW_REPORTS.items() if area in readers}
+    bundle = read_overview_bundle(requested.values())
+    for area,name in requested.items():
+        if isinstance(bundle.get(name),dict):
+            value = bundle[name]
+            if area=='products':
+                projected = bob_diagnostics.product_snapshot(value)
+                value = dict(projected,statusSource=value['statusSource'])
+            elif area=='riskPaper':
+                projected = bob_diagnostics.risk_paper_snapshot(value)
+                value = dict(projected,statusSource=value['statusSource'])
+            readers[area] = lambda value=value: value
+    report = bob_diagnostics.collect(readers)
     sim_status = report['areas'].get('simulationAndPush') or {}
     if isinstance(sim_status.get('modelPlanAudit'), dict):
         report['areas']['modelPlanAudit'] = sim_status['modelPlanAudit']
     if isinstance(sim_status.get('modelPaperTrials'), dict):
         report['areas']['modelPaperTrials'] = sim_status['modelPaperTrials']
+    if focus in ('sources', 'products'):
+        return report
     comparison = report['areas'].get('comparisonEvidence') or {}
     if isinstance(comparison.get('comparisonHealth'), dict):
         report['areas']['comparisonHealth'] = comparison['comparisonHealth']
@@ -228,12 +291,22 @@ def read_diagnostics_for_mcp():
         report['areas']['entryBlockEvidence'] = comparison['entryBlockEvidence']
     report['areas']['newFeatures'] = bob_diagnostics.new_feature_snapshot(
         report['areas'], mobile_asset_loaded=bool(BOB_UNIFIED_WORKSPACE_JS))
+    if focus == 'mobile':
+        return report
     report['areas']['simulationEvidence'] = bob_diagnostics.simulation_evidence_snapshot(
         report['areas'].get('simulationAndPush'), comparison)
+    if focus == 'simulation':
+        return report
     report['areas']['diagnosticTriage'] = bob_diagnostics.triage_snapshot(report['areas'])
     report['areas']['operationsSummary'] = __import__('bob_operations').snapshot(report)
     report['summary'] = bob_diagnostics.summary(report['areas'])
     return report
+
+# Stable callbacks identify identical authorized, in-flight reads.
+_FOCUSED_DIAGNOSTIC_READERS = {
+    name: (lambda focus=name: read_diagnostics_for_mcp(focus))
+    for name in _DIAGNOSTIC_READ_INPUTS
+}
 
 FIB_MONITOR_HEALTH = {"configured": bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN), "status": "starting", "lastCheckedAt": None, "lastSuccessAt": None}
 
@@ -2196,6 +2269,31 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"Authentication required.")
             return
 
+        if path == '/api/research/coverage-daily':
+            from urllib.request import build_opener
+            from bob_auth import NoRedirect
+            token = os.environ.get("BOB_DAILY_COVERAGE_TOKEN")
+            try:
+                if not token:
+                    raise ValueError("missing configuration")
+                req = Request("https://bob-research-coverage.robsimon.workers.dev/daily",
+                              headers={"Authorization": "Bearer " + token,
+                                       "User-Agent": "Bob-Research-Coverage/1.0"})
+                with build_opener(NoRedirect()).open(req, timeout=3) as response:
+                    payload = response.read(16385)
+                if len(payload) > 16384 or not isinstance(json.loads(payload)["days"], list):
+                    raise ValueError("invalid coverage")
+                status = 200
+            except Exception:
+                payload = b'{"days":[],"available":false}'
+                status = 503
+            self.send_response(status)
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
         if path == '/api/trade-reference':
             try:
                 import trade_reference
@@ -2381,13 +2479,14 @@ class Handler(BaseHTTPRequestHandler):
             # The legacy machine credential remains product-read-only.
             # Only explicit OAuth consent enables the separate push-test scope.
             # Legacy user-password access remains subject to the daily factor.
+            scopes = bob_oauth.bearer_scopes(self.headers, USER)
             products_allowed = (bob_mcp.service_authenticated(self.headers)
-                or bob_oauth.bearer_authenticated(self.headers, USER)
+                or bob_oauth.SCOPE in scopes
                 or (self.headers.get("Authorization", "").startswith("Basic ") and self.authenticated()))
-            diagnostics_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.DIAGNOSTICS_SCOPE)
-            push_test_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.PUSH_TEST_SCOPE)
-            phone_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.PHONE_SCOPE)
-            termux_allowed = bob_oauth.bearer_authenticated(self.headers, USER, bob_oauth.TERMUX_SCOPE)
+            diagnostics_allowed = bob_oauth.DIAGNOSTICS_SCOPE in scopes
+            push_test_allowed = bob_oauth.PUSH_TEST_SCOPE in scopes
+            phone_allowed = bob_oauth.PHONE_SCOPE in scopes
+            termux_allowed = bob_oauth.TERMUX_SCOPE in scopes
             if not products_allowed and not diagnostics_allowed and not push_test_allowed and not phone_allowed and not termux_allowed:
                 # A dedicated, non-secret client hint opts into requesting BOTH
                 # read scopes during a new OAuth login. Authentication and PKCE
@@ -2414,9 +2513,11 @@ class Handler(BaseHTTPRequestHandler):
                     remote_push=True, push_reader=remote_push_rpc if diagnostics_allowed else None,
                     push_sender=remote_push_rpc if push_test_allowed else None,
                     research_reader=read_research_diagnostics_for_mcp if diagnostics_allowed else None,
+                    focused_readers=_FOCUSED_DIAGNOSTIC_READERS if diagnostics_allowed else None,
+                    storage_reader=read_storage_diagnostics_for_mcp if diagnostics_allowed else None,
                     trade_reader=read_trade_diagnostics_for_mcp if diagnostics_allowed else None,
-                    signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args)) if diagnostics_allowed else None,
-                    push_history_reader=(lambda args:read_private_report_for_mcp("/push-delivery-history", args)) if diagnostics_allowed else None)
+                    signal_history_reader=(lambda args:read_private_report_for_mcp("/signal-history", args if payload["params"].get("arguments") else None)) if diagnostics_allowed else None,
+                    push_history_reader=(lambda args:read_private_report_for_mcp("/push-delivery-history", args if payload["params"].get("arguments") else None)) if diagnostics_allowed else None)
             except (ValueError, UnicodeError):
                 status, output = 400, bob_mcp.error(None, -32700, "Invalid JSON request")
             except (HTTPError, URLError, OSError, TimeoutError, RuntimeError):
@@ -2911,7 +3012,7 @@ def fibonacci_monitor_loop():
                     background_ok = False
                     diagnostic_history.emit('transport', source_trace, {'outcome':'background-failed','errorType':type(exc).__name__})
                     print("BOB_BACKGROUND error="+type(exc).__name__,flush=True)
-                if active:
+                if active and background_push.trade_monitor_open():
                     payload = {"barsByTf":{tf:bars.get(tf, [])[-12:] for tf in ("5m","15m","1h")}}
                     request = Request(base+"/monitor", data=json.dumps(payload).encode(), method="POST", headers={"Content-Type":"application/json","X-Bob-Push-Token":PUSH_SERVICE_TOKEN})
                     with urlopen(request, timeout=20) as response:
@@ -2941,7 +3042,17 @@ def _agentmail_recovery_loop():
     """Read-only fallback for missed webhook events and original-DEGIRO receipts."""
     import agentmail_receipt_recovery
     next_archive_check = 0.0
+    progress = agentmail_receipt_recovery.RecoveryProgress()
+    failures = 0
+    try:
+        agentmail_receipt_recovery.load_progress(progress, PUSH_SERVICE_URL, PUSH_SERVICE_TOKEN)
+    except Exception:
+        # If the durable receipt report is unavailable, normal recovery remains
+        # available and only successful acknowledgements populate progress.
+        print("BOB_EMAIL_RECOVERY_PROGRESS status=unavailable", flush=True)
     while True:
+        interval = agentmail_receipt_recovery.poll_seconds()
+        delay = interval
         phase="agentmail-read"
         archive_due = time.monotonic() >= next_archive_check
         try:
@@ -2951,12 +3062,15 @@ def _agentmail_recovery_loop():
                 lookback_days=45 if archive_due else 7)
             phase="private-import"
             count = agentmail_receipt_recovery.submit(
-                records, PUSH_SERVICE_URL, PUSH_SERVICE_TOKEN)
+                records, PUSH_SERVICE_URL, PUSH_SERVICE_TOKEN, progress=progress)
+            failures = 0
             if archive_due:
                 next_archive_check = time.monotonic() + 86400
             print("BOB_EMAIL_RECOVERY status=ok checked="+str(len(records))+
                   " transmitted="+str(count),flush=True)
         except Exception as exc:
+            failures += 1
+            delay = agentmail_receipt_recovery.retry_seconds(failures, interval)
             if archive_due:
                 next_archive_check = time.monotonic() + 300
             # Never log URL, mailbox content, API key or bearer credentials.
@@ -2965,7 +3079,7 @@ def _agentmail_recovery_loop():
             print("BOB_EMAIL_RECOVERY status=error phase="+phase+
                   " kind="+type(exc).__name__+
                   " httpStatus="+str(http_status),flush=True)
-        time.sleep(30)
+        time.sleep(delay)
 
 def start_agentmail_recovery():
     global _AGENTMAIL_RECOVERY_THREAD
@@ -2992,6 +3106,14 @@ def _aiven_canary_once():
             status = "internal-error"
     except Exception:
         status = "internal-error"
+    coverage_day = os.environ.get("BOB_AIVEN_COVERAGE_DAY")
+    if coverage_day and status == "connected-read-only":
+        try:
+            from datetime import date
+            coverage = probe(coverage_day=date.fromisoformat(coverage_day))
+            print("BOB_AIVEN_DAY_COVERAGE " + json.dumps(coverage), flush=True)
+        except ValueError:
+            print("BOB_AIVEN_DAY_COVERAGE invalid-date", flush=True)
     # Never log URI, host, certificate, raw database exception, or credential.
     print("BOB_AIVEN_CANARY status=" + status, flush=True)
 
@@ -3027,6 +3149,41 @@ if __name__ == "__main__":
             print("BOB_OPENSEARCH_CANARY status=" + status, flush=True)
         threading.Thread(target=_opensearch_probe_once,
                          name="bob-opensearch-canary", daemon=True).start()
+    if os.environ.get("BOB_OPENSEARCH_SYNTHETIC_PILOT_ENABLED") == "1":
+        def _opensearch_index_pilot_once():
+            try:
+                from bob_aiven_opensearch_start_pilot import run_start_pilot
+                result = run_start_pilot(os.environ)
+                status, cleanup = result.get("status"), result.get("cleanup")
+                if status not in ("disabled", "invalid-configuration", "invalid-pilot-id",
+                                  "activation-expired-or-invalid", "create-not-confirmed",
+                                  "write-not-confirmed", "search-not-confirmed",
+                                  "synthetic-search-confirmed", "internal-error"):
+                    status = "internal-error"
+                if cleanup not in ("not-needed", "not-owned", "creation-uncertain",
+                                   "retained-for-controlled-cleanup", "not-confirmed", "confirmed"):
+                    cleanup = "not-confirmed"
+            except Exception:
+                status, cleanup = "internal-error", "creation-uncertain"
+            print("BOB_OPENSEARCH_INDEX_PILOT status=" + status +
+                  " cleanup=" + cleanup, flush=True)
+        threading.Thread(target=_opensearch_index_pilot_once,
+                         name="bob-opensearch-index-pilot", daemon=True).start()
+    if os.environ.get("BOB_OPENSEARCH_SYNTHETIC_INSPECT_ENABLED") == "1":
+        def _opensearch_inspection_once():
+            try:
+                from bob_aiven_opensearch_start_pilot import run_start_inspection
+                status = run_start_inspection(os.environ)
+                if status not in ("disabled", "invalid-pilot-id", "invalid-configuration",
+                                  "activation-expired-or-invalid", "not-found",
+                                  "ownership-not-confirmed", "contents-not-confirmed",
+                                  "synthetic-contents-confirmed", "inspection-not-confirmed"):
+                    status = "inspection-not-confirmed"
+            except Exception:
+                status = "inspection-not-confirmed"
+            print("BOB_OPENSEARCH_INDEX_INSPECTION status=" + status, flush=True)
+        threading.Thread(target=_opensearch_inspection_once,
+                         name="bob-opensearch-index-inspection", daemon=True).start()
     import weekend_archive
     weekend_archive.start(build_live_bundle,market_cards.snapshot)
     if os.environ.get("BOB_AIVEN_TEST_DATABASE_URL"):

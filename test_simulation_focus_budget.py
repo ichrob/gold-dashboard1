@@ -7,6 +7,56 @@ import bob_diagnostics as diagnostics
 
 
 class FocusedSimulationBudgetTests(unittest.TestCase):
+    def test_risk_loss_brief_preserves_observed_causes_without_raw_history(self):
+        loss = dict(status='descriptive-only', startedAt=1000,
+                    lastClosedAt=2000, closed=4, totalStudyClosures=8,
+                    coverageComplete=False, observedPricesOnly=True,
+                    netEur=-12.5, assumedCostsEur=9.0,
+                    costTurnedGrossGainIntoLoss=2, observedStopRiskExceeded=1,
+                    byExit={'no-progress-observed': {'closed': 3, 'losses': 2,
+                                                     'netEur': -8.0, 'raw': 'private'},
+                            'unrecognized': {'closed': 99}},
+                    byDirection={'LONG': {'closed': 4, 'losses': 3,
+                                          'netEur': -12.5}},
+                    rawHistory=['H' * 30000], automaticPolicyChanges=True)
+        source = {'riskBudgetStudy': {'status': 'collecting', 'arms': [
+            {'arm': 'control3', 'closed': 8, 'lossLearning': loss},
+            {'arm': 'extended5', 'closed': 0, 'lossLearning': {
+                'status': 'awaiting-instrumented-closures', 'closed': 0,
+                'totalStudyClosures': 0}},
+            {'arm': 'researchOnly', 'lossLearning': None}]}}
+        original = copy.deepcopy(source)
+        brief = diagnostics.risk_study_brief(source)
+        control, waiting, missing = [arm['lossLearning'] for arm in brief['arms']]
+        self.assertEqual(control['costTurnedGrossGainIntoLoss'], 2)
+        self.assertEqual(control['lastClosedAt'], 2000)
+        self.assertEqual(control['totalStudyClosures'], 8)
+        self.assertFalse(control['coverageComplete'])
+        self.assertFalse(control['automaticPolicyChanges'])
+        self.assertFalse(control['causalConclusion'])
+        self.assertEqual(control['byExit'], {'no-progress-observed': {
+            'closed': 3, 'losses': 2, 'netEur': -8.0}})
+        self.assertEqual(control['byDirection']['LONG']['netEur'], -12.5)
+        self.assertNotIn('rawHistory', control)
+        self.assertEqual(waiting['status'], 'awaiting-instrumented-closures')
+        self.assertNotIn('assumedCostsEur', waiting)
+        self.assertEqual(missing, {'status': 'unavailable'})
+        self.assertEqual(source, original)
+        self.assertLess(len(json.dumps(brief)), 3000)
+
+    def test_risk_loss_brief_does_not_invent_missing_or_nonfinite_counts(self):
+        source = {'riskBudgetStudy': {'status': 'collecting', 'arms': [
+            {'arm': 'control3', 'lossLearning': {'status': 'descriptive-only',
+                'closed': float('nan'), 'assumedCostsEur': float('inf'),
+                'observedStopRiskExceeded': True, 'coverageComplete': 'false'}},
+            {'arm': 'extended5'}, {'arm': 'extended5'}]}}
+        result = diagnostics.risk_study_brief(source)
+        self.assertEqual(len(result['arms']), 1)
+        loss = result['arms'][0]['lossLearning']
+        for key in ('closed', 'assumedCostsEur', 'observedStopRiskExceeded',
+                    'coverageComplete', 'costTurnedGrossGainIntoLoss'):
+            self.assertNotIn(key, loss)
+
     def test_optional_comparisons_do_not_evict_virtual_accounts(self):
         original = {
             'readOnly': True, 'realOrders': False,

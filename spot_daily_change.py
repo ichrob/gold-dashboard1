@@ -91,7 +91,7 @@ def change(price, at, now=None):
 
 def _run():
     while True:
-        remaining=background_push.gold_weekend_seconds_remaining()
+        remaining=__import__('closed_market_policy').closed_seconds('gold')
         if remaining:
             threading.Event().wait(remaining)
             continue

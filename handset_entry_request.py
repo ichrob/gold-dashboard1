@@ -95,7 +95,8 @@ def receipt(conn, digest, batch, run, now):
     # receipt can later become complete, but old/future captures never confirm it.
     rows = conn.execute('SELECT payload FROM bob_android_read_runs WHERE batch_id=%s',
                         (request['requestId']+':'+str(run.get('revision')),)).fetchone()
-    saved = rows[0] if rows else {}
+    import handset_cloud
+    saved = handset_cloud.resolve([rows])[0][0] if rows else {}
     observations = saved.get('results', [])
     observed = observations[0] if len(observations) == 1 else {}
     at = clock((observed.get('observation') or {}).get('observedAt'))

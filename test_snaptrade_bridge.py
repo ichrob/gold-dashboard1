@@ -189,6 +189,38 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(report['connectionWatch']['pushesSent'],0)
         self.assertEqual(report['connectionWatch']['emailsSent'],0)
 
+    @patch('background_push.trade_monitor_open', lambda: True)
+    def test_weekday_gold_closure_preserves_account_refresh(self):
+        # Exercise exactly one loop iteration, no provider call or real wait.
+        for closed in (3600, 0):
+            with self.subTest(closed=closed), \
+                    patch('background_push.gold_weekend_seconds_remaining', return_value=0), \
+                    patch('closed_market_policy.closed_seconds', return_value=closed), \
+                    patch.object(b, 'refresh') as refresh, \
+                    patch.object(b, 'auto_probe_catalog') as catalog, \
+                    patch.object(b, 'auto_probe_account_symbol') as symbol, \
+                    patch.object(b, '_WAKE') as wake:
+                wake.wait.side_effect = StopIteration
+                with self.assertRaises(StopIteration):
+                    b._loop()
+                refresh.assert_called_once_with()
+                wake.wait.assert_called_once_with(60)
+                if closed:
+                    catalog.assert_not_called()
+                    symbol.assert_not_called()
+                else:
+                    catalog.assert_called_once_with()
+                    symbol.assert_called_once_with()
+
+    @patch('background_push.trade_monitor_open', lambda: True)
+    def test_holdings_quote_loop_remains_independent_of_gold_closure(self):
+        with patch('closed_market_policy.closed_seconds', return_value=3600), \
+                patch.object(b, 'observation_tick') as observe, \
+                patch.object(b.time, 'sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                b._quote_loop()
+            observe.assert_called_once_with()
+
     def test_errors_are_sanitized_and_not_retried_in_a_loop(self):
         opener = Mock(); opener.open.side_effect = HTTPError('https://private?secret=DO_NOT_ECHO', 429, 'DO_NOT_ECHO', {'Retry-After': '3600'}, None)
         with patch.object(b, 'build_opener', return_value=opener):

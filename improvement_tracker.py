@@ -316,9 +316,22 @@ def report(conn,now=None,include_history=True):
     return result
 
 
-def archive_review(conn,now=None):
+BACKGROUND_REVIEW_INTERVAL_MS = 15 * 60 * 1000
+
+
+def archive_review(conn,now=None,*,background=False):
     now=int(time.time()*1000) if now is None else now
     if now<START:return
+    if background:
+        # The enclosing audit-cycle lock serializes background writers across
+        # deployments. This timestamp commits together with the full report.
+        day = clock(now).date().isoformat()
+        saved = conn.execute(
+            'SELECT at FROM bob_improvement_release_dossiers WHERE campaign=%s AND day=%s',
+            (VERSION, day)).fetchone()
+        if saved and 0 <= now - saved[0] < BACKGROUND_REVIEW_INTERVAL_MS:
+            print('BOB_IMPROVEMENT recent_background_review', flush=True)
+            return
     result=report(conn,now,include_history=False);a=result['assessment'];c=result['comparison']
     review=dict(version=a['version'],baseline='Aktuelle freigegebene Regel',candidate=PROTOCOL['candidate'],
         cohort=c['cohort'],label=a['label'],decision=a['decision'],code=a['code'],

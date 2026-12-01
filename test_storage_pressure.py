@@ -152,9 +152,25 @@ class OffloadEvidenceGuardTests(unittest.TestCase):
             def __exit__(self,*args):return False
             def execute(self,*args,**kwargs):
                 raise AssertionError('No SQL should run without required proof')
-        with patch('storage_pressure.verified_writer_preflight',
+        with patch('storage_pressure.provider_writer_preflight', return_value=None), \
+             patch('storage_pressure.verified_writer_preflight',
                    return_value={'status':'backup-proof-not-fresh','movedRows':0}):
             for module in (cold_analysis,cold_metrics,cold_observations,cold_test_evidence):
                 with self.subTest(module=module.__name__):
                     self.assertEqual(module.run_once(factory=Connection)['status'],
                                      'backup-proof-not-fresh')
+
+    def test_age_only_workers_never_connect_for_capacity_deferral(self):
+        import cold_analysis, cold_metrics, cold_observations
+        from unittest.mock import Mock
+        from render_disk_metrics import RESOURCE
+        import time
+        volume = dict(status='observed', resource=RESOURCE, unit='bytes',
+                      observedAt=time.time(), diskUsage=1)
+        connect = Mock(side_effect=AssertionError('unexpected PostgreSQL connection'))
+        with patch('render_disk_metrics.report', return_value=volume), \
+             patch('archive_worker.status', return_value={'status':'ready'}):
+            for module in (cold_analysis, cold_metrics, cold_observations):
+                self.assertEqual(module.run_once(factory=connect)['status'],
+                                 'capacity-comfortable-no-offload')
+        connect.assert_not_called()

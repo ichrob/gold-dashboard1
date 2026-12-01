@@ -52,17 +52,9 @@ def delay(result):
 
 
 
-def verified_writer_preflight(conn, now=None, *, completed_family=None):
-    """Read-only, fail-closed gate before any automatic cold-payload replacement.
-
-    The full original remains SQL-local until a fresh reviewed-evidence
-    independent restore AND recovery key check are persisted. A separate
-    fresh provider disk measurement must leave the existing WAL/scratch
-    headroom; logical pg_database_size never substitutes for volume usage.
-    """
+def provider_writer_preflight(now=None, *, completed_family=None):
+    """Decide disk and retirement deferrals using provider telemetry alone."""
     import time
-    from storage_budget import archive_status
-    from cold_decision_product_writer import _proof_state
     from storage_capacity import MAX_VOLUME_BYTES
     import render_disk_metrics
 
@@ -89,6 +81,24 @@ def verified_writer_preflight(conn, now=None, *, completed_family=None):
         return {'status': ('capacity-comfortable-no-offload'
                 if volume['diskUsage'] < CAUTION_VOLUME_BYTES
                 else 'semantic-retirement-unverified'), 'movedRows': 0}
+    return None
+
+
+def verified_writer_preflight(conn, now=None, *, completed_family=None):
+    """Read-only, fail-closed gate before any automatic cold-payload replacement.
+
+    The full original remains SQL-local until a fresh reviewed-evidence
+    independent restore AND recovery key check are persisted. A separate
+    fresh provider disk measurement must leave the existing WAL/scratch
+    headroom; logical pg_database_size never substitutes for volume usage.
+    """
+    import time
+    from storage_budget import archive_status
+    from cold_decision_product_writer import _proof_state
+    seconds = time.time() if now is None else now
+    guard = provider_writer_preflight(seconds, completed_family=completed_family)
+    if guard is not None:
+        return guard
     if _proof_state(archive_status(conn), seconds) != 'verified-fresh':
         return {'status': 'backup-proof-not-fresh', 'movedRows': 0}
     return None
