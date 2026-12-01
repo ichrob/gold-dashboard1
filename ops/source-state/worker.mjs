@@ -22,7 +22,9 @@ const headers = {'Cache-Control': 'no-store'};
 
 export default {
   async scheduled(event, env, ctx) {
-    if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
+    if (event.cron === '* 6-21 * * 1-5' && env.CANDLE_EXTERNAL_XAUS === '1') {
+      ctx.waitUntil(collectXausFrames(env, event.scheduledTime));
+    } else if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
       ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
@@ -56,6 +58,11 @@ export default {
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
     if (path === '/v1/candle-history/biquote/1m') return historicalMinute(request, env);
+    const xaus = /^\/v1\/candle-reconcile\/xaus\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
+    if (xaus && request.method==='POST') {
+      if (!await freshBiQuote(Date.now())) return Response.json({status:'market-quote-unavailable'},{status:503,headers});
+      return Response.json(await collectFrame(env,xaus[1],true,'xaus'),{headers});
+    }
     const archive = /^\/v1\/candle-archive\/(pages|snapshots)\/([a-f0-9]{64})$/.exec(path);
     if (archive) return immutableCandleArchive(request, env.CANDLE_ARCHIVE, archive[1], archive[2]);
     const db = env.DB.withSession('first-primary');
@@ -749,6 +756,10 @@ export function biquoteTarget(previous, packet, now, frame, maxChanges=4000) {
       incoming.set(clock,JSON.stringify(row).replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));
     }
   }
+  return mergedWindow(old,incoming,'biquote',frame,maxChanges);
+}
+
+function mergedWindow(old,incoming,source,frame,maxChanges) {
   const clocks = [...incoming.keys()].sort((a,b)=>a-b);
   if (!clocks.length || clocks.at(-1)<old.latest) throw Error('Missing or regressing closed series');
   // As in candle_reliability.observe: retain only the older prefix; a gap
@@ -756,23 +767,63 @@ export function biquoteTarget(previous, packet, now, frame, maxChanges=4000) {
   const target = new Map([...old.rows].filter(([clock])=>clock<clocks[0]));
   for (const clock of clocks) target.set(clock,incoming.get(clock));
   const rows = [...target.values()].slice(-2000);
-  const final = candleWindow(rows,'biquote',frame);
+  const final = candleWindow(rows,source,frame);
   const changed=[...new Set([...old.rows.keys(),...final.rows.keys()])]
     .filter(t=>old.rows.get(t)!==final.rows.get(t)).sort((a,b)=>a-b);
   if (changed.length>maxChanges) throw Error('External series requires bounded catch-up');
   return {rows,changed,final};
 }
 
+
+export function xausTarget(previous, packet, now, frame) {
+  const base=frame==='4h'?'1h':frame, step=candleClock[base]*60000;
+  if (!step || packet?.symbol!=='xau' || packet.currency!=='USD' || packet.interval!==base ||
+      packet.label!=='Gold (XAU/USD)' || !Array.isArray(packet.points) || packet.points.length>20000)
+    throw Error('Unexpected XAUS series');
+  const old=candleWindow(previous,'xaus',frame);
+  const points=new Map(), duplicates=new Set();
+  for(const p of packet.points) {
+    if(!p || !Number.isSafeInteger(p.t) || p.t<=0) continue;
+    const clock=p.t*1000;
+    if(!Number.isSafeInteger(clock) || clock%step || clock+step>now) continue;
+    const prices=[p.o,p.h,p.l,p.c].map(v=>
+      (typeof v==='number'||typeof v==='string' && v.trim()!=='') ? Number(v) : NaN);
+    if(prices.some(v=>!Number.isFinite(v)||v<=0)) continue;
+    const [open,high,low,close]=prices;
+    if(low>Math.min(open,close)||high<Math.max(open,close)) continue;
+    if(points.has(clock)) duplicates.add(clock);
+    points.set(clock,{open,high,low,close});
+  }
+  for(const clock of duplicates) points.delete(clock);
+  const incoming=new Map();
+  for(const [clock,p] of [...points].sort(([a],[b])=>a-b)) {
+    let bar=p;
+    if(frame==='4h') {
+      if(clock%(step*4)) continue;
+      const group=[p,...[1,2,3].map(n=>points.get(clock+n*step))];
+      if(group.some(v=>!v)) continue;
+      bar={open:p.open,high:Math.max(...group.map(v=>v.high)),
+           low:Math.min(...group.map(v=>v.low)),close:group[3].close};
+    }
+    const prior=old.rows.get(clock), parsed=prior && JSON.parse(prior);
+    if(parsed && ['open','high','low','close'].every(k=>parsed[k]===bar[k])) incoming.set(clock,prior);
+    else incoming.set(clock,JSON.stringify({close:bar.close,high:bar.high,instrument:'XAU/USD',isOpen:false,
+      low:bar.low,open:bar.open,openTime:clock,providerIsOpen:false,source:candleSource.xaus})
+      .replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));
+  }
+  return mergedWindow(old,incoming,'xaus',frame,4000);
+}
+
 async function collectBiQuoteHour(env, now) {
   if (await freshBiQuote(now)) await collectFrame(env,'1h',false);
 }
 
-export function dueFrames(now, heads) {
+export function dueFrames(now, heads, source='biquote') {
   const latest=new Map(heads.map(row=>[row.source_key,row.latest]));
   const due=['1m','5m','15m','30m','1h','4h'].filter(frame=>{
     const step=candleClock[frame]*60000;
     const closed=Math.floor(now/step)*step-step;
-    return (latest.get('biquote/'+frame) || 0)<closed;
+    return (latest.get(source+'/'+frame) || 0)<closed;
   });
   if(due.length<=3) return due;
   const minute=Math.floor(now/60000);
@@ -801,9 +852,32 @@ async function freshBiQuote(now) {
   return true;
 }
 
-async function collectFrame(env,frame,memoized) {
-  const packet=await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
-  const key='biquote/'+frame, db=env.DB.withSession('first-primary');
+async function xausPacket(frame) {
+  const base=frame==='4h'?'1h':frame;
+  const ranges={'1m':'5d','5m':'1mo','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'};
+  const url='https://xaus.com/api/v1/chart?symbol=xau&range='+ranges[frame]+'&interval='+base+
+    '&fresh='+Math.floor(Date.now()/60000)*60000;
+  const response=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(10000),
+    headers:{'User-Agent':'Bob/1.4',Accept:'application/json'}});
+  if(!response.ok) throw Error('XAUS HTTP '+response.status);
+  const raw=await response.text();
+  if(raw.length>4000000) throw Error('Oversized XAUS response');
+  return JSON.parse(raw);
+}
+
+async function collectXausFrames(env, now) {
+  const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',hour:'2-digit',hourCycle:'h23'}).format(now));
+  if(hour<8 || hour>=22 || !await freshBiQuote(now)) return;
+  const db=env.DB.withSession('first-primary');
+  const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
+  const due=dueFrames(now,heads.results,'xaus');
+  const jobs=await Promise.allSettled(due.map(frame=>collectFrame(env,frame,true,'xaus')));
+  for(const job of jobs) if(job.status==='rejected') throw job.reason;
+}
+
+async function collectFrame(env,frame,memoized,source='biquote') {
+  const packet=source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
+  const key=source+'/'+frame, db=env.DB.withSession('first-primary');
   const request=(method,obj)=>{
     const body=obj===undefined?undefined:JSON.stringify(obj);
     return new Request('https://candle.internal/',{method,body,headers:body===undefined?{}:
@@ -823,10 +897,14 @@ async function collectFrame(env,frame,memoized) {
   const cold=!baseline;
   if (cold) {
     const get=await candleCheckpoint(key,request('GET'),db,env);
-    if (!get.ok) throw Error('Missing verified D1 baseline');
-    baseline=await get.json();
+    if (get.status===404 && source==='xaus') baseline={head:{revision:0},rows:[]};
+    else {
+      if (!get.ok) throw Error('Missing verified D1 baseline');
+      baseline=await get.json();
+    }
   }
-  const target=biquoteTarget(baseline.rows,packet,Date.now(),frame);
+  const target=source==='xaus' ? xausTarget(baseline.rows,packet,Date.now(),frame) :
+    biquoteTarget(baseline.rows,packet,Date.now(),frame);
   const revision=baseline.head.revision+Number(target.changed.length>0);
   if (target.changed.length) {
     const digest=await candleHash(target.final.text);
