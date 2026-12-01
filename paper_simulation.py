@@ -1697,6 +1697,7 @@ def start_preflight(database):
 
 
 def _worker(db):
+    import paper_shadow_feed as shadow_feed
     last_quality_generation=0
     while True:
         _bundle_ready.wait(timeout=30)
@@ -1704,6 +1705,7 @@ def _worker(db):
             _bundle_ready.clear()
             bundle=_latest
         if bundle and background_push.degiro_session() == 'trading':
+            comparisons = []
             try:
                 with db() as conn:
                     if conn.execute('SELECT pg_try_advisory_xact_lock(72610408)').fetchone()[0]:
@@ -2029,8 +2031,10 @@ def _worker(db):
                         # existing 15 ledgers and all broker/product routines.
                         try:
                             with conn.transaction():
-                                __import__('independent_intraday_paper').tick(
+                                comparison = __import__('independent_intraday_paper').tick(
                                     conn,bundle,market,int(time.time()*1000))
+                            if comparison and shadow_feed.enabled():
+                                comparisons.append(("independent-intraday", comparison))
                         except Exception as independent_exc:
                             print('BOB_INDEPENDENT_INTRADAY error='+
                                   type(independent_exc).__name__,flush=True)
@@ -2038,8 +2042,10 @@ def _worker(db):
                         # changes any account, product approval or real trade.
                         try:
                             with conn.transaction():
-                                __import__('confirmed_scenario_shadow').tick(
+                                comparison = __import__('confirmed_scenario_shadow').tick(
                                     conn,bundle,market,int(time.time()*1000))
+                            if comparison and shadow_feed.enabled():
+                                comparisons.append(("confirmed-scenario", comparison))
                         except Exception as scenario_exc:
                             print('BOB_CONFIRMED_SCENARIO_SHADOW error='+
                                   type(scenario_exc).__name__,flush=True)
@@ -2075,6 +2081,9 @@ def _worker(db):
                               ' direction='+str(market.get('direction'))+
                               ' ready='+str(market.get('ready'))+
                               ' priceFresh='+str(market.get('priceFresh')),flush=True)
+                # The outer connection context has committed every included family.
+                if comparisons:
+                    shadow_feed.submit(comparisons, bundle, market)
             except Exception as exc:print('BOB_PAPER error='+type(exc).__name__,flush=True)
 
 def enqueue(bundle, db):

@@ -413,7 +413,18 @@ def init(conn):
         expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '90 days',
         revoked BOOLEAN NOT NULL DEFAULT false, received_at TIMESTAMPTZ, payload JSONB)''')
     conn.execute("CREATE TABLE IF NOT EXISTS bob_handset_cleanup(scope text PRIMARY KEY)")
-    conn.execute("ALTER TABLE bob_android_diagnostic_devices ADD COLUMN IF NOT EXISTS workflow_reports JSONB NOT NULL DEFAULT '[]'::jsonb")
+    # Even ADD COLUMN IF NOT EXISTS takes ACCESS EXCLUSIVE on an existing table.
+    conn.execute("""DO $migration$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_attribute
+                WHERE attrelid = 'bob_android_diagnostic_devices'::regclass
+                  AND attname = 'workflow_reports' AND NOT attisdropped
+            ) THEN
+                ALTER TABLE bob_android_diagnostic_devices ADD COLUMN IF NOT EXISTS
+                    workflow_reports JSONB NOT NULL DEFAULT '[]'::jsonb;
+            END IF;
+        END $migration$""")
 
 def handle(conn, payload):
     if not isinstance(payload,dict):raise ValueError('Invalid request')

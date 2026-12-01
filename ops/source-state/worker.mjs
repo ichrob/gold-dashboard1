@@ -22,9 +22,7 @@ const headers = {'Cache-Control': 'no-store'};
 
 export default {
   async scheduled(event, env, ctx) {
-    if (event.cron === '* 6-21 * * 1-5' && env.CANDLE_EXTERNAL_XAUS === '1') {
-      ctx.waitUntil(collectXausFrames(env, event.scheduledTime));
-    } else if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
+    if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
       ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
@@ -54,10 +52,33 @@ export default {
     if (path === '/v1/candle-results/mtf' && request.method === 'GET' && env.CANDLE_RESULTS_READ_TOKEN &&
         request.headers.get('Authorization') === 'Bearer ' + env.CANDLE_RESULTS_READ_TOKEN)
       return candleResults(env.DB.withSession('first-primary'), Date.now());
+    if (path === '/v1/paper-shadow/compare' && request.method === 'POST') {
+      if (!env.PAPER_COMPARE_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.PAPER_COMPARE_TOKEN)
+        return new Response('paper-auth', {status:403, headers});
+      if (!env.PAPER_SHADOW) return new Response(null, {status:503, headers});
+      const size = Number(request.headers.get('Content-Length'));
+      if (!Number.isSafeInteger(size) || size < 1 || size > 524288)
+        return new Response(null, {status:413, headers});
+      const family = request.headers.get('X-Bob-Paper-Family');
+      const expected = request.headers.get('X-Bob-Next-Digest');
+      if (!['confirmed-scenario','independent-intraday'].includes(family) || !/^[a-f0-9]{64}$/.test(expected || ''))
+        return new Response(null, {status:400, headers});
+      const snapshot = await request.text();
+      try {
+        return Response.json(await env.PAPER_SHADOW.compare(family, snapshot, expected), {headers});
+      } catch {
+        return new Response(null, {status:409, headers});
+      }
+    }
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
-    if (path === '/v1/candle-history/biquote/1m') return historicalMinute(request, env);
+    if (path === '/v1/candle-history/biquote/1m' || path === '/v1/candle-history/biquote/1m/page')
+      return historicalMinute(request, env, path.endsWith('/page'));
+    if (path === '/v1/candle-results/background-probe' && request.method === 'GET' && env.CANDLE_ANALYSIS) {
+      const q=new URL(request.url).searchParams;
+      return env.CANDLE_ANALYSIS.fetch('https://analysis.internal/probe?frame='+encodeURIComponent(q.get('frame') || '15m'));
+    }
     const xaus = /^\/v1\/candle-reconcile\/xaus\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
     if (xaus && request.method==='POST') {
       if (!await freshBiQuote(Date.now())) return Response.json({status:'market-quote-unavailable'},{status:503,headers});
@@ -679,6 +700,8 @@ async function candleCheckpoint(key, request, db, env) {
   if (h?.digest === digest) return Response.json(h,{headers});
   if ((h?.revision ?? 0) !== revision || (h && h.digest !== previousDigest))
     return new Response(null,{status:409,headers});
+  if (!h && next.rows.size > 64 && env.CANDLE_INITIAL_BACKFILL_WRITES !== '1')
+    return new Response(null,{status:503,headers});
   const changed = [];
   for (const [clock,payload] of next.rows) {
     if (old.rows.get(clock) !== payload) changed.push({clock,payload,hash:await candleHash(payload)});
@@ -837,7 +860,9 @@ async function collectBiQuoteFrames(env, now) {
   if (!await freshBiQuote(now)) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
-  const jobs=await Promise.allSettled(dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true)));
+  const pending=dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true));
+  if(env.CANDLE_EXTERNAL_XAUS==='1') pending.push(collectXausFrames(env,now));
+  const jobs=await Promise.allSettled(pending);
   const failures=jobs.filter(job=>job.status==='rejected');
   if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
 }
@@ -867,12 +892,18 @@ async function xausPacket(frame) {
 
 async function collectXausFrames(env, now) {
   const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',hour:'2-digit',hourCycle:'h23'}).format(now));
-  if(hour<8 || hour>=22 || !await freshBiQuote(now)) return;
+  if(hour<8 || hour>=22) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
   const due=dueFrames(now,heads.results,'xaus');
-  const jobs=await Promise.allSettled(due.map(frame=>collectFrame(env,frame,true,'xaus')));
-  for(const job of jobs) if(job.status==='rejected') throw job.reason;
+  // One additional provider transfer per minute leaves room for the primary
+  // trading frames on the same Workers Free invocation. Prefer a due 1m
+  // read on alternate ticks, rotating the other slot across slower frames.
+  const minute=Math.floor(now/60000);
+  const slower=due.filter(frame=>frame!=='1m');
+  const frame=due.includes('1m') && (!(minute%2) || !slower.length) ? '1m' :
+    slower[Math.floor(minute/2)%Math.max(1,slower.length)];
+  if(frame) await collectFrame(env,frame,true,'xaus');
 }
 
 async function collectFrame(env,frame,memoized,source='biquote') {
@@ -1062,14 +1093,19 @@ export async function immutableCandleArchive(request, bucket, kind, digest) {
   return new Response(null,{status:204,headers});
 }
 
-async function historicalMinute(request, env) {
+async function historicalMinute(request, env, paged) {
   if (request.method !== 'GET') return new Response(null,{status:405,headers});
   const params=new URL(request.url).searchParams;
-  const manifestId=params.get('manifest'), clock=Number(params.get('openTime')), asOf=params.get('asOf');
+  const manifestId=params.get('manifest'), asOf=params.get('asOf'), cutoff=Date.parse(asOf);
+  const minute=60000;
+  const lastClosed=Math.floor(cutoff/minute)*minute-minute;
+  const clock=paged ? Number(params.get('beforeOpenTime') ?? lastClosed+minute)-minute :
+    Number(params.get('openTime'));
   if (!/^[0-9a-f]{64}$/.test(manifestId || '') || !Number.isSafeInteger(clock) || clock<=0 ||
-      clock%60000 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
-      !Number.isFinite(Date.parse(asOf)) || Date.parse(asOf)>Date.now() || clock+60000>Date.parse(asOf))
+      clock%minute || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
+      !Number.isFinite(cutoff) || cutoff>Date.now() || clock>lastClosed)
     return new Response(null,{status:400,headers});
+  const first=paged ? Math.max(minute,clock-127*minute) : clock;
   const prefix='gold-candle-history/v1/';
   const saved=await env.CANDLE_ARCHIVE.get(prefix+'snapshots/'+manifestId+'.json');
   if (!saved) return new Response(null,{status:404,headers});
@@ -1078,7 +1114,7 @@ async function historicalMinute(request, env) {
   const manifest=JSON.parse(raw), key='biquote/1m';
   if (manifest.version!==1 || manifest.key!==key || !Array.isArray(manifest.pages))
     return new Response(null,{status:400,headers});
-  const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=clock);
+  const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=first);
   if (pages.length > 16) return new Response(null,{status:503,headers});
   const revisions=[];
   for (const p of pages) {
@@ -1097,8 +1133,25 @@ async function historicalMinute(request, env) {
     if (text.length!==p.uncompressedBytes || await candleHash(text)!==p.sourceReceipt.sha256)
       return new Response(null,{status:503,headers});
     for(const row of JSON.parse(text)) {
-      if(row.source_key===key && row.open_time===clock && row.recorded_at<=asOf) revisions.push(row);
+      if(row.source_key===key && row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf)
+        revisions.push(row);
     }
+  }
+  if (paged) {
+    // Return the two original clocks and fingerprints separately. Imported D1
+    // observations cannot stand in for PostgreSQL evidence at an earlier cutoff.
+    const db=env.DB.withSession('first-primary');
+    const live=await db.prepare(`SELECT open_time,digest,payload,d1_first_seen_ms
+      FROM bob_candle_d1_revision_v1
+      WHERE source_key=? AND open_time BETWEEN ? AND ?
+      ORDER BY open_time,digest LIMIT 513`).bind(key,first,clock).all();
+    if (live.results.length>512) return new Response(null,{status:503,headers});
+    return Response.json({key,manifest:manifestId,asOf,firstOpenTime:first,lastOpenTime:clock,
+      nextBeforeOpenTime:first>minute?first:null,
+      archiveRevisions:revisions,
+      d1Revisions:live.results.filter(row=>Number.isSafeInteger(row.d1_first_seen_ms) &&
+        row.d1_first_seen_ms<=cutoff)
+    },{headers});
   }
   return Response.json({key,openTime:clock,asOf,manifest:manifestId,
     status:revisions.length===0?'absent':revisions.length===1?'unique':'ambiguous',revisions},{headers});

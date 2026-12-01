@@ -109,6 +109,7 @@ jobs:
           # Dry-run only; zero Cloudflare credentials, no network deploy, no Worker invocation.
           # A generated .map is NOT proof that Cloudflare currently has uploaded maps.
           node --test ops/cloudflare-watchdog/worker.test.mjs
+          node --test ops/daily-review/worker.test.mjs
           npx --yes wrangler@4.158.0 deploy --dry-run --config ops/cloudflare-watchdog/wrangler.jsonc --outdir /tmp/bob-cf-clock
           python tools/cloudflare_source_map_check.py /tmp/bob-cf-clock
           npx --yes wrangler@4.158.0 deploy --dry-run --config ops/oracle_a1_retry/wrangler.jsonc --outdir /tmp/bob-cf-oracle

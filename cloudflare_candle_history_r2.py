@@ -37,11 +37,21 @@ def exchange(kind, digest, body=None):
 def stage(conn, key, directory, now):
     if key not in KEYS:
         raise ValueError('Invalid candle series')
-    snapshot, count = conn.execute(
-        "SELECT pg_current_snapshot()::text, count(*) FROM bob_candle_evidence WHERE source_key=%s",
-        (key,)).fetchone()
-    if not 0 < count <= MAX_ROWS:
-        raise ValueError('Historical snapshot outside row budget')
+    snapshot = conn.execute("SELECT pg_current_snapshot()::text").fetchone()[0]
+    count = 0
+    after = (0, '')
+    while True:
+        identities = conn.execute("""SELECT open_time,fingerprint FROM bob_candle_evidence
+            WHERE source_key=%s AND (open_time,fingerprint)>(%s,%s)
+            ORDER BY open_time,fingerprint LIMIT %s""", (key, *after, PAGE_LIMIT)).fetchall()
+        if not identities:
+            break
+        count += len(identities)
+        if count > MAX_ROWS:
+            raise ValueError('Historical snapshot outside row budget')
+        after = identities[-1]
+    if not count:
+        raise ValueError('Historical snapshot is empty')
     source = SnapshotReceipt(key + ':' + hashlib.sha256(snapshot.encode()).hexdigest(), now=now)
     manifests = []
     size = 0

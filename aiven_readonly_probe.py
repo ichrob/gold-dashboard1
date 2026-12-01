@@ -38,6 +38,32 @@ def _temporary_ca_certificate(pem):
         yield str(path)
 
 
+def _safe_connection_failure_status(error):
+    """Classify expected connection failures without returning exception text."""
+    if isinstance(error, TimeoutError):
+        return 'connection-timeout'
+    sqlstate = getattr(error, 'sqlstate', None)
+    if sqlstate in ('28000', '28P01'):
+        return 'authentication-not-confirmed'
+    message = str(error).lower()
+    if any(token in message for token in (
+            'certificate verify failed', 'certificate validation failed',
+            'ssl error', 'tls error')):
+        return 'tls-not-confirmed'
+    if any(token in message for token in ('timeout expired', 'timed out')):
+        return 'connection-timeout'
+    if any(token in message for token in (
+            'password authentication failed', 'authentication failed')):
+        return 'authentication-not-confirmed'
+    if any(token in message for token in (
+            'could not translate host name', 'name or service not known')):
+        return 'dns-not-confirmed'
+    if any(token in message for token in (
+            'connection refused', 'network is unreachable', 'no route to host')):
+        return 'network-not-confirmed'
+    return 'connection-not-confirmed'
+
+
 def probe(environ=None, connect=None, *, coverage_day=None):
     """Return a bounded, secret-free status; never accept arbitrary SQL."""
     env = os.environ if environ is None else environ
@@ -92,9 +118,9 @@ def probe(environ=None, connect=None, *, coverage_day=None):
                     if cursor.fetchone()[0] != 1:
                         return {'status': 'query-not-confirmed', 'readOnly': True}
         return {'status': 'connected-read-only', 'readOnly': True}
-    except Exception:
+    except Exception as error:
         # libpq/psycopg exception strings can contain endpoints and credentials.
-        return {'status': 'connection-not-confirmed', 'readOnly': True}
+        return {'status': _safe_connection_failure_status(error), 'readOnly': True}
 
 
 def main():

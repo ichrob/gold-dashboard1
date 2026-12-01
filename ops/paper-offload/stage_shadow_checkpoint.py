@@ -11,12 +11,16 @@ import re
 import sys
 import uuid
 from decimal import Decimal
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import paper_checkpoint
+
 VERSION = "confirmed-scenario-shadow-v1"
 SLOT = "rehearsal-confirmed-shadow-v1"
-SOURCE = "SELECT payload::text FROM bob_confirmed_scenario_shadow WHERE id = %s"
+SOURCE = paper_checkpoint.read_sql(paper_checkpoint.SHADOW, as_text=True)
 WRITE = """INSERT INTO bob_confirmed_shadow_state_v1
 (stream, owner_epoch, revision, checked_at, payload)
 VALUES (?, 1, 1, ?, json_remove(?, '$.checkedAt'))

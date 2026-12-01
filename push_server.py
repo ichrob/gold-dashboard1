@@ -1797,11 +1797,14 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self,401,{'error':'Unauthorized'});return
                 payload=json_body(self)
                 if not isinstance(payload,dict):raise ValueError('Invalid candle payload')
-                if (path == '/market-candles/read' and payload.get('key') == 'biquote/1m'
-                        and not payload.get('purpose') and os.environ.get('BOB_CANDLE_REPLAY_READ_TOKEN')):
+                key = payload.get('key')
+                read_token = os.environ.get('BOB_SOURCE_D1_TOKEN')
+                if key == 'biquote/1m':
+                    read_token = os.environ.get('BOB_CANDLE_REPLAY_READ_TOKEN') or read_token
+                if (path == '/market-candles/read' and isinstance(key, str) and key in candle_reliability.KEYS
+                        and not payload.get('purpose') and read_token):
                     from cloudflare_candle_publish import exchange, verified_rows
-                    key = payload['key']
-                    checkpoint = exchange(key, os.environ['BOB_CANDLE_REPLAY_READ_TOKEN'], 'GET')
+                    checkpoint = exchange(key, read_token, 'GET')
                     result = {'rows': verified_rows(key, checkpoint), 'storage': 'cloudflare-d1',
                               'revision': checkpoint['head']['revision']}
                 elif (payload.get('key') == 'statistics' and not payload.get('purpose')
