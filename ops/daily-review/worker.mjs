@@ -48,7 +48,7 @@ export default {
         return reply({at,rows});
     }
     if(path==='/publish' && Number.isSafeInteger(data.at) && Array.isArray(data.rows) && data.rows.length<=7){
-        await db.prepare('INSERT INTO bob_weekly_result_v1 VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>=bob_weekly_result_v1.at')
+        await db.prepare('INSERT INTO bob_weekly_result_v1 VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>=bob_weekly_result_v1.at AND (excluded.at IS NOT bob_weekly_result_v1.at OR excluded.payload IS NOT bob_weekly_result_v1.payload)')
             .bind(data.at,JSON.stringify(data)).run();
         // Optional retention: enable only after archive/restore and quota verification.
         // Keep a margin beyond the seven-day read window, including tombstones.
