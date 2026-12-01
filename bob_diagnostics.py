@@ -3197,6 +3197,22 @@ def bounded_report(report, max_bytes):
                 'perEpochRiskLimitsCannotProveContinuousAccountRiskAfterReset')
             compact_independent['safetyPolicy'] = {
                 k: policy[k] for k in policy_fields if k in policy}
+        # Preserve the existing, small original-input audit even when the
+        # longer model histories are evicted. Never query the candles again
+        # or infer an audit from account wait reasons.
+        audit = independent.get('originalMinuteSourceAudit')
+        if isinstance(audit, dict):
+            audit_fields = (
+                'status', 'checkedAt', 'validatorCode', 'reasonCodes',
+                'inspectedWindowMinutes', 'distinctMinutes',
+                'missingOriginalMinutes', 'checks', 'failedChecks',
+                'lastFailureAt', 'lastSuccessfulAt', 'readOnly',
+                'tradeRulesChanged', 'originalDataReconstructed',
+                'brokerFillVerified', 'productProfitVerified')
+            compact_independent['originalMinuteSourceAudit'] = {
+                k: audit[k] for k in audit_fields if k in audit}
+        elif 'originalMinuteSourceAudit' in independent and audit is None:
+            compact_independent['originalMinuteSourceAudit'] = None
         compact_independent.update(truncated=True,
             omissionReason='response-size-limit',
             omittedSections=list(dict.fromkeys(
