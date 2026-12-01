@@ -681,6 +681,8 @@ async function candleCheckpoint(key, request, db, env) {
   if (h?.digest === digest) return Response.json(h,{headers});
   if ((h?.revision ?? 0) !== revision || (h && h.digest !== previousDigest))
     return new Response(null,{status:409,headers});
+  if (!h && next.rows.size > 64 && env.CANDLE_INITIAL_BACKFILL_WRITES !== '1')
+    return new Response(null,{status:503,headers});
   const changed = [];
   for (const [clock,payload] of next.rows) {
     if (old.rows.get(clock) !== payload) changed.push({clock,payload,hash:await candleHash(payload)});
@@ -885,10 +887,6 @@ async function collectXausFrames(env, now) {
   if(frame) await collectFrame(env,frame,true,'xaus');
 }
 
-export function initialCandleCatchupAllowed(revision, changes, enabled) {
-  return revision > 0 || changes <= 64 || enabled === '1';
-}
-
 async function collectFrame(env,frame,memoized,source='biquote') {
   const packet=source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
   const key=source+'/'+frame, db=env.DB.withSession('first-primary');
@@ -921,9 +919,6 @@ async function collectFrame(env,frame,memoized,source='biquote') {
     biquoteTarget(baseline.rows,packet,Date.now(),frame);
   const revision=baseline.head.revision+Number(target.changed.length>0);
   if (target.changed.length) {
-    if (!initialCandleCatchupAllowed(baseline.head.revision,target.changed.length,
-        env.CANDLE_INITIAL_BACKFILL_WRITES))
-      throw Error('Initial candle backfill is disabled');
     const digest=await candleHash(target.final.text);
     const put=await candleCheckpoint(key,request('PUT',{revision:baseline.head.revision,
       previous:baseline.rows,rows:target.rows}),db,env);
