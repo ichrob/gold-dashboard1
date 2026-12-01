@@ -31,6 +31,7 @@ import trade_email_import
 import decision_audit
 import decision_evidence
 import improvement_tracker
+import status_views
 import report_admission
 import hashlib
 import ranking_learning
@@ -43,6 +44,7 @@ import paper_health
 import manual_paper_watch
 import evaluator_runtime
 import intraday_comparison
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from bob_http import BobHTTPServer
 from urllib.parse import urlparse
@@ -84,9 +86,10 @@ def db(auth=False):
             # Slow archive/quote transactions cannot consume this reserve.
             pool = ConnectionPool(
                 DATABASE_URL, min_size=0 if auth else 1, max_size=2 if auth else 6, timeout=5,
-                max_waiting=16, max_idle=60, open=True,
+                max_waiting=16, max_idle=30, open=True,
                 check=ConnectionPool.check_connection,
                 kwargs=dict(connect_timeout=5,
+                    application_name='bob_push_auth' if auth else 'bob_push_general',
                     options="-c lock_timeout=3000 -c statement_timeout=10000"))
             if auth:_auth_db_pool = pool
             else:_db_pool = pool
@@ -125,15 +128,26 @@ class ReadReportUnavailable(TimeoutError):
     """A read-only report is temporarily unavailable and safe to retry."""
 
 
-def read_db_report(key, reader):
+def read_db_report(key, reader, before_borrowing=None):
     """Admit a read-only report before it borrows a pooled connection."""
     def load():
+        if before_borrowing:
+            before_borrowing()
         with db() as conn:
             return reader(conn)
     try:
         return report_admission.read(key, load)
     except TimeoutError as exc:
         raise ReadReportUnavailable from exc
+
+
+def load_simulation_view(before_borrowing=None):
+    import bob_diagnostics, paper_portfolios
+    def read(conn):
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout='3s'")
+        return bob_diagnostics.simulation_status(conn, evaluator_runtime, paper_health, paper_portfolios)
+    return read_db_report('simulation-status', read, before_borrowing)
 
 
 def read_video_evidence(payload):
@@ -393,6 +407,13 @@ def json_body(handler):
     return json.loads(handler.rfile.read(length).decode("utf-8"))
 
 def send_json(handler, status, payload):
+    if status==200 and getattr(handler,'command',None)=='POST':
+        route = urlparse(handler.path).path
+        affected = status_views.WRITES.get(route)
+        if getattr(handler,'push_delivery_written',False):
+            affected = ('push-delivery-history',)
+        if affected:
+            status_views.invalidate(*affected)
     from json_response import encoded_response, BUFFER_BYTES
     with encoded_response(payload) as (body, length):
         handler.send_response(status)
@@ -651,8 +672,17 @@ def record_market_observation(conn, market, bundle=None):
     return True
 
 
-def run_audit_harvest_once(database):
+def historical_markets_closed(now):
+    import closed_market_policy
+    return (closed_market_policy.closed_seconds('gold', now) > 0
+            and closed_market_policy.closed_seconds('products', now) > 0)
+
+
+def run_audit_harvest_once(database, *, scheduled_at=None):
     """Backfill real forward prices without blocking trade/Push request transactions."""
+    if scheduled_at is not None and historical_markets_closed(scheduled_at):
+        print('BOB_AUDIT_HARVEST market_closed_harvest_paused', flush=True)
+        return {'completed': [], 'failed': [], 'status': 'market-closed'}
     import product_precision
     failures=[]
     stages=(('decision',decision_audit.harvest),
@@ -673,6 +703,9 @@ def run_audit_harvest_once(database):
 
 
 def run_test_repair_once(database):
+    if historical_markets_closed(int(time.time() * 1000)):
+        print('BOB_TEST_REPAIR market_closed_repair_paused', flush=True)
+        return
     import evidence_repair
     print('BOB_TEST_REPAIR phase=start',flush=True)
     with database() as conn:
@@ -691,8 +724,19 @@ def run_test_repair_once(database):
 
 
 def run_improvement_review_once(database):
+    import closed_market_policy
+    now = int(time.time() * 1000)
+    if closed_market_policy.closed_seconds('gold', now) > 0:
+        print('BOB_IMPROVEMENT market_closed_review_paused', flush=True)
+        return
+    # A full optional dossier competes with live jobs in this same cgroup.
+    # Retry on the normal audit tick, before reserving a database connection.
+    import memory_watch
+    if memory_watch.background_report_pressure():
+        print('BOB_IMPROVEMENT deferred_container_memory', flush=True)
+        return
     with database() as conn:
-        status=improvement_tracker.archive_review(conn)
+        status=improvement_tracker.archive_review(conn,now,background=True)
         conn.commit()
     if status:
         print('BOB_IMPROVEMENT_STATUS '+json.dumps(status,allow_nan=False),flush=True)
@@ -702,44 +746,75 @@ def run_improvement_review_once(database):
 AUDIT_OUTCOME_LOCK = 'bob_audit_outcome_loop_v1'
 
 
-def run_audit_outcome_cycle(database):
-    """Run one DB-wide repair cycle; overlapping deploy instances skip safely."""
-    # Render keeps the prior revision alive briefly during a zero-downtime
-    # rollout. A process-local thread guard therefore cannot prevent two
-    # instances from starting the same repair/harvest work. Hold a
-    # transaction-scoped advisory lock on a dedicated pooled connection while
-    # the existing bounded workers use their own transactions. The lock is
-    # released automatically on commit, rollback, disconnect or process exit.
-    with database() as guard:
-        acquired = guard.execute(
-            'SELECT pg_try_advisory_xact_lock(hashtext(%s))',
-            (AUDIT_OUTCOME_LOCK,)).fetchone()[0]
+@contextmanager
+def _audit_session(database):
+    # These stages run sequentially. Keep a session lock across their short
+    # transactions on one backend, including across rolling deployments.
+    with database() as conn:
+        args = (AUDIT_OUTCOME_LOCK,)
+        try:
+            acquired = conn.execute('SELECT pg_try_advisory_lock(hashtext(%s))', args).fetchone()[0]
+            conn.commit()
+        except BaseException:
+            conn.close()  # The server might already have granted the lock.
+            raise
         if not acquired:
+            yield None
+            return
+
+        @contextmanager
+        def stage():
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+        try:
+            yield stage
+        finally:
+            try:
+                unlocked = conn.execute('SELECT pg_advisory_unlock(hashtext(%s))', args).fetchone()[0]
+                if not unlocked:
+                    raise RuntimeError('Audit session lock lost')
+                conn.commit()
+            except BaseException:
+                conn.close()  # Never return an uncertain lock to the pool.
+                raise
+
+
+def run_audit_outcome_cycle(database):
+    """Run all stages on one pooled connection; commit each independently."""
+    with _audit_session(database) as stage:
+        if stage is None:
             print('BOB_AUDIT_CYCLE state=overlap-skipped', flush=True)
             return False
         try:
             import improvement_resilience
-            improvement_resilience.run_drills(database)
+            improvement_resilience.run_drills(stage)
         except Exception as exc:
             print("BOB_RESILIENCE error="+type(exc).__name__,flush=True)
         try:
-            run_audit_harvest_once(database)
+            run_audit_harvest_once(stage, scheduled_at=int(time.time() * 1000))
         except Exception as exc:
             # Bulk backfill timeouts must not block targeted repair attempts.
             print('BOB_AUDIT_HARVEST error='+type(exc).__name__, flush=True)
         try:
-            run_test_repair_once(database)
+            run_test_repair_once(stage)
         except Exception as exc:
             print('BOB_TEST_REPAIR error='+type(exc).__name__,flush=True)
         try:
             if int(time.time()*1000)>=improvement_tracker.START:
-                run_improvement_review_once(database)
+                run_improvement_review_once(stage)
         except Exception as exc:
             print('BOB_IMPROVEMENT review_error='+type(exc).__name__,flush=True)
         return True
 
 
 def audit_outcome_loop():
+    # Leave one audit interval for the previous deployment to drain connections.
+    time.sleep(120)
     while True:
         try:
             run_audit_outcome_cycle(db)
@@ -820,6 +895,12 @@ def run_background(bundle):
             print('BOB_HANDY_ACCESS request_error='+type(exc).__name__, flush=True)
         rows = conn.execute("SELECT id, subscription, general_enabled, trade_enabled, active_trade, background_config, background_state, selection_evidence, product_selection FROM subscriptions WHERE (general_enabled=TRUE OR (trade_enabled=TRUE AND active_trade=TRUE)) AND background_config IS NOT NULL FOR UPDATE SKIP LOCKED").fetchall()
         for sid, sub, general, trade, active, settings, previous, evidence, selection in rows:
+            paused_trade = trade and active and not background_push.trade_monitor_open()
+            if paused_trade:
+                if not general:
+                    continue
+                trade = False
+                settings = {**settings, 'trade': None}
             try:
                 market = background_push.analyze(bundle, {**settings,'learningPolicy':learning_policy,
                     'riskPrevious':(previous or {}).get('risk'), 'riskGeneral':general,
@@ -833,6 +914,8 @@ def run_background(bundle):
             except Exception as exc:
                 print('BOB_AUDIT write_failed='+type(exc).__name__,flush=True)
             state, events = background_push.advance(previous, settings, market, general, trade and active)
+            if paused_trade and previous and 'trade' in previous:
+                state['trade'] = previous['trade']
             linked=settings.get('journalTradeId')
             if trade and active and linked and (previous or {}).get('journalConnected')!=linked+':v2':
                 events.append({'title':'BOB · Trade-Push verbunden',
@@ -908,7 +991,8 @@ def run_background(bundle):
                 except Exception as exc:
                     print('BOB_BACKGROUND selection_failed='+type(exc).__name__,flush=True)
         try:
-            with conn.transaction():real_trade_journal.observe(conn,bundle)
+            if background_push.trade_monitor_open():
+                with conn.transaction():real_trade_journal.observe(conn,bundle)
         except Exception as exc:
             print('BOB_REAL_TRADE error='+type(exc).__name__,flush=True)
         # A single independent campaign, even with no devices subscribed to Push.
@@ -967,6 +1051,52 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         try:
+            import report_window
+            now = time.time()
+            name = path[1:]
+            query = urlparse(self.path).query
+            cloud = bool(os.environ.get('BOB_SOURCE_D1_TOKEN'))
+            if cloud and (name in status_views.TTL or name=='status-overview'):
+                supplied = self.headers.get('X-Bob-Push-Token','')
+                if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
+                    send_json(self,401,{'error':'Unauthorized'})
+                    return
+                origin = (self.headers.get('X-Bob-Report-Origin')=='1' and
+                          self.client_address[0] in ('127.0.0.1','::1'))
+                def eligible(report_name, report):
+                    return (report_name!='android-diagnostic-status' or
+                            status_views.pairing_matches(db,report))
+                if name=='status-overview':
+                    names = query.split(',')
+                    if not names or len(names)>len(status_views.TTL) or not set(names)<=status_views.TTL.keys():
+                        send_json(self,400,{'error':'Unknown overview report'})
+                        return
+                    # Preserve the dedicated preparation windows and their source-time rules.
+                    import simulation_status_window as sim_view
+                    views = [status_views.describe(n) for n in dict.fromkeys(names)
+                             if not (n != 'push-delivery-history' and n in report_window.REPORTS and report_window.active(now))
+                             and not (n=='simulation-status' and sim_view.window_start(now) is not None)]
+                    found = status_views.lookup(views) if views else {}
+                    send_json(self,200,{k:v for k,v in found.items() if eligible(k,v)})
+                    return
+                if not origin and name != 'push-delivery-history' and name in report_window.REPORTS and not query and report_window.active(now):
+                    try:
+                        result = report_window.read_report(name,now)
+                        result['statusSource'].update(maxAgeSeconds=status_views.TTL[name],
+                                                     stale=result['statusSource']['ageSeconds']>status_views.TTL[name])
+                        if not eligible(name,result):
+                            raise ValueError('Changed pairing')
+                    except (OSError,ValueError,KeyError,TypeError):
+                        send_json(self,503,{'error':'Zeitfensterbericht nicht verfügbar','retryable':True})
+                        return
+                    send_json(self,200,result)
+                    return
+                import simulation_status_window as sim_view
+                if not origin and not (name=='simulation-status' and sim_view.window_start(now) is not None):
+                    args = status_views.history_args(name,query)
+                    result = status_views.single(name,args,PORT,PUSH_SERVICE_TOKEN,eligible)
+                    send_json(self,200,result)
+                    return
             if path == "/health":
                 vapid()
                 with db() as conn:
@@ -1029,7 +1159,10 @@ class Handler(BaseHTTPRequestHandler):
                 def delivery_history_report(conn):
                     conn.execute("SET TRANSACTION READ ONLY")
                     return push_delivery_history.report(conn, args)
-                result = read_db_report(key, delivery_history_report)
+                if __import__('operational_journal').enabled():
+                    result = report_admission.read(key, lambda: push_delivery_history.report(None, args))
+                else:
+                    result = read_db_report(key, delivery_history_report)
                 send_json(self, 200, result)
                 return
             if path == "/risk-paper":
@@ -1089,6 +1222,15 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("SET LOCAL statement_timeout='3s'")
                     return __import__('storage_budget').report(conn)
                 result=read_db_report('storage-health',storage_health_report)
+                if isinstance(result, dict) and result.get('status') == 'observed':
+                    from storage_metric_payload_sample import request_preview
+                    preview = request_preview()
+                    if preview.get('status') not in ('disabled', 'unconfigured'):
+                        result = dict(result, metricPayloadPreview=preview)
+                    from cumulative_report_runtime_preview import request_preview as cumulative_preview
+                    summary = cumulative_preview()
+                    if summary.get('status') not in ('disabled', 'unconfigured'):
+                        result = dict(result, cumulativeReportPreview=summary)
                 send_json(self,200,result);return
             if path == "/research-status":
                 supplied = self.headers.get("X-Bob-Push-Token", "")
@@ -1105,6 +1247,24 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {"error":"Unauthorized"})
                     return
                 import bob_diagnostics, paper_portfolios
+                if path == "/simulation-status":
+                    import simulation_status_window as view
+                    start = view.window_start(time.time())
+                    if start is not None and os.environ.get('BOB_SOURCE_D1_TOKEN'):
+                        try:
+                            result = view.read(start)
+                        except (OSError, ValueError, KeyError, TypeError):
+                            send_json(self, 503, {'error':'Simulationsstand im Zeitfenster nicht verfügbar',
+                                                  'retryable':True,'dataComplete':False})
+                            return
+                    else:
+                        try:
+                            result = load_simulation_view()
+                        except TimeoutError as exc:
+                            raise ReadReportUnavailable from exc
+                    result['runtimeWatchdog'] = __import__('runtime_watchdog').snapshot()
+                    send_json(self, 200, result)
+                    return
                 def diagnostic_report(conn):
                     # Enforce the read boundary at the database as well.
                     conn.execute("SET TRANSACTION READ ONLY")
@@ -1112,9 +1272,6 @@ class Handler(BaseHTTPRequestHandler):
                         conn.execute("SET LOCAL statement_timeout='500ms'")
                         details = bob_diagnostics.stored_details(conn, trades_only=True)
                         return {'status':details['status'], 'details':details}
-                    if path == "/simulation-status":
-                        conn.execute("SET LOCAL statement_timeout='3s'")
-                        return bob_diagnostics.simulation_status(conn, evaluator_runtime, paper_health, paper_portfolios)
                     if path == "/comparison-status":
                         conn.execute("SET LOCAL statement_timeout='3s'")
                         return bob_diagnostics.comparison_status(conn, paper_portfolios)
@@ -1152,6 +1309,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 def monitor_status_report(conn):
                     conn.execute("SET TRANSACTION READ ONLY")
+                    if not background_push.trade_monitor_open():
+                        count = conn.execute("SELECT count(*) FROM subscriptions WHERE general_enabled=TRUE").fetchone()[0]
+                        return {"activeMonitors": count, "activeTrades": 0}
                     count = conn.execute("SELECT count(*) FROM subscriptions WHERE general_enabled=TRUE OR (trade_enabled=TRUE AND active_trade=TRUE)").fetchone()[0]
                     trades = conn.execute("SELECT count(*) FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE").fetchone()[0]
                     return {"activeMonitors": count, "activeTrades": trades}
@@ -1175,6 +1335,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         try:
+            if path == "/intraday-research/handset":
+                import gold_research_handoff as handoff
+                length = int(self.headers.get("Content-Length", 0))
+                if not 0 < length <= 68*1024:
+                    send_json(self, 400, {"error":"Invalid size"})
+                    return
+                body = self.rfile.read(length)
+                if not handoff.authorized(self.headers, body):
+                    send_json(self, 401, {"error":"Unauthorized"})
+                    return
+                payload = json.loads(body)
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid report request")
+                import datetime as dt
+                send_json(self, 200, handoff.handle(db, payload, dt.datetime.now(dt.timezone.utc)))
+                return
             if path == '/phone-access':
                 supplied = self.headers.get('X-Bob-Push-Token', '')
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN):
@@ -1240,9 +1416,10 @@ class Handler(BaseHTTPRequestHandler):
                 # Existing unique event id makes network retries idempotent.
                 # Database failures return 503 so the service worker can retry.
                 try:
-                    with db() as conn:
-                        conn.execute("SET LOCAL statement_timeout='1500ms'")
-                        diagnostic_history.write(conn, event)
+                    if not __import__('operational_journal').store(diagnostic_history.validate(event)):
+                        with db() as conn:
+                            conn.execute("SET LOCAL statement_timeout='1500ms'")
+                            diagnostic_history.write(conn, event)
                 except Exception as exc:
                     # Never turn a failed commit into a receipt. 503 tells the
                     # service worker to keep its signed claim for later retry.
@@ -1256,6 +1433,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied,PUSH_SERVICE_TOKEN):
                     send_json(self,401,{'error':'Unauthorized'});return
                 payload=json_body(self)
+                import report_window
+                import operational_journal
+                event = diagnostic_history.validate(payload)
+                self.push_delivery_written = event.get('stage')=='push-delivery'
+                if operational_journal.store(event):
+                    send_json(self,200,{'ok':True})
+                    return
+                if report_window.active(time.time()):
+                    report_window.request('journal','POST',event)
+                    send_json(self,200,{'ok':True})
+                    return
                 with db() as conn:
                     conn.execute("SET LOCAL statement_timeout='1500ms'")
                     diagnostic_history.write(conn,payload)
@@ -1266,6 +1454,11 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {"error": "Unauthorized"})
                     return
                 payload = json_body(self)
+                if __import__('operational_journal').enabled():
+                    import operations_ledger
+                    result = operations_ledger.write_repair(payload) if path.endswith('/write') else operations_ledger.summary()
+                    send_json(self,200,result)
+                    return
                 with db() as conn:
                     result = bob_repair_store.handle(conn, path.rsplit("/", 1)[-1], payload)
                     conn.commit()
@@ -1380,6 +1573,8 @@ class Handler(BaseHTTPRequestHandler):
                             """, (body['value'].get('batchId'),)).fetchone()
                             if checked:
                                 completed_access = phone_access_handoff.completed(conn)
+                    if path=='/android-diagnostics' or body.get('action') in ('list-details','list-receipt'):
+                        status_views.invalidate('android-diagnostic-status','android-read-status')
                     send_json(self,200,result)
                     if completed_access:
                         threading.Thread(target=send_phone_access_completion,
@@ -1599,10 +1794,15 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self,401,{'error':'Unauthorized'});return
                 payload=json_body(self)
                 if not isinstance(payload,dict):raise ValueError('Invalid candle payload')
-                with db() as conn:
-                    conn.execute("SET LOCAL statement_timeout='1500ms'")
-                    result=candle_reliability.handle(conn,path.rsplit('/',1)[-1],payload)
-                    conn.commit()
+                if (payload.get('key') == 'statistics' and not payload.get('purpose')
+                        and os.environ.get('BOB_SOURCE_D1_TOKEN')):
+                    import cloudflare_source_state
+                    result = cloudflare_source_state.handle(path.rsplit('/', 1)[-1], payload, db)
+                else:
+                    with db() as conn:
+                        conn.execute("SET LOCAL statement_timeout='1500ms'")
+                        result=candle_reliability.handle(conn,path.rsplit('/',1)[-1],payload)
+                        conn.commit()
                 send_json(self,200,result)
                 return
             if path in ('/market-spots/read','/market-spots/write'):
@@ -1816,12 +2016,25 @@ class Handler(BaseHTTPRequestHandler):
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN):
                     send_json(self, 401, {"error": "Unauthorized"})
                     return
+                if not background_push.trade_monitor_open():
+                    send_json(self, 200, {"ok": True, "sent": 0, "paused": True})
+                    return
                 bars_by_tf = payload.get("barsByTf", {})
                 if not isinstance(bars_by_tf, dict):
                     raise ValueError("Kerzendaten fehlen")
                 sent = 0
                 with db() as conn:
-                    rows = conn.execute("SELECT id, subscription, trade_monitor FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE AND trade_monitor IS NOT NULL FOR UPDATE").fetchall()
+                    # Overlapping scanner cycles carry the same monitor work. Rows
+                    # already owned by another cycle must not block this request or
+                    # duplicate alerts; the next natural cycle retries any skipped row.
+                    rows = conn.execute("""
+                        SELECT id, subscription, trade_monitor
+                        FROM subscriptions
+                        WHERE trade_enabled=TRUE AND active_trade=TRUE
+                          AND trade_monitor IS NOT NULL
+                        ORDER BY id
+                        FOR UPDATE SKIP LOCKED
+                    """).fetchall()
                     key = vapid() if rows else None
                     for sid, sub, monitor in rows:
                         monitor_bars = bars_by_tf.get(monitor['timeframe'], [])
@@ -1921,6 +2134,9 @@ class Handler(BaseHTTPRequestHandler):
                 if kind not in ("general", "trade"):
                     kind = "general"
                 is_test = bool(data.get("test")) if isinstance(data, dict) else False
+                if kind == "trade" and not is_test and not background_push.trade_monitor_open():
+                    send_json(self, 200, {"ok": True, "sent": 0, "paused": True})
+                    return
                 with db() as conn:
                     if kind == "trade":
                         if is_test:
@@ -2024,6 +2240,12 @@ if __name__ == "__main__":
     print("BOB_PUSH startup=database", flush=True)
     init_db()
     diagnostic_history.configure(db)
+    if __import__("operational_journal").enabled():
+        __import__("capacity_history").start(db)
+    __import__("report_window").start(PORT, db)
+    __import__("simulation_status_window").start_publisher(load_simulation_view)
+    __import__("handset_cloud").start_maintenance(db)
+    __import__("weekly_review_sync").start(db)
     __import__("archive_worker").start(db)
     # Optional single short read of the archival attempt receipt (redacted).
     # No external DB port or HTTP endpoint; opt-in diagnosis only.
@@ -2043,10 +2265,13 @@ if __name__ == "__main__":
     # Model-only settled-case receipts are recorded on an isolated background
     # connection; no extra SQL is added to the live diagnostic/push write path.
     __import__("storage_case_results").start()
-    __import__("storage_history_evaluations").start()
-    __import__("storage_paper_evaluation").start()
-    __import__("storage_quality_evaluation").start()
-    __import__("storage_improvement_evaluation").start()
+    import weekend_maintenance_pause
+    weekend_maintenance_pause.start_evaluations((
+        __import__("storage_history_evaluations").start,
+        __import__("storage_paper_evaluation").start,
+        __import__("storage_quality_evaluation").start,
+        __import__("storage_improvement_evaluation").start,
+    ))
     __import__("metric_compaction").start()
     print("BOB_PUSH startup=ready", flush=True)
     # Optional, nonblocking binary-only pg_repack toolchain provisioning.
@@ -2072,6 +2297,8 @@ if __name__ == "__main__":
     # This is a bounded 120s opt-in; no live Python objects or product evidence
     # are removed. Keeps reserve for strict 480-MiB handset OCR admission.
     memory_watch.start(reclaim=True)
+    # Time-bounded SQL diagnostics; disabled unless explicitly scheduled.
+    __import__('ram_detective').start()
     import runtime_watchdog
     runtime_watchdog.start()
     paper_simulation.start_preflight(db)

@@ -26,6 +26,19 @@ internal object WorkflowCenterPolicy {
         "USER_STOP" -> "Vom Besitzer beendet. Kein Reparaturversuch."
         else -> "Letzten bestätigten Schritt prüfen und bei Bedarf neu vormachen."
     }
+    /** Explain the evidence without equating an accepted dispatch to success. */
+    fun reportDiagnosis(reason: String, attempts: Int?, accepted: Int?, confirmed: Int, total: Int): String {
+        if (total > 0 && confirmed == total) return "Alle vorgesehenen Schritte wurden am Bildschirm bestätigt."
+        val code = WorkflowFailure.code(reason)
+        val observation = when {
+            attempts == null -> "Für diesen Lauf liegt keine vollständige Klickmessung vor."
+            attempts == 0 -> "Keine Klickaktion an Android übergeben. Ziel, Ansicht oder Startvoraussetzungen prüfen."
+            accepted == 0 -> "Klickaktionen angefordert, keine von Android angenommen."
+            accepted != null && accepted > 0 -> "Android hat Klickaktionen angenommen; der Zielnachweis fehlt ganz oder teilweise."
+            else -> "Klickversuche erfasst; Annahme nicht eindeutig dokumentiert."
+        }
+        return "Fehlercode: $code\n$observation\nNächster Schritt: " + suggestion(code)
+    }
     // Fixed, local-only capability for the non-exported offline self-test.
     // No caller-selected app, target, result or financial action.
     const val LOCAL_CONFIRM_LABEL = "Bestätigen"

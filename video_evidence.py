@@ -1,4 +1,5 @@
 """Private, bounded user-supplied video stills. No video uploads or paid services."""
+from video_ocr_schedule import frames_changed
 import base64
 import io
 import json
@@ -71,5 +72,6 @@ def handle(connect,payload):
                 SET frames=excluded.frames,summary=CASE WHEN %s THEN bob_research_enhancements.summary - 'visualNotes' ELSE NULL END,frame_attempt=now(),frame_status='user-video',updated_at=now()''',
                 (identity,json.dumps(frames),action=='append-screenshot'))
             conn.commit()
+            frames_changed.set()
         row=conn.execute('SELECT frames,summary FROM bob_research_enhancements WHERE video_id=%s',(identity,)).fetchone()
         return dict(frames=row[0] if row and row[0] else [],summary=row[1] if row else None,ocr=video_ocr.report(conn,identity))

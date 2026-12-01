@@ -112,6 +112,37 @@ class ArchiveSafety(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'), 'requires isolated PostgreSQL')
 class ArchivePostgres(unittest.TestCase):
+    def test_daily_research_and_candles_share_the_default_snapshot(self):
+        import psycopg
+        from psycopg import sql
+        from gold_research_daily import init
+        dsn = os.environ['BOB_TEST_DATABASE_URL']
+        schema_name = 'archive_research_' + uuid.uuid4().hex
+        schema = sql.Identifier(schema_name)
+        with psycopg.connect(dsn) as conn:
+            conn.execute(sql.SQL('CREATE SCHEMA {}').format(schema))
+            conn.execute(sql.SQL('SET LOCAL search_path TO {}').format(schema))
+            init(conn)
+            conn.execute("""INSERT INTO bob_intraday_research_daily
+                         (run_day,version,input_sha,status,report)
+                         VALUES ('2026-11-27','fixture','fixture','insufficient_data','{}')""")
+            conn.execute('CREATE TABLE bob_candle_evidence (open_time bigint, payload jsonb)')
+            conn.execute("INSERT INTO bob_candle_evidence VALUES (60000,'{}')")
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'research.zip'
+                proof = archive.export(dsn, path, schema=schema_name)
+                self.assertEqual({item['name']: item['rows'] for item in proof['tables']},
+                                 {'bob_intraday_research_daily': 1, 'bob_candle_evidence': 1})
+                receipt = archive.restore_check(path, proof['sha256'], dsn, temporary_session=True)
+                self.assertTrue(receipt['restoreVerified'])
+                self.assertEqual((receipt['tables'], receipt['rows']), (2, 2))
+                self.assertEqual(receipt['restoredResearchRows'],
+                                 {'bob_intraday_research_daily': 1, 'bob_candle_evidence': 1})
+        finally:
+            with psycopg.connect(dsn) as conn:
+                conn.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(schema))
+
     def test_exact_roundtrip_and_source_unchanged(self):
         import psycopg
         from psycopg import sql
@@ -133,6 +164,7 @@ class ArchivePostgres(unittest.TestCase):
                     archive.restore_check(path, proof['sha256'], dsn)
                 temporary_receipt = archive.restore_check(path, proof['sha256'], dsn, temporary_session=True)
                 self.assertTrue(temporary_receipt['restoreVerified'])
+                self.assertEqual(temporary_receipt['restoredResearchRows'], {})
                 self.assertEqual(temporary_receipt['restoredDiagnosticHistoryRows'], 0)
                 self.assertEqual(temporary_receipt['restoreIsolation'], 'session-temporary-tables')
                 # CI itself is isolated. Change ONLY the manifest's source label

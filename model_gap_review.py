@@ -85,19 +85,30 @@ def tick(conn,now):
     # selected remain eligible: processing updates checked_at and naturally
     # rotates the next bounded page.
     rows=conn.execute('''WITH candidates AS MATERIALIZED (
-        SELECT r.id,r.ref,m.payload,m.checked_at
+        SELECT r.id,r.ref,m.checked_at
         FROM bob_test_repairs r
         LEFT JOIN bob_gap_models m ON m.id=r.id
         WHERE r.kind='signal'
           AND (r.status<>'recovered' OR m.payload->>'status'='modelled')
           AND (m.checked_at IS NULL OR m.checked_at<%s)
-        ORDER BY m.checked_at NULLS FIRST,r.id LIMIT 128)
-        SELECT c.id,c.ref,a.payload,c.payload FROM candidates c
-        LEFT JOIN bob_decision_audit a ON a.id=c.ref->>'decision'
-        ORDER BY CASE WHEN c.ref->>'horizon'='60'
-          AND jsonb_typeof(a.payload->'recordedAt')='number'
-          AND (a.payload->>'recordedAt')::double precision>%s THEN 0 ELSE 1 END,
-          c.checked_at NULLS FIRST,c.id LIMIT 24''',(now-3600000,now-7200000)).fetchall()
+        ORDER BY m.checked_at NULLS FIRST,r.id LIMIT 128),
+        picked AS MATERIALIZED (
+            SELECT c.id,c.ref,c.checked_at,
+                CASE WHEN jsonb_typeof(priority.payload->'recordedAt')='number'
+                    AND (priority.payload->>'recordedAt')::double precision>%s
+                    THEN 0 ELSE 1 END AS priority_rank
+            FROM candidates c
+            LEFT JOIN bob_decision_audit priority
+                ON c.ref->>'horizon'='60' AND priority.id=c.ref->>'decision'
+            ORDER BY priority_rank,c.checked_at NULLS FIRST,c.id LIMIT 24)
+        SELECT p.id,p.ref,
+            CASE WHEN a.id IS NOT NULL THEN jsonb_build_object(
+                'recordedAt',a.payload->'recordedAt','direction',a.payload->'direction') END,
+            m.payload
+        FROM picked p
+        LEFT JOIN bob_decision_audit a ON a.id=p.ref->>'decision'
+        LEFT JOIN bob_gap_models m ON m.id=p.id
+        ORDER BY p.priority_rank,p.checked_at NULLS FIRST,p.id''',(now-3600000,now-7200000)).fetchall()
     for key,ref,record,saved in rows:
         if saved and saved.get('status')=='modelled':
             # Freeze the initial model; compare later exact-time originals separately.

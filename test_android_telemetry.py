@@ -15,7 +15,24 @@ def report(at=None):
         appVersionCode=10213,lastCode='UNRECOGNIZED_INPUT',lastEventAt=None,
         **{k:False for k in a.BOOLS})
 
+def technical_report(**changes):
+    return dict(dict(schemaVersion=1, reportId=uuid.uuid4().hex, appVersionCode=11329,
+        finishedAtMs=int(datetime.now(timezone.utc).timestamp()*1000), outcome='STOPPED', failureCode='TIMEOUT',
+        clickAttempts=None, clicksAccepted=None, clicksRejected=None, confirmed=0, total=1), **changes)
+
 class Boundary(unittest.TestCase):
+    def test_technical_report_validation_is_strict(self):
+        valid=technical_report()
+        self.assertEqual(a.validate_workflow_report(valid),valid)
+        for change in (dict(task='private text'), dict(schemaVersion=True), dict(failureCode='private text'),
+                       dict(clickAttempts=True), dict(clickAttempts=1,clicksAccepted=2),
+                       dict(clickAttempts=1,clicksAccepted=1,clicksRejected=1),
+                       dict(confirmed=2), dict(outcome='VERIFIED',failureCode='NONE'),
+                       dict(finishedAtMs=10**30)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                a.validate_workflow_report(dict(valid,**change))
+        self.assertEqual(a.validate_workflow_report(dict(valid,clickAttempts=0))['clickAttempts'],0)
+        self.assertIsNone(a.validate_workflow_report(valid)['clickAttempts'])
     def test_workflow_repair_evidence(self):
         data = report()
         case = dict(id=str(uuid.uuid4()), state='OPEN', firstReason='UNKNOWN_EDITOR',
@@ -234,6 +251,33 @@ class HttpBoundary(unittest.TestCase):
         self.assertEqual(h.code,503);self.assertNotIn(b'a'*64,h.wfile.getvalue())
 
 class Database(unittest.TestCase):
+    def test_technical_report_exact_receipt_deduplication_and_revoke(self):
+        url=os.environ.get('BOB_TEST_DATABASE_URL')
+        if not url:self.skipTest('CI PostgreSQL not configured')
+        import psycopg
+        with psycopg.connect(url) as conn:
+            try:
+                schema='android_diag_'+uuid.uuid4().hex
+                conn.execute('CREATE SCHEMA '+schema);conn.execute('SET LOCAL search_path TO '+schema);a.init(conn)
+                token='a'*64
+                def submit(value, key=token):
+                    return a.handle(conn,{'action':'report','token':key,'report':{'workflowReport':value}})
+                first=technical_report()
+                with self.assertRaises(PermissionError):submit(first)
+                a.handle(conn,{'action':'register','tokenHash':a.token_hash(token)})
+                self.assertEqual(submit(first),{'ok':True,'saved':True,'reportId':first['reportId']})
+                self.assertEqual(submit(first)['reportId'],first['reportId'])
+                self.assertEqual(a.status(conn)['devices'][0]['technicalWorkflowReportCount'],1)
+                with self.assertRaises(ValueError):submit(dict(first,total=2))
+                for _ in range(a.WORKFLOW_REPORT_CAPACITY):submit(technical_report())
+                state=a.status(conn)['devices'][0]
+                self.assertEqual(state['technicalWorkflowReportCount'],a.WORKFLOW_REPORT_CAPACITY)
+                self.assertIsNone(state['report'])
+                a.handle(conn,{'action':'revokeAll'})
+                self.assertIsNone(a.status(conn)['devices'][0]['technicalWorkflowReport'])
+                with self.assertRaises(PermissionError):submit(first)
+            finally:conn.rollback()
+
     def test_pair_report_retry_reorder_revoke_and_private_status(self):
         url=os.environ.get('BOB_TEST_DATABASE_URL')
         if not url:self.skipTest('CI PostgreSQL not configured')

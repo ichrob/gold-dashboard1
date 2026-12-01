@@ -31,7 +31,7 @@ def _fresh(value, now, limit):
     return stamp is not None and 0 <= (now - stamp).total_seconds() <= limit
 
 
-def assess(host_sample, sql_sample, archive_proof, *, requested_bytes, now=None):
+def assess(host_sample, sql_sample, archive_proof, *, requested_bytes, now=None, ram_max_pct=RAM_MAX_PCT):
     """Report whether a small manual synthetic test merits an operator review.
 
     The host sample is supplied by the operator. It is not authenticated by
@@ -55,7 +55,7 @@ def assess(host_sample, sql_sample, archive_proof, *, requested_bytes, now=None)
     ram_pct, disk_pct = report.get("ramUsedPct"), report.get("diskUsedPct")
     if report["hostMemoryStatus"] != "observed" or ram_pct is None:
         reasons.append("aiven-host-ram-unverified")
-    elif ram_pct > RAM_MAX_PCT:
+    elif ram_max_pct not in (RAM_MAX_PCT, 75.0) or ram_pct > ram_max_pct:
         reasons.append("aiven-host-ram-reserve-insufficient")
     if disk_pct is None:
         reasons.append("aiven-host-disk-unverified")

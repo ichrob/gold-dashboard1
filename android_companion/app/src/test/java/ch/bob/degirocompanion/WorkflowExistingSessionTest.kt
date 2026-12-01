@@ -31,4 +31,28 @@ class WorkflowExistingSessionTest {
         assertTrue(WorkflowExistingSession.permits(page, WorkflowStep(WorkflowAction.WAIT, "Favoriten"), 0))
         assertFalse(WorkflowExistingSession.permits(page.copy(app="other.app"), dismiss, 0))
     }
+
+    @Test fun diagnosisReportsEvidenceWithoutClaimingOpenLoginOrExposingLabel() {
+        val label = "PassCode private test marker"
+        val result = WorkflowExistingSession.block(frame(node(label)))
+        assertNotNull(result)
+        assertFalse(result!!.contains(label))
+        assertFalse(result.contains("bitte selbst in DEGIRO anmelden"))
+        assertFalse(WorkflowExistingSession.permits(frame(node(label)),
+            WorkflowStep(WorkflowAction.WAIT, "Favoriten"), 0))
+    }
+
+    @Test fun orderLabelDoesNotClaimAnObservedOrderFormOrGrantActions() {
+        val page = frame(node("Order bestätigen", true))
+        val diagnosis = WorkflowExistingSession.block(page)!!
+        assertTrue(diagnosis.startsWith("Order- oder Zahlungsformular"))
+        assertTrue(diagnosis.contains("tatsächliches Formular nicht bestätigt"))
+        assertFalse(WorkflowExistingSession.permits(page, WorkflowStep(WorkflowAction.CLICK, "Order bestätigen"), 0))
+        assertEquals("ORDER_FORM_LABEL_EVIDENCE", StopLossDiagnostic.sessionBlockCode(diagnosis))
+    }
+
+    @Test fun normalPassivePageHasNoProtectionDiagnosis() {
+        val page = frame(node("Portfolio", true), node("Produktdetails"), node(product))
+        assertNull(WorkflowExistingSession.block(page))
+    }
 }

@@ -73,6 +73,41 @@ class WorkflowDeviceTest {
         assertEquals("Gold",field.text.toString())
         assertEquals("SUCCEEDED",WorkflowHealth.diagnostic(context)!!.getString("state"))
     }
+    @Test fun technicalReportQueuePersistsReservationAndExactReceipt() {
+        // Offline synthetic fixture; never pair a real device or send a request.
+        val prefs = context.getSharedPreferences("workflow_report_codec_fixture", 0)
+        val first = WorkflowReportReceipt.Envelope("a".repeat(32), 11330, 1795791369000L,
+            WorkflowReportReceipt.Outcome.STOPPED, WorkflowReportReceipt.Failure.TIMEOUT,
+            WorkflowReportReceipt.Measurement(null,null,null,0,1))
+        val second = first.copy(reportId="b".repeat(32),
+            measurement=first.measurement.copy(attempts=0,accepted=0,rejected=0))
+        fun persist(state: WorkflowReportOutbox.State) {
+            assertTrue(prefs.edit().putString("queue",WorkflowReportQueueCodec.encode(state)).commit())
+        }
+        fun reopen() = WorkflowReportQueueCodec.decode(prefs.getString("queue",null))
+        try {
+            val initial = WorkflowReportOutbox.enqueue(WorkflowReportOutbox.State(),first).state
+            persist(WorkflowReportOutbox.enqueue(initial,second).state)
+            assertNull(reopen().pending[0].report.measurement.attempts)
+            assertEquals(0,reopen().pending[1].report.measurement.attempts ?: -1)
+            val attempt = WorkflowReportOutbox.begin(reopen(),1000L)!!
+            persist(attempt.state)
+            val reserved = reopen()
+            assertEquals(1,reserved.pending[0].attempts)
+            assertEquals(31000L,reserved.pending[0].nextAtMs)
+            assertEquals(reserved,WorkflowReportOutbox.acknowledge(reserved,first.reportId,second.reportId,true))
+            assertEquals(reserved,WorkflowReportOutbox.acknowledge(reserved,first.reportId,first.reportId,false))
+            persist(WorkflowReportOutbox.acknowledge(reserved,first.reportId,first.reportId,true))
+            assertEquals(listOf(second),reopen().pending.map { it.report })
+            assertEquals(WorkflowReportOutbox.Status.RECEIVED,WorkflowReportOutbox.status(reopen(),first.reportId))
+            val bad = org.json.JSONObject(WorkflowReportQueueCodec.encode(reopen()))
+            bad.getJSONArray("pending").getJSONObject(0).getJSONObject("report").put("task","private")
+            assertTrue(runCatching { WorkflowReportQueueCodec.decode(bad.toString()) }.isFailure)
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
     @Test fun reviewReaderReturnsItselfOnlyAfterChangedAcknowledgedFixture() {
         // Disposable emulator: local synthetic observations, no broker, no network order.
         val prefs = context.getSharedPreferences("morning_reader_v1", 0)
@@ -366,10 +401,17 @@ class WorkflowDeviceTest {
             assertEquals(0L, org.json.JSONObject(reusable).optLong("verifiedAt"))
             assertEquals(source.getString("commands"), org.json.JSONObject(reusable).getString("commands"))
             assertEquals(source.toString(), store.getString("Quelle", null))
-            // Close the library reopened after saving before selecting the destination.
-            shell("input keyevent KEYCODE_BACK")
-            automation.waitForIdle(500, 5000)
-            open("Ziel")
+            // Wait for the actual reopened library, not just the preference commit.
+            // A blind BACK during the dialog transition can finish the Activity.
+            fun destinationRow() = automation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByText("Ziel")
+                ?.firstOrNull { it.text?.toString()?.startsWith("Ziel\n") == true }
+            await("Reopened library missing destination") { destinationRow() != null }
+            main { assertFalse("Library Activity finished during dialog transition", activity.isFinishing || activity.isDestroyed) }
+            val row = destinationRow() ?: error("Destination row disappeared")
+            val target = if (row.isClickable) row else row.parent
+            assertTrue("Could not select destination in reopened library",
+                target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
             click("Gespeicherte Fähigkeit einfügen / anhängen")
             click("Baustein · 1 Schritte · Entwurf")
             click("Am Ende anhängen")

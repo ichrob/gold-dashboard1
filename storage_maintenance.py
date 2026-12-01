@@ -72,6 +72,21 @@ def run_once(factory=connect, *, reclaim_metric_tail=False, reclaim_analysis_tai
             'diskBytesFreed': None, 'purpose': 'reuse-dead-row-space'}
 
 
+def scheduled_cycle():
+    import archive_worker
+    import render_memory_guard
+    import storage_tail_once
+
+    if archive_worker.status().get('status') == 'running':
+        return {'status': 'archive-running'}
+    if render_memory_guard.report()['status'] == 'memory-pressure':
+        return {'status': 'render-memory-pressure', 'tables': [], 'evidenceDeleted': False}
+    result = run_once()
+    if storage_tail_once.configuration() is not None:
+        result['tailReclaimOnce'] = storage_tail_once.run_once()
+    return result
+
+
 def start():
     global _THREAD
     if not os.environ.get('DATABASE_URL') or os.environ.get('BOB_STORAGE_MAINTENANCE_DISABLED') == '1':
@@ -83,16 +98,7 @@ def start():
             time.sleep(180)
             while True:
                 try:
-                    if __import__('archive_worker').status().get('status') == 'running':
-                        result = {'status': 'archive-running'}
-                    else:
-                        result = run_once()
-                        # Optional single-table tail reclaim: disabled by default,
-                        # weekend-only, independently backed up, durably claimed.
-                        # Not an archive writer, SQL rewrite or startup hook.
-                        import storage_tail_once
-                        if storage_tail_once.configuration() is not None:
-                            result['tailReclaimOnce'] = storage_tail_once.run_once()
+                    result = scheduled_cycle()
                 except Exception as exc:
                     result = {'status': 'deferred', 'errorType': type(exc).__name__}
                 # Error types only: never DSNs, credentials or database payloads.

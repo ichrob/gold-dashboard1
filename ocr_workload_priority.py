@@ -49,6 +49,25 @@ def maintenance_slot():
             _CONDITION.notify_all()
 
 
+@contextmanager
+def try_maintenance_slot():
+    """Atomically admit optional work without waiting behind OCR or maintenance."""
+    global _BACKGROUND
+    with _CONDITION:
+        admitted = not (_OCR_ACTIVE or _OCR_WAITERS or _BACKGROUND)
+        if admitted:
+            _BACKGROUND += 1
+            _LOCAL.maintenance = True
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            with _CONDITION:
+                _LOCAL.maintenance = False
+                _BACKGROUND -= 1
+                _CONDITION.notify_all()
+
+
 def maintenance(function):
     @wraps(function)
     def run(*args, **kwargs):

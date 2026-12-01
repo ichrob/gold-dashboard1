@@ -1,4 +1,5 @@
 """Named Browserless profile handoff. Never handles passwords or profile contents."""
+from video_ocr_schedule import frames_changed
 import hashlib
 import json
 import os
@@ -107,6 +108,8 @@ def worker(connect,job,identity,moments):
                 else:state='existing-images-preserved'
             elif frames:state='video-removed'
             conn.execute('UPDATE bob_browserless_profile_jobs SET status=%s,images=%s,updated_at=now() WHERE job=%s',(state,len(frames),job))
+        if state == 'saved':
+            frames_changed.set()
         print('BOB_BROWSERLESS_PROFILE status='+state+' images='+str(len(frames)),flush=True)
     except Exception:
         # No exception strings: provider URLs can include credentials.

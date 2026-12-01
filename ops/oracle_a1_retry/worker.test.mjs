@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {validate,run,retryToken,verifyPlan} from './worker.js';
+import {validate,run,retryToken,verifyPlan,diagnose} from './worker.js';
 const keys=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const der=new Uint8Array(await webcrypto.subtle.exportKey('pkcs8',keys.privateKey));
 const pem='-----BEGIN PRIVATE KEY-----\n'+Buffer.from(der).toString('base64')+'\n-----END PRIVATE KEY-----';
@@ -140,3 +140,21 @@ try{
   assert.equal((await run(e)).status,'plan_retry_window_closed');
   assert.equal(writes,0);
 }finally{Date.now=now;}
+
+const diagnostic={...e,DIAGNOSTICS_ONLY:'true',ENABLED:'false',ALLOW_APPLY:'false',PLAN_VERIFIED_ALWAYS_FREE:'false',OCI_PLAN_JOB_OCID:''};
+const planCandidate={id:e.OCI_PLAN_JOB_OCID,operation:'PLAN',lifecycleState:'SUCCEEDED',timeFinished:new Date(Date.now()-3600000).toISOString()};
+mock([failed,planCandidate]);
+const readOnly=await diagnose(diagnostic);
+assert.equal(readOnly.status,'diagnostic_read_only');
+assert.equal(readOnly.planPinned,false);
+assert.equal(readOnly.compute,'compute_instance_absent');
+assert.equal(readOnly.plan,'fresh');
+assert.equal(readOnly.planContent,'allowlisted');
+assert.equal(writes,0);
+mock([failed,planCandidate],'Out of host capacity',false,200,goodPlan,[],404);
+assert.equal((await diagnose(diagnostic)).computeHttp,404);
+assert.equal(writes,0);
+for(const override of [{ALLOW_APPLY:'true'},{ENABLED:'true'},{PLAN_VERIFIED_ALWAYS_FREE:'true'},{DIAGNOSTICS_ONLY:'false'}]){
+  globalThis.fetch=()=>{throw Error('unexpected network call');};
+  assert.equal((await diagnose({...diagnostic,...override})).status,'diagnostic_disabled');
+}

@@ -195,6 +195,17 @@ class IntradayKoLeverageTest(unittest.TestCase):
         self.assertTrue(all(a["started"]==0 for p in state["policies"].values()
                             for a in p["arms"].values()))
 
+    def test_missing_market_keeps_both_policies_without_entries(self):
+        market,selection,quotes=fixture()
+        old=study.seed(NOW-1000)
+        state=study.advance(old,None,selection,quotes,NOW)
+        self.assertEqual(state["opportunities"],0)
+        for account in state["policies"].values():
+            self.assertEqual(account["entryDiagnostics"]["last"]["stage"],"analysis-not-ready")
+            self.assertEqual(account["entryDiagnostics"]["proofChecks"],0)
+            self.assertTrue(all(arm["started"]==0 for arm in account["arms"].values()))
+        self.assertFalse(state["realOrders"])
+
     def test_report_never_shows_isin_or_order_authorization(self):
         market,selection,quotes=fixture()
         p1,p2,p3,p4,p5=self._patch()
