@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -58,6 +59,18 @@ class SurveyTests(unittest.TestCase):
         row,ext=self.fixture()
         with self.assertRaises(ValueError):
             survey.evaluate((row,ext,None,None),(row,ext,None,None),1,1000,False)
+
+    def test_scratch_measures_only_existing_archive_paths(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(tempfile, 'tempdir', root):
+            with patch.dict(os.environ, {'BOB_ARCHIVE_WORK_DIRECTORY': root}):
+                result = survey.archive_scratch_observation()
+                self.assertGreater(result['archiveWorkDirectoryFreeBytes'], 0)
+                self.assertGreater(result['sortDirectoryFreeBytes'], 0)
+                self.assertNotIn(root, json.dumps(result))
+            missing = os.path.join(root, 'missing')
+            with patch.dict(os.environ, {'BOB_ARCHIVE_WORK_DIRECTORY': missing}):
+                self.assertIsNone(survey.archive_scratch_observation()['archiveWorkDirectoryFreeBytes'])
+                self.assertFalse(os.path.exists(missing))
 
     def test_disabled_flag_no_db_or_background_work(self):
         with patch.dict(os.environ,{"BOB_REPACK_SURVEY_ONCE":""}), \
