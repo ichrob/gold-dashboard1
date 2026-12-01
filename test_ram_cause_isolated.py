@@ -13,9 +13,6 @@ import time
 import unittest
 import uuid
 
-from urllib.parse import urlparse
-
-
 def cgroup_snapshot(text, current):
     """Return available nonnegative byte/event counters; missing != zero."""
     allowed = ("anon", "file", "kernel", "pgscan", "pgsteal",
@@ -43,16 +40,22 @@ def stable_delta(before, after):
     if not before or before.keys() != after.keys():
         return None
     total = None
+    observed = None
     for key, (epoch, values) in before.items():
         new_epoch, new = after[key]
         if epoch is None or epoch != new_epoch or len(values) != len(new):
             return None
-        if any(a is None or b is None or b < a
-               for a, b in zip(values, new)):
-            return None
-        delta = [int(b-a) for a, b in zip(values, new)]
-        total = delta if total is None else [a+b for a,b in zip(total,delta)]
-    return total
+        if total is None:
+            total = [0] * len(values)
+            observed = [False] * len(values)
+        for i, (a, b) in enumerate(zip(values, new)):
+            if a is None and b is None:
+                continue  # not applicable; do not fabricate a zero measurement
+            if a is None or b is None or b < a:
+                return None
+            total[i] += int(b-a)
+            observed[i] = True
+    return [value if seen else None for value, seen in zip(total, observed)]
 
 
 class RamCauseCounterTests(unittest.TestCase):
@@ -74,6 +77,8 @@ class RamCauseCounterTests(unittest.TestCase):
         self.assertIsNone(stable_delta({"a": (1, [2])}, {"a": (1, [None])}))
         self.assertEqual(stable_delta({"a": (1, [2]), "b": (2, [4])},
                                       {"a": (1, [3]), "b": (2, [8])}), [5])
+        self.assertEqual(stable_delta({"a": (1, [None, 2])},
+                                      {"a": (1, [None, 4])}), [None, 2])
 
 
 @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") == "true"
@@ -110,6 +115,8 @@ class IsolatedRamMechanismTests(unittest.TestCase):
             name = docker("exec", cid, "printenv", "POSTGRES_DB").strip()
             if name != "bob_auth_test":
                 self.skipTest("test container identity mismatch")
+            cgroup_mode = docker("inspect", "--format",
+                                 "{{.HostConfig.CgroupnsMode}}", cid).strip()
         except (OSError, subprocess.SubprocessError):
             self.skipTest("isolated Docker service unavailable")
 
@@ -117,9 +124,19 @@ class IsolatedRamMechanismTests(unittest.TestCase):
             # Read only the matched PostgreSQL service cgroup, never runner
             # memory. Missing cgroup v2 counters are unknown, not zero.
             try:
-                raw = docker("exec", cid, "cat", "/sys/fs/cgroup/memory.stat")
-                cur = docker("exec", cid, "cat", "/sys/fs/cgroup/memory.current")
-                return cgroup_snapshot(raw, cur)
+                # Private cgroup namespace is required to rule out reading
+                # the host root. Otherwise explicitly report missing coverage.
+                if cgroup_mode != "private":
+                    return {}
+                t0 = time.time_ns()
+                raw = docker("exec", cid, "sh", "-c",
+                             "cat /sys/fs/cgroup/memory.stat && "
+                             "printf '\\n--CURRENT--\\n' && "
+                             "cat /sys/fs/cgroup/memory.current")
+                t1 = time.time_ns()
+                stat, cur = raw.split("\n--CURRENT--\n", 1)
+                return dict(cgroup_snapshot(stat, cur),
+                            sampledFromUnixNs=t0, sampledToUnixNs=t1)
             except (OSError, subprocess.SubprocessError, ValueError):
                 return {}
 
@@ -127,8 +144,7 @@ class IsolatedRamMechanismTests(unittest.TestCase):
             io = {tuple(row[:3]): (row[3], list(row[4:]))
                   for row in conn.execute(
                     "SELECT backend_type,object,context,stats_reset,"
-                    "coalesce(read_bytes,0),coalesce(write_bytes,0),"
-                    "coalesce(evictions,0) FROM pg_stat_io").fetchall()}
+                    "read_bytes,write_bytes,evictions FROM pg_stat_io").fetchall()}
             wal = conn.execute("SELECT stats_reset,wal_bytes FROM pg_stat_wal").fetchone()
             return {"io": io, "wal": {"wal": (wal[0], [wal[1]])}}
 
@@ -211,8 +227,14 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                     if row and row[0] == "PgSleep":
                         # Capture cgroup before expensive SQL/log processing.
                         phys = physical()
-                        phases.append(("backend_sleep", phys, stats(conn), {}))
-                        seen = True
+                        after = conn.execute(
+                            "SELECT wait_event FROM pg_stat_activity WHERE pid=%s",
+                            (holder["pid"],)).fetchone()
+                        # Do not label this as a within-query measurement
+                        # unless it is bracketed by confirmed PgSleep.
+                        if after and after[0] == "PgSleep":
+                            phases.append(("backend_sleep", phys, stats(conn), {}))
+                            seen = True
                         break
                     time.sleep(0.05)
                 thread.join(8)
@@ -241,5 +263,6 @@ class IsolatedRamMechanismTests(unittest.TestCase):
         print("BOB_RAM_ISOLATED_MECHANISM_PROOF " + json.dumps({
             "scope":"isolated-ci-not-production-causality",
             "status":"passed", "server_major":18, "backendSleepObserved":seen,
+            "hostCoverageStatus":"observed" if all(x[1] for x in phases) else "partial-or-unavailable",
             "cgroupCoverage":sum(bool(x[1]) for x in phases),
             "phases":results}, separators=(",",":"), allow_nan=False), flush=True)
