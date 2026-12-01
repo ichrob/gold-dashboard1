@@ -59,9 +59,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("old", "new", "old-sha", "new-sha", "old-id", "new-id", "scratch"):
         p.add_argument("--" + name, required=True)
+    p.add_argument("--method", choices=("row", "zip-range"), default="row")
     a = p.parse_args()
-    print(json.dumps(preview(a.old, a.new, a.old_sha, a.new_sha,
-                             a.old_id, a.new_id, a.scratch), sort_keys=True))
+    if a.method == "zip-range":
+        if a.old_id == a.new_id or any(not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", x) for x in (a.old_id, a.new_id)):
+            p.error("Distinct archive identities required")
+        from archive_zip_range_preview import preview as zip_preview
+        result = zip_preview(a.old, a.new, a.old_sha, a.new_sha, a.scratch)
+    else:
+        result = preview(a.old, a.new, a.old_sha, a.new_sha,
+                         a.old_id, a.new_id, a.scratch)
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":
