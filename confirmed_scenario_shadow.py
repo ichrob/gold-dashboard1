@@ -192,6 +192,7 @@ def advance(old, bundle, market, now, profiles):
 
 
 def active_profiles(conn, now):
+    import paper_checkpoint as checkpoint
     import paper_portfolios as portfolios
     import independent_intraday_paper as independent
     result = {}
@@ -209,7 +210,7 @@ def active_profiles(conn, now):
                                 "Frühwarn", "Frühimpuls", "Zwei-5m", "Tagesverlust",
                                 "Kein passendes", "KO-Schutz", "Risikobudget")),
                             reason=reason, observedAt=p["checkedAt"])
-    row = conn.execute("SELECT payload FROM bob_independent_intraday_paper WHERE id=%s",
+    row = conn.execute(checkpoint.read_sql(checkpoint.INTRADAY),
                        (independent.VERSION,)).fetchone()
     if row:
         for name, p in row[0].get("accounts", {}).items():
@@ -224,21 +225,20 @@ def active_profiles(conn, now):
 
 
 def tick(conn, bundle, market, now):
+    import paper_checkpoint as checkpoint
     conn.execute("""CREATE TABLE IF NOT EXISTS bob_confirmed_scenario_shadow
                     (id TEXT PRIMARY KEY, payload JSONB NOT NULL)""")
-    row = conn.execute("SELECT payload FROM bob_confirmed_scenario_shadow WHERE id=%s FOR UPDATE",
-                       (VERSION,)).fetchone()
-    old = row[0] if row else seed(now)
+    previous = checkpoint.locked_checkpoint(conn, checkpoint.SHADOW, VERSION)
+    old = previous if previous is not None else seed(now)
     found = candidate(market, timing.source(bundle, now, modeled=False), now)
     profiles = active_profiles(conn, now) if found and found[1] > old["lastBars"].get(found[0], -1) else {}
     state = advance(old, bundle, market, now, profiles)
-    conn.execute("""INSERT INTO bob_confirmed_scenario_shadow VALUES(%s,%s::jsonb)
-                 ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload""",
-                 (VERSION, json.dumps(state, allow_nan=False)))
+    checkpoint.store(conn, checkpoint.SHADOW, VERSION, previous, state)
 
 
 def report(conn):
-    row = conn.execute("SELECT payload FROM bob_confirmed_scenario_shadow WHERE id=%s",
+    import paper_checkpoint as checkpoint
+    row = conn.execute(checkpoint.read_sql(checkpoint.SHADOW),
                        (VERSION,)).fetchone()
     if not row:
         return dict(status="awaiting-first-worker-check", realOrders=False)
