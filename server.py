@@ -3012,7 +3012,7 @@ def fibonacci_monitor_loop():
                     background_ok = False
                     diagnostic_history.emit('transport', source_trace, {'outcome':'background-failed','errorType':type(exc).__name__})
                     print("BOB_BACKGROUND error="+type(exc).__name__,flush=True)
-                if active:
+                if active and background_push.trade_monitor_open():
                     payload = {"barsByTf":{tf:bars.get(tf, [])[-12:] for tf in ("5m","15m","1h")}}
                     request = Request(base+"/monitor", data=json.dumps(payload).encode(), method="POST", headers={"Content-Type":"application/json","X-Bob-Push-Token":PUSH_SERVICE_TOKEN})
                     with urlopen(request, timeout=20) as response:

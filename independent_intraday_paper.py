@@ -1600,7 +1600,9 @@ def tick(conn,bundle,market,now):
     state=advance(row[0] if row else seed(now),bundle,market,now)
     conn.execute("""INSERT INTO bob_independent_intraday_paper(id,payload)
         VALUES(%s,%s::jsonb) ON CONFLICT(id) DO UPDATE
-        SET payload=EXCLUDED.payload""",(VERSION,json.dumps(state,allow_nan=False)))
+        SET payload=EXCLUDED.payload
+        WHERE bob_independent_intraday_paper.payload IS DISTINCT FROM EXCLUDED.payload""",
+        (VERSION,json.dumps(state,allow_nan=False)))
 
 
 

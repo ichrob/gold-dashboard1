@@ -70,6 +70,16 @@ class PushMonitorTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown();cls.httpd.server_close();cls.thread.join()
+    def setUp(self):
+        self.enterContext(patch('background_push.trade_monitor_open', return_value=True))
+
+    def test_night_pause_skips_monitor_database(self):
+        with patch.object(push_server, 'PUSH_SERVICE_TOKEN', 'test-token'), patch('background_push.trade_monitor_open', return_value=False), patch.object(push_server, 'db') as db:
+            status, result = self.request('/monitor', {})
+            self.assertEqual(status, 200)
+            self.assertTrue(result['paused'])
+            db.assert_not_called()
+
     def request(self,path,payload,token='test-token'):
         conn=http.client.HTTPConnection('127.0.0.1',self.port)
         conn.request('POST',path,json.dumps(payload),{'Content-Type':'application/json','X-Bob-Push-Token':token})
