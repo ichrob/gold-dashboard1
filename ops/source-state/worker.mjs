@@ -55,6 +55,22 @@ export default {
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
+    if (path === '/v1/paper-shadow/compare' && request.method === 'POST') {
+      if (!env.PAPER_SHADOW) return new Response(null, {status:503, headers});
+      const size = Number(request.headers.get('Content-Length'));
+      if (!Number.isSafeInteger(size) || size < 1 || size > 524288)
+        return new Response(null, {status:413, headers});
+      const family = request.headers.get('X-Bob-Paper-Family');
+      const expected = request.headers.get('X-Bob-Next-Digest');
+      if (!['confirmed-scenario','independent-intraday'].includes(family) || !/^[a-f0-9]{64}$/.test(expected || ''))
+        return new Response(null, {status:400, headers});
+      const snapshot = await request.text();
+      try {
+        return Response.json(await env.PAPER_SHADOW.compare(family, snapshot, expected), {headers});
+      } catch {
+        return new Response(null, {status:409, headers});
+      }
+    }
     if (path === '/v1/candle-history/biquote/1m') return historicalMinute(request, env);
     if (path === '/v1/candle-results/background-probe' && request.method === 'GET' && env.CANDLE_ANALYSIS) {
       const q=new URL(request.url).searchParams;

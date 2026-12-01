@@ -1599,6 +1599,7 @@ def tick(conn,bundle,market,now):
     old = checkpoint.locked_checkpoint(conn, checkpoint.INTRADAY, VERSION)
     state = advance(old if old is not None else seed(now), bundle, market, now)
     checkpoint.store(conn, checkpoint.INTRADAY, VERSION, old, state)
+    return old, state, now, None
 
 
 
