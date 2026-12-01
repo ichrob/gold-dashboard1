@@ -15,15 +15,23 @@ def exchange(method, token, packet=None):
     req = Request(ENDPOINT, data=data, method=method, headers={
         'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
         'User-Agent': 'Bob-Source-State/1.0'})
-    with build_opener(NoRedirect()).open(req, timeout=3) as response:
-        if method == 'PUT':
-            if response.status != 204:
-                raise OSError('Source state write was not acknowledged')
-            return
-        raw = response.read(1048577)
-        if len(raw) > 1048576:
-            raise OSError('Source state exceeds interface limit')
-        return json.loads(raw)
+    try:
+        with build_opener(NoRedirect()).open(req, timeout=3) as response:
+            if method == 'PUT':
+                if response.status != 204:
+                    raise OSError('Source state write was not acknowledged')
+                return
+            raw = response.read(1048577)
+            if len(raw) > 1048576:
+                raise OSError('Source state exceeds interface limit')
+            return json.loads(raw)
+    except HTTPError as exc:
+        # Preserve the upstream status before the public push handler maps it to 500.
+        # Never log URLs, headers, bodies, tokens, or an expected CAS conflict.
+        if exc.code != 409 and method in ('GET', 'PUT'):
+            status = exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else 'unknown'
+            print(f'BOB_SOURCE_D1_HTTP method={method} status={status}', flush=True)
+        raise
 
 
 def handle(action, payload, db):
