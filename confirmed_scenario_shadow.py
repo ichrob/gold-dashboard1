@@ -234,6 +234,7 @@ def tick(conn, bundle, market, now):
     profiles = active_profiles(conn, now) if found and found[1] > old["lastBars"].get(found[0], -1) else {}
     state = advance(old, bundle, market, now, profiles)
     checkpoint.store(conn, checkpoint.SHADOW, VERSION, previous, state)
+    return previous, state, now, profiles
 
 
 def report(conn):
