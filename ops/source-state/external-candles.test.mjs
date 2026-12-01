@@ -33,7 +33,7 @@ test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows'
   db.exec(readFileSync(new URL('./candle-window-memo.sql',import.meta.url),'utf8'));
   const schema=readFileSync(new URL('../../cloudflare_candle_delta.py',import.meta.url),'utf8').split('SCHEMA = (')[1].split('\n)')[0];
   for(const [,sql] of schema.matchAll(/"""([\s\S]*?)"""/g)) db.exec(sql);
-  const session={prepare:sql=>({bind:(...args)=>({all:()=>({results:db.prepare(sql).all(...args)}),first:()=>db.prepare(sql).get(...args),run:()=>db.prepare(sql).run(...args)})}),
+  const session={prepare:sql=>({all:()=>({results:db.prepare(sql).all()}),bind:(...args)=>({all:()=>({results:db.prepare(sql).all(...args)}),first:()=>db.prepare(sql).get(...args),run:()=>db.prepare(sql).run(...args)})}),
     batch:statements=>{db.exec('BEGIN');try{const result=statements.map(s=>s.all());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};
   const env={DB:{withSession:()=>session},WRITE_TOKEN:'test',CANDLE_CHECKPOINT_WRITES:'1',CANDLE_EXTERNAL_H1:'1'};
   const base=biquoteHourTarget([],packet([bar(0)]),now).rows;
@@ -63,6 +63,17 @@ test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows'
   globalThis.fetch=async url=>Response.json(url.endsWith('/api/XAUUSD')?
     {symbol:'XAUUSD',marketState:'open',stale:false,lastQuoteAt:new Date(now).toISOString()}:
     {...packet([first,second]),interval:frame});
+  for(const [tf,minutes] of Object.entries({'5m':5,'15m':15,'30m':30,'4h':240})) {
+    const clock=Math.floor(now/(minutes*60000))*minutes*60000-minutes*60000;
+    const source={...bar(0),openTime:new Date(clock).toISOString()};
+    const rows=biquoteTarget([],{...packet([source]),interval:tf},now,tf).rows;
+    const seed=JSON.stringify({previous:[],rows,revision:0});
+    await worker.fetch(new Request('https://example.invalid/v1/candles/biquote/'+tf,{method:'PUT',body:seed,
+      headers:{Authorization:'Bearer test','Content-Length':String(Buffer.byteLength(seed))}}),multi,{});
+  }
+  // The H1 fixture is deliberately behind; use its real provider interval.
+  const minuteFetch=globalThis.fetch;
+  globalThis.fetch=async url=>url.includes('interval=1h')?Response.json(packet([bar(0),bar(1),bar(7)])):minuteFetch(url);
   for(let i=0;i<2;i++) {
     const jobs=[];
     await worker.scheduled({cron:'* * * * 1-5',scheduledTime:now},multi,{waitUntil:p=>jobs.push(p)});
@@ -75,8 +86,11 @@ test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows'
 test('all six intervals are scheduled and only complete candles pass',()=>{
   const intervals={'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
   for (const [frame,minutes] of Object.entries(intervals)) {
-    const slots=Array.from({length:240},(_,i)=>start+i*60000).filter(t=>dueFrames(t).includes(frame));
-    assert.equal(slots.length,240/minutes);
+    const current=Object.entries(intervals).map(([f,m])=>({source_key:'biquote/'+f,
+      latest:Math.floor(start/(m*60000))*m*60000-m*60000}));
+    assert.deepEqual(dueFrames(start,current),[]);
+    current.find(r=>r.source_key==='biquote/'+frame).latest-=minutes*60000;
+    assert.deepEqual(dueFrames(start,current),[frame]);
     const step=minutes*60000;
     const make=i=>({...bar(0),openTime:new Date(start+i*step).toISOString()});
     const result=biquoteTarget([],{...packet([make(0),make(1)]),interval:frame},start+step,frame);
