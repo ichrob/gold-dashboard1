@@ -33,6 +33,9 @@ export default {
     if (path === '/v1/candle-results/fibonacci' && request.method === 'POST' && env.CANDLE_FIB_RESULT_TOKEN &&
         request.headers.get('Authorization') === 'Bearer '+env.CANDLE_FIB_RESULT_TOKEN)
       return fibonacciResults(request,env.DB.withSession('first-primary'));
+    if (path === '/v1/candles/biquote/1m' && request.method === 'GET' && env.CANDLE_REPLAY_READ_TOKEN &&
+        request.headers.get('Authorization') === 'Bearer '+env.CANDLE_REPLAY_READ_TOKEN)
+      return candleCheckpoint('biquote/1m',request,env.DB.withSession('first-primary'),env);
     const reconcile=path.match(/^\/v1\/candle-reconcile\/biquote\/(1m|5m|15m|30m|1h|4h)$/);
     if (reconcile && request.method==='POST' && env.CANDLE_EXTERNAL_FRAMES==='1' && env.CANDLE_RECONCILE_TOKEN &&
         request.headers.get('Authorization')==='Bearer '+env.CANDLE_RECONCILE_TOKEN) {

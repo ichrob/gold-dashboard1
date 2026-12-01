@@ -1,4 +1,6 @@
 """One bounded read-only parity check on original closed BiQuote minutes."""
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -46,8 +48,24 @@ def reference(prices):
         for width in WINDOWS))
 
 
+def external_window(snapshot):
+    """Verify the committed D1 window before selecting contiguous original minutes."""
+    head, rows = snapshot['head'], snapshot['rows']
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= 2000 or
+            head['row_count'] != len(rows) or type(head['revision']) is not int or head['revision'] < 1):
+        raise ValueError('Invalid external candle window')
+    digest = hashlib.sha256(('[' + ','.join(rows) + ']').encode('utf-8')).hexdigest()
+    if not hmac.compare_digest(digest, head['digest']):
+        raise ValueError('External candle checksum mismatch')
+    parsed = [json.loads(row) for row in rows]
+    if parsed[-1]['openTime'] != head['latest']:
+        raise ValueError('External candle clock mismatch')
+    return latest_window(parsed)
+
+
 def run(env):
     from psycopg import connect
+    from cloudflare_candle_publish import exchange
     started = time.monotonic()
     evidence = json.loads(env["BOB_AIVEN_CANDLE_PILOT"])
     host, archive = evidence["host"], evidence["archive"]
@@ -59,6 +77,13 @@ def run(env):
     options = "-c default_transaction_read_only=on -c statement_timeout=1500 -c lock_timeout=250"
     uri = env["BOB_ARCHIVE_RESTORE_DATABASE_URL"]
     ca = parse_qs(urlsplit(uri).query).get("sslrootcert", [None])[0] or env.get("BOB_AIVEN_TEST_CA_FILE") or "/etc/secrets/bob_aiven_ca.pem"
+    token = env.get('BOB_CANDLE_REPLAY_READ_TOKEN')
+    if not token:
+        return {"status": "external-source-unconfigured"}
+    snapshot = exchange(KEY, token, 'GET')
+    bars = external_window(snapshot)
+    if not bars:
+        return {"status": "insufficient-contiguous-minutes"}
     with connect(uri, sslmode="verify-full", sslrootcert=ca, connect_timeout=5,
                  options=options, autocommit=True, application_name="bob_candle_parity") as target:
         if target.execute(TARGET_LOCK_SQL).fetchone() != (True,):
@@ -68,12 +93,6 @@ def run(env):
         reasons = check()
         if reasons:
             return {"status": "blocked", "reasons": reasons}
-        with connect(env["DATABASE_URL"], connect_timeout=5, options=options,
-                     autocommit=True, application_name="bob_candle_pilot_source") as source:
-            row = source.execute("SELECT payload FROM bob_candle_checkpoints WHERE key=%s", (KEY,)).fetchone()
-        bars = latest_window(row[0]) if row else []
-        if not bars:
-            return {"status": "insufficient-contiguous-minutes"}
         prices = [Decimal(str(bar["close"])) for bar in bars]
         reasons = check()
         if reasons:
@@ -82,7 +101,8 @@ def run(env):
         actual = target.execute(SQL, (prices,)).fetchone()
         sql_ms = round(1000 * (time.monotonic() - sql_start))
         return {"status": "matched" if actual == reference(prices) else "mismatch",
-                "rows": len(prices), "source": KEY, "firstOpenMs": bars[0]["openTime"],
+                "rows": len(prices), "source": KEY, "sourceStore": "cloudflare-d1",
+                "sourceRevision": snapshot["head"]["revision"], "firstOpenMs": bars[0]["openTime"],
                 "lastOpenMs": bars[-1]["openTime"], "sqlRoundtripMs": sql_ms,
                 "endToEndMs": round(1000 * (time.monotonic()-started)),
                 "observedAt": datetime.now(timezone.utc).isoformat()}
