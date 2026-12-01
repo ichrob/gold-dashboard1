@@ -21,6 +21,17 @@ class WeekendPortfolioTests(unittest.TestCase):
                 bridge._loop()
         return refresh.call_count, config.call_count, catalog.call_count, wake.wait.call_args.args[0]
 
+    def test_weeknight_configuration_error_waits_before_retry(self):
+        with patch('background_push.trade_monitor_open', return_value=False), \
+                patch('background_push.gold_weekend_seconds_remaining', return_value=0), \
+                patch.object(bridge, '_MANUAL_REFRESH', Event()), \
+                patch.object(bridge, 'load_config', side_effect=bridge.ReadError('UNAVAILABLE')), \
+                patch.object(bridge, '_WAKE') as wake:
+            wake.wait.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                bridge._loop()
+            wake.wait.assert_called_once_with(60)
+
     def test_closed_weekend_cold_start(self):
         self.assertEqual(self.run_cycle(7200), (0, 1, 0, 7200))
 
