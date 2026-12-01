@@ -10,7 +10,7 @@ import independent_intraday_paper as intraday
 from paper_offload_entry_pilot import MAX_BYTES, canonical, decode, digest
 
 
-def evaluate(request):
+def advance_checked(request):
     fields = {"protocol", "state", "expectedStateDigest", "now", "market", "bundle"}
     if not isinstance(request, dict) or request.get("protocol") != "bob-paper-tick-v1":
         raise ValueError("unknown protocol")
@@ -50,7 +50,12 @@ def evaluate(request):
         result = intraday.advance(*args)
     if result.get("version") != version or result.get("checkedAt") != now:
         raise ValueError("simulation did not accept observation")
-    return dict(previousStateDigest=before, nextStateDigest=digest(result),
+    return result
+
+
+def evaluate(request):
+    result = advance_checked(request)
+    return dict(previousStateDigest=request["expectedStateDigest"], nextStateDigest=digest(result),
                 inputDigest=digest(request), state=result, persisted=False, realOrders=False)
 
 

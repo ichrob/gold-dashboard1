@@ -23,7 +23,7 @@ except ZoneInfoNotFoundError:
     reset_tzpath([str(tz_root)])
 
 from paper_offload_entry_pilot import MAX_BYTES, canonical, decode
-from paper_offload_simulation_tick import evaluate
+from paper_offload_simulation_tick import advance_checked
 
 
 class Default(WorkerEntrypoint):
@@ -57,6 +57,11 @@ class Default(WorkerEntrypoint):
             if not isinstance(saved, str):
                 raise ValueError("invalid checkpoint")
             request["state"] = decode(saved.encode("utf-8"))
-        result = evaluate(request)
-        result["stateJson"] = canonical(result.pop("state")).decode("utf-8")
+        state_bytes = canonical(advance_checked(request))
+        # The private checkpoint consumer only needs these three fields. Hash
+        # the exact canonical bytes we are about to send, without re-encoding
+        # the full model state or sorting and hashing the candle bundle again.
+        result = dict(stateJson=state_bytes.decode("utf-8"),
+                      nextStateDigest=hashlib.sha256(state_bytes).hexdigest(),
+                      realOrders=False)
         return canonical(result).decode("utf-8")
