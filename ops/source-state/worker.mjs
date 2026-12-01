@@ -55,6 +55,8 @@ export default {
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
+    const archive = /^\/v1\/candle-archive\/(pages|snapshots)\/([a-f0-9]{64})$/.exec(path);
+    if (archive) return immutableCandleArchive(request, env.CANDLE_ARCHIVE, archive[1], archive[2]);
     const db = env.DB.withSession('first-primary');
     if (path === '/v1/candle-results/mtf' && request.method === 'GET')
       return candleResults(db, Date.now());
@@ -958,4 +960,25 @@ async function fibonacciResults(request, db) {
     .bind('biquote/'+tf,now-fibSteps[tf])));
   const windows=new Map(frames.map((tf,i)=>[tf,batches[i].results.map(r=>JSON.parse(r.payload)).reverse()]));
   return Response.json({checkedAt:now,results:monitors.map(m=>fibonacciCrossings(m,windows.get(m.timeframe),now))},{headers});
+}
+
+export async function immutableCandleArchive(request, bucket, kind, digest) {
+  if (!bucket) return new Response(null, {status:503,headers});
+  const key = 'gold-candle-history/v1/' + (kind === 'pages'
+    ? digest + '.json.gz' : 'snapshots/' + digest + '.json');
+  if (request.method === 'GET') {
+    const obj = await bucket.get(key);
+    return new Response(obj ? obj.body : null, {status:obj ? 200 : 404,headers:{
+      'Content-Type':'application/octet-stream','Cache-Control':'private, no-store'}});
+  }
+  if (request.method !== 'PUT') return new Response(null,{status:405,headers});
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length < 1 || length > 1500000)
+    return new Response(null,{status:413,headers});
+  const body = await request.arrayBuffer();
+  const sum = await crypto.subtle.digest('SHA-256',body);
+  const hex = Array.from(new Uint8Array(sum), b=>b.toString(16).padStart(2,'0')).join('');
+  if (body.byteLength !== length || hex !== digest) return new Response(null,{status:400,headers});
+  await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},sha256:sum});
+  return new Response(null,{status:204,headers});
 }
