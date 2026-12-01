@@ -210,6 +210,24 @@ def read_overview_bundle(names):
         return {}
 
 
+def simulation_source_context(value, bundle):
+    """Attach only already-read admission counters to a failed window read."""
+    if not isinstance(value, dict):
+        value = {'status':'unavailable'}
+    context = (bundle or {}).get('_simulationStatusAdmission')
+    if value.get('status') == 'observed' or not isinstance(context, dict):
+        return value
+    admission = context.get('reportAdmission')
+    return {**value,
+            'status':'unavailable',
+            'reason':'simulation-preparation-window',
+            'reportAdmission':bob_diagnostics.fields(admission, (
+                'activeLoads','capacityTimeouts','queueFull','joiningTimeouts',
+                'activeReportClass','activeReportAgeSeconds','lastCapacityAt',
+                'lastCapacityWaitingClass','lastCapacityActiveClass',
+                'lastCapacityActiveAgeSeconds'))}
+
+
 def read_diagnostics_for_mcp(focus=None):
     # Cached observations only: do not call service_health (it observes/repairs),
     # live_bundle (fetches prices), demos, simulations or notification senders.
@@ -277,6 +295,9 @@ def read_diagnostics_for_mcp(focus=None):
                 value = dict(projected,statusSource=value['statusSource'])
             readers[area] = lambda value=value: value
     report = bob_diagnostics.collect(readers)
+    if 'simulationAndPush' in report['areas']:
+        report['areas']['simulationAndPush'] = simulation_source_context(
+            report['areas'].get('simulationAndPush'), bundle)
     sim_status = report['areas'].get('simulationAndPush') or {}
     if isinstance(sim_status.get('modelPlanAudit'), dict):
         report['areas']['modelPlanAudit'] = sim_status['modelPlanAudit']
