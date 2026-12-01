@@ -76,11 +76,12 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(len(objects[key]),max_bytes)
             destination.write_bytes(objects[key])
         drive.download.side_effect = download
+        etag = ['"fixture-etag"']
         def identity(drive, proof):
             if proof['driveFileId'] not in objects:
                 raise missing
             data = objects[proof['driveFileId']]
-            return hashlib.sha256(data).hexdigest(),len(data),'1','"fixture-etag"'
+            return hashlib.sha256(data).hexdigest(),len(data),'1',etag[0]
         api = drive.api.files.return_value
         api.delete.return_value.headers = {}
         api.generateIds.return_value.execute.return_value = {'ids':['fixture-recipe']}
@@ -101,13 +102,36 @@ class RotationTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 rotation.retire(drive,old,new,MagicMock(side_effect=OSError))
             api.delete.assert_not_called()
-            self.assertEqual(rotation.retire(drive,old,new,persist),'covered-backup-removed')
+            etag[0] = None
+            self.assertEqual(rotation.retire(drive,old,new,persist),'version-precondition-unavailable')
+            drive.upload.assert_not_called()
+            api.delete.assert_not_called()
+            self.assertEqual(rotation.retire(drive,old,new,persist,prepare_only=True),
+                             'replacement-prepared-original-retained')
+            api.delete.assert_not_called()
+            self.assertIn(old['driveFileId'],objects)
+            prior = {}
+            for call in persist.call_args_list:
+                prior.update(call.args[0])
+            self.assertTrue(prior['coverageVerified'])
+            self.assertEqual(prior['recipeDriveFileId'],'fixture-recipe')
+            self.assertEqual(drive.upload.call_count,1)
+            self.assertEqual(rotation.retire(drive,old,new,persist,prior),
+                             'version-precondition-unavailable')
+            api.delete.assert_not_called()
+            etag[0] = '"fixture-etag"'
+            self.assertEqual(rotation.retire(drive,old,new,persist,prior,prepare_only=True),
+                             'replacement-prepared-original-retained')
+            api.delete.assert_not_called()
+            self.assertEqual(drive.upload.call_count,1)
+            self.assertEqual(rotation.retire(drive,old,new,persist,prior),'covered-backup-removed')
+            self.assertEqual(drive.upload.call_count,1)
             del objects[old['driveFileId']]
             api.list.return_value.execute.return_value = {'files':[{'id':'fixture-recipe','name':names['fixture-recipe']}]}
             output = self.root/'recovered.zip'
             recover(drive,old['driveFileId'],old['archiveSha256'],output)
             self.assertEqual(archive.digest(output),old['archiveSha256'])
-        self.assertEqual(persist.call_count,2)
+        self.assertEqual(persist.call_count,4)
         api.delete.assert_called_once_with(fileId=old['driveFileId'])
         self.assertEqual(api.delete.return_value.headers['If-Match'],'"fixture-etag"')
 
