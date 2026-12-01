@@ -1,0 +1,56 @@
+name: Bob external history
+on:
+  repository_dispatch:
+    types: [bob-history-archive-ready]
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: SHA-256 of the verified private three-table B2 archive
+        required: true
+        type: string
+  push:
+    branches: [main]
+    paths: ['.github/workflows/bob-external-history.yml']
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DIGEST: ${{ inputs.digest || github.event.client_payload.digest }}
+      B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+      B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      BOB_AIVEN_HISTORY_URL: ${{ secrets.BOB_AIVEN_HISTORY_URL }}
+      BOB_AIVEN_HISTORY_CA_PEM: ${{ secrets.BOB_AIVEN_HISTORY_CA_PEM }}
+      BOB_AIVEN_METRICS_TOKEN: ${{ secrets.BOB_AIVEN_METRICS_TOKEN }}
+      BOB_AIVEN_METRICS_PROJECT: robsimon-eb22
+      BOB_AIVEN_METRICS_SERVICE: bob-archive-restore
+      BOB_AIVEN_METRICS_ONCE: '1'
+    steps:
+      - name: Check runtime bindings
+        run: |
+          python - <<'PY'
+          import os
+          needed = ('B2_KEY_ID','B2_APPLICATION_KEY','TURSO_AUTH_TOKEN','BOB_AIVEN_HISTORY_URL',
+                    'BOB_AIVEN_HISTORY_CA_PEM','BOB_AIVEN_METRICS_TOKEN')
+          missing = [key for key in needed if not os.environ.get(key)]
+          if missing:
+              print('Missing runtime bindings: '+', '.join(missing))
+              if os.environ['GITHUB_EVENT_NAME'] != 'push':
+                  raise SystemExit(1)
+          else:
+              print('All runtime bindings present')
+          PY
+      - uses: actions/checkout@v4
+        if: github.event_name != 'push'
+      - name: Evaluate verified B2 archive
+        if: github.event_name != 'push'
+        run: |
+          umask 077
+          export BOB_AIVEN_HISTORY_CA_FILE="$RUNNER_TEMP/history-ca.pem"
+          printf '%s\n' "$BOB_AIVEN_HISTORY_CA_PEM" > "$BOB_AIVEN_HISTORY_CA_FILE"
+          python -m pip install --quiet 'psycopg[binary]>=3.2,<4' 'boto3>=1.35,<2'
+          python -m external_history_batch evaluate "$DIGEST"
