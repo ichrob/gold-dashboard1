@@ -91,6 +91,16 @@ class FamilyMarkerTests(unittest.TestCase):
         self.assertLess(int(r[1]["at_ms"]),int(r[0]["at_ms"]))
         self.assertEqual(r[1]["elapsed_ms"],"500")
 
+    def test_batches_without_a_family_preserve_capture_budget(self):
+        for _ in range(MAX_BATCHES):
+            with self.capture.batch():
+                pass
+        with self.capture.batch() as batch:
+            with batch.family("confirmed-scenario"):
+                pass
+        self.assertEqual([row["phase"] for row in self.rows()],
+                         ["begin", "tick-returned", "outer-commit-confirmed"])
+
     def test_cap_and_disabled_windows(self):
         for _ in range(MAX_BATCHES+3):
             with self.capture.batch() as b:
