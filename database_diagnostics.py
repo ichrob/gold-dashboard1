@@ -6,12 +6,14 @@ payloads, query text, credentials, client addresses, mutations or ANALYZE.
 import re
 import math
 import time
+import os
 
-TABLES = ('bob_diagnostic_history', 'bob_candle_evidence', 'bob_candle_checkpoints')
+TABLES = ('bob_diagnostic_history', 'bob_candle_evidence', 'bob_candle_checkpoints',
+          'bob_termux_maintenance')
 TABLE_METRICS = ('estimatedLiveRows', 'estimatedDeadRows', 'lastAnalyzeAt',
                  'lastAutoanalyzeAt', 'lastAutovacuumAt', 'changesSinceAnalyze',
                  'insertsSinceVacuum', 'sequentialScans', 'indexScans',
-                 'vacuumCount', 'autovacuumCount')
+                 'vacuumCount', 'autovacuumCount', 'tupleUpdates', 'hotUpdates')
 ACTIVITY_METRICS = ('sessions', 'active', 'waitingOnLock', 'idleInTransaction',
                     'waitingOnIO', 'idleInTransactionAborted', 'visibilityUnknown',
                     'oldestActiveSeconds', 'oldestTransactionSeconds')
@@ -40,10 +42,15 @@ def project(data):
            'scope': 'fixed-metadata-and-estimated-plan-not-query-execution',
            'tables': [], 'activity': {}, 'capCountPlan': []}
     tables = data.get('tables') if type(data.get('tables')) is list else []
-    for row in tables[:3]:
+    for row in tables[:len(TABLES)]:
         if type(row) is dict and row.get('table') in TABLES:
             out['tables'].append({'table': row['table'], **{key: number(row.get(key))
                 for key in TABLE_METRICS}})
+    # Only an allowlisted boolean from the process producing the report.
+    # No assumption about the environment of any other Render service.
+    flag = data.get('termuxScalarHeartbeatEnabled')
+    out['termuxScalarHeartbeatEnabled'] = flag if type(flag) is bool else None
+    out['termuxScalarHeartbeatScope'] = 'report-producer-process-only'
     # Only local Bob relation identifiers and aggregate catalog counters.
     out['recentToastMaintenance'] = []
     rows = data.get('recentToastMaintenance')
@@ -96,10 +103,11 @@ def report(conn):
             rows = conn.execute('''SELECT relname,n_live_tup,n_dead_tup,
                 extract(epoch FROM last_analyze),extract(epoch FROM last_autoanalyze),
                 extract(epoch FROM last_autovacuum),n_mod_since_analyze,
-                n_ins_since_vacuum,seq_scan,idx_scan,vacuum_count,autovacuum_count
+                n_ins_since_vacuum,seq_scan,idx_scan,vacuum_count,autovacuum_count,
+                n_tup_upd,n_tup_hot_upd
                 FROM pg_stat_user_tables
                 WHERE schemaname=current_schema() AND relname=ANY(%s::text[])
-                ORDER BY relname LIMIT 3''', (list(TABLES),)).fetchall()
+                ORDER BY relname LIMIT %s''', (list(TABLES),len(TABLES))).fetchall()
             activity = conn.execute('''SELECT count(*),
                 count(*) FILTER (WHERE state='active'),
                 count(*) FILTER (WHERE wait_event_type='Lock'),
@@ -129,7 +137,8 @@ def report(conn):
             # Cumulative counters are not rates or reclaimable-byte estimates.
             # NULL ages mean no visible matching session; unknown state counts
             # disclose restricted pg_stat_activity visibility.
-            result.update(status='observed', observedAt=time.time(), tables=[{
+            result.update(status='observed', observedAt=time.time(),
+                termuxScalarHeartbeatEnabled=os.environ.get('BOB_TERMUX_SCALAR_HEARTBEAT') == '1', tables=[{
                 'table': row[0], **{key: float(value) if value is not None else None
                                    for key, value in zip(TABLE_METRICS, row[1:])}}
                 for row in rows], activity={key: float(value) if value is not None else None

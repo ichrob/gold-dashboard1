@@ -91,6 +91,22 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIsNone(view['activity']['idleInTransactionAborted'])
         self.assertNotIn('private', json.dumps(view))
 
+    def test_termux_counters_and_local_flag_are_bounded(self):
+        raw = {'status': 'observed', 'termuxScalarHeartbeatEnabled': True,
+               'tables': [{'table': name, 'tupleUpdates': 12, 'hotUpdates': 4,
+                           'privatePayload': 'never-expose'} for name in d.TABLES]}
+        view = storage_brief.project({'databaseDiagnostics': raw})['databaseDiagnostics']
+        self.assertEqual(len(view['tables']), 4)
+        termux = next(row for row in view['tables'] if row['table'] == 'bob_termux_maintenance')
+        self.assertEqual(termux['tupleUpdates'], 12)
+        self.assertEqual(termux['hotUpdates'], 4)
+        self.assertIs(view['termuxScalarHeartbeatEnabled'], True)
+        self.assertEqual(view['termuxScalarHeartbeatScope'], 'report-producer-process-only')
+        self.assertNotIn('never-expose', json.dumps(view))
+        self.assertIsNone(d.project({'termuxScalarHeartbeatEnabled': '1'})['termuxScalarHeartbeatEnabled'])
+        self.assertIsNone(d.project({})['termuxScalarHeartbeatEnabled'])
+        self.assertIs(d.project({'termuxScalarHeartbeatEnabled': False})['termuxScalarHeartbeatEnabled'], False)
+
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'), 'PostgreSQL integration')
 class DatabaseTests(unittest.TestCase):
@@ -101,6 +117,7 @@ class DatabaseTests(unittest.TestCase):
             conn.execute('CREATE SCHEMA ' + schema)
             conn.execute('SET search_path TO ' + schema)
             conn.execute('CREATE TABLE bob_diagnostic_history (id integer PRIMARY KEY)')
+            conn.execute('CREATE TABLE bob_termux_maintenance (id integer PRIMARY KEY)')
             conn.execute('INSERT INTO bob_diagnostic_history VALUES (1)')
             conn.commit()
             try:
@@ -140,6 +157,10 @@ class DatabaseTests(unittest.TestCase):
                     self.assertIsNotNone(metrics[key])
                     self.assertGreaterEqual(metrics[key], 0)
                 self.assertEqual(result['tables'][0]['table'], 'bob_diagnostic_history')
+                termux = next(row for row in result['tables'] if row['table'] == 'bob_termux_maintenance')
+                self.assertGreaterEqual(termux['tupleUpdates'], 0)
+                self.assertGreaterEqual(termux['hotUpdates'], 0)
+                self.assertIs(result['termuxScalarHeartbeatEnabled'], os.environ.get('BOB_TERMUX_SCALAR_HEARTBEAT') == '1')
                 self.assertEqual(conn.execute('SHOW statement_timeout').fetchone()[0], '3s')
                 self.assertEqual(conn.execute('SHOW transaction_read_only').fetchone()[0], 'on')
                 self.assertEqual(conn.execute('SELECT count(*) FROM bob_diagnostic_history').fetchone()[0], 1)
