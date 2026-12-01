@@ -27,6 +27,9 @@ export default {
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
     const db = env.DB.withSession('first-primary');
+    if (path.startsWith('/v1/candles/')) {
+      return candleCheckpoint(path.slice('/v1/candles/'.length), request, db, env);
+    }
     if (path.startsWith('/v1/window/')) return windowOperation(path.slice(11), request, db);
     if (path === '/v1/capacity') return capacity(request,db,env,ctx);
     if (path === '/v1/ledger') return ledger(request, db);
@@ -459,3 +462,109 @@ async function statusViews(request, db, env) {
   return Response.json(output,{headers});
 }
 
+
+
+const candleHead = 'SELECT revision,digest,latest,row_count FROM bob_candle_d1_head_v1 WHERE source_key=?';
+const candleRows = `SELECT r.payload FROM bob_candle_d1_current_v1 c
+ JOIN bob_candle_d1_revision_v1 r USING(source_key,open_time,digest)
+ WHERE c.source_key=? ORDER BY c.open_time`;
+const candleClock = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+const candleSource = {biquote:'biquote · XAU/USD Broker/MT5',xaus:'XAUS · datierte XAU/USD-Historie'};
+
+async function candleHash(s) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+// Each string is the producer's canonical JSON, preserving its original numeric
+// representation for the Python snapshot digest. Never reserialize OHLC in JS.
+function candleWindow(payloads, source, frame) {
+  if (!Array.isArray(payloads) || payloads.length > 2000) throw Error('window size');
+  const rows = new Map();
+  const step = candleClock[frame] * 60000;
+  let latest = 0;
+  for (const raw of payloads) {
+    if (typeof raw !== 'string' || raw.length > 1800) throw Error('payload');
+    const b = JSON.parse(raw);
+    const prices = [b.open,b.high,b.low,b.close];
+    if (Object.keys(b).sort().join() !== 'close,high,instrument,isOpen,low,open,openTime,providerIsOpen,source' ||
+        b.source !== candleSource[source] || b.instrument !== 'XAU/USD' ||
+        b.isOpen !== false || b.providerIsOpen !== false ||
+        !Number.isSafeInteger(b.openTime) || b.openTime <= latest ||
+        b.openTime % step !== 0 || b.openTime + step > Date.now() ||
+        prices.some(p=>!Number.isFinite(p) || p <= 0) ||
+        b.high < Math.max(b.open,b.close) || b.low > Math.min(b.open,b.close)) throw Error('invalid candle');
+    latest = b.openTime;
+    rows.set(latest,raw);
+  }
+  return {rows, latest, text:'[' + payloads.join(',') + ']'};
+}
+
+async function candleCheckpoint(key, request, db, env) {
+  if (!/^(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.test(key))
+    return new Response(null,{status:404,headers});
+  const head = db.prepare(candleHead).bind(key);
+  if (request.method === 'HEAD') {
+    const h = await head.first();
+    return new Response(null,{status:h ? 200 : 404, headers:h ?
+      {...headers,'ETag':'"' + h.digest + '"','X-Bob-Revision':String(h.revision)} : headers});
+  }
+  if (request.method === 'GET') {
+    const [meta,data] = await db.batch([head,db.prepare(candleRows).bind(key)]);
+    const h = meta.results[0];
+    if (!h) return new Response(null,{status:404,headers});
+    const rows = data.results.map(r=>r.payload);
+    if (rows.length !== h.row_count || await candleHash('[' + rows.join(',') + ']') !== h.digest)
+      return new Response(null,{status:503,headers});
+    return Response.json({head:h,rows},{headers});
+  }
+  if (request.method !== 'PUT') return new Response(null,{status:405,headers});
+  if (env.CANDLE_CHECKPOINT_WRITES !== '1') return new Response(null,{status:503,headers});
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length < 1 || length > 2500000)
+    return new Response(null,{status:413,headers});
+  let old, next, revision;
+  try {
+    const input = await request.json();
+    const [source,frame] = key.split('/');
+    old = candleWindow(input.previous,source,frame);
+    next = candleWindow(input.rows,source,frame);
+    revision = input.revision;
+    if (!Number.isSafeInteger(revision) || revision < 0 || !!revision !== !!old.rows.size ||
+        !next.rows.size || next.latest < old.latest ||
+        (next.latest === old.latest && next.rows.size < old.rows.size)) throw Error('stale');
+  } catch { return new Response(null,{status:400,headers}); }
+  const previousDigest = await candleHash(old.text);
+  const digest = await candleHash(next.text);
+  const h = await head.first();
+  if (h?.digest === digest) return Response.json(h,{headers});
+  if ((h?.revision ?? 0) !== revision || (h && h.digest !== previousDigest))
+    return new Response(null,{status:409,headers});
+  const changed = [];
+  for (const [clock,payload] of next.rows) {
+    if (old.rows.get(clock) !== payload) changed.push({clock,payload,hash:await candleHash(payload)});
+  }
+  const retired = [...old.rows.keys()].filter(clock=>!next.rows.has(clock));
+  const op = crypto.randomUUID();
+  const claim = revision === 0 ?
+    db.prepare('INSERT INTO bob_candle_d1_head_v1(source_key,revision,digest,latest,row_count,op) VALUES(?,1,?,?,?,?) ON CONFLICT DO NOTHING').bind(key,digest,next.latest,next.rows.size,op) :
+    db.prepare('UPDATE bob_candle_d1_head_v1 SET revision=revision+1,digest=?,latest=?,row_count=?,op=? WHERE source_key=? AND revision=? AND digest=?').bind(digest,next.latest,next.rows.size,op,key,revision,previousDigest);
+  const guard = 'EXISTS(SELECT 1 FROM bob_candle_d1_head_v1 WHERE source_key=? AND revision=? AND op=?)';
+  const fence = [key,revision+1,op];
+  const batch = [claim];
+  if (changed.length) {
+    const delta = JSON.stringify(changed);
+    batch.push(db.prepare(`INSERT INTO bob_candle_d1_revision_v1(source_key,open_time,digest,payload)
+      SELECT ?,json_extract(value,'$.clock'),json_extract(value,'$.hash'),json_extract(value,'$.payload')
+      FROM json_each(?) WHERE ${guard} ON CONFLICT DO NOTHING`).bind(key,delta,...fence));
+    batch.push(db.prepare(`INSERT INTO bob_candle_d1_current_v1(source_key,open_time,digest)
+      SELECT ?,json_extract(value,'$.clock'),json_extract(value,'$.hash') FROM json_each(?) WHERE ${guard}
+      ON CONFLICT(source_key,open_time) DO UPDATE SET digest=excluded.digest`).bind(key,delta,...fence));
+  }
+  if (retired.length) batch.push(db.prepare(`DELETE FROM bob_candle_d1_current_v1 WHERE source_key=?
+    AND open_time IN (SELECT value FROM json_each(?)) AND ${guard}`).bind(key,JSON.stringify(retired),...fence));
+  batch.push(head);
+  const result = (await db.batch(batch)).at(-1).results[0];
+  if (result?.digest !== digest) return new Response(null,{status:409,headers});
+  return Response.json(result,{headers});
+}
