@@ -28,6 +28,17 @@ test('authorized candle transfer, correction, readback, stale write and immutabl
   assert.deepEqual((await (await call('GET')).json()).rows,[corrected,c]);
   assert.equal(db.prepare('select count(*) n from bob_candle_d1_revision_v1').get().n,4);
   assert.equal((await call('HEAD')).headers.get('X-Bob-Revision'),'2');
+  const full=await (await call('GET')).json();
+  const check={revision:2,digest:full.head.digest,clocks:[60000,120000,180000]};
+  assert.equal((await call('POST',check,'wrong')).status,403);
+  assert.deepEqual((await (await call('POST',check)).json()),{
+    head:full.head,rows:[{open_time:120000,payload:corrected},{open_time:180000,payload:c}]});
+  assert.equal((await call('POST',{...check,revision:1})).status,409);
+  assert.equal((await call('POST',{...check,digest:'0'.repeat(64)})).status,409);
+  assert.equal((await call('POST',{...check,clocks:[120000,120000]})).status,400);
+  assert.equal((await call('POST',{...check,clocks:Array.from({length:65},(_,i)=>60000*(i+1))})).status,400);
+  assert.equal(db.prepare('select count(*) n from bob_candle_d1_revision_v1').get().n,4);
   env.CANDLE_CHECKPOINT_WRITES='0';
+  assert.equal((await call('POST',check)).status,200);
   assert.equal((await call('PUT',initial)).status,503);
 });
