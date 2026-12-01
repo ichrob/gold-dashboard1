@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from aiven_readonly_probe import _valid_aiven_uri, probe
+from aiven_readonly_probe import _safe_connection_failure_status, _valid_aiven_uri, probe
 
 URI = 'postgresql://avnadmin:SECRET@pg-testing.example.aivencloud.com:12345/defaultdb?sslmode=require'
 
@@ -86,6 +86,30 @@ class AivenProbeTests(unittest.TestCase):
             self.assertEqual(result['status'], 'connection-not-confirmed')
             self.assertNotIn('SECRET', str(result))
             self.assertNotIn('aivencloud.com', str(result))
+
+    def test_connection_failure_status_is_bounded_and_secret_free(self):
+        cases = (
+            (TimeoutError('password SECRET timed out'), 'connection-timeout'),
+            (RuntimeError('certificate verify failed for SECRET'), 'tls-not-confirmed'),
+            (RuntimeError('password authentication failed for SECRET'),
+             'authentication-not-confirmed'),
+            (RuntimeError('could not translate host name SECRET'), 'dns-not-confirmed'),
+            (RuntimeError('connection refused at SECRET'), 'network-not-confirmed'),
+            (RuntimeError('unexpected SECRET'), 'connection-not-confirmed'),
+        )
+        for error, expected in cases:
+            with self.subTest(expected=expected):
+                status = _safe_connection_failure_status(error)
+                self.assertEqual(status, expected)
+                self.assertNotIn('SECRET', status)
+
+    def test_authentication_sqlstate_is_classified_without_message(self):
+        class AuthenticationError(RuntimeError):
+            sqlstate = '28P01'
+
+        self.assertEqual(
+            _safe_connection_failure_status(AuthenticationError('SECRET')),
+            'authentication-not-confirmed')
 
     def test_inline_render_pem_is_not_exposed_or_persisted(self):
         pem = '-----BEGIN CERTIFICATE-----\nQUJDRA==\n-----END CERTIFICATE-----'
