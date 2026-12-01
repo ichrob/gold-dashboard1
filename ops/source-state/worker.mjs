@@ -1115,7 +1115,21 @@ async function historicalMinute(request, env, paged) {
   if (manifest.version!==1 || manifest.key!==key || !Array.isArray(manifest.pages))
     return new Response(null,{status:400,headers});
   const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=first);
-  const deltas=[...new Set(params.getAll('delta'))];
+  const requested=params.getAll('delta');
+  const configured=new Map();
+  if (env.CANDLE_HISTORY_DELTAS) {
+    const catalog=JSON.parse(env.CANDLE_HISTORY_DELTAS);
+    if (!Array.isArray(catalog) || catalog.length>128)
+      return new Response(null,{status:503,headers});
+    for (const entry of catalog) {
+      if (!entry || !/^[a-f0-9]{64}$/.test(entry.base) || !/^[a-f0-9]{64}$/.test(entry.id) ||
+          !Number.isSafeInteger(entry.start) || !Number.isSafeInteger(entry.end) || entry.start>=entry.end)
+        return new Response(null,{status:503,headers});
+      if (entry.base===manifestId && entry.start<=clock && entry.end>first)
+        configured.set(entry.id,entry);
+    }
+  }
+  const deltas=[...new Set([...configured.keys(),...requested])];
   if (deltas.length>8 || deltas.some(id=>!/^[a-f0-9]{64}$/.test(id)))
     return new Response(null,{status:400,headers});
   for (const id of deltas) {
@@ -1129,6 +1143,9 @@ async function historicalMinute(request, env, paged) {
         !Number.isSafeInteger(range.startOpenTime) || !Number.isSafeInteger(range.endOpenTimeExclusive) ||
         range.startOpenTime>=range.endOpenTimeExclusive || !Array.isArray(delta.pages) ||
         !delta.pages.length) return new Response(null,{status:400,headers});
+    const entry=configured.get(id);
+    if (entry && (entry.start!==range.startOpenTime || entry.end!==range.endOpenTimeExclusive))
+      return new Response(null,{status:503,headers});
     for (const page of delta.pages) {
       const lo=page.sourceReceipt.first[1], hi=page.sourceReceipt.last[1];
       if (lo<range.startOpenTime || hi>=range.endOpenTimeExclusive || hi<lo)
