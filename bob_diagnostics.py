@@ -1897,8 +1897,20 @@ def simulation_evidence_snapshot(simulation, comparison=None):
     Only fixed reason codes are projected; raw messages are not exported.
     """
     if not isinstance(simulation,dict) or simulation.get('status')!='observed':
-        return {'status':'unavailable','readOnly':True,
-                'reason':'simulation-source-unavailable'}
+        source = simulation if isinstance(simulation,dict) else {}
+        admission = source.get('reportAdmission')
+        result = {'status':'unavailable','readOnly':True,
+                  'reason':'simulation-source-unavailable',
+                  'sourceStatus':source.get('status')
+                      if source.get('status') in ('partial','unavailable') else 'unavailable',
+                  'reportAdmission':fields(admission, (
+                      'activeLoads','capacityTimeouts','queueFull','joiningTimeouts',
+                      'activeReportClass','activeReportAgeSeconds','lastCapacityAt',
+                      'lastCapacityWaitingClass','lastCapacityActiveClass',
+                      'lastCapacityActiveAgeSeconds'))}
+        if source.get('reason') == 'simulation-preparation-window':
+            result['sourceReason'] = source['reason']
+        return result
     simulation=dict(simulation)
     archives=(comparison or {}).get('gapEvidence') if isinstance(comparison,dict) else None
     if isinstance(archives,dict):

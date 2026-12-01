@@ -1115,11 +1115,23 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     # Preserve the dedicated preparation windows and their source-time rules.
                     import simulation_status_window as sim_view
+                    simulation_window = ('simulation-status' in names and
+                                         sim_view.window_start(now) is not None)
                     views = [status_views.describe(n) for n in dict.fromkeys(names)
                              if not (n != 'push-delivery-history' and n in report_window.REPORTS and report_window.active(now))
-                             and not (n=='simulation-status' and sim_view.window_start(now) is not None)]
+                             and not (n=='simulation-status' and simulation_window)]
                     found = status_views.lookup(views) if views else {}
-                    send_json(self,200,{k:v for k,v in found.items() if eligible(k,v)})
+                    if simulation_window:
+                        # The caller still uses the dedicated stored-window reader.
+                        # Preserve only safe admission counters so a failed window
+                        # read remains diagnosable without another report or SQL load.
+                        found['_simulationStatusAdmission'] = {
+                            'status':'unavailable',
+                            'reason':'simulation-preparation-window',
+                            'reportAdmission':report_admission.status(),
+                        }
+                    send_json(self,200,{k:v for k,v in found.items()
+                                        if k == '_simulationStatusAdmission' or eligible(k,v)})
                     return
                 if not origin and name != 'push-delivery-history' and name in report_window.REPORTS and not query and report_window.active(now):
                     try:
