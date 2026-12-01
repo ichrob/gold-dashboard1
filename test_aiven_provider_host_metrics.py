@@ -52,6 +52,7 @@ class AivenProviderMetricsTests(unittest.TestCase):
     def test_provider_data_envelope(self):
         payload = metrics()
         for name, chart in payload["metrics"].items():
+            chart["rows"] = [[cell["v"] for cell in row["c"]] for row in chart["rows"]]
             payload["metrics"][name] = {"data": chart, "total_series": 1}
         result = read(env(), lambda *_: payload, NOW)
         self.assertEqual(result["host"]["memoryUsedPct"], 35.0)
