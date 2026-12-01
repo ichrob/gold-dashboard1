@@ -89,6 +89,12 @@ def report(conn, now=None):
     if not isinstance(now, datetime) or now.tzinfo is None:
         return {"status": "not-observed"}
     end_slot = int(now.timestamp() // DAY) * DAY
+    import external_history_result
+    if external_history_result.enabled():
+        result = external_history_result.current().get('weekly') or {}
+        if result.get('endSlotExclusive') == end_slot and project(result).get('status') == 'observed':
+            return result
+        return {'status': 'not-observed'}
     try:
         with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL statement_timeout='500ms'")

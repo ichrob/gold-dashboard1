@@ -192,6 +192,12 @@ def daily_label_report(conn, now=None):
         return {"status": "not-observed"}
     end = now.astimezone(timezone.utc).date()
     start = end - timedelta(days=7)
+    import external_history_result
+    if external_history_result.enabled():
+        saved = project_daily_labels(external_history_result.current().get('quality'))
+        if saved.get('endDayExclusive') == end.isoformat():
+            return saved
+        return {'status':'not-observed'}
     try:
         # Discard SELECT-local settings even inside a caller-owned transaction.
         with conn.transaction(force_rollback=True):

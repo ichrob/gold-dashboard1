@@ -28,10 +28,13 @@ SOURCE = {
 }
 
 
-def evaluate(conn, path, digest):
+def evaluate(conn, path, digest, index_events=None):
     from psycopg import sql
     if path.stat().st_size > archive.MAX_BYTES or archive.digest(path) != digest:
         raise ValueError('Archive digest or size mismatch')
+    # The temporary timeline stores only input timestamps across archive segments.
+    # A gap describes recorded input coverage during the configured session.
+    conn.execute("CREATE TEMP TABLE history_inputs(at timestamptz NOT NULL)")
     diagnostics = Counter()
     metrics = Counter()
     snapshots = []
@@ -75,12 +78,19 @@ def evaluate(conn, path, digest):
                 if sha.hexdigest() != part['sha256'] or rows != part['rows']:
                     raise ValueError('Original segment mismatch')
                 if name == 'bob_diagnostic_history':
+                    conn.execute("INSERT INTO pg_temp.history_inputs SELECT recorded_at FROM pg_temp.original WHERE stage='input'")
+                    if index_events:
+                        with conn.cursor(name='history_events') as cursor:
+                            cursor.execute("""SELECT id,recorded_at,encode(sha256(convert_to(
+                                jsonb_build_array(stage,payload)::text,'UTF8')),'hex') FROM pg_temp.original""")
+                            while page := cursor.fetchmany(100):
+                                index_events(page, digest, index, at.astimezone(timezone.utc).isoformat())
                     for stage, n in conn.execute('SELECT stage,count(*) FROM pg_temp.original GROUP BY stage'):
                         diagnostics[stage] += n
                 elif name == 'bob_metric_checks':
                     # Use the same label priority as the regular quality capture.
                     for scope, label, day, n in conn.execute("""
-                        SELECT split_part(scope,':',1), CASE
+                        SELECT CASE WHEN strpos(scope,':') > 0 THEN split_part(scope,':',1) ELSE 'other' END, CASE
                           WHEN payload ? '_bobColdMetricV1' OR payload ? '_bobColdMetricV2' THEN 'archived-original-not-inline'
                           WHEN jsonb_typeof(payload->'metrics')='object' AND NOT(payload ? 'status')
                             THEN 'individual-metrics-no-overall-status'
@@ -96,6 +106,15 @@ def evaluate(conn, path, digest):
                         LIMIT 15""", (end-14*weekly.DAY,end)).fetchall())
                     if len(snapshots) > 14:
                         raise ValueError('Repeated decision day')
+    gaps = conn.execute("""WITH session_inputs AS (
+        SELECT at,at AT TIME ZONE 'Europe/Zurich' AS local_at FROM pg_temp.history_inputs
+    ), intervals AS (
+        SELECT at-lag(at) OVER (PARTITION BY local_at::date ORDER BY at) AS elapsed FROM session_inputs
+        WHERE extract(isodow FROM local_at) <= 5 AND local_at::time >= time '08:00'
+          AND local_at::time < time '22:00')
+        SELECT count(*) FILTER (WHERE elapsed > interval '120 seconds'),
+               extract(epoch FROM max(elapsed)) FROM intervals""").fetchone()
+    conn.execute("DROP TABLE pg_temp.history_inputs")
     groups = {}
     for (day, family, label), n in metrics.items():
         groups.setdefault((day, family), {})[label] = n
@@ -103,6 +122,8 @@ def evaluate(conn, path, digest):
     return {'inputSha256': digest, 'archiveAt': at.isoformat(),
             'missingTables': sorted(SOURCE.keys() - seen.keys()),
             'diagnosticStageCounts': dict(diagnostics),
+            'inputIntervalsOver120Seconds': gaps[0],
+            'longestInSessionInputIntervalSeconds': float(gaps[1]) if gaps[1] is not None else None,
             'quality': quality.summarize_daily_labels(rows, first_day.isoformat(), last_day.isoformat()),
             'weekly': weekly.summarize(snapshots, end)}
 
@@ -174,12 +195,16 @@ def run(digest):
         with psycopg.connect(uri, sslmode='verify-full', sslrootcert=os.environ['BOB_AIVEN_HISTORY_CA_FILE'],
                              autocommit=True, connect_timeout=5, application_name='bob_external_history',
                              options='-c work_mem=2048 -c statement_timeout=30000') as conn:
-            result = evaluate(conn, path, digest)
+            import history_turso_index
+            history_turso_index.execute(history_turso_index.DDL)
+            result = evaluate(conn, path, digest, history_turso_index.write)
     if result['missingTables']:
         raise ValueError('Incomplete archive scope')
     payload = json.dumps(result, sort_keys=True).encode()
     client.put_object(Bucket=BUCKET, Key=f'bob/history/results/v1/{digest}.json',
                       Body=payload, ContentType='application/json', ServerSideEncryption='AES256')
+    from external_history_result import publish
+    publish(result)
     return {'inputSha256': digest, 'externalResultStored': True}
 
 
@@ -188,9 +213,16 @@ if __name__ == '__main__':
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('evaluate').add_argument('digest')
     commands.add_parser('upload').add_argument('archive', type=Path)
+    commands.add_parser('bootstrap').add_argument('destination', type=Path)
     try:
         args = parser.parse_args()
-        result = run(args.digest) if args.command == 'evaluate' else upload_snapshot(args.archive)
+        if args.command == 'evaluate':
+            result = run(args.digest)
+        elif args.command == 'bootstrap':
+            archive.export(os.environ['BOB_HISTORY_SOURCE_READ_DSN'], args.destination, tables=set(SOURCE))
+            result = upload_snapshot(args.destination)
+        else:
+            result = upload_snapshot(args.archive)
         print(json.dumps(result, sort_keys=True))
     except Exception as exc:
         raise SystemExit('External history unavailable: ' + type(exc).__name__) from None

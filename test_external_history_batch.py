@@ -32,7 +32,10 @@ class ExternalHistoryTests(unittest.TestCase):
                     z.writestr(file,data)
                 z.writestr('manifest.json',json.dumps(manifest))
             digest=evidence_archive.digest(path)
-            first=batch.evaluate(conn,path,digest)
+            indexed=[]
+            first=batch.evaluate(conn,path,digest,lambda page,*ref:indexed.extend(page))
+            self.assertEqual([v[0] for v in sorted(indexed)],['a','b'])
+            self.assertEqual(indexed[0][2],indexed[1][2])
             self.assertEqual(first,batch.evaluate(conn,path,digest))
             self.assertEqual(first['missingTables'],[])
             self.assertEqual(first['diagnosticStageCounts'],{'input':2})
