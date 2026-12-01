@@ -57,6 +57,14 @@ class ReportDeltaTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate JSON key"):
                 delta.read_records(path)
 
+    def test_precision_loss_and_nonfinite_numbers_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "reports.json"
+            for value in ("1.0000000000000000001", "NaN", "1e999"):
+                path.write_text("[{\"n\":" + value + "}]")
+                with self.assertRaises(ValueError):
+                    delta.read_records(path)
+
     def test_compressed_size_measured_not_assumed(self):
         items = [report(i, {"finding": "a long repeated result " * 100})
                  for i in range(100)]
