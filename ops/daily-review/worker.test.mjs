@@ -58,3 +58,41 @@ for (const flag of [undefined, 'false', '1', 'true']) {
         } finally {db.close();}
     });
 }
+
+
+test('publish skips byte-identical retries but preserves same-time corrections',async()=>{
+    const db=new DatabaseSync(':memory:');
+    try {
+        db.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
+        const changes=[];
+        const env={ACCESS:'test',DB:{withSession:()=>({prepare:sql=>({
+            first:()=>db.prepare(sql).get(),
+            bind:(...args)=>({run:()=>{
+                const result=db.prepare(sql).run(...args);
+                if(sql.startsWith('INSERT INTO bob_weekly_result_v1')) changes.push(Number(result.changes));
+                return result;
+            }})
+        })})}};
+        const at=Date.parse('2026-12-01T10:00:00Z');
+        const original={at,rows:[{day:'2026-12-01',observed:1}]};
+        const correction={at,rows:[{day:'2026-12-01',observed:2}]};
+        const stale={at:at-1,rows:[{day:'2026-12-01',observed:3}]};
+        const later={...correction,at:at+1};
+        const input=[original,original,correction,correction,stale,later];
+        const expected=[original,original,correction,correction,correction,later];
+        for(let i=0;i<input.length;i++){
+            const res=await worker.fetch(new Request('https://example.invalid/publish',{
+                method:'POST',headers:{Authorization:'Bearer test'},body:JSON.stringify(input[i])
+            }),env);
+            assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true});
+            const latest=await worker.fetch(new Request('https://example.invalid/latest',{
+                headers:{Authorization:'Bearer test'}
+            }),env);
+            assert.deepEqual(await latest.json(),expected[i]);
+            const stored=db.prepare('SELECT at,payload FROM bob_weekly_result_v1 WHERE id=1').get();
+            assert.equal(stored.at,expected[i].at);
+            assert.equal(stored.payload,JSON.stringify(expected[i]));
+        }
+        assert.deepEqual(changes,[1,0,1,0,0,1]);
+    } finally {db.close();}
+});
