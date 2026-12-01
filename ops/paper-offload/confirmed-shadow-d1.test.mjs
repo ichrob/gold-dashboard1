@@ -41,7 +41,7 @@ test('invalid nested numeric values and omitted fields never reach a write', asy
   const initial = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
     active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 0, capacityRejected: 0, realOrders: false};
   const checkpoint = {stream: 'fixture', ownerEpoch: 1, revision: 1, state: initial};
-  for (const invalid of [NaN, Infinity, -Infinity, undefined]) {
+  for (const invalid of [NaN, Infinity, -Infinity, undefined, 2 ** 53, -(2 ** 53)]) {
     const candidate = {...initial, checkedAt: 101, active: [{netEur: invalid}]};
     await assert.rejects(store.initializeCheckpoint(db, 'fixture', candidate), /shadow checkpoint value/);
     await assert.rejects(store.persistTick(db, 'fixture', checkpoint, candidate), /shadow checkpoint value/);
@@ -103,4 +103,27 @@ test('stream fence and immutable start/cumulative counters survive competing che
     assert.equal(await store.persistTick(db, 'two', second, {...other, checkedAt: 102, scenarios: 4}), true);
     assert.equal((await store.readCheckpoint(db, 'two')).state.startedAt, 95);
   } finally { sqlite.close(); }
+});
+
+test('exhausted revision and owner epoch fail closed before SQL', async () => {
+  let prepares = 0;
+  const db = { prepare() { prepares++; throw new Error('unexpected SQL'); }};
+  const state = {version: 'confirmed-scenario-shadow-v1', startedAt: 90, checkedAt: 100,
+    active: [], recent: [], profiles: {}, lastBars: {}, scenarios: 0, capacityRejected: 0, realOrders: false};
+  const max = Number.MAX_SAFE_INTEGER;
+  const exhausted = {stream: 'fixture', ownerEpoch: 1, revision: max, state};
+  await assert.rejects(store.persistTick(db, 'fixture', exhausted, {...state, checkedAt: 101}), /revision exhausted/);
+  await assert.rejects(store.transferOwner(db, 'fixture', exhausted), /fence exhausted/);
+  await assert.rejects(store.transferOwner(db, 'fixture', {...exhausted, ownerEpoch: max, revision: 1}), /fence exhausted/);
+  assert.equal(prepares, 0);
+});
+
+test('unsafe nested integer on stored JSON is not accepted as a checkpoint', async () => {
+  const state = {version: 'confirmed-scenario-shadow-v1', startedAt: 90,
+    active: [{netEur: 9007199254740992}], recent: [], profiles: {}, lastBars: {},
+    scenarios: 0, capacityRejected: 0, realOrders: false};
+  const db = { prepare() { return { bind() { return { first() {
+    return {owner_epoch: 1, revision: 1, checked_at: 100, payload: JSON.stringify(state)};
+  } }; } }; } };
+  await assert.rejects(store.readCheckpoint(db, 'fixture'), /shadow checkpoint value/);
 });
