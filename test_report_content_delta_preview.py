@@ -1,4 +1,5 @@
 import json
+import gzip
 import tempfile
 from pathlib import Path
 import unittest
@@ -74,6 +75,35 @@ class ReportDeltaTests(unittest.TestCase):
                            result["canonicalBytesAfter"])
         self.assertEqual(result["estimatedGzipNetBytes"],
                          result["gzipBytesBefore"]-result["gzipBytesAfter"])
+
+
+    def test_storage_choice_direct_for_small_unique_records(self):
+        items = [report(1)]
+        blob, result = delta.select_storage(items)
+        self.assertEqual(result["selectedMethod"], "direct-gzip")
+        self.assertEqual(result["selectedGzipNetBytes"], 0)
+        self.assertEqual(delta.restore_storage(blob, result["canonicalSourceSha256"]), items)
+
+    def test_storage_choice_delta_for_large_repeated_independent_text(self):
+        import hashlib
+        text = "".join(hashlib.sha256(str(i).encode()).hexdigest() for i in range(1800))
+        items = [report(i, {"finding": text}) for i in range(15)]
+        blob, result = delta.select_storage(items)
+        self.assertEqual(result["selectedMethod"], "delta-gzip")
+        self.assertGreater(result["selectedGzipNetBytes"], 0)
+        self.assertEqual(delta.restore_storage(blob, result["canonicalSourceSha256"]), items)
+        self.assertFalse(result["remoteRestoreVerified"])
+        self.assertFalse(result["deletionPermitted"])
+
+    def test_storage_rejects_wrong_digest_or_changed_context(self):
+        blob, result = delta.select_storage([report(1)])
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            delta.restore_storage(blob, "0" * 64)
+        changed = gzip.compress(delta.canonical([report(2)]), mtime=0)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            delta.restore_storage(changed, result["canonicalSourceSha256"])
+        with self.assertRaises((ValueError, OSError, EOFError)):
+            delta.restore_storage(blob[:10], result["canonicalSourceSha256"])
 
 
 if __name__ == "__main__":
