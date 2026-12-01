@@ -6,6 +6,8 @@ Only safe aggregates about one fixed public table leave this module.
 """
 import json
 import os
+import shutil
+import tempfile
 import threading
 import time
 
@@ -151,6 +153,26 @@ def evaluate(first,second,elapsed,volume,client_present):
     }
 
 
+def archive_scratch_observation():
+    """Read free bytes on both paths actually used by the archive exporter."""
+    def available(directory):
+        try:
+            if os.path.isdir(directory):
+                return shutil.disk_usage(directory).free
+        except OSError:
+            pass
+        return None
+
+    work = os.environ.get("BOB_ARCHIVE_WORK_DIRECTORY", "/tmp/bob-archive")
+    # gettempdir() probes candidates by writing a file on first use. Use its
+    # already resolved path only, so a read-only survey cannot create files.
+    sort_dir = tempfile.tempdir
+    return {"observedAt": time.time(),
+            "archiveWorkDirectoryFreeBytes": available(work),
+            "sortDirectoryFreeBytes": available(sort_dir) if sort_dir else None,
+            "scope": "archive-worker-filesystems"}
+
+
 def inspect_once(*, sleep=time.sleep, clock=time.monotonic):
     first=_snapshot()
     start=clock()
@@ -158,8 +180,10 @@ def inspect_once(*, sleep=time.sleep, clock=time.monotonic):
     second=_snapshot()
     elapsed=clock()-start
     import repack_client_installer
-    return evaluate(first,second,elapsed,_safe_volume(),
-                    repack_client_installer.client_available())
+    report = evaluate(first,second,elapsed,_safe_volume(),
+                      repack_client_installer.client_available())
+    report["archiveScratch"] = archive_scratch_observation()
+    return report
 
 
 def start_if_enabled():
