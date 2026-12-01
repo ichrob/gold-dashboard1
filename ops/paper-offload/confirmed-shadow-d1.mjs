@@ -43,8 +43,9 @@ function splitState(state) {
   // JSON.stringify would silently turn NaN/Infinity into null and omit
   // undefined object fields. Never acknowledge such a changed checkpoint.
   const payload = JSON.stringify(body, (_key, value) => {
-    if (typeof value === 'number' && !Number.isFinite(value))
-      throw new Error('Non-finite shadow checkpoint value');
+    if (typeof value === 'number' && (!Number.isFinite(value)
+        || (Number.isInteger(value) && !Number.isSafeInteger(value))))
+      throw new Error('Non-interoperable numeric shadow checkpoint value');
     if (value === undefined || typeof value === 'function' || typeof value === 'symbol')
       throw new Error('Non-JSON shadow checkpoint value');
     return value;
@@ -79,6 +80,8 @@ export async function initializeCheckpoint(db, stream, state) {
 export async function persistTick(db, stream, checkpoint, state) {
   const [checkedAt, body] = splitState(state);
   validateFence(stream, checkpoint);
+  if (checkpoint.revision === Number.MAX_SAFE_INTEGER)
+    throw new Error('Checkpoint revision exhausted');
   const [, previousBody] = splitState(checkpoint.state);
   if (state.startedAt !== checkpoint.state.startedAt
       || state.scenarios < checkpoint.state.scenarios
@@ -94,6 +97,8 @@ export async function persistTick(db, stream, checkpoint, state) {
 
 export async function transferOwner(db, stream, checkpoint) {
   validateFence(stream, checkpoint);
+  if (checkpoint.revision === Number.MAX_SAFE_INTEGER || checkpoint.ownerEpoch === Number.MAX_SAFE_INTEGER)
+    throw new Error('Checkpoint fence exhausted');
   const result = await db.prepare(statements.transfer)
     .bind(stream, checkpoint.ownerEpoch, checkpoint.revision).run();
   return result.meta.changes === 1;
