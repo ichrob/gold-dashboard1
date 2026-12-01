@@ -45,7 +45,20 @@ jobs:
               print('All runtime bindings present')
           PY
       - uses: actions/checkout@v4
-        if: github.event_name != 'push'
+      - name: Measure Aiven RAM reserve
+        if: github.event_name == 'push'
+        run: |
+          python - <<'PYTHON'
+          from aiven_provider_host_metrics import read
+          result = read()
+          if result["status"] != "observed":
+              raise SystemExit(result["status"])
+          host = result["host"]
+          free = 100 - host["memoryUsedPct"]
+          print(f'{host["service"]} {host["observedAt"]} available RAM: {free:.2f}%')
+          if free < 25:
+              raise SystemExit("Below 25% available RAM")
+          PYTHON
       - name: Evaluate verified B2 archive
         if: github.event_name != 'push'
         run: |
