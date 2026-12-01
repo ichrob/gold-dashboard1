@@ -969,11 +969,14 @@ def observation_tick(observe=None):
 
 
 def _quote_loop():
+    from background_push import trade_monitor_open
     while True:
         # Holdings may include instruments outside Bob's Gold product scope.
         # Keep the existing read-only observation/monitoring path independent.
         began = time.monotonic()
-        try: observation_tick()
+        try:
+            if trade_monitor_open():
+                observation_tick()
         except Exception: pass
         time.sleep(max(1, 30 - (time.monotonic() - began)))
 
@@ -1229,7 +1232,7 @@ def auto_probe_catalog():
 
 
 def _loop():
-    from background_push import gold_weekend_seconds_remaining
+    from background_push import gold_weekend_seconds_remaining, trade_monitor_open
     from closed_market_policy import closed_seconds
 
     paused = False
@@ -1239,7 +1242,7 @@ def _loop():
         if weekend and not paused:
             print('BOB_SNAPTRADE_BACKGROUND state=weekend-paused', flush=True)
         paused = bool(weekend)
-        if not weekend or _MANUAL_REFRESH.is_set():
+        if trade_monitor_open() or _MANUAL_REFRESH.is_set():
             _MANUAL_REFRESH.clear()
             refresh()
             if not closed_seconds('products'):

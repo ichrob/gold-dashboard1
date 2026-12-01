@@ -189,6 +189,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(report['connectionWatch']['pushesSent'],0)
         self.assertEqual(report['connectionWatch']['emailsSent'],0)
 
+    @patch('background_push.trade_monitor_open', lambda: True)
     def test_weekday_gold_closure_preserves_account_refresh(self):
         # Exercise exactly one loop iteration, no provider call or real wait.
         for closed in (3600, 0):
@@ -211,6 +212,7 @@ class BridgeTests(unittest.TestCase):
                     catalog.assert_called_once_with()
                     symbol.assert_called_once_with()
 
+    @patch('background_push.trade_monitor_open', lambda: True)
     def test_holdings_quote_loop_remains_independent_of_gold_closure(self):
         with patch('closed_market_policy.closed_seconds', return_value=3600), \
                 patch.object(b, 'observation_tick') as observe, \

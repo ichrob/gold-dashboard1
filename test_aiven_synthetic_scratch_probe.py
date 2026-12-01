@@ -3,7 +3,7 @@ import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
-from aiven_synthetic_scratch_probe import run
+from aiven_synthetic_scratch_probe import run, analytics_reference, ANALYTICS_SQL
 
 URI = "postgresql://test:SECRET@sample.aivencloud.com:12345/defaultdb?sslmode=require"
 PROD = "postgresql://render:SECRET@private.render.internal:5432/bob"
@@ -31,6 +31,8 @@ class FakeConnection:
         sql = self.sql[-1]
         if "pg_try_advisory_lock" in sql:
             return (not self.busy,)
+        if "FROM pg_stat_activity" in sql:
+            return (datetime.now(timezone.utc), 9541311, 20, 1, 0, 0, 0)
         if "count(*)" in sql:
             return (self.count,)
         raise AssertionError("Unexpected SQL")
@@ -97,6 +99,54 @@ class SyntheticScratchTests(unittest.TestCase):
         self.assertTrue(any("pg_try_advisory_lock" in s for s in conn.sql))
         self.assertEqual(conn.sql[-1], "ROLLBACK")
         self.assertFalse(any(s.strip().upper() == "COMMIT" for s in conn.sql))
+
+    def test_analytics_checks_reference_and_rolls_back(self):
+        class AnalyticsConnection(FakeConnection):
+            def fetchone(self):
+                if self.sql[-1] == ANALYTICS_SQL:
+                    return analytics_reference()
+                return super().fetchone()
+        conn = AnalyticsConnection()
+        result = run(configured(BOB_AIVEN_SYNTHETIC_ANALYTICS="1"), lambda *_a, **_kw: conn)
+        self.assertEqual(result["status"], "synthetic-analytics-rolled-back")
+        self.assertEqual(result["rows"], 600)
+        self.assertTrue(result["referenceMatched"])
+        self.assertFalse(result["sourceDatabaseQueried"])
+        self.assertEqual(conn.sql[-1], "ROLLBACK")
+        self.assertTrue(conn.closed)
+
+    def test_analytics_blocks_busy_live_sample_before_temp_write(self):
+        class BusyConnection(FakeConnection):
+            def fetchone(self):
+                if "FROM pg_stat_activity" in self.sql[-1]:
+                    return (datetime.now(timezone.utc), 9541311, 20, 4, 0, 0, 0)
+                return super().fetchone()
+
+        conn = BusyConnection()
+        result = run(configured(BOB_AIVEN_SYNTHETIC_ANALYTICS="1"), lambda *_a, **_kw: conn)
+        self.assertEqual(result["status"], "capacity-evidence-unverified")
+        self.assertFalse(any("CREATE TEMP" in sql for sql in conn.sql))
+        self.assertEqual(conn.sql[-1], "ROLLBACK")
+
+    def test_analytics_mismatch_is_not_success(self):
+        class WrongResult(FakeConnection):
+            def fetchone(self):
+                if self.sql[-1] == ANALYTICS_SQL:
+                    return (600, 0, 0, 0, 0)
+                return super().fetchone()
+        conn = WrongResult()
+        result = run(configured(BOB_AIVEN_SYNTHETIC_ANALYTICS="1"), lambda *_a, **_kw: conn)
+        self.assertEqual(result["status"], "synthetic-analytics-mismatch")
+        self.assertEqual(conn.sql[-1], "ROLLBACK")
+        self.assertFalse(result["persisted"])
+
+    def test_analytics_without_capacity_proof_never_connects(self):
+        calls = []
+        result = run(configured(BOB_AIVEN_SYNTHETIC_ANALYTICS="1",
+                                BOB_AIVEN_CAPACITY_EVIDENCE_JSON="{}"),
+                     lambda *_a, **_kw: calls.append(True))
+        self.assertEqual(result["status"], "capacity-evidence-unverified")
+        self.assertEqual(calls, [])
 
     def test_busy_restore_does_not_create_table(self):
         conn = FakeConnection(busy=True)
@@ -220,6 +270,9 @@ class SyntheticScratchTests(unittest.TestCase):
 
         result = run(configured(), local_test_connection)
         self.assertEqual(result["status"], "synthetic-scratch-rolled-back")
+        analytics = run(configured(BOB_AIVEN_SYNTHETIC_ANALYTICS="1"), local_test_connection)
+        self.assertEqual(analytics["status"], "synthetic-analytics-rolled-back")
+        self.assertTrue(analytics["referenceMatched"])
         with psycopg.connect(local_url, connect_timeout=5) as verify:
             # A TEMP table created and rolled back must not leave even a
             # transient relation visible after the original session closes.

@@ -1,6 +1,8 @@
 """Prospective original and three matched EMA paper-account regressions."""
 import copy
 import json
+import os
+from unittest.mock import patch
 import unittest
 from datetime import datetime, timezone
 
@@ -1089,6 +1091,33 @@ class IndependentPaperTests(unittest.TestCase):
                  if x["profile"]=="ema_fixedpct1000")
         self.assertEqual(row["currentUnresolvedGapObservation"],ev)
         self.assertFalse(row["brokerFillVerified"])
+
+
+
+@unittest.skipUnless(os.environ.get("BOB_TEST_DATABASE_URL"), "CI PostgreSQL integration")
+class PaperStatePersistenceTests(unittest.TestCase):
+    def test_repeated_state_keeps_row_version_and_changed_state_is_saved(self):
+        import psycopg
+        with psycopg.connect(os.environ["BOB_TEST_DATABASE_URL"]) as db:
+            db.execute("CREATE TEMP TABLE bob_independent_intraday_paper "
+                       "(id TEXT PRIMARY KEY, payload JSONB NOT NULL)")
+            def snapshot():
+                return db.execute("SELECT ctid::text, payload FROM bob_independent_intraday_paper "
+                                  "WHERE id=%s", (paper.VERSION,)).fetchone()
+
+            original = {"balance": 1000, "events": []}
+            reordered = {"events": [], "balance": 1000}
+            changed = {"events": ["closed"], "balance": 1012}
+            with patch.object(paper, "advance", side_effect=[original, reordered, changed]):
+                paper.tick(db, {}, {}, NOW)
+                first = snapshot()
+                paper.tick(db, {}, {}, NOW)
+                self.assertEqual(snapshot(), first)
+                paper.tick(db, {}, {}, NOW)
+                final = snapshot()
+            self.assertEqual(first[1], original)
+            self.assertEqual(final[1], changed)
+            self.assertNotEqual(first[0], final[0])
 
 
 if __name__=="__main__":

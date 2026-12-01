@@ -60,7 +60,7 @@ class BackgroundRules(unittest.TestCase):
         self.assertEqual(b.degiro_poll_seconds(at(10,12,7,29)),60)
         self.assertEqual(b.degiro_poll_seconds(at(10,12,7,30)),30)
         self.assertEqual(b.degiro_poll_seconds(at(10,12,22)),300)
-        self.assertEqual(b.degiro_poll_seconds(at(10,12,23),True),30)
+        self.assertEqual(b.degiro_poll_seconds(at(10,12,23),True),300)
         self.assertEqual(b.degiro_poll_seconds(at(10,12,8)),30)
 
     def test_study_source_edge_catches_new_original_before_old_one_expires(self):

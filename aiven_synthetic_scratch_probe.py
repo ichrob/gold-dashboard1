@@ -20,6 +20,46 @@ def _result(status):
     return {"status": status, "syntheticOnly": True, "persisted": False}
 
 
+# Deterministic 10-hour, one-minute synthetic research workload. No market
+# originals or account data. Small fixed shape; no caller-supplied SQL.
+ANALYTICS_ROWS = 600
+ANALYTICS_BUDGET = 256 * 1024
+ANALYTICS_SQL = """WITH points AS (
+    SELECT n, 400000 + ((n * 37) % 211) - ((n * 13) % 89) AS price
+    FROM generate_series(1, 600) AS s(n)
+), windows AS (
+    SELECT n, price,
+      sum(price) OVER (ORDER BY n ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) AS s5,
+      sum(price) OVER (ORDER BY n ROWS BETWEEN 14 PRECEDING AND CURRENT ROW) AS s15,
+      sum(price) OVER (ORDER BY n ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS s60
+    FROM points
+)
+SELECT count(*), sum(price), sum(s5), sum(s15), sum(s60) FROM windows"""
+
+
+def current_sql_health(conn):
+    row = conn.execute("""SELECT statement_timestamp(), pg_database_size(current_database()),
+        current_setting('max_connections')::int, count(*),
+        count(*) FILTER (WHERE state LIKE 'idle in transaction%'),
+        count(*) FILTER (WHERE state='active' AND query_start < now()-interval '60 seconds'),
+        count(*) FILTER (WHERE state IS NULL)
+        FROM pg_stat_activity
+        WHERE backend_type='client backend' AND pid <> pg_backend_pid()""").fetchone()
+    if row[6]:
+        return {"status": "activity-visibility-incomplete"}
+    return dict(status="observed", observedAt=row[0].isoformat(), databaseBytes=row[1],
+                maxConnections=row[2], clientConnections=row[3], idleTransactions=row[4],
+                longActiveClients=row[5])
+
+
+def analytics_reference():
+    prices = [400000 + (n*37)%211 - (n*13)%89
+              for n in range(1, ANALYTICS_ROWS+1)]
+    return (len(prices), sum(prices), *(
+        sum(sum(prices[max(0,i-width+1):i+1]) for i in range(len(prices)))
+        for width in (5,15,60)))
+
+
 def run(environ=None, connect=None, metrics_reader=None):
     env = os.environ if environ is None else environ
     if env.get("BOB_AIVEN_SYNTHETIC_CHECK") != "1":
@@ -60,11 +100,15 @@ def run(environ=None, connect=None, metrics_reader=None):
             if metrics.get("status") != "observed" or not isinstance(metrics.get("host"), dict):
                 return _result("capacity-evidence-unverified")
             evidence["host"] = metrics["host"]
+        analytics = env.get("BOB_AIVEN_SYNTHETIC_ANALYTICS") == "1"
+        budget = ANALYTICS_BUDGET if analytics else 1024
         admission = assess(
-            evidence.get("host"), evidence.get("sql"), evidence.get("archive"),
-            requested_bytes=1024,
+            evidence.get("host"), None if analytics else evidence.get("sql"), evidence.get("archive"),
+            requested_bytes=budget,
         )
-        if admission["status"] != "candidate-for-manual-synthetic-test-only":
+        # The analytics session measures its own SQL counters under the restore lock.
+        expected = ["aiven-sql-freshness-unverified"] if analytics else []
+        if admission["reasons"] != expected:
             return _result("capacity-evidence-unverified")
     except (ValueError, TypeError, KeyError):
         return _result("capacity-evidence-unverified")
@@ -91,6 +135,11 @@ def run(environ=None, connect=None, metrics_reader=None):
                     ).fetchone()
                     if locked != (True,):
                         return _result("restore-busy")
+                    if analytics:
+                        admission = assess(evidence["host"], current_sql_health(conn),
+                                           evidence["archive"], requested_bytes=budget)
+                        if admission["reasons"]:
+                            return _result("capacity-evidence-unverified")
                     conn.execute(
                         "CREATE TEMP TABLE bob_aiven_synthetic_scratch "
                         "(tag text NOT NULL) ON COMMIT DROP"
@@ -104,6 +153,16 @@ def run(environ=None, connect=None, metrics_reader=None):
                     ).fetchone()
                     if count != (2,):
                         return _result("scratch-not-confirmed")
+                    if analytics:
+                        # Only run after the existing fresh evidence gate and
+                        # exclusive restore lock. No persistent writes.
+                        conn.execute("SET LOCAL work_mem='256kB'")
+                        result = conn.execute(ANALYTICS_SQL).fetchone()
+                        if result != analytics_reference():
+                            return _result("synthetic-analytics-mismatch")
+                        return {**_result("synthetic-analytics-rolled-back"),
+                                "rows": ANALYTICS_ROWS, "referenceMatched": True,
+                                "sourceDatabaseQueried": False}
                     return _result("synthetic-scratch-rolled-back")
                 finally:
                     if started:
@@ -115,7 +174,7 @@ def run(environ=None, connect=None, metrics_reader=None):
 def main():
     result = run()
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "synthetic-scratch-rolled-back" else 2
+    return 0 if result["status"] in ("synthetic-scratch-rolled-back", "synthetic-analytics-rolled-back") else 2
 
 
 if __name__ == "__main__":
