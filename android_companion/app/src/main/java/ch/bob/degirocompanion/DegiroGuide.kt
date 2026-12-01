@@ -21,6 +21,7 @@ internal object DegiroGuide {
         if (LocalWorkflow.protected(frame)) return "Geschützte Ansicht · keine allgemeine Bedienung"
         val labels = frame.nodes.map { LocalWorkflow.normalize(it.label) }
         if (labels.any { it == "connection error" || it == "verbindungsfehler" }) return "Verbindungsfehler"
+        if (WorkflowNavigation.marketPage(frame)) return "Märkte · Marktübersicht erkannt"
         val fields = WorkflowSearch.fields(frame)
         if (fields.size > 1) return "Mehrdeutige Suchansicht"
         if (fields.size == 1) return "Suche · Eingabefeld erkannt"
@@ -29,7 +30,7 @@ internal object DegiroGuide {
         return if (selectedSections.size == 1) "Register ${selectedSections.single()} · Auswahl erkannt" else "Ansicht noch nicht eindeutig erkannt"
     }
     private val sections = mapOf("favoriten" to "Favoriten", "favorites" to "Favoriten", "watchlist" to "Favoriten",
-        "portfolio" to "Portfolio", "inbox" to "Inbox", "markt" to "Markt", "markets" to "Markt")
+        "portfolio" to "Portfolio", "inbox" to "Inbox", "markt" to "Markt", "märkte" to "Markt", "markets" to "Markt")
 
     fun observation(frame: WorkflowFrame?, age: Long): String =
         if (frame == null || frame.app != WorkflowAppRoute.DEGIRO || age !in 0..60_000)
@@ -40,6 +41,12 @@ internal object DegiroGuide {
     fun approach(steps: List<WorkflowStep>, frame: WorkflowFrame): List<WorkflowStep>? {
         if (frame.app != WorkflowAppRoute.DEGIRO || LocalWorkflow.protected(frame) || steps.size !in 1..11) return null
         val first = steps.first()
+        if (first.selectsTab && WorkflowNavigation.isTab(first.target) && !frame.contains(first.target) &&
+            frame.contains("ISIN") && (frame.contains("Produktdetails") || frame.contains("Produktinformationen"))) {
+            val back = frame.nodes.filter { it.clickable && !it.editable &&
+                LocalWorkflow.normalize(it.label) in setOf("zurück", "back") }.singleOrNull() ?: return null
+            return listOf(WorkflowStep(WorkflowAction.CLICK,back.label,expected=first.target)) + steps
+        }
         if (first.action != WorkflowAction.WRITE || first.target != WorkflowSearch.FIELD ||
             !LocalWorkflow.safeText(first.value) || WorkflowSearch.fields(frame).isNotEmpty()) return null
         val button = WorkflowSearch.buttons(frame).singleOrNull() ?: return null

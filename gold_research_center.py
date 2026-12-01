@@ -13,6 +13,7 @@ import gold_product_research as product
 import gold_opportunity_research as opportunity
 import gold_context_research as context
 import gold_indicator_research as indicator
+import gold_paired_structure_research as paired_structure
 
 VERSION = "gold-research-center-v2-biquote"
 MAX_REPORT_BYTES = 65536
@@ -103,6 +104,7 @@ def run(raw, *, series=None, events=None):
             stress=metrics(walk["stress"]),bootstrap=walk["bootstrap"],
             stressBootstrap=walk["stressBootstrap"],baselineBootstrap=walk["baselineBootstrap"]),
         opportunities=audit,leverageProxy=leverage,marketContext=external,indicatorStudy=indicator.study(raw),
+        pairedStopResearch=paired_structure.study(rows,f),
         findings=_review(walk,audit),unavailable=["recorded_product_quote_adapter",
             "complete_macro_sources","marked_drawdown",
             "native_android_verification","independent_forward_results"],

@@ -35,4 +35,12 @@ class MorningReadUiPolicyTest {
         assertEquals("DEGIRO-Suche nicht erkannt",MorningReadUiPolicy.reason("SEARCH_MISSING"))
         assertEquals("Bildschirm wurde gesperrt",MorningReadUiPolicy.reason("SCREEN_LOCKED"))
     }
+    @Test fun legacyGenericCodeDoesNotAssertAnOpenLogin() {
+        assertTrue(MorningReadUiPolicy.reason("PROTECTED_VIEW").contains("genauer Auslöser nicht erfasst"))
+        assertNotEquals(MorningReadUiPolicy.reason("PROTECTED_VIEW"), MorningReadUiPolicy.reason("UNSAFE_VIEW"))
+        for (code in listOf("PROTECTED_PASSWORD", "PROTECTED_SENSITIVE_INPUT", "PROTECTED_SENSITIVE_CONTENT", "PROTECTED_LOGIN")) {
+            assertTrue(PhoneObservationPolicy.mustStop(code))
+            assertNotEquals(MorningReadUiPolicy.reason("PROTECTED_VIEW"), MorningReadUiPolicy.reason(code))
+        }
+    }
 }

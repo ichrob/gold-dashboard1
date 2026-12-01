@@ -81,3 +81,12 @@ PRs wiederverwenden. Keine bezahlten Fallbacks, keine neuen Zugriffsrechte.
 Eine vollständige aktuelle Produktliste schließt historische oder strengere
 Nachweisfälle nicht automatisch. Zeit, Produkt-/Nachweisumfang und fehlendes
 Pflichtfeld vergleichen; nur den tatsächlich behobenen Teilfall abschließen.
+
+## Sichtbare Priorisierung der bestehenden Arbeitsliste
+
+Bei frischem Index stehen überfällige Nachprüfungen zuerst, dann Fälle ohne
+strukturierte Übernahme, dann nach Prüftermin. Fehlende Übernahmebestätigung
+bedeutet nicht, dass niemand arbeitet: vor jeder Übernahme bestehende PRs und
+Fachwächter prüfen (z. B. #1257/#1726). Veraltete Daten erzeugen keine neue
+Fälligkeitswarnung. Die Diagnose nennt fehlende Issue-IDs und Phasenverteilung
+nur bei frischem Index; diese Zahlen sind keine bestätigte Reparaturquote.

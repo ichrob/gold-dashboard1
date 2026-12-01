@@ -35,12 +35,14 @@ internal object StopLossPrefillExecutor {
     }
 
     fun validPreviewButton(target: AccessibilityNodeInfo, draft: StopLossPrefillDraft, stage: StopLossPrefillPolicy.Stage): Boolean =
-        draft.preview && draft.buyLimit && (draft.budgetCents?.let { draft.quantity in 1..1_000_000 &&
-            draft.stopCents in 1L..100_000_000L && draft.stopCents * draft.quantity <= it }
-            ?: (draft.quantity==1 && (draft.unitPreview || draft.stopCents in 1L..100L))) &&
+        draft.preview && draft.buyLimit && (draft.budgetCents?.let { cap ->
+            draft.quantity in 1..1_000_000 && draft.stopCents in 1L..100_000_000L &&
+                draft.stopCents * draft.quantity <= cap
+        } ?: (draft.quantity==1 && (draft.unitPreview || draft.stopCents in 1L..100L))) &&
             stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY && target.refresh() &&
             target.packageName?.toString()==DEGIRO && target.isEnabled && target.isVisibleToUser &&
             target.isClickable && !target.isPassword && !target.isEditable &&
+            (Build.VERSION.SDK_INT<34 || !target.isAccessibilityDataSensitive) &&
             target.text?.toString()?.trim()=="Order platzieren" &&
             target.contentDescription.let { it.isNullOrBlank() || it.toString().trim()=="Order platzieren" }
 

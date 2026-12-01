@@ -92,23 +92,28 @@ def handle(conn, action, payload):
         last = conn.execute("""SELECT kind, code, event_at
             FROM bob_self_heal_events
             ORDER BY recorded_at DESC, event_id DESC LIMIT 12""").fetchall()
-        total = totals.get("detected", 0)
-        verified = totals.get("repair-verified", 0)
-        normalized = totals.get("recovered", 0)
-        return {
-            "status": "ok",
-            "since": "ab Aktivierung des dauerhaften Fehlerzählers",
-            "detected": total,
-            "verifiedRepairs": verified,
-            "normalizedWithoutVerifiedRepair": max(0, normalized - verified),
-            "recoveryEvents": normalized,
-            "repairAttempts": totals.get("repair-attempt", 0),
-            "failedAttempts": totals.get("repair-failed", 0),
-            "lastEventAt": _iso(last[0][2]) if last else None,
-            "checkedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "events": [{"kind": k, "code": c, "at": _iso(t)} for k, c, t in last],
-        }
+        return format_summary(totals, last)
     raise ValueError("Unknown self-healing action")
+
+
+def format_summary(totals,last):
+    total = totals.get("detected", 0)
+    verified = totals.get("repair-verified", 0)
+    normalized = totals.get("recovered", 0)
+    return {
+        "status": "ok",
+        "since": "ab Aktivierung des dauerhaften Fehlerzählers",
+        "detected": total,
+        "verifiedRepairs": verified,
+        "normalizedWithoutVerifiedRepair": max(0, normalized - verified),
+        "recoveryEvents": normalized,
+        "repairAttempts": totals.get("repair-attempt", 0),
+        "failedAttempts": totals.get("repair-failed", 0),
+        "lastEventAt": _iso(last[0][2]) if last else None,
+        "checkedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "events": [{"kind": k, "code": c, "at": _iso(t)} for k, c, t in last],
+    }
+
 
 
 def request(action, payload):

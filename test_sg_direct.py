@@ -427,11 +427,22 @@ class DirectTests(unittest.TestCase):
         with patch.object(q,'issuer_json',return_value=self.product) as fetch:
             out=sg.get_quote(ISIN); sg.get_quote(ISIN)
         self.assertEqual(fetch.call_count,1); self.assertFalse(out['productVerified'])
+        self.assertEqual(out['lastSourceFailureStage'],'identity')
+
+    def test_first_properties_failure_reports_exact_stage_without_quote(self):
+        with patch.object(q,'issuer_json',side_effect=[self.product,TimeoutError()]):
+            out=sg.get_quote(ISIN)
+        self.assertEqual(out['lastSourceFailureStage'],'properties')
+        self.assertFalse(out['productVerified'])
+        self.assertFalse(out['eligible'])
+        self.assertNotIn('chartEvidence',out)
+
     def test_bad_chart_keeps_verified_terms(self):
         with patch.object(q,'issuer_json',side_effect=[self.product,self.props,TimeoutError()]):
             out=sg.get_quote(ISIN)
         self.assertTrue(out['productVerified']); self.assertIn('ratio',out['conditions'])
         self.assertFalse(out['eligible']); self.assertNotIn('chartEvidence',out)
+        self.assertEqual(out['lastSourceFailureStage'],'dated-quotes')
     def test_inactive_product_never_requests_chart(self):
         self.product['Status']=8
         with patch.object(q,'issuer_json',side_effect=[self.product,self.props]) as fetch:
@@ -497,6 +508,75 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(out['conditions']['contract']['value'],'GCZ26')
         self.assertIn('chartEvidence',out)
         self.assertFalse(out['eligible'])
+
+    def test_new_future_month_is_read_only_without_external_reference_mapping(self):
+        isin='DE000FG7N6Z2'
+        product=dict(self.product, Isin=isin, Id=123456,
+            AssetNMP='C_CMX_GOLD_F_G27', AssetRic='GCG27',
+            AssetIsin='XC0009656924', AssetName='Gold Future February 2027')
+        props=[dict(p,Value=isin) if p['Name']=='Isin' else dict(p) for p in self.props]
+        with patch.object(q,'issuer_json',side_effect=[product,props,self.points]) as fetch:
+            out=sg.get_quote(isin)
+        self.assertEqual(fetch.call_count,3)
+        self.assertTrue(out['productVerified'])
+        self.assertEqual(out['metadata']['underlyingType'],'FUTURE')
+        self.assertEqual(out['metadata']['contract'],'GCG27')
+        self.assertFalse(out['metadata']['futureContractIdentity']['independentReferenceMapped'])
+        self.assertIsNone(q.sg_future_contract(product,isin))
+        self.assertIn('chartEvidence',out)
+        self.assertFalse(out['found'])
+        self.assertFalse(out['eligible'])
+        self.assertFalse(q.freshness(out)['eligible'])
+        for k,v in [('AssetRic','GCZ26'),('AssetIsin','WRONG'),
+                    ('AssetName','Gold Future Dec 2026'),('AssetCurrency','EUR'),
+                    ('AssetNMP','C_CMX_GOLD_F_Z26')]:
+            wrong=dict(product,**{k:v})
+            self.assertIsNone(q.sg_issuer_future_identity(wrong,isin))
+            with self.assertRaises(ValueError):
+                q.parse_sg(wrong,props,isin)
+
+    def test_future_rollover_failure_does_not_carry_old_contract_chart(self):
+        isin='DE000FG7N6Z2'
+        old=dict(productVerified=True, isin=isin, found=False, eligible=False,
+                 metadata=dict(status=1,contract='GCZ26',underlyingType='FUTURE'),
+                 chartEvidence=dict(bid=10,ask=10.01,pointAt=self.at))
+        sg._CACHE[isin]=(-1000000,old)
+        product=dict(self.product,Isin=isin,Id=123456,
+            AssetNMP='C_CMX_GOLD_F_G27',AssetRic='GCG27',
+            AssetIsin='XC0009656924',AssetName='Gold Future Feb 2027')
+        with patch.dict(sg._EIGHT_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.dict(sg._PRIOR_CLOSE_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.object(q,'issuer_json',side_effect=[product,TimeoutError()]):
+            result=sg.get_quote(isin)
+            self.assertNotIn(isin,sg._EIGHT_REFERENCES)
+            self.assertNotIn(isin,sg._PRIOR_CLOSE_REFERENCES)
+        self.assertEqual(result['lastSourceFailureStage'],'properties')
+        self.assertFalse(result['productVerified'])
+        self.assertNotIn('chartEvidence',result)
+        self.assertFalse(result['eligible'])
+
+    def test_successful_future_rollover_resets_old_comparison_references(self):
+        isin='DE000FG7N6Z2'
+        old=dict(productVerified=True, isin=isin, found=False, eligible=False,
+                 metadata=dict(status=1,contract='GCZ26',underlyingType='FUTURE'),
+                 chartEvidence=dict(bid=10,ask=10.01,pointAt=self.at))
+        sg._CACHE[isin]=(-1000000,old)
+        product=dict(self.product,Isin=isin,Id=123456,
+            AssetNMP='C_CMX_GOLD_F_G27',AssetRic='GCG27',
+            AssetIsin='XC0009656924',AssetName='Gold Future Feb 2027')
+        props=[dict(p,Value=isin) if p['Name']=='Isin' else dict(p) for p in self.props]
+        with patch.dict(sg._EIGHT_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.dict(sg._PRIOR_CLOSE_REFERENCES,{isin:{'referenceBid':99}},clear=True), \
+             patch.object(q,'issuer_json',side_effect=[product,props,self.points]), \
+             patch.object(q,'sg_change_since_eight',return_value=None) as eight, \
+             patch('product_prior_close.evaluate',return_value={'dailyChange':None,'lateReference':None}) as prior:
+            result=sg.get_quote(isin)
+            self.assertNotIn(isin,sg._EIGHT_REFERENCES)
+            self.assertNotIn(isin,sg._PRIOR_CLOSE_REFERENCES)
+            self.assertIsNone(eight.call_args.kwargs['reference'])
+            self.assertIsNone(prior.call_args.kwargs['reference'])
+        self.assertEqual(result['metadata']['contract'],'GCG27')
+        self.assertFalse(result['eligible'])
 
     def test_classic_fixed_terms_keep_expiry_without_fabricated_date(self):
         expiry=(datetime.now(timezone.utc)+timedelta(days=60)).strftime('%Y-%m-%d')

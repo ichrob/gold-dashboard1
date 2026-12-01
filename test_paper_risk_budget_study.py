@@ -188,6 +188,123 @@ class RiskStudyTests(unittest.TestCase):
         self.assertEqual(paper.DAILY_LOSS_CAP,.03)
         self.assertEqual(paper.RISK_BUDGET,.01)
 
+    def test_daily_evidence_starts_at_instrumentation_and_records_closures(self):
+        old=previous(15)
+        # Legacy P/L must not appear as a newly observed daily loss.
+        study=advance(old)
+        report=paper._risk_study_report(study)["dailyEvidence"]
+        self.assertEqual(report["current"]["arms"]["researchOnly"]["entries"],1)
+        self.assertEqual(report["current"]["arms"]["researchOnly"]["netEur"],0)
+        study=advance(study,NOW+60000,3610.)
+        current=paper._risk_study_report(study)["dailyEvidence"]["current"]
+        self.assertEqual(current["arms"]["researchOnly"]["closed"],1)
+        self.assertEqual(current["arms"]["researchOnly"]["instrumentedClosures"],1)
+        self.assertGreater(current["arms"]["researchOnly"]["netEur"],0)
+        self.assertNotIn("baseline",current)
+        self.assertEqual(current["checks"],2)
+
+    def test_daily_evidence_rollover_does_not_invent_missing_days(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+120000,valid=False)
+        today=paper._risk_study_report(study)["dailyEvidence"]["current"]
+        self.assertEqual(today["gapsOver90s"],1)
+        self.assertEqual(today["arms"]["researchOnly"]["unknown"],1)
+        self.assertEqual(today["arms"]["researchOnly"]["closed"],0)
+        later=NOW+2*86400000
+        study=advance(study,later,valid=False,signal_at=later)
+        report=paper._risk_study_report(study)["dailyEvidence"]
+        self.assertEqual(len(report["recent"]),1)
+        self.assertEqual(report["recent"][0]["day"],today["day"])
+        self.assertEqual(report["current"]["arms"]["researchOnly"]["unknown"],0)
+        self.assertFalse(report["fullDayCoverageVerified"])
+
+    def test_daily_evidence_retention_is_bounded(self):
+        study=advance(previous(0),valid=False)
+        for d in range(1,12):
+            study=advance(study,NOW+d*86400000,valid=False)
+        report=paper._risk_study_report(study)["dailyEvidence"]
+        self.assertEqual(len(report["recent"]),paper.RISK_DAILY_RETAINED)
+        self.assertFalse(report["automaticPolicyChanges"])
+        self.assertFalse(report["realOrders"])
+
+    def test_cost_filter_and_protection_use_same_original_path(self):
+        for side,sign in (("LONG",1),("SHORT",-1)):
+            with self.subTest(side=side):
+                study=advance(previous(0),side=side)
+                p=account(study,"researchOnly")["position"]
+                self.assertFalse(p["costImprovement"]["admitted"])
+                self.assertNotIn("costImprovement",account(study,"control3")["position"])
+                original=copy.deepcopy(p)
+                study=advance(study,NOW+30000,3600.+sign*8.2,side=side)
+                self.assertTrue(account(study,"researchOnly")["position"]["costImprovement"]["armed"])
+                study=advance(study,NOW+60000,3600.+sign*7.5,side=side)
+                self.assertIsNotNone(account(study,"researchOnly")["position"])
+                study=advance(study,NOW+90000,3600.,side=side)
+                r=paper._risk_study_report(study)["costImprovement"]
+                self.assertEqual(r["closed"],1)
+                self.assertEqual(r["filteredClosed"],1)
+                self.assertEqual(r["entryFilterNetEur"],0.)
+                self.assertEqual(r["combinedNetEur"],0.)
+                self.assertEqual(r["earlierProtectedExit"],1)
+                self.assertAlmostEqual(r["baselineNetEur"],paper._model_net(original,3600.),places=3)
+                self.assertAlmostEqual(r["profitProtectionNetEur"],
+                    paper._model_net(original,3600.+sign*7.5),places=3)
+                self.assertEqual(r["improvedProtection"],1)
+                self.assertFalse(r["automaticPolicyChanges"])
+
+    def test_cost_hypothesis_gap_is_unknown_even_for_filtered_signal(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+120000,valid=False)
+        study=advance(study,NOW+150000,valid=False)
+        r=paper._risk_study_report(study)["costImprovement"]
+        self.assertEqual(r["unknown"],1)
+        self.assertEqual(r["closed"],0)
+        self.assertEqual(r["pending"],0)
+        self.assertEqual(r["filteredClosed"],0)
+        self.assertFalse(r["strategyWinnerConfirmed"])
+
+    def test_cost_filter_can_accept_and_retains_actual_costs(self):
+        state={}
+        p=dict(entrySpot=3600.,risk=40.,target=3672.,allocatedEur=150.,
+               direction="LONG")
+        paper._cost_improvement_entry(state,p,NOW)
+        self.assertTrue(p["costImprovement"]["admitted"])
+        net=paper._model_net(p,3672.)
+        paper._cost_improvement_close(state,p,net,NOW+60000)
+        r=paper._cost_improvement_report(state["costImprovement"])
+        self.assertAlmostEqual(r["entryFilterNetEur"],net,places=3)
+        self.assertEqual(r["filteredClosed"],0)
+        self.assertEqual(paper.DAILY_LOSS_CAP,.03)
+
+    def test_daily_learning_rollup_retains_expired_day_and_no_double_count(self):
+        study=advance(previous(0))
+        study=advance(study,NOW+60000,3610.)
+        first=paper._risk_study_report(study)["dailyEvidence"]["current"]
+        expected=first["arms"]["researchOnly"]["netEur"]
+        self.assertGreater(expected,0)
+        for d in range(1,12):
+            study=advance(study,NOW+d*86400000,valid=False)
+        daily=paper._risk_study_report(study)["dailyEvidence"]
+        old=daily["olderObservedRollup"]
+        totals=daily["previousObservedDayTotals"]
+        self.assertEqual(old["observedDays"],4)
+        self.assertEqual(old["firstDay"],first["day"])
+        self.assertEqual(old["arms"]["researchOnly"]["closed"],1)
+        self.assertAlmostEqual(old["arms"]["researchOnly"]["netEur"],expected)
+        self.assertEqual(totals["observedDays"],11)
+        self.assertEqual(totals["arms"]["researchOnly"]["positiveNetDays"],1)
+        self.assertEqual(totals["arms"]["researchOnly"]["closed"],1)
+        self.assertFalse(daily["olderMissingDaysReconstructed"])
+        self.assertFalse(daily["originalDeletionAuthorized"])
+        repeated=advance(study,NOW+11*86400000,valid=False)
+        self.assertEqual(paper._risk_study_report(repeated)["dailyEvidence"],daily)
+
+    def test_daily_rollup_rejects_duplicate_day(self):
+        study=advance(previous(0))
+        row=study["dailyEvidence"]["current"]
+        with self.assertRaises(ValueError):
+            paper._rollup_daily_risk(None,[row,row])
+
 
 if __name__=="__main__":
     unittest.main()

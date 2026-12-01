@@ -70,6 +70,16 @@ class PushMonitorTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown();cls.httpd.server_close();cls.thread.join()
+    def setUp(self):
+        self.enterContext(patch('background_push.trade_monitor_open', return_value=True))
+
+    def test_night_pause_skips_monitor_database(self):
+        with patch.object(push_server, 'PUSH_SERVICE_TOKEN', 'test-token'), patch('background_push.trade_monitor_open', return_value=False), patch.object(push_server, 'db') as db:
+            status, result = self.request('/monitor', {})
+            self.assertEqual(status, 200)
+            self.assertTrue(result['paused'])
+            db.assert_not_called()
+
     def request(self,path,payload,token='test-token'):
         conn=http.client.HTTPConnection('127.0.0.1',self.port)
         conn.request('POST',path,json.dumps(payload),{'Content-Type':'application/json','X-Bob-Push-Token':token})
@@ -204,7 +214,19 @@ class PushMonitorTests(unittest.TestCase):
             self.assertEqual(send.call_args.kwargs['subscription_info'],sub)
             data=json.loads(send.call_args.kwargs['data'])
             self.assertEqual(len(data['data']['events']),6);self.assertIn('Kerzenschluss',data['body'])
+            statement=next(call.args[0] for call in conn.execute.call_args_list if 'trade_monitor IS NOT NULL' in call.args[0])
+            self.assertIn('ORDER BY id FOR UPDATE SKIP LOCKED',' '.join(statement.split()))
             self.assertTrue(any('UPDATE subscriptions SET trade_monitor=' in c.args[0] for c in conn.execute.call_args_list))
+    def test_monitor_overlap_uses_nonblocking_ordered_row_locks(self):
+        _,payload=self.monitor();db,conn=self.connection()
+        conn.execute.return_value.fetchall.return_value=[]
+        with patch.object(push_server,'PUSH_SERVICE_TOKEN','test-token'),patch.object(push_server,'db',db),patch.object(push_server,'vapid') as key,patch.object(push_server,'webpush') as send:
+            status,result=self.request('/monitor',payload)
+        self.assertEqual((status,result),(200,{'ok':True,'sent':0}))
+        statement=next(call.args[0] for call in conn.execute.call_args_list if 'trade_monitor IS NOT NULL' in call.args[0])
+        self.assertIn('ORDER BY id FOR UPDATE SKIP LOCKED',' '.join(statement.split()))
+        key.assert_not_called();send.assert_not_called();conn.commit.assert_called_once()
+
     def test_data_outage_once_and_recovery(self):
         monitor,payload=self.monitor();db,conn=self.connection()
         with patch.object(push_server,'PUSH_SERVICE_TOKEN','test-token'),patch.object(push_server,'db',db),patch.object(push_server,'vapid',return_value='fixture'),patch.object(push_server,'webpush') as send:

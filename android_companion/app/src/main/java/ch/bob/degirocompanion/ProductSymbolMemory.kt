@@ -10,7 +10,7 @@ internal object ProductSymbolMemory {
     private val header = Regex("^([0-9]{5,12})\\s*[•·]\\s*[^|\\n]{2,80}\\s*\\|\\s*[^\\n]{1,12}$")
 
     fun observe(lines: List<QuoteLayout.Line>, sensitive: Boolean): Pairing? {
-        val check = ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE, lines, "", sensitive)
+        val check = ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE, lines, "", sensitive, requiresSourceCheck=true)
         if (check.reason !in setOf(ProductScreenEvidence.Reason.NONE,
                 ProductScreenEvidence.Reason.QUOTES_MISSING, ProductScreenEvidence.Reason.CURRENCY_AMBIGUOUS)) return null
         val found = mutableListOf<Pairing>()

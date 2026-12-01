@@ -318,6 +318,7 @@ def get_quote(isin, terms_only=False):
                       importActive=True, refreshIntervalSeconds=INTERVAL, analysisMaxAgeSeconds=300,
                       checkedAt=datetime.now(timezone.utc).isoformat())
         stage = 'identity'
+        product = None
         try:
             terms = _TERMS.get(isin)
             if terms and time.monotonic()-terms[0] < INTERVAL:
@@ -363,6 +364,13 @@ def get_quote(isin, terms_only=False):
                 observed_at = datetime.now(timezone.utc).isoformat()
                 _TERMS[isin] = (time.monotonic(), product, properties, observed_at, market)
             result.update(q.parse_sg(product, properties, isin, market=market))
+            # A successful rollover must invalidate comparison references too;
+            # the same product ISIN can now reference a different contract.
+            old_contract = ((cached[1] if cached else {}).get('metadata') or {}).get('contract')
+            new_contract = result['metadata'].get('contract')
+            if old_contract != new_contract and (old_contract or new_contract):
+                _EIGHT_REFERENCES.pop(isin, None)
+                _PRIOR_CLOSE_REFERENCES.pop(isin, None)
             # UI uses normalized 1=active / 2=ended, not SG's bit flags (65).
             result['metadata']['sgStatus'] = product['Status']
             result['metadata']['status'] = (2 if product['Status'] & (2|8|16|32)
@@ -413,8 +421,21 @@ def get_quote(isin, terms_only=False):
                     _PRIOR_CLOSE_REFERENCES[isin] = comparison['lateReference']
         except Exception as exc:
             result.update(sourceFailure=not result['productVerified'],
-                          quoteFailureCode='SG_SOURCE_UNAVAILABLE', reason=q.sg_source_error(exc, stage))
-            result = retain_last_verified_observation(cached[1] if cached else None, result, stage)
+                          quoteFailureCode='SG_SOURCE_UNAVAILABLE',
+                          lastSourceFailureStage=stage,
+                          reason=q.sg_source_error(exc, stage))
+            previous = cached[1] if cached else None
+            # A newly observed, changed underlying RIC invalidates carry-over
+            # for a rolling future even when the new properties cannot parse.
+            # Never reattach the old contract's chart/terms to the new month.
+            old_contract = (previous or {}).get('metadata', {}).get('contract')
+            if (old_contract and isinstance(product, dict)
+                    and product.get('Isin') == isin
+                    and product.get('AssetRic') != old_contract):
+                previous = None
+                _EIGHT_REFERENCES.pop(isin, None)
+                _PRIOR_CLOSE_REFERENCES.pop(isin, None)
+            result = retain_last_verified_observation(previous, result, stage)
         # Time starts after completion; errors are also rate-limited.
         # User-supplied ISINs can change daily. Bound cached failed searches
         # and discovered terms; original observation clocks are preserved.

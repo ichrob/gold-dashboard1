@@ -49,8 +49,19 @@ def ocr_strips(height):
         yield top,bottom,lower,upper
 
 
-def recognize(images, enhanced=False):
+def decode_png(encoded):
+    """Decode only an actual PNG; never invoke unrelated Pillow decoders."""
     from PIL import Image
+    raw = base64.b64decode(encoded, validate=True)
+    if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        raise ValueError('Image format')
+    with Image.open(io.BytesIO(raw), formats=('PNG',)) as source:
+        if source.format != 'PNG' or source.width * source.height > 16000000:
+            raise ValueError('Image bounds')
+        return source.convert('RGB')
+
+
+def recognize(images, enhanced=False):
     import cv2
     from handset_ocr_engine import offline_engine
     cv2.setNumThreads(1)
@@ -62,9 +73,7 @@ def recognize(images, enhanced=False):
     detector.get_preprocess=lambda _:DetPreProcess(448,'max',detector.mean,detector.std)
     result=[]
     for item in images:
-        with Image.open(io.BytesIO(base64.b64decode(item['png'],validate=True))) as source:
-            if source.format!='PNG' or source.width*source.height>16000000:raise ValueError('Image bounds')
-            original=source.convert('RGB')
+        original=decode_png(item['png'])
         try:
             result.append(recognize_image(original,engine,enhanced))
         finally:
@@ -871,7 +880,8 @@ def loop(connect):
           ' startReserveMiB='+str(OCR_START_RESERVE//(1024*1024)),flush=True)
     # One OCR process at a time on the small server. Keep the existing video
     # reader's two-minute cadence, with handset work first in each cycle.
-    import video_ocr
+    from video_ocr_schedule import Schedule
+    video_schedule = Schedule()
     import android_image_retention
     image_cursor = android_image_retention.SweepCursor()
     last_video=0.0
@@ -883,7 +893,10 @@ def loop(connect):
             observe("queue-error", type(exc).__name__)
             print("BOB_HANDSET_LIST error="+type(exc).__name__,flush=True)
         # Give imports priority after startup and back off under database pressure.
-        if time.monotonic() >= next_image_gc:
+        # Keep optional expiry and video discovery out of the daily DB quiet period.
+        from report_window import active
+        quiet = active(time.time())
+        if not quiet and time.monotonic() >= next_image_gc:
             try:
                 freed=android_image_retention.sweep_once(connect, image_cursor)
                 if 'checkedPairs' in freed:
@@ -902,8 +915,8 @@ def loop(connect):
             else:
                 image_gc_interval = 600
             next_image_gc = time.monotonic() + image_gc_interval
-        if time.monotonic()-last_video>=120:
-            try:print('BOB_VIDEO_OCR status='+video_ocr.tick(connect),flush=True)
+        if not quiet and time.monotonic()-last_video>=120:
+            try:print('BOB_VIDEO_OCR status='+video_schedule.check(connect),flush=True)
             except Exception as exc:print('BOB_VIDEO_OCR error='+type(exc).__name__,flush=True)
             last_video=time.monotonic()
         time.sleep(10)

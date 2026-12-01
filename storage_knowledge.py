@@ -179,6 +179,15 @@ def capture(conn, now):
             with conn.transaction():
                 if area == "simulations":
                     rows, coverage = sample_simulations(conn)
+                elif area == "diagnoses" and __import__('operational_journal').enabled():
+                    external=__import__('operations_ledger').query('diagnosis-sample')
+                    recent=conn.execute("""SELECT id,stage,coalesce(payload->>'outcome','unclassified'),
+                        extract(epoch FROM recorded_at)::double precision FROM bob_diagnostic_history
+                        ORDER BY recorded_at DESC LIMIT 64""").fetchall()
+                    merged={row[0]:row for row in recent}
+                    for e in external:
+                        merged[e['id']] = (e['id'],e['stage'],e['outcome'] or 'unclassified',e['received'])
+                    rows=[r[:3] for r in sorted(merged.values(),key=lambda r:r[3],reverse=True)[:SAMPLE_CAP]]
                 else:
                     rows = conn.execute(QUERIES[area], (SAMPLE_CAP,)).fetchall()
                 summary = fold(area, rows)

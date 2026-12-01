@@ -196,8 +196,50 @@ async function run(env){
   if(!created.ok)return {status:'apply_rejected',http:created.status,oracleCode:created.oracleCode,requestId:created.requestId};
   return {status:'apply_submitted',jobId:created.data?.id||null};
 }
+// This diagnostic never calls run() or submits jobs. It works before a plan
+// is pinned, and only when all provisioning switches are explicitly false.
+async function diagnose(env){
+  if(env.DIAGNOSTICS_ONLY!=='true'||['ENABLED','ALLOW_APPLY','PLAN_VERIFIED_ALWAYS_FREE'].some(k=>env[k]!=='false'))return {status:'diagnostic_disabled'};
+  const required=['OCI_TENANCY_OCID','OCI_USER_OCID','OCI_API_FINGERPRINT','OCI_PRIVATE_KEY_PEM','OCI_STACK_OCID'];
+  if(required.some(k=>!trim(env[k])))return {status:'diagnostic_credentials_missing'};
+  if(!isOcid(env.OCI_TENANCY_OCID,'tenancy')||!isOcid(env.OCI_USER_OCID,'user')||!isOcid(env.OCI_STACK_OCID,'ormstack')||!/^([a-f0-9]{2}:){15}[a-f0-9]{2}$/i.test(env.OCI_API_FINGERPRINT))return {status:'diagnostic_credentials_invalid'};
+  const out={status:'diagnostic_read_only',planPinned:Boolean(trim(env.OCI_PLAN_JOB_OCID))};
+  const listing=await listJobs(env);
+  out.jobs=listing.error?listing.error:'readable';
+  if(listing.error)out.jobsHttp=listing.http;
+  const snapshot=await request(env,'GET','/20180917/stacks/'+encodeURIComponent(trim(env.OCI_STACK_OCID))+'/tfState');
+  out.state=snapshot.ok?'readable':'unavailable';
+  if(!snapshot.ok)out.stateHttp=snapshot.status;
+  let tfState=snapshot.data;
+  try{if(typeof tfState==='string')tfState=JSON.parse(tfState);}catch{tfState=null;}
+  if(snapshot.ok&&!Array.isArray(tfState?.resources))out.state='invalid';
+  if(out.state==='readable'){
+    out.stateInstance=tfState.resources.some(r=>r.mode==='managed'&&r.type==='oci_core_instance'&&Array.isArray(r.instances)&&r.instances.length>0);
+    const subnets=tfState.resources.filter(r=>r.mode==='managed'&&r.type==='oci_core_subnet'&&r.name==='test');
+    const subnet=single(subnets);
+    const observed=await inspectCompute(env,single(subnet?.instances)?.attributes?.compartment_id);
+    out.compute=observed.status;
+    if(observed.http)out.computeHttp=observed.http;
+  }
+  if(listing.error)return out;
+  const candidates=listing.jobs.filter(j=>j.operation==='PLAN'&&state(j)==='SUCCEEDED'&&isOcid(j.id,'ormjob')&&Number.isFinite(Date.parse(j.timeFinished)));
+  candidates.sort((a,b)=>Date.parse(b.timeFinished)-Date.parse(a.timeFinished));
+  const candidate=out.planPinned?candidates.find(j=>j.id===trim(env.OCI_PLAN_JOB_OCID)):candidates[0];
+  if(!candidate){out.plan='no_successful_candidate';return out;}
+  const plan=await request(env,'GET','/20180917/jobs/'+encodeURIComponent(candidate.id));
+  if(!plan.ok){out.plan='unavailable';out.planHttp=plan.status;return out;}
+  if(plan.data?.operation!=='PLAN'||state(plan.data)!=='SUCCEEDED'||plan.data?.stackId!==trim(env.OCI_STACK_OCID)){out.plan='invalid';return out;}
+  const age=Date.now()-Date.parse(plan.data.timeFinished);
+  out.plan=Number.isFinite(age)&&age>=0&&age<86400000?'fresh':'expired_or_invalid';
+  const file=await request(env,'GET','/20180917/jobs/'+encodeURIComponent(candidate.id)+'/tfPlan?tfPlanFormat=JSON');
+  if(!file.ok){out.planContent='unavailable';out.planContentHttp=file.status;return out;}
+  let content=file.data;
+  try{if(typeof content==='string')content=JSON.parse(content);}catch{content=null;}
+  out.planContent=verifyPlan(content,tfState)?'allowlisted':'not_allowlisted';
+  return out;
+}
 export default {
   async fetch(){return new Response('Not found',{status:404});},
-  async scheduled(event,env,ctx){ctx.waitUntil(run(env).then(x=>console.log('bob_oracle_a1',JSON.stringify(x))).catch(()=>console.error('bob_oracle_a1','request_or_key_failed')));}
+  async scheduled(event,env,ctx){ctx.waitUntil((env.DIAGNOSTICS_ONLY==='true'?diagnose(env):run(env)).then(x=>console.log('bob_oracle_a1',JSON.stringify(x))).catch(()=>console.error('bob_oracle_a1','request_or_key_failed')));}
 };
-export {validate,run,retryToken,verifyPlan,inspectCompute};
+export {validate,run,retryToken,verifyPlan,inspectCompute,diagnose};

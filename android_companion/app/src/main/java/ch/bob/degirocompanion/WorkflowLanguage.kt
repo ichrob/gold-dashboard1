@@ -3,6 +3,20 @@ package ch.bob.degirocompanion
 /** Normalize only the owner's instruction grammar. Preserve field values and never parse OCR as commands. */
 internal object WorkflowLanguage {
     fun goal(text: String): String = text.trim().lines().joinToString("\n", transform=::line)
+    /** Single owner instruction only. Keep compound commands in the existing planner. */
+    fun namedButton(text: String): String? {
+        if (text.length !in 1..500 || text.any { it.isISOControl() }) return null
+        val instruction = goal(text).trim().trimEnd('.', '!', '?')
+        val match = Regex("""(?i)^(?:(?:tippe|klicke|drücke|drück) auf |(?:drücke|drück|betätige) )(.+)$""").matchEntire(instruction) ?: return null
+        val raw = match.groupValues[1].trim()
+        if (Regex("""(?iu)\b(?:und|oder|dann|danach|nicht)\b|->|→""").containsMatchIn(raw)) return null
+        val name = raw.replace(Regex("""(?iu)^(?:(?:die|den|das)\s+)?(?:schaltfläche|knopf|button|reiter|registerkarte)\s+"""), "")
+            .replace(Regex("""(?iu)^(?:den|die|das)\s+(?=.+[- ](?:knopf|button|reiter)$)"""), "")
+            .replace(Regex("""(?iu)[- ](?:knopf|button|reiter)$"""), "")
+            .removeSurrounding("„","“").removeSurrounding("\"").trim()
+        return name.takeIf { it.isNotEmpty() && '"' !in it && LocalWorkflow.safeText(it) &&
+            !Regex("""(?iu)^(?:dieser|diesen|diese|hier|das feld|diesen button|diese schaltfläche)$""").matches(it) }
+    }
     fun line(text: String): String {
         val question = Regex("(?iu)^(?:kannst du|könntest du|würdest du)\\s+").containsMatchIn(text.trim())
         var value = text.trim()

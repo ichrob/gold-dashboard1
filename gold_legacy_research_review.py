@@ -13,6 +13,35 @@ def _number(v):
     return v if type(v) in (int,float) and math.isfinite(v) else None
 
 
+def transition_preflight(family, account, position):
+    """Read-only missing-proof checklist; never issues a retirement receipt."""
+    from paper_research_transition import CANDIDATES, COMPLETED_LEGACY
+    profile=account.get("profile")
+    if family!="regular" or profile not in CANDIDATES | COMPLETED_LEGACY:
+        return dict(state="retain_unique_or_non_candidate",missing=[],ready=False)
+    if profile in COMPLETED_LEGACY:
+        state="completed_preservation_review"
+    else:
+        state="active_transition_review"
+    missing=["original_archive_restore","central_scope_equivalence",
+             "verified_transition_receipt"]
+    if profile in CANDIDATES:
+        missing.append("central_daily_report_live_acceptance")
+    if position is not False:
+        missing.append("unsettled_case_reconciliation" if position is True
+                       else "open_case_evidence")
+    start=_number(account.get("startAt"))
+    end=_number(account.get("endAt"))
+    checked=_number(account.get("checkedAt"))
+    if not (start is not None and end is not None and checked is not None
+            and 0<start<=end and checked>=start):
+        missing.append("control_time_evidence")
+    if any(_number(account.get(k)) is None for k in
+           ("initialCapitalEur","realizedModelProfitEur","exampleCostsDebitedEur")):
+        missing.append("capital_cost_evidence")
+    return dict(state=state,missing=missing,ready=False)
+
+
 def review(areas, *, observed_at):
     if not isinstance(areas,dict) or not isinstance(observed_at,str) or not observed_at:
         raise ValueError("dated diagnostics required")
@@ -64,7 +93,9 @@ def review(areas, *, observed_at):
                 openVirtualPosition=position,unknownOutcomes=unknown,
                 continuousAccountReturnVerified=False,
                 productNetVerified=False,recommendation=recommendation,
-                archiveVerified=False,stopAuthorized=False))
+                archiveVerified=False,stopAuthorized=False,
+                startAt=_number(a.get("startAt")),endAt=_number(a.get("endAt")),
+                transitionPreflight=transition_preflight(family,a,position)))
     return dict(version=VERSION,observedAt=observed_at,readOnly=True,
                 actualOrders=False,liveRuleChanged=False,retirementPerformed=False,
                 fullHistoryVerified=False,rows=rows,
@@ -79,6 +110,69 @@ def review(areas, *, observed_at):
                     "retain_unique_prospective_cohorts",
                     "per_profile_retirement_receipt_and_rollback"],
                 note="Review suggestions only. No stop, deletion, broker action or automatic rule change.")
+
+
+def risk_study_projection(independent):
+    """Small forward-only risk report from the existing stored projection."""
+    risk=independent.get("riskBudgetStudy") or {}
+    sizing=risk.get("positionSizing") or {}
+    daily=risk.get("dailyEvidence") or {}
+    cost=risk.get("costImprovement") or {}
+    def status(v):
+        value=v.get("status")
+        return value if value in ("collecting","descriptive-review-required",
+            "awaiting-first-live-check","awaiting-first-eligible-entry",
+            "awaiting-first-instrumented-check","observed") else "unavailable"
+    def rows(source, names, fields):
+        raw=source.get("arms")
+        if not isinstance(raw,list):
+            return []
+        out=[]
+        for name in names:
+            matches=[x for x in raw if isinstance(x,dict) and x.get("arm")==name]
+            if len(matches)==1:
+                out.append(dict(arm=name,**{k:_number(matches[0].get(k)) for k in fields}))
+        return out
+    risk_rows=rows(risk,("control3","extended5","researchOnly"),
+        ("closed","wins","losses","unknown","knownNetAcrossIsolatedEpochsEur",
+         "uniqueDailyCapBlocked","maxKnownClosedDrawdownWithinEpochEur"))
+    size_rows=rows(sizing,("half","threeQuarter","control"),
+        ("plannedStopRiskPct","netEur","costEur","averageAllocationEur",
+         "wins","losses","maxClosedDrawdownEur"))
+    current=daily.get("current")
+    day=None
+    if isinstance(current,dict) and isinstance(current.get("day"),str):
+        day=dict(day=current["day"],firstObservedAt=_number(current.get("firstObservedAt")),
+            lastObservedAt=_number(current.get("lastObservedAt")),
+            gapsOver90s=_number(current.get("gapsOver90s")),arms=[])
+        arms=current.get("arms") or {}
+        for name in ("control3","extended5","researchOnly"):
+            a=arms.get(name)
+            if isinstance(a,dict):
+                day["arms"].append(dict(arm=name,**{k:_number(a.get(k)) for k in
+                    ("closed","unknown","netEur","assumedCostsEur","capBlocked")}))
+    previous=daily.get("previousObservedDayTotals")
+    previous_summary=None
+    if isinstance(previous,dict):
+        previous_summary=dict(observedDays=_number(previous.get("observedDays")),
+            gapsOver90s=_number(previous.get("gapsOver90s")),arms=[])
+        for name in ("control3","extended5","researchOnly"):
+            a=(previous.get("arms") or {}).get(name)
+            if isinstance(a,dict):
+                previous_summary["arms"].append(dict(arm=name,**{k:_number(a.get(k))
+                    for k in ("closed","netEur","unknown","assumedCostsEur",
+                              "positiveNetDays","negativeNetDays","zeroNetDays")}))
+    cost_summary=dict(status=status(cost),**{k:_number(cost.get(k)) for k in
+        ("closed","unknown","baselineNetEur","entryFilterNetEur",
+         "profitProtectionNetEur","combinedNetEur","filteredClosed",
+         "filteredWins","filteredLosses","improvedProtection","worsenedProtection")})
+    return dict(status=status(risk),checkedAt=_number(risk.get("checkedAt")),
+        arms=risk_rows,positionSizing=dict(status=status(sizing),
+            pairedClosed=_number(sizing.get("pairedClosed")),unknown=_number(sizing.get("unknown")),
+            arms=size_rows),daily=dict(status=status(daily),current=day,
+                previousObservedDayTotals=previous_summary),costImprovement=cost_summary,
+        modelOnly=True,realOrders=False,productNetVerified=False,
+        continuousFundedAccount=False,strategyWinnerConfirmed=False)
 
 
 def read_controls(conn, *, observed_at):
@@ -122,11 +216,13 @@ def read_controls(conn, *, observed_at):
     result["independentStatus"]=independent.get("status","unavailable")
     result["scope"]="bounded_stored_controls_and_open_case_existence"
     # Unique prospective cohorts must not be treated as duplicate accounts.
+    result["riskStudy"]=risk_study_projection(independent)
     result["studyCatalog"]=[dict(id="ema_paired_forward",status=(independent.get("emaPairedForwardCohort") or {}).get("status","unavailable"),
         recommendation="retain_unique_prospective_cohort"),
         dict(id="risk_budget",status=(independent.get("riskBudgetStudy") or {}).get("status","unavailable"),
         recommendation="retain_unique_prospective_cohort"),
-        dict(id="position_size",status="not_integrated",recommendation="retain_unique_prospective_cohort"),
+        dict(id="position_size",status=result["riskStudy"]["positionSizing"]["status"],
+             recommendation="retain_unique_prospective_cohort"),
         dict(id="confirmed_scenarios",status="not_integrated",recommendation="review_for_transition"),
         dict(id="reaction_and_timing",status="not_integrated",recommendation="review_for_transition"),
         dict(id="source_quality_and_push",status="separate_operational_tests",recommendation="retain_operational_monitoring")]

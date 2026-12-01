@@ -42,13 +42,17 @@ def rpc(action, user, **fields):
     return value
 
 
-def bearer_authenticated(headers, user, required_scope=SCOPE):
+def bearer_scopes(headers, user):
+    """Verify once for the current request. Revocation is checked on every request."""
     authorization = headers.get('Authorization','')
     if not re.fullmatch(r'Bearer boa_[A-Za-z0-9_-]{43}',authorization):
-        return False
+        return frozenset()
     try:
         result = rpc('check',user,token=authorization[7:])
-        return result.get('valid') is True and required_scope in str(result.get('scope', '')).split()
+        scopes = result.get('scope')
+        if result.get('valid') is True and isinstance(scopes, str):
+            return frozenset(scopes.split())
+        return frozenset()
     except (OSError,ValueError):
         raise bob_auth.AuthenticationUnavailable() from None
 

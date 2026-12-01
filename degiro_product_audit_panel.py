@@ -252,6 +252,16 @@ PANEL = r'''<section id="bobProductAudit" class="card">
    intro.textContent=observed.length?
     observed.length+' Produktbeobachtungen gespeichert · kein verifizierter Live-Kurs. Werte bleiben vom Emittenten-Nachweis getrennt.':
     'Noch keine passenden Handy-Lesedaten zur aktuellen DEGIRO-Liste nachgewiesen.';
+   const reconciliation=r.handsetReconciliation;
+   if(good&&reconciliation?.researchOnly===true&&
+      ['eligible','readerComplete','readerPartialOrFailed','readerNotObserved','independentComplete','independentOpen']
+       .every(k=>Number.isInteger(reconciliation[k])&&reconciliation[k]>=0)){
+    intro.textContent='Handy-Einlesung: '+reconciliation.readerComplete+'/'+reconciliation.eligible+
+     ' vollständig · '+reconciliation.readerPartialOrFailed+' teilweise/fehlgeschlagen · '+
+     reconciliation.readerNotObserved+' noch nicht beobachtet. Unabhängige Produktprüfung: '+
+     reconciliation.independentComplete+' vollständig · '+reconciliation.independentOpen+
+     ' mit offenen Nachweisen. Gelesene Werte sind keine verifizierten Live-Kurse.';
+   }
    handset.append(intro);
    for(const item of observed){
     const read=item.handsetObservation;
@@ -286,6 +296,28 @@ PANEL = r'''<section id="bobProductAudit" class="card">
      display.textContent+='\n'+label+' '+evidence.value+' · '+safe(evidence.source||'Produktrecherche')+' · '+stamp+
       (evidence.conditionVerified===true?' · bestätigt':' · Gültigkeit offen');
     }
+    const comparison=item.handsetReconciliation;
+    if(good&&comparison?.researchOnly===true){
+     const names={currency:'Währung',quote:'Geld/Brief',leverage:'Hebel',ko:'KO-Schwelle',
+      strike:'Basispreis',ratio:'Bezugsverhältnis'};
+     const visible=Array.isArray(comparison.visibleButUnverified)?
+      comparison.visibleButUnverified.filter(k=>Object.prototype.hasOwnProperty.call(names,k)).map(k=>names[k]):[];
+     if(visible.length)display.textContent+='\nBereits gelesen, unabhängiger Nachweis offen: '+visible.join(', ')+'.';
+     if(comparison.displayedTimePresent===true&&comparison.sourceTimeConfirmed===false)
+      display.textContent+='\nAnzeigezeit gelesen; unabhängige Quellenuhr weiterhin offen.';
+     if(comparison.analysisScope==='future-research-only'){
+      display.textContent+='\nBasiswert: '+safe(comparison.observedUnderlying||'Gold-Future')+
+       ' · separat erfassen; nicht für Gold-Spot-Rangliste.';
+      if(Array.isArray(comparison.openFieldEvidence))
+       display.textContent+='\nOffene unabhängige Feldnachweise: '+comparison.openFieldEvidence.length+'.';
+     }else if(Array.isArray(comparison.independentEvidenceMissing))
+      display.textContent+=comparison.independentEvidenceMissing.length?
+       '\nOffene unabhängige Nachweise: '+comparison.independentEvidenceMissing.length+'.':'\nKeine offenen unabhängigen Nachweise im aktuellen Prüfergebnis.';
+     const stage=item.sourceStatusEvidence?.sgLastFailureStage;
+     const stageLabels={identity:'Produktidentität',properties:'Produkteigenschaften / Basiswert', 'dated-quotes':'datierte Kurse'};
+     if(Object.prototype.hasOwnProperty.call(stageLabels,stage))
+      display.textContent+='\nSG-Abruf fehlgeschlagen bei: '+stageLabels[stage]+'.';
+    }
     row.append(display);handset.append(row);
    }
   }
@@ -306,6 +338,14 @@ PANEL = r'''<section id="bobProductAudit" class="card">
     ' beendet · '+factorCount+' Faktorprodukt(e) ausgeschlossen · Hintergrundüberwachung';
   }else{
    status.textContent='Prüfung derzeit nicht erreichbar; aktuelle Produktnachweise fehlen.';
+  }
+  const coverage=r.listCoverage;
+  if(good&&coverage&&coverage.total===rawItems.length){
+   status.textContent=coverage.total+' Produkte im Prüfbericht · '+coverage.spotDataComplete+
+    ' Spot-Analysedaten vollständig (keine Handelsfreigabe) · '+coverage.swissDots+
+    ' Swiss DOTS (getrennte Recherche, kein DEGIRO-Kurs) · '+coverage.future+
+    ' Future (separate Recherche, davon '+coverage.futureOpenFields+' mit offenen Feldern) · '+
+    coverage.open+' weitere offen · '+coverage.terminated+' beendet · '+coverage.factor+' Faktor ausgeschlossen';
   }
   status.className='small '+(good&&incomplete===0?'ok':'bad');
   updated.textContent='Letzte Hintergrundprüfung (Zürich): '+(r.lastCheckedAt?fmt(r.lastCheckedAt):'noch nicht bestätigt')+

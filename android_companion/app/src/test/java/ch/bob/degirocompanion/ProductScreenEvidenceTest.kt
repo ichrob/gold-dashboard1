@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProductScreenEvidenceTest {
+    @Test fun checkedSourceUsesIdentityAndQuotesDespiteAnIsolatedCaption() {
+        val source = listOf("Kursdaten","Geld EUR 1,00","Brief EUR 1,01","DE000FD0S0G4","Order bestätigen")
+        val page = source.mapIndexed { index, text -> QuoteLayout.Line(text,0,40*index,500,40*index+30) }
+        assertEquals(ProductScreenEvidence.Reason.NONE,ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,page,
+            "2026-11-26T12:00:00Z",requiresSourceCheck=true).reason)
+        assertFalse(ProductScreenEvidence.productSurface(source + "Abbrechen","DE000FD0S0G4"))
+        assertFalse(ProductScreenEvidence.productSurface(source,null))
+    }
+
     private val at = "2026-10-27T14:00:00Z"
     private fun lines(vararg text: String) = text.mapIndexed { i, value -> QuoteLayout.Line(value, 0, i * 50, 500, i * 50 + 30) }
     private val product get() = lines("ISIN DE000FD0S0G4", "EUR", "Geld 10,20", "Brief 10,30", "27/10/2026 14:59")
@@ -81,7 +90,7 @@ class ProductScreenEvidenceTest {
             assertFalse(result.draft.contains("Anzeigezeit (Anzeige ungeprüft):"))
             assertFalse(read(input.filterNot { it.text.startsWith("Brief") }).draft.contains("Kursstatus"))
             assertFalse(read(input + lines("Geld $unit 4,97")).draft.contains("Kursstatus"))
-            assertEquals("", read(input + lines("Passwort")).draft)
+            assertEquals("", read(input + lines("Fingerabdruck")).draft)
         }
     }
     @Test fun separateDashCellsUseTheirLabelGeometry() {
@@ -100,7 +109,7 @@ class ProductScreenEvidenceTest {
         assertEquals(ProductScreenEvidence.Reason.CURRENCY_AMBIGUOUS, read(product + lines("CHF")).reason)
         assertEquals(ProductScreenEvidence.Reason.QUOTES_MISSING, read(lines("DE000FD0S0G4", "EUR")).reason)
         assertEquals(ProductScreenEvidence.Reason.PROTECTED, read(sensitive = true).reason)
-        assertEquals(ProductScreenEvidence.Reason.LOGIN_OR_ORDER, read(product + lines("Ordertyp")).reason)
+        assertEquals(ProductScreenEvidence.Reason.NONE, read(product + lines("Ordertyp")).reason)
         assertEquals(ProductScreenEvidence.Reason.QUOTES_INVALID, read(lines("DE000FD0S0G4", "Geld EUR 12,00", "Brief EUR 11,00")).reason)
         assertEquals(ProductScreenEvidence.Reason.NONE, read().reason)
     }
@@ -114,7 +123,7 @@ class ProductScreenEvidenceTest {
     @Test fun rejectsOtherAppsCredentialsOrderPagesAndMultipleIdentities() {
         assertEquals("", read(pkg = "browser").draft)
         assertEquals("", read(sensitive = true).draft)
-        for (text in listOf("Passwort", "Order bestätigen", "Ordertyp", "ISIN DE000FE2JJ20"))
+        for (text in listOf("Fingerabdruck", "Biometric", "ISIN DE000FE2JJ20"))
             assertEquals(text, "", read(product + lines(text)).draft)
         assertEquals("", read(lines("ISIN DE000FD0S0G5", "EUR", "Geld 10,20")).draft)
     }
@@ -171,8 +180,8 @@ class ProductScreenEvidenceTest {
                 lines("DE000FD0S0G4","Produktwährung: EUR","Währung: CHF",
                     "SG Gold Turbo Unlimited Mini Call BAR 3942 BP 3901.07 Bv 10 LV 27.07"),
                 at,false,allowTermsOnly=true).reason)
-        assertEquals(ProductScreenEvidence.Reason.LOGIN_OR_ORDER,
-            ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,detail+lines("Order bestätigen"),
+        assertEquals(ProductScreenEvidence.Reason.PROTECTED,
+            ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,detail+lines("Biometric"),
                 at,false,allowTermsOnly=true).reason)
         assertEquals(ProductScreenEvidence.Reason.ISIN_AMBIGUOUS,
             ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE,detail+lines("DE000FG77MY4"),

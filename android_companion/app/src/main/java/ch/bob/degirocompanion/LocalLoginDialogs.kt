@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 /** Local-only exact dialog matching. No input traversal, screenshots or generic back. */
 internal class LocalLoginDialogs {
     private val budget = LoginDialogBudget()
+    private var workflowRefreshAttempted = false
     private val marketsReadiness = LoginMarketsReadiness()
     enum class MarketStatus { NOT_OBSERVED, NOT_DEGIRO, UNFOCUSED,
         MARKER_COUNT_EXCEEDED, INCOMPLETE_TREE, PROTECTED_INPUT, PASSWORD_FIELD, SENSITIVE_EDITOR, SENSITIVE_CONTAINER, UNKNOWN_EDITOR, BLOCKED_DIALOG,
@@ -28,7 +29,7 @@ internal class LocalLoginDialogs {
     private val blockers = listOf("Haben Sie Ihren Code vergessen?",
         "Forgot your passcode?", "Forgot your code?", "PassCode",
         LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER,
-        "Abbrechen", "Cancel", "Schließen", "Order bestätigen")
+        "Abbrechen", "Cancel", "Schließen", "Order bestätigen", "Fingerabdruck", "Biometric")
     var unrecognizedCheck: LoginDialogCheck? = null
         private set
     private val started = SystemClock.elapsedRealtime()
@@ -128,6 +129,7 @@ internal class LocalLoginDialogs {
             // WebViews sometimes expose market captions as contentDescription
             // rather than searchable node.text. Retain only exact fixed labels.
             listOf(n.text, n.contentDescription).forEach { label ->
+                if (label != null && LocalWorkflow.biometricWord.containsMatchIn(label)) collected += "Biometric"
                 LoginMarketPromptPolicy.exactFixedLabel(label, fixed)?.let(collected::add)
             }
             for (i in 0 until n.childCount) {
@@ -177,7 +179,7 @@ internal class LocalLoginDialogs {
         val scan = marketInputHints(root)
         observed += scan.markers
         if (scan.hintFound) observed += "Mit Namen, ISIN oder Symbol suchen"
-        val clearOfDialogs = blockers.none { it in observed }
+        val clearOfDialogs = !LoginDialogPolicy.modalEvidence(observed)
         val valid = foreground && bounded && clearOfDialogs && scan.complete && scan.blockedBy == null
         val state = marketsReadiness.observe(now, root.windowId, valid, observed)
         marketStatus = when {
@@ -247,6 +249,16 @@ internal class LocalLoginDialogs {
                 // whole accessibility tree. Large legitimate market pages can
                 // exceed the bounded 300-node dialog scanner.
                 if (degiro && marketsVisible(service, root, now)) return true
+                // A WebView can expose a stale editor or a partial tree during a page change.
+                // Refresh once, then let the next tick run the full Markets verification.
+                if (degiro && !workflowRefreshAttempted && WorkflowLoginHandoff.pending(now) &&
+                    (marketStatus == MarketStatus.UNKNOWN_EDITOR || marketStatus == MarketStatus.INCOMPLETE_TREE)) {
+                    workflowRefreshAttempted = true
+                    marketsReadiness.clear()
+                    if (Build.VERSION.SDK_INT >= 33) service.clearCache() else root.refresh()
+                    WorkflowService.message = "Bob liest die DEGIRO-Ansicht erneut und setzt den Auftrag nach erkannter Anmeldung fort."
+                    return true
+                }
                 // A successful local PIN entry must not be declared verified
                 // until a real market-search view is seen. Allow the WebView
                 // extra bounded time to load, without ever repeating the PIN.

@@ -1,4 +1,5 @@
 """One reserved Browserless session, never an automatic paid/retry fallback."""
+from video_ocr_schedule import frames_changed
 import base64
 import io
 import json
@@ -48,7 +49,7 @@ def capture(token, identity, moments, profile=None):
         frames=checked_frames(raw)
         for frame in frames:
             if not any(abs(frame['at']-m['at'])<=1 for m in moments):return 'wrong-position', []
-            with Image.open(io.BytesIO(base64.b64decode(frame['dataUrl'].split(',')[1]))) as im:
+            with Image.open(io.BytesIO(base64.b64decode(frame['dataUrl'].split(',')[1])), formats=('JPEG',)) as im:
                 if max(ImageStat.Stat(im).stddev)<8:return 'blank-frame', []
             frame.update(userProvided=False,sourceKind='browserless',
                          source='YouTube-Videobild · Browserless-Test',
@@ -100,6 +101,8 @@ def run_once(connect):
             elif frames:status='video-removed'
             conn.execute('UPDATE bob_browserless_trial SET status=%s,frame_count=%s,updated_at=now() WHERE trial=%s',
                          (status,len(frames),TRIAL))
+        if status == 'saved':
+            frames_changed.set()
         print('BOB_BROWSERLESS_TRIAL status='+status+' images='+str(len(frames)),flush=True)
     except Exception:
         print('BOB_BROWSERLESS_TRIAL status=internal-failure',flush=True)

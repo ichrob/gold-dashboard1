@@ -29,8 +29,13 @@ SG_DISCOVERY_PRODUCTS = frozenset((
     # Exact SG issuer product webpage shows FA9UFD as a Gold BEST Turbo Call.
     # The official Products/<ISIN> JSON reply must STILL establish ID/terms.
     'DE000FA9UFD4',
+    # Exact public SG Germany product pages establish issuer routing only.
+    'DE000FH0ZH84', 'DE000FH0S6S7',
 ))
-SG_CH_MARKET = frozenset((*SG_CH_PRODUCTS, 'DE000FG8NHQ3'))
+# Exact public product identities (no trade or broker-venue proof).
+# Swiss product pages indicate a CHF issuer channel, not DEGIRO availability.
+SG_CH_DISCOVERY_PRODUCTS = frozenset(('DE000SJ0QN03', 'DE000SX8A3X6'))
+SG_CH_MARKET = frozenset((*SG_CH_PRODUCTS, 'DE000FG8NHQ3', *SG_CH_DISCOVERY_PRODUCTS))
 # Exact 03-Nov-2026 DEGIRO-listed EUR Gold products whose identity was
 # independently observed on comdirect. SG still MUST confirm its own exact
 # product ID, EUR/CBDE channel, knockout type and terms before any issuer
@@ -48,6 +53,7 @@ def sg_on_demand_candidate(isin):
     """
     return (isinstance(isin, str) and len(isin) == 12 and valid_isin(isin)
             and (isin in SG_EUR_DEGIRO_CANDIDATES
+                or isin in SG_CH_DISCOVERY_PRODUCTS
                 or isin.startswith(('DE000FB', 'DE000FC', 'DE000FD', 'DE000FE', 'DE000FG', 'DE000SQ'))))
 
 
@@ -90,6 +96,41 @@ def sg_future_contract(product, isin):
         return contract
     return None
 
+# SG uses the Gold futures family ISIN for multiple expiry months. The
+# issuer's RIC, NMP and named expiry must agree before accepting an
+# issuer product chart. Independent exchange/notation mapping remains
+# strictly limited to sg_future_contract(), never inferred from a month.
+_GOLD_FUTURE_MONTHS = dict(zip("FGHJKMNQUVXZ",
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")))
+_GOLD_FUTURE_FULL_MONTHS = dict(zip("FGHJKMNQUVXZ",
+    ("January", "February", "March", "April", "May", "June", "July", "August",
+     "September", "October", "November", "December")))
+
+
+def sg_issuer_future_identity(product, isin):
+    """Exact issuer-reported contract identity for product-only research."""
+    if (product.get("Isin") != isin or product.get("AssetCurrency") != "USD"
+            or product.get("AssetIsin") != "XC0009656924"):
+        return None
+    ric = product.get("AssetRic")
+    match = re.fullmatch(r"GC([FGHJKMNQUVXZ])(\d{2})", ric) if isinstance(ric, str) else None
+    if not match:
+        return None
+    month, year = match.groups()
+    if product.get("AssetNMP") != "C_CMX_GOLD_F_" + month + year:
+        return None
+    year = "20" + year
+    canonical = "Gold Future " + _GOLD_FUTURE_MONTHS[month] + " " + year
+    name = product.get("AssetName")
+    full_name = "Gold Future " + _GOLD_FUTURE_FULL_MONTHS[month] + " " + year
+    if not isinstance(name, str) or " ".join(name.split()).casefold() not in (
+            canonical.casefold(), full_name.casefold()):
+        return None
+    return dict(ric=ric, name=canonical, isin=product["AssetIsin"],
+                nmp=product["AssetNMP"], identityKind="issuer-reported",
+                independentReferenceMapped=sg_future_contract(product, isin) is not None)
+
+
 def issuer_json(url, origin, timeout=6):
     """Read a bounded response only from the selected issuer's fixed host."""
     if not url.startswith(origin):
@@ -113,7 +154,7 @@ def parse_sg(product, properties, isin, now=None, market=None):
     """
     now = now or datetime.now(timezone.utc)
     market = market or sg_market(isin)
-    contract = sg_future_contract(product, isin)
+    contract = sg_issuer_future_identity(product, isin)
     if (product.get('Isin') != isin or product.get('ExchangeCode') != market[1]
             or (product.get('AssetNMP') != 'XAUUSD' and contract is None) or product.get('AssetCurrency') != 'USD'
             or product.get('Currency') != market[2] or not isinstance(properties, list)):
@@ -164,6 +205,7 @@ def parse_sg(product, properties, isin, now=None, market=None):
                 metadata=dict(name=product.get('Name', ''), underlying=contract['name'] if contract else 'XAU/USD',
                               underlyingType='FUTURE' if contract else 'SPOT',
                               contract=contract['ric'] if contract else None,
+                              futureContractIdentity=contract if contract else None,
                               underlyingIsin=product.get('AssetIsin'), currency=market[2],
                               issuerExchangeCode=product['ExchangeCode'],
                               direction='LONG' if side == 'Call' else 'SHORT', ko=ko,
@@ -208,7 +250,7 @@ def _validate_sg_chart_identity(product, isin, verified_id, market):
     if (expected is None or product.get('Isin') != isin
             or type(product.get('Id')) is not int or product['Id'] != expected
             or product.get('ExchangeCode') != market[1]
-            or (product.get('AssetNMP') != 'XAUUSD' and sg_future_contract(product, isin) is None)
+            or (product.get('AssetNMP') != 'XAUUSD' and sg_issuer_future_identity(product, isin) is None)
             or product.get('AssetCurrency') != 'USD' or product.get('Currency') != market[2]):
         raise ValueError('SG-Chartprodukt nicht eindeutig bestätigt')
 
@@ -603,7 +645,8 @@ def get_issuer_quote(isin):
     # Known SG identities are local routing information, not verified terms.
     # Check before cache: an earlier SG response must never be reused as live.
     from sg_quotes import PRODUCT_IDS
-    if isin in PRODUCT_IDS or isin in SG_GOLD_FUTURES or isin in SG_DIRECT_PRODUCTS or isin in SG_DISCOVERY_PRODUCTS:
+    if (isin in PRODUCT_IDS or isin in SG_GOLD_FUTURES or isin in SG_DIRECT_PRODUCTS
+            or isin in SG_DISCOVERY_PRODUCTS or isin in SG_CH_DISCOVERY_PRODUCTS):
         return get_sg_quote(isin)
     # New FC/FG codes from a DEGIRO screenshot previously fell through to
     # BNP-only lookup. Verify the exact requested ISIN at SG first; an
@@ -714,6 +757,9 @@ def _get_quote_primary(isin):
             return dict(issuer, found=False, eligible=False)
         return issuer
     terms = get_product(isin)
+    # Optional diagnostic text is not a prerequisite for preserving failure evidence.
+    issuer_reason = issuer.get('reason') or 'Emittentenabruf nicht bestätigt'
+    terms_reason = terms.get('reason') or 'Produktrecherche nicht verfügbar'
     if terms.get('productVerified') and terms.get('metadata', {}).get('status') == 2:
         return terms
     if issuer.get('productVerified') and issuer.get('metadata', {}).get('status') == 2:
@@ -723,10 +769,12 @@ def _get_quote_primary(isin):
     if not terms.get('productVerified'):
         if issuer.get('found') or issuer.get('productVerified'):
             return dict(issuer, exchangeResearch=terms)
-        return dict(issuer, exchangeResearch=terms, sourceDisabled=False,
+        # Keep the failed provider identity even when the display source
+        # switches to exchange research. Never promote a failed observation.
+        return dict(issuer, issuerResearch=issuer, exchangeResearch=terms, sourceDisabled=False,
                     sourceFailure=True, source=terms.get('source', 'Öffentliche Produktrecherche'),
-                    reason=terms.get('reason', 'Produktrecherche nicht verfügbar')+
-                    (' · '+issuer['reason'] if issuer.get('quoteFailureCode') or issuer.get('sourceFailureCode') else ''))
+                    reason=terms_reason+
+                    (' · '+issuer_reason if issuer.get('quoteFailureCode') or issuer.get('sourceFailureCode') else ''))
     if not issuer.get('found'):
         # Preserve the working terms source and the reason the independent
         # quote attempt failed. Previously both layers discarded this evidence.
@@ -735,10 +783,10 @@ def _get_quote_primary(isin):
         result = dict(terms, issuerResearch=issuer)
         if issuer.get('quoteFailureCode'):
             result.update(quoteFailureCode=issuer['quoteFailureCode'],
-                          reason=terms['reason']+' · '+issuer['reason'])
+                          reason=terms_reason+' · '+issuer_reason)
         elif issuer.get('sourceFailureCode'):
             result.update(sourceFailureCode=issuer['sourceFailureCode'],
-                          reason=terms['reason']+' · '+issuer['reason'])
+                          reason=terms_reason+' · '+issuer_reason)
         return result
     result = dict(issuer, productVerified=True, metadata=terms['metadata'],
                   conditions=terms['conditions'], observedTerms=terms['observedTerms'],

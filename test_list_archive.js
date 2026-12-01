@@ -30,6 +30,13 @@ function restart(){const ctx={Date:Clock,window:{},indexedDB,localStorage:{getIt
  assert.equal(records.get('list').storedAt,firstTime,'Source observation time is not refreshed');
  assert(!b.listExpired('2026-10-05'),'Product identities must remain on following days');
  assert(!b.listExpired('2026-12-01',Date.parse('2026-12-01T21:00:00Z')),'Winter evenings do not expire lists');
+ for(const [age,label] of [[15*3600000,'15 hours'],[7*86400000,'7 days'],[30*86400000,'30 days']]){
+  const agedNow=Date.parse(firstTime)+age;
+  assert(!b.listExpired('2026-10-05',agedNow),'Product identities must remain active after '+label);
+  const evidence=b.renderDegiroListEvidence({isin:oldIsin},agedNow,records.get('list'));
+  assert.match(evidence,/✓ In deiner DEGIRO-Liste vorhanden · Gespeicherte DEGIRO-Liste aktiv · zuletzt eingelesen:/);
+  assert(!evidence.includes('heutige Liste fehlt'),'Age must not turn a retained list into a missing-list message');
+ }
  // A new screenshot *replaces* rather than merging old products, evidence, and images.
  now=Date.parse('2026-10-06T06:01:00Z');
  await b.saveListArchive([{name:'new-list.jpg',bytes:'current'}],[{isin:newIsin,price:11.1}]);

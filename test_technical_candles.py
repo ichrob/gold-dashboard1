@@ -20,6 +20,27 @@ class CandleTests(unittest.TestCase):
             fallback.assert_called_once()
             self.assertIn('symbol=xau',fallback.call_args.args[0])
 
+    def test_stale_shorter_aggregate_does_not_erase_native_context(self):
+        step = 4 * 3600 * 1000
+        last = 1795694400000
+        def series(count, newest):
+            return [dict(openTime=newest-(count-1-i)*step, open=4100,
+                         high=4102, low=4099, close=4101, isOpen=False,
+                         providerIsOpen=False, instrument='XAU/USD',
+                         source='biquote') for i in range(count)]
+        native = series(210, last)
+        derived = series(51, last)
+        now = (last + 2*step + 60000)/1000
+        self.assertFalse(server.technical_history_fresh(native,240,now))
+        self.assertFalse(server.technical_history_fresh(derived,240,now))
+        self.assertEqual(server.prefer_native_history(native,derived,240,now), native)
+        self.assertEqual(server.prefer_native_history(native,[],240,now), native)
+        self.assertFalse(server.technical_history_fresh(
+            server.prefer_native_history(native,derived,240,now),240,now))
+        newer = series(51,last+step)
+        self.assertTrue(server.technical_history_fresh(newer,240,now))
+        self.assertEqual(server.prefer_native_history(native,newer,240,now), newer)
+
     def test_lagging_replica_cannot_erase_newer_confirmed_snapshot(self):
         current = tc.normalize(self.payload(), '5m', self.now)
         lagging = self.payload()

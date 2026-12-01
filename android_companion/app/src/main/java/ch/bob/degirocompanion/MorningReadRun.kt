@@ -63,11 +63,58 @@ internal object MorningReadRun {
             "LOKALE RECHERCHE (nicht freigegeben) · " else "") +
             "Produkt ${index+1} von $count · $target · Versuch $attempt/2"
         else "Listenlauf nicht aktiv."
+    fun goalReport(c: Context): String {
+        val batch = data ?: latestSnapshot(c)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return ""
+        if (batch.optInt("requestedCount") != 10) return ""
+        val ids = batch.getJSONArray("isins")
+        val results = batch.getJSONArray("results")
+        val rows = (0 until results.length()).map { results.getJSONObject(it) }.associateBy { it.optString("isin") }
+        return (0 until ids.length()).joinToString("\n", prefix="Produktprüfung · ${ids.length()} von bis zu zehn ISINs\n") { i ->
+            val isin = ids.getString(i)
+            val row = rows[isin]
+            val fields = row?.optJSONArray("missingFields")
+            val detail = when {
+                row == null -> "noch offen"
+                fields != null && fields.length() > 0 -> "fehlt: " + (0 until fields.length()).joinToString { fields.getString(it) }
+                else -> row.optString("code")
+            }
+            "$isin · $detail"
+        }
+    }
     fun expired(now: Long = SystemClock.elapsedRealtime()) = now < started || now-started >= 15*60*1000
     private fun entries(c: Context): Map<String,String> = prefs(c).all.filterKeys {
         it == RunOutbox.CURRENT || it == RunOutbox.RESUME || it.startsWith(RunOutbox.PREFIX)
     }.mapValues { it.value as String }
     fun pending(c: Context): String? = entries(c).let { it[RunOutbox.pendingKey(it)] }
+    /** Single immutable outbox snapshot for the work center, without copying or uploading drafts. */
+    fun workflowEvidence(c: Context): WorkflowProductEvidence.Report? = runCatching {
+        val saved = entries(c)
+        val d = JSONObject(RunOutbox.resumable(saved) ?: return null)
+        val ids = d.getJSONArray("isins").let { a -> (0 until a.length()).map { a.getString(it) } }
+        val research = d.optBoolean("researchOnly", false)
+        val results = d.getJSONArray("results")
+        require(ids.size in 1..12 && results.length() <= ids.size)
+        val rows = (0 until results.length()).map { i ->
+            val row = results.getJSONObject(i)
+            val isin = row.getString("isin")
+            val draft = row.optString("draft")
+            val missing = row.getJSONArray("missingFields").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
+            val fields = if (draft.lineSequence().none { it == "ISIN: $isin" }) emptySet()
+                else WorkflowProductEvidence.required.filter { field ->
+                    field !in missing && draft.lineSequence().any { line ->
+                        line.startsWith("$field (Anzeige ungeprüft): ") &&
+                            line.substringAfter(": ").isNotBlank()
+                    }
+                }.toSet()
+            WorkflowProductEvidence.Row(isin, row.getString("code"), fields)
+        }
+        val source = WorkflowProductEvidence.Source(d.getString("batchId"), d.getInt("revision"),
+            Instant.parse(d.getString("listUploadedAt")), d.optInt("requestedCount", if (research) 10 else ids.size),
+            ids, rows, research, d.has("requestedFields"), running,
+            RunOutbox.currentConfirmed(saved) && !research)
+        WorkflowProductEvidence.audit(source, Instant.now())
+    }.getOrNull()
+
     fun deliveryDiagnostic(c: Context): JSONObject {
         val saved=entries(c)
         return JSONObject().put("currentPending",RunOutbox.currentPending(saved))
@@ -112,10 +159,11 @@ internal object MorningReadRun {
                 receipt+"${RunOutbox.archivedPending(saved)} ältere Protokoll(e) separat zur Übertragung gespeichert; neuer Start bleibt möglich."
         }.getOrDefault("Lokales Protokoll vorhanden; bitte an Bob übertragen.")
     }
-    fun challenge(c: Context): String {
+    fun challenge(c: Context, limit: Int = 12): String {
+        require(limit in 1..12)
         check(!running) { "Listenlauf läuft bereits." }
         val nonce = UUID.randomUUID().toString().replace("-", "")
-        check(prefs(c).edit().putString("challenge", nonce).putLong("challengeAt", System.currentTimeMillis()).commit())
+        check(prefs(c).edit().putString("challenge", nonce).putInt("challengeLimit", limit).putLong("challengeAt", System.currentTimeMillis()).commit())
         return nonce
     }
     fun begin(c: Context, nonce: String, payload: String) {
@@ -128,15 +176,17 @@ internal object MorningReadRun {
         check(System.currentTimeMillis()-Instant.parse(at).toEpochMilli() in 0..86400000) { "Morgenliste ist älter als 24 Stunden. Bitte in Bob aktualisieren." }
         val ids = source.getJSONArray("isins")
         check(ids.length() in 1..12)
-        val values = (0 until ids.length()).map { ids.getString(it) }
-        check(values.all { SeriesEvidence.validIsin(it) } && values.toSet().size == values.size)
+        val all = (0 until ids.length()).map { ids.getString(it) }
+        val limit = p.getInt("challengeLimit", 12).coerceIn(1, 12)
+        val values = all.take(limit)
+        check(all.all { SeriesEvidence.validIsin(it) } && all.toSet().size == all.size)
         GoldSearchRun.clear()
-        data = JSONObject().put("batchId", nonce).put("listUploadedAt", at)
+        data = JSONObject().put("batchId", nonce).put("listUploadedAt", at).put("requestedCount", limit)
             .put("appVersionCode",c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("revision",0).put("isins", JSONArray(values)).put("results", JSONArray()).put("events", JSONArray())
         index=0; attempt=1; reading=false; backSteps=0; started=SystemClock.elapsedRealtime()
         persist(c, newRun=true)
-        p.edit().remove("challenge").remove("challengeAt").commit()
+        p.edit().remove("challenge").remove("challengeAt").remove("challengeLimit").commit()
         running=true
         PhoneDiagnostics.queue(c)
     }
@@ -243,12 +293,13 @@ internal object MorningReadRun {
         }
     }
     /** Called only from the locally requested Start, after the usual session/login gates. */
-    fun resumeRecent(c: Context): Boolean {
+    fun resumeRecent(c: Context, requestedCount: Int? = null): Boolean {
         val raw=RunOutbox.resumable(entries(c)) ?: return false
         val saved=runCatching { JSONObject(raw) }.getOrNull() ?: return false
         // Never silently restart unverified local research on the next
         // Bob-start tap; it needs a newly owner-started verified session.
         if(saved.optBoolean("researchOnly",false))return false
+        if(requestedCount != null && saved.optInt("requestedCount") != requestedCount) return false
         val age=runCatching { System.currentTimeMillis()-Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() }.getOrNull() ?: return false
         val events=saved.optJSONArray("events") ?: return false
         if(!MorningResumePolicy.eligible(age,saved.optInt("resumeCount"),

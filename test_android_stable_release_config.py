@@ -122,14 +122,35 @@ class AndroidStableReleaseTests(unittest.TestCase):
         # is replaced by one short, bounded gesture in the observed list.
         # No additional form, order or product-tap action is permitted.
         # One bounded focus release commits the verified numeric field. The
-        # subsequent observation branch can only read the confirmation label.
-        self.assertEqual(service.count('performAction('), 14)
+        # subsequent observation branch can only read and perform a bounded
+        # semantic scroll on the already verified budget summary. No click.
+        self.assertEqual(service.count('performAction('), 15)
         self.assertEqual(service.count('performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)'), 1)
         self.assertIn('if(previewFocusChecked!==draft)', service)
+        self.assertIn('draft.preview || draft.budgetCents!=null', service)
+        self.assertIn('prefillFormRoot(draft)', service)
+        self.assertIn('if(!verifiedPrefillKeyboard(root.windowId))', service)
+        self.assertIn('prefillKeyboardHideUntil=now+3500L', service)
+        self.assertIn('if(now<prefillKeyboardHideUntil) queueStopLossPrefill(300)', service)
+        self.assertIn('KEYBOARD_STILL_VISIBLE', service)
+        keyboard = service.split('private fun verifiedPrefillKeyboard(', 1)[1].split('private var summaryWindowId', 1)[0]
+        self.assertIn('TYPE_INPUT_METHOD', keyboard)
+        self.assertIn('TYPE_APPLICATION', keyboard)
+        self.assertNotIn('performAction(', keyboard)
+        self.assertNotIn('dispatchGesture(', keyboard)
         observe = service.split('if(previewAttempt===draft)', 1)[1].split('val frame=', 1)[0]
         self.assertIn('OrderSummaryEvidence.visible(', observe)
         self.assertIn('now>=previewDeadline', observe)
-        self.assertNotIn('performAction(', observe)
+        self.assertEqual(observe.count('performAction('), 1)
+        self.assertIn('scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)', observe)
+        for guard in ['OrderSummaryEvidence.budgetSummary(captions)', 'summaryWindowId==root.windowId',
+                      'refs.none { it.isEditable }', 'OrderSummaryEvidence.safeSummaryViewport(captions)',
+                      'if(sameSummary && !footer && now<previewDeadline && summaryScrolls<4)',
+                      'summaryScrolls++', 'scroller.refresh()', 'scroller.isVisibleToUser',
+                      'scroller.windowId==root.windowId', 'ProductScreenEvidence.PACKAGE', 'singleOrNull()']:
+            self.assertIn(guard, observe)
+        for forbidden in ['ACTION_CLICK', 'dispatchGesture(', 'sendVerifiedTap(', 'GLOBAL_ACTION_BACK']:
+            self.assertNotIn(forbidden, observe)
         self.assertNotIn('openPreview(', observe)
         self.assertIn('previewAttempt=draft', service)
         self.assertEqual(service.count('tapVerifiedFormControl(root,button,frame,draft,preview=true)'), 1)

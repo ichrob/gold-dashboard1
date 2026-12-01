@@ -11,6 +11,7 @@ import time
 import uuid
 from collections import OrderedDict
 import cold_metrics as codec
+from storage_lifecycle_policy import compress_batch
 
 TAG = '_bobColdAnalysisV1'
 
@@ -114,7 +115,11 @@ def offload_batch(conn, drive):
                 'candidateScanBounded':True}
     raw=codec.encoded({'format':codec.FORMAT,'rows':rows})
     with tempfile.TemporaryDirectory(prefix='bob-analysis-cold-') as tmp:
-        blob=gzip.compress(raw,mtime=0)
+        blob=compress_batch(raw)
+        if blob is None:
+            candidate_scan.commit_cursor(next_cursor)
+            return {'status':'not-smaller','movedRows':0,
+                    'scannedRows':scan_meta['scannedRows'], 'candidateScanBounded':True}
         if len(blob)>codec.MAX_FILE:raise ValueError('Archive size limit')
         plain=Path(tmp)/'original.gz'
         plain.write_bytes(blob);os.chmod(plain,0o600)
@@ -147,6 +152,7 @@ def offload_batch(conn, drive):
     candidate_scan.commit_cursor(next_cursor)
     return {'status':'verified-offload','movedRows':len(moved),'originalJsonBytes':original,
             'referenceJsonBytes':references,'readThroughVerified':True,
+            'compressedArchiveBytes':len(blob),
             'scannedRows':scan_meta['scannedRows'],
             'candidateScanBounded':True,'diskBytesFreed':None}
 
@@ -164,6 +170,9 @@ def status(conn):
 
 @__import__("ocr_workload_priority").maintenance
 def run_once(factory=codec.connect):
+    guard = __import__('storage_pressure').provider_writer_preflight()
+    if guard is not None:
+        return guard
     with factory() as conn:
         guard=__import__('storage_pressure').verified_writer_preflight(conn)
         if guard is not None:return guard

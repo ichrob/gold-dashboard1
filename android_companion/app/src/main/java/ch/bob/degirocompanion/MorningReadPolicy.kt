@@ -118,7 +118,26 @@ internal object MorningReadPolicy {
         if (nodes.any { it.password }) return "PROTECTED_PASSWORD"
         if (nodes.any { it.sensitive && it.editable }) return "PROTECTED_SENSITIVE_INPUT"
         if (nodes.any { it.sensitive }) return "PROTECTED_SENSITIVE_CONTENT"
-        if (nodes.any { n -> listOf(n.text,n.description,n.hint).any(login::containsMatchIn) }) return "PROTECTED_LOGIN"
+        if (nodes.any { n -> listOf(n.text,n.description,n.hint).any(LocalWorkflow.biometricWord::containsMatchIn) }) return "PROTECTED_LOGIN"
+        val labels = nodes.flatMap { listOf(it.text,it.description,it.hint) }.filter(String::isNotBlank)
+        val hasUnknownEditor = nodes.any { it.editable && !search(it) }
+        val opaqueEditor = nodes.none { it.editable } && nodes.any { it.containsInput }
+        val orderGroups = orderMarkers.count { (_, marker) -> labels.any(marker::containsMatchIn) }
+        val operationalOrderControl = nodes.any { n -> canClick(n) && orderMarkers.any { (_, marker) ->
+            listOf(n.text,n.hint,n.description).any(marker::containsMatchIn)
+        } }
+        if (!operationalOrderControl && !hasUnknownEditor && !opaqueEditor && !LoginDialogPolicy.modalEvidence(labels.toSet())) {
+            // Passive captions do not accumulate into an order form on an independently
+            // verified Markets landing. Actionable order controls, unknown inputs and
+            // actual dialogs retain the existing protection.
+            val passiveFieldCaptionsOnly = labels.none(orderMarkers.first().second::containsMatchIn)
+            if ((orderGroups <= 1 || passiveFieldCaptionsOnly) &&
+                LoginDialogPolicy.verifiedMarkets(labels.toSet(), false)) return null
+            val product = orderGroups <= 1 && labels.any { it.trim() == "Kursdaten" || it.trim() == "Produktdetails" } &&
+                ProductScreenEvidence.productSurface(labels, labels.flatMap { ids.findAll(it.uppercase()).map { m -> m.value }.toList() }.distinct().singleOrNull())
+            if (product) return null
+        }
+        if (nodes.any { n -> (n.editable || n.clickable || n.containsInput) && listOf(n.text,n.description,n.hint).any(login::containsMatchIn) }) return "PROTECTED_LOGIN"
         // Export only a fixed cause code, never the matching screen text.
         for ((code, marker) in orderMarkers)
             if (nodes.any { n -> listOf(n.text,n.description,n.hint).any(marker::containsMatchIn) }) return code
@@ -223,6 +242,8 @@ internal object MorningReadPolicy {
             orderMarkers.first().second.containsMatchIn(it) || normalized(it).equals("Order abschließen",true)
         } }
         val index=marked.firstOrNull() ?: return reject(DetailIssue.MARKER_COUNT)
+        if (nodes.any { n -> values(n).any { value -> orderMarkers.drop(1).any { (_, marker) -> marker.containsMatchIn(value) } } })
+            return reject(DetailIssue.PROTECTED_CONTENT)
         val labels=mutableSetOf<String>()
         for (i in marked) {
             val action=nodes[i]
@@ -585,7 +606,7 @@ internal object MorningReadPolicy {
             label.lowercase() !in setOf("isin", "produkt", "übersicht", "overview", "kursdaten", "produktdetails", "hebelprodukte", "top ergebnisse")
     }
     fun ownerProductDecision(nodes: List<Node>, target: String, keyboardReady: Boolean = true): Action {
-        if (ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text, it.description) }))
+        if (ConnectionErrorPolicy.errorPage(nodes.flatMap { listOf(it.text, it.description) }))
             return Action(Kind.BLOCK, code="CONNECTION_ERROR")
         if (detailLauncherIndex(nodes, target, explicitOwnerTarget=true) != null) return Action(Kind.READ)
         return detailDecision(nodes, target, false, keyboardReady)
@@ -1088,7 +1109,7 @@ internal object MorningReadPolicy {
                 val input=nodes[field]
                 if(input.enabled && input.focused && input.text.isBlank() &&
                     listOf(input.hint,input.description).any(SearchInputCluster::explicitPrompt) &&
-                    !ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text,it.description) }) &&
+                    !ConnectionErrorPolicy.errorPage(nodes.flatMap { listOf(it.text,it.description) }) &&
                     (protection(nodes)==null || (protection(nodes)=="PROTECTED_ORDER_CONFIRM" &&
                         productSearchWithoutLauncher(nodes)?.let { protection(it)==null }==true)))
                     return Action(Kind.QUERY,field)
@@ -1597,7 +1618,7 @@ internal object MorningReadPolicy {
 
     private fun navigate(nodes: List<Node>, target: String, discovery: Boolean, lookupSymbol: (String) -> String?, captureAll: Boolean = false, symbolProbe: Boolean = false, searchOnly: Boolean = false, categoryTapped: Boolean = false): Action {
         if (nodes.size > 500) return Action(Kind.BLOCK, code="INVALID_VIEW")
-        if (ConnectionErrorPolicy.detected(nodes.flatMap { listOf(it.text,it.description) }))
+        if (ConnectionErrorPolicy.errorPage(nodes.flatMap { listOf(it.text,it.description) }))
             return Action(Kind.BLOCK,code="CONNECTION_ERROR")
         protection(nodes)?.let { cause ->
             if (cause == "PROTECTED_ORDER_CONFIRM") {

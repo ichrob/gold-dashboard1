@@ -44,6 +44,7 @@ _GENERATION = 0
 _LOADED = False
 _THREAD = None
 _WAKE = threading.Event()
+_MANUAL_REFRESH = threading.Event()
 _NEXT = 0.0
 _LAST_ATTEMPT = 0.0
 _INTERACTIVE_UNTIL = 0.0
@@ -191,6 +192,7 @@ def configure(payload):
         _CATALOG_STATE.clear(); _CATALOG_STATE.update(code='NOT_TESTED')
         _SYMBOL_PROBED, _SYMBOL_ACCOUNT_ID = False, None
         _SYMBOL_STATE.clear(); _SYMBOL_STATE.update(code='NOT_TESTED')
+    _MANUAL_REFRESH.set()
     start()
     _WAKE.set()
     return status()
@@ -382,7 +384,7 @@ def normalize_positions(data):
                        'missing': ['isin', 'gold-product-evidence', 'original-bid-ask-time']}
         item['rawSymbol'] = text(instrument.get('raw_symbol'), 80)
         item['stableInstrumentId'] = bool(isinstance(instrument.get('id'), str) and re.fullmatch(ID, instrument['id']))
-        item['providerIsin'] = portfolio.isin(instrument.get('raw_symbol')) or portfolio.isin(instrument.get('symbol'))
+        item['providerIsin'] = portfolio.provider_position_isin(instrument)
         result.append(portfolio.enrich_position(row, item, number, text))
     return {'positions': result, 'sourceAt': source_time((data.get('data_freshness') or {}).get('as_of'))}
 
@@ -967,9 +969,14 @@ def observation_tick(observe=None):
 
 
 def _quote_loop():
+    from background_push import trade_monitor_open
     while True:
+        # Holdings may include instruments outside Bob's Gold product scope.
+        # Keep the existing read-only observation/monitoring path independent.
         began = time.monotonic()
-        try: observation_tick()
+        try:
+            if trade_monitor_open():
+                observation_tick()
         except Exception: pass
         time.sleep(max(1, 30 - (time.monotonic() - began)))
 
@@ -1060,10 +1067,20 @@ def status():
         for a in (snapshot or {}).get('accounts', []):
             for p in a['positions']:
                 observation = p.get('issuerObservation')
+                p['valuationComparison'] = holding_quotes.valuation_comparison(p, observation)
+                position_at = source_time(a.get('positionsSourceAt'))
+                holdings_current = bool(result['code'] == 'READ_OK'
+                    and snapshot.get('completeConnections')
+                    and a.get('freshnessMode') == 'realtime' and position_at
+                    and 0 <= time.time()-datetime.fromisoformat(position_at).timestamp() <= INTERVAL+90)
                 if observation:
                     p['issuerObservation'] = observation = holding_quotes.freshness(observation)
                     p['observedPositionValue'] = p['observedUnrealizedPnl'] = None
-                    if observation.get('current') and p.get('marketValue') is not None and p.get('units') is not None:
+                    if (holdings_current and observation.get('current')
+                            and not p.get('csvLinkConflict') and p.get('isin')
+                            and observation.get('isin') == p.get('isin')
+                            and observation.get('currency') == p.get('currency')
+                            and p.get('marketValue') is not None and p.get('units') is not None):
                         units, bid = Decimal(p['units']),Decimal(observation['bid'])
                         if units>=0:
                             p['observedPositionValue']=str(units*bid)
@@ -1114,6 +1131,8 @@ def diagnostics():
         'positionsReceived': sum(len(a['positions']) for a in (value.get('snapshot') or {}).get('accounts', [])),
         'portfolioVersion': 5,
         'issuerObservationsCurrent': sum(bool(p.get('issuerObservation',{}).get('current')) for a in (value.get('snapshot') or {}).get('accounts',[]) for p in a['positions']),
+        'valuationComparisonStates': dict(Counter(p.get('valuationComparison',{}).get('state','NO_CURRENT_MATCH')
+            for a in (value.get('snapshot') or {}).get('accounts', []) for p in a['positions'])),
         'issuerObservationStates': [p.get('issuerObservation',{}).get('code','NOT_READ') for a in (value.get('snapshot') or {}).get('accounts',[]) for p in a['positions']],
         'documentedExecutions': sum(len(a.get('tradeJournal',{}).get('events',[])) for a in (value.get('snapshot') or {}).get('accounts',[])),
         'calculatedSales': sum(len(a.get('tradeJournal',{}).get('realized',[])) for a in (value.get('snapshot') or {}).get('accounts',[])),
@@ -1213,12 +1232,30 @@ def auto_probe_catalog():
 
 
 def _loop():
+    from background_push import gold_weekend_seconds_remaining, trade_monitor_open
+    from closed_market_policy import closed_seconds
+
+    paused = False
     while True:
-        refresh()
-        auto_probe_catalog()
-        auto_probe_account_symbol()
-        _WAKE.wait(60)
         _WAKE.clear()
+        weekend = gold_weekend_seconds_remaining()
+        if weekend and not paused:
+            print('BOB_SNAPTRADE_BACKGROUND state=weekend-paused', flush=True)
+        paused = bool(weekend)
+        if trade_monitor_open() or _MANUAL_REFRESH.is_set():
+            _MANUAL_REFRESH.clear()
+            refresh()
+            if not closed_seconds('products'):
+                auto_probe_catalog()
+                auto_probe_account_symbol()
+        else:
+            # Restore configuration for the UI without fetching or recording holdings.
+            try:
+                load_config()
+            except ReadError:
+                _WAKE.wait(min(weekend, 60))
+                continue
+        _WAKE.wait(weekend or 60)
 
 
 def start():
@@ -1247,6 +1284,7 @@ def handle(action, payload):
     if action == 'catalog-probe':
         return probe_broker_catalog()
     if action == 'check':
+        _MANUAL_REFRESH.set()
         start()
         mark_interactive()
         _WAKE.set()

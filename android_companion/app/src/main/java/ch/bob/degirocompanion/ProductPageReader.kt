@@ -55,7 +55,7 @@ internal class ProductPageReader {
             return stop("Sicherheitsabfrage erkannt; bitte selbst in DEGIRO prüfen.",
                 Cause.UNSAFE_VIEW, ProductScreenEvidence.Reason.PROTECTED)
         val direct = ProductScreenEvidence.read(ProductScreenEvidence.PACKAGE, lines, at, sensitive,
-            allowTermsOnly = requestedTermsOnly.isNotEmpty())
+            allowTermsOnly = requestedTermsOnly.isNotEmpty(), requiresSourceCheck = true)
         // Launch/login transitions must not consume an unanchored request. Read nothing
         // from them; only wait within the existing 60-second request budget.
         if (!anchored && seekingSymbol == null && direct.reason in setOf(ProductScreenEvidence.Reason.PROTECTED, ProductScreenEvidence.Reason.LOGIN_OR_ORDER))

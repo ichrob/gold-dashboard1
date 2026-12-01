@@ -1,6 +1,8 @@
 """Offline-only tests; never call Twelve Data or require a live API key."""
+import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
@@ -154,6 +156,47 @@ class BasicManualResearchTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM twelve_research_originals").fetchone()[0], 1)
         self.assertNotIn("4052", str(result))
+
+    def test_transport_credit_evidence_without_network(self):
+        class FakeResponse:
+            def __init__(self, weight):
+                self.headers = {} if weight is None else {"Api-Credits-Request": weight}
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, size):
+                return json.dumps(payload()).encode()
+
+        for weight, expected in [("1", 1), ("2", 2), (None, None)]:
+            with self.subTest(weight=weight), patch.object(td, "build_opener") as opener:
+                opener.return_value.open.return_value = FakeResponse(weight)
+                result = td.request_json(td.build_url("bars", "XAU/USD", "1h", START, END, NOW),
+                                         "fake-offline-key")
+                self.assertEqual(result.credits_observed, expected)
+                self.assertEqual(json.dumps(result, sort_keys=True),
+                                 json.dumps(payload(), sort_keys=True))
+        for invalid in ("0", "3", "unknown"):
+            with self.subTest(invalid=invalid), patch.object(td, "build_opener") as opener:
+                opener.return_value.open.return_value = FakeResponse(invalid)
+                with self.assertRaises(ValueError):
+                    td.request_json(td.build_url("bars", "XAU/USD", "1h", START, END, NOW),
+                                    "fake-offline-key")
+
+    def test_credit_receipt_does_not_invent_missing_header_or_reduce_reservation(self):
+        for observed in (1, None):
+            result = td.run(self.db, "bars", "XAU/USD", "1h", START, END,
+                            env=self.env, now=NOW,
+                            requester=lambda *_: td.ProviderPayload(payload(), observed))
+            self.assertEqual(result["providerCreditsObserved"], observed)
+            self.assertEqual(result["reservedCredits"], 2)
+            self.assertEqual(result["creditEvidence"],
+                             "header-observed" if observed is not None else "not-observed")
+            self.assertNotIn("4052", str(result))
+        self.assertEqual(self.db.execute(
+            "SELECT SUM(credits_reserved) FROM twelve_requests").fetchone()[0], 4)
+        raw = self.db.execute("SELECT response_json FROM twelve_research_originals").fetchone()[0]
+        self.assertEqual(json.loads(raw), payload())
 
     def test_failed_validation_consumes_budget_without_retry(self):
         calls = []

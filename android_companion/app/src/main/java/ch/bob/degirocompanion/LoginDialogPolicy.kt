@@ -11,12 +11,16 @@ internal object LoginDialogPolicy {
      * Require independent market context, an isolated product-search prompt,
      * and no PIN, biometric, popup or order markers. A PIN dispatch alone is
      * never evidence that login succeeded. */
+    fun modalEvidence(labels: Set<String>): Boolean {
+        if (labels.any(LocalWorkflow.biometricWord::containsMatchIn)) return true
+        val dismiss = labels.any { it in setOf("Abbrechen","Cancel","Schließen") }
+        val forgot = labels.any { it in setOf("Haben Sie Ihren Code vergessen?","Forgot your passcode?","Forgot your code?") }
+        return (forgot && "PassCode" in labels) || (NOTICE in labels && "Schließen" in labels) ||
+            (OFFER in labels && dismiss) || ("Order bestätigen" in labels && dismiss)
+    }
     fun verifiedMarkets(labels: Set<String>, afterEntry: Boolean): Boolean {
         val prompt = "Mit Namen, ISIN oder Symbol suchen"
-        val blockers = setOf("Haben Sie Ihren Code vergessen?", "Forgot your passcode?",
-            "Forgot your code?", "PassCode", NOTICE, OFFER,
-            "Abbrechen", "Cancel", "Schließen", "Order bestätigen")
-        if (labels.any { it in blockers }) return false
+        if (modalEvidence(labels)) return false
         val navigation = listOf("News", "Terminkalender", "Favoriten", "Portfolio")
         val overview = "Indizes" in labels && navigation.count { it in labels } >= 2
         val recentSearch = labels.containsAll(setOf("Nach Produkttyp durchsuchen", "Alle löschen",

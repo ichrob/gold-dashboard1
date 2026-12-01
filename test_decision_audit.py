@@ -271,6 +271,29 @@ class UnattendedBackgroundAuditWriterTests(unittest.TestCase):
             self.assertFalse(record_market_observation(conn,{}))
             self.assertEqual(write.call_count,1)
 
+    def test_scheduled_harvest_waits_for_market_open_before_reading_evidence(self):
+        from unittest.mock import MagicMock, patch
+        import push_server
+
+        database = MagicMock()
+        with patch('closed_market_policy.closed_seconds', side_effect=[120, 30]), \
+                patch('push_server.decision_audit.harvest') as decision, \
+                patch('product_precision.harvest') as precision, \
+                patch('push_server.ranking_learning.harvest') as ranking:
+            result = push_server.run_audit_harvest_once(database, scheduled_at=1000)
+            self.assertEqual(result, {'completed': [], 'failed': [], 'status': 'market-closed'})
+            database.assert_not_called()
+            for worker in (decision, precision, ranking):
+                worker.assert_not_called()
+
+        for gold, products in [(0, 60), (60, 0), (0, 0)]:
+            with self.subTest(gold=gold, products=products), \
+                    patch('closed_market_policy.closed_seconds', side_effect=[gold, products]), \
+                    patch('push_server.decision_audit.harvest'), patch('product_precision.harvest'), \
+                    patch('push_server.ranking_learning.harvest'):
+                result = push_server.run_audit_harvest_once(database, scheduled_at=2000)
+                self.assertEqual(result['completed'], ['decision', 'product-precision', 'ranking'])
+
     def test_outcomes_are_backfilled_in_a_separate_transaction(self):
         from unittest.mock import MagicMock, patch
         from push_server import run_audit_harvest_once

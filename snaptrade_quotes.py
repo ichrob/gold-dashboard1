@@ -77,6 +77,27 @@ def freshness(observation, now=None):
     return q
 
 
+def valuation_comparison(position, observation, now=None):
+    """Compare displayed values only; positions snapshot time is NOT a quote clock."""
+    result = {'state': 'NO_CURRENT_MATCH', 'comparable': False,
+              'brokerQuoteTimeVerified': False, 'readOnly': True}
+    if (not isinstance(observation, dict) or position.get('csvLinkConflict')
+            or not valid_isin(position.get('isin'))
+            or observation.get('isin') != position.get('isin')
+            or observation.get('currency') != position.get('currency')):
+        return result
+    q = freshness(observation, now)
+    valuation = decimal(position.get('valuationPrice'))
+    if not q['current'] or valuation is None or valuation <= 0:
+        return result
+    bid, ask = decimal(q['bid']), decimal(q['ask'])
+    result['state'] = ('OUTSIDE_OBSERVED_SPREAD' if not bid <= valuation <= ask
+                       else 'WITHIN_OBSERVED_SPREAD')
+    # This is a displayed value difference, never a verified pricing error.
+    result['differenceToBidPct'] = str((valuation-bid)/bid*100)
+    return result
+
+
 def parse_bnp(data, isin, currency, now=None):
     now = now or datetime.now(timezone.utc)
     r = data['result']

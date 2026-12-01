@@ -668,11 +668,56 @@ class ProductReadService : AccessibilityService() {
     private var previewAttempt: StopLossPrefillDraft? = null
     private var previewDeadline = 0L
     private var previewFocusChecked: StopLossPrefillDraft? = null
+    private var prefillWindowDraft: StopLossPrefillDraft? = null
+    private var prefillBrokerWindow = -1
+    private var prefillKeyboardHideUntil = 0L
+
+    // Samsung IME may own the active root. Only recover the same broker
+    // window of this local draft, without traversing the keyboard itself.
+    private fun prefillFormRoot(draft:StopLossPrefillDraft):AccessibilityNodeInfo? {
+        val direct=rootInActiveWindow ?: return null
+        if(direct.packageName?.toString()==ProductScreenEvidence.PACKAGE) return direct
+        if(prefillWindowDraft!==draft || StopLossPrefillSession.stage!=StopLossPrefillPolicy.Stage.VERIFY_QUANTITY ||
+            (!draft.preview && draft.budgetCents==null) || previewAttempt===draft) return direct
+        val visible=windows
+        try {
+            val ime=visible.singleOrNull { it.id==direct.windowId && it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val app=visible.singleOrNull { it.id==prefillBrokerWindow && it.type==AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused) }
+            if(ime!=null && app!=null && ime.layer>app.layer &&
+                visible.none { it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.layer>app.layer }) {
+                val broker=app.root
+                if(broker!=null && broker.packageName?.toString()==ProductScreenEvidence.PACKAGE) {
+                    direct.recycle()
+                    StopLossPrefillSession.checkpoint("KEYBOARD_BROKER_WINDOW_RECOVERED")
+                    return broker
+                }
+                broker?.recycle()
+            }
+        } finally { visible.forEach { it.recycle() } }
+        return direct
+    }
+
+    private fun verifiedPrefillKeyboard(windowId:Int):Boolean {
+        val visible=windows
+        try {
+            val app=visible.singleOrNull { it.id==windowId && it.type==AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused) } ?: return false
+            val ime=visible.singleOrNull { it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && it.layer>app.layer } ?: return false
+            if(visible.any { it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.layer>app.layer }) return false
+            val foreground=rootInActiveWindow ?: return false
+            return try { (foreground.windowId==app.id && foreground.packageName?.toString()==ProductScreenEvidence.PACKAGE) || foreground.windowId==ime.id }
+            finally { foreground.recycle() }
+        } finally { visible.forEach { it.recycle() } }
+    }
+    private var summaryWindowId: Int? = null
+    private var summaryScrolls = 0
     private val stopLossPrefillTick = object : Runnable {
         override fun run() {
             stopLossPrefillQueued=false
             val now=SystemClock.elapsedRealtime()
             val draft=StopLossPrefillSession.current(now) ?: return
+            if(prefillWindowDraft!==draft) {
+                prefillWindowDraft=draft; prefillBrokerWindow=-1; prefillKeyboardHideUntil=0L
+            }
             if((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked ||
                 (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isDeviceLocked ||
                 !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) {
@@ -682,8 +727,9 @@ class ProductReadService : AccessibilityService() {
                 GoldSearchRun.running || ProductReadRequest.active(now)) {
                 StopLossPrefillSession.finish("PARALLELER_AUFTRAG"); return
             }
-            val root=rootInActiveWindow ?: run {
-                if(StopLossPrefillSession.waitingForBrokerLaunch(now) || StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(450)
+            val root=prefillFormRoot(draft) ?: run {
+                if(now<prefillKeyboardHideUntil) queueStopLossPrefill(300)
+                else if(StopLossPrefillSession.waitingForBrokerLaunch(now) || StopLossPrefillSession.waitingForForm(now)) queueStopLossPrefill(450)
                 else StopLossPrefillSession.finish("FENSTER_FEHLT")
                 return
             }
@@ -693,6 +739,7 @@ class ProductReadService : AccessibilityService() {
                     else StopLossPrefillSession.finish("APP_WECHSEL")
                     return
                 }
+                prefillBrokerWindow=root.windowId
                 val tree=WorkflowTree.read(root,{ it.childCount },{ node,index -> node.getChild(index) })
                 if(!tree.complete) {
                     StopLossPrefillSession.checkpoint("TREE_"+tree.error)
@@ -712,11 +759,33 @@ class ProductReadService : AccessibilityService() {
                     it.isPassword || (android.os.Build.VERSION.SDK_INT>=34 && it.isAccessibilityDataSensitive)
                 }) { StopLossPrefillSession.finish("ANSICHT_GESCHUETZT"); return }
                 if(previewAttempt===draft) {
-                    val confirmation=refs.none { it.isEditable } && OrderSummaryEvidence.visible(
-                        refs.flatMap { listOf(it.text,it.contentDescription) }
-                    )
-                    if(confirmation || now>=previewDeadline) {
-                        if(!confirmation) {
+                    val captions=refs.flatMap { listOf(it.text,it.contentDescription) }
+                    val confirmation=refs.none { it.isEditable } && OrderSummaryEvidence.visible(captions)
+                    if(draft.budgetCents!=null && confirmation && OrderSummaryEvidence.budgetSummary(captions) && summaryWindowId==null) {
+                        summaryWindowId=root.windowId
+                        StopLossPrefillSession.checkpoint("SUMMARY_RECOGNIZED")
+                    }
+                    val sameSummary=draft.budgetCents!=null && summaryWindowId==root.windowId &&
+                        refs.none { it.isEditable } && OrderSummaryEvidence.safeSummaryViewport(captions)
+                    val footer=sameSummary && OrderSummaryEvidence.footerVisible(captions)
+                    val complete=if(draft.budgetCents!=null) footer else confirmation
+                    if(sameSummary && !footer && now<previewDeadline && summaryScrolls<4) {
+                        // Scroll only a uniquely identified scroll container on the known read-only summary.
+                        // Never dispatch a gesture or invoke CLICK here, including on Bestätigen.
+                        val scroller=refs.filter { node -> node.isScrollable && node.isEnabled &&
+                            !node.isEditable && node.actionList.any { it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD } }.singleOrNull()
+                        if(scroller!=null && scroller.refresh() && scroller.isVisibleToUser && scroller.windowId==root.windowId &&
+                            scroller.packageName?.toString()==ProductScreenEvidence.PACKAGE) {
+                            summaryScrolls++
+                            val accepted=scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                            StopLossPrefillSession.checkpoint(if(accepted) "SUMMARY_SCROLL_"+summaryScrolls else "SUMMARY_SCROLL_REJECTED")
+                            queueStopLossPrefill(550)
+                            return
+                        }
+                    }
+                    if(complete || now>=previewDeadline) {
+                        if(!complete) {
+                            if(summaryWindowId!=null) StopLossPrefillSession.checkpoint("SUMMARY_FOOTER_NOT_VISIBLE")
                             val originalButton=refs.any { node ->
                                 !node.isEditable && listOf(node.text,node.contentDescription).any {
                                     it?.toString()?.trim()?.equals("Order platzieren",ignoreCase=true)==true
@@ -729,7 +798,8 @@ class ProductReadService : AccessibilityService() {
                                 else -> "PREVIEW_SCREEN_UNCLASSIFIED"
                             })
                         }
-                        StopLossPrefillSession.finish(if(confirmation) "VORSCHAU_SICHTBAR" else "VORSCHAU_NICHT_ERREICHT")
+                        if(footer) StopLossPrefillSession.checkpoint("SUMMARY_CONFIRM_BUTTON_VISIBLE")
+                        StopLossPrefillSession.finish(if(complete) "VORSCHAU_SICHTBAR" else "VORSCHAU_NICHT_ERREICHT")
                         previewAttempt=null
                         Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
                     } else queueStopLossPrefill(300)
@@ -781,17 +851,32 @@ class ProductReadService : AccessibilityService() {
                         else StopLossPrefillSession.finish(decision.code)
                     }
                     StopLossPrefillPolicy.Kind.DONE -> {
-                        if(draft.preview && stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY) {
+                        // Close the numeric keyboard also in the old budget form-only
+                        // mode. It does not grant any additional form or order action.
+                        if(stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY &&
+                            (draft.preview || draft.budgetCents!=null)) {
                             if(keyboardVisible()) {
                                 if(StopLossPrefillSession.previewKeyboardDismissed) {
-                                    StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                    if(now<prefillKeyboardHideUntil) queueStopLossPrefill(300)
+                                    else StopLossPrefillSession.finish("KEYBOARD_STILL_VISIBLE")
+                                    return
+                                }
+                                if(!verifiedPrefillKeyboard(root.windowId)) {
+                                    StopLossPrefillSession.finish("KEYBOARD_CONTEXT_UNVERIFIED")
                                     return
                                 }
                                 StopLossPrefillSession.markPreviewKeyboardDismissed()
-                                if(performGlobalAction(GLOBAL_ACTION_BACK)) queueStopLossPrefill(750)
-                                else StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+                                prefillKeyboardHideUntil=now+3500L
+                                StopLossPrefillSession.checkpoint("KEYBOARD_HIDE_REQUESTED")
+                                if(performGlobalAction(GLOBAL_ACTION_BACK)) queueStopLossPrefill(450)
+                                else StopLossPrefillSession.finish("KEYBOARD_HIDE_REJECTED")
                                 return
                             }
+                            if(StopLossPrefillSession.previewKeyboardDismissed)
+                                StopLossPrefillSession.checkpoint("KEYBOARD_HIDDEN")
+                            else StopLossPrefillSession.checkpoint("KEYBOARD_ALREADY_HIDDEN")
+                        }
+                        if(draft.preview && stage==StopLossPrefillPolicy.Stage.VERIFY_QUANTITY) {
                             // Leave the verified numeric editor before activating the WebView button.
                             // Re-read price, side and quantity on the next tick after the blur event.
                             if(previewFocusChecked!==draft) {
@@ -811,7 +896,9 @@ class ProductReadService : AccessibilityService() {
                                 foreground.windowId==root.windowId
                             foreground?.recycle()
                             previewAttempt=draft
-                            previewDeadline=now+6000L
+                            summaryWindowId=null
+                            summaryScrolls=0
+                            previewDeadline=now+if(draft.budgetCents!=null) 12000L else 6000L
                             if(same && button!=null && tapVerifiedFormControl(root,button,frame,draft,preview=true)) {
                                 StopLossPrefillSession.checkpoint("VORSCHAU_KLICK")
                                 queueStopLossPrefill(300)
@@ -978,7 +1065,7 @@ class ProductReadService : AccessibilityService() {
         val y=rect.centerY()
         if(rect.isEmpty || !screen.contains(rect) || magnificationController.scale!=1f) return false
         if(preview) {
-            if(frame.nodes.any { it.label.trim().equals("Order bestätigen",true) } ||
+            if(frame.nodes.any { it.label.trim().equals("Order bestätigen",true) || it.label.trim().equals("Bestätigen",true) } ||
                 !StopLossPrefillExecutor.validPreviewButton(target,draft,StopLossPrefillSession.stage)) return false
         } else if(x>=screen.centerX() || y<screen.top+screen.height()*2/3) return false
         val manager=getSystemService(ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
@@ -1192,19 +1279,22 @@ class ProductReadService : AccessibilityService() {
         PhoneDiagnostics.queue(this)
     }
     private fun connectionErrorVisible(root: AccessibilityNodeInfo): Boolean {
-        var visited=0
-        fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
-            if (++visited>500 || depth>30 || !node.isVisibleToUser || node.isPassword || node.isEditable ||
-                node.packageName?.toString()!=ProductScreenEvidence.PACKAGE ||
-                (android.os.Build.VERSION.SDK_INT>=34 && node.isAccessibilityDataSensitive)) return false
-            if(ConnectionErrorPolicy.detected(listOf(node.text?.toString().orEmpty(),node.contentDescription?.toString().orEmpty()))) return true
-            for(i in 0 until node.childCount.coerceAtMost(100)) {
-                val child=node.getChild(i) ?: continue
-                try { if(visit(child,depth+1)) return true } finally { child.recycle() }
+        var visited = 0
+        val labels = mutableListOf<String>()
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (++visited > 500 || depth > 30 || !node.isVisibleToUser || node.isPassword || node.isEditable ||
+                node.packageName?.toString() != ProductScreenEvidence.PACKAGE ||
+                (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)) return
+            node.text?.toString()?.let(labels::add)
+            node.contentDescription?.toString()?.let(labels::add)
+            for (i in 0 until node.childCount.coerceAtMost(100)) {
+                if (visited >= 500) break
+                val child = node.getChild(i) ?: continue
+                try { visit(child, depth + 1) } finally { child.recycle() }
             }
-            return false
         }
-        return visit(root,0)
+        visit(root, 0)
+        return ConnectionErrorPolicy.errorPage(labels)
     }
     private fun readOnce(automatic: Boolean = false) {
         if (!automatic) { ProductReadRequest.cancel(); ProductReadDiagnostics.reset(SystemClock.elapsedRealtime()) }
@@ -1239,13 +1329,23 @@ class ProductReadService : AccessibilityService() {
                 }
                 val lines = mutableListOf<QuoteLayout.Line>()
                 var sensitive = false
+                var detailProtectionReason: String? = null
                 var count = 0
                 fun collect(node: AccessibilityNodeInfo, depth: Int, ancestors: List<Int>) {
                     check(++count <= 1000 && depth <= 40) { "View too large" }
                     if (!node.isVisibleToUser) return
                     if (node.packageName?.toString() != ProductScreenEvidence.PACKAGE) return
-                    if (node.isPassword || node.isEditable) { sensitive = true; return }
-                    if (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) { sensitive = true; return }
+                    if (node.isPassword || node.isEditable) {
+                        sensitive = true
+                        val reason = if (node.isPassword) "PROTECTED_PASSWORD" else "PROTECTED_SENSITIVE_INPUT"
+                        if (detailProtectionReason == null || node.isPassword) detailProtectionReason = reason
+                        return
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) {
+                        sensitive = true
+                        if (detailProtectionReason == null) detailProtectionReason = "PROTECTED_SENSITIVE_CONTENT"
+                        return
+                    }
                     var containers = ancestors
                     if (node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD || it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }) {
                         containers = ancestors + scrollNodes.size
@@ -1329,8 +1429,10 @@ class ProductReadService : AccessibilityService() {
                         pageReader.reset()
                         return
                     }
-                    if (MorningReadRun.running && (sensitive || lines.any { Regex("(?i)passwort|login|orderart|ordertyp|order bestätigen").containsMatchIn(it.text) })) {
-                        MorningReadRun.stop(this,"PROTECTED_VIEW");ProductReadRequest.cancel();return
+                    if (MorningReadRun.running && (sensitive || lines.any { LocalWorkflow.biometricWord.containsMatchIn(it.text) })) {
+                        // Same stop condition; report the observed category, not a presumed login.
+                        MorningReadRun.stop(this, detailProtectionReason ?: "PROTECTED_LOGIN")
+                        ProductReadRequest.cancel();return
                     }
                     if(MorningReadRun.running) {
                         val ids=Regex("\\b[A-Z]{2}[A-Z0-9]{9}[0-9]\\b").findAll(lines.joinToString("\n"){it.text.uppercase()}).map{it.value}.toSet()
