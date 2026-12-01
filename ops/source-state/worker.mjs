@@ -22,9 +22,7 @@ const headers = {'Cache-Control': 'no-store'};
 
 export default {
   async scheduled(event, env, ctx) {
-    if (event.cron === '* 6-21 * * 1-5' && env.CANDLE_EXTERNAL_XAUS === '1') {
-      ctx.waitUntil(collectXausFrames(env, event.scheduledTime));
-    } else if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
+    if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
       ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
@@ -837,7 +835,9 @@ async function collectBiQuoteFrames(env, now) {
   if (!await freshBiQuote(now)) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
-  const jobs=await Promise.allSettled(dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true)));
+  const pending=dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true));
+  if(env.CANDLE_EXTERNAL_XAUS==='1') pending.push(collectXausFrames(env,now));
+  const jobs=await Promise.allSettled(pending);
   const failures=jobs.filter(job=>job.status==='rejected');
   if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
 }
@@ -867,12 +867,18 @@ async function xausPacket(frame) {
 
 async function collectXausFrames(env, now) {
   const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',hour:'2-digit',hourCycle:'h23'}).format(now));
-  if(hour<8 || hour>=22 || !await freshBiQuote(now)) return;
+  if(hour<8 || hour>=22) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
   const due=dueFrames(now,heads.results,'xaus');
-  const jobs=await Promise.allSettled(due.map(frame=>collectFrame(env,frame,true,'xaus')));
-  for(const job of jobs) if(job.status==='rejected') throw job.reason;
+  // One additional provider transfer per minute leaves room for the primary
+  // trading frames on the same Workers Free invocation. Prefer a due 1m
+  // read on alternate ticks, rotating the other slot across slower frames.
+  const minute=Math.floor(now/60000);
+  const slower=due.filter(frame=>frame!=='1m');
+  const frame=due.includes('1m') && (!(minute%2) || !slower.length) ? '1m' :
+    slower[Math.floor(minute/2)%Math.max(1,slower.length)];
+  if(frame) await collectFrame(env,frame,true,'xaus');
 }
 
 async function collectFrame(env,frame,memoized,source='biquote') {
