@@ -224,10 +224,47 @@ def verified_trade_state(rows, now):
             'checkedAt':now}
 
 
+def detail_rejection_code(exc):
+    """Only fixed validation categories; never emit the original exception."""
+    return {
+        'Invalid detail batch': 'DETAIL_BATCH_SCHEMA',
+        'Details outside imported list': 'DETAIL_LIST_MISMATCH',
+        'Leselauf zu groß': 'DETAIL_SIZE',
+        'Ungültige Speicherversion': 'DETAIL_REVISION',
+        'Leselauf-Kennung fehlt': 'DETAIL_REVISION',
+        'Speicherversion widerspricht gespeichertem Lauf': 'DETAIL_REVISION_CONFLICT',
+        'Ungültige Produktliste': 'DETAIL_LIST_MISMATCH',
+        'Fehlfeldplan widerspricht Liste': 'DETAIL_FIELD_PLAN',
+        'Ungültiger Fehlfeldplan': 'DETAIL_FIELD_PLAN',
+        'Unbekannter oder unbelegter Lesestatus': 'DETAIL_STATUS',
+        'Ungültiger Fehlereintrag': 'DETAIL_EVENT',
+        'Leselauf unvollständig': 'DETAIL_RUN_SHAPE',
+        'Ungültige Listenquelle': 'DETAIL_RUN_SHAPE',
+        'Ungültiger Listenstand': 'DETAIL_TIMESTAMP',
+        'Ungültige Erfassungszeit': 'DETAIL_TIMESTAMP',
+        'Protokollzeit ungültig': 'DETAIL_TIMESTAMP',
+        'Zeitangabe fehlt': 'DETAIL_TIMESTAMP',
+        'Zeitzone fehlt': 'DETAIL_TIMESTAMP',
+        'Produktkennung stimmt nicht': 'DETAIL_IDENTITY',
+        'Unbekanntes oder doppeltes Feld': 'DETAIL_DRAFT_FIELD',
+        'Widersprüchliches Kurspaar': 'DETAIL_QUOTE',
+        'Widersprüchlicher Kursstatus': 'DETAIL_QUOTE',
+        'Unbelegte Produktwährung': 'DETAIL_CURRENCY',
+        'Währung fehlt': 'DETAIL_CURRENCY',
+        'Speicherung nicht bestätigt': 'DETAIL_STORAGE_ACK',
+    }.get(str(exc), 'DETAIL_VALIDATION_OTHER')
+
+
 def handle(conn,payload):
     now=int(time.time());op=payload.get('action')
     if op in ('termux-exchange','termux-mcp'):return __import__('termux_maintenance').handle(conn,payload)
-    if op in ('list-upload','list-get','list-receipt','list-status','list-details'):return __import__('android_list').handle(conn,payload,now)
+    if op in ('list-upload','list-get','list-receipt','list-status','list-details'):
+        try:
+            return __import__('android_list').handle(conn,payload,now)
+        except ValueError as exc:
+            if op == 'list-details':
+                print('BOB_ANDROID_DETAIL_REJECT code=' + detail_rejection_code(exc), flush=True)
+            raise
     if op=='trade-status':
         # Independent of the short remote-navigation lease. One paired,
         # owner-enabled handset can query only a minimized trade-monitor state.

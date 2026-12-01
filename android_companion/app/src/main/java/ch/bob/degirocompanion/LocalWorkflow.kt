@@ -12,6 +12,18 @@ internal data class WorkflowFrame(val app: String, val window: Int, val nodes: L
 internal object LocalWorkflow {
     fun normalize(s: String) = s.trim().lowercase(Locale.GERMAN).replace(Regex("\\s+"), " ")
     private val sensitive = Regex("(?i)(passwort|password|passcode|\\bpin\\b|\\btan\\b|fingerabdruck|biometric|anmelden|sign in|log.?in|kaufen|verkaufen|buy|sell|order|überweisen|transfer money|bezahlen|pay now|löschen|delete|uninstall|deinstallieren|berechtigung|permission|installieren)")
+    val biometricWord = Regex("(?iu)fingerabdruck|biometric")
+    fun protectionEvidence(frame: WorkflowFrame): Set<String> = buildSet {
+        for (node in frame.nodes) {
+            if (node.password) add("PASSWORD_FIELD")
+            if (VerificationChallenge.detected(node.label)) add("VERIFICATION_CHALLENGE")
+            for (match in biometricWord.findAll(node.label)) {
+                val word = match.value.lowercase(Locale.ROOT)
+                add("WORD_" + word.uppercase(Locale.ROOT))
+            }
+        }
+    }
+    fun privateCaptureLabel(text: String) = sensitive.containsMatchIn(text) || VerificationChallenge.detected(text)
     fun safeText(text: String) = text.length in 1..300 && !sensitive.containsMatchIn(text) && !VerificationChallenge.detected(text) && text.none { it.isISOControl() }
     fun allowedApp(app: String): Boolean = (app == "nl.degiro.trader") || Regex("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+").matches(app) &&
         !listOf("nl.degiro", "com.termux", "com.android.settings", "com.android.systemui", "com.android.packageinstaller", "com.google.android.packageinstaller", "com.samsung.android.biometrics", "ch.bob.degirocompanion").any { app.startsWith(it) }
@@ -69,7 +81,7 @@ internal object LocalWorkflow {
         }
     }
     fun target(step: WorkflowStep, frame: WorkflowFrame): Int? = candidates(step, frame).singleOrNull()
-    fun protected(frame: WorkflowFrame) = frame.nodes.any { it.password || sensitive.containsMatchIn(it.label) || VerificationChallenge.detected(it.label) }
+    fun protected(frame: WorkflowFrame) = frame.nodes.any { it.password || biometricWord.containsMatchIn(it.label) || VerificationChallenge.detected(it.label) }
 }
 
 /** Exactly-once actions; only observation is retried. Failed/uncertain clicks are never replayed. */
@@ -100,10 +112,19 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     var finished = false; private set
     val countsFavorites = app == WorkflowAppRoute.DEGIRO && steps.any { it.selectsTab && WorkflowNavigation.isTab(it.target) }
     var favoritesClickAttempts = 0; private set
+    var clickAttempts = 0; private set
+    var clicksAccepted = 0; private set
+    var clicksRejected = 0; private set
     fun dispatchClick(step: WorkflowStep, click: () -> Boolean): Boolean {
+        clickAttempts++
         if (countsFavorites && step.selectsTab && WorkflowNavigation.isTab(step.target)) favoritesClickAttempts++
-        return click()
+        val accepted = click()
+        if (accepted) clicksAccepted++ else clicksRejected++
+        return accepted
     }
+    // The device service can briefly defer a repeat while its independent visual
+    // target is being verified. Destination checks and overall timeout still run.
+    var deferTabRetry = false
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
     private var baseline: WorkflowFrame? = null
@@ -186,6 +207,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
                     val since = marketSeenAt ?: now
                     marketSeenAt = since
                     if (now - since >= 2000 && (!testingTab || now - issuedAt!! >= 10_000L)) {
+                        if (testingTab && deferTabRetry) return
                         repeatedTab = true
                         baseline = frame
                         issuedAt = now

@@ -63,6 +63,24 @@ public final class MainActivity extends Activity {
                     }
                     return true;
                 }
+                if (request.isForMainFrame() && request.hasGesture() && NavigationPolicy.internal(view.getUrl())
+                        && "bobhandy".equals(request.getUrl().getScheme()) && "form-test".equals(request.getUrl().getHost())
+                        && (request.getUrl().getPath() == null || request.getUrl().getPath().isEmpty())
+                        && request.getUrl().getQueryParameterNames().size() == 1
+                        && request.getUrl().getQueryParameters("draft").size() == 1) {
+                    String draft = request.getUrl().getQueryParameter("draft");
+                    if (draft != null && draft.length() <= 160 && (draft.startsWith("BOB-BUDGET-FORM/1|") || draft.startsWith("BOB-BUDGET-PREVIEW/1|"))) {
+                        try {
+                            android.content.Intent launch = new android.content.Intent(android.content.Intent.ACTION_VIEW, request.getUrl());
+                            launch.setPackage("ch.bob.degirocompanion.stable");
+                            startActivity(launch);
+                        } catch (android.content.ActivityNotFoundException e) {
+                            message.setText("Bob Handy ist nicht installiert oder muss aktualisiert werden.");
+                            message.setVisibility(View.VISIBLE);
+                        }
+                        return true;
+                    }
+                }
                 if (NavigationPolicy.internal(request.getUrl().toString())) return false;
                 message.setText("Dieser Link gehört nicht zur Bob Zentrale und wurde nicht geöffnet.");
                 message.setVisibility(View.VISIBLE); return true;

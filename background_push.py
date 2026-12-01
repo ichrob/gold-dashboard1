@@ -62,6 +62,30 @@ def degiro_session(now_ms=None):
     return 'night'
 
 
+def trade_monitor_open(now_ms=None):
+    """Zurich monitoring window, including confirmed product-market closures."""
+    from closed_market_policy import closed_seconds
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if degiro_session(now_ms) != 'trading':
+        return False
+    day = datetime.fromtimestamp(now_ms / 1000, ZoneInfo('Europe/Zurich')).date()
+    # Bob's product holiday policy: fixed year-end dates and Easter closures.
+    if (day.month, day.day) in {(1, 1), (5, 1), (12, 24), (12, 25), (12, 26), (12, 31)}:
+        return False
+    if day.month in (3, 4):
+        # Gregorian Easter (Oudin algorithm), evaluated only in March and April.
+        year = day.year
+        century = year // 100
+        golden = year % 19
+        epact = (century - century // 4 - (8 * century + 13) // 25 + 19 * golden + 15) % 30
+        offset = epact - (epact // 28) * (1 - (epact // 28) * (29 // (epact + 1)) * ((21 - golden) // 11))
+        weekday = (year + year // 4 + offset + 2 - century + century // 4) % 7
+        easter_sunday = day.replace(month=3, day=28) + timedelta(days=offset - weekday)
+        if (day - easter_sunday).days in (-2, 1):
+            return False
+    return not closed_seconds('products', now_ms)
+
+
 def degiro_entry_allowed(now_ms=None):
     return degiro_session(now_ms) == 'trading'
 
@@ -90,7 +114,7 @@ def degiro_poll_seconds(now_ms=None, active_trade=False):
     phase = degiro_session(now_ms)
     if phase == 'weekend':
         return gold_weekend_seconds_remaining(now_ms)
-    if active_trade or phase in ('trading', 'preparation'):
+    if phase in ('trading', 'preparation'):
         return 30
     return min(300, degiro_seconds_to_transition(now_ms))
 
@@ -203,6 +227,22 @@ def level_text(trade, gold):
     if model:
         return f"≈ {price:.4f} {model.get('currency','EUR')}/Stück (geschätzt) · Gold {gold:.2f} USD/oz" + (' · FX-Aktualisierung verzögert' if model.get('fxDelayed') else '') if price else 'Produktkurs nicht berechenbar (KO/Modellgrenze)'
     return f"{gold:.2f} USD/oz (Goldreferenz; Produktdaten fehlen)"
+
+
+def product_profit_gap(model, gold, stop_gold):
+    """Read-only gross comparison; not an executable quote or stop recommendation."""
+    if not model or model.get('fxDelayed') is not False:
+        return None
+    current, stop = product_price(model, gold), product_price(model, stop_gold)
+    entry, quantity = model.get('entry'), model.get('quantity')
+    if not all(positive(v) for v in (current, stop, entry, quantity)):
+        return None
+    if stop >= current:
+        return None
+    return dict(current=current, stop=stop, entry=entry,
+                grossNow=(current-entry)*quantity,
+                grossAtStop=(stop-entry)*quantity,
+                unprotected=current>entry and stop<=entry)
 
 
 def config(value):
@@ -321,23 +361,31 @@ def failed_analysis_market(bundle):
     return {'ready': False, 'priceFresh': False, 'analysisError': True, 'dataAt': at}
 
 
+def fx_observation_at(value, now):
+    """Only original timezone-aware clocks can support a current money warning."""
+    if not isinstance(value, dict) or not positive(value.get('rate')):
+        return None
+    try:
+        at = datetime.fromisoformat(value['fetchedAt'].replace('Z','+00:00'))
+        if at.tzinfo is None:
+            return None
+        stamp = at.timestamp()*1000
+        return stamp if 0 <= now-stamp <= 90000 and not value.get('error') else None
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return None
+
+
 def advance(previous, settings, market, general, trade_enabled, now=None, log=True):
-    from datetime import datetime
     settings = copy.deepcopy(settings)
     model = (settings.get('trade') or {}).get('product')
     currency=(model or {}).get('currency','EUR')
     fx = (market.get('fxByCurrency') or {}).get(currency) or (market.get('fx') or {} if currency=='EUR' else {})
-    if model:model['fxDelayed']=True
-    if model and positive(fx.get('rate')):
-        try:
-            stamp = datetime.fromisoformat(fx.get('fetchedAt','').replace('Z','+00:00')).timestamp()*1000
-            clock = time.time()*1000 if now is None else now
-            if 0 <= clock-stamp:
-                model['fxScenario'] = fx['rate']
-                model['fxDelayed'] = bool(fx.get('error')) or clock-stamp>90000
-        except (ValueError, TypeError):
-            pass
     now = int(time.time()*1000) if now is None else now
+    fx_at = fx_observation_at(fx, now)
+    if model:
+        model['fxDelayed'] = fx_at is None
+        if fx_at is not None:
+            model['fxScenario'] = fx['rate']
     state = copy.deepcopy(previous or {})
     if not general and not trade_enabled:
         state.pop('signalPending',None)
@@ -474,7 +522,21 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
                         reason = ('Gold-Spot aktuell; technische Analyse eingeschränkt: '
                                   + ' '.join(detail.split())[:240]
                                   + '. Berechnung mit vorhandenen Werten läuft weiter.')
-                add('data-unavailable', 'DATENSTATUS · Berechnung mit veralteten Werten', reason, channel)
+                title = 'DATENSTATUS · Berechnung mit veralteten Werten'
+                # An exchange holiday is contextual evidence, not proof that
+                # this broker's candle feed is closed. Preserve stale status,
+                # alert delivery, original clocks and all analysis gates.
+                if (market.get('analysisError') is not True
+                        and market.get('priceFresh') is True and market.get('ready') is not True
+                        and isinstance(market.get('decisionReason'), str)
+                        and 'veraltet' in market['decisionReason'].casefold()):
+                    from market_session_calendar import advisory
+                    holiday = advisory(datetime.fromtimestamp(now / 1000, ZoneInfo('Europe/Zurich')))
+                    if holiday:
+                        title = 'DATENSTATUS · Kerzen veraltet / Feiertag'
+                        reason = (holiday['name'] + ': Sonderhandelszeiten möglich; '
+                                  'Handelsschluss der Kerzenquelle nicht bestätigt. ' + reason)
+                add('data-unavailable', title, reason, channel)
             else:
                 # A recovered data feed is a state transition, not an actionable push.
                 # Preserve the durable health state and audit trail silently.
@@ -682,13 +744,14 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     if personal and model:
         budget = personal['account'] * personal['percent'] / 100
         estimated = product_price(model, p)
-        conversion=1.0 if model.get('currency')=='EUR' else None
+        conversion=1.0 if model.get('currency')=='EUR' and fx_at is not None else None
         if model.get('currency')=='CHF':
             eur=(market.get('fxByCurrency') or {}).get('EUR') or {}
-            try:
-                clocks=[datetime.fromisoformat(v['fetchedAt'].replace('Z','+00:00')).timestamp()*1000 for v in (eur,fx)]
-                if all(positive(v.get('rate')) and not v.get('error') for v in (eur,fx)) and all(0<=now-c<=90000 for c in clocks) and abs(clocks[0]-clocks[1])<=90000:conversion=eur['rate']/fx['rate']
-            except (KeyError,ValueError,TypeError):pass
+            eur_at=fx_observation_at(eur, now)
+            if fx_at is not None and eur_at is not None and abs(eur_at-fx_at)<=90000:
+                conversion=eur['rate']/fx['rate']
+        if conversion is None:
+            audit('personal-risk', 'suppressed', 'Aktueller Wechselkurs für monetäre Modellwarnung fehlt; Gold-Stop/KO separat überwachen')
         marker = [personal['account'], personal['percent'], model['entry'], model['quantity']]
         if estimated is not None and conversion is not None and (model['entry'] - estimated) * model['quantity'] * conversion >= budget and old.get('personalRiskSent') != marker:
             loss = (model['entry'] - estimated) * model['quantity'] * conversion
@@ -765,6 +828,23 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
             old.update(target=candidate,targetSent=False,targetBarAt=bar)
             add('target-extension','TRADE-PLAN · Ziel erreicht – neues Ziel',
                 f"{t['dir']} · Bisheriges Ziel erreicht. Neues Ziel {level_text(t,candidate)}; Stop {level_text(t,old['stop'])}. {('Haupttrend-Fortsetzung durch geschlossene Kerze bestätigt' if trend_intact else 'Richtung, MTF und Momentum weiter bestätigt')}. Vorschlag bei DEGIRO selbst übernehmen. {target_plan.get('warning','')}")
+    # The initial Gold-R threshold is not a product-profit threshold.
+    # Evaluate after the existing stop update, so we never warn about a stop
+    # which this same cycle has already protected. No live stop mutation here.
+    if model and fx_at is not None and positive(market_at) and 0 <= now-market_at <= 60000:
+        gap = product_profit_gap(model,p,old['stop'])
+        if gap is not None:
+            if gap['unprotected'] and not old.get('productProfitGapWarned'):
+                c = model['currency']
+                add('product-profit-gap', 'TRADE-WARNUNG · Modellgewinn ungeschützt',
+                    f"Modellkurs {gap['current']:.4f} {c}, Stop {gap['stop']:.4f} {c}; "
+                    f"Brutto aktuell {gap['grossNow']:+.2f} {c}, am Modellstop {gap['grossAtStop']:+.2f} {c}. "
+                    f"Brutto-Einstand {gap['entry']:.4f} {c} je Stück, ohne Kosten. "
+                    "Tatsächlichen Geldkurs und vorhandenen Verkaufsstopp selbst prüfen. "
+                    "Kein bestätigter Netto-Gewinnschutz oder neuer Ordervorschlag.")
+                old['productProfitGapWarned'] = True
+            elif not gap['unprotected']:
+                old.pop('productProfitGapWarned',None)
     estimated_now=product_price(t.get('product'),p)
     product_in_profit=not t.get('product') or (estimated_now is not None and estimated_now>t['product']['entry'])
     weak = not trend_intact and (main_trend.get('phase') == 'WEAKENING' or mtf != t['dir'] or (market.get('score',50)<65 if long else market.get('score',50)>35))
@@ -803,12 +883,12 @@ def notification_batches(events):
 def compose_events(events):
     """Urgent action first; advisory plans never compete with an exit warning."""
     priority = {'ko-hit': 0, 'stop-hit': 1, 'personal-risk': 2, 'reversal': 3,
-                'risk-exit': 3, 'data-unavailable': 4, 'stop-near': 5, 'target-extension': 6, 'target': 7,
+                'risk-exit': 3, 'data-unavailable': 4, 'stop-near': 5, 'product-profit-gap': 5, 'target-extension': 6, 'target': 7,
                 'signal-change': 7, 'market-scenario': 7}
     ordered = sorted(events, key=lambda e: priority.get(e['data']['eventKind'], 8))
     message = copy.deepcopy(ordered[0])
     urgent = ordered[0]['data']['eventKind'] in ('ko-hit', 'stop-hit', 'reversal', 'risk-exit')
-    advisory = {'target', 'target-extension', 'trailing-stop', 'profit-protection', 'profit-weak', 'signal-change', 'market-scenario', 'initial-stop', 'risk-warning', 'risk-confirmed'}
+    advisory = {'target', 'target-extension', 'trailing-stop', 'profit-protection', 'profit-weak', 'product-profit-gap', 'signal-change', 'market-scenario', 'initial-stop', 'risk-warning', 'risk-confirmed'}
     visible = [e for e in ordered if not urgent or e['data']['eventKind'] not in advisory]
     message['body'] = ' | '.join(e['body'] for e in visible)
     message['data']['events'] = [e['data']['eventKind'] for e in ordered]

@@ -339,6 +339,14 @@ PANEL = r'''<section id="bobProductAudit" class="card">
   }else{
    status.textContent='Prüfung derzeit nicht erreichbar; aktuelle Produktnachweise fehlen.';
   }
+  const coverage=r.listCoverage;
+  if(good&&coverage&&coverage.total===rawItems.length){
+   status.textContent=coverage.total+' Produkte im Prüfbericht · '+coverage.spotDataComplete+
+    ' Spot-Analysedaten vollständig (keine Handelsfreigabe) · '+coverage.swissDots+
+    ' Swiss DOTS (getrennte Recherche, kein DEGIRO-Kurs) · '+coverage.future+
+    ' Future (separate Recherche, davon '+coverage.futureOpenFields+' mit offenen Feldern) · '+
+    coverage.open+' weitere offen · '+coverage.terminated+' beendet · '+coverage.factor+' Faktor ausgeschlossen';
+  }
   status.className='small '+(good&&incomplete===0?'ok':'bad');
   updated.textContent='Letzte Hintergrundprüfung (Zürich): '+(r.lastCheckedAt?fmt(r.lastCheckedAt):'noch nicht bestätigt')+
    ' · Listenstand: '+(r.listUploadedAt?fmt(r.listUploadedAt):'nicht bestätigt')+

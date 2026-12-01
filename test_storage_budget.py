@@ -9,6 +9,33 @@ import storage_budget as budget
 
 
 class BudgetTests(unittest.TestCase):
+    def test_already_persisted_slot_skips_catalog_and_knowledge_scans(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        conn=Mock()
+        conn.transaction.return_value=nullcontext()
+        conn.execute.return_value.fetchone.side_effect=[(True,), (1,)]
+        now=1_800_000_123
+        with patch.object(budget,'_NEXT',0), patch('storage_knowledge.capture') as capture:
+            budget.maybe_observe(conn,now)
+            self.assertEqual(budget._NEXT,1_800_001_800)
+        self.assertEqual(conn.execute.call_count,3)
+        self.assertEqual(conn.execute.call_args.args[1],(1_800_000_000,))
+        capture.assert_not_called()
+
+    def test_busy_sampler_retries_without_expensive_reads(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        conn=Mock()
+        conn.transaction.return_value=nullcontext()
+        conn.execute.return_value.fetchone.return_value=(False,)
+        now=1_800_000_123
+        with patch.object(budget,'_NEXT',0), patch('storage_knowledge.capture') as capture:
+            budget.maybe_observe(conn,now)
+            self.assertEqual(budget._NEXT,now+60)
+        self.assertEqual(conn.execute.call_count,2)
+        capture.assert_not_called()
+
     def test_report_sample_reader_detoasts_only_fixed_projection_endpoints(self):
         latest=2_000_000_000//1800*1800
         available=[(latest-index*1800,) for index in range(336)]
@@ -234,6 +261,9 @@ class StorageTests(unittest.TestCase):
                 conn.execute('INSERT INTO bob_decision_audit VALUES (2,%s::jsonb)',(json.dumps(payload),))
                 self.assertEqual(conn.execute('SELECT payload FROM bob_decision_audit WHERE id=2').fetchone()[0],payload)
                 with patch.object(budget,'_NEXT',0):budget.maybe_observe(conn,1_800_000_000)
+                with patch.object(budget,'_NEXT',0), patch('storage_forensics.snapshot_counters') as scan, patch('storage_knowledge.capture') as capture:
+                    budget.maybe_observe(conn,1_800_000_100)
+                    scan.assert_not_called(); capture.assert_not_called()
                 with patch.object(budget,'_NEXT',0):budget.maybe_observe(conn,1_800_001_800)
                 self.assertEqual(conn.execute('SELECT count(*) FROM bob_storage_samples').fetchone()[0],2)
                 writer_row=conn.execute('SELECT writer_stats FROM bob_storage_samples ORDER BY slot DESC LIMIT 1').fetchone()[0]

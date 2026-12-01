@@ -157,6 +157,7 @@ def advance(old,market,selection,quotes,now):
         return copy.deepcopy(old)
     result=copy.deepcopy(old)
     result["checkedAt"]=now
+    market=market if isinstance(market,dict) else {}
     if (isinstance(market, dict)
             and market.get("ready") is True
             and market.get("direction") in ("LONG","SHORT")
@@ -228,6 +229,8 @@ def report(conn):
                 studies=rows,policyCount=len(POLICIES),armCount=len(rows),
                 opportunities=state["opportunities"],
                 evidence=state["selectionEvidence"],
+                entryDiagnostics={name:state["policies"][name].get("entryDiagnostics")
+                                  for name in POLICIES},
                 highestModeledLeverage=MAX_LEVERAGE,
                 maxWorstCaseKoStakePct=100*KO_MAX_LOSS_FRACTION,
                 stopBudgetPct=100*STOP_RISK_FRACTION,

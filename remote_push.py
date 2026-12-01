@@ -81,6 +81,8 @@ def status(conn,args):
         WHERE a.trace_id=%s AND a.stage='push-delivery' AND r.stage='push-delivery'
         AND r.payload->>'outcome'='browser-receipt' ''',(rid,)).fetchall()
     states={r[0] for r in receipts}
+    if __import__('operational_journal').enabled():
+        states.update(__import__('operations_ledger').query('test-receipts',trace=rid))
     return dict(requestId=rid,deviceId='device-'+str(row[0]),createdAt=row[1],dueAt=row[2],status=row[3],lastAttemptAt=row[4],
                 browserApiAccepted='show-resolved' in states,notificationClicked='clicked' in states,
                 visibleAndroidDeliveryVerified=False,readOnly=True,realOrders=False,

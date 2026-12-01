@@ -28,7 +28,7 @@ class WorkflowOwnerLimitsTest {
         assertTrue(locked.finished)
         val protected = WorkflowRun("org.example.notes", wait, 0, limits)
         protected.tick(WorkflowFrame("org.example.notes", 1,
-            listOf(WorkflowNode("Passwort", "password", false, true))), 1, true) { _, _ ->
+            listOf(WorkflowNode("Passwort", "password", false, true,password=true))), 1, true) { _, _ ->
             fail("Protected action executed"); false
         }
         assertTrue(protected.finished)

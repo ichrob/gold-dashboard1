@@ -4,6 +4,7 @@ Legacy service credentials remain product-read-only. Only an explicit OAuth
 bob:push:test grant can schedule a bounded TEST for an existing device.
 No browser cookies, database port, arbitrary messages or trading tools.
 """
+from concurrent.futures import Future
 import base64
 import json
 import os
@@ -18,6 +19,34 @@ _MAX_RESULT_BYTES = 200_000
 # server is threaded, so overlapping focused reads must share one bounded
 # snapshot build instead of multiplying the same transient allocations.
 _DIAGNOSTICS_LOCK = threading.Lock()
+
+
+_IN_FLIGHT = {}
+_IN_FLIGHT_LOCK = threading.Lock()
+
+
+def _focused_diagnostics(reader, focus):
+    from bob_diagnostics import bounded_report, focused_report
+    key = (reader, focus)
+    with _IN_FLIGHT_LOCK:
+        job = _IN_FLIGHT.get(key)
+        leader = job is None
+        if leader:
+            job = _IN_FLIGHT[key] = Future()
+    if not leader:
+        return job.result()
+    try:
+        with _DIAGNOSTICS_LOCK:
+            full = _read_diagnostics_with_memory(reader, focus)
+            result = bounded_report(focused_report(full, focus), _MAX_RESULT_BYTES)
+        job.set_result(result)
+        return result
+    except BaseException as exc:
+        job.set_exception(exc)
+        raise
+    finally:
+        with _IN_FLIGHT_LOCK:
+            del _IN_FLIGHT[key]
 
 
 def _diagnostics_memory_value(sample, key):
@@ -221,7 +250,7 @@ def error(request_id, code, message):
             "error": {"code": code, "message": message}}
 
 
-def handle(request, report_reader, diagnostics_reader=None, products=True, signal_history_reader=None, push_history_reader=None, remote_push=False, push_reader=None, push_sender=None, remote_phone=False, phone_handler=None, research_reader=None, remote_termux=False, termux_handler=None):
+def handle(request, report_reader, diagnostics_reader=None, products=True, signal_history_reader=None, push_history_reader=None, remote_push=False, push_reader=None, push_sender=None, remote_phone=False, phone_handler=None, research_reader=None, remote_termux=False, termux_handler=None, trade_reader=None, storage_reader=None, focused_readers=None):
     """Return (HTTP status, JSON-RPC result). Only tool calls read the database."""
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return 400, error(None, -32600, "Invalid Request")
@@ -320,17 +349,14 @@ def handle(request, report_reader, diagnostics_reader=None, products=True, signa
         data = (project_view(full_report, args) if params["name"] == "bob_diagnostics_view"
                 else simulation_audit(full_report))
     elif params["name"] == "bob_diagnostics":
-        from bob_diagnostics import bounded_report, focused_report
-        # Focus is projected only after the complete private snapshot exists.
-        # Serialize that expensive reader across ThreadingHTTPServer requests;
-        # this changes no evidence or safety rule and prevents concurrent copies
-        # from exhausting the scanner's fixed memory budget.
-        with _DIAGNOSTICS_LOCK:
-            reader = research_reader if args.get('focus') == 'research' and research_reader is not None else diagnostics_reader
-            full_report = _read_diagnostics_with_memory(
-                reader, args.get("focus", "overview"))
-        data = bounded_report(focused_report(
-            full_report, args.get("focus","overview")), _MAX_RESULT_BYTES)
+        reader = (focused_readers or {}).get(args.get("focus"), diagnostics_reader)
+        if args.get('focus') == 'research' and research_reader is not None:
+            reader = research_reader
+        elif args.get('focus') == 'trades' and trade_reader is not None:
+            reader = trade_reader
+        elif args.get('focus') == 'storage' and storage_reader is not None:
+            reader = storage_reader
+        data = _focused_diagnostics(reader, args.get("focus", "overview"))
     else:
         report = report_reader()
         data = report if params["name"] == "bob_product_audit" else gaps(report)

@@ -176,7 +176,8 @@ def once(database, now_ms=None, collect=None):
         audit_row = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
         audit = audit_row[0] if audit_row else {}
         run_row = conn.execute('SELECT payload FROM bob_android_read_runs ORDER BY received_at DESC LIMIT 1').fetchone()
-        reader = run_row[0] if run_row else {}
+        import handset_cloud
+        reader = handset_cloud.resolve([run_row])[0][0] if run_row else {}
     selected = plan(feed, reader, audit, now_ms)
     if not selected:
         return dict(state='no-missing-targets', checked=0, ordersEnabled=False)

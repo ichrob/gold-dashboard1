@@ -321,3 +321,14 @@ die bestehende Meldestrecke in den privaten zentralen Fehlerzähler. Dieser
 erhält einen festen Fehlercode und die Ereigniszeit. Wiederholte Meldungen
 des gleichen Ereignisses erhöhen den Zähler nur einmal. Bewusster STOPP
 und geschützte Ansichten zählen dort nicht als technische Fehler.
+
+
+## Universeller Integrationsauftrag
+
+Der Befehl `Speichere das, was wir gerade entwickelt haben, und integriere es in <Name>` ist nicht auf die Morgenliste beschränkt. Er verwendet ausschließlich den jüngsten vollständig bestätigten lokalen Auftrag. Bei gespeicherten Einzelabläufen derselben App wird der Baustein gemeinsam mit der erweiterten unbestätigten Vorlage gespeichert; die bisherige geprüfte Version bleibt wiederherstellbar. Bei einer gespeicherten Routine (auch mehrere Apps) wird eine separat benannte erweiterte Routine mit bestehenden Abschnittsreferenzen angelegt. Der ursprüngliche Zeitplan bleibt unverändert. Bei fehlgeschlagener Speicherung der neuen Routine kann der bereits separat gespeicherte Baustein erhalten bleiben; die Oberfläche meldet dies ausdrücklich. Kein automatischer Start.
+
+Fest programmierte Handy-Funktionen werden über den bestehenden Capability-Katalog erkannt, sind aber noch nicht editierbar. Für Produktleser, serverseitige Marktanalyse, Forschung, Fehlerzentrale, Archivierung und Push sind explizite versionierte Integrationsschnittstellen mit typisierten Eingaben, Ergebnisbelegen, Rückfall und eigener Abnahme erforderlich. Diese serverseitigen Ziele sind nicht durch den lokalen Android-Editor ausführbar. Keine freie Codeausführung, keine automatische Änderung von Zugangsdaten, Zeitplänen oder verbindlichen Transaktionen. Die vorhandene Arbeitszentrale bleibt der einzige Einstieg.
+
+### Ein Befehl genügt
+
+`Speichere das Gelernte und integriere es in <Name>` speichert einen eindeutigen Integrationsentwurf direkt. Bei einem gespeicherten Ablauf oder einer Routine muss die Anschlussstelle eindeutig aus einem beobachteten Ergebnis hervorgehen oder der Besitzer ausdrücklich anhängen sagen; ansonsten wird einmal die Position abgefragt. Identische erweiterte Routinen werden wiederverwendet. Für bekannte native und Serverziele wird der offene Integrationswunsch lokal ohne zusätzlichen Speicherdialog abgelegt. Speichern bedeutet weder eine erfolgreiche Funktionsabnahme noch automatische Aktivierung. Die bestehenden Ausführungsregeln, Zeitpläne und serverseitigen Funktionen werden nicht erweitert.

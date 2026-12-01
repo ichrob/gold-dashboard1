@@ -190,6 +190,43 @@ class DetailsTest(unittest.TestCase):
         self.assertTrue(all(set(x['missingFields'])<=set(a.DETAIL_FIELDS)
                         for x in a.detail_plan(items,[{}],NOW)))
 
+    def test_detail_rejection_logs_fixed_code_without_payload_or_raw_error(self):
+        import android_remote as remote
+        import io
+        from contextlib import redirect_stdout
+        for error, expected in [
+                (ValueError('Ungültiger Fehlereintrag'), 'DETAIL_EVENT'),
+                (ValueError('Details outside imported list'), 'DETAIL_LIST_MISMATCH'),
+                (ValueError('private-screen-token'), 'DETAIL_VALIDATION_OTHER')]:
+            output=io.StringIO()
+            with patch.object(a,'handle',side_effect=error), redirect_stdout(output):
+                with self.assertRaises(ValueError):
+                    remote.handle(None, {'action':'list-details','token':'private-token'})
+            self.assertEqual(output.getvalue().strip(), 'BOB_ANDROID_DETAIL_REJECT code='+expected)
+            self.assertNotIn('private', output.getvalue())
+        with patch.object(a,'handle',side_effect=PermissionError('private-token')):
+            with self.assertRaises(PermissionError):
+                remote.handle(None, {'action':'list-details'})
+
+    def test_invalid_detail_event_only_reads_device_credential(self):
+        class CredentialOnly:
+            def execute(self, sql, params):
+                if not sql.startswith('SELECT token_hash FROM bob_android_diagnostic_devices'):
+                    raise AssertionError('unexpected database read: ' + sql)
+                return self
+
+            def fetchone(self):
+                return ('paired-device',)
+
+        for bad_fields in ({'isin': 'outside-list'}, {'code': 'UNKNOWN'}, {'attempt': True}):
+            with self.subTest(bad_fields=bad_fields):
+                details = run()
+                details['events'] = [dict({'isin': ISIN, 'code': 'READ_TIMEOUT', 'attempt': 1}, **bad_fields)]
+                payload = {'action': 'list-details', 'token': 'a' * 64,
+                           'value': {'batchId': 'b' * 32, 'run': details}}
+                with self.assertRaisesRegex(ValueError, 'Ungültiger Fehlereintrag'):
+                    a.handle(CredentialOnly(), payload, NOW)
+
     def test_details_require_device_credential(self):
         h=Handler({},auth=True)
         http.route(h,'POST','/api/android-list/details',lambda *_:self.fail('cookie cannot upload'))

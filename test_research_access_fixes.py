@@ -81,16 +81,27 @@ class ResearchAccessTests(unittest.TestCase):
         read.assert_called_once_with('research-status',research_readout.bounded_read)
         db.assert_not_called();self.assertEqual(send.call_args.args[1],200)
 
-    def test_bounded_read_is_single_select_with_original_clocks_and_redaction(self):
+    def test_bounded_hourly_read_preserves_single_select_and_daily_lock_bound(self):
         conn=MagicMock();conn.execute.return_value.fetchall.return_value=[({'day':'2026-10-28',
             'calculatedAt':'original','report':{'mode':'RESEARCH_ONLY',
                 'credential':'do-not-leak','closedBars':1200,
                 'foldSelection':{'policy':'latest-12-complete-chronological','selected':12},
                 'learningCycle':{'newIndependentEvidence':False}}},)]
-        out=research_readout.bounded_read(conn)
+        # The hourly projection still performs exactly one bounded SELECT.
+        # Daily context readers are separate and independently tested; pin their
+        # results here so environment flags cannot change the SQL expectation.
+        daily={'status':'observed','readOnly':True,'realOrders':False}
+        with patch('gold_api_research_service.summary',return_value={'status':'stored'}) as gold_read, \
+             patch('gold_research_daily.diagnostic_summary',return_value=daily) as daily_read:
+            out=research_readout.bounded_read(conn)
         sql=[call.args[0] for call in conn.execute.call_args_list]
         self.assertEqual(sql[:2],['SET TRANSACTION READ ONLY',"SET LOCAL statement_timeout='1500ms'"])
-        self.assertEqual(len(sql),3);self.assertTrue(sql[2].startswith('SELECT'))
+        self.assertEqual(len(sql),4);self.assertTrue(sql[2].startswith('SELECT'))
+        self.assertEqual(sql[3],"SET LOCAL lock_timeout='200ms'")
+        self.assertEqual(conn.transaction.call_count,2)
+        gold_read.assert_called_once_with(conn)
+        daily_read.assert_called_once_with(conn)
+        self.assertEqual(out['intradayDailyReport'],daily)
         self.assertIn('LIMIT 1',sql[2]);self.assertNotIn('do-not-leak',json.dumps(out))
         self.assertEqual(out['items'][0]['calculatedAt'],'original')
         self.assertEqual(out['items'][0]['report']['foldSelection']['selected'],12)

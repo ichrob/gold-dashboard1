@@ -44,6 +44,13 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(actual["productionMigrationAllowed"])
         self.assertFalse(actual["newSpendAllowed"])
 
+    def test_candle_pilot_threshold_is_inclusive_and_scoped(self):
+        for used, blocked in [(75.0, False), (75.01, True)]:
+            result = assess(host(memoryUsedPct=used), sql(), proof(), requested_bytes=256*1024,
+                            now=NOW, ram_max_pct=75.0)
+            self.assertEqual(result["status"] == "blocked", blocked)
+        self.assertEqual(evaluate(h=host(memoryUsedPct=75.0))["status"], "blocked")
+
     def test_missing_host_metrics_fail_closed(self):
         actual = evaluate(h={})
         self.assertEqual(actual["status"], "blocked")

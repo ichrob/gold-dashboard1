@@ -1,6 +1,6 @@
 import unittest,os,json
 from datetime import datetime,timezone,timedelta
-from unittest.mock import Mock,patch
+from unittest.mock import Mock,MagicMock,patch
 import improvement_operations as o
 import improvement_tracker as m
 from test_improvement_tracker import at
@@ -36,7 +36,7 @@ class OperationsTests(unittest.TestCase):
         r=o.repair_episodes([(t,'recovered','a'),(t,'detected','a')])
         self.assertEqual(r['verified'],0);self.assertEqual(r['recoveredWithoutVerifiedRepair'],1)
     def test_daily_outages_use_scheduled_denominator(self):
-        conn=Mock();conn.execute.return_value.fetchall.return_value=[('2026-10-19',7,5,at(19,8,4),at(19,8,4))]
+        conn=MagicMock();conn.execute.return_value.fetchall.return_value=[('2026-10-19',7,5,at(19,8,4),'stamp',at(19,8,4))]
         r=o.daily(conn,m.VERSION,at(19,8,5),m.START,[])[0]
         self.assertEqual((r['expected'],r['missingSlots'],r['invalidSlots']),(10,3,2))
         self.assertEqual(r['coveragePct'],50)
@@ -58,6 +58,76 @@ class OperationsTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class OperationsDatabaseTests(unittest.TestCase):
+    def test_daily_clock_cache_matches_original_and_skips_payload_rescan(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn, patch.object(o,'_daily_prices',{}):
+            conn.execute("""CREATE TEMP TABLE bob_improvement_observations
+                (campaign text,slot bigint,day text,valid boolean,payload jsonb,PRIMARY KEY(campaign,slot))""")
+            conn.execute("""INSERT INTO bob_improvement_observations
+                SELECT 'c',n::bigint*30000,'day',n%9<>0,
+                       jsonb_build_object('priceAt',n*100,'evidence',noise.body)
+                FROM generate_series(0,8399) n CROSS JOIN (SELECT string_agg(md5(j::text),'') AS body
+                    FROM generate_series(1,128) j) noise""")
+            conn.execute('ANALYZE bob_improvement_observations')
+            args=('c','day',0,8400*30000)
+            def checked():
+                original=conn.execute("""SELECT count(*),count(*) FILTER(WHERE valid),max(slot),
+                    max((payload->>'priceAt')::double precision) FILTER(WHERE valid)
+                    FROM bob_improvement_observations WHERE campaign=%s AND day>=%s AND slot>=%s AND slot<%s""",args).fetchone()
+                self.assertEqual(o.observation_totals(conn,*args)['day'],original)
+
+            checked()
+            def measured():
+                plan=conn.execute('EXPLAIN (ANALYZE,FORMAT JSON) '+o._BUCKET_SQL,
+                                  (*args,'c',json.dumps(o._daily_prices))).fetchone()[0][0]
+                nodes=[plan['Plan']]
+                while nodes:
+                    node=nodes.pop()
+                    if node.get('Parent Relationship')=='SubPlan':
+                        return node['Actual Loops']
+                    nodes.extend(node.get('Plans',[]))
+                self.fail('missing payload subquery')
+            legacy_ms=conn.execute("""EXPLAIN (ANALYZE,FORMAT JSON) SELECT day,count(*),
+                count(*) FILTER (WHERE valid),max(slot),max((payload->>'priceAt')::double precision)
+                FILTER (WHERE valid) FROM bob_improvement_observations WHERE campaign=%s AND day>=%s
+                AND slot>=%s AND slot<%s GROUP BY day""",args).fetchone()[0][0]['Execution Time']
+            import time
+            before_jit = conn.execute("SHOW jit").fetchone()[0]
+            start = time.perf_counter()
+            o.observation_totals(conn,*args)
+            full_call_ms = (time.perf_counter() - start) * 1000
+            self.assertEqual(conn.execute("SHOW jit").fetchone()[0], before_jit)
+            conn.execute("SET LOCAL jit = off")
+            warm_ms=conn.execute('EXPLAIN (ANALYZE,FORMAT JSON) '+o._BUCKET_SQL,
+                                 (*args,'c',json.dumps(o._daily_prices))).fetchone()[0][0]['Execution Time']
+            print(f'BOB_DAILY_SQL_TEST rows=8400 originalMs={legacy_ms} warmMs={warm_ms} fullCallMs={full_call_ms:.3f}',flush=True)
+            self.assertEqual(measured(),0)
+            conn.execute("""UPDATE bob_improvement_observations SET payload='{"priceAt":9999999}'
+                WHERE slot=30000""")
+            self.assertEqual(measured(),1)
+            checked()
+            conn.execute('DELETE FROM bob_improvement_observations WHERE slot=30000')
+            checked()
+            conn.execute("UPDATE bob_improvement_observations SET valid=false WHERE slot>=8300*30000")
+            checked()
+
+    def test_latest_ten_thousand_keep_tie_order_and_exclude_marker(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            conn.execute("CREATE TEMP TABLE bob_self_heal_events(event_at timestamptz, kind text, code text, event_id int)")
+            conn.execute("CREATE TEMP TABLE bob_training_problem_groups(episode int)")
+            conn.execute("CREATE TEMP TABLE bob_test_repairs(status text)")
+            now = at()
+            conn.execute("""INSERT INTO bob_self_heal_events
+                SELECT to_timestamp(%s/1000.0), CASE WHEN n = 2 THEN 'repair-verified' ELSE 'detected' END,
+                    CASE WHEN n = 1 THEN 'excluded' ELSE 'same' END,n
+                FROM generate_series(1,10001) n""", (now,))
+            with patch('training_handoff.problem_groups',return_value=[]):
+                report=o.repairs(conn,now)
+            self.assertTrue(report['truncated'])
+            self.assertEqual((report['episodes'],report['verified'],report['open']), (1,1,0))
+            self.assertEqual(report['repeatedDetections'],9998)
+
     def test_real_error_groups_and_episodes(self):
         import psycopg,uuid,bob_repair_store,evidence_repair
         with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
@@ -84,6 +154,25 @@ class CommitTelemetryTests(unittest.TestCase):
         conn=Mock();conn.commit.side_effect=RuntimeError('commit failed')
         @contextmanager
         def database():yield conn
-        with patch.object(push_server.improvement_tracker,'archive_review',return_value={'persisted':True}),patch('builtins.print') as emit:
+        with patch('closed_market_policy.closed_seconds', return_value=0), patch.object(push_server.improvement_tracker,'archive_review',return_value={'persisted':True}),patch('builtins.print') as emit:
             with self.assertRaises(RuntimeError):push_server.run_improvement_review_once(database)
             emit.assert_not_called()
+
+
+class WeekendReviewTests(unittest.TestCase):
+    def test_friday_close_sunday_and_monday_reopening(self):
+        import push_server
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import MagicMock
+        database = MagicMock()
+        for day, hour, expected in ((27,22,True),(27,23,False),(29,12,False),(30,0,True)):
+            with self.subTest(day=day, hour=hour):
+                stamp = datetime(2026,11,day,hour,tzinfo=ZoneInfo('Europe/Zurich')).timestamp()
+                database.reset_mock()
+                with patch('time.time', return_value=stamp), patch.dict(os.environ, clear=True), patch.object(
+                    push_server.improvement_tracker, 'archive_review', return_value=None
+                ) as report:
+                    push_server.run_improvement_review_once(database)
+                    self.assertEqual(database.called, expected)
+                    self.assertEqual(report.called, expected)

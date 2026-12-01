@@ -258,6 +258,7 @@ class MainActivity : Activity() {
         button("Mit Gemini an Bob arbeiten") {
             startActivity(Intent(this, GeminiChatActivity::class.java))
         }
+        button("Favoriten-Testberichte") { FavoritesTestReport.show(this) }
         button("Meine Aufträge · Screenshots, Sprache und Abläufe") {
             startActivity(Intent(this, WorkflowActivity::class.java))
         }
@@ -718,7 +719,26 @@ class MainActivity : Activity() {
         }
         val clip = incoming.clipData
         val viaClip = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }
-        readImages((direct + viaClip).distinct(), openAfterRead = true)
+        val images = (direct + viaClip).distinct()
+        // Sharesheet input is untrusted. It supplies an image only, never a task.
+        // Preserve the existing multiple-product image workflow.
+        val single = images.singleOrNull()
+        if (single?.scheme == "content") {
+            AlertDialog.Builder(this).setTitle("Screenshot an Bob")
+                .setItems(arrayOf("Auftrag mit Screenshot erstellen", "Produktdaten aus Bild lesen")) { _, choice ->
+                    if (choice == 0) {
+                        val editor = Intent(this, WorkflowActivity::class.java).apply {
+                            action = Intent.ACTION_SEND
+                            type = "image/*"
+                            clipData = ClipData.newRawUri("Screenshot",single)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { startActivity(editor) }.onFailure {
+                            commandStatus.text = "Screenshot konnte nicht an die Arbeitszentrale übergeben werden"
+                        }
+                    } else readImages(images, openAfterRead = true)
+                }.setNegativeButton("Abbrechen",null).show()
+        } else readImages(images, openAfterRead = true)
     }
 
     @Deprecated("Android's activity-result API retained here to avoid framework dependencies in the lab.")

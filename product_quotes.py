@@ -96,6 +96,41 @@ def sg_future_contract(product, isin):
         return contract
     return None
 
+# SG uses the Gold futures family ISIN for multiple expiry months. The
+# issuer's RIC, NMP and named expiry must agree before accepting an
+# issuer product chart. Independent exchange/notation mapping remains
+# strictly limited to sg_future_contract(), never inferred from a month.
+_GOLD_FUTURE_MONTHS = dict(zip("FGHJKMNQUVXZ",
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")))
+_GOLD_FUTURE_FULL_MONTHS = dict(zip("FGHJKMNQUVXZ",
+    ("January", "February", "March", "April", "May", "June", "July", "August",
+     "September", "October", "November", "December")))
+
+
+def sg_issuer_future_identity(product, isin):
+    """Exact issuer-reported contract identity for product-only research."""
+    if (product.get("Isin") != isin or product.get("AssetCurrency") != "USD"
+            or product.get("AssetIsin") != "XC0009656924"):
+        return None
+    ric = product.get("AssetRic")
+    match = re.fullmatch(r"GC([FGHJKMNQUVXZ])(\d{2})", ric) if isinstance(ric, str) else None
+    if not match:
+        return None
+    month, year = match.groups()
+    if product.get("AssetNMP") != "C_CMX_GOLD_F_" + month + year:
+        return None
+    year = "20" + year
+    canonical = "Gold Future " + _GOLD_FUTURE_MONTHS[month] + " " + year
+    name = product.get("AssetName")
+    full_name = "Gold Future " + _GOLD_FUTURE_FULL_MONTHS[month] + " " + year
+    if not isinstance(name, str) or " ".join(name.split()).casefold() not in (
+            canonical.casefold(), full_name.casefold()):
+        return None
+    return dict(ric=ric, name=canonical, isin=product["AssetIsin"],
+                nmp=product["AssetNMP"], identityKind="issuer-reported",
+                independentReferenceMapped=sg_future_contract(product, isin) is not None)
+
+
 def issuer_json(url, origin, timeout=6):
     """Read a bounded response only from the selected issuer's fixed host."""
     if not url.startswith(origin):
@@ -119,7 +154,7 @@ def parse_sg(product, properties, isin, now=None, market=None):
     """
     now = now or datetime.now(timezone.utc)
     market = market or sg_market(isin)
-    contract = sg_future_contract(product, isin)
+    contract = sg_issuer_future_identity(product, isin)
     if (product.get('Isin') != isin or product.get('ExchangeCode') != market[1]
             or (product.get('AssetNMP') != 'XAUUSD' and contract is None) or product.get('AssetCurrency') != 'USD'
             or product.get('Currency') != market[2] or not isinstance(properties, list)):
@@ -170,6 +205,7 @@ def parse_sg(product, properties, isin, now=None, market=None):
                 metadata=dict(name=product.get('Name', ''), underlying=contract['name'] if contract else 'XAU/USD',
                               underlyingType='FUTURE' if contract else 'SPOT',
                               contract=contract['ric'] if contract else None,
+                              futureContractIdentity=contract if contract else None,
                               underlyingIsin=product.get('AssetIsin'), currency=market[2],
                               issuerExchangeCode=product['ExchangeCode'],
                               direction='LONG' if side == 'Call' else 'SHORT', ko=ko,
@@ -214,7 +250,7 @@ def _validate_sg_chart_identity(product, isin, verified_id, market):
     if (expected is None or product.get('Isin') != isin
             or type(product.get('Id')) is not int or product['Id'] != expected
             or product.get('ExchangeCode') != market[1]
-            or (product.get('AssetNMP') != 'XAUUSD' and sg_future_contract(product, isin) is None)
+            or (product.get('AssetNMP') != 'XAUUSD' and sg_issuer_future_identity(product, isin) is None)
             or product.get('AssetCurrency') != 'USD' or product.get('Currency') != market[2]):
         raise ValueError('SG-Chartprodukt nicht eindeutig bestätigt')
 

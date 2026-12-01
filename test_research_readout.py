@@ -73,6 +73,52 @@ class ResearchReadoutTests(unittest.TestCase):
         self.assertEqual(reduced['areas']['strategyReport'],stored)
         self.assertIn('researchReports',source)
 
+    def test_bounded_research_route_preserves_hourly_and_daily_independently(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock()
+        hourly={'status':'observed','items':[{'day':'2026-11-26'}]}
+        daily={'status':'observed','day':'2026-11-26','reportStatus':'insufficient_data'}
+        with patch.object(readout,'read',return_value=hourly.copy()), \
+             patch('gold_api_research_service.summary',return_value={'status':'stored'}), \
+             patch('gold_research_daily.diagnostic_summary',return_value=daily) as daily_read:
+            out=readout.bounded_read(conn)
+        self.assertEqual(out['items'],hourly['items'])
+        self.assertEqual(out['intradayDailyReport'],daily)
+        daily_read.assert_called_once_with(conn)
+        self.assertEqual(conn.transaction.call_count,2)
+        with patch.object(readout,'read',return_value=hourly.copy()), \
+             patch('gold_api_research_service.summary',return_value={'status':'stored'}), \
+             patch('gold_research_daily.diagnostic_summary',side_effect=RuntimeError('private-secret')):
+            out=readout.bounded_read(conn)
+        self.assertEqual(out['items'],hourly['items'])
+        self.assertEqual(out['intradayDailyReport']['status'],'unavailable')
+        self.assertNotIn('private-secret',json.dumps(out))
+
+    def test_dedicated_scanner_reader_projects_both_reports_with_one_call(self):
+        # Execute the actual function without importing/starting scanner workers.
+        import ast
+        from pathlib import Path
+        from types import SimpleNamespace
+        source=Path(__file__).with_name('server.py').read_text(encoding='utf-8')
+        node=next(n for n in ast.parse(source).body
+                  if isinstance(n,ast.FunctionDef) and n.name=='read_research_diagnostics_for_mcp')
+        daily={'status':'observed','day':'2026-11-26'}
+        hourly={'status':'observed','items':[],'intradayDailyReport':daily}
+        reader=Mock(return_value=hourly)
+        env=dict(bob_diagnostics=diagnostics,read_private_report_for_mcp=reader,
+                 strategy_lab_background=SimpleNamespace(status=lambda:{}),
+                 gold_research=SimpleNamespace(snapshot=lambda:{}))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'server.py','exec'),env)
+        result=env['read_research_diagnostics_for_mcp']()
+        reader.assert_called_once_with('/research-status')
+        areas=diagnostics.focused_report(result,'research')['areas']
+        self.assertEqual(areas['intradayDailyReport'],daily)
+        self.assertNotIn('intradayDailyReport',areas['strategyReport'])
+        self.assertIn('intradayDailyReport',hourly)
+        reader.return_value={'status':'observed','items':[]}
+        areas=env['read_research_diagnostics_for_mcp']()['areas']
+        self.assertEqual(areas['intradayDailyReport']['status'],'unavailable')
+
     def test_existing_extended_reader_exposes_stored_report(self):
         portfolios=Mock(POLICIES=[]);conn=Mock()
         conn.execute.return_value.fetchone.return_value=(0, 0)  # eligible and registered subscribers

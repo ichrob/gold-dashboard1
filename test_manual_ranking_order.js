@@ -235,3 +235,55 @@ assert.equal(m.budgetQuantity(5000,1250,0),4);
 assert.equal(m.budgetQuantity(5000,1250,1),3);
 assert.equal(m.budgetQuantity(100,110,0),0);
 assert.equal(m.budgetQuantity(5000,0,10),0);
+
+ // Local research selection is independent from trade approval and retains source clocks.
+ {
+ const id='DE000FG4JXV7',other='DE000FG8NHQ3',listAt=iso(now-120000);
+ const g={state:'available',unit:'USD/oz',direction:'SHORT',entry:4200,stop:4230,target:4140,sourceAt:at};
+ const row={isin:id,planState:'model-only-reference',modelMode:'intrinsic-only',
+ modelCurrency:'EUR',modelEntry:20,modelStop:18,modelTarget:24,modelOriginalGoldAt:at,
+ modelFxAt:at,modelReferenceAt:at,goldReference:g};
+ const report={listUploadedAt:listAt,items:[{isin:id,direction:'SHORT',state:'analysis-evidence-complete'},
+ {isin:other,direction:'LONG',state:'partial'},{isin:'DE000FG8NHQ4',state:'terminated'},
+ {isin:'DE000FG8NHQ5',state:'excluded-factor'}]};
+ const data={resultFresh:true,result:{listUploadedAt:listAt,calculatedAt:now-10000,items:[row]}};
+ const snapshot=JSON.stringify([data,report]);
+ let view=m.researchProductWatch(data,report,id,now);
+ assert.equal(view.options.length,2);
+ assert.equal(view.selected.status,'modeled');
+ assert.equal(view.selected.entry,20);
+ assert.equal(view.selected.fxAt,at);
+ assert.equal(view.nextExpiryAt,now+30001); // original gold/FX clock, not server read time
+ assert.equal(m.researchProductWatch(data,report,id,now+30001).selected.status,'unavailable');
+ assert.equal(m.researchProductWatch(data,report,id,now+80001).nextExpiryAt,null);
+ assert.equal(m.researchProductWatch({resultFresh:false},report,id,now).selected.status,'unavailable');
+ assert.equal(view.selected.tradeApproved,false);
+ assert.equal(view.options[1].status,'unavailable');
+ assert.equal(m.researchProductWatch(data,report,'',now).selected,null);
+ assert.equal(m.researchProductWatch(data,report,'DE000FG8NHQ4',now).selectionMissing,true);
+ assert.equal(m.researchProductWatch(data,{...report,listUploadedAt:at},id,now).selected.status,'unavailable');
+ assert.equal(m.researchProductWatch(data,report,id,now+61000).selected.entry,null);
+ const change=fields=>({...data,result:{...data.result,items:[{...row,...fields}]}});
+ view=m.researchProductWatch(change({modelFxAt:iso(now-61000)}),report,id,now);
+ assert.equal(view.selected.status,'gold-only');
+ assert.equal(view.selected.stop,null);
+ assert.equal(view.selected.gold.stop,4230);
+ view=m.researchProductWatch(change({planState:'reference-calculated',modelMode:null}),report,id,now);
+ assert.equal(view.selected.status,'observed-reference');
+ assert.equal(view.selected.entry,null);
+ assert.equal(view.selected.stop,18);
+ assert.equal(m.researchProductWatch(change({modelEntry:25}),report,id,now).selected.status,'gold-only');
+ assert.equal(m.researchProductWatch(change({goldReference:{...g,direction:'LONG'},modelFxAt:null}),report,id,now).selected.status,'unavailable');
+ for(const [fields,status] of [
+ [{issuerVenue:'Swiss DOTS (CHF)'},'venue-excluded'],
+ [{dataQuoteSource:'Swissquote · Swiss DOTS'},'venue-excluded'],
+ [{source:'Swissquote · Swiss DOTS'},'venue-excluded'],
+ [{missing:['future','underlying']},'future-separate']]){
+  const tagged={...report,items:[{...report.items[0],...fields},...report.items.slice(1)]};
+  const excluded=m.researchProductWatch(data,tagged,id,now).selected;
+  assert.equal(excluded.status,status);
+  for(const key of ['entry','stop','target','currency','gold','referenceAt'])assert.equal(excluded[key],null);
+  assert.equal(excluded.tradeApproved,false);
+ }
+ assert.equal(JSON.stringify([data,report]),snapshot);
+ }

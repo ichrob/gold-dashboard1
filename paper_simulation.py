@@ -572,8 +572,11 @@ def paper_entry_reason_code(reason):
         return 'signal-age'
     if text.startswith('Goldkurs nicht aktuell'):
         return 'gold-stale'
-    if '5m-Daten veraltet' in text:
+    if '5m-Daten veraltet' in text or any(part.strip().lower().startswith('5m: veraltet')
+            for part in text.split(';')) or text.lower().startswith('marktanalyse wartet: 5m: veraltet'):
         return 'five-minute-bar-stale'
+    if any(part in text.lower() for part in ('technikhistorie: veraltet', '15m: veraltet')):
+        return 'candle-history-stale'
     # This exact generic text is emitted when market.direction is NEUTRAL.
     # Real invalid directional stop/target plans retain plan-or-timing.
     if text == 'ABWARTEN: kein bestätigter gültiger Goldplan':

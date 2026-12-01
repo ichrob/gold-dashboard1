@@ -75,9 +75,11 @@ internal object TermuxMaintenance {
     }
     private fun launch(c:Context,id:String,request:String,script:String) {
         pending=request;result=null
+        var phase="TERMUX_RUNNER_ASSET_UNAVAILABLE"
         try {
             val source=c.assets.open("bob_termux_runner.py").use { it.readBytes() }
             check(source.size in 1..16384)
+            phase="TERMUX_ANDROID_CALLBACK_FAILED"
             val callback=Intent(c,TermuxMaintenanceResultReceiver::class.java).setAction(RESULT_ACTION)
                 .putExtra("bobSession",id).putExtra("bobRequest",request)
             val flags=PendingIntent.FLAG_ONE_SHOT or (if(Build.VERSION.SDK_INT>=31) PendingIntent.FLAG_MUTABLE else 0)
@@ -88,10 +90,26 @@ internal object TermuxMaintenance {
                 .putExtra("com.termux.RUN_COMMAND_WORKDIR","/data/data/com.termux/files/home")
                 .putExtra("com.termux.RUN_COMMAND_BACKGROUND",true)
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT",pendingIntent)
-            check(c.startService(intent)!=null)
+            phase="TERMUX_ANDROID_SERVICE_START_FAILED"
+            // RunCommandService calls startForeground on Android 8+ itself.
+            // Use the matching Android API; never retry a rejected launch or
+            // override the OS's background/permission restrictions.
+            val started=if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.O)
+                c.startForegroundService(intent) else c.startService(intent)
+            if(started==null) {
+                finish(id,request,"launch-failed","TERMUX_ANDROID_SERVICE_NOT_FOUND",-999)
+                return
+            }
             message="Termux-Auftrag übergeben; Ergebnis steht aus."
             handler.postDelayed({if(session==id && pending==request)finish(id,request,"unconfirmed","",-999)},30000)
-        } catch (_:Exception) {finish(id,request,"launch-failed","",-999)}
+        } catch (_:SecurityException) {
+            finish(id,request,"launch-failed","TERMUX_ANDROID_PERMISSION_REQUIRED",-999)
+        } catch (_:IllegalStateException) {
+            finish(id,request,"launch-failed",if(phase=="TERMUX_ANDROID_SERVICE_START_FAILED")
+                "TERMUX_ANDROID_START_RESTRICTED" else phase,-999)
+        } catch (_:Exception) {
+            finish(id,request,"launch-failed",phase,-999)
+        }
     }
     fun receive(intent:Intent) {
         val id=intent.getStringExtra("bobSession").orEmpty()
@@ -99,8 +117,18 @@ internal object TermuxMaintenance {
         if(!active() || session!=id || pending!=request)return
         val bundle=intent.getBundleExtra("result")
         try {
-            check(bundle!=null && bundle.containsKey("err") && bundle.getInt("err")==Activity.RESULT_OK)
-            check(bundle.containsKey("exitCode") && bundle.getInt("exitCode")==0)
+            if(bundle==null || !bundle.containsKey("err")) {
+                finish(id,request,"unconfirmed","TERMUX_RESULT_INCOMPLETE",-999)
+                return
+            }
+            if(bundle.getInt("err")!=Activity.RESULT_OK) {
+                finish(id,request,"launch-failed","TERMUX_SERVICE_REPORTED_ERROR",-999)
+                return
+            }
+            if(!bundle.containsKey("exitCode") || bundle.getInt("exitCode")!=0) {
+                finish(id,request,"unconfirmed","TERMUX_RUNNER_EXIT_UNCONFIRMED",-999)
+                return
+            }
             val stdout=bundle.getString("stdout").orEmpty();check(stdout.toByteArray().size<=65536)
             val parsed=JSONObject(stdout)
             val status=parsed.getString("status");val output=parsed.getString("output");val exit=parsed.getInt("exitCode")
@@ -113,6 +141,23 @@ internal object TermuxMaintenance {
         if(session!=id || pending!=request)return
         result=JSONObject().put("requestId",request).put("status",status).put("output",output).put("exitCode",exit)
         pending="";pendingIntent?.cancel();pendingIntent=null
-        message="Letzter Termux-Auftrag: $status · Exitcode $exit."
+        val diagnostic=when(output) {
+            "TERMUX_ANDROID_START_RESTRICTED" -> "Android hat den Dienststart eingeschränkt. Bob Handy sichtbar öffnen."
+            "TERMUX_ANDROID_PERMISSION_REQUIRED" -> "Android-Berechtigung für Termux-Befehle prüfen."
+            "TERMUX_ANDROID_SERVICE_NOT_FOUND" -> "Termux-Befehlsdienst nicht erreichbar."
+            "TERMUX_RUNNER_ASSET_UNAVAILABLE" -> "Signierter Python-Runner fehlt oder ist ungültig."
+            "TERMUX_ANDROID_CALLBACK_FAILED" -> "Private Rückmeldung konnte nicht vorbereitet werden."
+            "TERMUX_ANDROID_SERVICE_START_FAILED" -> "Android-Dienst konnte nicht gestartet werden."
+            "TERMUX_SERVICE_REPORTED_ERROR" -> "Termux meldet einen internen Startfehler."
+            "TERMUX_RUNNER_WORKDIR_FAILED" -> "Termux-Arbeitsverzeichnis nicht verfügbar."
+            "TERMUX_RUNNER_SHELL_MISSING" -> "Bash fehlt in Termux."
+            "TERMUX_RUNNER_SHELL_DENIED" -> "Bash-Start verweigert."
+            "TERMUX_RUNNER_SHELL_START_FAILED" -> "Bash-Prozess konnte nicht gestartet werden."
+            "TERMUX_RUNNER_INTERNAL_FAILED" -> "Python-Runner meldet einen internen Fehler."
+            "TERMUX_RESULT_INCOMPLETE","TERMUX_RUNNER_EXIT_UNCONFIRMED" -> "Termux-Rückmeldung unvollständig."
+            else -> ""
+        }
+        message="Letzter Termux-Auftrag: $status · Exitcode $exit."+
+            if(status in setOf("launch-failed","unconfirmed") && diagnostic.isNotEmpty()) " $diagnostic" else ""
     }
 }

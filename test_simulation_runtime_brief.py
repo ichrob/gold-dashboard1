@@ -66,5 +66,27 @@ class SimulationRuntimeBriefTests(unittest.TestCase):
         self.assertNotIn('x'*100,json.dumps(bounded))
 
 
+    def test_attribution_does_not_displace_core_heartbeat(self):
+        sim=self.sample()
+        sim['reportAdmission'].update(activeReportClass='diagnostics',
+            activeReportAgeSeconds=31.123,lastCapacityAt=1795787746.456,
+            lastCapacityWaitingClass='intraday-research',
+            lastCapacityActiveClass='android-diagnostic-status',
+            lastCapacityActiveAgeSeconds=35.678)
+        source={'areas':{'simulationAndPush':sim,
+            'simulationRuntimeBrief':d.simulation_runtime_brief(sim),
+            'paperProfitEvidence':{'status':'observed'}}}
+        before=copy.deepcopy(source)
+        self.assertEqual(source['areas']['simulationRuntimeBrief']['reportAdmission']
+                         ['lastCapacityWaitingClass'],'intraday-research')
+        bounded=d.bounded_report(source,2200)
+        self.assertEqual(source,before)
+        heartbeat=bounded['areas']['simulationRuntimeBrief']
+        self.assertEqual(heartbeat['paper']['state'],'degraded')
+        self.assertEqual(heartbeat['reportAdmission']['capacityTimeouts'],2)
+        self.assertEqual(heartbeat['reportAttributionOmitted'],'response-size-limit')
+        self.assertLess(len(json.dumps(bounded).encode()),2200)
+
+
 if __name__ == '__main__':
     unittest.main()

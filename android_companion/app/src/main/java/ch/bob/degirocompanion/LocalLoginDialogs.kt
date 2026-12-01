@@ -29,7 +29,7 @@ internal class LocalLoginDialogs {
     private val blockers = listOf("Haben Sie Ihren Code vergessen?",
         "Forgot your passcode?", "Forgot your code?", "PassCode",
         LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER,
-        "Abbrechen", "Cancel", "Schließen", "Order bestätigen")
+        "Abbrechen", "Cancel", "Schließen", "Order bestätigen", "Fingerabdruck", "Biometric")
     var unrecognizedCheck: LoginDialogCheck? = null
         private set
     private val started = SystemClock.elapsedRealtime()
@@ -129,6 +129,7 @@ internal class LocalLoginDialogs {
             // WebViews sometimes expose market captions as contentDescription
             // rather than searchable node.text. Retain only exact fixed labels.
             listOf(n.text, n.contentDescription).forEach { label ->
+                if (label != null && LocalWorkflow.biometricWord.containsMatchIn(label)) collected += "Biometric"
                 LoginMarketPromptPolicy.exactFixedLabel(label, fixed)?.let(collected::add)
             }
             for (i in 0 until n.childCount) {
@@ -178,7 +179,7 @@ internal class LocalLoginDialogs {
         val scan = marketInputHints(root)
         observed += scan.markers
         if (scan.hintFound) observed += "Mit Namen, ISIN oder Symbol suchen"
-        val clearOfDialogs = blockers.none { it in observed }
+        val clearOfDialogs = !LoginDialogPolicy.modalEvidence(observed)
         val valid = foreground && bounded && clearOfDialogs && scan.complete && scan.blockedBy == null
         val state = marketsReadiness.observe(now, root.windowId, valid, observed)
         marketStatus = when {
