@@ -518,6 +518,35 @@ async function candleCheckpoint(key, request, db, env) {
       return new Response(null,{status:503,headers});
     return Response.json({head:h,rows},{headers});
   }
+  // Bounded independent readback of changed and retired clocks, in the same
+  // atomic D1 read batch as the head. The caller must already have verified
+  // the complete previous snapshot and derive the requested clocks itself.
+  // This is not a historical evidence or full-restore endpoint.
+  if (request.method === 'POST') {
+    const length = Number(request.headers.get('Content-Length'));
+    if (!Number.isSafeInteger(length) || length < 1 || length > 4096)
+      return new Response(null,{status:413,headers});
+    let input;
+    try {
+      input = await request.json();
+      if (!Number.isSafeInteger(input.revision) || input.revision < 1 ||
+          typeof input.digest !== 'string' || !/^[a-f0-9]{64}$/.test(input.digest) ||
+          !Array.isArray(input.clocks) || input.clocks.length < 1 || input.clocks.length > 64 ||
+          input.clocks.some((clock,i)=>!Number.isSafeInteger(clock) || clock<=0 ||
+            (i>0 && clock<=input.clocks[i-1]))) throw Error('invalid readback');
+    } catch { return new Response(null,{status:400,headers}); }
+    const [meta,data] = await db.batch([head, db.prepare(`SELECT c.open_time,r.payload
+      FROM json_each(?) requested
+      CROSS JOIN bob_candle_d1_current_v1 c
+      CROSS JOIN bob_candle_d1_revision_v1 r
+      WHERE c.source_key=? AND c.open_time=CAST(requested.value AS INTEGER)
+        AND r.source_key=c.source_key AND r.open_time=c.open_time AND r.digest=c.digest
+      ORDER BY c.open_time`).bind(JSON.stringify(input.clocks),key)]);
+    const h = meta.results[0];
+    if (!h || h.revision !== input.revision || h.digest !== input.digest)
+      return new Response(null,{status:409,headers});
+    return Response.json({head:h,rows:data.results},{headers});
+  }
   if (request.method !== 'PUT') return new Response(null,{status:405,headers});
   if (env.CANDLE_CHECKPOINT_WRITES !== '1') return new Response(null,{status:503,headers});
   const length = Number(request.headers.get('Content-Length'));
