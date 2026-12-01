@@ -40,9 +40,15 @@ def packet(family, comparison, bundle, market):
         raise ValueError("missing predecessor or declined tick")
     frames = (bundle.get("history") or {}).get("bars_by_tf") or {}
     bars = {}
-    for frame in ("1m", "15m"):
+    frames_needed = ("1m", "5m", "15m") if family == "independent-intraday" else ("1m",)
+    for frame in frames_needed:
         rows = frames.get(frame)
         if isinstance(rows, list):
+            if frame == "5m":
+                # Match original_five_minute_bars' eligible tail, including bad bars
+                # so the remote model can reject them for exactly the same reason.
+                rows = [row for row in rows if isinstance(row, dict)
+                        and type(row.get("openTime")) is int and row["openTime"] + 300000 <= now][-20:]
             bars[frame] = [subset(row, BAR_FIELDS) for row in rows]
     request = dict(protocol="bob-paper-tick-v1", state=old, expectedStateDigest=digest(old),
                    now=now, market=subset(market, MARKET_FIELDS),

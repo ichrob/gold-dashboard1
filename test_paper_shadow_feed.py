@@ -26,3 +26,17 @@ class PostCommitPacketTests(unittest.TestCase):
             self.assertEqual(at, when)
             self.assertEqual(expected, digest(state))
             self.assertEqual(evaluate(json.loads(raw))["nextStateDigest"], expected)
+
+    def test_independent_native_five_minute_fallback_reaches_worker(self):
+        import rapid_leverage_study as rapid
+        bundle, market = fixture()
+        bundle["history"]["bars_by_tf"]["1m"] = []
+        old = intraday.advance(intraday.seed(NOW-30000), bundle, market, NOW)
+        now = NOW + 30000
+        state = intraday.advance(old, bundle, market, now)
+        _, _, raw, expected = packet("independent-intraday", (old, state, now, None), bundle, market)
+        request = json.loads(raw)
+        local_bars, error = rapid.original_five_minute_bars(bundle, now)
+        self.assertIsNone(error)
+        self.assertEqual(rapid.original_five_minute_bars(request["bundle"], now), (local_bars, None))
+        self.assertEqual(evaluate(request)["nextStateDigest"], expected)
