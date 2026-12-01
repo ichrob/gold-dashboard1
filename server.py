@@ -1550,6 +1550,23 @@ def _mtf_score(bars, tf):
     direction = "LONG" if score >= 0.5 else "SHORT" if score <= -0.5 else "NEUTRAL"
     return {"dir":direction,"available":True,"reason":"ok","bars":len(closed),"rsi":round(rsi,2),"score":score,"ageMs":age,"fresh":True,"openTime":latest}
 
+def read_external_mtf(token):
+    from urllib.request import build_opener
+    request = Request('https://bob-source-state.robsimon.workers.dev/v1/candle-results/mtf',
+                      headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'Bob-MTF/1.0'})
+    with build_opener(bob_auth.NoRedirect()).open(request, timeout=5) as response:
+        raw = response.read(16385)
+    if len(raw) > 16384:
+        raise ValueError('External MTF result too large')
+    result = json.loads(raw)
+    verified = datetime.fromisoformat(result['verifiedAt'].replace('Z', '+00:00'))
+    if not 0 <= (datetime.now(timezone.utc)-verified).total_seconds() <= 30:
+        raise ValueError('Expired external MTF result')
+    if result.get('source') != 'biquote' or set(result['results']) != {'5m','15m','1h','4h'}:
+        raise ValueError('Incomplete external MTF result')
+    return result
+
+
 def build_mtf_verification(bundle):
     tfbars = bundle.get("history",{}).get("bars_by_tf",{}) if isinstance(bundle,dict) else {}
     results = {tf:_mtf_score(tfbars.get(tf,[]),tf) for tf in ("5m","15m","1h","4h")}
@@ -1970,7 +1987,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/mtf":
             try:
-                verification = build_mtf_verification(build_live_bundle())
+                token = os.environ.get('BOB_EXTERNAL_MTF_READ_TOKEN')
+                if token:
+                    verification = read_external_mtf(token)
+                else:
+                    verification = build_mtf_verification(build_live_bundle())
                 body = json.dumps(verification, ensure_ascii=False, separators=(",",":")).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")

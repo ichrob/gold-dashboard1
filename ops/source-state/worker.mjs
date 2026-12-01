@@ -30,10 +30,15 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path === '/v1/candle-results/mtf' && request.method === 'GET' && env.CANDLE_RESULTS_READ_TOKEN &&
+        request.headers.get('Authorization') === 'Bearer ' + env.CANDLE_RESULTS_READ_TOKEN)
+      return candleResults(env.DB.withSession('first-primary'), Date.now());
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
     const db = env.DB.withSession('first-primary');
+    if (path === '/v1/candle-results/mtf' && request.method === 'GET')
+      return candleResults(db, Date.now());
     if (path.startsWith('/v1/candles/')) {
       return candleCheckpoint(path.slice('/v1/candles/'.length), request, db, env);
     }
@@ -744,4 +749,66 @@ async function collectFrame(env,frame,memoized) {
       WHERE excluded.revision>=bob_candle_window_memo_v1.revision`).bind(key,revision,JSON.stringify(target.rows)).run();
   }
   console.log('BOB_EXTERNAL_CANDLE',key,revision,target.changed.length);
+}
+
+
+// Same closed-window inputs and directional rules as server._mtf_score.
+// The consumer checks age at read time, including when an upstream job stops.
+export function externalMtf(rows, frame, now) {
+  const step=candleClock[frame]*60000;
+  const closed=rows.slice(-220).map(raw=>JSON.parse(raw));
+  const n=closed.length, count={bars:n};
+  const neutral={dir:'NEUTRAL',available:false};
+  if (n>=3 && (closed[n-1].openTime-closed[n-2].openTime!==step ||
+                closed[n-2].openTime-closed[n-3].openTime!==step))
+    return {...neutral,fresh:false,reason:'Ungültige oder lückenhafte Kerzen',...count};
+  if (n<100) return {...neutral,reason:'zu wenig Historie',...count};
+  const latest=closed[n-1].openTime;
+  const age=now-latest;
+  if (age<0 || age>step*2)
+    return {...neutral,fresh:false,openTime:latest,reason:age<0?'Kurszeit zukünftig':'Historie zu alt',...count,ageMs:age};
+  const values=closed.map(b=>b.close);
+  const ema=(prev,value,period)=>value*(2/(period+1))+prev*(1-2/(period+1));
+  let fast=values[0],slow=fast,ema20=fast,ema50=fast,signal=0,macd=0,gains=0,losses=0;
+  for(let i=1;i<n;i++) {
+    const v=values[i],d=v-values[i-1];
+    ema20=ema(ema20,v,20); ema50=ema(ema50,v,50);
+    fast=v*2/13+fast*(1-2/13); slow=v*2/27+slow*(1-2/27);
+    macd=fast-slow; signal=ema(signal,macd,9);
+    if(i<=14) {
+      gains+=Math.max(d,0); losses+=Math.max(-d,0);
+      if(i===14) { gains/=14; losses/=14; }
+    } else {
+      gains=(gains*13+Math.max(d,0))/14; losses=(losses*13+Math.max(-d,0))/14;
+    }
+  }
+  const rsi=gains===0&&losses===0?50:losses===0?100:100-100/(1+gains/losses);
+  const trend=Math.sign(ema20-ema50),momentum=Math.sign(macd-signal);
+  const score=trend && momentum===trend ? trend*(Math.sign(values[n-1]-ema20)===trend && Math.sign(rsi-50)===trend?1:0.5):0;
+  return {dir:score>=0.5?'LONG':score<=-0.5?'SHORT':'NEUTRAL',available:true,reason:'ok',bars:n,
+    rsi:Number(rsi.toFixed(2)),score,ageMs:age,fresh:true,openTime:latest};
+}
+
+async function candleResults(db, now) {
+  const {results}=await db.prepare(`SELECT m.source_key,m.revision,m.payload,h.digest FROM bob_candle_window_memo_v1 m
+    JOIN bob_candle_d1_head_v1 h ON m.source_key=h.source_key AND m.revision=h.revision
+    WHERE m.source_key IN ('biquote/5m','biquote/15m','biquote/1h','biquote/4h')`).all();
+  const scores={},revisions={};
+  for(const row of results) {
+    const frame=row.source_key.split('/')[1];
+    const series=JSON.parse(row.payload);
+    if(await candleHash('['+series.join(',')+']')!==row.digest)
+      return new Response(null,{status:503,headers});
+    scores[frame]=externalMtf(series,frame,now);
+    revisions[frame]=row.revision;
+  }
+  if(Object.keys(scores).length!==4) return Response.json({status:'incomplete',revisions},{status:503,headers});
+  const valid=['5m','15m'].every(tf=>scores[tf].available && scores[tf].fresh);
+  const setup=scores['15m'].dir, timing=scores['5m'].dir;
+  const overall=valid && setup===timing ? setup:'NEUTRAL';
+  const reason=!valid?'Intraday-MTF unvollständig oder veraltet':setup==='NEUTRAL'?'15m-Setup neutral':
+    setup!==timing?'5m bestätigt das 15m-Setup nicht':'Intraday: 15m Setup · 5m Einstieg · 1h/4h Kontext';
+  return Response.json({overall,valid,results:scores,revisions,source:'biquote',verifiedAt:new Date(now).toISOString(),
+    hierarchy:{regime:scores['4h'].dir,trend:scores['1h'].dir,setup,timing,bias:overall==='LONG'?1:overall==='SHORT'?-1:0,reason}},
+    {headers});
 }
