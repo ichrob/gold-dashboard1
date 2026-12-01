@@ -455,11 +455,80 @@ function historySubset(name, p, f) {
   return result;
 }
 
+// Input rows are the fixed daily projections from storage_decision_learning.project.
+export function weeklyDecisionSummary(rows, end) {
+  const day = 86400;
+  const date = slot => new Date((slot - 2*day)*1000).toISOString().slice(0,10);
+  const counts = ['favorable','unfavorable','flat','neutral','missing'];
+  const pairs = ['paired','activeBetter','shadowBetter','equal','neutralShadowFavorable','neutralShadowUnfavorable'];
+  const horizons = ['15','60','240'];
+  const sides = ['active','shadow'];
+  if (!Number.isSafeInteger(end) || end%day || end < 14*day || !Array.isArray(rows) || rows.length>14)
+    throw Error('Invalid weekly window');
+  const saved = new Map();
+  for (const [slot,value] of rows) {
+    if (!Number.isSafeInteger(slot) || slot%day || slot<end-14*day || slot>=end || saved.has(slot))
+      throw Error('Invalid decision day');
+    saved.set(slot,value);
+  }
+  const zeros = keys => Object.fromEntries(keys.map(k=>[k,0]));
+  function window(first) {
+    const w={scheduledWeekdays:0,observedWeekdays:0,observedHours:0,otherRuleHours:0,
+      startDay:date(first),endDayExclusive:date(first+7*day),horizons:{}};
+    for(const h of horizons) w.horizons[h]={active:zeros(counts),shadow:zeros(counts),...zeros(pairs)};
+    for(let slot=first;slot<first+7*day;slot+=day) {
+      const weekday=new Date((slot-2*day)*1000).getUTCDay();
+      if(weekday===0 || weekday===6) continue;
+      w.scheduledWeekdays++;
+      const v=saved.get(slot);
+      if(v?.status!=='observed' || v.day!==date(slot) || v.ruleVersion!=='intraday-trend-follow-v7') continue;
+      if(!Number.isInteger(v.observedHours) || v.observedHours<1 || v.observedHours>14 ||
+          !Number.isInteger(v.otherRuleHours) || v.otherRuleHours<0 || v.otherRuleHours>v.observedHours)
+        throw Error('Invalid hours');
+      w.observedWeekdays++;
+      w.observedHours+=v.observedHours;
+      w.otherRuleHours+=v.otherRuleHours;
+      for(const h of horizons) {
+        const g=v.horizons[h], out=w.horizons[h];
+        const add=(dest,src,key)=>{
+          if(!Number.isInteger(src[key]) || src[key]<0 || src[key]>v.observedHours-v.otherRuleHours)
+            throw Error('Invalid count');
+          dest[key]+=src[key];
+        };
+        for(const side of sides) for(const k of counts) add(out[side],g[side],k);
+        for(const k of pairs) add(out,g,k);
+      }
+    }
+    w.missingWeekdays=w.scheduledWeekdays-w.observedWeekdays;
+    w.expectedHours=w.scheduledWeekdays*14;
+    w.missingHours=w.expectedHours-w.observedHours;
+    for(const h of horizons) for(const side of sides) {
+      const c=w.horizons[h][side], n=c.favorable+c.unfavorable+c.flat;
+      // Match Python round(rate, 2) for exact half cents such as 3.125.
+      const numerator=10000*c.favorable, whole=n ? Math.floor(numerator/n) : 0;
+      const remainder=n ? numerator%n : 0;
+      const up=2*remainder>n || (2*remainder===n && whole%2===1);
+      w.horizons[h][side+'HitRatePct']=n ? (whole+Number(up))/100 : null;
+    }
+    return w;
+  }
+  const previous=window(end-14*day),recent=window(end-7*day);
+  return {status:previous.observedWeekdays||recent.observedWeekdays?'observed':'not-observed',
+    scope:'two-seven-day-windows-saved-hourly-decision-samples',ruleVersion:'intraday-trend-follow-v7',
+    endSlotExclusive:end,previous,recent,independentReplayVerified:false,improvementVerified:false,
+    netProfitVerified:false,deletionAuthorized:false};
+}
+
 async function statusViews(request, db, env) {
   if (request.method !== 'POST') return reply(405);
   const size = Number(request.headers.get('Content-Length'));
   if (!(size>0 && size<=1950000)) return reply(413);
   const value = await request.json();
+  if (value.op === 'weekly-compute') {
+    if (!env.TURSO_DATABASE_URL || size > 120000) return reply(400);
+    try { return Response.json(weeklyDecisionSummary(value.rows,value.end),{headers}); }
+    catch { return reply(400); }
+  }
   if (value.op === 'save') {
     const {name,key,at,report} = value;
     if (!statusNames.has(name) || !validKey(key) || !Number.isFinite(at) ||
