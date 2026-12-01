@@ -90,6 +90,36 @@ class ShadowStaging(unittest.TestCase):
                     stage.stage(raw, forbidden)
         self.assertEqual(self.query(stage.READ, [stage.SLOT]), [])
 
+    def test_cross_runtime_numbers_preserve_precision_before_write(self):
+        def forbidden(*args):
+            self.fail("lossy checkpoint reached storage")
+        good = state()
+        for bad in ("9007199254740993", "1e309", "1e-400",
+                    "123.123456789012345678901234"):
+            raw = json.dumps(dict(good, profiles={"p": {"netEur": "NUMBER"}}))
+            raw = raw.replace('"NUMBER"', bad)
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    stage.stage(raw, forbidden)
+        good["profiles"] = {"p": {"netEur": -36.34,
+                                  "lastObservedAt": 1796038209594.7107,
+                                  "blocked": False, "closed": 12}}
+        proof = stage.stage(json.dumps(good), self.query)
+        self.assertTrue(proof["fullStateVerified"])
+
+    def test_readback_must_distinguish_boolean_from_numeric_zero(self):
+        good = dict(state(), profiles={"p": {"blocked": False, "closed": 1}})
+        def corrupted_readback(sql, params):
+            rows = self.query(sql, params)
+            if sql == stage.READ:
+                body = json.loads(rows[0]["payload"])
+                body["profiles"]["p"]["blocked"] = 0
+                rows[0]["payload"] = json.dumps(body)
+            return rows
+        with self.assertRaisesRegex(ValueError, "full checkpoint comparison failed"):
+            stage.stage(json.dumps(good), corrupted_readback)
+        self.assertTrue(stage.stage(json.dumps(good), self.query)["fullStateVerified"])
+
 
 if __name__ == "__main__":
     unittest.main()
