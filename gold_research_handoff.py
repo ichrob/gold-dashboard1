@@ -32,6 +32,21 @@ def authorized(headers, body):
     return True
 
 
+def archive_page(conn, at, cursor):
+    boundary = int(at.timestamp()*1000)-60000
+    params = [daily.archive.SOURCE, boundary, at]
+    clause = ""
+    if cursor is not None:
+        if (not isinstance(cursor,list) or len(cursor)!=2 or type(cursor[0]) is not int
+                or not 0 < cursor[0] <= boundary or not isinstance(cursor[1],str) or len(cursor[1])>256):
+            raise ValueError("Invalid archive cursor")
+        clause = " AND (open_time,fingerprint)<(%s,%s)"
+        params.extend(cursor)
+    rows = conn.execute("SELECT open_time,fingerprint,payload FROM bob_candle_evidence WHERE source_key=%s AND open_time<=%s AND recorded_at<=%s"
+                        + clause + " ORDER BY open_time DESC,fingerprint DESC LIMIT %s", (*params,PAGE)).fetchall()
+    return rows
+
+
 def handle(db, payload, now):
     from closed_market_policy import closed_seconds
     action = payload.get("action")
@@ -58,19 +73,7 @@ def handle(db, payload, now):
                                 (local.date(), daily.center.VERSION)).fetchone()
             return {"status":"ready", "previous":{"forwardReview":prev[0]} if prev else None}
         if action == "page":
-            cursor = payload.get("before")
-            boundary = cutoff*1000-60000
-            params = [daily.archive.SOURCE, boundary, at]
-            clause = ""
-            if cursor is not None:
-                if (not isinstance(cursor,list) or len(cursor)!=2 or type(cursor[0]) is not int
-                        or not 0 < cursor[0] <= boundary or not isinstance(cursor[1],str) or len(cursor[1])>256):
-                    raise ValueError("Invalid archive cursor")
-                clause = " AND (open_time,fingerprint)<(%s,%s)"
-                params.extend(cursor)
-            rows = conn.execute("SELECT open_time,fingerprint,payload FROM bob_candle_evidence WHERE source_key=%s AND open_time<=%s AND recorded_at<=%s"
-                                + clause + " ORDER BY open_time DESC,fingerprint DESC LIMIT %s", (*params,PAGE)).fetchall()
-            return {"rows":rows}
+            return {"rows":archive_page(conn, at, payload.get("before"))}
         if action == "store":
             result = payload["report"]
             daily.validate_report(result)
