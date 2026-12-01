@@ -79,14 +79,17 @@ test('V2 corrections bind to the base, preserve original clocks and reject confl
   const base=saveManifest({version:1,key,pages:[page(row)]});
   const delta=(entry,parent=base)=>saveManifest({version:2,key,pages:[page(entry)],
     delta:{base:parent,startOpenTime:clock,endOpenTimeExclusive:clock+60000}});
-  async function read(ids,cutoff=correction.recorded_at) {
+  async function read(ids,cutoff=correction.recorded_at,catalog=[]) {
     const url=new URL('https://worker.test/v1/candle-history/biquote/1m');
     for(const [k,v] of Object.entries({manifest:base,openTime:clock,asOf:cutoff}))url.searchParams.set(k,v);
     for(const id of ids)url.searchParams.append('delta',id);
     return worker.fetch(new Request(url,{headers:{Authorization:'Bearer test'}}),
-      {WRITE_TOKEN:'test',CANDLE_ARCHIVE:{get:path=>objects.get(path)}});
+      {WRITE_TOKEN:'test',CANDLE_HISTORY_DELTAS:JSON.stringify(catalog),CANDLE_ARCHIVE:{get:path=>objects.get(path)}});
   }
   const id=delta(correction), ids=[id,id,delta(row)];
+  const catalog=[{base,id,start:clock,end:clock+60000}];
+  assert.deepEqual((await (await read([],correction.recorded_at,catalog)).json()).revisions,[row,correction]);
+  assert.equal((await read([],correction.recorded_at,[{...catalog[0],end:clock+120000}])).status,503);
   assert.deepEqual((await (await read(ids)).json()).revisions,[row,correction]);
   assert.deepEqual((await (await read(ids,row.recorded_at)).json()).revisions,[row]);
   assert.equal((await read([delta(row,'0'.repeat(64))])).status,400);
