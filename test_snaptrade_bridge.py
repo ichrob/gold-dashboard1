@@ -122,6 +122,19 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(observed()['observedPositionValue'])
         self.assertEqual(observed()['valuationComparison']['state'],'NO_CURRENT_MATCH')
 
+    def test_held_gold_turbo_uses_existing_bounded_intraday_cadence(self):
+        position = dict(isin='DE000FG309G0',name='Synthetic Gold Turbo',units='1')
+        snap = {'accounts':[{'positions':[position]}]}
+        at = datetime(2026,11,27,10,tzinfo=timezone.utc)
+        self.assertEqual(b.holding_monitor_interval(snap,at),b.INTERVAL)
+        self.assertEqual(b.holding_monitor_interval(snap,at.replace(hour=22)),b.BACKGROUND_INTERVAL)
+        self.assertEqual(b.holding_monitor_interval(snap,at.replace(day=28)),b.BACKGROUND_INTERVAL)
+        holiday = at.replace(month=12, day=25)
+        self.assertEqual(b.holding_monitor_interval(snap,holiday),b.BACKGROUND_INTERVAL)
+        for change in (dict(units='0'),dict(isin=None),dict(name='Synthetic Gold Faktor')):
+            test = {'accounts':[{'positions':[dict(position,**change)]}]}
+            self.assertEqual(b.holding_monitor_interval(test,at),b.BACKGROUND_INTERVAL)
+
     def test_disabled_connections_never_read_cached_holdings_as_live(self):
         data = fixtures(); data['/authorizations'][0]['disabled'] = True
         calls = []

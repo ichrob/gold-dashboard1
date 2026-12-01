@@ -155,8 +155,19 @@ class HeartbeatPersistence(unittest.TestCase):
                 saved, seen = conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone()
                 self.assertEqual(seen,NOW+51)
                 self.assertEqual(saved["jobs"][0]["status"],"completed")
-                value["result"] = None
-                clock.return_value = NOW+52
+                # Android repeats the exact receipt until a new job starts.
+                # No UPDATE for the already durable result within 10 seconds.
+                for elapsed in (3, 6, 9):
+                    clock.return_value = NOW+51+elapsed
+                    self.assertIsNone(t.handle(conn,payload)["command"])
+                    self.assertEqual(conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone(), (saved,NOW+51))
+                clock.return_value = NOW+61
+                t.handle(conn,payload)
+                self.assertEqual(conn.execute("SELECT state,seen_at FROM bob_termux_maintenance").fetchone(), (saved,NOW+61))
+                status=t.handle(conn,dict(action="termux-mcp",name=t.TOOLS[0],arguments={}))
+                self.assertTrue(status["scalarHeartbeatEnabled"])
+                # STOP must bypass coalescing even when the old result repeats.
+                clock.return_value = NOW+62
                 value["active"]=False
                 t.handle(conn,payload)
                 self.assertFalse(conn.execute("SELECT state FROM bob_termux_maintenance").fetchone()[0]["active"])

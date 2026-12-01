@@ -981,6 +981,23 @@ def _quote_loop():
         time.sleep(max(1, 30 - (time.monotonic() - began)))
 
 
+def holding_monitor_interval(snapshot, now=None):
+    """Bounded read cadence for observed gold turbo holdings; no trade approval."""
+    from background_push import trade_monitor_open
+    now = now or datetime.now(timezone.utc)
+    if not trade_monitor_open(int(now.timestamp() * 1000)):
+        return BACKGROUND_INTERVAL
+    for account in (snapshot or {}).get('accounts', []):
+        for position in account.get('positions', []):
+            name = (position.get('name') or '').upper()
+            units = number(position.get('units'))
+            if (position.get('isin') and units is not None and Decimal(units) != 0
+                    and 'GOLD' in name and ('TURBO' in name or 'KNOCK' in name)):
+                # Name selects a polling cadence only, never product identity.
+                return INTERVAL
+    return BACKGROUND_INTERVAL
+
+
 def mark_interactive():
     """Read-only provider refresh; no faster than every 10 minutes in active UI."""
     global _NEXT, _INTERACTIVE_UNTIL
@@ -1001,12 +1018,16 @@ def refresh():
         with _LOCK:
             if not _CONFIG:
                 return status()
-            if time.monotonic() < _NEXT:
+            now = time.monotonic()
+            cadence = holding_monitor_interval(_STATE.get('snapshot'))
+            # Re-arm at market opening, but never shorten an error cooldown.
+            if _STATE.get('code') == 'READ_OK' and cadence == INTERVAL:
+                _NEXT = min(_NEXT, max(now, _LAST_ATTEMPT + INTERVAL))
+            if now < _NEXT:
                 return status()
             config, generation = dict(_CONFIG), _GENERATION
-            now = time.monotonic()
             _LAST_ATTEMPT = now
-            _NEXT = now + (INTERVAL if now < _INTERACTIVE_UNTIL else BACKGROUND_INTERVAL)
+            _NEXT = now + (INTERVAL if now < _INTERACTIVE_UNTIL else cadence)
             _STATE['code'] = 'CHECKING'
         try:
             snapshot = read_snapshot(config)
@@ -1033,6 +1054,8 @@ def refresh():
                         history = snapshot['accounts'][0].get('journal', {}).get('activities', {})
                         if history.get('code') == 'READ_OK' and history.get('activityCoverageReason') == 'PAGE_LIMIT' and type(history.get('nextOffset')) is int and history['nextOffset'] < HISTORY_MAX_ROWS:
                             _NEXT = min(_NEXT, time.monotonic() + INTERVAL)
+                    if holding_monitor_interval(snapshot) == INTERVAL:
+                        _NEXT = min(_NEXT, _LAST_ATTEMPT + INTERVAL)
                     _STATE.update(code='READ_OK', snapshot=snapshot, checkedAt=utcnow())
                     _SYMBOL_ACCOUNT_ID = symbol_account
         except ReadError as exc:
@@ -1055,7 +1078,7 @@ def status():
     with _LOCK:
         result = copy.deepcopy(_STATE)
         result.update(configured=bool(_CONFIG), running=bool(_THREAD and _THREAD.is_alive()),
-                      intervalSeconds=INTERVAL if time.monotonic() < _INTERACTIVE_UNTIL else BACKGROUND_INTERVAL,
+                      intervalSeconds=INTERVAL if time.monotonic() < _INTERACTIVE_UNTIL else holding_monitor_interval(result.get('snapshot')),
                       nextCheckSeconds=max(0, math.ceil(_NEXT - time.monotonic())),
                       interactive=time.monotonic() < _INTERACTIVE_UNTIL,
                       readOnly=True, realOrders=False, liveQuotes=False,
@@ -1253,7 +1276,7 @@ def _loop():
             try:
                 load_config()
             except ReadError:
-                _WAKE.wait(min(weekend, 60))
+                _WAKE.wait(min(weekend or 60, 60))
                 continue
         _WAKE.wait(weekend or 60)
 

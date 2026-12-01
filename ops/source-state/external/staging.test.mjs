@@ -71,3 +71,41 @@ for (const mode of ['legacy', 'compact']) {
     } finally { client.close(); }
   });
 }
+
+test('health evidence is stage-bound and survives compact/legacy retries without duplication', async () => {
+  const client = createClient({url:'file::memory:'});
+  try {
+    await client.executeMultiple(await readFile(new URL('../operations-schema.sql',import.meta.url),'utf8'));
+    const db = session(client);
+    const env = {DB:{withSession:()=>db},WRITE_TOKEN:'test'};
+    const at = Date.now()/1000;
+    const evidence = {evidenceVersion:2,goodCodes:['job'],badCodes:[]};
+    const event = (id, stage) => ({id:id.repeat(32),traceId:'e'.repeat(32),stage,at,payload:evidence});
+    async function call(data) {
+      const body = JSON.stringify(data);
+      const res = await worker.fetch(new Request('https://example.invalid/v1/operations',{
+        method:'POST',body,headers:{Authorization:'Bearer test','Content-Length':String(Buffer.byteLength(body))}
+      }),env,{});
+      assert.equal(res.status,200);
+      return res.json();
+    }
+    const report = after => call({op:'report',repairs:[{code:'job',after}]});
+    for (const [mode,id] of [['legacy','a'],['compact','b']]) {
+      env.HEALTH_CODE_STORAGE=mode;
+      await call({op:'put',event:event(id,'transport')});
+      await call({op:'put',event:event(id,'health')});
+      assert.deepEqual((await report(at-1)).totals,[{good:0,bad:0,first:null,last:null}]);
+      assert.equal((await db.prepare('SELECT stage FROM bob_operations_v1 WHERE id=?').bind(id.repeat(32)).first()).stage,'transport');
+    }
+    for (const [id,initial,retry] of [['c','legacy','compact'],['d','compact','legacy']]) {
+      env.HEALTH_CODE_STORAGE=initial;
+      await call({op:'put',event:event(id,'health')});
+      env.HEALTH_CODE_STORAGE=retry;
+      await call({op:'put',event:{...event(id,'health'),payload:{evidenceVersion:2,goodCodes:[],badCodes:['job']}}});
+    }
+    assert.deepEqual((await report(at-1)).totals,[{good:2,bad:0,first:at,last:at}]);
+    assert.deepEqual((await report(at)).totals,[{good:0,bad:0,first:null,last:null}]);
+  } finally {
+    client.close();
+  }
+});

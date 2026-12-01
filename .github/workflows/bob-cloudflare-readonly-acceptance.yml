@@ -1,0 +1,197 @@
+name: Bob Cloudflare read-only connection acceptance
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+    paths:
+      - '.github/workflows/bob-cloudflare-readonly-acceptance.yml'
+permissions: {}
+jobs:
+  read-only-acceptance:
+    if: github.event.pull_request.number == 2224 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'bob/r2-budget-routing-preflight-20261128'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify billing and aggregate analytics access without exposing data
+        env:
+          CF_READ_TOKEN: ${{ secrets.CLOUDFLARE_BILLING_TOKEN }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, json, urllib.request, urllib.error, urllib.parse
+          from datetime import datetime, timezone, timedelta
+          token = os.environ.get("CF_READ_TOKEN", "")
+          if not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", token):
+              print("secret: absent-or-invalid-format")
+              sys.exit(1)
+          account = "66083f31bf7104b0a09cd6b96e4846fa"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          def request(path, body=None):
+              req = urllib.request.Request("https://api.cloudflare.com/client/v4" + path,
+                  data=None if body is None else json.dumps(body).encode("utf-8"),
+                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                  method="GET" if body is None else "POST")
+              try:
+                  with opener.open(req, timeout=15) as response:
+                      raw = response.read(512 * 1024 + 1)
+                  if len(raw) > 512 * 1024:
+                      return "response-too-large", None
+                  obj = json.loads(raw)
+                  if not isinstance(obj, dict):
+                      return "invalid-response", None
+                  return "http-200", obj
+              except urllib.error.HTTPError as exc:
+                  return "http-" + str(exc.code), None
+              except Exception:
+                  return "request-unconfirmed", None
+          def rest(label, suffix):
+              status, obj = request("/accounts/" + account + suffix)
+              ok = status == "http-200" and obj.get("success") is True and isinstance(obj.get("result"), list)
+              print(label + ": " + ("access-confirmed" if ok else status + "-unverified"))
+              return ok
+          now = datetime.now(timezone.utc)
+          usage_parameters = urllib.parse.urlencode({
+              "metrics": "workersRequests",
+              "since": (now - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "until": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "time_delta": "hour", "limit": 24,
+          })
+          status, usage = request("/accounts/" + account + "/billing/usage?" + usage_parameters)
+          billing = False
+          if status == "http-200" and isinstance(usage, dict):
+              result = usage.get("result")
+              # Report structural facts only; never print response bodies, keys
+              # controlled by the server, private account usage or error text.
+              print("billing-usage-envelope: success=" + str(usage.get("success") is True).lower()
+                    + "; errors-present=" + str(bool(usage.get("errors"))).lower()
+                    + "; result-type=" + type(result).__name__
+                    + "; has-data-field=" + str("data" in usage).lower()
+                    + "; has-metrics-field=" + str("metrics" in usage).lower())
+              if isinstance(result, dict):
+                  print("billing-usage-result-shape: data-list=" + str(isinstance(result.get("data"), list)).lower()
+                        + "; metrics-list=" + str(isinstance(result.get("metrics"), list)).lower()
+                        + "; workersRequests-list=" + str(isinstance(result.get("workersRequests"), list)).lower())
+              if isinstance(result, list):
+                  print("billing-usage-rows: nonempty=" + str(bool(result)).lower()
+                        + "; expected-fields=" + str(all(isinstance(x,dict) and
+                            "ts" in x and "workersRequests" in x for x in result)).lower())
+              # Authorization success and usable time series are deliberately
+              # separate. An undocumented object is never a zero-usage sample.
+              billing = usage.get("success") is True and not usage.get("errors") and isinstance(result,(list,dict))
+              series_ok = (isinstance(result,list) and bool(result) and
+                           all(isinstance(x,dict) and type(x.get("ts")) is int and
+                               type(x.get("workersRequests")) is int and
+                               x["workersRequests"] >= 0 for x in result))
+              print("billing-usage-series: " + ("documented-series-present" if series_ok else "not-usable-for-quota"))
+          print("billing-usage: " + ("access-confirmed" if billing else status + "-unverified"))
+          history_status, history = request("/accounts/" + account + "/billing/history?per_page=1")
+          history_ok = history_status == "http-200" and isinstance(history,dict) and history.get("success") is True and not history.get("errors")
+          print("billing-history: " + ("access-confirmed" if history_ok else history_status + "-unverified"))
+          sub_status, sub = request("/accounts/" + account + "/subscriptions")
+          subscriptions = (sub_status=="http-200" and isinstance(sub,dict)
+                           and sub.get("success") is True and not sub.get("errors")
+                           and isinstance(sub.get("result"),list))
+          print("billing-subscriptions: " + ("access-confirmed" if subscriptions else "unverified"))
+          if subscriptions:
+              plans=sub["result"]
+              info=sub.get("result_info")
+              complete=(isinstance(info,dict) and
+                        type(info.get("total_count")) is int and
+                        info["total_count"]==len(plans) and info.get("page")==1)
+              print("subscription-inventory: " + ("single-complete-page" if complete else "coverage-unverified"))
+              valid=all(isinstance(row,dict) and type(row.get("price")) in (int,float)
+                        and row["price"]>=0 for row in plans)
+              print("subscription-base-price: " + ("positive-price-present" if valid and any(row["price"]>0 for row in plans)
+                  else "all-listed-base-prices-zero" if valid and plans else "unverified"))
+              worker_free=False
+              worker_other=False
+              worker_unknown=False
+              # Only fixed recognized labels, never output account-specific plan names or values.
+              for row in plans:
+                  if not isinstance(row,dict):
+                      continue
+                  plan=row.get("rate_plan")
+                  if not isinstance(plan,dict):
+                      worker_unknown=True
+                      continue
+                  labels=[str(plan.get(k,"")).strip().lower().replace("-"," ").replace("_"," ")
+                          for k in ("id","public_name")]
+                  if not any("worker" in value for value in labels):
+                      continue
+                  if any(value in ("workers free","cloudflare workers free","workers free plan") for value in labels):
+                      if type(row.get("price")) in (int,float) and row["price"]==0:
+                          worker_free=True
+                      else:
+                          worker_unknown=True
+                  else:
+                      worker_other=True
+              print("workers-plan: " + ("explicit-free-listed" if complete and worker_free and not worker_other and not worker_unknown
+                   else "conflicting-or-nonfree-worker-plan-listed" if worker_other
+                   else "unverified"))
+              print("subscription-period: " + ("all-listed-periods-present" if plans and all(
+                  isinstance(row,dict) and isinstance(row.get("current_period_start"),str)
+                  and isinstance(row.get("current_period_end"),str) for row in plans) else "unverified"))
+              print("Base price is not metered usage or an invoice total; no spend cap inferred.")
+          now = datetime.now(timezone.utc)
+          date = now.strftime("%Y-%m-%d")
+          month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+          end = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+          start = month.strftime("%Y-%m-%dT%H:%M:%SZ")
+          def analytics(label, dataset, selection, start_value, end_value, filter_prefix, time_type):
+              query = (
+                  "query Pilot($accountTag: string!, $start: " + time_type + ", $end: " + time_type + ") { "
+                  "viewer { accounts(filter: {accountTag: $accountTag}) { "
+                  + dataset + "(limit: 10000, filter: {" + filter_prefix + "_geq: $start, "
+                  + filter_prefix + "_leq: $end}) { " + selection + " } } } }"
+              )
+              status, obj = request("/graphql", {"query": query, "variables": {
+                  "accountTag": account, "start": start_value, "end": end_value}})
+              if status != "http-200" or not isinstance(obj, dict) or obj.get("errors"):
+                  print(label + ": " + status + "-unverified")
+                  return False
+              try:
+                  accounts = obj["data"]["viewer"]["accounts"]
+                  rows = accounts[0][dataset] if len(accounts) == 1 else None
+                  ok = isinstance(rows, list) and len(rows) < 10000
+              except (KeyError, IndexError, TypeError):
+                  ok = False
+              print(label + ": " + ("access-confirmed" if ok else "response-unverified"))
+              if ok:
+                  # Estimate diagnostics only, not a billing upper bound.
+                  fields = {"d1-analytics": {"rowsRead": 4500000, "rowsWritten": 90000,
+                              "readQueries": 1000, "writeQueries": 1000},
+                            "queue-analytics": {"billableOperations": 9000},
+                            "r2-analytics": {"requests": 900000}}[label]
+                  if not rows:
+                      print(label + "-usage: empty-unverified")
+                  elif all(isinstance(row,dict) and isinstance(row.get("sum"),dict) and
+                           all(type(row["sum"].get(k)) is int and row["sum"][k]>=0
+                               for k in fields) for row in rows):
+                      # Report only comparisons, not raw account usage.
+                      # R2 total requests compared to smaller Class A cap
+                      # is a coarse conservative estimate, not class coverage.
+                      below=all(sum(row["sum"][k] for row in rows)<cap for k,cap in fields.items())
+                      print(label + "-usage: " + ("estimate-below-pilot-thresholds" if below else "estimate-at-or-above-pilot-threshold"))
+                      if label=="r2-analytics":
+                          valid_actions=all(isinstance(row.get("dimensions"),dict) and
+                              isinstance(row["dimensions"].get("actionType"),str) and
+                              bool(row["dimensions"]["actionType"]) for row in rows)
+                          print("r2-action-dimensions: " + ("present" if valid_actions else "unverified"))
+                  else:
+                      print(label + "-usage: numeric-fields-unverified")
+              return ok
+          d1 = analytics("d1-analytics", "d1AnalyticsAdaptiveGroups",
+                         "sum { rowsRead rowsWritten readQueries writeQueries }",
+                         date, date, "date", "Date")
+          queue = analytics("queue-analytics", "queueMessageOperationsAdaptiveGroups",
+                            "sum { billableOperations }", date, date, "date", "Date")
+          r2 = analytics("r2-analytics", "r2OperationsAdaptiveGroups",
+                         "sum { requests } dimensions { actionType }",
+                         start, end, "datetime", "Time")
+          print("Coverage and billing-period reconciliation remain separate acceptance gates.")
+          print("This is authorization and estimate diagnostics only; it never grants quota admission. Sampling, lag and lifecycle operations remain unverified.")
+          sys.exit(0 if all((billing, history_ok, subscriptions, d1, queue, r2)) else 1)
+          PY

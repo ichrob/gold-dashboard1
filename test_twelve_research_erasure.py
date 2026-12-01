@@ -56,6 +56,49 @@ class ResearchErasureTests(unittest.TestCase):
                 for table in ("td_research_bars", "twelve_research_originals"):
                     self.assertEqual(db.execute("SELECT count(*) FROM " + table).fetchone()[0], 1)
 
+    def test_dedicated_basic_erasure_preserves_credit_ledger(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # private_database intentionally rejects ephemeral production paths;
+            # build its exact synthetic schema here without using a real archive.
+            from twelve_data_basic_manual_research import SCHEMA
+            dbfile = Path(folder) / "research.sqlite"
+            with managed_db(dbfile) as db:
+                db.executescript(SCHEMA)
+                db.execute("INSERT INTO twelve_research_originals VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           ("synthetic-digest", 123, "bars", "XAU/USD", "1h",
+                            "start", "end", "synthetic payload", "synthetic", 1))
+                db.execute("INSERT INTO twelve_requests VALUES (123,2,'bars')")
+            dbfile.chmod(0o600)
+            self.assertEqual(erase_local_research(str(dbfile), basic_only=True)["code"],
+                             "ERASURE_NOT_AUTHORIZED")
+            self.assertEqual(erase_local_research(str(dbfile), confirmed=True)["code"],
+                             "RESEARCH_ARCHIVE_NOT_IDENTIFIED")
+            result = erase_local_research(str(dbfile), confirmed=True, basic_only=True)
+            self.assertEqual(result["code"], "LOCAL_RESEARCH_ERASED")
+            self.assertFalse(result["remoteCopiesErased"])
+            self.assertFalse(result["backupCopiesErased"])
+            with managed_db(dbfile) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM twelve_research_originals").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM twelve_requests").fetchone()[0], 1)
+
+    def test_basic_erasure_rejects_mixed_or_unrecognized_archive(self):
+        from twelve_data_basic_manual_research import SCHEMA
+        with tempfile.TemporaryDirectory() as folder:
+            dbfile = Path(folder) / "research.sqlite"
+            with managed_db(dbfile) as db:
+                db.executescript(SCHEMA)
+                db.execute("INSERT INTO twelve_research_originals VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           ("synthetic-digest", 123, "bars", "XAU/USD", "1h",
+                            "start", "end", "synthetic payload", "synthetic", 1))
+                db.execute("CREATE TABLE unrelated (x TEXT)")
+                db.execute("INSERT INTO unrelated VALUES ('preserve')")
+            dbfile.chmod(0o600)
+            result = erase_local_research(str(dbfile), confirmed=True, basic_only=True)
+            self.assertEqual(result["code"], "BASIC_ARCHIVE_SCHEMA_REVIEW_REQUIRED")
+            with managed_db(dbfile) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM twelve_research_originals").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT x FROM unrelated").fetchone()[0], "preserve")
+
     def test_wal_mode_is_not_mistaken_for_verified_erasure(self):
         # The WAL mode persists even after the last connection closes.
         # A separate checkpoint/retention review must occur before erasure.
