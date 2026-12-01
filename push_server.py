@@ -1317,8 +1317,7 @@ class Handler(BaseHTTPRequestHandler):
                         WHERE trade_monitor IS NOT NULL AND trade_monitor->>'instrument' IS DISTINCT FROM 'XAU/USD')
                         FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE""").fetchone()
                     return {"activeMonitors": count, "activeTrades": trades,
-                            "externalFibOnly": bool(os.environ.get('BOB_EXTERNAL_FIB') == '1'
-                                                    and os.environ.get('BOB_SOURCE_D1_TOKEN') and not other_basis)}
+                            "externalFibOnly": bool(os.environ.get('BOB_EXTERNAL_FIB_TOKEN') and not other_basis)}
                 result = read_db_report("monitor-status", monitor_status_report)
                 send_json(self, 200, result)
                 return
@@ -2029,7 +2028,7 @@ class Handler(BaseHTTPRequestHandler):
                 external_only = payload.get('externalFibOnly') is True
                 snapshots, external = {}, {}
                 if external_only:
-                    if os.environ.get('BOB_EXTERNAL_FIB') != '1':
+                    if not os.environ.get('BOB_EXTERNAL_FIB_TOKEN'):
                         send_json(self, 503, {'error': 'External monitor unavailable'})
                         return
                     # Release the connection before contacting the external evaluator.
@@ -2037,7 +2036,7 @@ class Handler(BaseHTTPRequestHandler):
                         snapshots = dict(conn.execute("""SELECT id,trade_monitor FROM subscriptions
                             WHERE trade_enabled AND active_trade AND trade_monitor->>'instrument'='XAU/USD'""").fetchall())
                     try:
-                        external = fibonacci_monitor.external_results(snapshots, os.environ['BOB_SOURCE_D1_TOKEN'])
+                        external = fibonacci_monitor.external_results(snapshots, os.environ['BOB_EXTERNAL_FIB_TOKEN'])
                     except (OSError, ValueError, TypeError, KeyError) as exc:
                         print('BOB_FIB external_unavailable='+type(exc).__name__, flush=True)
                 sent = 0

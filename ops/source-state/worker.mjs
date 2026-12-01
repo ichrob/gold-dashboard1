@@ -30,8 +30,8 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
-    if (path === '/v1/candle-results/fibonacci' && request.method === 'POST' && env.WRITE_TOKEN &&
-        request.headers.get('Authorization') === 'Bearer '+env.WRITE_TOKEN)
+    if (path === '/v1/candle-results/fibonacci' && request.method === 'POST' && env.CANDLE_FIB_RESULT_TOKEN &&
+        request.headers.get('Authorization') === 'Bearer '+env.CANDLE_FIB_RESULT_TOKEN)
       return fibonacciResults(request,env.DB.withSession('first-primary'));
     const reconcile=path.match(/^\/v1\/candle-reconcile\/biquote\/(1m|5m|15m|30m|1h|4h)$/);
     if (reconcile && request.method==='POST' && env.CANDLE_EXTERNAL_FRAMES==='1' && env.CANDLE_RECONCILE_TOKEN &&
