@@ -52,10 +52,9 @@ export default {
     if (path === '/v1/candle-results/mtf' && request.method === 'GET' && env.CANDLE_RESULTS_READ_TOKEN &&
         request.headers.get('Authorization') === 'Bearer ' + env.CANDLE_RESULTS_READ_TOKEN)
       return candleResults(env.DB.withSession('first-primary'), Date.now());
-    if (!env.WRITE_TOKEN ||
-        request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
-      return new Response(null, {status: 403, headers});
     if (path === '/v1/paper-shadow/compare' && request.method === 'POST') {
+      if (!env.PAPER_COMPARE_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.PAPER_COMPARE_TOKEN)
+        return new Response('paper-auth', {status:403, headers});
       if (!env.PAPER_SHADOW) return new Response(null, {status:503, headers});
       const size = Number(request.headers.get('Content-Length'));
       if (!Number.isSafeInteger(size) || size < 1 || size > 524288)
@@ -71,6 +70,9 @@ export default {
         return new Response(null, {status:409, headers});
       }
     }
+    if (!env.WRITE_TOKEN ||
+        request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
+      return new Response(null, {status: 403, headers});
     if (path === '/v1/candle-history/biquote/1m') return historicalMinute(request, env);
     if (path === '/v1/candle-results/background-probe' && request.method === 'GET' && env.CANDLE_ANALYSIS) {
       const q=new URL(request.url).searchParams;
