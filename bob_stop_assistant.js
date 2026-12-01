@@ -139,6 +139,34 @@
     source:'Bob-Modell · keine DEGIRO-Ausführung',timestamp:now,
     automaticOrder:false,degiroExecutable:false};
  }
+ /** Read-only comparison with a user-reported existing SELL stop.
+  * The result is a model observation, never an executable broker instruction. */
+ function compareProtection({product,stopGold,targetGold,spots,quote,now=Date.now(),
+   existingStop=null,noExistingStop=false}={}){
+  const out=(status,reason,extra={})=>({status,reason,...extra,automaticOrder:false,degiroExecutable:false});
+  const validPrevious=typeof existingStop==='number'&&positive(existingStop);
+  if(!product||product.currency!=='EUR'||!/^[A-Z]{2}[A-Z0-9]{10}$/.test(product.isin||'')||
+    !Number.isSafeInteger(product.quantity)||product.quantity<1)
+   return out('unavailable','Bestätigte EUR-Position mit ganzer Stückzahl fehlt.');
+  if((existingStop!==null&&!validPrevious)||(!validPrevious&&!noExistingStop)||(validPrevious&&noExistingStop))
+   return out('unknown-existing','Offene Verkaufsstopps selbst prüfen und bisherigen Stop oder ausdrücklich keinen Stop angeben.');
+  const model=evaluate({product,stopGold,targetGold,spots,quote,now});
+  if(!model.model||!model.observed||model.observed.signal!=='issuer-ok')
+   return out('unavailable','Frischer Modellstopp und unverletzte Anbieter-Kursschwellen erforderlich; DEGIRO separat prüfen.');
+  const next=Math.floor(model.model.stopEur*100+1e-8)/100;
+  const bid=model.observed.bid;
+  if(!positive(next)||next>=bid||next>=model.model.price)
+   return out('unavailable','Modellstopp liegt nicht unter den aktuellen beobachteten und modellierten Produktwerten.');
+  const extra={isin:product.isin,currency:'EUR',quantity:product.quantity,modelStop:next,
+   existingStop:validPrevious?existingStop:null,issuerBid:bid,issuerAt:model.observed.at};
+  if(validPrevious&&existingStop>=bid)
+   return out('review-existing','Gemeldeter bisheriger Stop liegt am oder über dem Anbieter-Geldkurs; tatsächlichen Orderstatus prüfen.',extra);
+  if(validPrevious&&next<=existingStop)
+   return out('unchanged','Modellstopp verbessert den gemeldeten Schutz nicht. Keine Anpassung vorgeschlagen.',extra);
+  return out(validPrevious?'tighter-model':'initial-model',
+   (validPrevious?'Modellstopp höher als gemeldeter Stop. ':'Erster Modellstopp; kein offener Stop vom Nutzer gemeldet. ')+
+   'Tatsächlichen Brokerkurs, Orderstatus und Menge selbst prüfen.',extra);
+ }
  function instructions({isin,quantity,stopEur,currency='EUR'}={}){
   if(!/^[A-Z]{2}[A-Z0-9]{10}$/.test(isin||'')||
      !Number.isSafeInteger(quantity)||quantity<=0||!positive(stopEur)||!['EUR','CHF'].includes(currency))
@@ -152,7 +180,7 @@
     '5. Im DEGIRO-Orderstatus prüfen, ob der Schutzauftrag tatsächlich angenommen wurde. Bob kann dies nicht bestätigen.'
    ],note:'Modellpreis ist kein ausführbarer Kurs. Knock-out, Handelsunterbrechung und Kurslücken können die Ausführung verhindern.'};
  }
- let panel=null,latestInfo=null;
+ let panel=null,latestInfo=null,protectionIdentity=null;
  function update(info){
   if(typeof document==='undefined')return;
   const stopPanel=document.getElementById('stopPanel');
@@ -160,7 +188,7 @@
   const {product,stopGold,targetGold,spots,quote,now=Date.now()}=info||{};
   if(!panel){
    panel=document.createElement('section');panel.id='bobTwoStageStop';panel.style.cssText='border:1px solid #cbd5e1;border-radius:12px;padding:12px;margin:12px 0;';
-   panel.innerHTML='<h4>Zweistufiger Produkt-Stopp · ohne automatische Orders</h4><p data-stop-stage role="status"></p><p data-stop-model></p><p data-stop-issuer></p><details><summary>Quellenvergleich und Originalzeiten</summary><p data-stop-sources style="white-space:pre-line"></p></details><details><summary>Manuellen DEGIRO-Schutzstopp vorbereiten</summary><p data-stop-instructions style="white-space:pre-line"></p><p><button type="button" data-copy-isin>ISIN kopieren</button> <button type="button" data-copy-stop>Modell-Stopp kopieren</button> <button type="button" data-copy-simulation>Offline-Simulation: Bob-Modellwerte kopieren</button></p><p data-copy-status role="status"></p></details>';
+   panel.innerHTML='<h4>Zweistufiger Produkt-Stopp · ohne automatische Orders</h4><p data-stop-stage role="status"></p><p data-stop-model></p><p data-stop-issuer></p><details><summary>Quellenvergleich und Originalzeiten</summary><p data-stop-sources style="white-space:pre-line"></p></details><details><summary>Manuellen DEGIRO-Schutzstopp vorbereiten</summary><p data-stop-instructions style="white-space:pre-line"></p><p><button type="button" data-copy-isin>ISIN kopieren</button> <button type="button" data-copy-stop>Modell-Stopp kopieren</button> <button type="button" data-copy-simulation>Offline-Simulation: Bob-Modellwerte kopieren</button></p><p data-copy-status role="status"></p></details><details><summary>Bestehenden Verkaufsstopp vergleichen (EUR)</summary><p>Nur manuell geprüfter Orderstatus; keine automatische Orderänderung.</p><label>Bisheriger Stop (EUR) <input type="number" min="0.01" step="0.01" data-existing-stop></label><label><input type="checkbox" data-no-existing-stop> Selbst geprüft: kein offener Verkaufsstopp</label><p data-protection-comparison role="status"></p></details>';
    stopPanel.insertAdjacentElement('afterend',panel);
    panel.addEventListener('click',async e=>{
     const key=e.target?.dataset?.copyIsin!==undefined?'isin':
@@ -182,7 +210,25 @@
     }catch(_){message.textContent='Kopieren nicht möglich; Wert bitte manuell prüfen.';}
    });
   }
+  const identity=[product?.isin,product?.currency,product?.quantity,product?.direction].join('|');
+  if(identity!==protectionIdentity){
+   panel.querySelector('[data-existing-stop]').value='';
+   panel.querySelector('[data-no-existing-stop]').checked=false;
+   protectionIdentity=identity;
+  }
   latestInfo=info;
+  function renderProtection(){
+   const raw=panel.querySelector('[data-existing-stop]').value;
+   const comparison=compareProtection({...latestInfo,now:Date.now(),
+    existingStop:raw===''?null:Number(raw),
+    noExistingStop:panel.querySelector('[data-no-existing-stop]').checked});
+   const amounts=comparison.modelStop===undefined?'':' · Modellstopp '+comparison.modelStop.toFixed(2)+' EUR · bisher '+
+    (comparison.existingStop===null?'kein gemeldeter Stop':comparison.existingStop.toFixed(2)+' EUR');
+   panel.querySelector('[data-protection-comparison]').textContent=comparison.reason+amounts;
+  }
+  panel.querySelector('[data-existing-stop]').oninput=renderProtection;
+  panel.querySelector('[data-no-existing-stop]').onchange=renderProtection;
+  renderProtection();
   const v=evaluate({product,stopGold,targetGold,spots,quote,now});
   const fmt=n=>positive(n)?n.toFixed(4)+' '+(product?.currency||'EUR')+'/Stück':'nicht verfügbar';
   panel.dataset.isin=product?.isin||'';
@@ -222,6 +268,6 @@
   panel.querySelector('[data-copy-simulation]').disabled=!simulationDraft({product,stopGold,targetGold,spots,quote,now}).available;
   panel.querySelector('[data-copy-isin]').disabled=!product?.isin;
  }
- root.BobStopAssistant={selectQuote,compareQuoteSources,evaluate,simulationDraft,instructions,update};
+ root.BobStopAssistant={selectQuote,compareQuoteSources,evaluate,simulationDraft,compareProtection,instructions,update};
  if(typeof module!=='undefined')module.exports=root.BobStopAssistant;
 })(typeof window!=='undefined'?window:globalThis);

@@ -5,6 +5,18 @@ import org.junit.Test
 
 class StopLossPrefillPolicyTest {
     private val now = 1_800_000_000_000L
+    @Test fun budgetPreviewUsesCheckedQuantityAndEnforcesCap() {
+        val raw = "BOB-BUDGET-PREVIEW/1|DE000FB1N0E7|EUR|26|1.90|$now"
+        fun parse(value: String) = StopLossDraftCodec.parse(value, now, allowBuyTest=true, allowPreview=true)
+        val budget = requireNotNull(parse("$raw|5000"))
+        assertTrue(budget.buyLimit && budget.preview)
+        assertEquals(26, budget.quantity)
+        assertEquals(190L, budget.stopCents)
+        assertNull(parse("$raw|4939"))
+        assertNull(parse(raw))
+        assertNull(parse(raw.replace("BOB-BUDGET-PREVIEW", "BOB-UNIT-PREVIEW")))
+        assertNull(StopLossDraftCodec.parse("$raw|5000", now, allowBuyTest=true))
+    }
     @Test fun budgetFormValidatesCapAndNeverEnablesPreview() {
         val raw="BOB-BUDGET-FORM/1|DE000FB1N0E7|EUR|26|1.90|$now"
         val draft=requireNotNull(StopLossDraftCodec.parse("$raw|5000",now,true,true))

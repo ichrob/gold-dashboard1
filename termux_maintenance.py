@@ -123,7 +123,19 @@ def handle(conn, payload):
                 # Results, STOP and every changed job/session bypass this.
                 value = payload['value']
                 persisted = row[1]
-                if (state['active'] and value['result'] is None
+                # The handset retransmits its last result on every poll until
+                # a new job starts. A confirmed identical terminal receipt is
+                # already durable; it must not disable idle coalescing.
+                receipt = value['result']
+                repeated_receipt = receipt is not None and any(
+                    j['requestId'] == receipt['requestId']
+                    and j['status'] == receipt['status']
+                    and j.get('output') == receipt['output']
+                    and j.get('exitCode') == receipt['exitCode']
+                    and 'finishedAt' in j
+                    for j in state['jobs'])
+                if (state['active'] and value['active']
+                        and (receipt is None or repeated_receipt)
                         and answer['command'] is None
                         and type(persisted) is int
                         and 0 <= now-persisted < 10):
@@ -141,7 +153,7 @@ def handle(conn, payload):
     rows=[(digest,observed_state(state,seen)) for digest,state,seen in rows
           if not args.get('deviceId') or digest.startswith(args['deviceId'])]
     if name==TOOLS[0]:
-        return dict(serverAt=now,devices=[dict(deviceId=d[:12],sessionId=s['sessionId'],expiresAt=s['expiresAt'],seenAt=s['seenAt'],online=s['active'] and s['expiresAt']>now and 0<=now-s['seenAt']<=30,jobs=[public_job(j) for j in s['jobs'][-12:]]) for d,s in rows])
+        return dict(serverAt=now,scalarHeartbeatEnabled=os.environ.get('BOB_TERMUX_SCALAR_HEARTBEAT') == '1',devices=[dict(deviceId=d[:12],sessionId=s['sessionId'],expiresAt=s['expiresAt'],seenAt=s['seenAt'],online=s['active'] and s['expiresAt']>now and 0<=now-s['seenAt']<=30,jobs=[public_job(j) for j in s['jobs'][-12:]]) for d,s in rows])
     if len(rows)!=1:return {'status':'device-missing-or-ambiguous'}
     digest,state=rows[0]
     count=len(state['jobs'])

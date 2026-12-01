@@ -86,6 +86,19 @@ class DiscoveryTests(unittest.TestCase):
                 discovery.inspect(root,rows(["a.py"]),["a.py"]*99)["status"],
                 "unavailable")
 
+    def test_grown_repository_remains_bounded(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "a.py").touch()
+            for i in range(1500):
+                (root / f"artifact-{i}.txt").touch()
+            result = discovery.inspect(root, rows(["a.py"]), ["a.py"] * 100)
+            self.assertEqual(result["status"], "same-as-recorded-tree")
+            self.assertEqual(result["currentlySeenSourceModules"], 1)
+            with patch.object(discovery, "_MAX_ROOT_ENTRIES", 1500):
+                self.assertEqual(discovery.inspect(root, rows(["a.py"]),
+                    ["a.py"] * 100)["status"], "unavailable")
+
     def test_bounded_directory_and_max_modules_fail_closed(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t)

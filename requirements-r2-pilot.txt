@@ -1,0 +1,4 @@
+# Isolated optional R2 pilot only; not included in live requirements.
+boto3>=1.40,<2
+cryptography>=44,<49
+psycopg[binary]>=3.2,<4

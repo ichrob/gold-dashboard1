@@ -1,0 +1,134 @@
+"""Offline assembly of authenticated Bob COPY segments; no network or SQL.
+The caller must obtain the manifest SHA-256 through a trusted channel.
+This stages a ZIP only, not an independent database restore or deletion proof.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import zipfile
+
+VERSION = 'bob-evidence-archive-v3'
+SCOPE = 'reviewed-evidence-tables-not-full-database-backup'
+MAX_BYTES = 512 * 1024 * 1024
+MAX_RAW_BYTES = 4 * 1024 * 1024 * 1024
+SEGMENT_BYTES = 32 * 1024 * 1024
+MAX_MANIFEST = 2 * 1024 * 1024
+BLOCK = 1024 * 1024
+
+
+def _hex(s):
+    return isinstance(s, str) and re.fullmatch(r'[a-f0-9]{64}', s) is not None
+
+
+def _open_regular(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('Not a regular staging file')
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _manifest(raw, expected):
+    if not _hex(expected) or hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError('Manifest digest mismatch')
+    m = json.loads(raw)
+    if (not isinstance(m, dict) or m.get('version') != VERSION
+            or m.get('scope') != SCOPE
+            or any(m.get(k) is not False for k in
+                   ('evidenceDeleted', 'deletionPermitted', 'restoreVerified'))
+            or not isinstance(m.get('tables'), list) or not m['tables']):
+        raise ValueError('Invalid manifest')
+    total = 0
+    for i, item in enumerate(m['tables']):
+        if (not isinstance(item, dict) or item.get('file') != f'{i}.copy'
+                or type(item.get('bytes')) is not int
+                or not 0 <= item['bytes'] <= SEGMENT_BYTES
+                or type(item.get('rows')) is not int
+                or not 0 <= item['rows'] <= item['bytes']
+                or not _hex(item.get('sha256'))):
+            raise ValueError('Invalid segment')
+        total += item['bytes']
+        if total > MAX_RAW_BYTES:
+            raise ValueError('Raw byte limit')
+    return m
+
+
+def _copy_checked(src, out, item):
+    digest = hashlib.sha256()
+    size = rows = 0
+    last = b''
+    while block := src.read(BLOCK):
+        size += len(block)
+        if size > item['bytes']:
+            raise ValueError('Segment exceeds manifest')
+        rows += block.count(b'\n')
+        digest.update(block)
+        last = block[-1:]
+        if out is not None:
+            out.write(block)
+    if (size != item['bytes'] or rows != item['rows']
+            or digest.hexdigest() != item['sha256']
+            or (size and last != b'\n')):
+        raise ValueError('Segment proof mismatch')
+
+
+def assemble(staging, destination, expected_manifest_sha256):
+    """Compress in bounded blocks; verify ZIP; publish without overwrite."""
+    staging, destination = Path(staging), Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    with _open_regular(staging / 'manifest.json') as f:
+        raw = f.read(MAX_MANIFEST + 1)
+    if len(raw) > MAX_MANIFEST:
+        raise ValueError('Manifest too large')
+    m = _manifest(raw, expected_manifest_sha256)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        candidate = Path(tmp) / 'archive.zip'
+        with zipfile.ZipFile(candidate, 'w', zipfile.ZIP_DEFLATED,
+                             compresslevel=6) as z:
+            for item in m['tables']:
+                name = item['file']
+                with _open_regular(staging / name) as src, z.open(name, 'w') as out:
+                    _copy_checked(src, out, item)
+                if candidate.stat().st_size > MAX_BYTES:
+                    raise ValueError('Compressed byte limit')
+            z.writestr('manifest.json', raw)
+        if candidate.stat().st_size > MAX_BYTES:
+            raise ValueError('Compressed byte limit')
+        with zipfile.ZipFile(candidate) as z:
+            if z.namelist() != [x['file'] for x in m['tables']] + ['manifest.json']:
+                raise ValueError('ZIP inventory mismatch')
+            if z.read('manifest.json') != raw:
+                raise ValueError('ZIP manifest mismatch')
+            for item in m['tables']:
+                with z.open(item['file']) as src:
+                    _copy_checked(src, None, item)
+        os.chmod(candidate, 0o600)
+        size = candidate.stat().st_size
+        with candidate.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if hasattr(os, 'link'):
+            os.link(candidate, destination)
+        else:
+            # Android: atomic rename, never replace an existing target.
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            rename = libc.renameat2
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                               ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            if rename(-100, os.fsencode(candidate), -100, os.fsencode(destination), 1):
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), str(destination))
+    return dict(sha256=digest, archiveBytes=size,
+                sourceBytes=sum(x['bytes'] for x in m['tables']),
+                segments=len(m['tables']), byteVerification=True,
+                restoreVerified=False, evidenceDeleted=False,
+                deletionPermitted=False)

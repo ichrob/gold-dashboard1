@@ -27,6 +27,7 @@
                  android:networkSecurityConfig="@xml/diagnostic_network"
                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <service android:name=".WorkflowReminderJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".NativeArchiveJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".PhoneDiagnosticJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- Local-only result for the fixed non-secret Termux help test. -->
         <receiver android:name=".TermuxCheckResultReceiver" android:exported="false" />
