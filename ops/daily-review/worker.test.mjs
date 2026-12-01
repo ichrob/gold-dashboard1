@@ -30,3 +30,31 @@ test('replay, correction, removal, late retry and last published report',async()
     assert.equal(r.rows[0].lastValidSourceAt,null);assert.equal(r.rows[0].lastSlot,open);
     db.close();
 });
+
+for (const flag of [undefined, 'false', '1', 'true']) {
+    test(`publish retention flag=${flag}`,async()=>{
+        const db=new DatabaseSync(':memory:');
+        try {
+            db.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
+            const at=Date.parse('2026-12-01T10:00:00Z');
+            const cutoff=at-14*86400000;
+            const insert=db.prepare('INSERT INTO bob_weekly_inputs_v1(kind,slot,rev) VALUES(?,?,?)');
+            insert.run('o',cutoff-1,1);
+            insert.run('t',cutoff,1);
+            insert.run('o',cutoff+1,1);
+            let deletes=0;
+            const env={ACCESS:'test',WEEKLY_RETENTION_ENABLED:flag,DB:{withSession:()=>({prepare:sql=>{
+                if (/^DELETE\b/.test(sql)) deletes++;
+                return {first:()=>db.prepare(sql).get(),bind:(...v)=>({run:()=>db.prepare(sql).run(...v)})};
+            }})}};
+            const payload={at,rows:[{day:'2026-12-01',observed:1}]};
+            const res=await worker.fetch(new Request('https://example.invalid/publish',{method:'POST',headers:{Authorization:'Bearer test'},body:JSON.stringify(payload)}),env);
+            assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true});
+            const latest=await worker.fetch(new Request('https://example.invalid/latest',{headers:{Authorization:'Bearer test'}}),env);
+            assert.deepEqual(await latest.json(),payload);
+            assert.equal(deletes,flag==='true'?1:0);
+            assert.equal(db.prepare('SELECT count(*) n FROM bob_weekly_inputs_v1').get().n,flag==='true'?2:3);
+            assert.equal(db.prepare('SELECT count(*) n FROM bob_weekly_inputs_v1 WHERE slot>=?').get(cutoff).n,2);
+        } finally {db.close();}
+    });
+}
