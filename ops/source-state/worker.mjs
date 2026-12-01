@@ -30,6 +30,9 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path === '/v1/candle-results/fibonacci' && request.method === 'POST' && env.WRITE_TOKEN &&
+        request.headers.get('Authorization') === 'Bearer '+env.WRITE_TOKEN)
+      return fibonacciResults(request,env.DB.withSession('first-primary'));
     const reconcile=path.match(/^\/v1\/candle-reconcile\/biquote\/(1m|5m|15m|30m|1h|4h)$/);
     if (reconcile && request.method==='POST' && env.CANDLE_EXTERNAL_FRAMES==='1' && env.CANDLE_RECONCILE_TOKEN &&
         request.headers.get('Authorization')==='Bearer '+env.CANDLE_RECONCILE_TOKEN) {
@@ -835,4 +838,52 @@ async function candleResults(db, now) {
   return Response.json({overall,valid,results:scores,revisions,source:'biquote',verifiedAt:new Date(now).toISOString(),
     hierarchy:{regime:scores['4h'].dir,trend:scores['1h'].dir,setup,timing,bias:overall==='LONG'?1:overall==='SHORT'?-1:0,reason}},
     {headers});
+}
+
+
+const fibLevels=['r382','r500','r618','r786','e1272','e1618'];
+const fibSteps={'5m':300000,'15m':900000,'1h':3600000};
+
+export function fibonacciCrossings(monitor, rows, now) {
+  const step=fibSteps[monitor.timeframe];
+  let {processedAt,previousClose}=monitor;
+  const events=[];
+  const lastCloseAt=rows.length ? rows.at(-1).openTime+step : null;
+  if(lastCloseAt===null || now-lastCloseAt>2*step)
+    return {processedAt,previousClose,lastCloseAt,status:'unavailable',events};
+  for(const bar of rows) {
+    const closedAt=bar.openTime+step;
+    if(closedAt<=processedAt) continue;
+    if(closedAt-processedAt<=2*step && now-closedAt<=2*step) {
+      for(const [level,price] of Object.entries(monitor.levels)) {
+        const up=previousClose<=price && price<bar.close;
+        const down=bar.close<price && price<=previousClose;
+        if(up||down) events.push({level,close:bar.close,closedAt,up});
+      }
+    }
+    processedAt=closedAt;
+    previousClose=bar.close;
+  }
+  return {processedAt,previousClose,lastCloseAt,status:'active',events};
+}
+
+async function fibonacciResults(request, db) {
+  const raw=await request.text();
+  if(raw.length>32768) return new Response(null,{status:413,headers});
+  let monitors;
+  try { monitors=JSON.parse(raw); } catch { return new Response(null,{status:400,headers}); }
+  const positive=x=>Number.isFinite(x)&&x>0;
+  const now=Date.now();
+  if(!Array.isArray(monitors)||!monitors.length||monitors.length>32||
+     monitors.some(m=>!m||!Object.hasOwn(fibSteps,m.timeframe)||!positive(m.processedAt)||
+       !positive(m.previousClose)||!m.levels||Object.keys(m.levels).length!==fibLevels.length||
+       !fibLevels.every(k=>positive(m.levels[k]))))
+    return new Response(null,{status:400,headers});
+  const frames=[...new Set(monitors.map(m=>m.timeframe))];
+  const batches=await db.batch(frames.map(tf=>db.prepare(`SELECT r.payload FROM bob_candle_d1_current_v1 c
+    JOIN bob_candle_d1_revision_v1 r USING(source_key,open_time,digest)
+    WHERE c.source_key=? AND c.open_time<=? ORDER BY c.open_time DESC LIMIT 12`)
+    .bind('biquote/'+tf,now-fibSteps[tf])));
+  const windows=new Map(frames.map((tf,i)=>[tf,batches[i].results.map(r=>JSON.parse(r.payload)).reverse()]));
+  return Response.json({checkedAt:now,results:monitors.map(m=>fibonacciCrossings(m,windows.get(m.timeframe),now))},{headers});
 }
