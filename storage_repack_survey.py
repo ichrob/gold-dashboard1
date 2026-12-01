@@ -154,22 +154,24 @@ def evaluate(first,second,elapsed,volume,client_present):
 
 
 def archive_scratch_observation():
-    """Read free bytes on both paths actually used by the archive exporter."""
-    def available(directory):
+    """Use the archive writer's directory layout, including on a cold worker."""
+    def measure(parent):
         try:
-            if os.path.isdir(directory):
-                return shutil.disk_usage(directory).free
+            with tempfile.TemporaryDirectory(prefix='bob-space-probe-', dir=parent) as probe:
+                return shutil.disk_usage(probe).free
         except OSError:
-            pass
-        return None
+            return None
 
     work = os.environ.get("BOB_ARCHIVE_WORK_DIRECTORY", "/tmp/bob-archive")
-    # gettempdir() probes candidates by writing a file on first use. Use its
-    # already resolved path only, so a read-only survey cannot create files.
-    sort_dir = tempfile.tempdir
+    try:
+        os.makedirs(work, mode=0o700, exist_ok=True)
+    except OSError:
+        archive_free = None
+    else:
+        archive_free = measure(work)
     return {"observedAt": time.time(),
-            "archiveWorkDirectoryFreeBytes": available(work),
-            "sortDirectoryFreeBytes": available(sort_dir) if sort_dir else None,
+            "archiveWorkDirectoryFreeBytes": archive_free,
+            "sortDirectoryFreeBytes": measure(None),
             "scope": "archive-worker-filesystems"}
 
 

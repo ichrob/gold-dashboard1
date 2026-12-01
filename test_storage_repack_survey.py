@@ -60,7 +60,7 @@ class SurveyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             survey.evaluate((row,ext,None,None),(row,ext,None,None),1,1000,False)
 
-    def test_scratch_measures_only_existing_archive_paths(self):
+    def test_scratch_measures_cold_archive_paths_and_removes_private_probe_dirs(self):
         with tempfile.TemporaryDirectory() as root, patch.object(tempfile, 'tempdir', root):
             with patch.dict(os.environ, {'BOB_ARCHIVE_WORK_DIRECTORY': root}):
                 result = survey.archive_scratch_observation()
@@ -69,8 +69,12 @@ class SurveyTests(unittest.TestCase):
                 self.assertNotIn(root, json.dumps(result))
             missing = os.path.join(root, 'missing')
             with patch.dict(os.environ, {'BOB_ARCHIVE_WORK_DIRECTORY': missing}):
+                self.assertGreater(survey.archive_scratch_observation()['archiveWorkDirectoryFreeBytes'], 0)
+                self.assertEqual(os.listdir(missing), [])
+                self.assertEqual(os.listdir(root), ['missing'])
+            with tempfile.NamedTemporaryFile(dir=root) as occupied, patch.dict(
+                    os.environ, {'BOB_ARCHIVE_WORK_DIRECTORY': occupied.name}):
                 self.assertIsNone(survey.archive_scratch_observation()['archiveWorkDirectoryFreeBytes'])
-                self.assertFalse(os.path.exists(missing))
 
     def test_disabled_flag_no_db_or_background_work(self):
         with patch.dict(os.environ,{"BOB_REPACK_SURVEY_ONCE":""}), \
