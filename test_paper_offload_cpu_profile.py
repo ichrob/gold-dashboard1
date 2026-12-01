@@ -181,5 +181,64 @@ class FullStateCpuProfile(unittest.TestCase):
                     self.assertEqual(old, new)
 
 
+class TickLocalContinuationParity(unittest.TestCase):
+    def test_full_state_same_tick_reuse_and_restart_parity(self):
+        request = mature_snapshot(intraday)
+        raw = canonical(request)
+        previous = None
+        # Same complete original-shaped snapshot, missing minutes, restored
+        # snapshot and a later clock/gap. Each invocation is independent.
+        for case in ("complete", "missing-minute", "restored", "gap"):
+            req = decode(raw)
+            if case == "missing-minute":
+                req["bundle"]["history"]["bars_by_tf"].pop("1m")
+            elif case == "gap":
+                req["now"] += 120000
+            before = canonical(req)
+            with patch.object(intraday, "_continuation_context",
+                              wraps=intraday._continuation_context) as old_context:
+                old, old_us = cpu_us(lambda: advance_checked(req))
+            with patch.object(intraday, "_continuation_context",
+                              wraps=intraday._continuation_context) as new_context:
+                new, new_us = cpu_us(lambda: advance_checked(
+                    req, reuse_signal_context=True))
+            self.assertEqual(canonical(old), canonical(new))
+            self.assertEqual(canonical(req), before)
+            self.assertLessEqual(new_context.call_count, 1)
+            self.assertLessEqual(new_context.call_count, old_context.call_count)
+            if case == "complete":
+                self.assertGreater(old_context.call_count, 1)
+                self.assertEqual(new_context.call_count, 1)
+                previous = canonical(new)
+            elif case == "restored":
+                self.assertEqual(canonical(new), previous)
+            print("BOB_PAPER_CONTEXT_PARITY "+json.dumps(dict(
+                case=case, referenceCalls=old_context.call_count,
+                sharedCalls=new_context.call_count, exact=True,
+                referenceCpuUs=round(old_us,1), sharedCpuUs=round(new_us,1),
+                providerVerified=False), sort_keys=True))
+        # Serialize/reload the resulting checkpoint before the next original
+        # observation, without reseeding or relying on any process-global cache.
+        nxt = decode(raw)
+        nxt["state"] = decode(previous)
+        nxt["expectedStateDigest"] = digest(nxt["state"])
+        nxt["now"] += 30000
+        nxt["bundle"] = next_spot(nxt["bundle"], nxt["now"],
+                                  nxt["bundle"]["spots"]["xaus"])
+        self.assertEqual(canonical(advance_checked(nxt)),
+                         canonical(advance_checked(nxt, reuse_signal_context=True)))
+
+    def test_epoch_cutoffs_and_ema_policies_remain_per_account(self):
+        req = mature_snapshot(intraday)
+        cache = {}
+        for name in intraday.PROFILES:
+            for cutoff in (None, req["now"]-120000, req["now"]):
+                args = (req["bundle"], req["now"], name)
+                self.assertEqual(intraday._signals(*args, not_before=cutoff),
+                    intraday._signals(*args, not_before=cutoff,
+                                      signal_context=cache))
+        self.assertIn("continuation", cache)
+
+
 if __name__ == "__main__":
     unittest.main()
