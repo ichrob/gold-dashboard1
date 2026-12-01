@@ -119,6 +119,10 @@ def tick(conn,market,quotes,now):
         state=advance_state(state,market,quotes,now);result=summarize(row,state)
         conn.execute('''UPDATE bob_ranking_lifecycles SET state=%s::jsonb,result=%s::jsonb,complete=%s,checked_at=%s
             WHERE currency=%s AND slot=%s''',(json.dumps(state),json.dumps(result),not result['pending'] and not result.get('stopComparison',{}).get('pending'),now,currency,slot))
+        if not result['pending'] and not result.get('stopComparison',{}).get('pending') and (
+                not result.get("complete") or result.get("stopComparison",{}).get("complete") is False):
+            from idle_work_schedule import repair_needed
+            repair_needed.set()
     # Preserve study cases and outcomes for reproducible historical evaluation.
 
 

@@ -14,6 +14,7 @@ import product_push
 import phone_access_handoff
 import fibonacci_monitor
 import background_push
+import idle_work_schedule as idle_work
 import background_handoff
 import bob_session_store
 import bob_recovery
@@ -570,8 +571,6 @@ def product_expiry_loop():
         try:
             if background_push.degiro_entry_allowed():
                 expire_product_selections()
-            # Explicit tests are always permitted, including at night.
-            deliver_background_tests()
         except Exception as exc:
             print('BOB_PRODUCT expiry_error='+type(exc).__name__, flush=True)
         time.sleep(15)
@@ -608,6 +607,26 @@ def early_warning_test_message(side, now):
             'url': '/', 'expiresAt': now + 180000,
         },
     }
+
+
+def background_test_loop():
+    # Read on startup, after committed schedules, and after each delivery. An
+    # event set while reading the database also wakes the following wait.
+    while True:
+        idle_work.push_changed.clear()
+        try:
+            with db() as conn:
+                due = conn.execute("""SELECT min((pending_test->>'dueAt')::bigint)
+                    FROM subscriptions WHERE pending_test IS NOT NULL""").fetchone()[0]
+            delay = None if due is None else max(0, due / 1000 - time.time())
+            if delay == 0:
+                deliver_background_tests()
+                # Rejected deliveries remain pending. Keep the existing retry interval.
+                delay = 15
+        except Exception as exc:
+            print("BOB_PUSH_TEST scheduling_error=" + type(exc).__name__, flush=True)
+            delay = 15
+        idle_work.push_changed.wait(delay)
 
 
 def deliver_background_tests():
@@ -710,6 +729,7 @@ def run_test_repair_once(database):
     print('BOB_TEST_REPAIR phase=start',flush=True)
     with database() as conn:
         result=evidence_repair.tick(conn)
+        next_due=conn.execute("SELECT min(next_at) FROM bob_test_repairs WHERE status='trying'").fetchone()[0]
         conn.commit()
     try:
         import training_handoff
@@ -721,6 +741,9 @@ def run_test_repair_once(database):
     except Exception as exc:
         print('BOB_TRAINING_HELP error='+type(exc).__name__,flush=True)
     print('BOB_TEST_REPAIR checked='+str(result['processed']),flush=True)
+    if result.get('status') == 'maintenance-busy':
+        return time.time() + 120
+    return min(time.time() + 900, max(time.time() + 120, next_due / 1000)) if next_due is not None else time.time() + 900
 
 
 def run_improvement_review_once(database):
@@ -784,15 +807,20 @@ def _audit_session(database):
                 raise
 
 
-def run_audit_outcome_cycle(database):
+def run_audit_outcome_cycle(database, deadlines=None):
     """Run all stages on one pooled connection; commit each independently."""
     with _audit_session(database) as stage:
         if stage is None:
             print('BOB_AUDIT_CYCLE state=overlap-skipped', flush=True)
             return False
+        now = time.time()
+        day = improvement_tracker.clock(int(now * 1000)).date()
         try:
             import improvement_resilience
-            improvement_resilience.run_drills(stage)
+            if deadlines is None or deadlines.get("drill_day") != day:
+                improvement_resilience.run_drills(stage)
+                if deadlines is not None:
+                    deadlines["drill_day"] = day
         except Exception as exc:
             print("BOB_RESILIENCE error="+type(exc).__name__,flush=True)
         try:
@@ -801,12 +829,20 @@ def run_audit_outcome_cycle(database):
             # Bulk backfill timeouts must not block targeted repair attempts.
             print('BOB_AUDIT_HARVEST error='+type(exc).__name__, flush=True)
         try:
-            run_test_repair_once(stage)
+            if deadlines is None or now >= deadlines.get("repair", 0) or idle_work.repair_needed.is_set():
+                idle_work.repair_needed.clear()
+                due = run_test_repair_once(stage)
+                if deadlines is not None:
+                    deadlines["repair"] = due or now + 120
         except Exception as exc:
+            idle_work.repair_needed.set()
             print('BOB_TEST_REPAIR error='+type(exc).__name__,flush=True)
         try:
-            if int(time.time()*1000)>=improvement_tracker.START:
-                run_improvement_review_once(stage)
+            if int(now*1000)>=improvement_tracker.START and (
+                    deadlines is None or now >= deadlines.get("review", 0)):
+                review = run_improvement_review_once(stage)
+                if deadlines is not None and review:
+                    deadlines["review"] = now + improvement_tracker.BACKGROUND_REVIEW_INTERVAL_MS / 1000
         except Exception as exc:
             print('BOB_IMPROVEMENT review_error='+type(exc).__name__,flush=True)
         return True
@@ -815,16 +851,22 @@ def run_audit_outcome_cycle(database):
 def audit_outcome_loop():
     # Leave one audit interval for the previous deployment to drain connections.
     time.sleep(120)
+    deadlines = {}
     while True:
         try:
-            run_audit_outcome_cycle(db)
+            run_audit_outcome_cycle(db, deadlines)
         except Exception as exc:
             # Lock admission/connectivity failure is visible but cannot stop the
             # daemon thread or trigger an unsafe immediate retry loop.
             print('BOB_AUDIT_CYCLE error='+type(exc).__name__, flush=True)
         # Research runs after the existing audit, never in the price path.
         import gold_research_daily
-        gold_research_daily.tick(db)
+        if time.time() >= deadlines.get("research", 0):
+            delay = gold_research_daily.seconds_until_due()
+            if delay <= 0:
+                gold_research_daily.tick(db)
+                delay = gold_research_daily.seconds_until_due()
+            deadlines["research"] = time.time() + delay
         time.sleep(120)
 
 
@@ -1395,6 +1437,8 @@ class Handler(BaseHTTPRequestHandler):
                         conn.execute('SET TRANSACTION READ ONLY')
                         result=remote_push.devices(conn) if name=='bob_push_devices' else remote_push.status(conn,args)
                     conn.commit()
+                if name == 'bob_push_test' and result.get('dueAt'):
+                    idle_work.push_changed.set()
                 send_json(self,200,result);return
             if path == '/device-receipt':
                 # The browser need not have a live login cookie. Its scoped
@@ -2009,6 +2053,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif scenario in ('early-long','early-short'):pending['scenario']=scenario
                     conn.execute('UPDATE subscriptions SET pending_test=%s::jsonb WHERE endpoint=%s',(json.dumps(pending),endpoint))
                     conn.commit()
+                idle_work.push_changed.set()
                 print('BOB_PUSH_TEST outcome=scheduled scenario='+scenario,flush=True)
                 send_json(self,200,{'ok':True,'dueAt':pending['dueAt']})
                 return
@@ -2338,6 +2383,7 @@ if __name__ == "__main__":
     runtime_watchdog.start()
     paper_simulation.start_preflight(db)
     __import__('gold_api_research_service').start(db)
+    threading.Thread(target=background_test_loop, name="bob-test-delivery", daemon=True).start()
     threading.Thread(target=product_expiry_loop, name="bob-product-expiry", daemon=True).start()
     threading.Thread(target=audit_outcome_loop, name="bob-audit-outcomes", daemon=True).start()
     import browserless_profile
@@ -2347,9 +2393,3 @@ if __name__ == "__main__":
     import handset_list_worker
     threading.Thread(target=handset_list_worker.loop,args=(db,),name="bob-handset-list",daemon=True).start()
     BobHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
-
-
-
-
-
-

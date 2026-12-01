@@ -276,6 +276,9 @@ def harvest(conn,now=None):
         out=evaluate(row,observations)
         conn.execute('UPDATE bob_ranking_samples SET outcome=%s::jsonb WHERE currency=%s AND slot=%s AND outcome IS NULL',
                      (json.dumps(out),currency,slot))
+        if not out.get("complete"):
+            from idle_work_schedule import repair_needed
+            repair_needed.set()
 
 
 def tick(conn,now=None):
