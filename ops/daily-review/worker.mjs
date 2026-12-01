@@ -50,9 +50,12 @@ export default {
     if(path==='/publish' && Number.isSafeInteger(data.at) && Array.isArray(data.rows) && data.rows.length<=7){
         await db.prepare('INSERT INTO bob_weekly_result_v1 VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>=bob_weekly_result_v1.at')
             .bind(data.at,JSON.stringify(data)).run();
+        // Optional retention: enable only after archive/restore and quota verification.
         // Keep a margin beyond the seven-day read window, including tombstones.
-        await db.prepare('DELETE FROM bob_weekly_inputs_v1 WHERE (kind,slot) IN (SELECT kind,slot FROM bob_weekly_inputs_v1 WHERE slot<? ORDER BY slot LIMIT 256)')
-            .bind(data.at-14*86400000).run();
+        if (env.WEEKLY_RETENTION_ENABLED === 'true') {
+            await db.prepare('DELETE FROM bob_weekly_inputs_v1 WHERE (kind,slot) IN (SELECT kind,slot FROM bob_weekly_inputs_v1 WHERE slot<? ORDER BY slot LIMIT 256)')
+                .bind(data.at-14*86400000).run();
+        }
         return reply({ok:true});
     }
     return reply(null,400);
