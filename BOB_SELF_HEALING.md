@@ -24,6 +24,51 @@ Bob führt **keine selbstständigen Codeänderungen, Echtgeldorders oder Änderu
 
 Zusätzliche Render-Umgebungsvariablen sind nicht erforderlich. Der Wächter nutzt das von GitHub Actions bereitgestellte `GITHUB_TOKEN` mit begrenzter Berechtigung `issues:write`.
 
+## Vorbereiteter externer Reparatur-Executor (01.12.2026)
+
+Bestandsgrenzen vor dem Cutover:
+
+- `server.py` führt im Modus `local` alle 30 Sekunden Worker-Neustartbewertung,
+  `market_recovery.tick()`, Gesundheitsklassifikation und
+  `diagnostic_history.health()` aus. Dadurch entstehen auch die lokalen
+  Wiederholungsprüfungen und Journalereignisse.
+- `bob_problems.py` liest den sanitisierten, von GitHub Actions erzeugten
+  `bob-status/problem-index.json`, fällt begrenzt auf die öffentliche
+  GitHub-Issue-Liste zurück und zeigt bei Ausfall einen alten oder unbekannten
+  Stand statt einer falschen Null.
+- `.github/workflows/bob-self-healing.yml`, `bob_issue_watchdog.py` und
+  `bob_ai_coordination.py` bilden bereits den kostenlosen externen Pfad für
+  Zwei-Poll-Erkennung, kanonische Fehler-ID, Deduplikation, Issue-Status und
+  Reparaturübergabe. Bestehende CI-/PR-Workflows bleiben für Code und Tests
+  zuständig; es wird kein weiterer Wächter angelegt.
+- `bob_repair_store.py` puffert Render-Ereignisse und sendet sie über den
+  Push-Dienst. Die vorhandene externe Source-State/Turso-Stagingstrecke aus
+  #2315 ist noch kein bestätigter produktiver Journal-Cutover; sie bleibt bis
+  zu Kapazitäts-, Zugriffs-, Restore-, ACK- und Reader-Nachweis unaktiviert.
+
+Der bestehende GitHub-Workflow bleibt der einzige externe Wächter. Er prüft
+allowlistierte Gesundheitscodes, dedupliziert kanonische Issues und erstellt die
+sanitisierte Reparaturübergabe. Eine vorhandene Übergabe gilt nur dann als
+Quittung, wenn ihr Kommentar vom Repository-Eigentümer oder vom
+GitHub-Actions-Bot stammt. Fehler dieses Übergabeschritts lassen den Workflow
+fehlschlagen; sie werden nicht als erfolgreicher Wächterlauf verdeckt.
+
+`BOB_REPAIR_SUPERVISION_EXECUTOR=external` ist ein vorbereiteter, nicht
+automatisch aktivierter Umschalter. Erst nach Ende-zu-Ende-Abnahme stoppt er im
+Render-Prozess die regelmäßige Neustartbewertung, Recovery-Berechnung,
+Diagnosejournal-Persistenz und Reparaturereignis-Persistenz. Passive `/health`-
+Erkennung und die Live-Funktionsabnahme bleiben erhalten. Ein leerer oder
+ungültiger Wert fällt sicher auf `local` zurück und kann Render nicht unbemerkt
+abschalten.
+
+Vor Aktivierung sind mit einer echten Fehler-ID nachzuweisen: genau eine
+GitHub-Übergabe, wiederholter Lauf ohne Duplikat, Wiederanlauf nach unterbrochener
+Zustellung, sichtbarer Workflowfehler bei fehlender Quittung, Rollback auf
+`local` sowie ein Vorher-/Nachher-Vergleich der Render-Prozess- und DB-Last.
+Turso oder Aiven dürfen das private Journal erst übernehmen, wenn aktueller
+Zugriff, Kapazität und Restore belegt sind; für Aiven gilt zusätzlich mindestens
+25 Prozent freie RAM-Reserve. Bis dahin bleibt der Umschalter auf `local`.
+
 
 ## Eigene Sparte „Problem“ (12.10.2026)
 

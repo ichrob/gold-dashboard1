@@ -16,4 +16,29 @@ class StartupHealthTests(unittest.TestCase):
   with patch.dict(server.FIB_MONITOR_HEALTH,configured=True),patch.object(server,'_FIB_THREAD',None),patch.object(server.threading,'Thread',return_value=worker) as ctor:
    server.ensure_fibonacci_monitor();server.ensure_fibonacci_monitor()
    ctor.assert_called_once();worker.start.assert_called_once()
+ def test_external_cycle_keeps_only_local_liveness_pulse(self):
+  with patch('repair_supervision.render_analysis_enabled',return_value=False), \
+       patch('repair_supervision.completed') as completed, \
+       patch.object(server,'maintain_known_workers') as maintain, \
+       patch.object(server,'service_health') as health:
+   server._healing_watch_cycle()
+  completed.assert_called_once_with();maintain.assert_not_called();health.assert_not_called()
+ def test_external_health_read_does_not_persist_repair_analysis(self):
+  with patch.dict(server.os.environ,{'BOB_REPAIR_SUPERVISION_EXECUTOR':'external'}), \
+       patch.object(server.bob_self_healing,'observe') as observe:
+   result=server.service_health()
+  observe.assert_not_called();self.assertIn('repairSupervision',result)
+  self.assertFalse(result['repairSupervision']['renderAnalysisEnabled'])
+ def test_local_cycle_preserves_existing_repair_path(self):
+  observed={'status':'ok'}
+  with patch('repair_supervision.render_analysis_enabled',return_value=True), \
+       patch('repair_supervision.completed') as completed, \
+       patch.object(server,'maintain_known_workers') as maintain, \
+       patch.object(server,'service_health',return_value=observed) as health, \
+       patch('market_recovery.tick') as recovery, \
+       patch('diagnostic_history.health') as journal:
+   server._healing_watch_cycle()
+  maintain.assert_called_once_with();recovery.assert_called_once_with()
+  health.assert_called_once_with(record_repair=True);journal.assert_called_once_with(observed)
+  completed.assert_called_once_with()
 if __name__=='__main__':unittest.main()

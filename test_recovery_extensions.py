@@ -76,4 +76,13 @@ class ExtendedRecoveryTests(unittest.TestCase):
             self.assertIn('repair-watch-stalled',codes)
             self.assertEqual(supervision.health(False,200)['state'],'stopped')
 
+    def test_external_executor_is_explicit_and_invalid_values_fail_local(self):
+        external = supervision.configuration({'BOB_REPAIR_SUPERVISION_EXECUTOR':'external'})
+        self.assertEqual(external['executor'],'external')
+        self.assertFalse(external['renderAnalysisEnabled'])
+        invalid = supervision.configuration({'BOB_REPAIR_SUPERVISION_EXECUTOR':'typo'})
+        self.assertEqual(invalid['executor'],'local')
+        self.assertFalse(invalid['configurationValid'])
+        self.assertTrue(invalid['renderAnalysisEnabled'])
+
 if __name__=='__main__':unittest.main()

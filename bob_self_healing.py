@@ -253,8 +253,10 @@ def pending_codes():
         return sorted(code for code in _PENDING if code in WORKERS)
 
 
-def snapshot(health):
-    codes = sorted(set(observe(health)) | set(pending_codes()))
+def snapshot(health, *, record=True):
+    """Project the UI report; optionally avoid Render-side analysis/persistence."""
+    observed = observe(health) if record else classify(health)
+    codes = sorted(set(observed) | set(pending_codes()))
     build = str(health.get("build") or "unbekannt")
     if not re.fullmatch(r"[0-9a-fA-F]{7,64}", build):
         build = "unbekannt"

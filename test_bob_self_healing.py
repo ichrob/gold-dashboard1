@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 import bob_self_healing as sh
 import bob_issue_watchdog as watchdog
 
@@ -34,6 +35,18 @@ class SelfHealingTests(unittest.TestCase):
         self.assertNotIn("unrecognized-diagnostic", out["helpRequest"])
         self.assertIn("market-feed-not-current", out["helpRequest"])
         self.assertEqual(len(out["active"]), 1)
+
+    def test_passive_external_projection_does_not_record_or_persist(self):
+        data = healthy()
+        data["status"] = "degraded"
+        data["reasons"] = ["market-feed-not-current"]
+        with patch.object(sh, "observe") as observe, \
+             patch.object(sh.bob_repair_store, "queue_event") as persist:
+            out = sh.snapshot(data, record=False)
+        observe.assert_not_called()
+        persist.assert_not_called()
+        self.assertEqual([row["code"] for row in out["active"]],
+                         ["market-feed-not-current"])
 
     def test_worker_restart_is_allowlisted_throttled_and_audited(self):
         calls = []

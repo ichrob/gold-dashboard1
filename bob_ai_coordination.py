@@ -11,6 +11,7 @@ from bob_issue_watchdog import CODES, issue_title, github_request, open_issue_ro
 REPO = "ichrob/gold-dashboard1"
 MARKER = "<!-- BOB_AI_HANDOFF_V1:"
 MAX_PER_RUN = 3
+TRUSTED_COMMENT_AUTHORS = frozenset(("ichrob", "github-actions[bot]"))
 # Diagnostic code only; never emit arbitrary issue text, logs or data.
 HINTS = {
     "repair-watch-stalled": ("repair_supervision.py", "test_bob_self_healing.py"),
@@ -123,6 +124,8 @@ def coordinate(*, token, repo, requester=github_request, limit=MAX_PER_RUN):
             continue
         marker = MARKER + code + " -->"
         if any(isinstance(x, dict) and isinstance(x.get("body"), str)
+               and isinstance(x.get("user"), dict)
+               and x["user"].get("login") in TRUSTED_COMMENT_AUTHORS
                and marker in x["body"] for x in comments):
             continue
         requester("POST", f"/issues/{number}/comments", token=token, repo=repo,
