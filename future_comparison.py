@@ -98,11 +98,11 @@ def tick(now=None):
 def _run():
     import auto_collection
     while auto_collection.enabled():
-        remaining = background_push.gold_weekend_seconds_remaining()
+        remaining = __import__('closed_market_policy').closed_seconds('gold')
         if remaining:
             with _lock:
                 _report.update(state='paused', current=None,
-                               reason='Goldmarkt geschlossen · Vergleich bis Montag 00:00 (Zürich) pausiert')
+                               reason='Goldmarkt geschlossen · Vergleich bis zur Wiederöffnung pausiert')
             threading.Event().wait(remaining)
             continue
         started = time.monotonic()

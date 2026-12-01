@@ -3,6 +3,22 @@ package ch.bob.degirocompanion
 /** Confirm the named register by its selected control or by the DEGIRO destination view. */
 internal object WorkflowNavigation {
     const val TEST_DURATION_MS = 600_000L
+    // Only an already authorized passive Favorites test may discard a stale
+    // same-app frame. A missing root or a different app is not a retry permit.
+    fun staleFavoritesWindow(repairTab:Boolean, semanticSafe:Boolean, frame:WorkflowFrame,
+        currentApp:String?, currentWindow:Int?):Boolean =
+        repairTab && semanticSafe && frame.app==WorkflowAppRoute.DEGIRO &&
+            currentApp==frame.app && currentWindow!=null && currentWindow!=frame.window
+    // Closed diagnostic vocabulary; never export labels, identifiers or bounds.
+    fun actionContextEvidence(hasTarget:Boolean, rootPresent:Boolean, expectedApp:String,
+        expectedWindow:Int, currentApp:String?, currentWindow:Int?):Set<String> = buildSet {
+        if (!hasTarget) add("ACTION_TARGET_MISSING")
+        if (!rootPresent) add("ACTION_ROOT_MISSING")
+        else {
+            if (currentApp!=expectedApp) add("ACTION_APP_CHANGED")
+            if (currentWindow!=expectedWindow) add("ACTION_WINDOW_CHANGED")
+        }
+    }
     fun nodeLabel(text: CharSequence?, hint: CharSequence?, description: CharSequence?): String {
         val label = text?.takeUnless { it.isBlank() } ?: hint?.takeUnless { it.isBlank() } ?: description
         return label?.take(500)?.toString().orEmpty()
@@ -112,11 +128,66 @@ internal object WorkflowNavigation {
     // The exact launcher and the actual Favorites button must be disjoint.
     // All other competing clickables and sensitive elements stay outside the crop.
     data class FocusedPlan(val window:Int,val targetIndex:Int,val target:NavigationBox,
-        val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox)
-    data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT")
+        val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox,
+        val layoutProof:List<Pair<Int,NavigationBox>> = emptyList())
+    data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT",
+        val evidence:Set<String> = emptySet())
+    /** Actual Android parent links and capabilities; missing evidence never
+     * identifies a layout as harmless. No class or node label is exported. */
+    enum class BlockKind { LAYOUT, WEB, WIDGET, OTHER }
+    data class NodeStructure(val parent:Int,val layoutOnly:Boolean,
+        val kind:BlockKind=BlockKind.OTHER,val clickAction:Boolean?=null)
+    private fun ancestorOf(ancestor:Int,child:Int,structure:List<NodeStructure>):Boolean {
+        var cursor=child
+        val seen=mutableSetOf<Int>()
+        while (cursor in structure.indices && seen.add(cursor)) {
+            val parent=structure[cursor].parent
+            if (parent==ancestor) return true
+            cursor=parent
+        }
+        return false
+    }
+    private fun passiveLayout(index:Int,target:Int,raw:WorkflowFrame,boxes:List<NavigationBox>,
+        focused:Set<Int>,structure:List<NodeStructure>):Boolean {
+        if (structure.size!=raw.nodes.size || index in focused) return false
+        val node=raw.nodes[index]
+        return structure[index].layoutOnly && structure[index].clickAction!=true && node.label.isBlank() &&
+            !node.editable && !node.password && !node.selected &&
+            ((ancestorOf(index,target,structure) && boxes[index].contains(boxes[target])) ||
+             (ancestorOf(target,index,structure) && boxes[target].contains(boxes[index])))
+    }
+    enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR }
+    data class TapPoint(val method:TapMethod,val x:Int,val y:Int)
+    /** New OCR proof per attempt. Candidate points stay entirely inside the
+     * already isolated tab, with no fixed device coordinates or star guess.
+     * The upper interior is considered only when the word occupies the lower
+     * portion of that same button. It is not a claim of icon recognition.
+     */
+    fun focusedTapPoints(plan:FocusedPlan,word:NavigationBox):List<TapPoint> {
+        val target=plan.target
+        if (!target.contains(word) || target.width<16 || target.height<16) return emptyList()
+        val inset=maxOf(4,minOf(target.width,target.height)/12)
+        val inner=NavigationBox(target.left+inset,target.top+inset,target.right-inset,target.bottom-inset)
+        if (!inner.valid || plan.launcher.intersects(target)) return emptyList()
+        val points=mutableListOf<TapPoint>()
+        fun add(method:TapMethod,x:Int,y:Int) {
+            if (x !in inner.left until inner.right || y !in inner.top until inner.bottom) return
+            if (points.any { kotlin.math.abs(it.x-x)<inset && kotlin.math.abs(it.y-y)<inset }) return
+            points.add(TapPoint(method,x,y))
+        }
+        add(TapMethod.LABEL,word.centerX,word.centerY)
+        if (points.isEmpty()) return emptyList()
+        add(TapMethod.CENTER,target.centerX,target.centerY)
+        if (word.top>=target.top+target.height/2 && word.top-target.top>=inset*3)
+            add(TapMethod.UPPER_INTERIOR,target.centerX,target.top+(word.top-target.top)/2)
+        return points
+    }
     fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,window:NavigationBox,
-        boxes:List<NavigationBox>,focused:Set<Int>):FocusedCheck {
-        fun fail(code:String)=FocusedCheck(code=code)
+        boxes:List<NavigationBox>,focused:Set<Int>,
+        structure:List<NodeStructure> = emptyList()):FocusedCheck {
+        val evidence=linkedSetOf<String>()
+        val layoutProof=mutableListOf<Pair<Int,NavigationBox>>()
+        fun fail(code:String)=FocusedCheck(code=code,evidence=evidence.toSet())
         if (!window.valid || boxes.size!=raw.nodes.size || raw.nodes.size!=resolved.nodes.size)
             return fail("FOCUSED_VISUAL_GEOMETRY")
         fun region(i:Int)=navigationRegion(window,boxes[i],i in focused)
@@ -134,30 +205,130 @@ internal object WorkflowNavigation {
             target.height>window.height/4 || i in focused)
             return fail("FOCUSED_VISUAL_GEOMETRY")
         val margin=NavigationBox(target.left-4,target.top-4,target.right+4,target.bottom+4)
-        if (launcher.intersects(margin)) return fail("FOCUSED_VISUAL_TARGET_OVERLAP")
+        if (launcher.intersects(margin)) {
+            if (launcher.intersects(target) && !launcher.contains(target) &&
+                structure.getOrNull(launcherIndex)?.clickAction==true)
+                evidence.add("FOCUSED_PARTIAL_CLICK_LAUNCHER")
+            return fail("FOCUSED_VISUAL_TARGET_OVERLAP")
+        }
         val captions=raw.nodes.indices.filter { isTab(raw.nodes[it].label) }
         if (captions.isEmpty() || captions.any { !target.contains(boxes[it]) ||
             raw.nodes[it].editable || raw.nodes[it].password })
             return fail("FOCUSED_VISUAL_GEOMETRY")
-        for ((index,node) in raw.nodes.withIndex()) {
-            if (index==i) continue
-            if (node.editable || node.password || node.clickable || LocalWorkflow.privateCaptureLabel(node.label)) {
-                if (!window.contains(boxes[index]) || boxes[index].intersects(margin))
-                    return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
-            }
-        }
-        fun anchor(labels:Set<String>,left:Boolean):NavigationBox? = raw.nodes.indices
-            .filter { n ->
+        // Neighbor captions are evidence, never additional action targets.
+        // A larger clickable tab and its passive caption can have different bounds.
+        // Collapse only when the actual parent chain and containment prove one tab.
+        fun anchor(labels:Set<String>,left:Boolean):NavigationBox? {
+            val side=if(left) "LEFT" else "RIGHT"
+            val candidates=raw.nodes.indices.filter { n ->
                 val box=boxes[n]
                 LocalWorkflow.normalize(raw.nodes[n].label) in labels &&
-                    !raw.nodes[n].editable && !raw.nodes[n].password && window.contains(box) &&
+                    !raw.nodes[n].editable && !raw.nodes[n].password && n !in focused && window.contains(box) &&
                     box.top>=stripTop && box.width<=window.width/2 && box.height<=window.height/4 &&
                     kotlin.math.abs(box.centerY-target.centerY)<=maxOf(box.height,target.height)/2 &&
                     if (left) box.right<=target.left else box.left>=target.right
-            }.map { boxes[it] }.distinct().singleOrNull()
+            }
+            if (candidates.isEmpty()) {
+                evidence.add("FOCUSED_ANCHOR_"+side+"_MISSING")
+                return null
+            }
+            val distinct=candidates.map { boxes[it] }.distinct()
+            if (distinct.size==1) return distinct.single()
+            if (structure.size==raw.nodes.size) {
+                val outer=candidates.singleOrNull { parent ->
+                    raw.nodes[parent].clickable && candidates.all { child ->
+                        child==parent || (!raw.nodes[child].clickable &&
+                            LocalWorkflow.normalize(raw.nodes[parent].label)==LocalWorkflow.normalize(raw.nodes[child].label) &&
+                            ancestorOf(parent,child,structure) && boxes[parent].contains(boxes[child]))
+                    }
+                }
+                if (outer!=null) {
+                    evidence.add("FOCUSED_ANCHOR_NESTED")
+                    return boxes[outer]
+                }
+            }
+            evidence.add("FOCUSED_ANCHOR_"+side+"_AMBIGUOUS")
+            return null
+        }
         val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
-        return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio),"FOCUSED_VISUAL_READY")
+        var blocked=0
+        fun recordBlock(index:Int) {
+            blocked++
+            val node=raw.nodes[index]
+            val box=boxes[index]
+            val info=structure.getOrNull(index)
+            if (info!=null) {
+                evidence.add("FOCUSED_BLOCK_KIND_"+info.kind.name)
+                info.clickAction?.let { evidence.add(if(it) "FOCUSED_BLOCK_HAS_CLICK" else "FOCUSED_BLOCK_NO_CLICK") }
+                if (info.parent==WorkflowTree.UNKNOWN_PARENT) evidence.add("FOCUSED_BLOCK_PARENT_UNKNOWN")
+            }
+            evidence.add(if(node.label.isBlank()) "FOCUSED_BLOCK_UNNAMED" else "FOCUSED_BLOCK_NAMED")
+            if(box.contains(target)) evidence.add("FOCUSED_BLOCK_COVERS_TARGET")
+            else if(box.intersects(target)) {
+                evidence.add("FOCUSED_BLOCK_PARTIAL_TARGET")
+                // Correlate label category, actual click capability and partial
+                // overlap on the SAME node. This is evidence only, not permission.
+                if (info?.clickAction==true) {
+                    val label=LocalWorkflow.normalize(node.label)
+                    evidence.add(when {
+                        label in setOf("märkte","markte","markets","portfolio") -> "FOCUSED_PARTIAL_CLICK_NEIGHBOR"
+                        label in setOf("order platzieren","place order") -> "FOCUSED_PARTIAL_CLICK_LAUNCHER"
+                        node.label.isBlank() -> "FOCUSED_PARTIAL_CLICK_UNNAMED"
+                        else -> "FOCUSED_PARTIAL_CLICK_OTHER_NAMED"
+                    })
+                }
+            }
+        }
+        for ((index,node) in raw.nodes.withIndex()) {
+            if (index==i) continue
+            if (!(node.editable || node.password || node.clickable ||
+                structure.getOrNull(index)?.clickAction==true || LocalWorkflow.privateCaptureLabel(node.label))) continue
+            val box=boxes[index]
+            if (!window.contains(box)) {
+                // Android can report a clipped scroll item beyond the visible
+                // root. A valid, fully disjoint non-sensitive item cannot
+                // obstruct this target, even if its bounds are not contained.
+                if (box.valid && !box.intersects(margin) && !node.editable &&
+                    !node.password && !LocalWorkflow.privateCaptureLabel(node.label) && index !in focused) {
+                    evidence.add("FOCUSED_DISJOINT_CLIPPED")
+                    continue
+                }
+                evidence.add("FOCUSED_BLOCK_UNKNOWN_BOUNDS")
+                recordBlock(index)
+                continue
+            }
+            if (!box.intersects(margin)) continue
+            // A verified adjacent navigation tab can touch the target edge.
+            // Its pixels must remain outside the OCR crop and all tap points.
+            val label=LocalWorkflow.normalize(node.label)
+            if (!box.intersects(target) && !node.editable && !node.password && index !in focused &&
+                ((box==markets && label in setOf("märkte","markte","markets")) ||
+                 (box==portfolio && label=="portfolio"))) {
+                evidence.add("FOCUSED_ADJACENT_ALLOWED")
+                continue
+            }
+            if (passiveLayout(index,i,raw,boxes,focused,structure)) {
+                evidence.add("FOCUSED_LAYOUT_ALLOWED")
+                layoutProof.add(index to box)
+                continue
+            }
+            if (!box.intersects(target)) evidence.add("FOCUSED_BLOCK_MARGIN")
+            else evidence.add(when {
+                ancestorOf(index,i,structure) -> "FOCUSED_BLOCK_ANCESTOR"
+                ancestorOf(i,index,structure) -> "FOCUSED_BLOCK_DESCENDANT"
+                else -> "FOCUSED_BLOCK_OTHER"
+            })
+            if (node.editable || node.password || LocalWorkflow.privateCaptureLabel(node.label))
+                evidence.add("FOCUSED_BLOCK_SENSITIVE")
+            recordBlock(index)
+        }
+        if(blocked>0) {
+            if(blocked>1) evidence.add("FOCUSED_MULTIPLE_BLOCKERS")
+            return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
+        }
+        return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio,layoutProof),
+            "FOCUSED_VISUAL_READY",evidence.toSet())
     }
 
     // An accepted accessibility click is not proof of a destination change. Only the

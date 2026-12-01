@@ -81,12 +81,25 @@ def diagnostic_summary(conn):
     walk=walk if isinstance(walk,dict) else {}
     forward=report.get("forwardReview")
     forward=forward if isinstance(forward,dict) else {}
+    paired=report.get("pairedStopResearch")
+    paired=paired if isinstance(paired,dict) else {}
+    paired_arms=paired.get("arms")
+    paired_arms=paired_arms if isinstance(paired_arms,dict) else {}
+    paired_summary=dict(status=paired.get("status") if paired.get("version")=="paired-structure-close-v1"
+        and paired.get("status") in ("descriptive_only","insufficient_paired_cases") else "not-yet-stored",
+        scope="historical-reference-close-proxy",liveBaselineReplicated=False,
+        productNetValidated=False,costsIncluded=False,realOrders=False,
+        **numeric(paired,("cases","skippedGaps","skippedPlans","horizonMinutes","caseCap")),
+        arms={k:numeric(paired_arms.get(k),("cases","meanGrossReferenceMovePct","meanGivebackPct",
+            "meanMaePct","meanMinutes","stops","targets"))
+            for k in ("structure15m","structure5m","structure1m")})
     return dict(base,status="observed",day=row["day"],calculatedAt=row["calculatedAt"],
         version=center.VERSION,reportStatus=row["status"],evidence=evidence,
         requiredBars=report.get("requiredBars") if type(report.get("requiredBars")) is int else None,
         archive=dict(sourceKey="biquote/1m" if archive_evidence.get("sourceKey")=="biquote/1m" else None,
                      **numeric(archive_evidence,("rowLimit","ambiguousClocks"))),
         operatingSample=numeric(operating,("calculationSeconds",)),
+        pairedStopResearch=paired_summary,
         walkForward={k:numeric(walk.get(k),("trades","netPct","maxDrawdownPct","hitRate","profitFactor"))
                      for k in ("selected","baseline","stress")},
         forwardReview=dict(status=forward.get("status") if forward.get("status") in (
@@ -121,7 +134,7 @@ def report_stage(name):
         raise
 
 
-def run_once(db, *, now=None):
+def run_once(db, *, now=None, headroom=None):
     """Use short transactions; release the archive connection before CPU work."""
     if not enabled():
         return dict(status="disabled")
@@ -131,11 +144,15 @@ def run_once(db, *, now=None):
     local=now.astimezone(ZONE)
     if local.weekday()>=5 or local.hour!=20:
         return dict(status="outside_window")
+    from closed_market_policy import closed_seconds
+    if closed_seconds("gold", int(now.timestamp()*1000)):
+        return dict(status="market_closed")
+    headroom = headroom or preflight.headroom
     day=local.date()
     # A process mutex prevents duplicate work; DB unique key prevents duplicate
     # writes during overlapping instances. No old report can be overwritten.
     with _lock:
-        if not preflight.headroom()["allowed"]:
+        if not headroom()["allowed"]:
             return dict(status="deferred_memory")
         with report_stage('lookup'), db() as conn:
             found=conn.execute("""SELECT 1 FROM bob_intraday_research_daily
@@ -147,7 +164,7 @@ def run_once(db, *, now=None):
             return dict(status="already_stored",day=day.isoformat())
         with report_stage('archive'), db() as conn:
             raw,provenance=archive.read_rows(conn,as_of=now)
-        if not preflight.headroom()["allowed"]:
+        if not headroom()["allowed"]:
             return dict(status="deferred_memory")
         started=time.monotonic()
         with report_stage('calculation'):
@@ -155,7 +172,7 @@ def run_once(db, *, now=None):
             result["archiveEvidence"]=provenance
             result["forwardReview"]=forward.advance(raw,result,previous[0] if previous else None,now=now)
         elapsed=time.monotonic()-started
-        after=preflight.headroom()
+        after=headroom()
         result["operatingSample"]=dict(calculationSeconds=round(elapsed,3),
             afterCalculation=after,sustainedHeadroomVerified=False)
         if not after["allowed"] or elapsed>preflight.MAX_CALC_SECONDS:
@@ -189,6 +206,8 @@ def run_once(db, *, now=None):
 def tick(db, *, now=None):
     """Call from an existing background loop, not a price or HTTP request."""
     global _last_day,_retry_at,_probe_day
+    if os.environ.get("BOB_INTRADAY_RESEARCH_EXECUTOR") == "external":
+        return
     now=now or datetime.now(timezone.utc)
     local=now.astimezone(ZONE)
     if not enabled():

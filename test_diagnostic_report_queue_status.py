@@ -67,6 +67,48 @@ class ReportQueueStatusTests(unittest.TestCase):
         self.assertEqual(result['pendingKeys'], 0)
         slots.release.assert_not_called()
 
+    def test_capacity_attribution_is_bounded_and_never_leaks_keys(self):
+        slots=Mock()
+        slots.acquire.return_value=False
+        with patch.object(gate,'_pending',{}), \
+             patch.object(gate,'_COUNTERS',counters()), \
+             patch.object(gate,'_slots',slots), \
+             patch.object(gate,'_ACTIVE_CLASS','diagnostics'), \
+             patch.object(gate,'_ACTIVE_STARTED',100), \
+             patch.object(gate,'_LAST_CAPACITY',None), \
+             patch.object(gate.time,'monotonic',return_value=131), \
+             patch.object(gate.time,'time',return_value=2000000000):
+            loader=Mock()
+            with self.assertRaisesRegex(TimeoutError,'capacity'):
+                gate.read('audit:PRIVATE_HASH',loader)
+            loader.assert_not_called()
+            snapshot=gate.status()
+            self.assertEqual(snapshot['lastCapacityWaitingClass'],'audit')
+            self.assertEqual(snapshot['lastCapacityActiveClass'],'diagnostics')
+            self.assertEqual(snapshot['lastCapacityActiveAgeSeconds'],31)
+            self.assertEqual(snapshot['lastCapacityAt'],2000000000)
+            self.assertNotIn('PRIVATE_HASH',json.dumps(snapshot))
+            self.assertEqual(gate.report_class('PRIVATE_ACCOUNT'), 'other')
+            paper={'status':'observed','paper':{'state':'ok','accountsTotal':1,
+                'accountsChecked':1},'reportAdmission':snapshot}
+            brief=bob_diagnostics.simulation_runtime_brief(paper)['reportAdmission']
+            self.assertEqual(brief['lastCapacityWaitingClass'],'audit')
+            self.assertEqual(brief['lastCapacityActiveAgeSeconds'],31)
+
+    def test_active_report_state_clears_after_success_and_error(self):
+        with patch.object(gate,'_pending',{}),patch.object(gate,'_COUNTERS',counters()):
+            def load():
+                snapshot=gate.status()
+                self.assertEqual(snapshot['activeReportClass'],'simulation-status')
+                self.assertEqual(snapshot['activeLoads'],1)
+                return {'ok':True}
+            gate.read('simulation-status',load)
+            self.assertIsNone(gate.status()['activeReportClass'])
+            with self.assertRaises(ValueError):
+                gate.read('diagnostics',lambda:(_ for _ in ()).throw(ValueError('bad')))
+            self.assertIsNone(gate.status()['activeReportClass'])
+            self.assertEqual(gate.status()['activeLoads'],0)
+
     def test_joined_read_does_not_consume_new_loader_slot(self):
         done=Future()
         done.set_result({'items':[1]})

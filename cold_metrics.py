@@ -15,11 +15,12 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from storage_lifecycle_policy import compress_batch, MAX_RAW_BATCH_BYTES
 
 TAG = '_bobColdMetricV1'
 COMPACT_TAG = '_bobColdMetricV2'
 FORMAT = 'bob-cold-metrics-v1'
-MAX_RAW = 2 * 1024 * 1024
+MAX_RAW = MAX_RAW_BATCH_BYTES
 MAX_FILE = MAX_RAW + 65536
 MAX_ROWS = 500
 MIN_AGE_MS = 86400000  # Keep the latest full day hot; clocks/keys always remain.
@@ -188,7 +189,9 @@ def offload_batch(conn, drive, now=None):
         return {'status': 'no-eligible-rows', 'movedRows': 0}
     raw = encoded({'format': FORMAT, 'rows': rows})
     with tempfile.TemporaryDirectory(prefix='bob-cold-write-') as tmp:
-        blob = gzip.compress(raw, mtime=0)
+        blob = compress_batch(raw)
+        if blob is None:
+            return {'status': 'not-smaller', 'movedRows': 0}
         if len(blob) > MAX_FILE:
             raise ValueError('Compressed archive limit')
         plain = Path(tmp) / 'original.gz'
@@ -226,6 +229,7 @@ def offload_batch(conn, drive, now=None):
             VALUES(%s,%s,%s,%s,%s,%s)''', (file_id, checksum, moved, original_bytes, reference_bytes,batch_key))
     return {'status': 'verified-offload', 'movedRows': moved,
             'originalJsonBytes': original_bytes, 'referenceJsonBytes': reference_bytes,
+            'compressedArchiveBytes': len(blob),
             'diskBytesFreed': None, 'readThroughVerified': True}
 
 
@@ -237,6 +241,9 @@ def connect():
 
 @__import__("ocr_workload_priority").maintenance
 def run_once(factory=connect):
+    guard = __import__('storage_pressure').provider_writer_preflight()
+    if guard is not None:
+        return guard
     with factory() as conn:
         guard = __import__('storage_pressure').verified_writer_preflight(conn)
         if guard is not None:

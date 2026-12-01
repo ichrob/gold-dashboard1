@@ -19,6 +19,21 @@
   const refresh=el('button','Stand aktualisieren');refresh.type='button';refresh.onclick=load;
   const download=el('button','Nachweise als Datei speichern');download.type='button';download.onclick=()=>{if(!last)return;const blob=new Blob([JSON.stringify(last,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='Bob-Besser-werden-'+new Date(last.generatedAt).toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   const tools=el('details');tools.append(el('summary','Details · Erfassung und Bericht'),explanation,status,refresh,download);intro.append(tools);root.append(intro);
+  const history=el('details');history.className='card';
+  history.append(el('summary','Historische Abdeckung · 30-Sekunden-Beobachtungen'));
+  const days=el('div');history.append(days);root.append(history);
+  history.ontoggle=async()=>{
+   if(!history.open||history.dataset.loading)return;
+   history.dataset.loading='1';days.textContent='Tagesstände werden geladen …';
+   try{
+    const response=await fetch('/api/research/coverage-daily',{cache:'no-store'});
+    if(!response.ok)throw new Error();
+    const data=await response.json();
+    days.replaceChildren(...data.days.map(row=>el('p',row.day+' · '+row.valid+' gültig · '+row.observed+' erfasst · '+row.expected+' geplant · Stand '+new Date(row.reported_at).toLocaleString('de-CH',{timeZone:'Europe/Zurich'}))));
+    if(!data.days.length)days.textContent='Noch keine gespeicherten Tagesstände.';
+   }catch{days.textContent='Historische Tagesstände momentan nicht erreichbar.';}
+   finally{delete history.dataset.loading;}
+  };
   const operating=el('section');operating.className='card';operating.dataset.operating='';root.append(operating);renderOperating();
   const quality=el('section');quality.className='card';quality.dataset.quality='';quality.style.overflowWrap='anywhere';root.append(quality);renderQuality();
   for(let i=0;i<4;i++){
@@ -121,6 +136,11 @@
   const box=root?.querySelector('[data-operations]');if(!box)return;
   box.replaceChildren(el('h3','Tagesbericht · Nachweise und nächste Schritte'));
   const days=report.dailyReview||[],today=days.at(-1),costs=report.costEvidence,repairs=report.repairQuality,gate=report.releaseDossier;
+  if(report.dailyReviewAt){
+   const stamp=new Date(report.dailyReviewAt).toLocaleString('de-CH',{timeZone:'Europe/Zurich'});
+   const label=report.dailyReviewSource==='last-confirmed'?'Cloudflare nicht erreichbar · letzter gespeicherter Stand':'Cloudflare D1 · Datenstand';
+   box.append(el('p',label+' '+stamp+' (Zürich)'));
+  }
   if(today){
    box.append(el('p',today.day+' · '+(today.closed?'Tagesstand abgeschlossen':'Zwischenstand')+' · gültige Daten '+number(today.coveragePct,1)+' %'));
    box.append(el('p','Ausgewertete Signaltests: '+today.completed+' · positiv '+today.positive+' · negativ '+today.negative+'. Keine echten Trade-Ergebnisse.'));

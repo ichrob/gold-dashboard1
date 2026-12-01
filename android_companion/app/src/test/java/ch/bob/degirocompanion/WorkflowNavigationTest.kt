@@ -6,6 +6,26 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun actionContextEvidenceSeparatesMissingRootTargetAndChangedContext() {
+        val app=WorkflowAppRoute.DEGIRO
+        assertEquals(emptySet<String>(),WorkflowNavigation.actionContextEvidence(true,true,app,1,app,1))
+        assertEquals(setOf("ACTION_TARGET_MISSING","ACTION_ROOT_MISSING"),
+            WorkflowNavigation.actionContextEvidence(false,false,app,1,null,null))
+        assertEquals(setOf("ACTION_APP_CHANGED","ACTION_WINDOW_CHANGED"),
+            WorkflowNavigation.actionContextEvidence(true,true,app,1,"org.other.app",2))
+        assertEquals(setOf("ACTION_WINDOW_CHANGED"),
+            WorkflowNavigation.actionContextEvidence(true,true,app,1,app,2))
+    }
+    @Test fun staleFavoritesWindowOnlyDefersAnAuthorizedSameAppSemanticTest() {
+        val market=frame.copy(app=WorkflowAppRoute.DEGIRO)
+        assertTrue(WorkflowNavigation.staleFavoritesWindow(true,true,market,market.app,2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(false,true,market,market.app,2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,false,market,market.app,2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,market,market.app,1))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,market,null,null))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,market,"org.other.app",2))
+        assertFalse(WorkflowNavigation.staleFavoritesWindow(true,true,frame,frame.app,2))
+    }
     @Test fun visualRetryRequiresRepeatedFailureAndUnambiguousPassiveMarket() {
         val market = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
@@ -153,6 +173,144 @@ class WorkflowNavigationTest {
         }
         val overlap=raw.copy(nodes=raw.nodes+WorkflowNode("Andere Aktion","",false,true))
         assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",check(overlap,boxes+box(200,1450,260,1500)).code)
+    }
+
+    @Test fun neighborAnchorRequiresProvenParentageForDifferentCaptionBounds() {
+        val base=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten","Order platzieren").map { WorkflowNode(it,"",false,true) })
+        fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
+        val window=box(0,0,800,1600)
+        val raw=base.copy(nodes=base.nodes+WorkflowNode("Portfolio","caption",false,false))
+        val boxes=listOf(box(15,1450,150,1550),box(0,100,120,160),box(130,100,240,160),
+            box(0,200,120,260),box(0,280,400,330),box(470,1450,600,1550),
+            box(170,1450,310,1550),box(650,1220,790,1400),box(485,1510,585,1540))
+        val links=raw.nodes.indices.map { WorkflowNavigation.NodeStructure(if(it==8) 5 else -1,false) }
+        fun check(f:WorkflowFrame=raw,b:List<WorkflowNavigation.NavigationBox> = boxes,
+            structure:List<WorkflowNavigation.NodeStructure> = links) =
+            WorkflowNavigation.focusedVisualCheck(f,WorkflowNavigation.favoritesFrame(f),window,b,emptySet(),structure)
+        val nested=check()
+        assertEquals(boxes[5],nested.plan?.portfolio)
+        assertTrue("FOCUSED_ANCHOR_NESTED" in nested.evidence)
+        val unknown=check(structure=emptyList())
+        assertNull(unknown.plan)
+        assertTrue("FOCUSED_ANCHOR_RIGHT_AMBIGUOUS" in unknown.evidence)
+        assertNull(check(f=raw.copy(nodes=raw.nodes.mapIndexed { i,n -> if(i==8)n.copy(clickable=true) else n })).plan)
+        val separate=check(b=boxes.toMutableList().apply { this[8]=box(620,1450,690,1540) })
+        assertNull(separate.plan)
+        assertTrue("FOCUSED_ANCHOR_RIGHT_AMBIGUOUS" in separate.evidence)
+        val missing=check(b=boxes.toMutableList().apply { this[5]=box(470,400,600,500);this[8]=box(480,450,590,480) })
+        assertNull(missing.plan)
+        assertTrue("FOCUSED_ANCHOR_RIGHT_MISSING" in missing.evidence)
+        val leftMissing=check(b=boxes.toMutableList().apply { this[0]=box(15,400,150,500) })
+        assertNull(leftMissing.plan)
+        assertTrue("FOCUSED_ANCHOR_LEFT_MISSING" in leftMissing.evidence)
+        assertNull(check(b=boxes.toMutableList().apply { this[7]=box(200,1400,350,1510) }).plan)
+    }
+
+    @Test fun structuralContainersAndAdjacentTabsDoNotBecomeCompetingActions() {
+        val base=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
+                "Portfolio","Favoriten","Order platzieren").map { WorkflowNode(it,"",false,true) })
+        fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
+        val window=box(0,0,800,1600)
+        val boxes=listOf(box(15,1450,170,1550),box(0,100,120,160),box(130,100,240,160),
+            box(0,200,120,260),box(0,280,400,330),box(310,1450,600,1550),
+            box(170,1450,310,1550),box(650,1220,790,1400),box(0,1440,800,1570),box(190,1470,290,1500))
+        val raw=base.copy(nodes=base.nodes+listOf(WorkflowNode("","layout",false,true),
+            WorkflowNode("","childLayout",false,true)))
+        val structure=raw.nodes.indices.map { i ->
+            WorkflowNavigation.NodeStructure(when(i){6->8;9->6;else->-1},i==8||i==9)
+        }
+        fun check(f:WorkflowFrame=raw,links:List<WorkflowNavigation.NodeStructure> = structure,
+            bounds:List<WorkflowNavigation.NavigationBox> = boxes,focus:Set<Int> = emptySet()) =
+            WorkflowNavigation.focusedVisualCheck(f,WorkflowNavigation.favoritesFrame(f),window,bounds,focus,links)
+        val allowed=check()
+        assertNotNull(allowed.plan)
+        assertEquals(setOf("FOCUSED_ADJACENT_ALLOWED","FOCUSED_LAYOUT_ALLOWED"),allowed.evidence)
+        assertEquals(listOf(8,9),allowed.plan!!.layoutProof.map { it.first })
+        val activeParent=check(links=structure.mapIndexed { i,n -> if(i==8)n.copy(layoutOnly=false) else n })
+        assertNull(activeParent.plan)
+        assertTrue("FOCUSED_BLOCK_ANCESTOR" in activeParent.evidence)
+        val activeChild=check(links=structure.mapIndexed { i,n -> if(i==9)n.copy(layoutOnly=false) else n })
+        assertNull(activeChild.plan)
+        assertTrue("FOCUSED_BLOCK_DESCENDANT" in activeChild.evidence)
+        val unrelated=check(links=structure.mapIndexed { i,n -> if(i==6)n.copy(parent=-1) else n })
+        assertNull(unrelated.plan)
+        assertTrue("FOCUSED_BLOCK_OTHER" in unrelated.evidence)
+        assertNull(check(focus=setOf(8)).plan)
+        assertNull(check(f=raw.copy(nodes=raw.nodes.mapIndexed { i,n -> if(i==8)n.copy(label="Andere Aktion") else n })).plan)
+        assertNull(check(bounds=boxes.toMutableList().apply { this[8]=box(0,0,0,0) }).plan)
+        val overlapping=check(bounds=boxes.toMutableList().apply { this[5]=box(300,1450,600,1550) })
+        assertNull(overlapping.plan)
+        // Keep both disjoint anchors intact; the extra partial overlap must
+        // reach recordBlock, rather than fail the earlier anchor proof.
+        for ((label,expected) in listOf(
+            "Portfolio" to "FOCUSED_PARTIAL_CLICK_NEIGHBOR",
+            "Andere Aktion" to "FOCUSED_PARTIAL_CLICK_OTHER_NAMED",
+            "" to "FOCUSED_PARTIAL_CLICK_UNNAMED")) {
+            val extra=raw.copy(nodes=raw.nodes+WorkflowNode(label,"overlap",false,true))
+            val correlated=check(f=extra,bounds=boxes+box(300,1450,340,1550),
+                links=structure+WorkflowNavigation.NodeStructure(-1,false,clickAction=true))
+            assertNull(correlated.plan)
+            assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",correlated.code)
+            assertEquals(setOf(expected),correlated.evidence.filter { it.startsWith("FOCUSED_PARTIAL_CLICK_") }.toSet())
+        }
+        val launcherOverlap=check(bounds=boxes.toMutableList().apply { this[7]=box(300,1450,420,1550) },
+            links=structure.mapIndexed { i,n -> if(i==7)n.copy(clickAction=true) else n })
+        assertNull(launcherOverlap.plan)
+        assertEquals("FOCUSED_VISUAL_TARGET_OVERLAP",launcherOverlap.code)
+        assertTrue("FOCUSED_PARTIAL_CLICK_LAUNCHER" in launcherOverlap.evidence)
+        val clipped=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,100,120,160) })
+        assertNotNull(clipped.plan)
+        assertTrue("FOCUSED_DISJOINT_CLIPPED" in clipped.evidence)
+        val invalid=check(bounds=boxes.toMutableList().apply { this[1]=box(0,0,0,0) })
+        assertNull(invalid.plan)
+        assertTrue("FOCUSED_BLOCK_UNKNOWN_BOUNDS" in invalid.evidence)
+        val clippedOverlap=check(bounds=boxes.toMutableList().apply { this[1]=box(-20,1440,400,1600) })
+        assertNull(clippedOverlap.plan)
+        val multiple=check(links=structure.mapIndexed { i,n -> when(i) {
+            8 -> n.copy(layoutOnly=false,kind=WorkflowNavigation.BlockKind.LAYOUT,clickAction=true)
+            9 -> n.copy(parent=WorkflowTree.UNKNOWN_PARENT,layoutOnly=false,kind=WorkflowNavigation.BlockKind.WEB,clickAction=false)
+            else -> n
+        } })
+        assertNull(multiple.plan)
+        assertTrue(multiple.evidence.containsAll(setOf("FOCUSED_MULTIPLE_BLOCKERS",
+            "FOCUSED_BLOCK_ANCESTOR","FOCUSED_BLOCK_OTHER","FOCUSED_BLOCK_KIND_LAYOUT",
+            "FOCUSED_BLOCK_KIND_WEB","FOCUSED_BLOCK_HAS_CLICK","FOCUSED_BLOCK_NO_CLICK",
+            "FOCUSED_BLOCK_PARENT_UNKNOWN","FOCUSED_BLOCK_UNNAMED",
+            "FOCUSED_BLOCK_COVERS_TARGET","FOCUSED_BLOCK_PARTIAL_TARGET")))
+        // An explicit click capability is competing even if Android's
+        // separate clickable flag is missing or contradictory.
+        val contradictory=check(f=raw.copy(nodes=raw.nodes.mapIndexed { i,n ->
+            if(i==9)n.copy(clickable=false) else n
+        }),links=structure.mapIndexed { i,n -> if(i==9)n.copy(clickAction=true) else n })
+        assertNull(contradictory.plan)
+        assertTrue("FOCUSED_BLOCK_HAS_CLICK" in contradictory.evidence)
+    }
+
+    @Test fun isolatedTapMethodsAreDistinctAndRemainInProvenTarget() {
+        fun box(l:Int,t:Int,r:Int,b:Int)=WorkflowNavigation.NavigationBox(l,t,r,b)
+        val target=box(170,1450,310,1550)
+        val plan=WorkflowNavigation.FocusedPlan(1,6,target,box(650,1220,790,1400),
+            box(15,1450,150,1550),box(470,1450,600,1550))
+        val word=box(190,1520,290,1544)
+        val points=WorkflowNavigation.focusedTapPoints(plan,word)
+        assertEquals(listOf(WorkflowNavigation.TapMethod.LABEL,WorkflowNavigation.TapMethod.CENTER,
+            WorkflowNavigation.TapMethod.UPPER_INTERIOR),points.map { it.method })
+        assertEquals(3,points.map { it.x to it.y }.distinct().size)
+        assertTrue(points.all { it.x in target.left until target.right && it.y in target.top until target.bottom })
+        val tried=mutableSetOf<WorkflowNavigation.TapMethod>()
+        repeat(3) {
+            val next=WorkflowNavigation.focusedTapPoints(plan,word).firstOrNull { it.method !in tried }
+            assertNotNull(next)
+            tried.add(next!!.method)
+        }
+        assertNull(WorkflowNavigation.focusedTapPoints(plan,word).firstOrNull { it.method !in tried })
+        assertTrue(WorkflowNavigation.focusedTapPoints(plan,box(150,1520,250,1540)).isEmpty())
+        assertTrue(WorkflowNavigation.focusedTapPoints(plan.copy(launcher=box(220,1470,330,1540)),word).isEmpty())
+        assertEquals(listOf(WorkflowNavigation.TapMethod.LABEL),
+            WorkflowNavigation.focusedTapPoints(plan,box(190,1490,290,1510)).map { it.method })
     }
 
     @Test fun activeRetryRechecksContextAndKeepsVisualVeto() {

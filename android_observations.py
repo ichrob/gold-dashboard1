@@ -1,4 +1,5 @@
 """Private app-screen observations, isolated from quotes, approvals and simulations."""
+import handset_cloud
 import hashlib
 import json
 import re
@@ -115,6 +116,23 @@ def parse_draft(raw, isin, now, requested_fields=None, *, owned_list=False):
                 verified=False,tradeApproved=False,executable=False,sourceTime=None,source='DEGIRO-App',raw=raw,staleAtReceipt=(now-at).total_seconds()>86400)
 
 
+def validate_event_fields(run):
+    """Check bounded handset event fields without loading product or image data."""
+    if not isinstance(run, dict):
+        raise ValueError('Leselauf fehlt')
+    ids = run.get('isins')
+    events = run.get('events')
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 12:
+        raise ValueError('Ungültige Produktliste')
+    if not isinstance(events, list) or len(events) > 48:
+        raise ValueError('Leselauf unvollständig')
+    for event in events:
+        if (not isinstance(event, dict) or event.get('isin') not in ids
+                or not isinstance(event.get('code'), str) or event['code'] not in CODES
+                or type(event.get('attempt')) is not int or not 1 <= event['attempt'] <= 2):
+            raise ValueError('Ungültiger Fehlereintrag')
+
+
 def prepare(payload, feed, now=None, *, owned_list=False):
     now=now or datetime.now(timezone.utc)
     if not isinstance(payload,dict) or len(json.dumps(payload))>65536: raise ValueError('Leselauf zu groß')
@@ -162,9 +180,9 @@ def prepare(payload, feed, now=None, *, owned_list=False):
         results.append(dict(isin=row['isin'],code=code,attempts=attempts,observation=observation,
                             requestedFields=required_fields,
                             matchedCurrentList=row['isin'] in current))
+    validate_event_fields(payload)
     safe_events=[]
     for e in events:
-        if not isinstance(e,dict) or e.get('isin') not in ids or not isinstance(e.get('code'),str) or e.get('code') not in CODES or type(e.get('attempt')) is not int or not 1<=e['attempt']<=2: raise ValueError('Ungültiger Fehlereintrag')
         at=timestamp(e.get('at'))
         if at.year<2020 or (now-at).total_seconds() < -60: raise ValueError('Protokollzeit ungültig')
         safe_events.append(dict(isin=e['isin'],code=e['code'],attempt=e['attempt'],at=at.isoformat()))
@@ -186,7 +204,7 @@ def research_summary(conn, list_uploaded_at, isins, now=None):
         list_time = timestamp(list_uploaded_at)
         universe = {v for v in isins if isinstance(v, str) and valid_isin(v)}
         if not universe: return {}
-        rows = conn.execute(_LATEST_RUNS_50_SQL).fetchall()
+        rows = handset_cloud.resolve(conn.execute(_LATEST_RUNS_50_SQL).fetchall())
     except (ValueError, TypeError, AttributeError):
         return {}
     result = {}
@@ -284,7 +302,7 @@ def handle(conn,payload, *, original_list=None):
     if payload.get('action') in ('plan-read','plan-save'):
         return __import__('handset_planning').handle(conn,payload)
     if payload.get('action')=='read':
-        rows=conn.execute(_LATEST_RUNS_20_SQL).fetchall()
+        rows=handset_cloud.resolve(conn.execute(_LATEST_RUNS_20_SQL).fetchall())
         return dict(ok=True,runs=[r[0] for r in rows],verified=False,tradeApproved=False)
     if payload.get('action')!='save': raise ValueError('Unbekannte Aktion')
     run=payload.get('run')
@@ -312,7 +330,7 @@ def handle(conn,payload, *, original_list=None):
     result['importAssessment']=assess(result)
     result['transferHash']=digest
     conn.execute('''INSERT INTO bob_android_read_runs(batch_id,payload) VALUES(%s,%s::jsonb)
-        ON CONFLICT(batch_id) DO NOTHING''',(key,json.dumps(result)))
+        ON CONFLICT(batch_id) DO NOTHING''',(key,json.dumps(handset_cloud.store_run(result))))
     stored=conn.execute('SELECT payload FROM bob_android_read_runs WHERE batch_id=%s',(key,)).fetchone()
     if not stored or stored[0].get('transferHash')!=digest: raise ValueError('Speicherung nicht bestätigt')
     return dict(ok=True,saved=True,batchId=batch,revision=revision,verified=False,tradeApproved=False)
@@ -320,7 +338,7 @@ def handle(conn,payload, *, original_list=None):
 
 def status(conn):
     """Bounded read-only AI/guardian diagnosis; no broker account data or raw text."""
-    rows=conn.execute(_LATEST_RUNS_50_SQL).fetchall()
+    rows=handset_cloud.resolve(conn.execute(_LATEST_RUNS_50_SQL).fetchall())
     from handset_evidence_chain import project
     chain=project([row[0] for row in rows])
     runs=[]

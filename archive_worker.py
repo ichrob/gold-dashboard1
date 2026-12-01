@@ -98,13 +98,15 @@ def cycle(db, runner=None):
                 _STATE = verify_claim(db, day, attempt, request,
                                       progress=lambda phase: _STATE.update(status='running', phase=phase))
                 return _STATE
-            with db() as conn:
-                claimed = conn.execute('''INSERT INTO bob_archive_attempts(day,attempt,status)
+            # The session lock survives these short transactions. Commit the claim
+            # before starting the export, without opening another backend.
+            with coordination.transaction():
+                claimed = coordination.execute('''INSERT INTO bob_archive_attempts(day,attempt,status)
                     VALUES(%s,%s,'running') ON CONFLICT DO NOTHING RETURNING day''', (day,attempt)).fetchone()
                 if not claimed:
                     # We hold the cross-service lock. A prior 'running' ledger
                     # row is not a current worker or a verified archive.
-                    previous = conn.execute(
+                    previous = coordination.execute(
                         'SELECT status FROM bob_archive_attempts WHERE day=%s AND attempt=%s',
                         (day, attempt)).fetchone()
                     _STATE = dict(status=('claim-without-final-receipt'
@@ -114,8 +116,8 @@ def cycle(db, runner=None):
                 if runner is None and previous == ('verified',) and attempt == 'scheduled':
                     from zoneinfo import ZoneInfo
                     if datetime.now(ZoneInfo('Europe/Zurich')).weekday() >= 5:
-                        with db() as conn:
-                            stored = conn.execute("""SELECT receipt->'receipt' FROM bob_archive_attempts
+                        with coordination.transaction():
+                            stored = coordination.execute("""SELECT receipt->'receipt' FROM bob_archive_attempts
                                 WHERE day=%s AND attempt=%s AND status='verified'""",(day,attempt)).fetchone()
                         if stored:
                             from archive_rotation import after_backup

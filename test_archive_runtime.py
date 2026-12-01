@@ -6,11 +6,12 @@ import archive_runtime as r
 import drive_evidence_archive as d
 
 class DB:
-    def __init__(self): self.state={}
-    def __call__(self): return self
+    def __init__(self): self.state={}; self.connections=0; self.locks=0
+    def __call__(self): self.connections+=1; return self
     def __enter__(self): return self
     def __exit__(self,*args): pass
     def execute(self,sql,args=()):
+        if 'pg_advisory_xact_lock' in sql: self.locks+=1
         if sql.startswith('INSERT'): self.state[args[0]]=args[1]
         self.row=(self.state[args[0]],) if sql.startswith('SELECT value') and args[0] in self.state else None
         return self
@@ -29,7 +30,24 @@ class RuntimeTests(unittest.TestCase):
                 result=r.prepare(db)
                 self.assertEqual(result['status'],'prepared');self.assertFalse(result['archiveEnabled'])
             files.generateIds.assert_called_once();files.create.assert_not_called()
+            self.assertEqual(db.connections, 3)  # initial read+claim, then one read
+            self.assertEqual(db.locks, 1)
             self.assertNotIn('never-output',str(db.state));self.assertNotIn('never-output',str(result))
+    def test_concurrent_folder_initialization_is_rechecked_under_lock(self):
+        class ConcurrentDB(DB):
+            def execute(self, sql, args=()):
+                if 'pg_advisory_xact_lock' in sql:
+                    self.state[r.KEY] = json.dumps({'folderId':'folder123456789'})
+                return super().execute(sql,args)
+        db=ConcurrentDB();drive=Mock();files=drive.api.files.return_value
+        files.get.return_value.execute.return_value=self.folder()
+        with patch.object(r,'credentials',return_value={}),patch.object(d,'GoogleDrive',return_value=drive),patch.dict(os.environ,BOB_ARCHIVE_PARENT_FOLDER_ID='parent'):
+            self.assertEqual(r.prepare(db)['status'],'prepared')
+        self.assertEqual(db.connections,2)
+        self.assertEqual(db.locks,1)
+        files.generateIds.assert_not_called()
+        files.create.assert_not_called()
+
     def test_create_timeout_preserves_id_for_recovery(self):
         db=DB();drive=Mock();files=drive.api.files.return_value
         files.generateIds.return_value.execute.return_value={'ids':['folder123456789']}

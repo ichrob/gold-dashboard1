@@ -38,6 +38,40 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn('private_credentials', json.dumps(view))
         self.assertEqual(d.project({'tables': 3, 'capCountPlan': 'bad'})['tables'], [])
 
+    def test_cache_projection_is_fixed_and_does_not_claim_resident_memory(self):
+        raw = {'status': 'observed', 'cache': {'status': 'observed',
+            'sharedBuffersConfiguredBytes': 134217728, 'blocksHit': 123,
+            'blocksRead': -1, 'tempFiles': True, 'statsResetAt': None,
+            'query': 'private', 'actualResidentBytes': 12345}}
+        view = storage_brief.project({'databaseDiagnostics': raw})['databaseDiagnostics']['cache']
+        self.assertEqual(view['sharedBuffersConfiguredBytes'], 134217728)
+        self.assertEqual(view['blocksHit'], 123)
+        self.assertIsNone(view['blocksRead'])
+        self.assertIsNone(view['tempFiles'])
+        self.assertIsNone(view['statsResetAt'])
+        self.assertNotIn('private', json.dumps(view))
+        self.assertNotIn('actualResidentBytes', view)
+        self.assertIsNone(d.project({'cache': {'status': 'unavailable',
+            'blocksHit': 42}})['cache']['blocksHit'])
+
+    def test_memory_settings_preserve_inheritance_and_planner_scope(self):
+        raw = {'cache': {'status': 'observed',
+            'autovacuumWorkMemInherited': 1,
+            'autovacuumWorkMemEffectiveBytes': 16777216,
+            'maxConnections': 20, 'maxParallelWorkersPerGather': 0,
+            'autovacuumMaxWorkers': 3, 'hashMemMultiplier': 2.0,
+            'blockSizeBytes': 8192, 'effectiveCacheSizePlannerBytes': 67108864}}
+        cache = storage_brief.project({'databaseDiagnostics': raw})['databaseDiagnostics']['cache']
+        for key, value in raw['cache'].items():
+            self.assertEqual(cache[key], value)
+        self.assertIn('not-resident-memory', cache['scope'])
+        raw['cache']['autovacuumWorkMemInherited'] = 2
+        self.assertIsNone(d.project(raw)['cache']['autovacuumWorkMemInherited'])
+        raw['cache']['autovacuumWorkMemInherited'] = 0
+        self.assertEqual(d.project(raw)['cache']['autovacuumWorkMemInherited'], 0)
+        raw['cache']['status'] = 'unavailable'
+        self.assertIsNone(d.project(raw)['cache']['effectiveCacheSizePlannerBytes'])
+
     def test_extended_metrics_preserve_unknowns_and_reject_invalid_values(self):
         raw = {'status': 'observed', 'tables': [{
             'table': 'bob_diagnostic_history', 'changesSinceAnalyze': 42,
@@ -83,6 +117,23 @@ class DatabaseTests(unittest.TestCase):
 
                 self.assertEqual(result['status'], 'observed')
                 self.assertTrue(result['capCountPlan'])
+                self.assertEqual(result['cache']['status'], 'observed')
+                self.assertGreater(result['cache']['sharedBuffersConfiguredBytes'], 0)
+                self.assertGreater(result['cache']['workMemConfiguredBytes'], 0)
+                self.assertGreaterEqual(result['cache']['blocksHit'], 0)
+                self.assertGreaterEqual(result['cache']['tempBytes'], 0)
+                cache = result['cache']
+                self.assertGreater(cache['maxConnections'], 0)
+                self.assertGreaterEqual(cache['maxParallelWorkersPerGather'], 0)
+                self.assertGreater(cache['autovacuumMaxWorkers'], 0)
+                self.assertGreater(cache['blockSizeBytes'], 0)
+                self.assertGreater(cache['hashMemMultiplier'], 0)
+                self.assertGreater(cache['effectiveCacheSizePlannerBytes'], 0)
+                self.assertIn(cache['autovacuumWorkMemInherited'], (0, 1))
+                self.assertGreater(cache['autovacuumWorkMemEffectiveBytes'], 0)
+                if cache['autovacuumWorkMemInherited']:
+                    self.assertEqual(cache['autovacuumWorkMemEffectiveBytes'],
+                                     cache['maintenanceWorkMemConfiguredBytes'])
                 metrics = result['tables'][0]
                 for key in ('changesSinceAnalyze', 'insertsSinceVacuum',
                             'sequentialScans', 'indexScans', 'vacuumCount', 'autovacuumCount'):

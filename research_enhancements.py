@@ -1,4 +1,5 @@
 """Optional transcript AI and saved public storyboard frames. No paid fallback."""
+from video_ocr_schedule import frames_changed
 import base64
 import hashlib
 import io
@@ -561,6 +562,7 @@ def handle(connect, payload):
             conn.execute('UPDATE bob_research_enhancements SET frames=%s::jsonb,frame_status=%s,updated_at=now() WHERE video_id=%s',
                          (json.dumps(result['frames']), frame_state, identity))
             conn.commit()
+        frames_changed.set()
         print('BOB_RESEARCH_FRAME video=' + identity + ' result=' + frame_state +
               ' images=' + str(len(result['frames'])) + ' timed_images=' + str(sum(not f.get('isCover',False) for f in result['frames'])), flush=True)
     result['frameFetchStatus'] = frame_state

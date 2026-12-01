@@ -1,4 +1,5 @@
 """One reserved Browserless session, never an automatic paid/retry fallback."""
+from video_ocr_schedule import frames_changed
 import base64
 import io
 import json
@@ -100,6 +101,8 @@ def run_once(connect):
             elif frames:status='video-removed'
             conn.execute('UPDATE bob_browserless_trial SET status=%s,frame_count=%s,updated_at=now() WHERE trial=%s',
                          (status,len(frames),TRIAL))
+        if status == 'saved':
+            frames_changed.set()
         print('BOB_BROWSERLESS_TRIAL status='+status+' images='+str(len(frames)),flush=True)
     except Exception:
         print('BOB_BROWSERLESS_TRIAL status=internal-failure',flush=True)

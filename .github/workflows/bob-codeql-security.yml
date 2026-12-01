@@ -23,6 +23,11 @@ on:
       - 'test_diagnostic_reference_postgres.py'
       - 'metric_growth_scope_probe.py'
       - 'test_metric_growth_scope_probe.py'
+      # OCR network destinations and integrity checks require security scanning.
+      - "ocr_assets.py"
+      - "ocr_assets.json"
+      - "test_ocr_assets.py"
+      - "ops/ocr-assets/**"
       - "termux_maintenance.py"
       - "bob_termux_runner.py"
       - "test_termux_maintenance.py"

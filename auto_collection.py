@@ -86,7 +86,7 @@ def enabled():
 
 def in_window(now):
     local = now.astimezone(ZoneInfo('Europe/Zurich'))
-    return background_push.gold_weekend_close(now.timestamp() * 1000) is None
+    return not __import__('closed_market_policy').closed_seconds('gold', int(now.timestamp()*1000))
 
 
 def paused_report(now):
@@ -96,7 +96,7 @@ def paused_report(now):
         report = dict(_report, enabled=True, state='paused', ready=False,
                       estimateAvailable=False, estimationReleased=True, estimatePriceUsd=None, estimateAt=None,
                       updateIntervalSeconds=30, evaluatedAt=now.isoformat(),
-                      reason='Futures-Sammlung und Spotarchiv werktags durchgehend; am Wochenende pausiert',
+                      reason='Futures-Sammlung und Spotarchiv bei Marktschließung pausiert',
                       retentionHours=168)
     if time.monotonic() >= _next_archive:
         _next_archive = time.monotonic() + 60
@@ -234,12 +234,12 @@ def _run():
     while enabled():
         started = time.monotonic()
         started_at = datetime.now(timezone.utc)
-        remaining = background_push.gold_weekend_seconds_remaining()
+        remaining = __import__('closed_market_policy').closed_seconds('gold')
         if remaining:
             with _cycle_lock:
                 _cycle_history.clear()  # A weekend break cannot be a missed cycle.
             paused_report(datetime.now(timezone.utc))
-            print('BOB_COLLECTION weekend_paused until=Monday 00:00 Europe/Zurich', flush=True)
+            print('BOB_COLLECTION market_closed_paused', flush=True)
             threading.Event().wait(remaining)
             continue
         try:

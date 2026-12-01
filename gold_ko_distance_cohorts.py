@@ -98,7 +98,7 @@ def _proof(choice,raw,market,now):
                 band=_band(guard["distancePct"]))
 
 
-def candidates(selection,quotes,market,now):
+def candidates(selection,quotes,market,now,*,evidence=None):
     """One ISIN per distance band with maximum current proof, no remote calls."""
     import stop_target_audit
     if (not market.get("ready") or not market.get("priceFresh")
@@ -107,15 +107,22 @@ def candidates(selection,quotes,market,now):
         return {}
     choices=(selection or {}).get("choices") or []
     found={}
+    if evidence is not None:
+        evidence["candidateRows"] = len(choices[:20])
     for choice in choices[:20]:
         isin=choice.get("isin") if isinstance(choice,dict) else None
         p=_proof(choice,(quotes or {}).get(isin) or {},market,now)
+        if evidence is not None:
+            evidence["proofChecks"] += 1
+            evidence["proofAccepted"] += int(p is not None)
         if p:
             band=p["band"]
             # Select minimal observed spread only within the same KO band;
             # resulting biases are audit limitations, not a market ranking.
             if band not in found or p["spreadPct"]<found[band]["spreadPct"]:
                 found[band]=p
+    if evidence is not None:
+        evidence["eligibleBands"] = len(found)
     return found
 
 
@@ -144,6 +151,9 @@ def advance(old,market,selection,quotes,now,*,ko_loss_cap=None,hold_minutes=None
     if not number(now) or (number(s.get("checkedAt")) and now<=s["checkedAt"]):
         return s
     s["checkedAt"]=now
+    # A malformed/missing market is an unavailable input, never a worker crash.
+    # Normalizing here preserves every existing entry/exit predicate.
+    market = market if isinstance(market, dict) else {}
     valid_market=(isinstance(market,dict) and market.get("ready") is True
         and market.get("priceFresh") is True
         and positive(market.get("price")) and number(market.get("dataAt"))
@@ -163,7 +173,34 @@ def advance(old,market,selection,quotes,now,*,ko_loss_cap=None,hold_minutes=None
         else None)
     # One ranked product in each tier, only with a confirmed direction, plan
     # and issuer quote. Zero source matches are NOT automatically feed errors.
-    options=candidates(selection,quotes,market,now) if valid_market and not direction_block else {}
+    # These prospective counters describe the actual existing selection path.
+    # Legacy originalQuoteChecks counts market-ready cycles, not issuer quotes;
+    # legacy eligiblePricePairs counts completed virtual entries, not candidates.
+    # Never reconstruct historical counts from those differently defined fields.
+    current = dict(checkedAt=now, dataAt=market.get("dataAt")
+        if number(market.get("dataAt")) else None,
+        candidateRows=0,proofChecks=0,proofAccepted=0,eligibleBands=0)
+    current["stage"] = ("analysis-not-ready" if market.get("ready") is not True
+        else "price-not-fresh" if market.get("priceFresh") is not True
+        else "invalid-spot-or-source-clock" if not valid_market
+        else direction_block or "evaluated-issuer-candidates")
+    options=candidates(selection,quotes,market,now,evidence=current) if valid_market and not direction_block else {}
+    if current["stage"] == "evaluated-issuer-candidates":
+        current["stage"] = ("no-ranked-candidates" if not current["candidateRows"]
+            else "no-verified-issuer-pair" if not current["proofAccepted"]
+            else "verified-issuer-pair")
+    totals = s.get("entryDiagnostics")
+    if not isinstance(totals, dict):
+        totals = dict(version=1,startedAt=now,evaluations=0,
+            candidateRows=0,proofChecks=0,proofAccepted=0,eligibleBands=0,
+            stageCounts={})
+    totals["evaluations"] += 1
+    for key in ("candidateRows","proofChecks","proofAccepted","eligibleBands"):
+        totals[key] += current[key]
+    stage = current["stage"]
+    totals["stageCounts"][stage] = totals["stageCounts"].get(stage,0)+1
+    totals["last"] = current
+    s["entryDiagnostics"] = totals
     for band in BANDS:
         arm=s["arms"][band]
         p=arm.get("position")
@@ -349,6 +386,9 @@ def report(conn):
         checkedAt=state["checkedAt"],arms=arms,
         originalQuoteChecks=state["originalQuoteChecks"],
         eligiblePricePairs=state["eligiblePricePairs"],
+        originalQuoteChecksMeaning="market-ready-cycles-not-issuer-pair-checks",
+        eligiblePricePairsMeaning="virtual-entries-not-all-eligible-candidates",
+        entryDiagnostics=state.get("entryDiagnostics"),
         lastInput=state["lastInput"],readOnly=True,realOrders=False,
         productReturnVerified=False,brokerExecutionVerified=False,
         strategyWinnerConfirmed=False,noHistoricalBackfill=True,note=NOTE)

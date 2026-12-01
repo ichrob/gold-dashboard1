@@ -116,6 +116,39 @@ class ComdirectFieldsTests(unittest.TestCase):
             self.assertEqual(out['conditions'],{})
             self.assertEqual(out['comdirectFieldsBackup']['state'],'conflict')
 
+    def test_verified_future_month_alias_not_a_conflict(self):
+        p = self.primary()
+        p['metadata'].update(underlying='Gold Future Feb 2027',
+            underlyingType='FUTURE', contract='GCG27', issuerExchangeCode='CBDE',
+            futureContractIdentity=dict(identityKind='issuer-reported',
+                isin='XC0009656924', ric='GCG27', nmp='C_CMX_GOLD_F_G27',
+                name='Gold Future Feb 2027'))
+        fields = self.parse()
+        fields['observations']['underlying'].update(
+            value='Gold Future 02/2027 (COMEX) USD', conditionVerified=True)
+        original = dict(value='Gold Future Feb 2027', source='issuer')
+        p['conditions']['underlying'] = original
+        out = self.apply(p, fields)
+        self.assertNotIn('underlying', out['comdirectFieldsBackup']['conflicts'])
+        self.assertEqual(out['conditions']['underlying'], original)
+        self.assertEqual(out['comdirectFieldsBackup']['observations']['underlying']['value'],
+                         'Gold Future 02/2027 (COMEX) USD')
+        self.assertFalse(out['eligible'])
+        self.assertFalse(out['found'])
+        for changed in ('Gold Future 12/2026 (COMEX) USD',
+                        'Gold Future 02/2028 (COMEX) USD', 'XAU/USD'):
+            wrong = copy.deepcopy(fields)
+            wrong['observations']['underlying']['value'] = changed
+            self.assertIn('underlying', self.apply(p, wrong)['comdirectFieldsBackup']['conflicts'])
+        for key, value in [('ric','GCZ26'), ('nmp','C_CMX_GOLD_F_Z26'),
+                           ('identityKind','unknown')]:
+            wrong = copy.deepcopy(p)
+            wrong['metadata']['futureContractIdentity'][key] = value
+            self.assertIn('underlying', self.apply(wrong, fields)['comdirectFieldsBackup']['conflicts'])
+        wrong = copy.deepcopy(p)
+        wrong['productVerified'] = False
+        self.assertIn('underlying', self.apply(wrong, fields)['comdirectFieldsBackup']['conflicts'])
+
     def test_metadata_value_is_not_overridden_by_missing_condition(self):
         p=self.primary(); p['metadata']['ko']=4200
         out=self.apply(p)

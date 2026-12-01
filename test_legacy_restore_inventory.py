@@ -1,9 +1,24 @@
+import hashlib
 import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import legacy_restore_inventory as reader
+
+
+class CopyDigestTest(unittest.TestCase):
+    def test_matches_receipt_format_preserving_duplicates_and_escaped_newlines(self):
+        header = "COPY example (v) FROM stdin;"
+        rows = [b"x\n", b"a\\nb\n", b"x\n"]
+        parts = sorted(hashlib.sha256(value).digest() for value in [b"x", b"a\\nb", b"x"])
+        expected = hashlib.sha256(header.encode() + b"\0" + b"".join(parts)).hexdigest()
+        self.assertEqual(reader.copy_digest(header, reversed(rows)), expected)
+        self.assertNotEqual(reader.copy_digest(header, rows[:-1]), expected)
+
+    def test_size_limit_and_missing_row_terminator(self):
+        self.assertIsNone(reader.copy_digest("header", [b"abc"]))
+        self.assertIsNone(reader.copy_digest("header", [b"x\n"] * 2049))
 
 
 @unittest.skipUnless(os.getenv("GITHUB_ACTIONS") == "true" and
@@ -44,6 +59,9 @@ class LegacyInventoryIntegration(unittest.TestCase):
             result = reader.inventory()
         self.assertEqual(result["status"], "observed", result)
         self.assertEqual(result["knownRows"], {"cold_checkpoints": 2})
+        self.assertEqual(result["copyRowSha256"]["cold_checkpoints"],
+                         reader.copy_digest("COPY bob_replay_audit.cold_checkpoints (id) FROM stdin;",
+                                            [b"1\n", b"2\n"]))
         self.assertEqual((result["otherTables"], result["otherRows"]), (1, 0))
         with connect(make_conninfo(target, user=reader.READER, password="ci-reader-only"),
                      autocommit=True) as conn:

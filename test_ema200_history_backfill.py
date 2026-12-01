@@ -28,6 +28,7 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
     def setUp(self):
         server._ema_backfill_attempted.clear()
         server._ema_backfill_series.clear()
+        server._dmi_hourly_cache.clear()
         server._technical_history.clear()
 
     def test_newer_confirmed_aggregate_is_not_replaced_by_older_native(self):
@@ -66,6 +67,53 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         self.assertIs(server.prefer_native_history(native, mixed, 240), native)
         complete = [dict(row, source='native') for row in dated]
         self.assertIs(server.prefer_native_history(complete, dated, 240), complete)
+
+    def test_dmi_alternative_reuses_bounded_cache_without_network_or_mutation(self):
+        native = [dict(b, source='biquote · XAU/USD Broker/MT5') for b in candle_series(100)]
+        alternate = [dict(b, source='XAUS · datierte XAU/USD-Historie') for b in candle_series(100)]
+        server._ema_backfill_series['1h'] = alternate
+        with patch.object(server, 'fetch_json', side_effect=AssertionError('No additional request')) as fetch:
+            self.assertEqual(server.dmi_hourly_alternative(native), [])
+            gap = native[:-18] + native[-17:]
+            result = server.dmi_hourly_alternative(gap)
+            self.assertEqual(len(result), 64)
+            self.assertEqual(result[-1]['openTime'], alternate[-1]['openTime'])
+            result[-1]['close'] = 1
+            self.assertNotEqual(alternate[-1]['close'], 1)
+            server._ema_backfill_series['1h'] = alternate[:-2]
+            self.assertEqual(server.dmi_hourly_alternative(gap), [])
+            fetch.assert_not_called()
+
+    def test_dmi_gap_refreshes_alternate_without_replacing_native(self):
+        native = [dict(b, source='biquote · XAU/USD Broker/MT5') for b in candle_series(240)]
+        native.pop(-18)
+        full = candle_series(64,value=4320)
+        with patch.object(server.technical_candles,'fetch',return_value=native), \
+             patch.object(server,'fetch_json',return_value={'points':xaus_points(full)}) as provider:
+            first = server.fetch_technical_history('1h','3mo')
+            second = server.fetch_technical_history('1h','3mo')
+        self.assertEqual(first,native)
+        self.assertEqual(second,native)
+        self.assertEqual(provider.call_count,1)
+        self.assertEqual(len(server.dmi_hourly_alternative(native)),64)
+        self.assertEqual(server._ema_backfill_series,{})
+        self.assertEqual(server._technical_history['1h'],native)
+
+    def test_dmi_gap_failed_refresh_is_rate_limited_and_retains_native(self):
+        native = [dict(b,source='biquote · XAU/USD Broker/MT5') for b in candle_series(240)]
+        native.pop(-18)
+        now = time.time()
+        with patch.object(server.time,'time',return_value=now), \
+             patch.object(server.technical_candles,'fetch',return_value=native), \
+             patch.object(server,'fetch_json',side_effect=OSError('unavailable')) as provider:
+            self.assertEqual(server.fetch_technical_history('1h','3mo'),native)
+            with patch.object(server.time,'time',return_value=now+299):
+                server._refresh_dmi_hourly_if_needed(native)
+            self.assertEqual(provider.call_count,1)
+            with patch.object(server.time,'time',return_value=now+300):
+                server._refresh_dmi_hourly_if_needed(native)
+            self.assertEqual(provider.call_count,2)
+        self.assertEqual(server._dmi_hourly_cache,[])
 
     def test_hourly_ema_recovery_from_actual_half_hours(self):
         native = candle_series(168)
