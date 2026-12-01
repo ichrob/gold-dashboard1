@@ -84,8 +84,10 @@ def run_once(factory=connect, *, reclaim_metric_tail=False, reclaim_analysis_tai
                 if reclaim:
                     conn.execute("SET statement_timeout = '10s'")
                     before = conn.execute('SELECT pg_total_relation_size(%s)', ('public.' + table,)).fetchone()[0]
-                truncate = 'TRUE' if reclaim else 'FALSE'
-                conn.execute('VACUUM (SKIP_LOCKED, TRUNCATE ' + truncate + ', PARALLEL 0) ONLY public.' + table)
+                # A skipped VACUUM reports SQL success even when it never ran.
+                # One-time receipts need a lock timeout to surface contention.
+                options = 'TRUNCATE TRUE' if reclaim else 'SKIP_LOCKED, TRUNCATE FALSE'
+                conn.execute('VACUUM (' + options + ', PARALLEL 0) ONLY public.' + table)
                 result = {'table': table, 'status': 'command-completed'}
                 if reclaim:
                     after = conn.execute('SELECT pg_total_relation_size(%s)', ('public.' + table,)).fetchone()[0]

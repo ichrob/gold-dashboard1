@@ -160,7 +160,7 @@ class MaintenanceTests(unittest.TestCase):
         conn.fetchone = lambda: ((next(sizes),) if 'pg_total_relation_size' in conn.calls[-1][0] else base_fetch())
         result = maintenance.run_once(lambda: conn, reclaim_metric_tail=True)
         commands = [sql for sql, _ in conn.calls if sql.startswith('VACUUM')]
-        self.assertEqual(commands, ['VACUUM (SKIP_LOCKED, TRUNCATE TRUE, PARALLEL 0) ONLY public.bob_metric_checks'])
+        self.assertEqual(commands, ['VACUUM (TRUNCATE TRUE, PARALLEL 0) ONLY public.bob_metric_checks'])
         self.assertIn(("SET statement_timeout = '10s'", None), conn.calls)
         self.assertEqual(result['tables'][0]['observedRelationBytesDecrease'], 65536)
         self.assertIsNone(result['diskBytesFreed'])
@@ -182,7 +182,7 @@ class MaintenanceTests(unittest.TestCase):
             conn.fetchone=lambda: (1000,) if 'pg_total_relation_size' in conn.calls[-1][0] else base()
             result=maintenance.run_once(lambda:conn, **{flag:True})
             commands=[sql for sql,_ in conn.calls if sql.startswith('VACUUM')]
-            self.assertEqual(commands,['VACUUM (SKIP_LOCKED, TRUNCATE TRUE, PARALLEL 0) ONLY public.'+table])
+            self.assertEqual(commands,['VACUUM (TRUNCATE TRUE, PARALLEL 0) ONLY public.'+table])
             self.assertEqual(result['tables'][0]['observedRelationBytesDecrease'],0)
 
     def test_pooled_transaction_connection_rejected(self):
@@ -218,6 +218,14 @@ class PostgreSQLMaintenanceTests(unittest.TestCase):
                         # Exercise production SQL against an isolated test table.
                         mapped = tuple('public.' + name if p == 'public.bob_metric_checks' else p for p in params) if params else params
                         return self.conn.execute(statement.replace('public.bob_metric_checks', 'public.' + name), mapped)
+                # A competing VACUUM takes this same lock. A skipped command
+                # must never complete a one-time reclamation receipt.
+                with psycopg.connect(dsn) as competing:
+                    competing.execute('LOCK TABLE public.' + name + ' IN SHARE UPDATE EXCLUSIVE MODE')
+                    locked = maintenance.run_once(
+                        TailConnection, reclaim_metric_tail=True, target_table='bob_metric_checks')
+                    self.assertEqual(locked['tables'][0]['status'], 'deferred')
+                    self.assertNotIn('observedRelationBytesDecrease', locked['tables'][0])
                 with patch.object(maintenance, '_AUTO_TABLES', ('bob_metric_checks',)):
                     result = maintenance.run_once(TailConnection, reclaim_metric_tail=True)
                 self.assertEqual(result['tables'][0]['status'], 'command-completed')
