@@ -5,6 +5,7 @@ CLOUDFLARE_API_TOKEN supplied by the execution environment. No scheduler.
 """
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -55,6 +56,40 @@ def decode_checkpoint(raw):
                       object_pairs_hook=strict_object)
 
 
+def validate_interoperable_numbers(value):
+    """Fail before staging data that the JS reader cannot represent faithfully."""
+    if type(value) is int:
+        if abs(value) >= 2**53:
+            raise ValueError("unsafe checkpoint integer")
+    elif type(value) is Decimal:
+        number = float(value)
+        if (not math.isfinite(number) or Decimal(str(number)) != value
+                or (number.is_integer() and abs(number) >= 2**53)):
+            raise ValueError("checkpoint number loses precision in JS reader")
+    elif isinstance(value, dict):
+        for item in value.values():
+            validate_interoperable_numbers(item)
+    elif isinstance(value, list):
+        for item in value:
+            validate_interoperable_numbers(item)
+
+
+def equal_json(left, right):
+    # Python considers True == 1 and False == 0. A verified JSON checkpoint
+    # must not silently replace booleans with numbers (or vice versa).
+    if type(left) is bool or type(right) is bool:
+        return type(left) is type(right) and left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            equal_json(left[key], right[key]) for key in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            equal_json(a, b) for a, b in zip(left, right))
+    if type(left) in (int, Decimal) and type(right) in (int, Decimal):
+        return left == right
+    return type(left) is type(right) and left == right
+
+
 def validate(raw):
     if len(raw.encode("utf-8")) > 512 * 1024:
         raise ValueError("checkpoint exceeds transfer limit")
@@ -71,6 +106,7 @@ def validate(raw):
     for key in ("scenarios", "capacityRejected"):
         if not 0 <= state[key] < 2**53:
             raise ValueError("invalid checkpoint counter: " + key)
+    validate_interoperable_numbers(state)
     return state
 
 
@@ -83,7 +119,7 @@ def stage(raw, query):
         raise ValueError("snapshot no longer matches rehearsal slot")
     restored = decode_checkpoint(rows[0]["payload"])
     restored["checkedAt"] = rows[0]["checked_at"]
-    if restored != state:
+    if not equal_json(restored, state):
         raise ValueError("full checkpoint comparison failed")
     return dict(checkedAt=at, revision=rows[0]["revision"],
                 sourceSha256=hashlib.sha256(raw.encode()).hexdigest(),
