@@ -690,10 +690,17 @@ async function candleCheckpoint(key, request, db, env) {
     old = candleWindow(input.previous,source,frame);
     next = candleWindow(input.rows,source,frame);
     revision = input.revision;
-    if (!Number.isSafeInteger(revision) || revision < 0 || !!revision !== !!old.rows.size ||
-        !next.rows.size || next.latest < old.latest ||
-        (next.latest === old.latest && next.rows.size < old.rows.size)) throw Error('stale');
   } catch { return new Response(null,{status:400,headers}); }
+  return commitCandleWindow(key, db, env, revision, old, next);
+}
+
+async function commitCandleWindow(key, db, env, revision, old, next) {
+  if (env.CANDLE_CHECKPOINT_WRITES !== '1') return new Response(null,{status:503,headers});
+  if (!Number.isSafeInteger(revision) || revision < 0 || !!revision !== !!old.rows.size ||
+      !next.rows.size || next.latest < old.latest ||
+      (next.latest === old.latest && next.rows.size < old.rows.size))
+    return new Response(null,{status:400,headers});
+  const head = db.prepare(candleHead).bind(key);
   const previousDigest = await candleHash(old.text);
   const digest = await candleHash(next.text);
   const h = await head.first();
@@ -794,7 +801,7 @@ function mergedWindow(old,incoming,source,frame,maxChanges) {
   const changed=[...new Set([...old.rows.keys(),...final.rows.keys()])]
     .filter(t=>old.rows.get(t)!==final.rows.get(t)).sort((a,b)=>a-b);
   if (changed.length>maxChanges) throw Error('External series requires bounded catch-up');
-  return {rows,changed,final};
+  return {rows,changed,final,previous:old};
 }
 
 
@@ -938,10 +945,9 @@ async function collectFrame(env,frame,memoized,source='biquote') {
     biquoteTarget(baseline.rows,packet,Date.now(),frame);
   const revision=baseline.head.revision+Number(target.changed.length>0);
   if (target.changed.length) {
-    const digest=await candleHash(target.final.text);
-    const put=await candleCheckpoint(key,request('PUT',{revision:baseline.head.revision,
-      previous:baseline.rows,rows:target.rows}),db,env);
+    const put=await commitCandleWindow(key,db,env,baseline.head.revision,target.previous,target.final);
     if (!put.ok) throw Error('D1 rejected '+key+' delta: '+put.status);
+    const {digest}=await put.json();
     for(let i=0;i<target.changed.length;i+=64) {
       const clocks=target.changed.slice(i,i+64);
       const proof=await candleCheckpoint(key,request('POST',{revision,digest,clocks}),db,env);
