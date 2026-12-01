@@ -270,6 +270,30 @@ class SimulationTests(unittest.TestCase):
         c=sim.advance_case(case(),dict(priceFresh=False),None,NOW+91000)
         self.assertEqual(c['status'],'inconclusive')
 
+    def test_newer_shared_analysis_defers_stale_draining_instance_only(self):
+        stale=dict(priceFresh=False,ready=True,dataAt=NOW-1000,
+            paperSharedFreshAnalysisPending=True,
+            paperSharedFreshDataAt=NOW+85000,
+            paperSharedFreshAnalysisCompletedAt=NOW+90000)
+        deferred=sim.advance_case(case(),stale,None,NOW+91000)
+        self.assertEqual(deferred['status'],'open')
+        self.assertEqual(deferred['lastAt'],NOW)
+        self.assertFalse(any(e['kind']=='data-gap' for e in deferred['events']))
+        # The same stale local input without valid newer shared evidence keeps
+        # the original fail-closed behaviour.
+        for invalid in (
+                {},
+                {'paperSharedFreshAnalysisPending':True,
+                 'paperSharedFreshDataAt':NOW,
+                 'paperSharedFreshAnalysisCompletedAt':NOW+90000},
+                {'paperSharedFreshAnalysisPending':True,
+                 'paperSharedFreshDataAt':NOW+85000,
+                 'paperSharedFreshAnalysisCompletedAt':NOW-1}):
+            closed=sim.advance_case(case(),{**stale,**invalid,
+                **({} if invalid else {'paperSharedFreshAnalysisPending':False})},
+                None,NOW+91000)
+            self.assertEqual(closed['status'],'inconclusive')
+
     def test_old_future_duplicate_clock_does_not_advance(self):
         for at in (NOW,NOW-30000):
             c=sim.advance_case(case(),{**tick(120),'dataAt':at},None,NOW+30000)

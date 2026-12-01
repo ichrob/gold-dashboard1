@@ -42,7 +42,9 @@ internal object StopLossPrefillSession {
     fun bindRead(value:StopLossPrefillDraft) {
         val run=org.json.JSONObject(requireNotNull(MorningReadRun.currentSnapshot()))
         navigationDraft=run.getString("batchId") to value
-        begin(value);report("NAVIGATION","STARTED")
+        begin(value)
+        if(value.budgetCents!=null) append("NAVIGATION",if(value.preview) "BUDGET_PREVIEW_MODE" else "BUDGET_FORM_MODE")
+        report("NAVIGATION","STARTED")
     }
     fun takeRead(batch:String?,isin:String):StopLossPrefillDraft? {
         val pending=navigationDraft ?: return null
@@ -161,6 +163,7 @@ internal object StopLossPrefillSession {
         status = when(code) {
             "VORSCHAU_SICHTBAR" -> "DEGIRO zeigt die Orderbestätigung. Vorschautest abgeschlossen."
             "VORSCHAU_NICHT_ERREICHT" -> "DEGIRO-Ordervorschau nicht nachgewiesen. Bitte den Bildschirm prüfen."
+            "KEYBOARD_STILL_VISIBLE", "KEYBOARD_CONTEXT_UNVERIFIED", "KEYBOARD_HIDE_REJECTED" -> "Formular geprüft; Tastatur konnte nicht sicher ausgeblendet werden. Keine Order ausgelöst."
             "VORBEREITET" -> "Geprüft: ${completed?.isin} · ${completed?.quantity} Stück · ${completed?.stopText} EUR. Preis und Stückzahl stimmen mit dem Entwurf überein."
             "LAB_FELDER_GEPRUEFT" -> "LABOR erfolgreich: Stop-Loss und Stückzahl in DEGIRO eingetragen und zurückgelesen. KEINE Order gesendet. Testmaske ohne Orderplatzierung verlassen."
             "LAB_ORDER_READY_NOT_SENT" -> "LABOR-TEST bestanden: der richtige DEGIRO-Orderknopf wurde erkannt. Er wurde NICHT gedrückt; keine Order aus diesem Test."

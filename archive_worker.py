@@ -67,9 +67,12 @@ def cycle(db, runner=None):
     that day. Claim and final receipt are tiny operational metadata, never evidence.
     """
     global _STATE
-    _STATE = readiness()
-    if _STATE['status'] != 'ready' or not _LOCK.acquire(blocking=False):
-        return _STATE
+    ready = readiness()
+    if ready['status'] != 'ready':
+        return ready
+    if not _LOCK.acquire(blocking=False):
+        return dict(_STATE)
+    _STATE = ready
     try:
         attempt = os.environ.get('BOB_ARCHIVE_ATTEMPT', 'scheduled')
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', attempt):
@@ -89,16 +92,47 @@ def cycle(db, runner=None):
             if hasattr(coordination, 'commit'):
                 coordination.commit()
             day = datetime.now(timezone.utc).date()
-            with db() as conn:
-                claimed = conn.execute('''INSERT INTO bob_archive_attempts(day,attempt,status)
-                    VALUES(%s,%s,'running') ON CONFLICT DO NOTHING RETURNING day''', (day,attempt)).fetchone()
-            if not claimed:
-                _STATE = dict(status='already-attempted-today', evidenceDeleted=False)
+            from archive_upload_recovery import requested, verify_claim
+            request = requested(os.environ.get('BOB_VERIFY_EXISTING_ARCHIVE', ''), day)
+            if request is not None:
+                _STATE = verify_claim(db, day, attempt, request,
+                                      progress=lambda phase: _STATE.update(status='running', phase=phase))
                 return _STATE
+            # The session lock survives these short transactions. Commit the claim
+            # before starting the export, without opening another backend.
+            with coordination.transaction():
+                claimed = coordination.execute('''INSERT INTO bob_archive_attempts(day,attempt,status)
+                    VALUES(%s,%s,'running') ON CONFLICT DO NOTHING RETURNING day''', (day,attempt)).fetchone()
+                if not claimed:
+                    # We hold the cross-service lock. A prior 'running' ledger
+                    # row is not a current worker or a verified archive.
+                    previous = coordination.execute(
+                        'SELECT status FROM bob_archive_attempts WHERE day=%s AND attempt=%s',
+                        (day, attempt)).fetchone()
+                    _STATE = dict(status=('claim-without-final-receipt'
+                                          if previous == ('running',)
+                                          else 'already-attempted-today'), evidenceDeleted=False)
+            if not claimed:
+                if runner is None and previous == ('verified',) and attempt == 'scheduled':
+                    from zoneinfo import ZoneInfo
+                    if datetime.now(ZoneInfo('Europe/Zurich')).weekday() >= 5:
+                        with coordination.transaction():
+                            stored = coordination.execute("""SELECT receipt->'receipt' FROM bob_archive_attempts
+                                WHERE day=%s AND attempt=%s AND status='verified'""",(day,attempt)).fetchone()
+                        if stored:
+                            from archive_rotation import after_backup
+                            from archive_runtime import drive_client
+                            from drive_evidence_archive import GoogleDrive
+                            drive = (drive_client(db) if os.environ.get('BOB_ARCHIVE_CREDENTIAL_SOURCE') == 'encrypted-store'
+                                     else GoogleDrive())
+                            after_backup(db, drive, day, attempt, stored[0])
+                return _STATE
+            drive = None
             try:
                 if runner is None:
                     from drive_evidence_archive import run, GoogleDrive
                     def runner():
+                        nonlocal drive
                         # Source is read-only; restoration requires a different server.
                         dsn = os.environ['DATABASE_URL']
                         if os.environ.get('BOB_ARCHIVE_CREDENTIAL_SOURCE') == 'encrypted-store':
@@ -127,6 +161,13 @@ def cycle(db, runner=None):
             except Exception as error:
                 # Preserve the primary export/restore error or remote success proof.
                 _STATE['receiptPersistenceErrorType'] = type(error).__name__
+            else:
+                if drive is not None and _STATE['status'] == 'verified':
+                    try:
+                        from archive_rotation import after_backup
+                        after_backup(db, drive, day, attempt, result)
+                    except Exception as error:
+                        print('BOB_ARCHIVE_ROTATION deferred '+type(error).__name__, flush=True)
             return _STATE
     finally:
         _LOCK.release()

@@ -12,7 +12,7 @@ class MainActivity : Activity() {
         super.onCreate(state)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,100,40,40) }
         setContentView(layout)
-        fun field(id: Int) { layout.addView(EditText(this).apply { this.id = id; hint = "Suchfeld"; showSoftInputOnFocus = false }) }
+        fun field(id: Int, password: Boolean = false) { layout.addView(EditText(this).apply { if (password) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD; this.id = id; hint = "Suchfeld"; showSoftInputOnFocus = false }) }
         fun icon(id: Int) {
             layout.addView(object : android.view.View(this) {
                 private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -54,7 +54,7 @@ class MainActivity : Activity() {
             "ocr" -> layout.addView(TextView(this).apply { text = "Bob Screenshot Test 314159"; textSize = 26f })
             "open" -> field(R.id.search_src_text)
             "ambiguous" -> { field(R.id.search_src_text); field(R.id.search_input) }
-            "protected" -> { layout.addView(TextView(this).apply { text = "Passwort" }); field(R.id.search_src_text) }
+            "protected" -> { layout.addView(TextView(this).apply { text = "Passwort" }); field(R.id.search_src_text,password=true) }
             "nested" -> layout.addView(Button(this).apply { text = "Menü"; setOnClickListener {
                 layout.removeAllViews()
                 layout.addView(Button(this@MainActivity).apply { text = "Suche"; setOnClickListener { layout.removeAllViews(); field(R.id.search_src_text) } })

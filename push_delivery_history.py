@@ -72,14 +72,18 @@ def arguments(value=None, now=None):
 
 def report(conn, value=None):
     args = arguments(value)
-    rows = conn.execute(
-        """SELECT id, recorded_at, payload
-           FROM bob_diagnostic_history
-           WHERE stage = 'push-delivery' AND payload->>'outcome' IS DISTINCT FROM 'browser-receipt'
-             AND recorded_at >= %s AND recorded_at < %s
-           ORDER BY recorded_at, id LIMIT %s OFFSET %s""",
-        (args["start"], args["end"], PAGE_SIZE + 1, args["offset"]),
-    ).fetchall()
+    if conn is None:
+        from operations_ledger import delivery_page
+        rows = delivery_page(args)
+    else:
+        rows = conn.execute(
+            """SELECT id, recorded_at, payload
+               FROM bob_diagnostic_history
+               WHERE stage = 'push-delivery' AND payload->>'outcome' IS DISTINCT FROM 'browser-receipt'
+                 AND recorded_at >= %s AND recorded_at < %s
+               ORDER BY recorded_at, id LIMIT %s OFFSET %s""",
+            (args["start"], args["end"], PAGE_SIZE + 1, args["offset"]),
+        ).fetchall()
     has_more = len(rows) > PAGE_SIZE
     records = []
     delivery_ids = []
@@ -111,12 +115,16 @@ def report(conn, value=None):
             push_receipt.event_id(rid, state): (rid, state)
             for rid in requested for state in push_receipt.STATES
         }
-        found = conn.execute('''SELECT id,payload->>'receiptId',payload->>'receiptState',recorded_at
-             FROM bob_diagnostic_history
-             WHERE id=ANY(%s) AND stage='push-delivery'
-               AND payload->>'outcome'='browser-receipt'
-               AND recorded_at >= now()-interval '7 days'
-             ORDER BY id''', (list(receipt_keys),)).fetchall()
+        if conn is None:
+            from operations_ledger import receipts
+            found = receipts(receipt_keys)
+        else:
+            found = conn.execute('''SELECT id,payload->>'receiptId',payload->>'receiptState',recorded_at
+                 FROM bob_diagnostic_history
+                 WHERE id=ANY(%s) AND stage='push-delivery'
+                   AND payload->>'outcome'='browser-receipt'
+                   AND recorded_at >= now()-interval '7 days'
+                 ORDER BY id''', (list(receipt_keys),)).fetchall()
         for row_id, rid, state, at in found:
             if (receipt_keys.get(row_id)==(rid,state)
                     and isinstance(at,datetime)):

@@ -270,3 +270,18 @@ console.log('Terminated issuer state remains explicit without misleading missing
  assert(row.reasons.includes('CHF-Mini-Future: Modellpfad fehlt'));
  assert.equal(row.entryApproved,false);
 }
+
+ // Existing issuer check wins; otherwise expose the model's actual rejection.
+ for(const [change,code] of [
+  [x=>delete x.quotes[isin].productModel,'MODEL_CONTRACT_MISSING'],
+  [x=>x.quotes[isin].metadata.underlyingType='FUTURE','MODEL_UNDERLYING_MISMATCH'],
+  [x=>delete x.spots.usd_eur_meta,'MODEL_FX_MISSING'],
+  [x=>x.spots.spot_price_as_of=new Date(now-70000).toISOString(),'MODEL_GOLD_SPOT_UNCONFIRMED']
+ ]){
+  const input=JSON.parse(prior);change(input);
+  const row=evaluate(input).items[0];
+  assert.equal(row.modelEvidenceCode,code);
+  assert.equal(row.modelStop,null);
+  assert.equal(row.entryApproved,false);
+  assert.equal(row.simulationFillAllowed,false);
+ }

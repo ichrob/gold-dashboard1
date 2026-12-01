@@ -23,6 +23,14 @@ class WorkflowLanguageTest {
         assertNull(WorkflowMessage.resolve("Öffne Favoriten nicht", listOf("Favoriten")))
         assertNull(WorkflowMessage.resolve("Kannst du Favoriten oder Suche öffnen?", listOf("Favoriten","Suche")))
     }
+    @Test fun ownerButtonPhrasingsPreserveTheName() {
+        for (goal in listOf("Drücke den Favoriten-Knopf", "Tippe auf den Button „Favoriten“", "Klicke auf Favoriten"))
+            assertEquals("Favoriten", WorkflowLanguage.namedButton(goal))
+        assertEquals("Diagramme",WorkflowLanguage.namedButton("Drücke die Schaltfläche Diagramme"))
+        assertNull(WorkflowLanguage.namedButton("Drücke auf Favoriten und danach auf Portfolio"))
+        val step = WorkflowStep(WorkflowAction.CLICK,"Diagramme",namedClick=true)
+        assertEquals(listOf(step),LocalWorkflow.parse(WorkflowAiPolicy.commands(listOf(step))))
+    }
     @Test fun degiroSynonymsKeepNativeLoginPrerequisites() {
         for (text in listOf("Finde Silber", "Such nach Silber", "Zeige mir Silber", "Bitte suche Silber"))
             assertEquals("Silber-Hebelprodukte suchen",WorkflowAppRoute.capability(text)?.title)

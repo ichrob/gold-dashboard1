@@ -111,7 +111,21 @@ class HistoryTests(unittest.TestCase):
             for _ in range(4):h.emit('input','a'*32,{})
             self.assertEqual(len(h._QUEUE),2)
 
-    def test_prune_timeout_does_not_discard_current_event(self):
+    def test_unverified_restore_preserves_journal_and_skips_both_deletes(self):
+        from unittest.mock import MagicMock
+        conn = MagicMock()
+        with patch('diagnostic_archived_catchup.backup_cutoff', return_value=None), \
+             patch.object(h, 'prune') as prune, \
+             patch.object(h, '_LAST_PRUNE', 0), \
+             patch.object(h.time, 'monotonic', return_value=1801), \
+             patch('builtins.print') as output:
+            h.write(conn, self.event())
+        prune.assert_not_called()
+        self.assertIn('INSERT INTO bob_diagnostic_history', conn.execute.call_args_list[0].args[0])
+        self.assertIn('stage=archive-proof', str(output.call_args_list))
+
+    @patch("diagnostic_archived_catchup.backup_cutoff", return_value="verified-cutoff")
+    def test_prune_timeout_does_not_discard_current_event(self, _cutoff):
         from contextlib import nullcontext
 
         class Conn:
@@ -134,7 +148,8 @@ class HistoryTests(unittest.TestCase):
         self.assertIn('INSERT INTO bob_diagnostic_history', conn.statements[0][0])
         self.assertTrue(any("SET LOCAL statement_timeout='5s'" in sql for sql,_ in conn.statements))
 
-    def test_original_spot_insert_follows_bounded_retention_work(self):
+    @patch("diagnostic_archived_catchup.backup_cutoff", return_value="verified-cutoff")
+    def test_original_spot_insert_follows_bounded_retention_work(self, _cutoff):
         """Do not hold the spot unique-index lock during a due prune."""
         from contextlib import nullcontext
         order = []
@@ -151,7 +166,8 @@ class HistoryTests(unittest.TestCase):
             id='d'*32, traceId='e'*32, decisionId=None, stage='input',
             at=time.time(), payload={})
 
-        def due_prune(_conn):
+        def due_prune(_conn, *, archive_cutoff):
+            self.assertEqual(archive_cutoff, 'verified-cutoff')
             order.append('prune')
             return 0
 
@@ -165,7 +181,8 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(order, ['prune', 'spot'])
 
 
-    def test_prune_log_identifies_sanitized_failed_stage(self):
+    @patch("diagnostic_archived_catchup.backup_cutoff", return_value="verified-cutoff")
+    def test_prune_log_identifies_sanitized_failed_stage(self, _cutoff):
         from contextlib import nullcontext
 
         class Conn:
@@ -365,7 +382,8 @@ class HistoryTests(unittest.TestCase):
                        and "interval '7 days'" not in sql]
         self.assertEqual(cap_deletes, [])
 
-    def test_full_retention_batch_adapts_cadence_without_changing_policy(self):
+    @patch("diagnostic_archived_catchup.backup_cutoff", return_value="verified-cutoff")
+    def test_full_retention_batch_adapts_cadence_without_changing_policy(self, _cutoff):
         from contextlib import nullcontext
 
         class Conn:
@@ -402,7 +420,8 @@ class HistoryTests(unittest.TestCase):
         self.assertIn('INSERT INTO bob_diagnostic_history',
                       conn.statements[0][0])
 
-    def test_prune_failure_resets_cadence_and_preserves_new_event(self):
+    @patch("diagnostic_archived_catchup.backup_cutoff", return_value="verified-cutoff")
+    def test_prune_failure_resets_cadence_and_preserves_new_event(self, _cutoff):
         from contextlib import nullcontext
 
         class Conn:

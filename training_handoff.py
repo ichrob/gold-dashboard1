@@ -108,7 +108,11 @@ def sync_groups(conn,data):
         conn.execute('''INSERT INTO bob_training_problem_groups VALUES(%s,TRUE,%s,%s,%s,%s)
           ON CONFLICT(id) DO UPDATE SET active=TRUE,episode=EXCLUDED.episode,
           first_at=CASE WHEN bob_training_problem_groups.active THEN bob_training_problem_groups.first_at ELSE EXCLUDED.first_at END,
-          last_at=EXCLUDED.last_at,cases=EXCLUDED.cases''',(key,episode,now,now,group['cases']))
+          last_at=EXCLUDED.last_at,cases=EXCLUDED.cases
+          WHERE NOT bob_training_problem_groups.active
+             OR bob_training_problem_groups.episode IS DISTINCT FROM EXCLUDED.episode
+             OR bob_training_problem_groups.last_at IS DISTINCT FROM EXCLUDED.last_at
+             OR bob_training_problem_groups.cases IS DISTINCT FROM EXCLUDED.cases''',(key,episode,now,now,group['cases']))
         group['episode']=episode;group['dispatchKey']=key+':'+str(episode)
         if new:events.append(dict(id=key,episode=episode,event='opened'))
     for key,(active,episode) in old.items():

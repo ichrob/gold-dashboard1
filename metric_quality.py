@@ -9,6 +9,8 @@ import json
 import math
 import time
 import threading
+from contextlib import contextmanager, nullcontext
+from uuid import uuid4
 from decimal import Decimal, localcontext
 
 VERSION = 'metric-quality-v1'
@@ -72,12 +74,18 @@ def compare(bars,actual,tf,now):
         and b['openTime']%step==0 and b['openTime']+step<=now
         and all(finite(b.get(k)) and b[k]>0 for k in ('open','high','low','close'))
         and b['low']<=min(b['open'],b['close'])<=max(b['open'],b['close'])<=b['high'] for b in bars))
-    clean=clean and all(b['openTime']-a['openTime']==step for a,b in zip(bars,bars[1:]))
-    fresh=bool(clean and 0<=now-bars[-1]['openTime']<=2*step)
+    contiguous=clean and all(b['openTime']-a['openTime']==step for a,b in zip(bars,bars[1:]))
+    fresh=bool(contiguous and 0<=now-bars[-1]['openTime']<=2*step)
+    reason_code = ('unsupported-timeframe' if not step else
+        'insufficient-closed-bars' if len(bars)<28 else
+        'invalid-original-ohlc' if not clean else
+        'noncontiguous-original-bars' if not contiguous else
+        'stale-original-bars' if not fresh else None)
     base=dict(version=VERSION,timeframe=tf,at=bars[-1].get('openTime') if bars else now,
               checkedAt=now,inputCount=len(bars),source='XAU/USD · geschlossene OHLC',
               inputHash=hashlib.sha256(json.dumps(bars,sort_keys=True).encode()).hexdigest())
-    if not fresh:return dict(base,status='unavailable',reason='Aktuelle, vollständige und passende OHLC fehlen',metrics={})
+    base['classificationVersion']='metric-status-v2'
+    if not fresh:return dict(base,status='unavailable',reason='Aktuelle, vollständige und passende OHLC fehlen',reasonCode=reason_code,metrics={})
     expected=reference(bars);metrics={}
     for k in actual.keys() & expected.keys():
         a=actual[k];e=expected[k];tolerance=max(1e-8,abs(e)*1e-9)
@@ -86,8 +94,18 @@ def compare(bars,actual,tf,now):
         metrics[k]=dict(label=LABELS[k],actual=a if finite(a) else None,reference=e,
             absoluteError=error,tolerance=tolerance,status='unavailable' if error is None else
             'matched' if error<=tolerance else 'mismatch')
-    status='mismatch' if any(m['status']=='mismatch' for m in metrics.values()) else 'matched' if metrics else 'unavailable'
-    return dict(base,status=status,metrics=metrics)
+    # A mismatch must remain visible even if another metric is missing.
+    # Otherwise an aggregate match requires at least one compared value
+    # and every supplied supported metric to be independently comparable.
+    if any(m['status']=='mismatch' for m in metrics.values()):
+        status,reason_code='mismatch','reference-disagreement'
+    elif not metrics:
+        status,reason_code='unavailable','no-supported-metric'
+    elif any(m['status']=='unavailable' for m in metrics.values()):
+        status,reason_code='unavailable','metric-values-or-warmup-missing'
+    else:
+        status,reason_code='matched',None
+    return dict(base,status=status,reasonCode=reason_code,metrics=metrics)
 
 
 def init(conn):
@@ -114,31 +132,52 @@ def capture(conn,bundle,market,now=None):
     _prune_expired_checks(conn, now)
 
 
+_REPORT_SQL = """SELECT version,scope,bar_at,checked_at,payload FROM bob_metric_checks WHERE version=%s
+        AND checked_at>=%s ORDER BY checked_at DESC LIMIT 10000"""
+_REPORT_BATCH = 128
+
+
+@contextmanager
+def _report_rows(conn, now):
+    """One bounded server-side cursor; no full client-side result buffer.
+
+    Preserve the original query snapshot/order and existing connection ownership.
+    Cold-reference reads may use other cursors on the same connection.
+    Autocommit callers need a transaction for the lifetime of a server cursor.
+    """
+    with (conn.transaction() if conn.autocommit else nullcontext()):
+        with conn.cursor(name="bob_metric_report_" + uuid4().hex) as cursor:
+            cursor.itersize = _REPORT_BATCH
+            cursor.execute(_REPORT_SQL, (VERSION, now-30*86400000))
+            yield cursor
+
+
 def report(conn,now=None):
     now=int(time.time()*1000) if now is None else now
-    rows=conn.execute('''SELECT version,scope,bar_at,checked_at,payload FROM bob_metric_checks WHERE version=%s
-        AND checked_at>=%s ORDER BY checked_at DESC LIMIT 10000''',(VERSION,now-30*86400000)).fetchall()
     groups={}
-    for version,scope,bar_at,checked_at,row in rows:
-        row = __import__('cold_metrics').resolve(conn, row, scope, identity=(version,scope,bar_at,checked_at))
-        for key in (row.get('metrics') or {k:None for k in LABELS if k not in ('gearing','issuerGearing','koDistance','pnl')}):
-            if key not in LABELS:continue
-            g=groups.setdefault((scope,key),dict(id=scope+':'+key,label=LABELS[key]+' · '+scope,
-                count=0,missing=0,mismatches=0,lastAt=row['checkedAt'],lastStatus='unavailable',
-                freshUntil=(row.get('at',row['checkedAt'])+2*STEPS[scope.split(':')[-1]]) if scope.split(':')[-1] in STEPS else row['checkedAt']+90000,
-                unit=row.get('currency',''),errors=[]))
-            m=row['metrics'].get(key,{})
-            if not g['count'] and not g['missing']:g['lastStatus']=m.get('status','unavailable')
-            if m.get('absoluteError') is None:g['missing']+=1
-            else:
-                g['count']+=1;g['errors'].append(m['absoluteError']);g['mismatches']+=m['status']=='mismatch'
+    seen=0
+    with _report_rows(conn, now) as rows:
+        for version,scope,bar_at,checked_at,row in rows:
+            seen+=1
+            row = __import__('cold_metrics').resolve(conn, row, scope, identity=(version,scope,bar_at,checked_at))
+            for key in (row.get('metrics') or {k:None for k in LABELS if k not in ('gearing','issuerGearing','koDistance','pnl')}):
+                if key not in LABELS:continue
+                g=groups.setdefault((scope,key),dict(id=scope+':'+key,label=LABELS[key]+' · '+scope,
+                    count=0,missing=0,mismatches=0,lastAt=row['checkedAt'],lastStatus='unavailable',
+                    freshUntil=(row.get('at',row['checkedAt'])+2*STEPS[scope.split(':')[-1]]) if scope.split(':')[-1] in STEPS else row['checkedAt']+90000,
+                    unit=row.get('currency',''),errors=[]))
+                m=row['metrics'].get(key,{})
+                if not g['count'] and not g['missing']:g['lastStatus']=m.get('status','unavailable')
+                if m.get('absoluteError') is None:g['missing']+=1
+                else:
+                    g['count']+=1;g['errors'].append(m['absoluteError']);g['mismatches']+=m['status']=='mismatch'
     out=[]
     for g in groups.values():
         errors=g.pop('errors');g['mae']=sum(errors)/len(errors) if errors else None
         g['maxError']=max(errors) if errors else None
         g['status']='stale' if now>g['freshUntil'] else g['lastStatus']
         out.append(g)
-    return dict(rows=out,windowDays=30,detailsLimit=10000,truncated=len(rows)==10000,
+    return dict(rows=out,windowDays=30,detailsLimit=10000,truncated=seen==10000,
         note='Unabhängige Dezimal-Nachrechnung derselben OHLC; keine Bestätigung der Kursquelle oder Signalprofitabilität. Formelwerte werden nicht optimiert.')
 
 

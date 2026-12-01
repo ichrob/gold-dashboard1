@@ -6,6 +6,13 @@ import memory_watch as m
 
 
 class MemoryWatchTests(unittest.TestCase):
+    def test_background_report_reserves_live_capacity(self):
+        for values, expected in (([399, 500], False), ([400, 500], True),
+                                 ([None, None, 450, 500], True),
+                                 ([None, None, None, None], False)):
+            with patch.object(m, "_number", side_effect=values):
+                self.assertEqual(m.background_report_pressure(), expected)
+
     def test_push_service_opts_into_bounded_allocator_reclaim(self):
         from pathlib import Path
         code = Path(__file__).with_name("push_server.py").read_text(encoding="utf-8")

@@ -29,6 +29,7 @@ internal object PhoneDiagnostics {
     /** Only one of the fixed public-safe server refusal codes, never any
      * screenshot content, ISIN, credential, URL or original exception text. */
     class ListUploadRejected(val reasonCode:String):IllegalStateException("Gold list upload rejected")
+    class DetailUploadRejected:IllegalStateException("Detail report HTTP 400")
     private val listRejectionCodes=setOf(
         "LIST_SCHEMA","CAPTURE_TIME","IMAGE_FORMAT","IMAGE_SIZE",
         "APP_TEXT_INVALID","LOCAL_OCR_INVALID","DUPLICATE_IMAGE",
@@ -38,7 +39,10 @@ internal object PhoneDiagnostics {
     private const val ALIAS="bob_diagnostic_key_v1"
     private const val PERIODIC=8201
     private const val NOW=8202
+    internal const val WORKFLOW_RESULT=8203
     private val lock=Any()
+    private var workflowReportInFlight=false
+    private const val WORKFLOW_QUEUE="workflowTechnicalQueueV1"
     private fun prefs(c:Context)=c.getSharedPreferences("phone_diagnostics_v1",Context.MODE_PRIVATE)
     fun paired(c:Context)=enabled(c) && prefs(c).getBoolean("paired",false)
     fun enabled(c:Context)=prefs(c).getBoolean("enabled",false)
@@ -80,9 +84,11 @@ internal object PhoneDiagnostics {
     fun uploadList(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/upload",true)
     fun listStatus(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/status",false)
     fun uploadDetails(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/details",false)
-    private fun sendDevice(c:Context, body:JSONObject, path:String, list:Boolean):JSONObject {
+    private fun sendDevice(c:Context, body:JSONObject, path:String, list:Boolean, expectedSession:String? = null):JSONObject {
         check(paired(c))
+        if (expectedSession != null) check(prefs(c).getString("secret",null)==expectedSession)
         val credential=token(c)
+        if (expectedSession != null) check(prefs(c).getString("secret",null)==expectedSession)
         val conn=URL(BASE+path).openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects=false;conn.connectTimeout=8000;conn.readTimeout=if(path=="/api/android-workflow/plan") 45000 else 8000
@@ -91,7 +97,7 @@ internal object PhoneDiagnostics {
             conn.setRequestProperty("Content-Type","application/json")
             val bytes=body.toString().toByteArray(Charsets.UTF_8);check(bytes.size<=if(list) 8100000 else if(path=="/api/android-list/details" || path=="/api/android-termux/exchange") 66000 else 24576)
             conn.setFixedLengthStreamingMode(bytes.size)
-            check(paired(c) && token(c)==credential)
+            check(paired(c) && token(c)==credential && (expectedSession == null || prefs(c).getString("secret",null)==expectedSession))
             conn.outputStream.use { it.write(bytes) }
             if(list && conn.responseCode==400) {
                 // The server reason is a fixed anonymous code. Never return
@@ -112,6 +118,7 @@ internal object PhoneDiagnostics {
                 }.getOrNull().takeIf { it in listRejectionCodes } ?: "LIST_REJECTED"
                 throw ListUploadRejected(code)
             }
+            if(path=="/api/android-list/details" && conn.responseCode==400) throw DetailUploadRejected()
             check(conn.responseCode==200)
             val text=conn.inputStream.use { stream ->
                 val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(1024)
@@ -127,14 +134,87 @@ internal object PhoneDiagnostics {
         // Local opt-out takes effect before any further worker may send.
         prefs(c).edit().clear().putString("delivery","Ausgeschaltet").commit()
         val jobs=c.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-        jobs.cancel(PERIODIC);jobs.cancel(NOW)
+        jobs.cancel(PERIODIC);jobs.cancel(NOW);jobs.cancel(WORKFLOW_RESULT)
+    }
+    /** Uses the already explicitly paired, write-only diagnostic channel.
+     * Reserve each attempt durably before network I/O; never hold the lock across I/O. */
+    fun enqueueWorkflowReport(c: Context, report: WorkflowReportReceipt.Envelope) {
+        val queued = synchronized(lock) {
+            if (!paired(c)) return
+            val p = prefs(c)
+            runCatching {
+                val result = WorkflowReportOutbox.enqueue(WorkflowReportQueueCodec.decode(p.getString(WORKFLOW_QUEUE, null)), report)
+                check(p.edit().putString(WORKFLOW_QUEUE, WorkflowReportQueueCodec.encode(result.state))
+                    .putString("workflowTechnicalLastId", report.reportId)
+                    .putString("workflowTechnicalAdmission", result.result.name).commit())
+                result.result == WorkflowReportOutbox.Admission.ADDED || result.result == WorkflowReportOutbox.Admission.ALREADY_PENDING
+            }.getOrElse {
+                p.edit().putString("workflowTechnicalAdmission", "LOCAL_STORAGE_ERROR").commit()
+                false
+            }
+        }
+        if (queued) queue(c, workflowResult=true)
+    }
+    fun deliverWorkflowReport(c: Context) {
+        val reservation = synchronized(lock) {
+            if (!paired(c) || workflowReportInFlight) return
+            val p = prefs(c)
+            val session = p.getString("secret", null) ?: return
+            val attempt = runCatching {
+                val current = WorkflowReportQueueCodec.decode(p.getString(WORKFLOW_QUEUE, null))
+                val next = WorkflowReportOutbox.begin(current, System.currentTimeMillis()) ?: return
+                check(p.edit().putString(WORKFLOW_QUEUE, WorkflowReportQueueCodec.encode(next.state)).commit())
+                next
+            }.getOrNull() ?: return
+            workflowReportInFlight = true
+            session to attempt.report
+        }
+        try {
+            val (session, report) = reservation
+            // Use the same pairing and fixed diagnostics URL, not a new command channel.
+            val response = sendDevice(c, JSONObject().put("workflowReport", WorkflowReportQueueCodec.envelope(report)),
+                "/api/android-diagnostics/report", false, expectedSession=session)
+            synchronized(lock) {
+                val p = prefs(c)
+                if (!paired(c) || p.getString("secret", null) != session) return
+                val state = WorkflowReportQueueCodec.decode(p.getString(WORKFLOW_QUEUE, null))
+                val updated = WorkflowReportOutbox.acknowledge(state, report.reportId,
+                    response.optString("reportId"), response.optBoolean("saved"))
+                if (updated != state) check(p.edit().putString(WORKFLOW_QUEUE, WorkflowReportQueueCodec.encode(updated)).commit())
+            }
+        } catch (_: Exception) {
+            // Keep the reserved report; the existing periodic diagnostic job retries it.
+        } finally {
+            synchronized(lock) { workflowReportInFlight = false }
+        }
+    }
+    private fun workflowReportStatus(c: Context): String = synchronized(lock) {
+        val p = prefs(c)
+        val admission = p.getString("workflowTechnicalAdmission", null) ?: return@synchronized ""
+        if (admission !in setOf("ADDED","ALREADY_PENDING","ALREADY_RECEIVED"))
+            return@synchronized "\nTechnischer Auftragsbericht: Aufnahme nicht bestätigt ($admission)"
+        val id = p.getString("workflowTechnicalLastId", null) ?: return@synchronized ""
+        val state = runCatching { WorkflowReportQueueCodec.decode(p.getString(WORKFLOW_QUEUE, null)) }.getOrNull()
+            ?: return@synchronized "\nTechnischer Auftragsbericht: lokaler Status nicht lesbar"
+        val status = when (WorkflowReportOutbox.status(state,id)) {
+            WorkflowReportOutbox.Status.RECEIVED -> "exakter Serverempfang bestätigt"
+            WorkflowReportOutbox.Status.RETRY_LIMIT -> "Wiederholungslimit erreicht · lokal vorgemerkt"
+            WorkflowReportOutbox.Status.PENDING -> "Serverempfang ausstehend"
+            WorkflowReportOutbox.Status.UNKNOWN -> "Empfang unbekannt"
+        }
+        "\nTechnischer Auftragsbericht: $status · offen: ${state.pending.size}"
     }
     fun status(c:Context):String {
         val p=prefs(c)
         if(!enabled(c))return "Automatische Diagnose ausgeschaltet."
         return "Automatische Diagnose: "+p.getString("delivery","Freigabe im Browser ausstehend")+
             "\nVergleichscode: "+p.getString("comparison","")+
-            (p.getString("lastAck",null)?.let { "\nLetzte Serverbestätigung: $it" } ?: "")
+            (p.getString("lastAck",null)?.let { "\nLetzte Serverbestätigung: $it" } ?: "") +
+            (WorkflowHealth.diagnostic(c)?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
+                if(event.optString("at")==p.getString("lastAckWorkflowAt",null))
+                    "\nLetztes Auftragsergebnis: Serverempfang bestätigt"
+                else "\nLetztes Auftragsergebnis: Empfang noch nicht bestätigt"
+            } ?: "") + workflowReportStatus(c)
     }
     /** Local capability evidence only; no PIN or remote trigger. Migrates the completed 10338 test. */
     fun keypadTestVerified(c: Context): Boolean {
@@ -237,6 +317,7 @@ internal object PhoneDiagnostics {
                     }
                 }
                 report.put("runDelivery",MorningReadRun.deliveryDiagnostic(c))
+                WorkflowRepair.report(c)?.let { report.put("workflowRepair", it) }
                 WorkflowHealth.diagnostic(c)?.let { report.put("workflow", it) }
                 ProductDetailDelivery.diagnostic(c)?.let { report.put("detailTransfer",it) }
                 DegiroRamTelemetry.forDiagnostics(c)?.let { report.put("degiroRam", it) }
@@ -255,7 +336,7 @@ internal object PhoneDiagnostics {
         val current=snapshot(c);check(p.edit().putString("outbox",current).commit());return current
     }
     fun hasPending(c:Context)=prefs(c).contains("outbox")
-    fun queue(c:Context) {
+    fun queue(c:Context, workflowResult:Boolean = false) {
         if(!enabled(c))return
         runCatching {
             check(prefs(c).edit().putString("outbox",snapshot(c)).commit())
@@ -263,9 +344,14 @@ internal object PhoneDiagnostics {
             val component=ComponentName(c,PhoneDiagnosticJob::class.java)
             if(jobs.getPendingJob(PERIODIC)==null) jobs.schedule(JobInfo.Builder(PERIODIC,component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())
-            if(jobs.getPendingJob(NOW)==null) jobs.schedule(JobInfo.Builder(NOW,component)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setMinimumLatency(1000)
-                .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
+            val id=if(workflowResult) WORKFLOW_RESULT else NOW
+            if(jobs.getPendingJob(id)==null) {
+                val builder=JobInfo.Builder(id,component)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                if(workflowResult) builder.setOverrideDeadline(5000) else builder.setMinimumLatency(1000)
+                check(jobs.schedule(builder.build())==JobScheduler.RESULT_SUCCESS)
+            }
         }.onFailure { prefs(c).edit().putString("delivery","Lokale Planung fehlgeschlagen; App erneut öffnen").commit() }
     }
     // Background thread only. No redirects or user supplied URLs; local opt-out never waits for network.
@@ -305,6 +391,12 @@ internal object PhoneDiagnostics {
             if(!enabled(c) || p.getString("secret",null)!=session)return false
             val edit=p.edit().putBoolean("paired",true).putString("delivery","Verbunden · Status bei Bob gespeichert")
                 .putString("lastAck",Instant.now().toString()).putString("lastAckId",sent.getString("reportId"))
+            sent.optJSONObject("workflow")?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
+                val at=event.optString("at")
+                if(at.isNotBlank() && (p.getString("lastAckWorkflowAt",null)?.let { previous ->
+                    runCatching { !Instant.parse(at).isBefore(Instant.parse(previous)) }.getOrDefault(false)
+                } ?: true)) edit.putString("lastAckWorkflowAt",at)
+            }
             if(p.getString("outbox",null)==report)edit.remove("outbox")
             edit.commit();false
         } catch(_:Exception) {

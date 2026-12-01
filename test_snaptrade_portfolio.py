@@ -54,6 +54,21 @@ class PortfolioTests(unittest.TestCase):
         self.assertIsNone(self.position(instrument={'id':'x','kind':'other','symbol':'DE000FG309G1','description':'DE000FG309G0'})['isin'])
         self.assertIsNone(self.position(instrument={'id':'x','kind':'other','symbol':'FG309G','description':'DE000FG309G0'})['isin'])
 
+    def test_provider_venue_suffix_enables_read_only_candidate(self):
+        base = {'id':'x', 'symbol':'DE000FG309G0.XSGA', 'raw_symbol':'DE000FG309G0.XSGA',
+                'exchange':'XSGA', 'kind':'other'}
+        row = self.position(instrument=base)
+        self.assertEqual(row['isin'], 'DE000FG309G0')
+        self.assertEqual(row['providerIsin'], row['isin'])
+        self.assertNotIn('isin', row['missing'])
+        self.assertFalse(row['identityVerified'])
+        self.assertFalse(row['tradeApproved'])
+        self.assertIsNone(row['marketValue'])
+        for bad in (dict(base, exchange='BNPS'), dict(base, exchange=None),
+                    dict(base, symbol='DE000FG309G1.XSGA', raw_symbol='DE000FG309G1.XSGA'),
+                    dict(base, raw_symbol='DE000FG309G0.XSGA.EXTRA', symbol='TEST')):
+            self.assertIsNone(self.position(instrument=bad)['isin'])
+
     def test_account_value_not_summed_across_currencies_or_cash_equivalents(self):
         data=fixtures()
         data['/connections/'+data['/authorizations'][0]['id']+'/accounts']['results'][0]['net_value']={'amount':'100.12','currency':'CHF'}

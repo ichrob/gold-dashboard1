@@ -1,4 +1,5 @@
 import copy
+from decimal import Decimal
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 import unittest
@@ -30,6 +31,24 @@ class HoldingQuotesTests(unittest.TestCase):
         future=q.parse_sg(product,[dict(point,Date=(NOW+timedelta(seconds=1)).isoformat())],SG_ISIN,'EUR',NOW)
         self.assertFalse(future['current'])
         self.assertFalse(q.parse_sg(product,[],SG_ISIN,'EUR',NOW)['current'])
+
+    def test_valuation_difference_is_never_verified_broker_price(self):
+        observation = dict(isin=SG_ISIN,currency='EUR',identityVerified=True,
+                           kind='issuer-chart',bid='5',ask='6',
+                           bidAt=NOW.isoformat(),askAt=NOW.isoformat())
+        position = dict(isin=SG_ISIN,currency='EUR',valuationPrice='12')
+        diff = q.valuation_comparison(position,observation,NOW)
+        self.assertEqual(diff['state'],'OUTSIDE_OBSERVED_SPREAD')
+        self.assertEqual(Decimal(diff['differenceToBidPct']),Decimal('140'))
+        self.assertFalse(diff['comparable'])
+        self.assertFalse(diff['brokerQuoteTimeVerified'])
+        self.assertEqual(q.valuation_comparison(dict(position,valuationPrice='5.5'),observation,NOW)['state'],'WITHIN_OBSERVED_SPREAD')
+        for p,o,at in ((dict(position,currency='CHF'),observation,NOW),
+                       (dict(position,csvLinkConflict=True),observation,NOW),
+                       (dict(position,valuationPrice='NaN'),observation,NOW),
+                       (position,dict(observation,isin=ISIN),NOW),
+                       (position,observation,NOW+timedelta(seconds=91))):
+            self.assertEqual(q.valuation_comparison(p,o,at)['state'],'NO_CURRENT_MATCH')
 
     def test_wrong_currency_identity_and_terminal_status(self):
         for mutate in (lambda r:r.update(isin='WRONG'),lambda r:r['currency'].update(isoCode='CHF'),lambda r:r.update(issuerCompanyName='Wrong')):

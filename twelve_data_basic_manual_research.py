@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS twelve_research_originals (
 """
 
 
+class ProviderPayload(dict):
+    """Validated transport metadata stays separate from original provider JSON."""
+
+    def __init__(self, payload, credits):
+        super().__init__(payload)
+        self.credits_observed = credits
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -161,20 +169,31 @@ def private_database(filename):
     return db
 
 
+def shared_credit_totals(db, minute_ms, day_ms):
+    """Count both generations of reservations inside the caller's write transaction."""
+    db.execute("""CREATE TABLE IF NOT EXISTS twelve_requests (
+        at_utc INTEGER NOT NULL, credits_reserved INTEGER NOT NULL, kind TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS td_credit_ledger (
+        id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL)""")
+    return db.execute("""
+        SELECT COALESCE(SUM(CASE WHEN at_ms > ? THEN weight ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN at_ms >= ? THEN weight ELSE 0 END), 0)
+        FROM (
+            SELECT at_utc * 1000 AS at_ms, credits_reserved AS weight
+            FROM twelve_requests WHERE at_utc >= ?
+            UNION ALL
+            SELECT at_ms, 1 FROM td_credit_ledger WHERE at_ms >= ?
+        )
+    """, (minute_ms, day_ms, min(minute_ms, day_ms) // 1000,
+          min(minute_ms, day_ms))).fetchone()
+
+
 def reserve(db, kind, now):
     # SQLite transaction locks only processes sharing this one durable DB;
     # the owner must confirm no other consumer uses the Twelve Data account.
     db.execute("BEGIN IMMEDIATE")
     try:
-        minute = db.execute(
-            "SELECT COALESCE(SUM(credits_reserved),0) FROM twelve_requests WHERE at_utc>?",
-            (now - 60,),
-        ).fetchone()[0]
-        utc_midnight = now - now % 86400
-        day = db.execute(
-            "SELECT COALESCE(SUM(credits_reserved),0) FROM twelve_requests WHERE at_utc>=?",
-            (utc_midnight,),
-        ).fetchone()[0]
+        minute, day = shared_credit_totals(db, (now - 60) * 1000, (now - now % 86400) * 1000)
         if minute + RESERVED_CREDITS > MINUTE_BUDGET or day + RESERVED_CREDITS > DAY_BUDGET:
             db.rollback()
             return False
@@ -205,14 +224,19 @@ def request_json(url, api_key):
     if len(data) > MAX_RESPONSE:
         raise ValueError("Response too large")
     # Unexpected cost fails closed, and the reservation remains consumed.
+    observed = None
     if weight is not None:
         try:
-            if not 0 < int(weight) <= RESERVED_CREDITS:
+            observed = int(weight)
+            if not 0 < observed <= RESERVED_CREDITS:
                 raise ValueError("Unexpected API credit cost")
         except (ValueError, TypeError):
             raise ValueError("Unexpected API credit cost") from None
     try:
-        return json.loads(data)
+        payload = json.loads(data)
+        if not isinstance(payload, dict):
+            raise ValueError("Expected provider object")
+        return ProviderPayload(payload, observed)
     except (ValueError, UnicodeError):
         raise ValueError("Invalid provider response") from None
 
@@ -242,9 +266,13 @@ def run(db, kind, symbol, interval, start=None, end=None, *, env=None,
               VALUES(?,?,?,?,?,?,?,?,?,1)""",
               (digest, stamp, kind, symbol, interval, start, end, raw,
                "Twelve Data Basic manual non-display research"))
+        observed = payload.credits_observed if isinstance(payload, ProviderPayload) else None
         return {"status": "stored-research-only", "rows": count,
                 "digestPrefix": digest[:10], "usableAsLiveBar": False,
-                "usableForTrading": False}
+                "usableForTrading": False,
+                "reservedCredits": RESERVED_CREDITS,
+                "providerCreditsObserved": observed,
+                "creditEvidence": "header-observed" if observed is not None else "not-observed"}
     except (ValueError, TypeError, KeyError, sqlite3.Error):
         return {"status": "provider-or-validation-failed"}
 
@@ -259,6 +287,9 @@ def main():
     parser.add_argument("--archive", required=True)
     args = parser.parse_args()
     try:
+        configured = os.environ.get("BOB_TWELVE_RESEARCH_ARCHIVE")
+        if not configured or os.path.abspath(args.archive) != configured:
+            raise ValueError("Shared research archive required")
         db = private_database(args.archive)
         try:
             result = run(db, args.kind, args.symbol, args.interval, args.start, args.end)

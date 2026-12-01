@@ -490,7 +490,261 @@ def _audit_entry_gate(previous, current, now):
     return current
 
 
-def _advance_core(old, bundle, market, now):
+SIZING_STUDY_VERSION = "paired-fixed-reference-sizing-v1"
+SIZING_STUDY_RISKS = {"half": .005, "threeQuarter": .0075, "control": .01}
+SIZING_STUDY_MIN_PAIRED = 30
+
+
+def _sizing_allocations(entry, stop_risk):
+    """Same assumed costs and exposure ceiling, only planned risk varies."""
+    if not positive(entry) or not positive(stop_risk):
+        return None
+    per_eur=VARIABLE_ROUND_TRIP_COST+LEVERAGE_PROXY*stop_risk/entry
+    cap=1000.*PROFILES["flex1000"]["exposureCap"]
+    amounts={name:min(cap,max(0.,(1000.*risk-FIXED_ROUND_TRIP_COST_EUR)/per_eur))
+             for name,risk in SIZING_STUDY_RISKS.items()}
+    return amounts
+
+
+def _sizing_seed(now):
+    return dict(version=SIZING_STUDY_VERSION,startedAt=now,observedEntries=0,
+        pairedEntries=0,pairedClosed=0,unknown=0,excludedMinimumAllocation=0,
+        identicalAllocationPairs=0,arms={name:dict(netEur=0.,wins=0,losses=0,
+            flat=0,costEur=0.,sumAllocatedEur=0.,peakNetEur=0.,
+            maxClosedDrawdownEur=0.,stopRiskOvershoots=0)
+            for name in SIZING_STUDY_RISKS})
+
+
+def _sizing_entry(state,p,now):
+    study=state.setdefault("pairedSizing",_sizing_seed(now))
+    study["observedEntries"]+=1
+    amounts=_sizing_allocations(p["entrySpot"],p["risk"])
+    if amounts is None or any(v<10. for v in amounts.values()):
+        study["excludedMinimumAllocation"]+=1
+        return
+    # Store only admission-time quantities. All variants follow this one
+    # original position's exact observed entry/exit path; no new feed calls.
+    p["pairedSizingAllocations"]=amounts
+    study["pairedEntries"]+=1
+    study["identicalAllocationPairs"]+=int(len(set(amounts.values()))==1)
+
+
+def _sizing_unknown(state,p):
+    if "pairedSizingAllocations" in p:
+        state["pairedSizing"]["unknown"]+=1
+
+
+def _sizing_close(state,p,spot):
+    amounts=p.get("pairedSizingAllocations")
+    if amounts is None:
+        return
+    study=state["pairedSizing"]
+    study["pairedClosed"]+=1
+    for name,allocation in amounts.items():
+        arm=study["arms"][name]
+        net=_model_net(dict(p,allocatedEur=allocation),spot)
+        cost=allocation*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+        arm["netEur"]=round(arm["netEur"]+net,4)
+        arm["costEur"]=round(arm["costEur"]+cost,4)
+        arm["sumAllocatedEur"]=round(arm["sumAllocatedEur"]+allocation,4)
+        arm["wins"]+=int(net>0)
+        arm["losses"]+=int(net<0)
+        arm["flat"]+=int(net==0)
+        arm["peakNetEur"]=max(arm["peakNetEur"],arm["netEur"])
+        arm["maxClosedDrawdownEur"]=max(arm["maxClosedDrawdownEur"],
+            round(arm["peakNetEur"]-arm["netEur"],4))
+        planned=cost+allocation*LEVERAGE_PROXY*p["risk"]/p["entrySpot"]
+        arm["stopRiskOvershoots"]+=int(net < -planned-0.0001)
+
+
+def _sizing_report(study):
+    base=dict(version=SIZING_STUDY_VERSION,referenceCapitalEur=1000,
+        modelOnly=True,realOrders=False,brokerFillVerified=False,
+        productProfitVerified=False,strategyWinnerConfirmed=False,
+        automaticPolicyChanges=False,continuousFundedAccount=False,
+        pairedSameEntryExit=True,minimumPairedClosures=SIZING_STUDY_MIN_PAIRED,
+        note=("Matched sizing on research-only original spot path; costs assumed. "
+              "No capital compounding or policy changes; unknown/excluded cases "
+              "not priced; smaller sizing cannot change the modeled exit path."))
+    if not isinstance(study,dict) or study.get("version")!=SIZING_STUDY_VERSION:
+        return dict(base,status="awaiting-first-eligible-entry",pairedClosed=0,arms=[])
+    paired=study["pairedClosed"]
+    rows=[]
+    for name,risk in SIZING_STUDY_RISKS.items():
+        a=study["arms"][name]
+        rows.append(dict(a,arm=name,plannedStopRiskPct=round(risk*100,4),
+            plannedStopRiskEur=1000*risk,
+            averageAllocationEur=round(a["sumAllocatedEur"]/paired,2) if paired else None,
+            differenceVsControlEur=round(a["netEur"]-study["arms"]["control"]["netEur"],4)))
+    return dict(base,status="descriptive-review-required" if paired>=SIZING_STUDY_MIN_PAIRED else "collecting",
+        startedAt=study["startedAt"],observedEntries=study["observedEntries"],
+        pairedEntries=study["pairedEntries"],pairedClosed=paired,
+        unknown=study["unknown"],excludedMinimumAllocation=study["excludedMinimumAllocation"],
+        identicalAllocationPairs=study["identicalAllocationPairs"],
+        pending=study["pairedEntries"]-paired-study["unknown"],arms=rows)
+
+
+COST_IMPROVEMENT_VERSION = "cost-aware-paired-v1"
+COST_MIN_NET_REWARD_RISK = 1.0
+PROTECT_MIN_FAVORABLE_R = 1.0
+PROTECT_NET_BUFFER_R = .1
+
+
+def _cost_improvement_seed(now):
+    return dict(version=COST_IMPROVEMENT_VERSION,startedAt=now,entries=0,
+        closed=0,unknown=0,baselineNetEur=0.,entryFilterNetEur=0.,
+        profitProtectionNetEur=0.,combinedNetEur=0.,filteredClosed=0,
+        filteredBaselineNetEur=0.,filteredWins=0,filteredLosses=0,
+        protectedClosed=0,earlierProtectedExit=0,improvedProtection=0,
+        worsenedProtection=0)
+
+
+def _cost_improvement_entry(state,p,now):
+    """Freeze a prospective cost filter and a cost-aware stop hypothesis.
+
+    Reuse the existing reference path; never affect admission or stops in
+    the control or live ledger. No additional data collection or DB query.
+    """
+    a=p["allocatedEur"]
+    price=p["entrySpot"]
+    gross_stop=a*LEVERAGE_PROXY*p["risk"]/price
+    gross_target=a*LEVERAGE_PROXY*abs(p["target"]-price)/price
+    cost=a*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+    ratio=(gross_target-cost)/(gross_stop+cost)
+    break_even_distance=price*cost/(a*LEVERAGE_PROXY)
+    sign=1 if p["direction"]=="LONG" else -1
+    p["costImprovement"]=dict(version=COST_IMPROVEMENT_VERSION,
+        admitted=ratio>=COST_MIN_NET_REWARD_RISK,netRewardRisk=ratio,
+        protectiveLevel=price+sign*(break_even_distance+PROTECT_NET_BUFFER_R*p["risk"]),
+        armed=False,exitNetEur=None,exitSourceAt=None)
+    study=state.setdefault("costImprovement",_cost_improvement_seed(now))
+    study["entries"]+=1
+
+
+def _cost_improvement_observe(p,spot,at):
+    c=p.get("costImprovement")
+    if not isinstance(c,dict) or c.get("version")!=COST_IMPROVEMENT_VERSION or c["exitNetEur"] is not None:
+        return
+    sign=1 if p["direction"]=="LONG" else -1
+    if c["armed"] and sign*(spot-c["protectiveLevel"])<=0:
+        # The observed price, not an invented fill at the planned stop.
+        c.update(exitNetEur=_model_net(p,spot),exitSourceAt=at)
+    elif (sign*(spot-p["entrySpot"])>=PROTECT_MIN_FAVORABLE_R*p["risk"]
+            and sign*(spot-c["protectiveLevel"])>0):
+        c["armed"]=True
+
+
+def _cost_improvement_unknown(state,p):
+    if p.get("costImprovement"):
+        state["costImprovement"]["unknown"]+=1
+
+
+def _cost_improvement_close(state,p,baseline,at):
+    c=p.get("costImprovement")
+    if not c:
+        return
+    study=state["costImprovement"]
+    protection=c["exitNetEur"] if c["exitNetEur"] is not None else baseline
+    accepted=c["admitted"]
+    study["closed"]+=1
+    for name,value in (("baselineNetEur",baseline),
+                       ("entryFilterNetEur",baseline if accepted else 0.),
+                       ("profitProtectionNetEur",protection),
+                       ("combinedNetEur",protection if accepted else 0.)):
+        study[name]=round(study[name]+value,4)
+    if not accepted:
+        study["filteredClosed"]+=1
+        study["filteredBaselineNetEur"]=round(study["filteredBaselineNetEur"]+baseline,4)
+        study["filteredWins"]+=int(baseline>0)
+        study["filteredLosses"]+=int(baseline<0)
+    study["protectedClosed"]+=int(c["armed"])
+    study["earlierProtectedExit"]+=int(c["exitSourceAt"] is not None and c["exitSourceAt"]<at)
+    study["improvedProtection"]+=int(protection>baseline+0.0001)
+    study["worsenedProtection"]+=int(protection<baseline-0.0001)
+
+
+def _cost_improvement_report(study):
+    base=dict(version=COST_IMPROVEMENT_VERSION,modelOnly=True,realOrders=False,
+        strategyWinnerConfirmed=False,automaticPolicyChanges=False,
+        minNetRewardRisk=COST_MIN_NET_REWARD_RISK,
+        protectionTriggerR=PROTECT_MIN_FAVORABLE_R,
+        protectionNetBufferR=PROTECT_NET_BUFFER_R,
+        minimumReviewCases=30,productProfitVerified=False,
+        note=("Same original reference path, fixed admission-time cost assumptions. "
+              "Filter represents abstention on the original opportunities only; "
+              "no replacement trades or account return. Protection uses next "
+              "observed quote, not guaranteed stop execution; comparison ends "
+              "at control exit. Gaps excluded from all matched results."))
+    if not isinstance(study,dict) or study.get("version")!=COST_IMPROVEMENT_VERSION:
+        return dict(base,status="awaiting-first-eligible-entry",closed=0)
+    out=dict(base,**{k:v for k,v in study.items() if k!="version"})
+    out["status"]="descriptive-review-required" if study["closed"]>=30 else "collecting"
+    out["pending"]=study["entries"]-study["closed"]-study["unknown"]
+    return out
+
+
+LOSS_EVIDENCE_VERSION = "risk-loss-evidence-v1"
+LOSS_EXIT_CODES = ("stop-observed","target-observed","session-end-observed",
+                   "time-limit-observed","no-progress-observed")
+
+
+def _record_risk_loss_evidence(state, position, net, spot, reason, now):
+    """Bounded descriptive evidence; never infer a causal optimum."""
+    evidence=state.setdefault("lossEvidence",dict(version=LOSS_EVIDENCE_VERSION,
+        startedAt=now,closed=0,losses=0,flat=0,wins=0,netEur=0.,
+        assumedCostsEur=0.,costTurnedGrossGainIntoLoss=0,
+        observedStopRiskExceeded=0,lossAfterFavorableMove=0,
+        excursionCoveredClosures=0,byExit={},byDirection={}))
+    cost=position["allocatedEur"]*VARIABLE_ROUND_TRIP_COST+FIXED_ROUND_TRIP_COST_EUR
+    sign=1 if position["direction"]=="LONG" else -1
+    gross=sign*(spot-position["entrySpot"])/position["entrySpot"]*LEVERAGE_PROXY*position["allocatedEur"]
+    evidence["closed"]+=1
+    evidence["losses"]+=int(net<0)
+    evidence["wins"]+=int(net>0)
+    evidence["flat"]+=int(net==0)
+    evidence["netEur"]=round(evidence["netEur"]+net,4)
+    evidence["assumedCostsEur"]=round(evidence["assumedCostsEur"]+cost,4)
+    evidence["costTurnedGrossGainIntoLoss"]+=int(gross>0 and net<0)
+    planned=cost+position["allocatedEur"]*LEVERAGE_PROXY*position["risk"]/position["entrySpot"]
+    evidence["observedStopRiskExceeded"]+=int(net<0 and -net>planned+0.0001)
+    if position.get("excursionVersion")==LOSS_EVIDENCE_VERSION:
+        evidence["excursionCoveredClosures"]+=1
+        evidence["lossAfterFavorableMove"]+=int(net<0 and position["observedFavorableR"]>=1.)
+    for field,key in (("byExit",reason if reason in LOSS_EXIT_CODES else "other"),
+                      ("byDirection",position["direction"] if position["direction"] in ("LONG","SHORT") else "other")):
+        row=evidence[field].setdefault(key,dict(closed=0,losses=0,netEur=0.))
+        row["closed"]+=1
+        row["losses"]+=int(net<0)
+        row["netEur"]=round(row["netEur"]+net,4)
+    evidence["lastClosedAt"]=now
+
+
+def _risk_loss_report(state, total_closed):
+    raw=state.get("lossEvidence")
+    if not isinstance(raw,dict) or raw.get("version")!=LOSS_EVIDENCE_VERSION:
+        return dict(status="awaiting-instrumented-closures",closed=0,
+                    totalStudyClosures=total_closed,causalConclusion=False,
+                    automaticPolicyChanges=False)
+    out=copy.deepcopy(raw)
+    out.update(status="descriptive-only",totalStudyClosures=total_closed,
+               coverageComplete=raw["closed"]==total_closed,
+               causalConclusion=False,automaticPolicyChanges=False,
+               observedPricesOnly=True)
+    hints=[]
+    if raw["costTurnedGrossGainIntoLoss"]:
+        hints.append("compare-cost-aware-entry-threshold")
+    if raw["observedStopRiskExceeded"]:
+        hints.append("review-stop-overshoot-and-position-sizing")
+    if raw["lossAfterFavorableMove"]:
+        hints.append("compare-cost-aware-profit-protection")
+    if raw["byExit"].get("no-progress-observed",{}).get("losses"):
+        hints.append("compare-entry-confirmation-and-no-progress-exit")
+    out["researchHypotheses"]=hints
+    return out
+
+
+def _advance_core(old, bundle, market, now, research=False, research_cap=None):
+    # Isolated fixed-reference research opportunities; default rules unchanged.
     """Pure testable transition. Never rewrites existing paper control tables."""
     state=copy.deepcopy(old)
     if not finite(now) or now <= 0 or (
@@ -501,9 +755,11 @@ def _advance_core(old, bundle, market, now):
     valid=price["available"] and not price["estimated"]
     # Independent, bounded evidence ONLY. Open paper positions do not hide
     # changes in 120 consecutive original 1m candle quality.
-    _sample_minute_source_health(state,bundle,now)
+    if not research:
+        _sample_minute_source_health(state,bundle,now)
     original_minute_inspection=None
-    for name,policy in PROFILES.items():
+    profiles = {"flex1000": PROFILES["flex1000"]} if research else PROFILES
+    for name,policy in profiles.items():
         # Existing accounts remain untouched; new arms are created on this
         # first live tick, and may only trade subsequently closed signals.
         if name not in state["accounts"]:
@@ -515,12 +771,15 @@ def _advance_core(old, bundle, market, now):
         day=dt.date().isoformat()
         if a["day"] != day:
             a["day"]=day
-            a["dayOpeningEur"]=a["balanceEur"]
+            a["dayOpeningEur"]=a["initialEur"] if research else a["balanceEur"]
             a["dayRealizedEur"]=0.0
         p=a["position"]
         if p is not None:
             if p.get("unresolved") is True:
-                if (valid and finite(p.get("lastSourceAt"))
+                if research and p.get("researchGapDay") == day:
+                    a["lastWait"]="research-gap-quarantine"
+                    a["markedEquityEur"]=None
+                elif (valid and finite(p.get("lastSourceAt"))
                         and price["at"] > p["lastSourceAt"]):
                     _restart_independent_epoch(state, name, now, day)
                 else:
@@ -533,8 +792,17 @@ def _advance_core(old, bundle, market, now):
                         price["at"]-p["lastSourceAt"]>90000)
             unavailable_gap=(not valid and finite(p.get("lastObservedAt")) and
                              now-p["lastObservedAt"]>90000)
-            if worker_gap or source_gap or unavailable_gap:
+            # During research a repeated stale/duplicate original quote is
+            # not a fresh observation, even if worker heartbeats continue.
+            research_stale_gap=(research and finite(p.get("lastSourceAt"))
+                and now-p["lastSourceAt"]>90000
+                and (not valid or price["at"]<=p["lastSourceAt"]))
+            if worker_gap or source_gap or unavailable_gap or research_stale_gap:
                 p["unresolved"]=True
+                if research:
+                    p["researchGapDay"]=day
+                    _sizing_unknown(state,p)
+                    _cost_improvement_unknown(state,p)
                 p["gapObservation"]=_observation_gap_evidence(
                     p, price, now, valid, previous_worker_at)
                 a["inconclusive"]+=1
@@ -547,17 +815,24 @@ def _advance_core(old, bundle, market, now):
             sign=1 if p["direction"]=="LONG" else -1
             spot=price["price"]
             net=_model_net(p,spot)
-            a["markedEquityEur"]=round(max(0,a["balanceEur"]+net),4)
+            a["markedEquityEur"]=round(a["balanceEur"]+net if research
+                                      else max(0,a["balanceEur"]+net),4)
             held=price["at"]-p["entrySourceAt"]
             movement=sign*(spot-p["entrySpot"])
+            if research and p.get("excursionVersion")==LOSS_EVIDENCE_VERSION:
+                p["observedFavorableR"]=max(p["observedFavorableR"],movement/p["risk"])
+                p["observedAdverseR"]=max(p["observedAdverseR"],-movement/p["risk"])
             exit_reason=("stop-observed" if sign*(spot-p["stop"])<=0 else
                          "target-observed" if sign*(spot-p["target"])>=0 else
                          "session-end-observed" if not session(now) else
                          "time-limit-observed" if held>=MAX_HOLD_MINUTES*MINUTE else
                          "no-progress-observed" if held >= (45 if name=="early800"
                              else 20)*MINUTE and movement<.25*p["risk"] else None)
+            if research:
+                _cost_improvement_observe(p,spot,price["at"])
             if exit_reason:
-                a["balanceEur"]=round(max(0,a["balanceEur"]+net),4)
+                a["balanceEur"]=round(a["balanceEur"]+net if research
+                                      else max(0,a["balanceEur"]+net),4)
                 a["markedEquityEur"]=a["balanceEur"]
                 a["lastModelNetEur"]=round(a["balanceEur"]-a["initialEur"],4)
                 a["dayRealizedEur"]+=net
@@ -566,6 +841,20 @@ def _advance_core(old, bundle, market, now):
                 a["losses"]+=int(net<=0)
                 a["lastExitAt"]=now
                 a["peakEur"]=max(a["peakEur"],a["balanceEur"])
+                if research:
+                    _record_risk_loss_evidence(state,p,net,spot,exit_reason,now)
+                    _sizing_close(state,p,spot)
+                    _cost_improvement_close(state,p,net,price["at"])
+                    state["maxKnownClosedDrawdownEur"]=max(
+                        state.get("maxKnownClosedDrawdownEur",0),
+                        a["peakEur"]-a["balanceEur"])
+                    for cap_name in p.get("researchComparedCaps",[]):
+                        evidence=state.setdefault("afterCapOutcomes",{}).setdefault(
+                            cap_name,dict(closed=0,netEur=0.,wins=0,losses=0))
+                        evidence["closed"]+=1
+                        evidence["netEur"]=round(evidence["netEur"]+net,4)
+                        evidence["wins"]+=int(net>0)
+                        evidence["losses"]+=int(net<0)
                 a["recent"]=(a["recent"]+[dict(direction=p["direction"],
                     signalKind=p["signalKind"],entryAt=p["enteredAt"],
                     exitAt=now,entrySourceAt=p["entrySourceAt"],
@@ -596,7 +885,7 @@ def _advance_core(old, bundle, market, now):
         if not session(now):
             a["lastWait"]="session-paused"
             continue
-        if a["dayRealizedEur"]<=-DAILY_LOSS_CAP*a["dayOpeningEur"]:
+        if not research and a["dayRealizedEur"]<=-DAILY_LOSS_CAP*a["dayOpeningEur"]:
             a["lastWait"]="daily-loss-cap"
             continue
         if finite(a.get("lastExitAt")) and now-a["lastExitAt"]<3*MINUTE:
@@ -648,6 +937,13 @@ def _advance_core(old, bundle, market, now):
         if key==a["lastSignal"]:
             a["lastWait"]="signal-already-used"
             continue
+        if research:
+            by_kind=state.setdefault("researchLastSignalByKind",{})
+            kind=side+":"+sig["signalKind"]
+            if sig["closedAt"]<=by_kind.get(kind,-1):
+                a["lastWait"]="signal-already-used"
+                continue
+            by_kind[kind]=sig["closedAt"]
         a["lastSignal"]=key
         a["opportunities"]+=1
         stop_risk=(1.5 if name=="early800" else 1.2)*sig["atr"]
@@ -659,10 +955,18 @@ def _advance_core(old, bundle, market, now):
         if per_eur<=0:
             a["lastWait"]="risk-budget-unavailable"
             continue
-        allocation=min(a["balanceEur"]*policy["exposureCap"],
-                       max(0,(a["balanceEur"]*RISK_BUDGET-potential_cost)/per_eur))
+        capital=a["initialEur"] if research else a["balanceEur"]
+        allocation=min(capital*policy["exposureCap"],
+                       max(0,(capital*RISK_BUDGET-potential_cost)/per_eur))
         if allocation<10:
             a["lastWait"]="risk-budget-unavailable"
+            continue
+        if (research and research_cap is not None and
+                a["dayRealizedEur"] <= -research_cap*a["dayOpeningEur"]):
+            state["uniqueDailyCapBlocked"]=state.get("uniqueDailyCapBlocked",0)+1
+            state["lastDailyCapBlockedSignal"]=key
+            state["lastDailyCapBlockedAt"]=now
+            a["lastWait"]="daily-loss-cap"
             continue
         sign=1 if side=="LONG" else -1
         a["position"]=dict(direction=side,signalKind=sig["signalKind"],
@@ -674,9 +978,15 @@ def _advance_core(old, bundle, market, now):
             entryEmaGapAtr=(sig.get("emaGate") or {}).get("gapAtr"),
             entryEmaLimitAtr=(sig.get("emaGate") or {}).get("limitAtr"),
             realOrders=False,brokerFillVerified=False,productProfitVerified=False)
+        if research:
+            a["position"].update(excursionVersion=LOSS_EVIDENCE_VERSION,
+                observedFavorableR=0.,observedAdverseR=0.)
+            if research_cap is None:
+                _sizing_entry(state,a["position"],now)
+                _cost_improvement_entry(state,a["position"],now)
         a["entries"]+=1
-        a["markedEquityEur"]=round(max(0,a["balanceEur"]+_model_net(
-            a["position"],price["price"])),4)
+        marked=a["balanceEur"]+_model_net(a["position"],price["price"])
+        a["markedEquityEur"]=round(marked if research else max(0,marked),4)
         a["lastWait"]="model-position-open"
     return state
 
@@ -814,9 +1124,203 @@ def _ema_forward_report(account):
                 productProfitVerified=False)
 
 
+RISK_STUDY_VERSION = "fixed-reference-risk-budget-v1"
+RISK_STUDY_CAPS = {"control3": .03, "extended5": .05, "researchOnly": None}
+RISK_STUDY_MIN_EXITS = 30
+
+
+def _risk_study_seed(now):
+    base=seed(now)
+    a=base["accounts"]["flex1000"]
+    a["epochStartedAt"]=now
+    base["accounts"]={"flex1000":a}
+    base["uniqueDailyCapBlocked"]=0
+    return base
+
+
+RISK_DAILY_VERSION = "risk-daily-observed-delta-v1"
+RISK_DAILY_RETAINED = 7
+
+
+def _daily_risk_totals(study):
+    rows={}
+    for name in RISK_STUDY_CAPS:
+        state=study["arms"][name]
+        a=state["accounts"]["flex1000"]
+        loss=state.get("lossEvidence") or {}
+        rows[name]=dict(entries=_total(a,"Entries"),closed=_total(a,"Exits"),
+            wins=_total(a,"Wins"),unknown=_total(a,"Inconclusive"),
+            capBlocked=state.get("uniqueDailyCapBlocked",0),
+            netEur=round(a.get("archivedKnownModelNetEur",0)+a["balanceEur"]-a["initialEur"],4),
+            instrumentedClosures=loss.get("closed",0),
+            assumedCostsEur=loss.get("assumedCostsEur",0.),
+            stopOvershoots=loss.get("observedStopRiskExceeded",0),
+            lossAfterFavorableMove=loss.get("lossAfterFavorableMove",0),
+            grossGainCostLoss=loss.get("costTurnedGrossGainIntoLoss",0))
+    return rows
+
+
+def _rollup_daily_risk(previous, rows):
+    """Constant-size aggregate of older observed days, not original records."""
+    out=copy.deepcopy(previous) if isinstance(previous,dict) else dict(
+        observedDays=0,firstDay=None,lastDay=None,checks=0,gapsOver90s=0,arms={})
+    for row in rows:
+        day=row["day"]
+        if out["lastDay"] is not None and day<=out["lastDay"]:
+            raise ValueError("repeated or out-of-order risk observation day")
+        out["firstDay"]=out["firstDay"] or day
+        out["lastDay"]=day
+        out["observedDays"]+=1
+        out["checks"]+=row["checks"]
+        out["gapsOver90s"]+=row["gapsOver90s"]
+        for name in RISK_STUDY_CAPS:
+            values=row["arms"][name]
+            arm=out["arms"].setdefault(name,dict(positiveNetDays=0,
+                negativeNetDays=0,zeroNetDays=0))
+            for key,value in values.items():
+                arm[key]=round(arm.get(key,0)+value,4)
+            net=values["netEur"]
+            arm["positiveNetDays"]+=int(net>0)
+            arm["negativeNetDays"]+=int(net<0)
+            arm["zeroNetDays"]+=int(net==0)
+    return out
+
+
+def _advance_daily_risk(previous,current,now):
+    """Observation-day deltas; bounded retention, no retrospective replay."""
+    old=previous.get("dailyEvidence")
+    day=datetime.fromtimestamp(now/1000,ZoneInfo("Europe/Zurich")).date().isoformat()
+    if not isinstance(old,dict) or old.get("version")!=RISK_DAILY_VERSION:
+        old=dict(version=RISK_DAILY_VERSION,current=None,recent=[])
+    out=copy.deepcopy(old)
+    today=out["current"]
+    if not today or today["day"]!=day:
+        if today:
+            history=out["recent"]+[today]
+            expired=history[:-RISK_DAILY_RETAINED]
+            if expired:
+                out["olderObservedRollup"]=_rollup_daily_risk(
+                    out.get("olderObservedRollup"),expired)
+            out["recent"]=history[-RISK_DAILY_RETAINED:]
+        baseline=_daily_risk_totals(previous)
+        today=dict(day=day,firstObservedAt=now,lastObservedAt=now,
+            checks=0,gapsOver90s=0,baseline=baseline,arms={})
+        out["current"]=today
+    elif now-today["lastObservedAt"]>90000:
+        today["gapsOver90s"]+=1
+    today["lastObservedAt"]=now
+    today["checks"]+=1
+    totals=_daily_risk_totals(current)
+    today["arms"]={name:{key:round(value-today["baseline"][name][key],4)
+                        for key,value in row.items()} for name,row in totals.items()}
+    return out
+
+
+def _daily_risk_report(daily):
+    base=dict(version=RISK_DAILY_VERSION,realOrders=False,modelOnly=True,
+        calendar="Europe/Zurich",fullDayCoverageVerified=False,
+        strategyWinnerConfirmed=False,automaticPolicyChanges=False,
+        retainedPreviousDays=RISK_DAILY_RETAINED,
+        note=("Observed deltas since instrumentation, assigned to observation day. "
+              "Missing days are not synthesized; no complete market coverage or "
+              "causal inference. Known net excludes unknown outcomes."))
+    if not isinstance(daily,dict) or daily.get("version")!=RISK_DAILY_VERSION:
+        return dict(base,status="awaiting-first-instrumented-check",current=None,recent=[])
+    def project(row):
+        if not row:
+            return None
+        return {k:copy.deepcopy(v) for k,v in row.items() if k!="baseline"}
+    return dict(base,status="observed",current=project(daily["current"]),
+        recent=[project(row) for row in daily["recent"]],
+        olderObservedRollup=copy.deepcopy(daily.get("olderObservedRollup")),
+        previousObservedDayTotals=_rollup_daily_risk(
+            daily.get("olderObservedRollup"),daily["recent"]),
+        olderMissingDaysReconstructed=False,originalDeletionAuthorized=False)
+
+
+def _advance_risk_study(previous, bundle, market, now):
+    if not finite(now) or now<=0:
+        return previous
+    if not isinstance(previous,dict) or previous.get("version")!=RISK_STUDY_VERSION:
+        previous=dict(version=RISK_STUDY_VERSION,startedAt=now,checkedAt=None,
+                      arms={n:_risk_study_seed(now) for n in RISK_STUDY_CAPS})
+    if finite(previous.get("checkedAt")) and now<=previous["checkedAt"]:
+        return previous
+    result=dict(version=RISK_STUDY_VERSION,startedAt=previous["startedAt"],
+                checkedAt=now,arms={})
+    for name,cap in RISK_STUDY_CAPS.items():
+        result["arms"][name]=_advance_core(previous["arms"][name],
+            bundle,market,now,research=True,research_cap=cap)
+    p=result["arms"]["researchOnly"]["accounts"]["flex1000"]["position"]
+    if p and p["enteredAt"]==now:
+        p["researchComparedCaps"]=[
+            name for name in ("control3","extended5")
+            if result["arms"][name].get("lastDailyCapBlockedAt")==now
+            and result["arms"][name].get("lastDailyCapBlockedSignal")==p["signalKey"]]
+    # Optional compact learning journal cannot cancel a research trade.
+    try:
+        result["dailyEvidence"]=_advance_daily_risk(previous,result,now)
+    except Exception:
+        if "dailyEvidence" in previous:
+            result["dailyEvidence"]=previous["dailyEvidence"]
+        result["dailyEvidenceError"]="optional-daily-evidence-unavailable"
+    return result
+
+
+def _risk_study_report(study):
+    base=dict(version=RISK_STUDY_VERSION,modelOnly=True,realOrders=False,
+        productProfitVerified=False,brokerFillVerified=False,
+        automaticPolicyChanges=False,strategyWinnerConfirmed=False,
+        referenceCapitalEur=1000,perTradePlannedStopRiskPct=1,
+        fixedReferencePerOpportunity=True,continuousFundedAccount=False,
+        minimumClosedCasesPerArm=RISK_STUDY_MIN_EXITS)
+    if not isinstance(study,dict) or study.get("version")!=RISK_STUDY_VERSION:
+        return dict(base,status="awaiting-first-live-check",arms=[])
+    rows=[]
+    for name,cap in RISK_STUDY_CAPS.items():
+        state=study["arms"][name]
+        a=state["accounts"]["flex1000"]
+        known=a.get("archivedKnownModelNetEur",0)+a["balanceEur"]-a["initialEur"]
+        rows.append(dict(arm=name,dailyRealizedLossCapPct=100*cap if cap is not None else None,
+            entries=_total(a,"Entries"),closed=_total(a,"Exits"),
+            wins=_total(a,"Wins"),losses=_total(a,"Losses"),
+            unknown=_total(a,"Inconclusive"),
+            knownNetAcrossIsolatedEpochsEur=round(known,4),
+            maxKnownClosedDrawdownWithinEpochEur=round(state.get("maxKnownClosedDrawdownEur",0),4),
+            uniqueDailyCapBlocked=state.get("uniqueDailyCapBlocked",0),
+            dayRealizedEur=round(a["dayRealizedEur"],4),
+            lastWait=a["lastWait"],positionOpen=bool(a["position"]),
+            currentEpoch=a.get("epoch",1),
+            lossLearning=_risk_loss_report(state,_total(a,"Exits"))))
+    enough=all(r["closed"]>=RISK_STUDY_MIN_EXITS for r in rows)
+    return dict(base,status="descriptive-review-required" if enough else "collecting",
+        startedAt=study["startedAt"],checkedAt=study["checkedAt"],arms=rows,
+        researchAfterCapMatchedClosures=study["arms"]["researchOnly"].get("afterCapOutcomes",{}),
+        positionSizing=_sizing_report(study["arms"]["researchOnly"].get("pairedSizing")),
+        costImprovement=_cost_improvement_report(study["arms"]["researchOnly"].get("costImprovement")),
+        dailyEvidence=(dict(_daily_risk_report(study.get("dailyEvidence")),
+                            status="unavailable-optional-daily-evidence-error")
+                       if study.get("dailyEvidenceError") else
+                       _daily_risk_report(study.get("dailyEvidence"))),
+        note=("Same forward flex signals, stop/target, assumed costs and fixed EUR "
+              "1000 sizing reference. A/B stop admitting at realized daily "
+              "loss 30/50 EUR, C observes without daily cap. Arms are sequential "
+              "model opportunities, not funded returns or a matched causal test. "
+              "Unknown outcomes excluded, quarantined until a later day. "
+              "Only same-tick cap-blocked signals with completed C exits count "
+              "in after-cap evidence. The cap is not a guaranteed loss bound."))
+
+
 def advance(old, bundle, market, now):
     """Original model transition; independent audits may never block it."""
     modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+    try:
+        study=_advance_risk_study(old.get("riskBudgetStudy"),bundle,market,now)
+        if study is not None:
+            modeled["riskBudgetStudy"]=study
+        modeled.pop("riskBudgetStudyError",None)
+    except Exception:
+        modeled["riskBudgetStudyError"]="optional-risk-budget-study-unavailable"
     try:
         modeled = paired_cohort.advance(old, modeled, now)
         modeled.pop("emaPairAuditError", None)
@@ -1096,7 +1600,9 @@ def tick(conn,bundle,market,now):
     state=advance(row[0] if row else seed(now),bundle,market,now)
     conn.execute("""INSERT INTO bob_independent_intraday_paper(id,payload)
         VALUES(%s,%s::jsonb) ON CONFLICT(id) DO UPDATE
-        SET payload=EXCLUDED.payload""",(VERSION,json.dumps(state,allow_nan=False)))
+        SET payload=EXCLUDED.payload
+        WHERE bob_independent_intraday_paper.payload IS DISTINCT FROM EXCLUDED.payload""",
+        (VERSION,json.dumps(state,allow_nan=False)))
 
 
 
@@ -1361,6 +1867,9 @@ def report(conn):
             if s.get("emaPairAuditError") == "optional-forward-pairing-unavailable"
             else paired_cohort.report(s)),
         emaDistanceComparison=ema_distance_comparison(s),
+        riskBudgetStudy=dict(_risk_study_report(s.get("riskBudgetStudy")),
+            status="unavailable-optional-study-error")
+            if s.get("riskBudgetStudyError") else _risk_study_report(s.get("riskBudgetStudy")),
         productProfitVerified=False,
         brokerFillVerified=False,strategyWinnerConfirmed=False,
         missingProductQuoteAndKoProofNotWaived=True,

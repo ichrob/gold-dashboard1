@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 import time
 from android_remote import identifier
 from android_telemetry import token_hash
@@ -85,6 +86,20 @@ def exchange(old, value, now):
 def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_termux_maintenance
         (token_hash TEXT PRIMARY KEY REFERENCES bob_android_diagnostic_devices(token_hash) ON DELETE CASCADE, state JSONB NOT NULL)''')
+    # Check the catalog first on rolling starts to avoid locking an existing
+    # table every time the service initializes.
+    present = conn.execute("""SELECT 1 FROM pg_attribute
+        WHERE attrelid='bob_termux_maintenance'::regclass AND attname='seen_at'
+        AND NOT attisdropped""").fetchone()
+    if not present:
+        conn.execute('ALTER TABLE bob_termux_maintenance ADD COLUMN IF NOT EXISTS seen_at bigint')
+
+
+def observed_state(state, seen_at):
+    if seen_at is not None:
+        state['seenAt'] = max(state['seenAt'], seen_at)
+    return state
+
 
 
 def handle(conn, payload):
@@ -93,18 +108,45 @@ def handle(conn, payload):
         digest=token_hash(payload.get('token'))
         device=conn.execute('SELECT token_hash FROM bob_android_diagnostic_devices WHERE token_hash=%s AND NOT revoked AND expires_at>now() FOR UPDATE',(digest,)).fetchone()
         if not device:raise PermissionError('Unpaired')
-        row=conn.execute('SELECT state FROM bob_termux_maintenance WHERE token_hash=%s FOR UPDATE',(digest,)).fetchone()
-        state,answer=exchange(row[0] if row else {},payload.get('value'),now)
-        conn.execute('INSERT INTO bob_termux_maintenance VALUES(%s,%s::jsonb) ON CONFLICT(token_hash) DO UPDATE SET state=EXCLUDED.state',(digest,json.dumps(state)))
+        row=conn.execute('SELECT state,seen_at FROM bob_termux_maintenance WHERE token_hash=%s FOR UPDATE',(digest,)).fetchone()
+        old = observed_state(*row) if row else {}
+        state,answer=exchange(old,payload.get('value'),now)
+        # Job lifecycle changes and STOP are durable immediately. An idle
+        # poll can update just the scalar and reuse the original TOAST value.
+        if row and os.environ.get("BOB_TERMUX_SCALAR_HEARTBEAT") == "1":
+            old['seenAt'] = now
+            if old == state:
+                # An authenticated idle poll does not need to persist every
+                # three-second observation. Keep the last *actual persisted*
+                # timestamp (never a future clock), and still refresh well
+                # within the existing 30s online/queue freshness bound.
+                # Results, STOP and every changed job/session bypass this.
+                value = payload['value']
+                persisted = row[1]
+                if (state['active'] and value['result'] is None
+                        and answer['command'] is None
+                        and type(persisted) is int
+                        and 0 <= now-persisted < 10):
+                    return answer
+                conn.execute('UPDATE bob_termux_maintenance SET seen_at=%s WHERE token_hash=%s',(now,digest))
+                return answer
+        conn.execute("""INSERT INTO bob_termux_maintenance(token_hash,state,seen_at)
+            VALUES(%s,%s::jsonb,%s) ON CONFLICT(token_hash) DO UPDATE
+            SET state=EXCLUDED.state,seen_at=EXCLUDED.seen_at""",(digest,json.dumps(state),now))
         return answer
     if payload.get('action')!='termux-mcp':raise ValueError('Invalid operation')
     name=payload.get('name');args=arguments(name,payload.get('arguments'))
-    rows=conn.execute('''SELECT d.token_hash,r.state FROM bob_android_diagnostic_devices d JOIN bob_termux_maintenance r USING(token_hash)
+    rows=conn.execute('''SELECT d.token_hash,r.state,r.seen_at FROM bob_android_diagnostic_devices d JOIN bob_termux_maintenance r USING(token_hash)
         WHERE NOT d.revoked AND d.expires_at>now() ORDER BY d.created_at DESC LIMIT 5 FOR UPDATE OF d,r''').fetchall()
-    rows=[r for r in rows if not args.get('deviceId') or r[0].startswith(args['deviceId'])]
+    rows=[(digest,observed_state(state,seen)) for digest,state,seen in rows
+          if not args.get('deviceId') or digest.startswith(args['deviceId'])]
     if name==TOOLS[0]:
         return dict(serverAt=now,devices=[dict(deviceId=d[:12],sessionId=s['sessionId'],expiresAt=s['expiresAt'],seenAt=s['seenAt'],online=s['active'] and s['expiresAt']>now and 0<=now-s['seenAt']<=30,jobs=[public_job(j) for j in s['jobs'][-12:]]) for d,s in rows])
     if len(rows)!=1:return {'status':'device-missing-or-ambiguous'}
-    digest,state=rows[0];answer=enqueue(state,args,now)
+    digest,state=rows[0]
+    count=len(state['jobs'])
+    answer=enqueue(state,args,now)
+    if len(state['jobs'])==count:
+        return answer
     conn.execute('UPDATE bob_termux_maintenance SET state=%s::jsonb WHERE token_hash=%s',(json.dumps(state),digest))
     return answer

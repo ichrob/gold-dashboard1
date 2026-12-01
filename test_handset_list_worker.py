@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import subprocess
 import unittest
@@ -5,6 +7,59 @@ from unittest.mock import patch
 import handset_list_worker as worker
 
 class WorkerTests(unittest.TestCase):
+    def test_native_decoder_rejects_non_png_before_plugin_selection(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow required')
+        encoded=base64.b64encode(b'%!PS-Adobe-3.0 EPSF-3.0\n').decode()
+        with patch.object(Image,'open',wraps=Image.open) as opened:
+            with self.assertRaises(ValueError):
+                worker.decode_png(encoded)
+        opened.assert_not_called()
+
+    def test_native_decoder_explicitly_selects_png(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow required')
+        source=Image.new('RGB',(2,2),'white')
+        buffer=io.BytesIO();source.save(buffer,'PNG');source.close()
+        encoded=base64.b64encode(buffer.getvalue()).decode()
+        with patch.object(Image,'open',wraps=Image.open) as opened:
+            decoded=worker.decode_png(encoded)
+        try:
+            self.assertEqual(decoded.size,(2,2))
+            self.assertEqual(opened.call_args.kwargs['formats'],('PNG',))
+        finally:
+            decoded.close()
+
+    def test_memory_offload_is_opt_in_and_keeps_ten_row_gate(self):
+        from product_quotes import valid_isin
+        rows=[]
+        for n in range(1,11):
+            stem='DE000ZZ'+str(n).zfill(4)
+            isin=next(stem+str(check) for check in range(10) if valid_isin(stem+str(check)))
+            rows.append('SG Gold Turbo BEST Open-End Call BAR 4000 BP 4000 Bv 10 | '+
+                        isin+' Societe Generale OTC EUR')
+        text='\n'.join(rows)
+        payload={'images':[{'png':'synthetic-original-image'}]}
+        with patch.object(worker,'guarded_ocr_run',side_effect=worker.OcrMemoryDeferred('low RAM')), \
+             patch('remote_ocr_fallback.configured',return_value=True), \
+             patch('remote_ocr_fallback.recognize',return_value=[[text,text]]) as remote:
+            parsed=worker.process(payload,'2026-11-08T08:00:00Z')
+        remote.assert_called_once()
+        self.assertEqual(len(parsed['items']),10)
+        self.assertTrue(all(x['listRow']['extractionMethod']=='off-box-optical-two-plus-pass'
+                            for x in parsed['items']))
+        self.assertTrue(all(not x['listRow']['isExecutableQuote'] for x in parsed['items']))
+        with patch.object(worker,'guarded_ocr_run',side_effect=worker.OcrMemoryDeferred('low RAM')), \
+             patch('remote_ocr_fallback.configured',return_value=False), \
+             patch('remote_ocr_fallback.recognize',return_value=None) as remote_disabled:
+            with self.assertRaises(worker.OcrMemoryDeferred):
+                worker.process(payload,'2026-11-08T08:00:00Z')
+            remote_disabled.assert_not_called()
+
     def test_repeated_fourth_footer_never_becomes_a_fourth_ocr_source(self):
         from types import SimpleNamespace
         from test_android_list import batch,NOW

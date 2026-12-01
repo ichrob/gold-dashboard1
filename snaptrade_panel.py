@@ -6,6 +6,7 @@ PANEL = r'''
 <p id="snapCatalogProbeStatus" class="small" role="status">Produktverzeichnis noch nicht geprüft. Dies ist kein Nachweis aller handelbaren Gold-Knock-outs.</p>
 <p id="snapAccountSymbolStatus" class="small" role="status">Kontobezogene Symbolsuche: noch nicht geprüft.</p>
 <p>Kostenloser Personal-Zugang für dein eigenes Depot. Bob liest Bestände und Bargeld bei aktiver Bob-Ansicht frühestens alle zehn Minuten. Im Hintergrund gilt ein sparsamer Sechs-Stunden-Takt. Eindeutig zugeordnete Produktkurse prüft Bob zusätzlich etwa alle 30 Sekunden über seine bestehenden Emittentenquellen; dies sind keine DEGIRO-Ausführungskurse.</p>
+<label><input type="checkbox" id="snapRememberComparison"> Letzten Depotstand für den Vergleich beim nächsten Öffnen auf diesem Gerät merken</label>
 <p id="snapStatus" role="status">Einrichtung wird geprüft …</p>
 <ol>
 <li><a href="https://snaptrade.com/personal" target="_blank" rel="noopener noreferrer">SnapTrade Personal kostenlos öffnen</a>, Konto erstellen und E-Mail bestätigen.</li>
@@ -32,7 +33,7 @@ PANEL = r'''
 <button id="snapCsvPrepare" type="button">CSV automatisch prüfen und zuordnen</button>
 <details><summary>Nur bei Bedarf selbst zuordnen</summary><button id="snapCsvManual" type="button">Manuelle Zuordnung öffnen</button></details>
 <div id="snapCsvReview"></div><p id="snapCsvFeedback" role="status" aria-live="polite"></p>
-</details><div id="snapHoldings"></div>
+</details><div id="snapProductComparison" role="status" aria-live="polite" hidden></div><div id="snapHoldings"></div>
 <p class="small">Die Daten zeigen nur den vom Anbieter gelieferten Depotstand. Bewertungskurse können verzögert sein; die Bestandsabrufzeit ist keine Originalkurszeit. Produktfreigabe, Hebel- und KO-Nachweise werden weiterhin separat geprüft. Das Journal bleibt getrennt von Top 3 und aktiven Trades. Keine Orders. CSV-Import und bisherige Produktquellen bleiben verfügbar.</p>
 </section>
 <script>
@@ -40,17 +41,152 @@ PANEL = r'''
 function mount(){
  const panel=document.getElementById('bobSnapTrade'),target=document.getElementById('bob-view-degiro');if(!panel||!target)return;
  target.prepend(panel);
+ let productComparison=null;
+ const comparison=document.getElementById('snapProductComparison');
+ function validIsin(value){
+  if(typeof value!=='string'||!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(value))return false;
+  const digits=Array.from(value,c=>c>='A'&&c<='Z'?String(c.charCodeAt(0)-55):c).join('');
+  return Array.from(digits).reverse().reduce((sum,c,i)=>{const n=Number(c)*(i%2?2:1);return sum+Math.floor(n/10)+n%10;},0)%10===0;
+ }
+ function renderProductComparison(data){
+  comparison.replaceChildren();comparison.hidden=!productComparison;
+  if(!productComparison)return;
+  const add=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;comparison.append(el);};
+  add('h4','Produktleser → Depotabgleich');
+  const close=document.createElement('button');close.type='button';close.textContent='Abgleich schließen';close.addEventListener('click',()=>{productComparison=null;renderProductComparison(null);});comparison.append(close);
+  const {at,ids}=productComparison,age=Date.now()-at;
+  add('p','Listenquelle: '+new Date(at).toLocaleString('de-CH')+' · '+ids.length+' ISINs. Nur Identitätsabgleich.');
+  if(age<0||age>14*3600000){add('p','Listenquelle veraltet oder Zeit unplausibel. Kein aktueller Abgleich.');return;}
+  // The existing market and product modules provide their cached context, never a new signal.
+  const market=window.BobUnifiedWorkspace?.currentMarketProductContext?.(ids);
+  add('p','Marktanalyse: '+(market?.usable?(market.direction==='NEUTRAL'?'ABWARTEN':market.direction)+' · Originalzeit '+market.sourceAt:'nicht aktuell bestätigt'));
+  if(market?.usable){
+   const relations={'same-direction':'gleiche Richtung','opposite-direction':'entgegengesetzte Richtung',unknown:'Richtungsbezug offen'};
+   for(const item of market.items||[])add('p',item.isin+' · Produkt: '+(item.direction||'unbekannt')+' · '+relations[item.relation]);
+  }
+  add('p','Nur fachlicher Kontext. Kein Ranking, keine Kurs-/KO-Freigabe und keine Order.');
+  if(data?.code!=='READ_OK'||data.fresh!==true||!Array.isArray(data.snapshot?.accounts)||!data.snapshot.accounts.length){
+   add('p','Aktueller Depotstand nicht bestätigt. Kein Abgleich möglich.');return;
+  }
+  const accounts=data.snapshot.accounts;
+  const matches=new Map(ids.map(id=>[id,[]]));
+  let unknown=0,usable=0;
+  for(const [i,a] of accounts.entries()){
+   const t=Date.parse(a.positionsSourceAt),delta=Date.now()-t;
+   if(!Number.isFinite(t)||delta<0||delta>10*60000||!Array.isArray(a.positions))continue;
+   usable++;
+   for(const row of a.positions){
+    if(!validIsin(row.isin)||row.csvLinkConflict){unknown++;continue;}
+    if(matches.has(row.isin)){
+     let result='Depot '+(i+1)+' · '+(row.isinSource==='user-confirmed'?'CSV-Zuordnung': 'gemeldete/zugeordnete ISIN')+' · Bestandsquelle '+new Date(t).toLocaleString('de-CH');
+     const calc=window.BobUnifiedWorkspace?.positionCalculationContext?.(row,a.positionsSourceAt);
+     if(calc?.available){
+      result+=' · berechneter Positionswert '+calc.value+' '+calc.currency;
+      result+=' · offener Gewinn/Verlust '+(calc.pnl===null?'nicht berechenbar':calc.pnl+' '+calc.currency+' vor separaten Gebühren');
+      result+=' · '+(calc.kind==='issuer-chart'?'Chartbeobachtung':'Emittentenbeobachtung')+' · Geldzeit '+calc.bidAt+' · Briefzeit '+calc.askAt+' · kein Ausführungskurs';
+     }else result+=' · aktuelle Positionsberechnung nicht bestätigt';
+     matches.get(row.isin).push(result);
+    }
+   }
+  }
+  if(!usable){add('p','Keine hinreichend aktuelle Bestandsquelle verfügbar.');return;}
+  for(const [id,rows] of matches)add('p',id+' · '+(rows.length?rows.join('; '):'kein exakter Treffer im geprüften Bestandsausschnitt'));
+  add('p',usable+' von '+accounts.length+' Depots zeitlich prüfbar; '+unknown+' Positionen ohne verwendbare ISIN. Fehlender Treffer beweist keinen fehlenden Bestand. Keine Kauf-/Verkaufsempfehlung.');
+ }
+ function openPortfolio(){
+  const hash=window.location.hash;
+  if(hash.startsWith('#bob-product-depot=')){
+   const raw=hash.slice('#bob-product-depot='.length);
+   const parts=raw.split(':');
+   const at=Number(parts[0]),ids=(parts[1]||'').split(',');
+   productComparison=raw.length<=200&&parts.length===2&&/^\d{13}$/.test(parts[0])&&Number.isSafeInteger(at)&&ids.length>=1&&ids.length<=12&&new Set(ids).size===ids.length&&ids.every(validIsin)?{at,ids}:null;
+   // Consume the local handoff; no persistent browser storage and no network payload.
+   try{history.replaceState(null,'',window.location.pathname+window.location.search+'#bob-depot-orders');}catch(_){}
+   renderProductComparison(lastData);
+  }else if(hash!=='#bob-depot-orders'){productComparison=null;renderProductComparison(null);return;}
+  const tab=document.querySelector('#bob-view-more [data-view="degiro"]')||document.querySelector('[data-view="degiro"]');
+  if(tab){tab.click();panel.scrollIntoView({block:'start'});}
+ }
+ window.addEventListener('hashchange',openPortfolio);
  const status=document.getElementById('snapStatus'),clock=document.getElementById('snapClock'),list=document.getElementById('snapHoldings');
  const client=document.getElementById('snapClient'),key=document.getElementById('snapKey'),free=document.getElementById('snapFree');
  const save=document.getElementById('snapSave'),check=document.getElementById('snapCheck'),remove=document.getElementById('snapRemove');
  const catalogButton=document.getElementById('snapCatalogProbe'),catalogStatus=document.getElementById('snapCatalogProbeStatus');
  let busy=false,lastData=null,lastHoldings=null,csvReviewData=null,lastVisibleReadRequestAt=Date.now();
+ if(document.readyState==='complete')openPortfolio();else window.addEventListener('load',openPortfolio,{once:true});
  function feedback(message){const inline=document.getElementById('snapFormStatus'),outside=document.getElementById('snapFeedback');inline.textContent=message;outside.textContent=message;(document.getElementById('snapSetup').open?inline:outside).scrollIntoView({block:'nearest'});}
  function controls(){check.disabled=busy||!lastData?.configured||lastData.nextCheckSeconds>0;remove.disabled=busy||!lastData?.configured;catalogButton.disabled=busy||!lastData?.configured;}
  const messages={INVALID_CSV_LINK:'CSV-Zuordnung nicht gespeichert: Depot, Währung, stabile Anbieterkennung und Bestätigungen prüfen.',CSV_CONNECTION_REQUIRED:'Für die CSV-Zuordnung zuerst einen erfolgreichen Depotabruf abwarten.',CSV_RETRY_REQUIRED:'Depotabruf läuft oder wurde erneuert. CSV-Vergleich erneut öffnen.',HISTORY_STORE_UNAVAILABLE:'Verschlüsselte CSV-Speicherung nicht bestätigt.',SETUP_REQUIRED:'Noch nicht verbunden. Einmalige Einrichtung oben durchführen.',READY:'Schlüssel gespeichert. Lesetest wird gestartet.',CHECKING:'Depot-Lesetest läuft …',READ_OK:'✓ Depotdaten empfangen. Goldprodukt-Abdeckung noch nicht bestätigt.',CONNECT_DEGIRO:'Personal-Zugang erreichbar. DEGIRO im SnapTrade-Dashboard verbinden.',READ_CONNECTION_REQUIRED:'DEGIRO-Verbindung bei SnapTrade muss auf Lesen stehen.',AUTH_REQUIRED:'Anmeldung nicht bestätigt oder Verbindung abgelaufen. Im SnapTrade-Dashboard prüfen.',ACCESS_DENIED:'Anbieter verweigert den Zugriff. Personal-Zugang und Berechtigungen prüfen.',PLAN_REQUIRED:'Anbieter verlangt einen anderen Tarif. Kein kostenpflichtiger Abruf wird ausgelöst.',RATE_LIMITED:'Anbieter begrenzt die Abrufe. Nächster Versuch frühestens nach zehn Minuten.',PROVIDER_UNAVAILABLE:'Anbieter momentan nicht erreichbar. Letzter Stand ist nicht als aktuell bestätigt.',INVALID_RESPONSE:'Datenformat nicht vollständig erkannt. Kein vollständiger Abgleich bestätigt.',STORE_UNAVAILABLE:'Geschützter Schlüsselspeicher momentan nicht erreichbar.',SETTINGS_UNREADABLE:'Gespeicherter Schlüssel kann nicht gelesen werden. Personal-Schlüssel erneut speichern.',NO_ACCOUNTS:'Noch kein lesbares DEGIRO-Depot gefunden.',TOO_MANY_ACCOUNTS:'Mehr als drei DEGIRO-Depots/Verbindungen. Abgleich zur Prüfung angehalten.'};
  function stamp(value){const d=new Date(value);return value&&Number.isFinite(d.getTime())?d.toLocaleString('de-CH'):'nicht geliefert';}
+ // Compare successive provider snapshots only within this open browser session.
+ const observations=new Map(), opening=new Map();
+ const remember=document.getElementById('snapRememberComparison'),storageKey='bob.snaptrade.comparison.v1';
+ function forgetComparison(){
+  opening.clear();
+  try{window.localStorage.removeItem(storageKey);}catch(_){}
+ }
+ try{
+  const raw=window.localStorage.getItem(storageKey);
+  if(raw&&raw.length<=500000){
+   const entries=JSON.parse(raw);
+   if(Array.isArray(entries)&&entries.length<=6){
+    for(const [id,time,rows] of entries){
+     if(typeof id==='string'&&Number.isFinite(time)&&Array.isArray(rows)&&rows.length<=2000)
+      opening.set(id,{time,current:new Map(rows),changes:[]});
+    }
+    remember.checked=true;
+   }
+  }
+ }catch(_){forgetComparison();}
+ function persistComparison(){
+  if(!remember.checked)return;
+  const entries=Array.from(new Map([...opening,...observations]),([id,v])=>[id,v.time,Array.from(v.current)]);
+  try{
+   const raw=JSON.stringify(entries);
+   if(raw.length>500000||entries.length>6||entries.some(entry=>entry[2].length>2000))throw Error();
+   window.localStorage.setItem(storageKey,raw);
+  }catch(_){remember.checked=false;forgetComparison();status.textContent='Vergleich auf diesem Gerät konnte nicht gespeichert werden.';}
+ }
+ remember.addEventListener('change',()=>{
+  if(remember.checked)persistComparison();
+  else forgetComparison();
+  lastHoldings=null;
+  if(lastData)render(lastData);
+ });
+ function changesFor(account,category,at,rows,keyOf,valueOf,labelOf){
+  const id=account.accountKey+'|'+category;
+  const time=Date.parse(at);
+  if(!account.accountKey||!Number.isFinite(time)||!Array.isArray(rows))return [];
+  const latest=observations.get(id);
+  const previous=opening.get(id)||latest;
+  if(latest&&time<latest.time)return [];
+  if(previous&&time<previous.time)return [];
+  if(latest&&time===latest.time)return latest.changes;
+  const current=new Map(),duplicates=new Set(),changes=[];
+  for(const row of rows){
+   const key=keyOf(row),value=valueOf(row);
+   if(!key||value==null||value==='')return [];
+   if(current.has(key))duplicates.add(key);
+   current.set(key,{value:String(value),label:labelOf(row)||category});
+  }
+  if(duplicates.size)return [];
+  if(previous)for(const [key,item] of current){
+   const old=previous.current.get(key);
+   if(old&&old.value!==item.value)changes.push(item.label+' · '+old.value+' → '+item.value);
+   if(!old&&category==='Stückzahl')changes.push(item.label+' · neu im gelieferten Bestand ('+item.value+')');
+  }
+  if(previous&&category==='Stückzahl')for(const [key,item] of previous.current){
+   if(!current.has(key))changes.push(item.label+' · im neuen Bestand nicht mehr geliefert');
+  }
+  if(previous&&time===previous.time)return [];
+  observations.set(id,{time,current,changes});
+  persistComparison();
+  return changes;
+ }
  function render(data){
   lastData=data;
+  renderProductComparison(data);
+  if(data.configured===false){observations.clear();forgetComparison();remember.checked=false;}
   status.textContent=messages[data.code]||'Verbindung nicht bestätigt.';
   controls();
   const probe=data.catalogProbe||{},pcode=probe.code||'NOT_TESTED';
@@ -68,7 +204,7 @@ function mount(){
   clock.textContent=(data.checkedAt?'Letzte Prüfung: '+stamp(data.checkedAt)+'. ':'')+(data.configured?'Nächster möglicher Abruf in '+data.nextCheckSeconds+' Sekunden. ':'')+(data.snapshot?(data.fresh?'Quellenstand innerhalb des Depotintervalls.':'Quellenstand nicht als aktuell bestätigt. '):'');
   const flags=[...new Set(data.connectionWatch?.codes||[])];
   if(flags.length)clock.textContent+=' Quellenstatus: '+flags.join(', ')+'.';
-  const fingerprint=JSON.stringify([data.snapshot,data.fresh]);
+  const fingerprint=JSON.stringify([data.snapshot,data.fresh,data.code,data.configured]);
   if(fingerprint===lastHoldings)return;lastHoldings=fingerprint;
   const opened=new Set(Array.from(list.querySelectorAll('details[open]')).map(e=>e.id));
   list.replaceChildren();
@@ -235,10 +371,19 @@ function mount(){
    meta.textContent='Bestandsquelle: '+stamp(account.positionsSourceAt)+' · Bargeldquelle: '+stamp(account.cashSourceAt)+' · '+(account.freshnessMode==='realtime'?'Anbieter meldet aktuellen Abruf':'verzögert oder unbekannt');box.append(meta);
    line(box,'Gesamter Depotwert: ',amount(account.netValue?.amount,account.netValue?.currency));
    for(const cash of account.cash){const p=document.createElement('p');p.textContent='Bargeld: '+(cash.amount??'unbekannt')+' '+cash.currency;box.append(p);}
+   if(data.code==='READ_OK'&&data.fresh){
+    const labels=changesFor(account,'Stückzahl',account.positionsSourceAt,account.positions,
+     row=>row.positionKey,row=>row.units,row=>(row.name||row.symbol||'Position')+' · Stückzahl');
+    const orders=account.journal?.orders;
+    const orderChanges=orders?.code==='READ_OK'?changesFor(account,'Orderstatus',orders.checkedAt,orders.rows,
+     row=>row.key,row=>row.status,row=>(row.name||row.symbol||'Order')+' · Anbieterstatus'):[];
+    for(const change of labels)line(box,'Bestandsänderung · '+stamp(account.positionsSourceAt)+' · ',change);
+    for(const change of orderChanges)line(box,'Orderänderung · Abruf '+stamp(orders.checkedAt)+' · ',change);
+   }
    for(const item of account.positions){
     const card=document.createElement('section');card.style.cssText='border-top:1px solid #ddd;padding:8px 0';
     line(card,'',(item.name||item.symbol||'Unbenannte Position')+' · Menge '+(item.units??'unbekannt')+' · '+(item.isin?(item.isinSource==='user-confirmed'?'ISIN aus bestätigter CSV-Zuordnung: ':['figi-verified','provider-wkn'].includes(item.isinSource)?'ISIN automatisch zugeordnet: ':'ISIN: ')+item.isin:'ISIN nicht nachgewiesen'));
-    line(card,'Bewertungskurs vom Anbieter: ',amount(item.valuationPrice,item.currency));
+    line(card,'Depot-Bewertungskurs (keine bestätigte Kurszeit): ',amount(item.valuationPrice,item.currency));
     line(card,'Einstand je Stück: ',amount(item.costBasis,item.currency));
     line(card,item.valuationBasis==='csv-calculated-unit-quotation'?'Positionswert · CSV-Rechenwert: ':'Positionswert: ',amount(item.marketValue,item.currency));
     const pnl=line(card,item.valuationBasis==='csv-calculated-unit-quotation'?'Gewinn/Verlust · CSV-Rechenwert: ':'Offener Gewinn/Verlust: ',item.unrealizedPnl===null||item.unrealizedPnl===undefined?'nicht berechenbar':amount(item.unrealizedPnl,item.currency)+(item.unrealizedPercent!==null?' ('+Number(item.unrealizedPercent).toFixed(2)+' %)':'')+' · vor separaten Gebühren');
@@ -250,6 +395,9 @@ function mount(){
     const quote=item.issuerQuote;
     if(quote){line(card,'Produktquelle Geld/Brief: ',amount(quote.bid,quote.currency)+' / '+amount(quote.ask,quote.currency));line(card,'Originalzeiten: ',stamp(quote.bidAt)+' / '+stamp(quote.askAt)+' · '+quote.source);}
     else if(!item.issuerObservation)line(card,'Produktkursüberwachung: ',item.isin?'Noch kein passender aktueller Originalkurs bestätigt.':'Eindeutige ISIN fehlt.');
+    const comparison=item.valuationComparison;
+    if(comparison?.state==='OUTSIDE_OBSERVED_SPREAD')line(card,'Kursabweichung: ','Depotbewertung außerhalb des beobachteten Geld-/Briefbereichs. Kurszeiten nicht vergleichbar; kein bestätigter Preisfehler.');
+    else if(comparison?.state==='WITHIN_OBSERVED_SPREAD')line(card,'Kursvergleich: ','Depotbewertung im beobachteten Bereich; mangels originaler Depot-Kurszeit nicht verifiziert.');
     const observation=item.issuerObservation;
     if(observation){
      const states={CURRENT:'aktuelles Kurspaar beobachtet',ONE_SIDED:'nur eine Kursseite aktuell',STALE_OR_UNDATED:'keine aktuellen datierten Kurse',ENDED:'Emittent meldet Produktende',SOURCE_UNAVAILABLE:'Quelle momentan nicht lesbar',UNSUPPORTED:'noch kein passender Depot-Kursleser'};
@@ -258,7 +406,7 @@ function mount(){
      if(observation.bid!==null&&observation.bid!==undefined)line(card,'Beobachtet Geld: ',amount(observation.bid,observation.currency)+' · '+stamp(observation.bidAt)+(observation.bidFresh?'':' · nicht aktuell bestätigt'));
      if(observation.ask!==null&&observation.ask!==undefined)line(card,'Beobachtet Brief: ',amount(observation.ask,observation.currency)+' · '+stamp(observation.askAt)+(observation.askFresh?'':' · nicht aktuell bestätigt'));
      line(card,'Zuletzt geprüft: ',stamp(observation.observedAt));
-     if(item.observedPositionValue!==null&&item.observedPositionValue!==undefined){line(card,'Wert aus beobachtetem Geldkurs · berechnet: ',amount(item.observedPositionValue,item.currency)+' · Menge aus letztem Depotabruf');line(card,'Gewinn/Verlust dazu · berechnet: ',amount(item.observedUnrealizedPnl,item.currency)+' · vor separaten Gebühren');}
+     if(item.observedPositionValue!==null&&item.observedPositionValue!==undefined){line(card,'Wert aus beobachtetem Geldkurs · berechnet: ',amount(item.observedPositionValue,item.currency)+' · Menge aus zeitlich geprüftem Depotabruf');line(card,'Gewinn/Verlust dazu · berechnet: ',amount(item.observedUnrealizedPnl,item.currency)+' · vor separaten Gebühren');}
     }
     box.append(card);
    }
@@ -392,7 +540,7 @@ function mount(){
    throw error;
   }finally{clearTimeout(timer);}
  }
- async function refresh(){if(busy)return;try{const r=await fetch('/api/snaptrade/status',{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error();render(await r.json());}catch(_){status.textContent='Einrichtungsstatus nicht erreichbar.';}}
+ async function refresh(){if(busy)return;try{const r=await fetch('/api/snaptrade/status',{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error();render(await r.json());}catch(_){status.textContent='Einrichtungsstatus nicht erreichbar.';renderProductComparison(null);}}
  catalogButton.addEventListener('click',async()=>{
   if(busy)return;busy=true;controls();catalogStatus.textContent='Einmalige SnapTrade-Verzeichnisabfrage wird geprüft …';
   try{await call('catalog-probe',{});}

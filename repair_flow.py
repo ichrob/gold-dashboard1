@@ -82,12 +82,18 @@ def summary(index, *, now=None):
     due = [r['number'] for r, f in accepted if clock(f['nextCheckAt']) < now
            and type(r.get('number')) is int] if fresh else []
     waits = [now-clock(f['acceptedAt']) for _, f in accepted]
+    missing = [r['number'] for r, f in flows if not f and type(r.get('number')) is int]
+    phases = {phase: sum(f['phase'] == phase for _, f in accepted) for phase in PHASES}
+    due.sort()
+    missing.sort()
     return dict(status='observed' if fresh and available else 'stale' if available else 'unavailable',
         checkedAt=index.get('checkedAt'), scope='bounded-open-issues-owner-reported-progress',
         sampledCases=len(flows) if available else None,
         declaredAccepted=len(accepted) if available else None,
         missingAcknowledgement=len(flows)-len(accepted) if available else None,
         overdueIssueNumbers=due, overdueCount=len(due) if fresh and available else None,
+        missingAcknowledgementIssueNumbers=missing if fresh and available else [],
+        phaseCounts=phases if fresh and available else None,
         oldestAcceptedAgeSeconds=round(max(waits)) if waits else None,
         truncated=available and index['count'] > len(flows),
         verifiedRepairRatePct=None, verifiedRepairDurationSeconds=None,

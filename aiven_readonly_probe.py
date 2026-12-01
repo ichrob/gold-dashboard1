@@ -38,7 +38,7 @@ def _temporary_ca_certificate(pem):
         yield str(path)
 
 
-def probe(environ=None, connect=None):
+def probe(environ=None, connect=None, *, coverage_day=None):
     """Return a bounded, secret-free status; never accept arbitrary SQL."""
     env = os.environ if environ is None else environ
     uri = env.get('BOB_AIVEN_TEST_DATABASE_URL', '')
@@ -68,6 +68,26 @@ def probe(environ=None, connect=None):
                     cursor.execute("SELECT current_setting('transaction_read_only')")
                     if cursor.fetchone()[0] != 'on':
                         return {'status': 'read-only-not-confirmed', 'readOnly': False}
+                    if coverage_day is not None:
+                        from datetime import date, datetime, time, timedelta
+                        from zoneinfo import ZoneInfo
+                        if type(coverage_day) is not date:
+                            raise ValueError("expected local date")
+                        zone = ZoneInfo("Europe/Zurich")
+                        start = datetime.combine(coverage_day, time.min, zone)
+                        end = start + timedelta(days=1)
+                        cursor.execute("SELECT to_regclass('public.bob_candle_evidence')")
+                        if cursor.fetchone()[0] is None:
+                            return {"status": "archive-absent", "readOnly": True}
+                        cursor.execute("""SELECT count(DISTINCT open_time), min(open_time),
+                            max(open_time), count(*) - count(DISTINCT open_time)
+                            FROM public.bob_candle_evidence WHERE source_key=%s
+                            AND open_time >= %s AND open_time < %s""",
+                            ("biquote/1m", int(start.timestamp()*1000), int(end.timestamp()*1000)))
+                        count, first, last, extra = cursor.fetchone()
+                        return dict(status="observed" if count else "empty", readOnly=True,
+                                    day=coverage_day.isoformat(), clocks=count, firstAt=first,
+                                    lastAt=last, extraRevisions=extra)
                     cursor.execute('SELECT 1')
                     if cursor.fetchone()[0] != 1:
                         return {'status': 'query-not-confirmed', 'readOnly': True}

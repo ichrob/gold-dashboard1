@@ -1,4 +1,5 @@
 """Explicitly paired, write-only phone diagnostics. No screen or account content."""
+import handset_cloud
 import hashlib
 import json
 import re
@@ -176,10 +177,36 @@ def validate_detail_transfer(value, now):
         raise ValueError('Stale detail transfer status')
     return dict(value)
 
+WORKFLOW_REASONS = {'NONE','USER_STOP','SCREEN_LOCKED','USER_INTERRUPTED','APP_CHANGED','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET','ACTION_REJECTED','SERVICE_INTERRUPTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','OTHER'}
+
 def validate_workflow(value, now):
-    if not isinstance(value, dict) or set(value) not in ({'state', 'source', 'confirmed', 'total', 'at'}, {'state', 'source', 'confirmed', 'total', 'at', 'reason'}):
+    required = {'state', 'source', 'confirmed', 'total', 'at'}
+    if not isinstance(value, dict) or not required <= set(value) <= required | {'reason', 'favoritesClickAttempts', 'favoritesObservations'}:
         raise ValueError('Invalid workflow fields')
-    if not isinstance(value.get('reason', 'NONE'), str) or value.get('reason', 'NONE') not in {'NONE','USER_STOP','SCREEN_LOCKED','USER_INTERRUPTED','APP_CHANGED','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET','ACTION_REJECTED','SERVICE_INTERRUPTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','OTHER'}:
+    if 'favoritesObservations' in value:
+        counts = value['favoritesObservations']
+        allowed = {'NO_WINDOW', 'OTHER_WINDOW', 'TREE_CHANGED', 'TREE_DEPTH_LIMIT', 'TREE_CHILD_LIMIT',
+                   'TREE_NODE_LIMIT', 'PROTECTED_FRAME', 'EMPTY_FRAME', 'LABEL_MISSING', 'LABEL_PASSIVE',
+                   'OCR_TAB_FOUND', 'OCR_TAB_MISSING', 'OCR_UNAVAILABLE', 'AMBIGUOUS', 'TARGET_READY', 'WINDOW_CHANGED_BEFORE_ACTION', 'CLICK_ACCEPTED', 'CLICK_REJECTED'}
+        allowed.update({'WORD_PASSWORT', 'WORD_PASSWORD', 'WORD_PASSCODE', 'WORD_PIN', 'WORD_TAN', 'WORD_FINGERABDRUCK', 'WORD_BIOMETRIC', 'WORD_ANMELDEN', 'WORD_KAUFEN', 'WORD_VERKAUFEN', 'WORD_BUY', 'WORD_SELL', 'WORD_ORDER', 'WORD_ÜBERWEISEN', 'WORD_BEZAHLEN', 'WORD_LÖSCHEN', 'WORD_DELETE', 'WORD_UNINSTALL', 'WORD_DEINSTALLIEREN', 'WORD_BERECHTIGUNG', 'WORD_PERMISSION', 'WORD_INSTALLIEREN', 'WORD_SIGN_IN', 'WORD_TRANSFER_MONEY', 'WORD_PAY_NOW', 'WORD_LOGIN', 'PASSWORD_FIELD', 'VERIFICATION_CHALLENGE', 'BINDING_ORDER', 'NO_NAV_ANCHOR'})
+        allowed.update({'VISUAL_CONTEXT', 'VISUAL_TOO_EARLY', 'VISUAL_LIMIT', 'VISUAL_PROTECTED', 'VISUAL_MARKET_MISSING', 'VISUAL_SENSITIVE', 'VISUAL_TARGET_AMBIGUOUS', 'VISUAL_ALREADY_SELECTED', 'VISUAL_API_UNSUPPORTED', 'VISUAL_READY', 'VISUAL_WAITING', 'VISUAL_GEOMETRY', 'VISUAL_CAPTURE_REQUESTED', 'VISUAL_FRAME_CHANGED', 'VISUAL_CLICK_ATTEMPT', 'VISUAL_GESTURE_COMPLETED', 'VISUAL_GESTURE_CANCELLED', 'SEMANTIC_CLICK_ATTEMPT'})
+        allowed.update({'VISUAL_INPUT_BLOCK', 'VISUAL_ACTION_BLOCK', 'VISUAL_LABEL_BLOCK', 'VISUAL_FORM_BLOCK', 'VISUAL_REGION_BLOCK', 'VISUAL_METHOD_PAUSED', 'VISUAL_DESTINATION_CONFIRMED', 'VISUAL_CONTEXT_ALLOWED'})
+        allowed.update({'VISUAL_ACTION_TRADE', 'VISUAL_ACTION_LAUNCHER', 'VISUAL_ACTION_CLEAR', 'VISUAL_ACTION_IDENTITY', 'VISUAL_ACTION_FORM', 'VISUAL_ACTION_OTHER', 'VISUAL_ACTION_REGION_OUTSIDE', 'VISUAL_ACTION_REGION_OVERLAP', 'VISUAL_ACTION_REGION_UNKNOWN'})
+        allowed.update({'RETRY_REEVALUATE', 'RETRY_SEMANTIC', 'RETRY_CONTEXT_WAIT'})
+        allowed.update({'FOCUSED_VISUAL_CONTEXT', 'FOCUSED_VISUAL_GEOMETRY', 'FOCUSED_VISUAL_TARGET_OVERLAP', 'FOCUSED_VISUAL_COMPETING_CONTROL', 'FOCUSED_VISUAL_ANCHORS', 'FOCUSED_VISUAL_READY', 'FOCUSED_VISUAL_TEXT', 'FOCUSED_VISUAL_CLICK'})
+        allowed.update({'FAVORITES_TAP_SEMANTIC', 'FAVORITES_TAP_LABEL', 'FAVORITES_TAP_CENTER', 'FAVORITES_TAP_UPPER_INTERIOR', 'FAVORITES_TAP_LEGACY_OCR', 'FOCUSED_METHOD_READY', 'FOCUSED_METHOD_EXHAUSTED', 'FAVORITES_PREVIOUS_UNCONFIRMED', 'FAVORITES_CONFIRMED_SEMANTIC', 'FAVORITES_CONFIRMED_LABEL', 'FAVORITES_CONFIRMED_CENTER', 'FAVORITES_CONFIRMED_UPPER_INTERIOR', 'FAVORITES_CONFIRMED_LEGACY_OCR'})
+        allowed.update({'FOCUSED_BLOCK_UNKNOWN_BOUNDS', 'FOCUSED_BLOCK_MARGIN', 'FOCUSED_BLOCK_ANCESTOR', 'FOCUSED_BLOCK_DESCENDANT', 'FOCUSED_BLOCK_OTHER', 'FOCUSED_BLOCK_SENSITIVE', 'FOCUSED_ADJACENT_ALLOWED', 'FOCUSED_LAYOUT_ALLOWED', 'FOCUSED_DISJOINT_CLIPPED'})
+        allowed.update({'FOCUSED_ANCHOR_LEFT_MISSING', 'FOCUSED_ANCHOR_RIGHT_MISSING', 'FOCUSED_ANCHOR_LEFT_AMBIGUOUS', 'FOCUSED_ANCHOR_RIGHT_AMBIGUOUS', 'FOCUSED_ANCHOR_NESTED'})
+        allowed.update({'FOCUSED_BLOCK_KIND_LAYOUT', 'FOCUSED_BLOCK_KIND_WEB', 'FOCUSED_BLOCK_KIND_WIDGET', 'FOCUSED_BLOCK_KIND_OTHER', 'FOCUSED_BLOCK_HAS_CLICK', 'FOCUSED_BLOCK_NO_CLICK', 'FOCUSED_BLOCK_PARENT_UNKNOWN', 'FOCUSED_BLOCK_UNNAMED', 'FOCUSED_BLOCK_NAMED', 'FOCUSED_BLOCK_COVERS_TARGET', 'FOCUSED_BLOCK_PARTIAL_TARGET', 'FOCUSED_MULTIPLE_BLOCKERS'})
+        allowed.update({'ACTION_TARGET_MISSING', 'ACTION_ROOT_MISSING', 'ACTION_APP_CHANGED', 'ACTION_WINDOW_CHANGED', 'FOCUSED_PARTIAL_CLICK_NEIGHBOR', 'FOCUSED_PARTIAL_CLICK_LAUNCHER', 'FOCUSED_PARTIAL_CLICK_OTHER_NAMED', 'FOCUSED_PARTIAL_CLICK_UNNAMED'})
+        if not isinstance(counts, dict) or not counts.keys() <= allowed or any(
+                type(n) is not int or not 1 <= n <= 65535 for n in counts.values()):
+            raise ValueError('Invalid favorites observations')
+    if 'favoritesClickAttempts' in value:
+        attempts = value['favoritesClickAttempts']
+        if type(attempts) is not int or not 0 <= attempts <= 1000:
+            raise ValueError('Invalid favorites click count')
+    if not isinstance(value.get('reason', 'NONE'), str) or value.get('reason', 'NONE') not in WORKFLOW_REASONS:
         raise ValueError('Invalid workflow reason')
     if value['state'] not in ('STARTED', 'SUCCEEDED', 'STOPPED') or value['source'] not in ('NONE', 'LOCAL', 'CACHE', 'AI'):
         raise ValueError('Invalid workflow state')
@@ -234,7 +261,7 @@ def validate_degiro_ram(value, now):
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','degiroRam','runDelivery','formTest'}
+    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -250,7 +277,7 @@ def validate_report(value, now=None):
     if 'formTest' in value:
         event=value['formTest']
         stages='NAVIGATION OPEN_FORM VERIFY_FORM ORDER_TYPE CHOOSE_STOP WRITE_STOP VERIFY_STOP WRITE_QUANTITY VERIFY_QUANTITY WAIT_OWNER SUBMIT_ORDER DONE'.split()
-        codes='ACCEPTED ANSICHT_GESCHUETZT ANSICHT_GEWECHSELT ANSICHT_NICHT_LESBAR ANSICHT_UNVOLLSTAENDIG ANZAHL_EINGABE_NICHT_BESTAETIGT ANZAHL_FELD_NICHT_EINDEUTIG APP_WECHSEL ATTEMPTED DIENST_GESTOPPT ENTERED FELDAKTION_ABGELEHNT FENSTER_FEHLT ISIN_ODER_ANSICHT_NICHT_EINDEUTIG KAUFLIMIT_FEHLT KAUF_BUTTON_NICHT_EINDEUTIG KAUF_NICHT_BESTAETIGT ORDERMASKE_NICHT_ERKANNT ORDERTYP_DIALOG_NICHT_ERKANNT ORDERTYP_FEHLT ORDERTYP_UNKLAR PARALLELER_AUFTRAG PREISFELD_FEHLT PREIS_GEAENDERT PRODUKT_DETAIL_NICHT_ERKANNT PRODUKT_ISIN_NICHT_ERKANNT REJECTED SCREEN_LOCKED STARTED STOP_EINGABE_NICHT_BESTAETIGT STOP_FELD_NICHT_EINDEUTIG STOP_LOSS_NICHT_AUSGEWAEHLT STOP_LOSS_OPTION_FEHLT USER_STOP VERKAUFSFORM_NICHT_ERKANNT VERKAUF_BUTTON_NICHT_EINDEUTIG VERKAUF_NICHT_BESTAETIGT VORBEREITET VORSCHAU_KLICK VORSCHAU_SICHTBAR VORSCHAU_NICHT_ERREICHT ZEITLIMIT'.split()
+        codes='ACCEPTED ANSICHT_GESCHUETZT ANSICHT_GEWECHSELT ANSICHT_NICHT_LESBAR ANSICHT_UNVOLLSTAENDIG ANZAHL_EINGABE_NICHT_BESTAETIGT ANZAHL_FELD_NICHT_EINDEUTIG APP_WECHSEL ATTEMPTED DIENST_GESTOPPT ENTERED FELDAKTION_ABGELEHNT FENSTER_FEHLT ISIN_ODER_ANSICHT_NICHT_EINDEUTIG KEYBOARD_STILL_VISIBLE KEYBOARD_CONTEXT_UNVERIFIED KEYBOARD_HIDE_REJECTED KAUFLIMIT_FEHLT KAUF_BUTTON_NICHT_EINDEUTIG KAUF_NICHT_BESTAETIGT ORDERMASKE_NICHT_ERKANNT ORDERTYP_DIALOG_NICHT_ERKANNT ORDERTYP_FEHLT ORDERTYP_UNKLAR PARALLELER_AUFTRAG PREISFELD_FEHLT PREIS_GEAENDERT PRODUKT_DETAIL_NICHT_ERKANNT PRODUKT_ISIN_NICHT_ERKANNT REJECTED SCREEN_LOCKED STARTED STOP_EINGABE_NICHT_BESTAETIGT STOP_FELD_NICHT_EINDEUTIG STOP_LOSS_NICHT_AUSGEWAEHLT STOP_LOSS_OPTION_FEHLT USER_STOP VERKAUFSFORM_NICHT_ERKANNT VERKAUF_BUTTON_NICHT_EINDEUTIG VERKAUF_NICHT_BESTAETIGT VORBEREITET VORSCHAU_KLICK VORSCHAU_SICHTBAR VORSCHAU_NICHT_ERREICHT ZEITLIMIT'.split()
         codes += (
             'KEIN_GEPRUEFTER_VERKAUFSENTWURF ORDER_STOP_NICHT_VERIFIZIERT '
             'ORDER_STUECKZAHL_NICHT_VERIFIZIERT ORDER_BESTAETIGUNG_MANUELL '
@@ -267,7 +294,7 @@ def validate_report(value, now=None):
             raise ValueError('Invalid form test observation')
         if 'trace' in event:
             trace=event['trace']
-            allowed=codes+'TREE_NODE_LIMIT TREE_DEPTH_LIMIT TREE_CHILD_LIMIT TREE_CHANGED TREE_LOADING BUY_TOUCH_COMPLETED BUY_TOUCH_CANCELLED PREVIEW_TOUCH_COMPLETED PREVIEW_TOUCH_CANCELLED PREVIEW_FORM_STILL_FOCUSED PREVIEW_BUTTON_STILL_VISIBLE PREVIEW_SCREEN_UNCLASSIFIED TYPE_LABEL_MISSING PLACE_LABEL_MISSING QUANTITY_LABEL_MISSING TABS_FOUND FORM_LABELS_MISSING BUY_TAB_MISSING BUY_TAB_AMBIGUOUS SELL_TAB_MISSING SELL_TAB_AMBIGUOUS TAB_GEOMETRY_INVALID SELL_SELECTED PROOF_STALE_OR_CHANGED IMAGE_API_UNAVAILABLE IMAGE_RATE_LIMIT IMAGE_SECURE_WINDOW IMAGE_INVALID_WINDOW IMAGE_REQUEST_FAILED IMAGE_BUFFER_FAILED IMAGE_SIZE_MISMATCH TABS_OUTSIDE_IMAGE SELL_RED_VISIBLE BUY_GREEN_MISSING BUY_GREEN_CONFIRMED IMAGE_READ_FAILED'.split()
+            allowed=codes+'TREE_NODE_LIMIT TREE_DEPTH_LIMIT TREE_CHILD_LIMIT TREE_CHANGED TREE_LOADING BUY_TOUCH_COMPLETED BUY_TOUCH_CANCELLED PREVIEW_TOUCH_COMPLETED PREVIEW_TOUCH_CANCELLED PREVIEW_FORM_STILL_FOCUSED PREVIEW_BUTTON_STILL_VISIBLE PREVIEW_SCREEN_UNCLASSIFIED SUMMARY_RECOGNIZED SUMMARY_SCROLL_1 SUMMARY_SCROLL_2 SUMMARY_SCROLL_3 SUMMARY_SCROLL_4 SUMMARY_SCROLL_REJECTED SUMMARY_FOOTER_NOT_VISIBLE SUMMARY_CONFIRM_BUTTON_VISIBLE BUDGET_PREVIEW_MODE BUDGET_FORM_MODE KEYBOARD_BROKER_WINDOW_RECOVERED KEYBOARD_HIDE_REQUESTED KEYBOARD_HIDDEN KEYBOARD_ALREADY_HIDDEN TYPE_LABEL_MISSING PLACE_LABEL_MISSING QUANTITY_LABEL_MISSING TABS_FOUND FORM_LABELS_MISSING BUY_TAB_MISSING BUY_TAB_AMBIGUOUS SELL_TAB_MISSING SELL_TAB_AMBIGUOUS TAB_GEOMETRY_INVALID SELL_SELECTED PROOF_STALE_OR_CHANGED IMAGE_API_UNAVAILABLE IMAGE_RATE_LIMIT IMAGE_SECURE_WINDOW IMAGE_INVALID_WINDOW IMAGE_REQUEST_FAILED IMAGE_BUFFER_FAILED IMAGE_SIZE_MISMATCH TABS_OUTSIDE_IMAGE SELL_RED_VISIBLE BUY_GREEN_MISSING BUY_GREEN_CONFIRMED IMAGE_READ_FAILED'.split()
             if not isinstance(trace,list) or not 1<=len(trace)<=40:
                 raise ValueError('Invalid form test trace length')
             for step in trace:
@@ -288,6 +315,20 @@ def validate_report(value, now=None):
             raise ValueError('Invalid run delivery summary')
         if value['pendingRun'] != (delivery['currentPending'] or delivery['archivedPending']>0):
             raise ValueError('Inconsistent run delivery summary')
+    if 'workflowRepair' in value:
+        repair = value['workflowRepair']
+        keys = {'id', 'state', 'firstReason', 'lastReason', 'firstVersion', 'lastVersion'}
+        reasons = (WORKFLOW_REASONS - {'NONE'}) | {'UNKNOWN_EDITOR', 'LOGIN_TIMEOUT'}
+        if (not isinstance(repair, dict) or set(repair) != keys or
+                not isinstance(repair['id'], str) or not re.fullmatch(
+                    r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', repair['id']) or
+                any(type(repair[k]) is not int for k in ('firstVersion', 'lastVersion')) or
+                not 0 <= repair['firstVersion'] <= repair['lastVersion'] <= version or repair['lastVersion'] == 0 or
+                not isinstance(repair['firstReason'], str) or repair['firstReason'] not in reasons or
+                not isinstance(repair['lastReason'], str) or
+                not ((repair['state'] == 'DEVICE_CONFIRMED' and repair['lastReason'] == 'NONE') or
+                     (repair['state'] == 'OPEN' and repair['lastReason'] in reasons))):
+            raise ValueError('Invalid workflow repair evidence')
     if 'workflow' in value:
         validate_workflow(value['workflow'],now)
     if 'pinProbe' in value:
@@ -298,15 +339,81 @@ def validate_report(value, now=None):
         validate_degiro_ram(value['degiroRam'],now)
     return dict(value)
 
+WORKFLOW_REPORT_FIELDS = {'schemaVersion','reportId','appVersionCode','finishedAtMs','outcome','failureCode',
+    'clickAttempts','clicksAccepted','clicksRejected','confirmed','total'}
+WORKFLOW_REPORT_FAILURES = {'NONE','PROTECTED_VIEW','CONNECTION_ERROR','TIMEOUT','AMBIGUOUS_TARGET',
+    'ACTION_REJECTED','NO_LOCAL_PLAN','AI_UNCONFIRMED','SCREEN_UNSTABLE','USER_STOP','OTHER'}
+WORKFLOW_REPORT_CAPACITY = 32
+
+def validate_workflow_report(value, now=None):
+    now = now or datetime.now(timezone.utc)
+    if not isinstance(value,dict) or set(value)!=WORKFLOW_REPORT_FIELDS:
+        raise ValueError('Invalid technical report fields')
+    if type(value['schemaVersion']) is not int or value['schemaVersion']!=1:
+        raise ValueError('Invalid report schema')
+    if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):
+        raise ValueError('Invalid report ID')
+    if type(value['appVersionCode']) is not int or not 1<=value['appVersionCode']<=2100000000:
+        raise ValueError('Invalid report version')
+    if type(value['finishedAtMs']) is not int or not 1577836800000<=value['finishedAtMs']<=int(now.timestamp()*1000)+60000:
+        raise ValueError('Invalid report time')
+    if (not isinstance(value['outcome'],str) or value['outcome'] not in ('VERIFIED','STOPPED') or
+        not isinstance(value['failureCode'],str) or value['failureCode'] not in WORKFLOW_REPORT_FAILURES or
+        ((value['outcome']=='VERIFIED') != (value['failureCode']=='NONE'))):
+        raise ValueError('Invalid report outcome')
+    for key in ('clickAttempts','clicksAccepted','clicksRejected','confirmed','total'):
+        if value[key] is not None and (type(value[key]) is not int or not 0<=value[key]<=100000):
+            raise ValueError('Invalid report measurement')
+    attempts, accepted, rejected, confirmed, total = (value[k] for k in
+        ('clickAttempts','clicksAccepted','clicksRejected','confirmed','total'))
+    if attempts is not None and ((accepted is not None and accepted>attempts) or
+        (rejected is not None and rejected>attempts) or
+        (accepted is not None and rejected is not None and accepted+rejected>attempts)):
+        raise ValueError('Inconsistent click counts')
+    if confirmed is not None and total is not None and confirmed>total:
+        raise ValueError('Inconsistent step counts')
+    if value['outcome']=='VERIFIED' and (total is None or total<=0 or confirmed!=total):
+        raise ValueError('Unconfirmed workflow success')
+    return dict(value)
+
 def token_hash(token):
     if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{64}',token):raise PermissionError('Invalid device credential')
     return hashlib.sha256(token.encode()).hexdigest()
+
+def _retire_cloud(conn, predicate):
+    # Queue cleanup transactionally with revocation, including during provider outages.
+    rows = conn.execute('SELECT token_hash,created_at FROM bob_android_diagnostic_devices WHERE '+predicate+' FOR UPDATE').fetchall()
+    for digest, created in rows:
+        conn.execute('INSERT INTO bob_handset_cleanup(scope) VALUES(%s) ON CONFLICT DO NOTHING',
+                     (handset_cloud.scope(digest,created),))
+
+
+def _cloud_status(conn, rows):
+    result = []
+    now = datetime.now(timezone.utc)
+    for digest, revoked, expires, received, report, flows, created in rows:
+        if not revoked and expires > now:
+            data = handset_cloud.exchange('status',scope=handset_cloud.scope(digest,created))
+            snap = data['snapshot']
+            if snap:
+                remote = json.loads(snap['payload'])
+                if not report or timestamp(remote['observedAt']) >= timestamp(report['observedAt']):
+                    report, received = remote, timestamp(snap['received'])
+            by_id = {f['reportId']:f for f in flows}
+            for flow in data['workflows']:
+                by_id[flow['reportId']] = flow
+            flows = list(by_id.values())[-WORKFLOW_REPORT_CAPACITY:]
+        result.append((digest,revoked,expires,received,report,flows))
+    return result
+
 
 def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_android_diagnostic_devices (
         token_hash TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '90 days',
         revoked BOOLEAN NOT NULL DEFAULT false, received_at TIMESTAMPTZ, payload JSONB)''')
+    conn.execute("CREATE TABLE IF NOT EXISTS bob_handset_cleanup(scope text PRIMARY KEY)")
+    conn.execute("ALTER TABLE bob_android_diagnostic_devices ADD COLUMN IF NOT EXISTS workflow_reports JSONB NOT NULL DEFAULT '[]'::jsonb")
 
 def handle(conn, payload):
     if not isinstance(payload,dict):raise ValueError('Invalid request')
@@ -316,6 +423,8 @@ def handle(conn, payload):
         if set(payload)!={'action','tokenHash'} or not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):raise ValueError('Invalid pairing')
         # Bounded registrations; explicit re-registration never un-revokes a key.
         conn.execute('LOCK TABLE bob_android_diagnostic_devices IN EXCLUSIVE MODE')
+        if handset_cloud.enabled():
+            _retire_cloud(conn, 'revoked OR expires_at<now()')
         conn.execute("DELETE FROM bob_android_diagnostic_devices WHERE revoked OR expires_at<now()")
         prior=conn.execute('SELECT revoked FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()
         if prior:
@@ -326,21 +435,59 @@ def handle(conn, payload):
         return {'ok':True,'paired':True,'expiresDays':90}
     if action=='revokeAll':
         if set(payload)!={'action'}:raise ValueError('Invalid revoke')
-        conn.execute('UPDATE bob_android_diagnostic_devices SET revoked=true,payload=NULL')
+        if handset_cloud.enabled():
+            _retire_cloud(conn, 'NOT revoked')
+        conn.execute("UPDATE bob_android_diagnostic_devices SET revoked=true,payload=NULL,workflow_reports='[]'::jsonb")
         return {'ok':True,'revoked':True}
     if action!='report' or set(payload)!={'action','token','report'}:raise ValueError('Invalid operation')
     digest=token_hash(payload['token'])
     # Validate authentication before parsing any report. Device tokens cannot register/read.
-    device=conn.execute('SELECT token_hash FROM bob_android_diagnostic_devices WHERE token_hash=%s AND NOT revoked AND expires_at>now() FOR UPDATE', (digest,)).fetchone()
+    cloud = handset_cloud.enabled()
+    columns = 'created_at' if cloud else 'token_hash,workflow_reports'
+    device=conn.execute('SELECT '+columns+' FROM bob_android_diagnostic_devices WHERE token_hash=%s AND NOT revoked AND expires_at>now() FOR UPDATE', (digest,)).fetchone()
     if not device:raise PermissionError('Device not paired or revoked')
-    report=validate_report(payload['report'])
+    # A dedicated technical result is independent of the latest status snapshot.
+    # The authenticated device row is locked above, so duplicate IDs and receipts
+    # are atomic even when the client retries or different jobs race.
+    raw=payload['report']
+    if isinstance(raw,dict) and set(raw)=={'workflowReport'}:
+        report=validate_workflow_report(raw['workflowReport'])
+        if cloud:
+            # Check legacy report IDs only for workflow uploads, never for heartbeats.
+            old = conn.execute('SELECT workflow_reports FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()[0]
+            prior = next((item for item in old if item['reportId']==report['reportId']),None)
+            if prior is not None and prior != report:
+                raise ValueError('Conflicting technical report ID')
+            if prior is None and not handset_cloud.exchange('workflow',scope=handset_cloud.scope(digest,device[0]),
+                    reportId=report['reportId'],payload=handset_cloud.encode(report)):
+                raise ValueError('Conflicting technical report ID')
+            return {'ok':True,'saved':True,'reportId':report['reportId']}
+        retained=device[1]
+        if not isinstance(retained,list) or len(retained)>WORKFLOW_REPORT_CAPACITY:
+            raise ValueError('Invalid stored technical reports')
+        existing=next((item for item in retained if item['reportId']==report['reportId']),None)
+        if existing is not None:
+            if existing!=report:raise ValueError('Conflicting technical report ID')
+        else:
+            retained=(retained+[report])[-WORKFLOW_REPORT_CAPACITY:]
+            saved=conn.execute('UPDATE bob_android_diagnostic_devices SET workflow_reports=%s::jsonb WHERE token_hash=%s AND NOT revoked AND expires_at>now()',
+                               (json.dumps(retained),digest))
+            if saved.rowcount!=1:raise PermissionError('Device no longer paired')
+        return {'ok':True,'saved':True,'reportId':report['reportId']}
+    report=validate_report(raw)
     # Keep the latest observation; delayed retries cannot replace newer snapshots.
-    updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
-        WHERE token_hash=%s AND NOT revoked AND expires_at>now()
-        AND (payload IS NULL OR (payload->>'observedAt')::timestamptz<=%s::timestamptz)''',
-        (json.dumps(report),digest,report['observedAt']))
+    if cloud:
+        accepted = handset_cloud.exchange('snapshot',scope=handset_cloud.scope(digest,device[0]),
+                       observed=int(timestamp(report['observedAt']).timestamp()*1000000),
+                       payload=handset_cloud.encode(report))
+    else:
+        updated=conn.execute('''UPDATE bob_android_diagnostic_devices SET payload=%s::jsonb,received_at=now()
+            WHERE token_hash=%s AND NOT revoked AND expires_at>now()
+            AND (payload IS NULL OR (payload->>'observedAt')::timestamptz<=%s::timestamptz)''',
+            (json.dumps(report),digest,report['observedAt']))
+        accepted = bool(updated.rowcount)
     workflow = report.get('workflow') or {}
-    if (updated.rowcount and workflow.get('state') == 'STOPPED' and
+    if (accepted and workflow.get('state') == 'STOPPED' and
             workflow.get('reason') in {'TIMEOUT', 'AMBIGUOUS_TARGET', 'ACTION_REJECTED',
                                        'SERVICE_INTERRUPTED', 'SCREEN_UNSTABLE', 'CONNECTION_ERROR'}):
         # A phone may re-send the same workflow event in subsequent reports.
@@ -354,7 +501,11 @@ def handle(conn, payload):
     return {'ok':True,'saved':True,'reportId':report['reportId']}
 
 def status(conn):
-    rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload
+    if handset_cloud.enabled():
+        rows = conn.execute("SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports,created_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20").fetchall()
+        rows = _cloud_status(conn,rows)
+    else:
+        rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports
         FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20''').fetchall()
     now=datetime.now(timezone.utc)
     return {'status':'observed' if rows else 'not-paired','readOnly':True,'remoteControl':False,
@@ -362,4 +513,5 @@ def status(conn):
         'devices':[{'deviceId':r[0][:12],'revoked':r[1],'expiresAt':r[2].isoformat(),
           'receivedAt':r[3].isoformat() if r[3] else None,
           'fresh':bool(not r[1] and r[2]>now and r[3] and (now-r[3]).total_seconds()<1800 and r[4] and -60<=(now-timestamp(r[4]['observedAt'])).total_seconds()<1800),
-          'report':r[4]} for r in rows]}
+          'report':r[4], 'technicalWorkflowReportCount':len(r[5]) if not r[1] and r[2]>now else 0,
+          'technicalWorkflowReport':r[5][-1] if not r[1] and r[2]>now and r[5] else None} for r in rows]}

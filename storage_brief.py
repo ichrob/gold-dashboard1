@@ -96,7 +96,8 @@ _ARCHIVE_PHASES = frozenset((
     "download", "remote-restore", "receipt-upload",
 ))
 _ARCHIVE_ATTEMPT_STATES = frozenset((
-    "verified", "failed", "running", "already-attempted-today",
+    "verified", "verified-existing-upload", "failed", "running",
+    "already-attempted-today", "claim-without-final-receipt",
     "blocked", "ready", "disabled",
 ))
 _ARCHIVE_ERROR_TYPES = frozenset((
@@ -199,6 +200,57 @@ def _persisted_archive_gate(archive, observed_at):
     return "persisted-recovery-proof-fresh"
 
 
+def _metric_payload_preview(value):
+    """Only fixed aggregate counters from the DB-owning push service."""
+    if type(value) is not dict:
+        return None
+    state = _choice(value.get("status"), frozenset((
+        "sampled", "empty", "unavailable", "busy", "deferred-workload",
+        "disabled", "unconfigured")))
+    out = {"status": state, "readOnly": True,
+           "observedAtMs": _number(value.get("observedAtMs"), integer=True),
+           "physicalBytesFreed": None, "productionWriterChanged": False,
+           "scope": "bounded-sample-not-physical-savings"}
+    def counters(row):
+        if type(row) is not dict:
+            return {}
+        safe = {k: _number(row.get(k), integer=True, maximum=256)
+                for k in ("sampledRows", "eligibleRows", "excludedRows",
+                          "distinctTemplates", "repeatedTemplateRows")}
+        safe.update({k: _number(row.get(k), integer=True, maximum=10**8)
+                     for k in ("originalJsonBytes", "candidateJsonBytes")})
+        a, b = safe["originalJsonBytes"], safe["candidateJsonBytes"]
+        safe["logicalDifferenceBytes"] = a-b if a is not None and b is not None else None
+        safe["roundtripVerified"] = row.get("roundtripVerified") is True
+        return safe
+    if state in ("sampled", "empty"):
+        out["total"] = counters(value.get("total"))
+        groups = value.get("families")
+        if type(groups) is dict:
+            out["families"] = {k: counters(groups[k]) for k in
+                ("display", "dmi", "product", "trade", "other") if k in groups}
+    return out
+
+
+def _cumulative_report_preview(value):
+    if type(value) is not dict:
+        return None
+    state = _choice(value.get("status"), frozenset((
+        "sampled","empty","unavailable","busy","deferred-workload",
+        "deferred-memory","disabled","unconfigured")))
+    out = {"status":state,"readOnly":True,"deletionAuthorized":False,
+           "physicalBytesFreed":None,
+           "observedAtMs":_number(value.get("observedAtMs"),integer=True),
+           "scope":"serialized-entry-estimate-not-physical-savings"}
+    if state in ("sampled","empty"):
+        for key in ("sourceRows","sourceCanonicalReportBytes","sourcePostgresColumnBytes",
+                    "normalizedWithoutSharingBytes","normalizedSharedEntryBytes",
+                    "duplicateEntryReferences"):
+            out[key] = _number(value.get(key),integer=True,
+                               maximum=7 if key=="sourceRows" else 10**8)
+    return out
+
+
 def project(storage):
     """Return only fixed safe fields; no raw receipt, IDs, prices or secrets."""
     missing = {"status": "not-observed", "readOnly": True,
@@ -216,6 +268,12 @@ def project(storage):
     result["budgetState"] = _choice(storage.get("budgetState"), _BUDGET_STATES,
                                     "not-observed")
     result["lastSampleAt"] = _number(storage.get("lastSampleAt"), integer=True)
+    metric_preview = _metric_payload_preview(storage.get("metricPayloadPreview"))
+    if metric_preview is not None:
+        result["metricPayloadPreview"] = metric_preview
+    cumulative_preview = _cumulative_report_preview(storage.get("cumulativeReportPreview"))
+    if cumulative_preview is not None:
+        result["cumulativeReportPreview"] = cumulative_preview
     if type(storage.get("databaseDiagnostics")) is dict:
         from database_diagnostics import project as database_diagnostics
         result["databaseDiagnostics"] = database_diagnostics(storage["databaseDiagnostics"])
@@ -223,6 +281,9 @@ def project(storage):
         from feature_storage import project as feature_allocation
         result["featureAllocation"] = feature_allocation(
             storage["featureAllocation"], storage.get("observedAt"))
+    if type(storage.get("categoryInventory")) is dict:
+        from storage_category_inventory import project as category_inventory
+        result["categoryInventory"] = category_inventory(storage["categoryInventory"])
     # Catalog observations already gathered by storage_budget.report; no
     # additional queries, no source data, no deletion/repack permission.
     result["largestTables"] = _relation_rows(
@@ -320,6 +381,34 @@ def project(storage):
         "scope": "physical-provider-volume-single-observation-not-savings"
     }
 
+    # Read-only receipt for the *configured* weekend one-shot attempt.
+    # A claimed ID is not evidence of a completed VACUUM, and even a
+    # completed VACUUM does not prove provider-level physical savings.
+    tail = storage.get("tailReclaimReceipt")
+    tail = tail if type(tail) is dict else {}
+    tail_status = _choice(tail.get("status"), frozenset((
+        "disabled", "not-observed", "observed", "unavailable",
+        "claim-mismatch", "unknown-claim-state")), "not-observed")
+    attempt_status = _choice(tail.get("attemptStatus"), frozenset((
+        "running", "completed", "deferred", "deferred-busy", "failed")), None)
+    table = tail.get("targetTable")
+    table = table if table in (
+        "bob_diagnostic_history", "bob_improvement_observations",
+        "bob_metric_checks", "bob_android_list_images") else None
+    decrease = _number(tail.get("observedRelationBytesDecrease"),
+                       integer=True, maximum=10**12)
+    result["tailReclaimReceipt"] = {
+        "status": tail_status,
+        "attemptStatus": attempt_status if tail_status == "observed" else None,
+        "targetTable": table if tail_status == "observed" else None,
+        "updatedAt": _clock(tail.get("updatedAt"))
+                     if tail_status == "observed" else None,
+        "observedRelationBytesDecrease": decrease if tail_status == "observed"
+            and attempt_status == "completed" else None,
+        "readOnly": True,
+        "diskBytesFreed": None,
+    }
+
     cold_tests = storage.get("coldTests")
     cold_tests = cold_tests if isinstance(cold_tests, dict) else {}
     cycle = cold_tests.get("lastCycle")
@@ -341,6 +430,11 @@ def project(storage):
     verified = worker.get("latestVerifiedAttempt")
     verified = verified if isinstance(verified, dict) else {}
     result["archive"] = {
+        "rotationState": _choice(worker.get("rotationState"), frozenset((
+            "covered-backup-removed", "unique-history-retained", "no-storage-gain",
+            "historical-revisions-retained", "version-precondition-unavailable",
+            "drive-version-changed", "proof-incomplete", "scratch-insufficient",
+            "verification-incomplete")), "not-observed"),
         "latestVerifiedState": ("verified" if verified.get("status") == "verified"
                                 else "not-observed"),
         "verifiedAt": _clock(verified.get("updatedAt")),
@@ -357,6 +451,9 @@ def project(storage):
         "sourceScopeVerified": verified.get("scope") ==
                                "reviewed-evidence-tables-not-full-database-backup",
         "deletionPermitted": False,
+        "driveQuotaAvailableAtArchive": _number(
+            verified.get("driveQuotaAvailableAtArchive"), integer=True),
+        "driveQuotaIsCurrent": False,
         "scope": "persisted-receipt-projection-not-offline-escrow-proof"
     }
     # This projected gate is explanatory only. It cannot mark operator
@@ -372,6 +469,20 @@ def project(storage):
     # when the last durable restore receipt remains verified.  Surface the
     # same redacted process status in the focused storage view so operators
     # can distinguish a current worker failure from an old persisted attempt.
+    recovered = worker.get("latestPersistedAttempt")
+    if isinstance(recovered, dict) and recovered.get("status") == "verified-existing-upload":
+        result["archive"]["existingUploadRecovery"] = {
+            "status": "verified-existing-upload",
+            "originalSnapshotAt": _clock(recovered.get("originalSnapshotAt")),
+            "receiptRecordedAt": _clock(recovered.get("updatedAt")),
+            "restoreTargetPolicy": _choice(recovered.get("restoreTargetPolicy"),
+                                          frozenset(("aiven-uri-validated",)), None),
+            "restoreVerified": recovered.get("restoreVerified") is True,
+            "remoteDownloadVerified": recovered.get("remoteDownloadVerified") is True,
+            "recoveryKeyVerified": recovered.get("recoveryKeyVerified") is True,
+            "sourceScopeVerified": recovered.get("scope") == "reviewed-evidence-tables-not-full-database-backup",
+            "deletionPermitted": False,
+        }
     result["archive"]["currentWorker"] = _current_archive_worker_brief(worker)
     health = worker.get('aivenHealth')
     health = health if isinstance(health, dict) else {}
@@ -393,6 +504,34 @@ def project(storage):
         'hostMemoryCoverage': 'unavailable',
         'automaticRestoreAllowed': False,
     }
+    # Pure observation: never sets writer cadence, changes retention,
+    # starts backup/reclaim, or claims a physical provider disk saving.
+    diagnostic = next((item for item in
+        result.get("databaseDiagnostics", {}).get("tables", [])
+        if item.get("table") == "bob_diagnostic_history"), {})
+    observed_days = storage.get("fixedSlotDaily")
+    observed_days = observed_days.get("retrospectiveDays") if type(observed_days) is dict else None
+    from storage_prevention import assess as storage_warning
+    result["earlyWarning"] = storage_warning(
+        physical_bytes=int(size) if valid else None,
+        physical_observed_at=observed,
+        allocation_bytes=result.get("configuredAllocationBytes"),
+        database_bytes=result.get("databaseBytes"),
+        daily=observed_days,
+        diagnostic_live_estimate=(
+            int(diagnostic["estimatedLiveRows"]) if
+            type(diagnostic.get("estimatedLiveRows")) in (int, float)
+            and diagnostic["estimatedLiveRows"] >= 0 else None),
+        archive_verified_at=result["archive"]["verifiedAt"],
+        drive_quota_available=result["archive"]["driveQuotaAvailableAtArchive"],
+        now=storage.get("observedAt"),
+    )
+    outlook = worker.get("driveForecast")
+    if isinstance(outlook, dict):
+        result["earlyWarning"]["driveForecastState"] = _choice(outlook.get("state"), frozenset((
+            "unavailable", "insufficient", "stale", "below-upload-headroom",
+            "no-net-growth", "reserve-approaching", "observed")), "unavailable")
+        result["earlyWarning"]["driveDaysToGuard"] = _number(outlook.get("daysToGuard"), integer=True)
     preview = storage.get("decisionProductsPreview")
     preview = preview if isinstance(preview, dict) else {}
     result["referencePreview"] = {
@@ -467,6 +606,19 @@ def project(storage):
         "deletionAuthorized": False,
         "physicalBytesFreed": None
     }
+    knowledge = storage.get("knowledgeSummaries")
+    if isinstance(knowledge, dict) and isinstance(knowledge.get("decisionWeeklyComparison"), dict):
+        from storage_decision_weekly import project as weekly_decisions
+        result["decisionWeeklyComparison"] = weekly_decisions(knowledge["decisionWeeklyComparison"])
+    knowledge = knowledge.get("areas") if isinstance(knowledge, dict) else None
+    decisions = knowledge.get("decisions") if isinstance(knowledge, dict) else None
+    if isinstance(decisions, dict) and isinstance(decisions.get("decisionOutcomeSample"), dict):
+        from storage_decision_learning import project as decision_learning
+        result["decisionOutcomeSample"] = decision_learning(decisions["decisionOutcomeSample"])
+    quality_knowledge = knowledge.get("quality") if isinstance(knowledge, dict) else None
+    if isinstance(quality_knowledge, dict) and isinstance(quality_knowledge.get("historicalQualityRecheck"), dict):
+        from storage_quality_recheck import project as quality_recheck
+        result["historicalQualityRecheck"] = quality_recheck(quality_knowledge["historicalQualityRecheck"])
     # Compact gross-model-only paper evaluation state. Never equate signs
     # of model arithmetic to actual realised DEGIRO returns or safe deletion.
     paper_eval = storage.get("paperDailyEvaluations")
@@ -496,6 +648,13 @@ def project(storage):
         "deletionAuthorized": False,
         "physicalBytesFreed": None
     }
+    if type(quality_eval.get("dailyLabels")) is dict:
+        from storage_quality_evaluation import project_daily_labels
+        result["qualityEvaluations"]["dailyLabels"] = project_daily_labels(
+            quality_eval["dailyLabels"])
+    if type(quality_eval.get("historicalReview")) is dict:
+        from storage_quality_history_replay import project as quality_history
+        result["qualityEvaluations"]["historicalReview"] = quality_history(quality_eval["historicalReview"])
     # Forward-only improvement labels are not verified strategy learning.
     improvement_eval = storage.get("improvementEvaluations")
     improvement_eval = improvement_eval if type(improvement_eval) is dict else {}

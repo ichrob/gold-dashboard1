@@ -51,3 +51,42 @@ def advisory(now=None):
         "source": "CME Group · Holiday and Trading Hours",
         "sourceUrl": "https://www.cmegroup.com/trading-hours.html",
     }
+
+
+def biquote_counting_status(payload, now=None):
+    """Use the provider's own current XAUUSD state for a forward count only.
+
+    No historical closure interval is inferred from one response. Closed
+    quotes are never fresh prices. Unverified or inconsistent observations
+    do not suppress the existing stale-source/analysis warning.
+    """
+    from math import isfinite
+    now = datetime.now(timezone.utc) if now is None else now
+    if now.tzinfo is None:
+        raise ValueError("Timezone required")
+    result = dict(status="unknown", countingPaused=None, expectedNewHours=None,
+                  observedAt=int(now.timestamp()*1000), source="BiQuote XAUUSD",
+                  providerState=None, lastOriginalQuoteAt=None,
+                  researchOnly=True, tradeApproved=False, historicalGapVerified=False)
+    if not isinstance(payload, dict) or payload.get("symbol") != "XAUUSD":
+        return result
+    state = payload.get("marketState")
+    if state not in ("open","closed") or type(payload.get("stale")) is not bool:
+        return result
+    try:
+        raw = payload["lastQuoteAt"]
+        stamp = datetime.fromisoformat(raw.replace("Z","+00:00"))
+        if stamp.tzinfo is None:
+            return result
+        age = (now-stamp).total_seconds()
+        if not isfinite(age) or not 0 <= age <= 96*3600:
+            return result
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return result
+    result.update(providerState=state,lastOriginalQuoteAt=int(stamp.timestamp()*1000))
+    if state == "closed":
+        result.update(status="provider-reported-closed",countingPaused=True,
+                      expectedNewHours=0)
+    elif payload["stale"] is False and age <= 60:
+        result.update(status="provider-reported-open",countingPaused=False)
+    return result

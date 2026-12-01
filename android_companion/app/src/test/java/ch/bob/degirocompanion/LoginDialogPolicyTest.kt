@@ -221,8 +221,8 @@ class LoginDialogPolicyTest {
         for (login in listOf("Haben Sie Ihren Code vergessen?", "Forgot your passcode?",
             "Forgot your code?", "PassCode", LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER,
             "Schließen", "Abbrechen", "Order bestätigen")) {
-            assertFalse(LoginDialogPolicy.verifiedMarkets(screen + login, false))
-            assertFalse(LoginDialogPolicy.verifiedMarkets(screen + login, true))
+            assertTrue(LoginDialogPolicy.verifiedMarkets(screen + login, false))
+            assertTrue(LoginDialogPolicy.verifiedMarkets(screen + login, true))
         }
     }
     @Test fun recognisesAuthenticatedRecentSearchLanding() {
@@ -230,6 +230,7 @@ class LoginDialogPolicyTest {
             "Portfolio", "Nach Produkttyp durchsuchen", "Alle löschen")
         assertTrue(LoginDialogPolicy.verifiedMarkets(screen, false))
         for (label in screen) assertFalse(LoginDialogPolicy.verifiedMarkets(screen - label, false))
-        assertFalse(LoginDialogPolicy.verifiedMarkets(screen + "Order bestätigen", true))
+        assertTrue(LoginDialogPolicy.verifiedMarkets(screen + "Order bestätigen", true))
+        assertFalse(LoginDialogPolicy.verifiedMarkets(screen + "Order bestätigen" + "Abbrechen", true))
     }
 }

@@ -26,15 +26,47 @@ internal object WorkflowCenterPolicy {
         "USER_STOP" -> "Vom Besitzer beendet. Kein Reparaturversuch."
         else -> "Letzten bestätigten Schritt prüfen und bei Bedarf neu vormachen."
     }
+    /** Explain the evidence without equating an accepted dispatch to success. */
+    fun reportDiagnosis(reason: String, attempts: Int?, accepted: Int?, confirmed: Int, total: Int): String {
+        if (total > 0 && confirmed == total) return "Alle vorgesehenen Schritte wurden am Bildschirm bestätigt."
+        val code = WorkflowFailure.code(reason)
+        val observation = when {
+            attempts == null -> "Für diesen Lauf liegt keine vollständige Klickmessung vor."
+            attempts == 0 -> "Keine Klickaktion an Android übergeben. Ziel, Ansicht oder Startvoraussetzungen prüfen."
+            accepted == 0 -> "Klickaktionen angefordert, keine von Android angenommen."
+            accepted != null && accepted > 0 -> "Android hat Klickaktionen angenommen; der Zielnachweis fehlt ganz oder teilweise."
+            else -> "Klickversuche erfasst; Annahme nicht eindeutig dokumentiert."
+        }
+        return "Fehlercode: $code\n$observation\nNächster Schritt: " + suggestion(code)
+    }
+    // Fixed, local-only capability for the non-exported offline self-test.
+    // No caller-selected app, target, result or financial action.
+    const val LOCAL_CONFIRM_LABEL = "Bestätigen"
+    const val LOCAL_CONFIRM_RESULT = "Übungsdialog bestätigt"
+    const val LOCAL_TEST_INPUT = "Gold"
+    fun localTestInputMatches(actual: String): Boolean = actual == LOCAL_TEST_INPUT
+    fun localConfirmationStep() = WorkflowStep(WorkflowAction.CLICK, LOCAL_CONFIRM_LABEL,
+        expected = LOCAL_CONFIRM_RESULT)
+
     /** Automatic app transitions are limited to observation-only, non-broker stages. */
     fun automaticStage(app: String, steps: List<WorkflowStep>): Boolean =
         app != WorkflowAppRoute.DEGIRO && LocalWorkflow.allowedApp(app) &&
             steps.isNotEmpty() && steps.all { it.action == WorkflowAction.WAIT && LocalWorkflow.safeText(it.target) }
 
+    /** Invalidate only evidence for the exact failed route, not another recipe for the same goal. */
+    fun failedRouteMatches(version: Int, verifiedAt: Long, savedApp: String, savedGoal: String,
+                           savedCommands: String, failedApp: String, failedGoal: String,
+                           failedSteps: List<WorkflowStep>): Boolean =
+        version == 1 && verifiedAt > 0 && savedApp == failedApp && failedGoal.isNotBlank() &&
+            WorkflowAiPolicy.sameGoal(savedGoal, failedGoal) && failedSteps.isNotEmpty() &&
+            LocalWorkflow.parse(savedCommands, WorkflowOwnerLimits.MAX_STEPS) == failedSteps
+
     /** A failed observation never grants authority for a new click or write. */
     fun invalidateVerification(verifiedAt: Long, stillValid: Boolean) =
         if (stillValid) verifiedAt else 0L
 
-    fun complete(expected: String, actual: String, success: Boolean, confirmed: Int, total: Int) =
-        expected.isNotBlank() && expected == actual && success && total > 0 && confirmed == total
+    fun complete(expected: String, actual: String, stageFingerprint: String, currentFingerprint: String,
+                 success: Boolean, confirmed: Int, total: Int) =
+        expected.isNotBlank() && expected == actual && stageFingerprint == currentFingerprint &&
+            success && total > 0 && confirmed == total
 }

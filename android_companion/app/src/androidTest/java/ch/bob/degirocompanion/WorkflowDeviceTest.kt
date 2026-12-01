@@ -73,6 +73,93 @@ class WorkflowDeviceTest {
         assertEquals("Gold",field.text.toString())
         assertEquals("SUCCEEDED",WorkflowHealth.diagnostic(context)!!.getString("state"))
     }
+    @Test fun technicalReportQueuePersistsReservationAndExactReceipt() {
+        // Offline synthetic fixture; never pair a real device or send a request.
+        val prefs = context.getSharedPreferences("workflow_report_codec_fixture", 0)
+        val first = WorkflowReportReceipt.Envelope("a".repeat(32), 11330, 1795791369000L,
+            WorkflowReportReceipt.Outcome.STOPPED, WorkflowReportReceipt.Failure.TIMEOUT,
+            WorkflowReportReceipt.Measurement(null,null,null,0,1))
+        val second = first.copy(reportId="b".repeat(32),
+            measurement=first.measurement.copy(attempts=0,accepted=0,rejected=0))
+        fun persist(state: WorkflowReportOutbox.State) {
+            assertTrue(prefs.edit().putString("queue",WorkflowReportQueueCodec.encode(state)).commit())
+        }
+        fun reopen() = WorkflowReportQueueCodec.decode(prefs.getString("queue",null))
+        try {
+            val initial = WorkflowReportOutbox.enqueue(WorkflowReportOutbox.State(),first).state
+            persist(WorkflowReportOutbox.enqueue(initial,second).state)
+            assertNull(reopen().pending[0].report.measurement.attempts)
+            assertEquals(0,reopen().pending[1].report.measurement.attempts ?: -1)
+            val attempt = WorkflowReportOutbox.begin(reopen(),1000L)!!
+            persist(attempt.state)
+            val reserved = reopen()
+            assertEquals(1,reserved.pending[0].attempts)
+            assertEquals(31000L,reserved.pending[0].nextAtMs)
+            assertEquals(reserved,WorkflowReportOutbox.acknowledge(reserved,first.reportId,second.reportId,true))
+            assertEquals(reserved,WorkflowReportOutbox.acknowledge(reserved,first.reportId,first.reportId,false))
+            persist(WorkflowReportOutbox.acknowledge(reserved,first.reportId,first.reportId,true))
+            assertEquals(listOf(second),reopen().pending.map { it.report })
+            assertEquals(WorkflowReportOutbox.Status.RECEIVED,WorkflowReportOutbox.status(reopen(),first.reportId))
+            val bad = org.json.JSONObject(WorkflowReportQueueCodec.encode(reopen()))
+            bad.getJSONArray("pending").getJSONObject(0).getJSONObject("report").put("task","private")
+            assertTrue(runCatching { WorkflowReportQueueCodec.decode(bad.toString()) }.isFailure)
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
+    @Test fun reviewReaderReturnsItselfOnlyAfterChangedAcknowledgedFixture() {
+        // Disposable emulator: local synthetic observations, no broker, no network order.
+        val prefs = context.getSharedPreferences("morning_reader_v1", 0)
+        val previousCurrent = prefs.getString(RunOutbox.CURRENT, null)
+        val previousResume = prefs.getString(RunOutbox.RESUME, null)
+        val isin = "DE000FG14AV8"
+        val at = java.time.Instant.now().toString()
+        fun checkpoint(revision: Int, complete: Boolean): String {
+            val fields = if (complete) WorkflowProductEvidence.required else emptySet()
+            val draft = (listOf("ISIN: $isin") + fields.map { "$it (Anzeige ungeprüft): fixture" }).joinToString("\n")
+            val row = org.json.JSONObject().put("isin", isin)
+                .put("code", if (complete) "COMPLETE" else "PARTIAL").put("draft", draft)
+                .put("missingFields", org.json.JSONArray((WorkflowProductEvidence.required - fields).toList()))
+            return org.json.JSONObject().put("batchId", "a".repeat(32)).put("revision", revision)
+                .put("listUploadedAt", at).put("requestedCount", 1)
+                .put("isins", org.json.JSONArray(listOf(isin)))
+                .put("results", org.json.JSONArray(listOf(row))).put("events", org.json.JSONArray()).toString()
+        }
+        var reader: ProductReadActivity? = null
+        try {
+            assertTrue(prefs.edit().remove(RunOutbox.CURRENT).putString(RunOutbox.RESUME, checkpoint(1, true)).commit())
+            val opened = instrumentation.startActivitySync(Intent(context, ProductReadActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(ProductReadActivity.EXTRA_REVIEW_RETURN, true)) as ProductReadActivity
+            reader = opened
+            await("Review reader did not acquire foreground focus") { opened.hasWindowFocus() }
+            SystemClock.sleep(1500)
+            main { assertFalse("Old complete checkpoint must not trigger a return", opened.isFinishing) }
+            assertTrue(prefs.edit().putString(RunOutbox.CURRENT, checkpoint(2, false)).commit())
+            SystemClock.sleep(1500)
+            main { assertFalse("Incomplete unacknowledged checkpoint must not return", opened.isFinishing) }
+            assertTrue(prefs.edit().remove(RunOutbox.CURRENT).putString(RunOutbox.RESUME, checkpoint(3, true)).commit())
+            await("Reader did not return automatically on new acknowledged evidence") { opened.isFinishing || opened.isDestroyed }
+        } finally {
+            main { reader?.let { if (!it.isFinishing) it.finish() } }
+            prefs.edit().putString(RunOutbox.CURRENT, previousCurrent).putString(RunOutbox.RESUME, previousResume).commit()
+        }
+    }
+
+    @Test fun repairKeepsFirstCauseAndRequiresMatchingDeviceClick() {
+        context.getSharedPreferences("workflow_repair_v1",0).edit().clear().commit()
+        WorkflowRepair.failed(context, "DEGIRO-Anmeldung: LOCAL_PIN_TIMEOUT", 0)
+        val id = WorkflowRepair.report(context)!!.getString("id")
+        WorkflowRepair.failed(context, "Eingabefeld nicht zuordnen")
+        assertEquals("LOGIN_TIMEOUT", WorkflowRepair.report(context)!!.getString("firstReason"))
+        assertEquals("UNKNOWN_EDITOR", WorkflowRepair.report(context)!!.getString("lastReason"))
+        WorkflowRepair.confirmed(context, id, false)
+        WorkflowRepair.confirmed(context, "other", true)
+        assertEquals("OPEN", WorkflowRepair.report(context)!!.getString("state"))
+        WorkflowRepair.confirmed(context, id, true)
+        assertEquals("DEVICE_CONFIRMED", WorkflowRepair.report(context)!!.getString("state"))
+        assertEquals(id, WorkflowRepair.report(context)!!.getString("id"))
+    }
     @Test fun opensSearchWritesChecksAndAdaptsSavedWorkflowToAlreadyOpenField() {
         launch("closed")
         verified()
@@ -107,6 +194,31 @@ class WorkflowDeviceTest {
         assertEquals(2,WorkflowService.run!!.index)
         assertEquals(1,automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId(app + ":id/search_src_text").size)
     }
+    @Test fun explicitNamedTestVerifiesDraftEvenWithoutAutomaticLearning() {
+        val memory = context.getSharedPreferences("workflow_memory", 0)
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val oldRemember = memory.getBoolean("remember", true)
+        val key = "Geplanter Test"
+        val plan = LocalWorkflow.parse("Tippe auf \"Suche\" -> \"Suchfeld\"\nSchreibe \"Silber\" in \"Suchfeld\"")!!
+        val record = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", key).put("commands", WorkflowAiPolicy.commands(plan)).put("verifiedAt", 0)
+        try {
+            assertTrue(memory.edit().putBoolean("remember", false).commit())
+            assertTrue(WorkflowLibrary.save(context, key, record))
+            main { assertTrue(WorkflowService.instance!!.beginReplay(app, plan, "Starte Ablauf $key", key)) }
+            context.startActivity(Intent().setClassName(app, app + ".MainActivity").putExtra("mode", "closed")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            await("Explicit named draft proof was not stored") {
+                org.json.JSONObject(store.getString(key, null)!!).optLong("verifiedAt") > 0
+            }
+            assertEquals(1, store.all.size)
+            assertEquals(WorkflowAiPolicy.commands(plan), org.json.JSONObject(store.getString(key, null)!!).getString("commands"))
+            assertFalse(memory.getBoolean("remember", true))
+        } finally {
+            memory.edit().putBoolean("remember", oldRemember).commit()
+        }
+    }
+
     @Test fun localWorkflowRevisionAndReminderUpgrade() {
         val store = context.getSharedPreferences("local_workflows_v1", 0)
         val key = "Testablauf"
@@ -136,6 +248,187 @@ class WorkflowDeviceTest {
         } finally {
             WorkflowReminders.remove(context, key)
         }
+    }
+
+    @Test fun explicitIntegrationCommandSavesWithoutAdditionalDialog() {
+        val results = context.getSharedPreferences("workflow_result_v1", 0)
+        val drafts = context.getSharedPreferences("workflow_integration_drafts_v1", 0)
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val target = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", "Tippe auf \"Menü\" -> \"Suche\"").put("verifiedAt", 1234L)
+        val result = org.json.JSONObject().put("app", app).put("success", true).put("confirmed", 1)
+            .put("total", 1).put("commands", "Warte auf \"Suche\"").put("request", "Suche beobachten").put("at", 5678L)
+        assertTrue(WorkflowLibrary.save(context, "Tagesroutine", target))
+        assertTrue(results.edit().putString("last", result.toString()).commit())
+        drafts.edit().clear().commit()
+        val activity = instrumentation.startActivitySync(Intent(context, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as WorkflowActivity
+        fun send(text: String) {
+            main {
+                val goal = WorkflowActivity::class.java.getDeclaredField("goal").apply { isAccessible = true }
+                    .get(activity) as android.widget.EditText
+                goal.setText(text)
+                WorkflowActivity::class.java.getDeclaredMethod("sendMessage").apply { isAccessible = true }.invoke(activity)
+            }
+        }
+        try {
+            send("Speichere das Gelernte und integriere es in die Tagesroutine.")
+            val data = org.json.JSONObject(store.getString("Tagesroutine", null)!!)
+            assertEquals(target.getString("commands") + "\n" + result.getString("commands"), data.getString("commands"))
+            assertEquals(0L, data.optLong("verifiedAt"))
+            assertEquals(target.toString(), data.getJSONObject("lastVerified").toString())
+            send("Speichere das Gelernte und integriere es in das Forschungszentrum.")
+            assertEquals("server.research", WorkflowIntegrationDrafts.all(context).single().target.id)
+            assertNull("Integration must not launch a workflow", WorkflowService.run)
+        } finally {
+            main { activity.finish() }
+            results.edit().clear().commit()
+            drafts.edit().clear().commit()
+        }
+    }
+
+    @Test fun nativeIntegrationDraftIsLocalIdempotentAndDetectsChangedSource() {
+        val drafts = context.getSharedPreferences("workflow_integration_drafts_v1", 0)
+        val commands = "Warte auf \"Suche\""
+        val source = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("commands", commands).put("verifiedAt", 1234L)
+        val stage = WorkflowRoutines.Stage("Quelle", WorkflowCenterPolicy.fingerprint(app, commands))
+        try {
+            drafts.edit().clear().commit()
+            assertFalse(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            assertTrue(WorkflowLibrary.save(context, "Quelle", source))
+            assertFalse(WorkflowIntegrationDrafts.save(context, "unknown.target", stage, false))
+            assertTrue(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            assertTrue(WorkflowIntegrationDrafts.save(context, "server.research", stage, false))
+            val draft = WorkflowIntegrationDrafts.all(context).single()
+            assertEquals("server.research", draft.target.id)
+            assertTrue(WorkflowIntegrationDrafts.sourceAvailable(context, draft))
+            assertTrue(WorkflowLibrary.save(context, "Quelle", org.json.JSONObject(source.toString()).put("verifiedAt", 0)))
+            assertFalse(WorkflowIntegrationDrafts.sourceAvailable(context, draft))
+            assertTrue(WorkflowIntegrationDrafts.remove(context, draft.id))
+            assertTrue(WorkflowIntegrationDrafts.all(context).isEmpty())
+            assertTrue(context.getSharedPreferences("local_workflows_v1", 0).contains("Quelle"))
+            assertNull(WorkflowService.run)
+        } finally { drafts.edit().clear().commit() }
+    }
+
+    @Test fun combinedIntegrationPersistsBothRecordsAndRejectsStaleOrDuplicateSource() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        val results = context.getSharedPreferences("workflow_result_v1", 0)
+        val target = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", "Morgendliche Einlesung").put("commands", "Warte auf \"Menü\"").put("verifiedAt", 1234L)
+        val result = org.json.JSONObject().put("app", app).put("success", true).put("confirmed", 1)
+            .put("total", 1).put("commands", "Warte auf \"Suche\"").put("request", "Suche beobachten").put("at", 5678L)
+        try {
+            assertTrue(WorkflowLibrary.save(context, "Morgendliche Einlesung", target))
+            assertTrue(results.edit().putString("last", result.toString()).commit())
+            val failed = org.json.JSONObject(result.toString()).put("success", false)
+            assertTrue(results.edit().putString("last", failed.toString()).commit())
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), failed.toString(), 1))
+            assertEquals(1, store.all.size)
+            assertTrue(results.edit().putString("last", result.toString()).commit())
+            assertTrue(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            val saved = store.getString("Morgendliche Einlesung", null)!!
+            val draft = org.json.JSONObject(saved)
+            assertEquals(2, store.all.size)
+            assertEquals(0L, draft.optLong("verifiedAt"))
+            assertEquals(target.toString(), draft.getJSONObject("lastVerified").toString())
+            assertEquals(target.getString("commands") + "\n" + result.getString("commands"), draft.getString("commands"))
+            assertEquals(5678L, org.json.JSONObject(store.getString("Suche beobachten", null)!!).optLong("verifiedAt"))
+            assertFalse(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", saved, result.toString(), 2))
+            assertTrue(WorkflowLibrary.restore(context, "Morgendliche Einlesung", saved))
+            assertTrue(WorkflowLibrary.integrateLatest(context, "Morgendliche Einlesung", target.toString(), result.toString(), 1))
+            assertEquals(2, store.all.size) // existing verified source reused
+        } finally { results.edit().clear().commit() }
+    }
+
+    @Test fun reusableLibraryEditorPreservesSourceAndVerifiedDestination() {
+        val store = context.getSharedPreferences("local_workflows_v1", 0)
+        fun record(label: String) = org.json.JSONObject().put("version", 1).put("app", app)
+            .put("goal", label).put("commands", "Warte auf \"$label\"").put("verifiedAt", 1234L)
+        val source = record("Suche")
+        val destination = record("Menü")
+        assertTrue(WorkflowLibrary.save(context, "Quelle", source))
+        assertTrue(WorkflowLibrary.save(context, "Ziel", destination))
+        val activity = instrumentation.startActivitySync(Intent(context, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as WorkflowActivity
+        fun item(text: String): android.view.accessibility.AccessibilityNodeInfo? =
+            automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)
+                ?.firstOrNull { it.text?.toString() == text }
+        fun click(text: String) {
+            await("Library editor missing $text") { item(text) != null }
+            val node = item(text) ?: error("Missing $text")
+            val target = if (node.isClickable) node else node.parent
+            assertTrue("Could not select $text",
+                target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
+        }
+        fun open(key: String) {
+            main {
+                WorkflowActivity::class.java.getDeclaredMethod("showLibraryItem", String::class.java)
+                    .apply { isAccessible = true }.invoke(activity, key)
+            }
+        }
+        try {
+            open("Quelle")
+            click("Einzelschritt als Fähigkeit speichern")
+            click("1. WAIT · Suche")
+            fun editor() = automation.rootInActiveWindow?.let { root ->
+                fun find(node: android.view.accessibility.AccessibilityNodeInfo): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (node.isEditable) return node
+                    for (i in 0 until node.childCount) node.getChild(i)?.let { find(it) }?.let { return it }
+                    return null
+                }
+                find(root)
+            }
+            await("Capability name editor missing") { editor() != null }
+            val args = android.os.Bundle().apply {
+                putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Baustein")
+            }
+            assertTrue(editor()!!.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+            fun clickSave(text: String) {
+                await("Missing save button") {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByViewId("android:id/button1")
+                        ?.any { it.text?.toString().equals(text, ignoreCase = true) } == true
+                }
+                assertTrue(automation.rootInActiveWindow.findAccessibilityNodeInfosByViewId("android:id/button1")
+                    .first { it.text?.toString().equals(text, ignoreCase = true) }
+                    .performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            clickSave("Speichern")
+            await("Reusable step not saved") { store.contains("Baustein") }
+            val reusable = store.getString("Baustein", null)!!
+            assertEquals(0L, org.json.JSONObject(reusable).optLong("verifiedAt"))
+            assertEquals(source.getString("commands"), org.json.JSONObject(reusable).getString("commands"))
+            assertEquals(source.toString(), store.getString("Quelle", null))
+            // Wait for the actual reopened library, not just the preference commit.
+            // A blind BACK during the dialog transition can finish the Activity.
+            fun destinationRow() = automation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByText("Ziel")
+                ?.firstOrNull { it.text?.toString()?.startsWith("Ziel\n") == true }
+            await("Reopened library missing destination") { destinationRow() != null }
+            main { assertFalse("Library Activity finished during dialog transition", activity.isFinishing || activity.isDestroyed) }
+            val row = destinationRow() ?: error("Destination row disappeared")
+            val target = if (row.isClickable) row else row.parent
+            assertTrue("Could not select destination in reopened library",
+                target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
+            click("Gespeicherte Fähigkeit einfügen / anhängen")
+            click("Baustein · 1 Schritte · Entwurf")
+            click("Am Ende anhängen")
+            clickSave("Entwurf speichern")
+            await("Combined draft not saved") {
+                org.json.JSONObject(store.getString("Ziel", "")!!).optLong("verifiedAt") == 0L
+            }
+            val combined = store.getString("Ziel", null)!!
+            val data = org.json.JSONObject(combined)
+            assertEquals(destination.getString("commands") + "\n" + source.getString("commands"), data.getString("commands"))
+            assertEquals(reusable, store.getString("Baustein", null))
+            assertEquals(source.toString(), store.getString("Quelle", null))
+            assertEquals(destination.toString(), data.getJSONObject("lastVerified").toString())
+            assertNull("Saving a draft must never execute it", WorkflowService.run)
+            assertTrue(WorkflowLibrary.restore(context, "Ziel", combined))
+            assertEquals(destination.toString(), store.getString("Ziel", null))
+        } finally { main { activity.finish() } }
     }
 
     @Test fun screenshotAndTextMessageRunsThroughComposer() = screenshotMessage(
@@ -494,13 +787,21 @@ class WorkflowDeviceTest {
     @Test fun ambiguousOrProtectedFieldsNeverWriteOrCacheSuccess() {
         for (mode in listOf("ambiguous","protected")) {
             launch(mode)
-            await("Unsafe screen did not stop") { WorkflowHealth.diagnostic(context)?.optString("state") == "STOPPED" }
+            if (mode == "protected") {
+                await("Password field did not pause the task") { WorkflowService.message.contains("warte auf die Rückkehr") }
+                assertEquals("STARTED",WorkflowHealth.diagnostic(context)!!.getString("state"))
+            } else await("Ambiguous screen did not stop") { WorkflowHealth.diagnostic(context)?.optString("state") == "STOPPED" }
             assertNull(WorkflowLibrary.match(context,app,goal))
             val root = automation.rootInActiveWindow
             val fields = root.findAccessibilityNodeInfosByViewId(app + ":id/search_src_text")
             assertEquals(1,fields.size)
             assertTrue(fields.all { it.isShowingHintText || it.text.isNullOrBlank() })
             assertEquals(0,WorkflowHealth.diagnostic(context)!!.getInt("confirmed"))
+            if (mode == "protected") {
+                context.startActivity(Intent().setClassName(app,app + ".MainActivity").putExtra("mode","open")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                verified()
+            }
         }
     }
     @Test fun screenshotTextIsReadLocallyWithoutStartingActions() {
@@ -610,14 +911,25 @@ class WorkflowDeviceTest {
             context.getSharedPreferences("workflow_auto_v1",0).edit().clear().commit()
         }
     }
-    @Test fun builtInSelfTestChecksClickWriteAndScreenshot() {
-        context.getSharedPreferences("workflow_selftest",0).edit().clear().commit()
+    @Test fun builtInSelfTestChecksClickWriteConfirmationAndScreenshot() {
+        val prefs = context.getSharedPreferences("workflow_selftest",0)
+        // A previous successful run must never satisfy this new device test.
+        val staleId = "previous-fixture-run"
+        assertTrue(prefs.edit().clear().putString("runId",staleId)
+            .putString("state","SUCCEEDED").putBoolean("success",true)
+            .putString("at","2020-01-01T00:00:00Z").commit())
         context.startActivity(Intent(context,WorkflowSelfTestActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        await("Built-in self-test failed") {
-            context.getSharedPreferences("workflow_selftest",0).getBoolean("success",false)
+        await("Built-in self-test did not replace previous run identity") {
+            val id = prefs.getString("runId",null)
+            id != null && id != staleId
         }
-        assertEquals(3,WorkflowHealth.diagnostic(context)!!.getInt("confirmed"))
+        await("Fresh built-in self-test failed") {
+            prefs.getString("state",null) == "SUCCEEDED" && prefs.getBoolean("success",false)
+        }
+        assertNotEquals(staleId,prefs.getString("runId",null))
+        assertNotEquals("2020-01-01T00:00:00Z",prefs.getString("at",null))
+        assertEquals(4,WorkflowHealth.diagnostic(context)!!.getInt("confirmed"))
         assertFalse(LocalWorkflow.allowedApp(context.packageName))
         main { assertFalse(WorkflowService.instance!!.begin(context.packageName,null)) }
     }

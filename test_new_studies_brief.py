@@ -140,6 +140,55 @@ class NewStudiesBriefTests(unittest.TestCase):
         self.assertEqual(report['attention'],[])
         self.assertEqual(report['attentionStatus'],'no-current-study-alert')
 
+    def test_terminal_quality_pair_is_not_reported_as_a_stale_worker(self):
+        def campaign(status='completed-review-required', modeled_status='completed-review-required'):
+            return {
+                'paper':{'sessionMode':'trading'},
+                'qualityCampaign':{
+                    'status':status,'checkedAt':700000,
+                    'studies':[{'id':'reaction','cycles':110,'original':109,
+                                'invalid':1,'workerErrors':0},
+                               {'id':'entry-delay','started':10,'complete':8,
+                                'inconclusive':2,'open':0}],
+                    'modeledSimulation':{
+                        'status':modeled_status,'checkedAt':700000,
+                        'studies':[{'id':'reaction','cycles':110,'original':109,
+                                    'invalid':1,'workerErrors':0}]}},
+                'shadowStudies':{'status':'observed',
+                    'entryExitComparison':{'status':'collecting'}},
+                'intradayTimingStudy':{'status':'collecting'},
+            }
+
+        terminal=diag.new_studies_brief(campaign(),now_ms=910000)
+        self.assertNotIn('STUDY_WORKER_OBSERVATION_STALE',
+                         [x['code'] for x in terminal['attention']])
+        self.assertEqual(terminal['quality']['status'],'completed-review-required')
+        self.assertEqual(terminal['quality']['modeled']['status'],
+                         'completed-review-required')
+        self.assertEqual(terminal['quality']['studies'][1]['complete'],8)
+
+        other_stale=campaign()
+        other_stale['intradayTimingStudy']['checkedAt']=700000
+        other_stale['shadowStudies']['entryExitComparison']['inputObservation']={
+            'checkedAt':700000,'reason':'waiting-for-direction',
+            'inputQuality':{'verified':True}}
+        other=diag.new_studies_brief(other_stale,now_ms=910000)
+        self.assertEqual(
+            [(x['code'],x['study']) for x in other['attention']],
+            [('STUDY_WORKER_OBSERVATION_STALE','intraday'),
+             ('STUDY_WORKER_OBSERVATION_STALE','entry-exit')])
+
+        for original_status, modeled_status in (
+                ('collecting','completed-review-required'),
+                ('draining','completed-review-required'),
+                ('completed-review-required','collecting'),
+                ('completed-review-required','unavailable')):
+            with self.subTest(original=original_status,modeled=modeled_status):
+                active=diag.new_studies_brief(
+                    campaign(original_status,modeled_status),now_ms=910000)
+                self.assertIn('STUDY_WORKER_OBSERVATION_STALE',
+                              [x['code'] for x in active['attention']])
+
     def test_failed_modeled_branch_is_highlighted_without_fake_recovery(self):
         report=diag.new_studies_brief({
             'qualityCampaign':{'status':'collecting','studies':[

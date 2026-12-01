@@ -173,7 +173,7 @@ class NumericProductDetailTest {
         },at,false,true,true,requireParameters=true,allowSymbolProbe=true)
         assertNotEquals(ProductPageReader.Move.FINISHED,mismatchedSymbol.move)
         assertEquals("",mismatchedSymbol.result.draft)
-        val unsafe=armed().inspect(11,footer+lines(listOf("Order bestätigen")),
+        val unsafe=armed().inspect(11,footer+lines(listOf("Order bestätigen","Abbrechen")),
             at,false,true,true,requireParameters=true,allowSymbolProbe=true)
         assertEquals(ProductPageReader.Move.ABORT,unsafe.move)
         assertEquals("",unsafe.result.draft)
@@ -248,7 +248,7 @@ class NumericProductDetailTest {
         for (rejected in listOf(
             inspect(footer,expected="DE000FD0S0G4"),
             inspect(footer,sensitive=true),
-            inspect(footer+lines(listOf("Order bestätigen"))),
+            inspect(footer+lines(listOf("Order bestätigen","Abbrechen"))),
             inspect(footer+lines(listOf("DE000FD0S0G4"))),
             inspect(footer.map { it.copy(text=it.text.replace("156825577 |","87654321 |")) }
                 +lines(listOf("156825577 • Societe Generale OTC | R"))),

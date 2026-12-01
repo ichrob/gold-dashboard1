@@ -21,6 +21,10 @@ def receipt(**changes):
         "remoteDownloadVerified":True,
         "restoreIsolation":"separate-database-instance",
         "encryptionVerified":True,
+        "restoreTargetPolicy":"aiven-uri-validated",
+        "recoveryKeyVerified":True,
+        "restoredDiagnosticHistoryRows":100,
+        "restoredJournalRowSha256":["b"*64],
         "encryptionVersion":"aes-256-gcm-stream-v1",
         "deletionPermitted":False,
         "evidenceDeleted":False,
@@ -45,7 +49,7 @@ class ProofTests(unittest.TestCase):
     def test_verified_remote_restore_retains_only_previous_day_cutoff(self):
         c=FakeConnection(receipt())
         expected=datetime(2026,11,2,0,0,tzinfo=timezone.utc)
-        self.assertEqual(catchup.backup_cutoff(c,NOW),expected)
+        self.assertEqual(catchup.backup_cutoff(c,NOW),catchup.JournalCoverage(expected, ("b"*64,)))
         self.assertEqual(len(c.sql),1)
 
     def test_stale_wrong_scope_or_unverified_restores_cannot_prune(self):
@@ -56,7 +60,15 @@ class ProofTests(unittest.TestCase):
             receipt(restoreVerified=False),
             receipt(remoteDownloadVerified=False),
             receipt(restoreIsolation="same-schema"),
+            receipt(restoredJournalRowSha256=[]),
+            receipt(restoredJournalRowSha256=None),
+            receipt(restoredJournalRowSha256=["invalid"]),
             receipt(encryptionVerified=False),
+            receipt(restoreTargetPolicy=None),
+            receipt(recoveryKeyVerified=False),
+            receipt(restoredDiagnosticHistoryRows=0),
+            receipt(restoredDiagnosticHistoryRows=None),
+            receipt(restoredDiagnosticHistoryRows=True),
             receipt(encryptionVersion="none"),
             receipt(deletionPermitted=True),
             receipt(archiveSha256="bad"),
@@ -94,7 +106,7 @@ class ProofTests(unittest.TestCase):
         self.assertFalse(result["evidenceOutsideJournalDeleted"])
         self.assertIsNone(result["diskBytesFreed"])
         prune.assert_called_once_with(
-            c,archive_cutoff=datetime(2026,11,2,tzinfo=timezone.utc))
+            c,archive_cutoff=catchup.JournalCoverage(datetime(2026,11,2,tzinfo=timezone.utc), ("b"*64,)))
 
     def test_missing_proof_never_changes_journal(self):
         c=FakeConnection(None)
@@ -133,14 +145,18 @@ class SourcePreservationTests(unittest.TestCase):
                         ("row-"+str(i),stamp))
                 before=c.execute("""SELECT id,payload FROM
                     bob_diagnostic_history ORDER BY id""").fetchall()
+                hashes = [r[0] for r in c.execute(
+                    "SELECT encode(sha256(record_send(t)),'hex') FROM bob_diagnostic_history t"
+                ).fetchall()]
+                c.execute("UPDATE bob_diagnostic_history SET payload='42'::jsonb WHERE id='row-2'")
+                coverage=catchup.JournalCoverage(datetime(2026,11,2,tzinfo=timezone.utc),tuple(hashes))
                 with patch.object(h,"_PRUNE_MAX_EVENTS",3):
                     with c.transaction():
-                        removed=h.prune(c,archive_cutoff=datetime(2026,11,2,
-                                                                  tzinfo=timezone.utc))
-                self.assertEqual(removed,4)
+                        removed=h.prune(c,archive_cutoff=coverage)
+                self.assertEqual(removed,3)
                 remaining=c.execute("SELECT id,payload FROM bob_diagnostic_history ORDER BY id").fetchall()
-                self.assertEqual(remaining,before[4:])
-                self.assertEqual(len(remaining),6)
+                self.assertEqual(remaining,[("row-2",42)]+before[4:])
+                self.assertEqual(len(remaining),7)
             finally:
                 c.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 

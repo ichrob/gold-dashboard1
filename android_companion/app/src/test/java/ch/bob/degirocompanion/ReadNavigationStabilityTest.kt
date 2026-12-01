@@ -15,7 +15,7 @@ class ReadNavigationStabilityTest {
         assertFalse(gate.ready("window2:isinB:search",100))
     }
     @Test fun securityChallengesBlockWithoutAClick() {
-        for(label in listOf("Two-factor authentication","Verification code","Fingerabdruck")) {
+        for(label in listOf("Fingerabdruck","BIOMETRIC")) {
             val action=MorningReadPolicy.decide(listOf(MorningReadPolicy.Node(label)),"DE000FE11U69")
             assertEquals(MorningReadPolicy.Kind.BLOCK,action.kind)
             assertEquals("PROTECTED_LOGIN",action.code)

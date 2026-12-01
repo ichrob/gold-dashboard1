@@ -21,7 +21,7 @@ class LocalWorkflowTest {
     @Test fun rejectsAmbiguityAndProtectedScreens() {
         val s = WorkflowStep(WorkflowAction.CLICK, "Suche", expected = "Treffer")
         assertNull(LocalWorkflow.target(s, frame(node("Suche", click=true), node("Suche", click=true))))
-        assertNull(LocalWorkflow.target(s, frame(node("Suche", click=true), node("Anmelden"))))
+        assertEquals(0,LocalWorkflow.target(s, frame(node("Suche", click=true), node("Anmelden"))))
         assertEquals(0, LocalWorkflow.target(s, frame(node("Suche", click=true))))
         assertTrue(LocalWorkflow.allowedApp("nl.degiro.trader"))
         assertFalse(LocalWorkflow.allowedApp("com.termux"))

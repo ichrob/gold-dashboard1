@@ -7,6 +7,17 @@ from unittest.mock import patch
 import evaluator_runtime as r
 
 class RuntimeTests(unittest.TestCase):
+    def test_keys_include_full_input_type_and_options_across_chunks(self):
+        prefix = "x" * 65536
+        options = {"input":prefix+"ä", "timeout":5}
+        key = r._flight_key(["node"], options, None)
+        self.assertEqual(key, r._flight_key(["node"], dict(reversed(list(options.items()))), None))
+        self.assertEqual(options["input"], prefix+"ä")
+        variants = [dict(options, input=prefix+"a"), dict(options, input=(prefix+"ä").encode()),
+                    dict(options, timeout=6), {}, {"input":None}, {"input":""}, {"input":b""}]
+        keys = [r._flight_key(["node"], item, None) for item in variants]
+        self.assertEqual(len(set([key]+keys)), 1+len(variants))
+
     def test_timeout_reports_ocr_blocker_without_payload(self):
         entered=threading.Event();release=threading.Event();logs=[]
         def ocr(*args,**kwargs):

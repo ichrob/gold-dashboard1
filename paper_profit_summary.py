@@ -43,8 +43,10 @@ def entry_block_code(value):
     # These two timing gates are the dominant actual November no-entry
     # observations. Reuse the fixed codes from the 15-minute paper buckets.
     # Never expose the original free-text reason or change entry approval.
-    ema_stretch = 'preis über 1,5 atr von ema20' in reason
-    signal_age = 'älter als 15 minuten' in reason
+    ema_stretch = any(f'preis über {threshold} atr von ema20' in reason
+                      for threshold in ('1,5', '2,5'))
+    signal_age = any(f'älter als {minutes} minuten' in reason
+                     for minutes in (15, 30))
     if ema_stretch and signal_age:
         return 'ema-stretch-and-signal-age'
     if ema_stretch:
@@ -52,8 +54,13 @@ def entry_block_code(value):
     if signal_age:
         return 'signal-age'
     if any(word in reason for word in ('goldkurs nicht aktuell','quellenzeit','marktdaten',
-                                      'daten fehlen','quellenlücke','5m-daten veraltet')):
+                                      'daten fehlen','quellenlücke','5m-daten veraltet',
+                                      'technikhistorie: veraltet','5m: veraltet',
+                                      '15m: veraltet')):
         return 'source-not-fresh'
+    if ('aktueller spot und letzter kerzenschluss weichen über' in reason
+            and 'atr ab' in reason):
+        return 'spot-close-distance'
     # Do not report a documented early-warning target obstacle as NEUTRAL.
     # This classifies the wait only; it never weakens minimum CRV.
     if 'mindest-crv bis zur hürde nicht erfüllt' in reason:
@@ -106,7 +113,7 @@ ENTRY_BLOCK_CODES = frozenset((
     'product-quote-missing','knockout-protection','product-not-approved',
     'signal-score-weak','risk-limit','no-direction','other-or-unclassified',
     'ema-stretch-and-signal-age','ema-stretch','signal-age',
-    'two-candle-wait','no-early-warning','crv-obstacle'))
+    'two-candle-wait','no-early-warning','crv-obstacle','spot-close-distance'))
 
 
 FORWARD_VERSION = 'prospective-paper-v1'

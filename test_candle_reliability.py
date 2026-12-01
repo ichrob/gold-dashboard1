@@ -76,6 +76,48 @@ class ReliabilityTests(unittest.TestCase):
                     actual[-1]['close'] += 1
                     self.assertNotEqual(actual[-1]['close'], c._ROWS[key][-1]['close'])
 
+    def test_archive_prefix_read_is_bounded_and_falls_back_on_timeout(self):
+        import psycopg
+        conn = MagicMock()
+        key = 'biquote/4h'
+        rows = candle_series(205, step=4 * 3600000)
+        for bar in rows:
+            bar['source'] = c.SOURCES['biquote']
+        current = c.validated(key, rows[-180:])
+        records = [(bar['openTime'], bar) for bar in reversed(rows[:-180])]
+        conn.execute.return_value.fetchall.return_value = records[:21]
+        restored = c._read_ema_prefix(conn, key, current)
+        self.assertEqual(restored, c.validated(key, rows[-200:]))
+        self.assertEqual(conn.execute.call_args.args[1], (key, current[0]['openTime'], 21))
+        conn.execute.side_effect = psycopg.errors.QueryCanceled('test timeout')
+        self.assertIs(c._read_ema_prefix(conn, key, current), current)
+        conn.reset_mock()
+        self.assertIs(c._read_ema_prefix(conn, key, restored), restored)
+        self.assertIs(c._read_ema_prefix(conn, 'biquote/1m', current), current)
+        conn.execute.assert_not_called()
+
+    def test_hourly_research_prefix_is_separate_bounded_and_unambiguous(self):
+        conn = MagicMock()
+        key = 'biquote/1h'
+        rows = candle_series(600, step=3600000)
+        for bar in rows:
+            bar['source'] = c.SOURCES['biquote']
+        current = c.validated(key, rows[-168:])
+        records = [(bar['openTime'], bar) for bar in reversed(rows[:-168])]
+        conn.execute.return_value.fetchall.return_value = records[:405]
+        actual = c._read_ema_prefix(conn, key, current, research=True)
+        self.assertEqual(actual, c.validated(key, rows[-572:]))
+        self.assertEqual(conn.execute.call_args.args[1], (key, current[0]['openTime'], 405))
+        conn.reset_mock()
+        conn.execute.return_value.fetchall.return_value = records[:33]
+        self.assertEqual(len(c._read_ema_prefix(conn, key, current)), 200)
+        self.assertEqual(conn.execute.call_args.args[1][-1], 33)
+        conn.execute.return_value.fetchall.return_value = records[:403] + [records[403], records[403]]
+        self.assertEqual(len(c._read_ema_prefix(conn, key, current, research=True)), 571)
+        conn.reset_mock()
+        self.assertIs(c._read_ema_prefix(conn, 'biquote/4h', current, research=True), current)
+        conn.execute.assert_not_called()
+
     def test_standby_warms_while_primary_is_healthy(self):
         rows=self.rows()
         for b in rows:b['source']=c.SOURCES['xaus']
@@ -390,6 +432,27 @@ class ReliabilityTests(unittest.TestCase):
         self.assertNotIn('example.invalid', log)
         self.assertNotIn('https://', log)
 
+    def test_negotiated_statistics_pair_preserves_observation_clocks(self):
+        from types import SimpleNamespace
+        server = SimpleNamespace(_live_cache={})
+        now = time.time()
+        requests = []
+        def acknowledge(action, packet):
+            requests.append(packet)
+            return {'ok':True, 'acceptsObservationPair':True}
+        with patch.object(c, 'request', side_effect=acknowledge), patch.object(c, '_ROWS', {}), \
+             patch.object(c, '_BATCH_SUPPORTED', False), patch.object(c, '_LAST_STATS_ACK', None), \
+             patch.object(c, '_PENDING_STATS', None), patch.object(c, '_STARTED', now - 1000):
+            for delta in (0, 30, 60):
+                c.cycle(server, now + delta, paused=True)
+            self.assertEqual(len(requests), 2)
+            packet = requests[-1]
+            self.assertEqual(packet['previousObservation']['analysis/1m']['checkedAt'], now + 30)
+            self.assertEqual(packet['statistics']['analysis/1m']['checkedAt'], now + 60)
+            self.assertNotIn('availabilityHours', packet['statistics']['analysis/1m'])
+            c.cycle(server, now + 90, paused=False)
+            self.assertEqual(len(requests), 3)
+
     def test_statistics_write_error_identified_without_payload(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -469,6 +532,64 @@ class ReliabilityTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class DatabaseTests(unittest.TestCase):
+    def test_migration_and_retries_preserve_observations_without_row_rewrites(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            schema = 'source_rows_' + str(time.time_ns())
+            conn.execute('CREATE SCHEMA '+schema)
+            conn.execute('SET search_path TO '+schema)
+            c.init(conn)
+            now = time.time()
+            packet = {'key':'statistics', 'ownerStartedAt':now-100, 'statistics':{
+                key:{'checkedAt':now-30, 'state':'current'} for key in ('analysis/1m','biquote/1m')}}
+            with patch.dict(os.environ, BOB_SOURCE_ROWS_ENABLE='0'):
+                legacy = c.handle(conn,'write',packet)['statistics']
+            with patch.dict(os.environ, BOB_SOURCE_ROWS_ENABLE='1'):
+                self.assertEqual(c.handle(conn,'write',packet)['statistics'], legacy)
+            def versions():
+                return dict(conn.execute('SELECT source,ctid::text FROM bob_source_state'))
+            original = versions()
+            self.assertEqual(c.handle(conn,'write',packet)['acceptedObservations'],0)
+            self.assertEqual(versions(),original)
+            del packet['statistics']['biquote/1m']
+            packet['statistics']['analysis/1m']['checkedAt'] = now
+            fresh = c.handle(conn,'write',packet)
+            self.assertEqual(fresh['acceptedObservations'],1)
+            self.assertEqual(fresh['statistics'],c.handle(conn,'read',{'key':'statistics'})['statistics'])
+            self.assertEqual(versions()['biquote/1m'],original['biquote/1m'])
+            self.assertNotEqual(versions()['analysis/1m'],original['analysis/1m'])
+            conn.rollback()
+
+    def test_short_4h_checkpoint_restores_only_unambiguous_originals(self):
+        import psycopg
+        schema = 'candle_prefix_' + str(time.time_ns())
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            conn.execute('CREATE SCHEMA ' + schema)
+            conn.execute('SET search_path TO ' + schema)
+            c.init(conn)
+            rows = candle_series(225, step=4 * 3600000)
+            for bar in rows:
+                bar['source'] = c.SOURCES['biquote']
+            key = 'biquote/4h'
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            # Reproduce an old 180-bar checkpoint with the full archive intact.
+            conn.execute('UPDATE bob_candle_checkpoints SET payload=%s::jsonb WHERE key=%s',
+                         (json.dumps(c.validated(key, rows[-180:])), key))
+            self.assertEqual(c.handle(conn, 'read', {'key': key})['rows'],
+                             c.validated(key, rows[-200:]))
+            # Two recorded revisions for the 20th preceding clock. The
+            # extra SQL row must reveal the ambiguity precisely at the limit.
+            ambiguous = rows[-200]['openTime']
+            conn.execute("""INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                SELECT source_key,open_time,'another-revision',
+                    jsonb_set(payload,'{high}',to_jsonb(9000.0))
+                FROM bob_candle_evidence WHERE source_key=%s AND open_time=%s""", (key, ambiguous))
+            self.assertEqual(c.handle(conn, 'read', {'key': key})['rows'],
+                             c.validated(key, rows[-199:]))
+            self.assertEqual(conn.execute('SELECT jsonb_array_length(payload) FROM '
+                                          'bob_candle_checkpoints WHERE key=%s',(key,)).fetchone()[0], 180)
+            conn.execute('DROP SCHEMA ' + schema + ' CASCADE')
+
     def test_repeated_checkpoint_skips_insert_attempts_but_preserves_revisions(self):
         import psycopg
         schema='candle_delta_'+str(time.time_ns())
@@ -543,8 +664,15 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(recovered['statistics']['analysis/1m']['badSeconds'],30)
             ignored=write(now-100,'stale',now)
             self.assertEqual(ignored['statistics']['analysis/1m']['state'],'current')
+            packet = {'key':'statistics', 'ownerStartedAt':now-50,
+                      'previousObservation':{'analysis/1m':{'state':'incomplete','checkedAt':now-15}},
+                      'statistics':{'analysis/1m':{'state':'current','checkedAt':now}}}
+            for _ in range(2):
+                reply = c.handle(conn, 'write', packet)
+                self.assertTrue(reply['acceptsObservationPair'])
+                self.assertEqual(reply['statistics']['analysis/1m']['badSeconds'], 45)
         with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
             conn.execute('SET search_path TO '+schema)
             self.assertEqual(len(c.handle(conn,'read',{'key':'biquote/1m'})['rows']),220)
-            self.assertEqual(c.handle(conn,'read',{'key':'statistics'})['statistics']['analysis/1m']['incidents'],1)
+            self.assertEqual(c.handle(conn,'read',{'key':'statistics'})['statistics']['analysis/1m']['incidents'],2)
             conn.execute('DROP SCHEMA '+schema+' CASCADE')
