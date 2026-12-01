@@ -64,12 +64,16 @@ NOTE = ('Fester ursprünglicher Gold-Referenzplan, maximal vier Stunden ab Speic
         'Keine Order, keine Stop-Ausführung, keine Produktnettorendite. '
         'Nachgezogene Stops und verlängerte Ziele werden damit nicht als Trade-Lebenszyklus bewertet.')
 
-def evaluate(plan, start, end, points, now):
+def evaluate(plan, start, end, points, now, *, prior=None):
     result = dict(version=VERSION, status='pending', note=NOTE, samples=0,
                   modelOnly=True, productReturnKnown=False, maxGapSeconds=0,
                   firstObserved=None, observedAt=None, observedPrice=None)
     if not valid_plan(plan):
         return {**result, 'status': 'invalid-plan', 'complete': True}
+    if prior:
+        if prior["complete"]:
+            return dict(prior)
+        result = dict(prior)
     previous = start
     elapsed_end = min(now, end)
     # Prices at one identical source timestamp must agree; never choose a
@@ -103,31 +107,104 @@ def evaluate(plan, start, end, points, now):
     complete = now >= end
     result['complete'] = complete
     if complete:
-        result['status'] = 'inconclusive' if result['maxGapSeconds'] > MAX_GAP_SECONDS or not seen else 'no-observed-hit'
+        result['status'] = 'inconclusive' if result['maxGapSeconds'] > MAX_GAP_SECONDS or not result['samples'] else 'no-observed-hit'
         if result['status'] == 'inconclusive':
             result['reason'] = 'Fehlende Kursabdeckung im Testzeitraum'
     return result
 
+def advance_result(plan, start, end, points, now, lifecycle, prior=None, last_price=None):
+    previous = prior or {}
+    result = evaluate(plan, start, end, points, now, prior=previous.get("fixedPlan"))
+    if lifecycle:
+        variants = previous.get("variants", {})
+        result["lifecycleEnabled"] = True
+        result["lifecycle"] = {
+            name: evaluate_lifecycle(plan, start, end, points, now, trailing=name=="trailing",
+                                     prior=variants.get(name), last_price=last_price)
+            for name in ("fixed", "trailing")}
+        result["complete"] = all(item["complete"] for item in result["lifecycle"].values())
+    return result
+
+
+def checkpoint_result(plan, start, end, points, now, lifecycle, checkpoint=None):
+    # Store gaps between observations separately from the still-growing gap to now.
+    # A later quote can close that gap, even after a temporarily inconclusive report.
+    checkpoint = checkpoint or {}
+    cursor = datetime.fromisoformat(checkpoint["at"]) if checkpoint else start
+    last_price = checkpoint.get("price")
+    prior = checkpoint.get("state")
+    valid = [(at, price) for at, price in points if isinstance(price, (int, float))
+             and not isinstance(price, bool) and math.isfinite(price) and price > 0]
+    if valid:
+        at, price = valid[-1]
+        fixed = evaluate(plan, cursor, end, valid, at, prior=(prior or {}).get("fixedPlan"))
+        state = {"fixedPlan": fixed}
+        if lifecycle:
+            state["variants"] = {
+                name: evaluate_lifecycle(plan, cursor, end, valid, at, trailing=name=="trailing",
+                                         prior=(prior or {}).get("variants", {}).get(name),
+                                         last_price=last_price)
+                for name in ("fixed", "trailing")}
+        prior, cursor, last_price = state, at, price
+    result = advance_result(plan, cursor, end, [], now, lifecycle, prior, last_price)
+    if points:
+        checkpoint = {"at": cursor.isoformat(), "price": last_price, "state": prior,
+                      "rows": checkpoint.get("rows", 0) + len(points),
+                      "readAt": points[-1][0].isoformat()}
+    if not checkpoint:
+        checkpoint = {"at": start.isoformat(), "readAt": start.isoformat(),
+                      "rows": 0, "price": None, "state": None}
+    return result, checkpoint
+
+
 _last_check = 0
+_batch_after = ""
 def harvest(conn):
-    global _last_check
+    global _last_check, _batch_after
     if time.monotonic() - _last_check < 30:
         return
-    # Small batches outside report reads; skip plans another worker is handling.
-    rows = conn.execute('''SELECT id,started_at,ends_at,plan,result FROM bob_stop_target_tests
-        WHERE complete=FALSE ORDER BY checked_at NULLS FIRST LIMIT 20 FOR UPDATE SKIP LOCKED''').fetchall()
+    # Rotate by key even when an unchanged result causes no physical row update.
+    sql = """SELECT id,started_at,ends_at,plan,result FROM bob_stop_target_tests
+             WHERE complete=FALSE AND id>%s ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED"""
+    rows = conn.execute(sql, (_batch_after,)).fetchall()
+    if not rows and _batch_after:
+        rows = conn.execute(sql, ("",)).fetchall()
     now = datetime.now(timezone.utc)
     for key, start, end, plan, saved in rows:
-        points = conn.execute('''SELECT quote_at,price FROM bob_spot_observations
-            WHERE stream='gold-api-xau-usd-v1' AND quote_at >= %s AND quote_at <= %s
-            ORDER BY quote_at''',(start,min(end,now))).fetchall()
-        result = evaluate(plan,start,end,points,now)
-        if saved.get('lifecycleEnabled'):
-            result['lifecycleEnabled']=True
-            result['lifecycle']={k:evaluate_lifecycle(plan,start,end,points,now,trailing=k=='trailing') for k in ('fixed','trailing')}
-            result['complete']=all(x['complete'] for x in result['lifecycle'].values())
-        conn.execute('''UPDATE bob_stop_target_tests SET result=%s::jsonb,checked_at=%s,complete=%s
-            WHERE id=%s''',(json.dumps(result),now,result['complete'],key))
+        checkpoint = saved.get("_progress")
+        upper = min(end, now)
+        if checkpoint:
+            cursor = datetime.fromisoformat(checkpoint["readAt"])
+            # The source primary key is immutable (writers insert ON CONFLICT DO NOTHING).
+            # In one statement snapshot check the indexed prefix for late arrivals
+            # and fetch only the price payloads beyond it.
+            data = conn.execute("""SELECT NULL::timestamptz, NULL::float8, count(*)
+                FROM bob_spot_observations WHERE stream='gold-api-xau-usd-v1'
+                AND quote_at BETWEEN %s AND %s
+                UNION ALL SELECT quote_at,price,NULL::bigint FROM bob_spot_observations
+                WHERE stream='gold-api-xau-usd-v1' AND quote_at>%s AND quote_at<=%s
+                ORDER BY 1 NULLS FIRST""", (start,cursor,cursor,upper)).fetchall()
+            if data[0][2] == checkpoint["rows"] and cursor <= upper:
+                points = [(at, price) for at, price, _ in data[1:]]
+            else:
+                checkpoint = None
+        if not checkpoint:
+            points = conn.execute("""SELECT quote_at,price FROM bob_spot_observations
+                WHERE stream='gold-api-xau-usd-v1' AND quote_at BETWEEN %s AND %s
+                ORDER BY quote_at""", (start,upper)).fetchall()
+        result, progress = checkpoint_result(plan,start,end,points,now,
+                                             saved.get("lifecycleEnabled",False),checkpoint)
+        if progress and not result["complete"]:
+            result["_progress"] = progress
+        if (not points and checkpoint and not result["complete"]
+                and result["status"] == saved.get("status")
+                and all(item["status"] == saved.get("lifecycle", {}).get(name, {}).get("status")
+                        for name, item in result.get("lifecycle", {}).items())):
+            continue
+        if result != saved:
+            conn.execute("""UPDATE bob_stop_target_tests SET result=%s::jsonb,checked_at=%s,
+                         complete=%s WHERE id=%s""", (json.dumps(result),now,result["complete"],key))
+    _batch_after = rows[-1][0] if rows else ""
     _last_check = time.monotonic()
 
 def report(conn, start, end):
@@ -136,6 +213,10 @@ def report(conn, start, end):
     rows = conn.execute('''SELECT id,decision_id,started_at,ends_at,plan,result,checked_at
         FROM bob_stop_target_tests WHERE started_at >= %s AND started_at < %s
         ORDER BY started_at,id LIMIT 100''',(start,end)).fetchall()
+    # Checkpoints are private persistence details. Report the last observed
+    # evaluation; never extrapolate market coverage after the last harvest.
+    rows = [(k,d,s,e,p,{key:value for key,value in r.items() if key != "_progress"},c)
+            for k,d,s,e,p,r,c in rows]
     return dict(version=VERSION, counts=dict(counts), total=sum(n for _,n in counts),
                 exitComparison=exit_comparison([row[5] for row in rows]),
                 detailsLimit=100, detailsTruncated=sum(n for _,n in counts)>100,
@@ -145,7 +226,7 @@ def report(conn, start, end):
                        for k,d,s,e,p,r,c in rows])
 
 
-def evaluate_lifecycle(plan, start, end, points, now, trailing=False):
+def evaluate_lifecycle(plan, start, end, points, now, trailing=False, *, prior=None, last_price=None):
     """Frozen shadow model: stop trails by initial risk after >=1R favorable movement.
     Test old stop before updating it at the current quote. No inferred fills.
     """
@@ -156,7 +237,13 @@ def evaluate_lifecycle(plan, start, end, points, now, trailing=False):
         policy='1R-Abstand ab +1R, Stop nie lockern' if trailing else 'Ursprünglicher Stop und Ziel')
     if not valid_plan(p):return {**result,'status':'invalid-plan','complete':True}
     sign=1 if p['direction']=='LONG' else -1
-    elapsed=min(now,end);previous=start;seen={};peak=0;last=None
+    elapsed=min(now,end);previous=start;seen={};peak=0;last=last_price
+    if prior:
+        if prior['complete']:
+            return dict(prior)
+        result=dict(prior)
+        peak=result['maxFavorableR']
+        p['stop']=result['finalStop']
     for at,price in sorted(points):
         if not start<=at<=elapsed or not isinstance(price,(int,float)) or isinstance(price,bool) or not math.isfinite(price) or price<=0:continue
         if at in seen and seen[at]!=price:return {**result,'status':'inconclusive','complete':True,'reason':'Widersprüchliche Quellenkurse'}

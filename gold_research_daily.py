@@ -203,6 +203,18 @@ def run_once(db, *, now=None, headroom=None):
                     calculationSeconds=round(elapsed,3),archiveRows=len(raw))
 
 
+def seconds_until_due():
+    from idle_work_schedule import next_research_check
+    if os.environ.get("BOB_INTRADAY_RESEARCH_EXECUTOR") == "external":
+        return float("inf")
+    active = enabled()
+    if not active and os.environ.get(PROBE_FLAG) != "1":
+        return float("inf")
+    now = datetime.now(timezone.utc)
+    done = (_last_day if active else _probe_day) == now.astimezone(ZONE).date()
+    return next_research_check(now, _retry_at - time.monotonic() if active else 0, done)
+
+
 def tick(db, *, now=None):
     """Call from an existing background loop, not a price or HTTP request."""
     global _last_day,_retry_at,_probe_day
