@@ -8,6 +8,7 @@ import argparse
 import gzip
 import hashlib
 import json
+from decimal import Decimal
 from pathlib import Path
 
 MAX_INPUT = 32 * 1024**2
@@ -111,7 +112,15 @@ def read_records(path):
         raw = source.read(MAX_INPUT+1)
     if len(raw) > MAX_INPUT:
         raise ValueError("Input file too large")
-    records = json.loads(raw, object_pairs_hook=strict_pairs)
+    def checked_float(token):
+        value = float(token)
+        if not Decimal(token).is_finite() or Decimal(token) != Decimal(repr(value)):
+            raise ValueError("Decimal precision would be lost")
+        return value
+    def reject_constant(token):
+        raise ValueError("Nonfinite JSON number")
+    records = json.loads(raw, object_pairs_hook=strict_pairs,
+                         parse_float=checked_float, parse_constant=reject_constant)
     if not isinstance(records, list):
         raise ValueError("Expected JSON array of reviewed envelopes")
     return records
