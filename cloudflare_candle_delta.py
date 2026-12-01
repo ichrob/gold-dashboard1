@@ -19,7 +19,7 @@ SCHEMA = (
     CHECK(row_count BETWEEN 1 AND 2000), op TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS bob_candle_d1_revision_v1(
     source_key TEXT NOT NULL, open_time INTEGER NOT NULL, digest TEXT NOT NULL,
-    payload TEXT NOT NULL, PRIMARY KEY(source_key,open_time,digest)) WITHOUT ROWID""",
+    payload TEXT NOT NULL, d1_first_seen_ms INTEGER, PRIMARY KEY(source_key,open_time,digest)) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS bob_candle_d1_current_v1(
     source_key TEXT NOT NULL, open_time INTEGER NOT NULL, digest TEXT NOT NULL,
     PRIMARY KEY(source_key,open_time),
@@ -88,9 +88,10 @@ def plan(key, old, new, expected_revision, *, now, operation=None):
         (claim,(key,revision,new_digest,int(new[-1]["openTime"]),len(new),op,
                 expected_revision,key,expected_revision,old_digest,
                 expected_revision,old_digest)),
-        ("""INSERT INTO bob_candle_d1_revision_v1(source_key,open_time,digest,payload)
+        ("""INSERT INTO bob_candle_d1_revision_v1(source_key,open_time,digest,payload,d1_first_seen_ms)
           SELECT ?,json_extract(value,'$.clock'),json_extract(value,'$.hash'),
-          json_extract(value,'$.payload') FROM json_each(?) WHERE """+guard+
+          json_extract(value,'$.payload'),CAST(ROUND((julianday('now')-2440587.5)*86400000) AS INTEGER)
+          FROM json_each(?) WHERE """+guard+
          " ON CONFLICT(source_key,open_time,digest) DO NOTHING",(key,changes,*fence)),
         ("""INSERT INTO bob_candle_d1_current_v1(source_key,open_time,digest)
           SELECT ?,json_extract(value,'$.clock'),json_extract(value,'$.hash')

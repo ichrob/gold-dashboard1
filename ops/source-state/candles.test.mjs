@@ -23,8 +23,13 @@ test('authorized candle transfer, correction, readback, stale write and immutabl
   assert.equal((await call('HEAD')).status,404);
   assert.equal((await call('PUT',initial)).status,200);
   assert.equal((await call('PUT',initial)).status,200);
+  const firstSeen=db.prepare('SELECT d1_first_seen_ms AS at FROM bob_candle_d1_revision_v1 WHERE payload=?');
+  const observed=firstSeen.get(b).at;
+  assert.ok(Number.isSafeInteger(observed) && observed>120000);
   assert.equal((await call('PUT',{revision:1,previous:[a,b],rows:[corrected,c]})).status,200);
   assert.equal((await call('PUT',{revision:1,previous:[a,b],rows:[b,c]})).status,409);
+  assert.equal(firstSeen.get(b).at,observed);
+  assert.ok(firstSeen.get(corrected).at>=observed);
   assert.deepEqual((await (await call('GET')).json()).rows,[corrected,c]);
   assert.equal(db.prepare('select count(*) n from bob_candle_d1_revision_v1').get().n,4);
   assert.equal((await call('HEAD')).headers.get('X-Bob-Revision'),'2');

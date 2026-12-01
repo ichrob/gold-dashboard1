@@ -614,9 +614,9 @@ async function candleCheckpoint(key, request, db, env) {
   const batch = [claim];
   if (changed.length) {
     const delta = JSON.stringify(changed);
-    batch.push(db.prepare(`INSERT INTO bob_candle_d1_revision_v1(source_key,open_time,digest,payload)
-      SELECT ?,json_extract(value,'$.clock'),json_extract(value,'$.hash'),json_extract(value,'$.payload')
-      FROM json_each(?) WHERE ${guard} ON CONFLICT DO NOTHING`).bind(key,delta,...fence));
+    batch.push(db.prepare(`INSERT INTO bob_candle_d1_revision_v1(source_key,open_time,digest,payload,d1_first_seen_ms)
+      SELECT ?,json_extract(value,'$.clock'),json_extract(value,'$.hash'),json_extract(value,'$.payload'),
+        CAST(ROUND((julianday('now')-2440587.5)*86400000) AS INTEGER) FROM json_each(?) WHERE ${guard} ON CONFLICT DO NOTHING`).bind(key,delta,...fence));
     batch.push(db.prepare(`INSERT INTO bob_candle_d1_current_v1(source_key,open_time,digest)
       SELECT ?,json_extract(value,'$.clock'),json_extract(value,'$.hash') FROM json_each(?) WHERE ${guard}
       ON CONFLICT(source_key,open_time) DO UPDATE SET digest=excluded.digest`).bind(key,delta,...fence));
