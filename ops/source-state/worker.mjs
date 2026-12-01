@@ -1115,6 +1115,44 @@ async function historicalMinute(request, env, paged) {
   if (manifest.version!==1 || manifest.key!==key || !Array.isArray(manifest.pages))
     return new Response(null,{status:400,headers});
   const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=first);
+  const requested=params.getAll('delta');
+  const configured=new Map();
+  if (env.CANDLE_HISTORY_DELTAS) {
+    const catalog=JSON.parse(env.CANDLE_HISTORY_DELTAS);
+    if (!Array.isArray(catalog) || catalog.length>128)
+      return new Response(null,{status:503,headers});
+    for (const entry of catalog) {
+      if (!entry || !/^[a-f0-9]{64}$/.test(entry.base) || !/^[a-f0-9]{64}$/.test(entry.id) ||
+          !Number.isSafeInteger(entry.start) || !Number.isSafeInteger(entry.end) || entry.start>=entry.end)
+        return new Response(null,{status:503,headers});
+      if (entry.base===manifestId && entry.start<=clock && entry.end>first)
+        configured.set(entry.id,entry);
+    }
+  }
+  const deltas=[...new Set([...configured.keys(),...requested])];
+  if (deltas.length>8 || deltas.some(id=>!/^[a-f0-9]{64}$/.test(id)))
+    return new Response(null,{status:400,headers});
+  for (const id of deltas) {
+    const object=await env.CANDLE_ARCHIVE.get(prefix+'snapshots/'+id+'.json');
+    if (!object) return new Response(null,{status:404,headers});
+    const body=await object.text();
+    if (await candleHash(body)!==id) return new Response(null,{status:503,headers});
+    const delta=JSON.parse(body);
+    const range=delta.delta;
+    if (delta.version!==2 || delta.key!==key || range?.base!==manifestId ||
+        !Number.isSafeInteger(range.startOpenTime) || !Number.isSafeInteger(range.endOpenTimeExclusive) ||
+        range.startOpenTime>=range.endOpenTimeExclusive || !Array.isArray(delta.pages) ||
+        !delta.pages.length) return new Response(null,{status:400,headers});
+    const entry=configured.get(id);
+    if (entry && (entry.start!==range.startOpenTime || entry.end!==range.endOpenTimeExclusive))
+      return new Response(null,{status:503,headers});
+    for (const page of delta.pages) {
+      const lo=page.sourceReceipt.first[1], hi=page.sourceReceipt.last[1];
+      if (lo<range.startOpenTime || hi>=range.endOpenTimeExclusive || hi<lo)
+        return new Response(null,{status:503,headers});
+      if (lo<=clock && hi>=first) pages.push(page);
+    }
+  }
   if (pages.length > 16) return new Response(null,{status:503,headers});
   const revisions=[];
   for (const p of pages) {
@@ -1137,6 +1175,19 @@ async function historicalMinute(request, env, paged) {
         revisions.push(row);
     }
   }
+  if (deltas.length) {
+    const identities=new Map();
+    for (const row of revisions) {
+      const id=JSON.stringify([row.open_time,row.fingerprint]);
+      const prior=identities.get(id);
+      if (prior && JSON.stringify(prior)!==JSON.stringify(row))
+        return new Response(null,{status:503,headers});
+      identities.set(id,row);
+    }
+    revisions.length=0;
+    revisions.push(...identities.values());
+    revisions.sort((a,b)=>a.open_time-b.open_time || a.fingerprint.localeCompare(b.fingerprint));
+  }
   if (paged) {
     // Return the two original clocks and fingerprints separately. Imported D1
     // observations cannot stand in for PostgreSQL evidence at an earlier cutoff.
@@ -1146,13 +1197,13 @@ async function historicalMinute(request, env, paged) {
       WHERE source_key=? AND open_time BETWEEN ? AND ?
       ORDER BY open_time,digest LIMIT 513`).bind(key,first,clock).all();
     if (live.results.length>512) return new Response(null,{status:503,headers});
-    return Response.json({key,manifest:manifestId,asOf,firstOpenTime:first,lastOpenTime:clock,
+    return Response.json({key,manifest:manifestId,...(deltas.length?{deltas}:{}),asOf,firstOpenTime:first,lastOpenTime:clock,
       nextBeforeOpenTime:first>minute?first:null,
       archiveRevisions:revisions,
       d1Revisions:live.results.filter(row=>Number.isSafeInteger(row.d1_first_seen_ms) &&
         row.d1_first_seen_ms<=cutoff)
     },{headers});
   }
-  return Response.json({key,openTime:clock,asOf,manifest:manifestId,
+  return Response.json({key,openTime:clock,asOf,manifest:manifestId,...(deltas.length?{deltas}:{}),
     status:revisions.length===0?'absent':revisions.length===1?'unique':'ambiguous',revisions},{headers});
 }

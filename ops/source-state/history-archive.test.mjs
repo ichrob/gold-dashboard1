@@ -56,6 +56,47 @@ test('minute research reads observations at their original microsecond cutoff', 
   }
 });
 
+test('V2 corrections bind to the base, preserve original clocks and reject conflicting identities', async () => {
+  const {gzipSync}=await import('node:zlib');
+  const hash=value=>createHash('sha256').update(value).digest('hex');
+  const key='biquote/1m', clock=60000, objects=new Map();
+  const root='gold-candle-history/v1/';
+  function saveManifest(value) {
+    const raw=JSON.stringify(value), id=hash(raw);
+    objects.set(root+'snapshots/'+id+'.json',{text:async()=>raw});
+    return id;
+  }
+  function page(row) {
+    const raw=JSON.stringify([row]), bytes=gzipSync(raw), id=hash(bytes), path=root+id+'.json.gz';
+    objects.set(path,{size:bytes.length,get body(){return new Response(bytes).body;}});
+    const cursor=[key,clock,row.fingerprint];
+    return {key:path,compressedSha256:id,compressedBytes:bytes.length,uncompressedBytes:raw.length,
+      sourceReceipt:{first:cursor,last:cursor,sha256:hash(raw)}};
+  }
+  const row={source_key:key,open_time:clock,recorded_at:'1970-01-01T00:03:00.000001Z',
+    fingerprint:'a'.repeat(64),payload:{close:1}};
+  const correction={...row,fingerprint:'b'.repeat(64),recorded_at:'1970-01-01T00:03:00.000002Z',payload:{close:2}};
+  const base=saveManifest({version:1,key,pages:[page(row)]});
+  const delta=(entry,parent=base)=>saveManifest({version:2,key,pages:[page(entry)],
+    delta:{base:parent,startOpenTime:clock,endOpenTimeExclusive:clock+60000}});
+  async function read(ids,cutoff=correction.recorded_at,catalog=[]) {
+    const url=new URL('https://worker.test/v1/candle-history/biquote/1m');
+    for(const [k,v] of Object.entries({manifest:base,openTime:clock,asOf:cutoff}))url.searchParams.set(k,v);
+    for(const id of ids)url.searchParams.append('delta',id);
+    return worker.fetch(new Request(url,{headers:{Authorization:'Bearer test'}}),
+      {WRITE_TOKEN:'test',CANDLE_HISTORY_DELTAS:JSON.stringify(catalog),CANDLE_ARCHIVE:{get:path=>objects.get(path)}});
+  }
+  const id=delta(correction), ids=[id,id,delta(row)];
+  const catalog=[{base,id,start:clock,end:clock+60000}];
+  assert.deepEqual((await (await read([],correction.recorded_at,catalog)).json()).revisions,[row,correction]);
+  assert.equal((await read([],correction.recorded_at,[{...catalog[0],end:clock+120000}])).status,503);
+  assert.deepEqual((await (await read(ids)).json()).revisions,[row,correction]);
+  assert.deepEqual((await (await read(ids,row.recorded_at)).json()).revisions,[row]);
+  assert.equal((await read([delta(row,'0'.repeat(64))])).status,400);
+  assert.equal((await read(['0'.repeat(64)])).status,404);
+  assert.equal((await read([delta({...row,payload:{close:3}})])).status,503);
+});
+
 test('history pages keep archive and native original observation clocks across the cursor', async () => {
   const {gzipSync}=await import('node:zlib');
   const {DatabaseSync}=await import('node:sqlite');
