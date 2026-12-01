@@ -10,7 +10,11 @@ on:
         type: string
   push:
     branches: [main]
-    paths: ['.github/workflows/bob-external-history.yml']
+    paths:
+      - '.github/workflows/bob-external-history.yml'
+      - 'aiven_readonly_probe.py'
+      - 'aiven_provider_host_metrics.py'
+      - 'external_history_batch.py'
 permissions:
   contents: read
 jobs:
@@ -64,7 +68,7 @@ jobs:
         run: |
           export BOB_AIVEN_HISTORY_CA_FILE="$RUNNER_TEMP/history-ca.pem"
           umask 077
-          printf '%s\\n' "$BOB_AIVEN_HISTORY_CA_PEM" > "$BOB_AIVEN_HISTORY_CA_FILE"
+          printf '%s\n' "$BOB_AIVEN_HISTORY_CA_PEM" > "$BOB_AIVEN_HISTORY_CA_FILE"
           python -m pip install --quiet 'psycopg[binary]>=3.2,<4'
           python - <<'PYTHON'
           import os
