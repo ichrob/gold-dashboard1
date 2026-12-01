@@ -611,7 +611,7 @@ _DMI_ARCHIVE_STATUS = {'status':'not-observed','researchOnly':True,'tradeApprove
 
 
 def refresh_dmi_archive(server, *, now=None):
-    """Called only by the existing checkpoint worker during trading."""
+    """Called by the existing checkpoint worker in preparation or trading."""
     global _DMI_ARCHIVE_READBACK, _DMI_ARCHIVE_ATTEMPT, _DMI_ARCHIVE_STATUS
     from offline_bob_hour_archive import gap_plan
     now = time.time() if now is None else now
@@ -677,6 +677,47 @@ def dmi_archive_candidate(native, *, now=None):
     return candidate_from_readback(native, result, now_ms=int(now*1000))
 
 
+_DMI_PREFLIGHT_STATE = None
+
+
+def refresh_dmi_preflight(server, *, now=None):
+    """Warm the existing bounded H1 alternatives during 07:30 preparation."""
+    global _DMI_PREFLIGHT_STATE
+    now = time.time() if now is None else now
+    live = getattr(server, '_live_cache', None) or {}
+    native = (live.get('history') or {}).get('bars_by_tf', {}).get('1h', [])
+    if not native:
+        state = 'missing-native'
+    elif server._dmi_hourly_ready(native, now):
+        state = 'native-ready'
+    elif server._dmi_hourly_ready(server.dmi_hourly_alternative(native, now), now):
+        state = 'alternate-ready'
+    else:
+        # This is the same five-minute, eight-second XAUS admission already
+        # used by the H1 analysis worker. It never replaces native candles.
+        server._refresh_dmi_hourly_if_needed(native)
+        state = ('alternate-ready'
+                 if server._dmi_hourly_ready(
+                     server.dmi_hourly_alternative(native, now), now)
+                 else 'warming')
+    if state != _DMI_PREFLIGHT_STATE:
+        print('BOB_CANDLE_PREFLIGHT h1=' + state, flush=True)
+        _DMI_PREFLIGHT_STATE = state
+    return {'state':state, 'researchOnly':True, 'tradeApproved':False}
+
+
+def refresh_scheduled_recovery(server, session, *, now=None):
+    """Use the existing checkpoint scheduler; never create another worker."""
+    if session == 'preparation':
+        refresh_dmi_preflight(server, now=now)
+        # The exact original-hour readback is already capped at twelve clocks
+        # and one attempt per five minutes. Preparation fixes only its timing.
+        refresh_dmi_archive(server, now=now)
+    elif session == 'trading':
+        refresh_hour_count(server, now=now)
+        refresh_dmi_archive(server, now=now)
+
+
 def _loop():
     import server, background_push
     restored=False
@@ -691,11 +732,9 @@ def _loop():
             if not restored:
                 restore(server)
                 restored=True
-            paused=background_push.degiro_session()!='trading'
-            cycle(server,paused=paused)
-            if not paused:
-                refresh_hour_count(server)
-                refresh_dmi_archive(server)
+            session=background_push.degiro_session()
+            cycle(server,paused=session!='trading')
+            refresh_scheduled_recovery(server,session)
         except Exception as exc:
             with _LOCK:_STORAGE['state']='unavailable'
             print('BOB_CANDLE_ARCHIVE state=unavailable error='+type(exc).__name__,flush=True)

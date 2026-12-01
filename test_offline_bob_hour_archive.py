@@ -152,6 +152,45 @@ class ExactArchiveTests(unittest.TestCase):
             self.assertEqual(c.dmi_archive_candidate(native,now=now/1000),[])
             self.assertEqual(len(native),31)
 
+    def test_preparation_runs_bounded_h1_paths_without_new_scheduler(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import candle_reliability as c
+        fake = SimpleNamespace()
+        with patch.object(c, "refresh_dmi_preflight") as preflight, \
+             patch.object(c, "refresh_dmi_archive") as archive, \
+             patch.object(c, "refresh_hour_count") as count:
+            c.refresh_scheduled_recovery(fake, "preparation", now=123)
+            preflight.assert_called_once_with(fake, now=123)
+            archive.assert_called_once_with(fake, now=123)
+            count.assert_not_called()
+            preflight.reset_mock(); archive.reset_mock(); count.reset_mock()
+            c.refresh_scheduled_recovery(fake, "trading", now=456)
+            preflight.assert_not_called()
+            archive.assert_called_once_with(fake, now=456)
+            count.assert_called_once_with(fake, now=456)
+            preflight.reset_mock(); archive.reset_mock(); count.reset_mock()
+            c.refresh_scheduled_recovery(fake, "night", now=789)
+            preflight.assert_not_called()
+            archive.assert_not_called()
+            count.assert_not_called()
+
+    def test_preflight_uses_existing_h1_refresh_and_never_approves_trading(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import candle_reliability as c
+        native = [bar(START+i*HOUR) for i in range(31)]
+        fake = SimpleNamespace(
+            _live_cache={"history":{"bars_by_tf":{"1h":native}}},
+            _dmi_hourly_ready=Mock(return_value=False),
+            dmi_hourly_alternative=Mock(return_value=[]),
+            _refresh_dmi_hourly_if_needed=Mock())
+        with patch.object(c, "_DMI_PREFLIGHT_STATE", None):
+            result = c.refresh_dmi_preflight(fake, now=NOW/1000)
+        fake._refresh_dmi_hourly_if_needed.assert_called_once_with(native)
+        self.assertEqual(result, {"state":"warming", "researchOnly":True,
+                                  "tradeApproved":False})
+
     def test_no_mixed_sources(self):
         conn=ArchiveConn({START:[(START,bar(START,source=SOURCES["xaus"]),HASH,HASH)]})
         result=recover_original_hours(conn,"biquote/1h",[START],now_ms=NOW)
