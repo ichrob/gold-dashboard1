@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from bob_auth import NoRedirect
 from candle_reliability import KEYS
 from cloudflare_candle_delta import canonical
-from cloudflare_candle_history_bundle import MAX_PAGE_BYTES, pack
-from cloudflare_candle_history_receipt import PAGE_LIMIT
+from cloudflare_candle_history_bundle import MAX_PAGE_BYTES, pack, restore
+from cloudflare_candle_history_receipt import HEX64, PAGE_LIMIT
 from cloudflare_candle_snapshot_receipt import SnapshotReceipt, verify_snapshot
 
 BASE = 'https://bob-source-state.robsimon.workers.dev/v1/candle-archive/'
@@ -79,6 +80,30 @@ def restore_snapshot(manifest, now):
         ((page, exchange('pages',page['compressedSha256'])) for page in manifest['pages']), now=now)
 
 
+def publish_manifest(manifest, directory, now):
+    data = canonical(manifest).encode('ascii')
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        saved = exchange('snapshots', digest)
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        saved = None
+    if saved is None:
+        for page in manifest['pages']:
+            page_digest = page['compressedSha256']
+            exchange('pages', page_digest, (directory / page_digest).read_bytes())
+    verified = restore_snapshot(manifest, now)
+    if saved is None:
+        exchange('snapshots', digest, data)
+        saved = exchange('snapshots', digest)
+    if saved != data:
+        raise ValueError('Published manifest differs')
+    return {'key': manifest['key'], 'rows': verified['count'], 'sourceDigest': verified['sha256'],
+            'manifest': digest, 'pages': len(manifest['pages']),
+            'compressedBytes': sum(p['compressedBytes'] for p in manifest['pages'])}
+
+
 def publish(key):
     import psycopg
     now = time.time()
@@ -88,21 +113,86 @@ def publish(key):
                              options='-c default_transaction_read_only=on -c statement_timeout=5000') as conn:
             conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
             manifest = stage(conn, key, root, now)
-        for page in manifest['pages']:
-            digest = page['compressedSha256']
-            exchange('pages', digest, (root / digest).read_bytes())
-        verified = restore_snapshot(manifest, now)
-        data = canonical(manifest).encode('ascii')
-        digest = hashlib.sha256(data).hexdigest()
-        exchange('snapshots', digest, data)
-        if exchange('snapshots', digest) != data:
-            raise ValueError('Published manifest differs')
-    return {'key': key, 'rows': verified['count'], 'sourceDigest': verified['sha256'],
-            'manifest': digest, 'pages': len(manifest['pages']),
-            'compressedBytes': sum(p['compressedBytes'] for p in manifest['pages'])}
+        return publish_manifest(manifest, root, now)
+
+
+def delta_archive_rows(base, key, start, end, now):
+    manifest = json.loads(exchange('snapshots', base))
+    if manifest['version'] != 1 or manifest['key'] != key or 'delta' in manifest:
+        raise ValueError('Invalid base snapshot for delta')
+    pages = [p for p in manifest['pages']
+             if p['sourceReceipt']['first'][1] < end and p['sourceReceipt']['last'][1] >= start]
+    if len(pages) > 4:
+        raise ValueError('Archive range exceeds R2 read budget')
+    out = {}
+    after = None
+    for page in pages:
+        rows = restore(page, exchange('pages', page['compressedSha256']), now=now, after=after)
+        last = rows[-1]
+        after = (last['source_key'], last['open_time'], last['fingerprint'])
+        for row in rows:
+            if row['source_key'] != key:
+                raise ValueError('Unexpected archive series')
+            if start <= row['open_time'] < end:
+                out[(row['open_time'], row['fingerprint'])] = canonical(row)
+    return out
+
+
+def stage_delta(conn, key, base, start, end, archived, directory, now):
+    records = conn.execute("""SELECT source_key,open_time,fingerprint,payload,
+        to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+        FROM bob_candle_evidence WHERE source_key=%s AND open_time>=%s AND open_time<%s
+        ORDER BY open_time,fingerprint LIMIT %s""", (key, start, end, PAGE_LIMIT + 1)).fetchall()
+    if len(records) > PAGE_LIMIT:
+        raise ValueError('Delta range exceeds source read budget')
+    missing = archived.copy()
+    delta = []
+    for record in records:
+        row = dict(zip(('source_key','open_time','fingerprint','payload','recorded_at'), record))
+        saved = missing.pop((row['open_time'], row['fingerprint']), None)
+        if saved is None:
+            delta.append(row)
+        elif saved != canonical(row):
+            raise ValueError('Original row differs from base archive')
+    if missing:
+        raise ValueError('Base archive contains rows absent in source range')
+    if not delta:
+        return None, len(records)
+    source = SnapshotReceipt(f'delta:{key}:{base}:{start}:{end}', now=now)
+    source.add(delta)
+    page, data = pack(delta, now=now)
+    (directory / page['compressedSha256']).write_bytes(data)
+    manifest = {'version':2, 'source':source.result(), 'key':key, 'pages':[page],
+                'delta':{'base':base, 'startOpenTime':start, 'endOpenTimeExclusive':end}}
+    return manifest, len(records)
+
+
+def publish_delta(key, base, start, end):
+    import psycopg
+    now = time.time()
+    if (key != 'biquote/1m' or not HEX64.fullmatch(base)
+            or start <= 0 or start % 60000 or end % 60000
+            or not 0 < end - start <= 256 * 60000 or end > now * 1000):
+        raise ValueError('Invalid BiQuote delta window')
+    archived = delta_archive_rows(base, key, start, end, now)
+    with tempfile.TemporaryDirectory(prefix='bob-candle-delta-') as tmp:
+        root = Path(tmp)
+        with psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=5,
+                             options='-c default_transaction_read_only=on -c statement_timeout=3000') as conn:
+            manifest, count = stage_delta(conn, key, base, start, end, archived, root, now)
+        published = publish_manifest(manifest, root, now) if manifest else {'key':key,'rows':0}
+    return dict(published, base=base, startOpenTime=start, endOpenTimeExclusive=end,
+                sourceRows=count, matchingBaseRows=len(archived))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('key', choices=sorted(KEYS))
-    print(json.dumps(publish(parser.parse_args().key)))
+    parser.add_argument('--delta', nargs=3, metavar=('BASE','START_MS','END_MS'))
+    args = parser.parse_args()
+    if args.delta:
+        base, start, end = args.delta
+        result = publish_delta(args.key, base, int(start), int(end))
+    else:
+        result = publish(args.key)
+    print(json.dumps(result))
