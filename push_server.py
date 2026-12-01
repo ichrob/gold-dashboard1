@@ -895,6 +895,12 @@ def run_background(bundle):
             print('BOB_HANDY_ACCESS request_error='+type(exc).__name__, flush=True)
         rows = conn.execute("SELECT id, subscription, general_enabled, trade_enabled, active_trade, background_config, background_state, selection_evidence, product_selection FROM subscriptions WHERE (general_enabled=TRUE OR (trade_enabled=TRUE AND active_trade=TRUE)) AND background_config IS NOT NULL FOR UPDATE SKIP LOCKED").fetchall()
         for sid, sub, general, trade, active, settings, previous, evidence, selection in rows:
+            paused_trade = trade and active and not background_push.trade_monitor_open()
+            if paused_trade:
+                if not general:
+                    continue
+                trade = False
+                settings = {**settings, 'trade': None}
             try:
                 market = background_push.analyze(bundle, {**settings,'learningPolicy':learning_policy,
                     'riskPrevious':(previous or {}).get('risk'), 'riskGeneral':general,
@@ -908,6 +914,8 @@ def run_background(bundle):
             except Exception as exc:
                 print('BOB_AUDIT write_failed='+type(exc).__name__,flush=True)
             state, events = background_push.advance(previous, settings, market, general, trade and active)
+            if paused_trade and previous and 'trade' in previous:
+                state['trade'] = previous['trade']
             linked=settings.get('journalTradeId')
             if trade and active and linked and (previous or {}).get('journalConnected')!=linked+':v2':
                 events.append({'title':'BOB · Trade-Push verbunden',
@@ -983,7 +991,8 @@ def run_background(bundle):
                 except Exception as exc:
                     print('BOB_BACKGROUND selection_failed='+type(exc).__name__,flush=True)
         try:
-            with conn.transaction():real_trade_journal.observe(conn,bundle)
+            if background_push.trade_monitor_open():
+                with conn.transaction():real_trade_journal.observe(conn,bundle)
         except Exception as exc:
             print('BOB_REAL_TRADE error='+type(exc).__name__,flush=True)
         # A single independent campaign, even with no devices subscribed to Push.
@@ -1300,6 +1309,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 def monitor_status_report(conn):
                     conn.execute("SET TRANSACTION READ ONLY")
+                    if not background_push.trade_monitor_open():
+                        count = conn.execute("SELECT count(*) FROM subscriptions WHERE general_enabled=TRUE").fetchone()[0]
+                        return {"activeMonitors": count, "activeTrades": 0}
                     count = conn.execute("SELECT count(*) FROM subscriptions WHERE general_enabled=TRUE OR (trade_enabled=TRUE AND active_trade=TRUE)").fetchone()[0]
                     trades = conn.execute("SELECT count(*) FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE").fetchone()[0]
                     return {"activeMonitors": count, "activeTrades": trades}
@@ -2004,12 +2016,25 @@ class Handler(BaseHTTPRequestHandler):
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN):
                     send_json(self, 401, {"error": "Unauthorized"})
                     return
+                if not background_push.trade_monitor_open():
+                    send_json(self, 200, {"ok": True, "sent": 0, "paused": True})
+                    return
                 bars_by_tf = payload.get("barsByTf", {})
                 if not isinstance(bars_by_tf, dict):
                     raise ValueError("Kerzendaten fehlen")
                 sent = 0
                 with db() as conn:
-                    rows = conn.execute("SELECT id, subscription, trade_monitor FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE AND trade_monitor IS NOT NULL FOR UPDATE").fetchall()
+                    # Overlapping scanner cycles carry the same monitor work. Rows
+                    # already owned by another cycle must not block this request or
+                    # duplicate alerts; the next natural cycle retries any skipped row.
+                    rows = conn.execute("""
+                        SELECT id, subscription, trade_monitor
+                        FROM subscriptions
+                        WHERE trade_enabled=TRUE AND active_trade=TRUE
+                          AND trade_monitor IS NOT NULL
+                        ORDER BY id
+                        FOR UPDATE SKIP LOCKED
+                    """).fetchall()
                     key = vapid() if rows else None
                     for sid, sub, monitor in rows:
                         monitor_bars = bars_by_tf.get(monitor['timeframe'], [])
@@ -2109,6 +2134,9 @@ class Handler(BaseHTTPRequestHandler):
                 if kind not in ("general", "trade"):
                     kind = "general"
                 is_test = bool(data.get("test")) if isinstance(data, dict) else False
+                if kind == "trade" and not is_test and not background_push.trade_monitor_open():
+                    send_json(self, 200, {"ok": True, "sent": 0, "paused": True})
+                    return
                 with db() as conn:
                     if kind == "trade":
                         if is_test:
