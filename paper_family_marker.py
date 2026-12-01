@@ -23,7 +23,9 @@ class Capture:
     def __init__(self, deadline, revision, *, wall=time.time, mono=time.monotonic,
                  emit=print):
         self.wall, self.mono, self.emit = wall, mono, emit
-        self.deadline = _deadline(deadline, wall())
+        now = wall()
+        self.deadline = _deadline(deadline, now)
+        self.monotone_deadline = mono() + max(0, self.deadline - now)
         self.revision = revision if re.fullmatch("[0-9a-f]{40}", revision or "") else "unknown"
         self.remaining = MAX_BATCHES
         self.lock = threading.Lock()
@@ -32,7 +34,8 @@ class Capture:
         enabled = False
         if self.deadline:
             with self.lock:
-                if self.remaining and self.wall() < self.deadline:
+                if (self.remaining and self.wall() < self.deadline
+                        and self.mono() < self.monotone_deadline):
                     self.remaining -= 1
                     enabled = True
         return Batch(self, enabled)
