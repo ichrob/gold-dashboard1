@@ -30,6 +30,19 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    const reconcile=path.match(/^\/v1\/candle-reconcile\/biquote\/(1m|5m|15m|30m|1h|4h)$/);
+    if (reconcile && request.method==='POST' && env.CANDLE_EXTERNAL_FRAMES==='1' && env.CANDLE_RECONCILE_TOKEN &&
+        request.headers.get('Authorization')==='Bearer '+env.CANDLE_RECONCILE_TOKEN) {
+      if (!await freshBiQuote(Date.now())) return Response.json({status:'market-quote-unavailable'},{status:503,headers});
+      try {
+        const receipt=await collectFrame(env,reconcile[1],true);
+        return Response.json(receipt,{headers});
+      } catch(error) {
+        console.error('BOB_CANDLE_RECONCILE_FAILED',reconcile[1],error.name,error.message);
+        const reason=String(error.message).match(/^(?:BiQuote HTTP \d{3}|Unexpected BiQuote series|Invalid provider timestamp|Invalid provider candle|Missing or regressing closed series|D1 rejected biquote\/[a-z0-9]+ delta: \d+|Missing verified D1 baseline|D1 delta readback unavailable: \d+|D1 provider readback mismatch|Window memo checksum mismatch)$/)?.[0] || 'storage-or-upstream-error';
+        return Response.json({status:'failed',frame:reconcile[1],reason},{status:503,headers});
+      }
+    }
     if (path === '/v1/candle-results/mtf' && request.method === 'GET' && env.CANDLE_RESULTS_READ_TOKEN &&
         request.headers.get('Authorization') === 'Bearer ' + env.CANDLE_RESULTS_READ_TOKEN)
       return candleResults(env.DB.withSession('first-primary'), Date.now());
@@ -749,6 +762,7 @@ async function collectFrame(env,frame,memoized) {
       WHERE excluded.revision>=bob_candle_window_memo_v1.revision`).bind(key,revision,JSON.stringify(target.rows)).run();
   }
   console.log('BOB_EXTERNAL_CANDLE',key,revision,target.changed.length);
+  return {sourceKey:key,revision,changed:target.changed.length,latest:target.final.latest};
 }
 
 
