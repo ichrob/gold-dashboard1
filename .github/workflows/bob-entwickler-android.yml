@@ -1,0 +1,103 @@
+name: Bob Entwickler Android APK
+on:
+  pull_request:
+    paths:
+      - 'bob-entwickler/android/**'
+      - '.github/workflows/bob-entwickler-android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bob-entwickler-android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Verify Android SDK
+        run: |
+          command -v sdkmanager
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+      - name: Compile and lint
+        working-directory: bob-entwickler/android
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Test local development console
+        run: python3 -m unittest discover -s bob-entwickler -v
+      - name: Verify and stage debug APK
+        run: |
+          mkdir -p apk
+          cp bob-entwickler/android/app/build/outputs/apk/debug/app-debug.apk apk/Bob-Entwickler-0.1.1-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose apk/Bob-Entwickler-0.1.1-debug.apk
+          git archive --format=zip --output=apk/Bob-Entwickler-0.1.1-KI-Zentrale.zip HEAD bob-entwickler/app.py bob-entwickler/drafts.py bob-entwickler/publish.py bob-entwickler/README.md
+          (cd apk && sha256sum *.apk *.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bob-Entwickler-APK
+          path: apk/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-test-version:
+    name: Permanent test release
+    needs: apk
+    if: >-
+      github.repository == 'ichrob/gold-dashboard1' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feature/bob-entwickler-mvp-20261128' &&
+      github.event.pull_request.number == 2222
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: bob-entwickler-v0.1.1-test-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Bob-Entwickler-APK
+          path: apk
+      - name: Check archive digest
+        working-directory: apk
+        run: |
+          test -s Bob-Entwickler-0.1.1-debug.apk
+          test -s Bob-Entwickler-0.1.1-KI-Zentrale.zip
+          test -s SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Publish immutable test version if absent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tag=bob-entwickler-v0.1.1-test
+          if gh release view "$tag" --json assets,url,isDraft,isPrerelease > /tmp/bob-release.json; then
+            echo "Existing release retained without changes."
+          else
+            gh release create "$tag" apk/Bob-Entwickler-0.1.1-debug.apk apk/Bob-Entwickler-0.1.1-KI-Zentrale.zip apk/SHA256SUMS.txt \
+              --target "$HEAD_SHA" --prerelease --latest=false \
+              --title "Bob Entwickler 0.1.1 – Android-Testversion" \
+              --notes "Eigenständige Debug-Testversion mit Auftragsübergabe an die lokale KI-Zentrale. Passende Python-Konsole als ZIP enthalten. Kein Ablaufdatum. Gerätetest offen. Ollama und GitHub-Zugang lokal einzurichten. Debug-Signatur kann von 0.1.0 abweichen; vorhandene Aufträge vor einer Neuinstallation sichern. Bob Handy bleibt unverändert."
+            gh release view "$tag" --json assets,url,isDraft,isPrerelease > /tmp/bob-release.json
+          fi
+          jq -e '.isDraft == false and .isPrerelease == true and ([.assets[].name] | contains(["Bob-Entwickler-0.1.1-debug.apk","Bob-Entwickler-0.1.1-KI-Zentrale.zip","SHA256SUMS.txt"]))' /tmp/bob-release.json
+          jq -r '.url' /tmp/bob-release.json
