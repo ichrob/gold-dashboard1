@@ -141,6 +141,43 @@ class FocusedSimulationBudgetTests(unittest.TestCase):
         self.assertEqual(source, original)
         self.assertEqual(diagnostics.bounded_report(source, 200000), source)
 
+    def test_compact_simulation_preserves_original_minute_audit_without_inference(self):
+        audit = {
+            'status': 'invalid-original-1m', 'checkedAt': 1234,
+            'validatorCode': 'minute-history-gap',
+            'reasonCodes': {'missing-original-minutes': 2},
+            'inspectedWindowMinutes': 120, 'distinctMinutes': 118,
+            'missingOriginalMinutes': 2, 'checks': 30, 'failedChecks': 3,
+            'lastFailureAt': 1234, 'lastSuccessfulAt': 1174,
+            'readOnly': True, 'tradeRulesChanged': False,
+            'originalDataReconstructed': False, 'brokerFillVerified': False,
+            'productProfitVerified': False,
+        }
+        report = {'focus': 'simulation', 'areas': {
+            'independentIntradayPaper': {
+                'status': 'observed', 'accounts': [
+                    {'profile': 'model-a', 'lastWait': 'minute-history-gap',
+                     'archivedEpochsRecent': ['H' * 15000]}],
+                'originalMinuteSourceAudit': dict(audit, rawHistory='X' * 5000),
+            }}}
+        original = copy.deepcopy(report)
+        limited = diagnostics.bounded_report(report, 6800)
+        projected = limited['areas']['independentIntradayPaper']
+        self.assertTrue(projected['truncated'])
+        self.assertEqual(projected['originalMinuteSourceAudit'], audit)
+        self.assertNotIn('originalMinuteSourceAudit', projected['omittedSections'])
+        self.assertEqual(report, original)
+        self.assertLessEqual(len(json.dumps(limited, ensure_ascii=False,
+                                           separators=(',', ':')).encode('utf-8')), 6800)
+        independent = report['areas']['independentIntradayPaper']
+        independent['originalMinuteSourceAudit'] = None
+        self.assertIsNone(diagnostics.bounded_report(report, 6800)['areas'][
+            'independentIntradayPaper']['originalMinuteSourceAudit'])
+        del independent['originalMinuteSourceAudit']
+        self.assertNotIn('originalMinuteSourceAudit',
+                         diagnostics.bounded_report(report, 6800)['areas'][
+                             'independentIntradayPaper'])
+
     def test_comparison_samples_keep_original_clocks_and_forward_metrics(self):
         case = {'status': 'inconclusive', 'startedAt': 1000, 'lastAt': 2000,
                 'netReturnKnown': False, 'ledgerFeesEur': 2,
