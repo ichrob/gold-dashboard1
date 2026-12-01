@@ -181,3 +181,4 @@ class LiveProbeTests(unittest.TestCase):
             finally:
                 if not existed:
                     conn.execute('DROP EXTENSION pg_buffercache')
+            print('BOB_PG_BUFFERCACHE_INTEGRATION_PROOF status=passed server_major='+str(conn.info.server_version//10000), flush=True)
