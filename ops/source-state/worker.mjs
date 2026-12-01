@@ -33,13 +33,13 @@ export default {
     const reconcile=path.match(/^\/v1\/candle-reconcile\/biquote\/(1m|5m|15m|30m|1h|4h)$/);
     if (reconcile && request.method==='POST' && env.CANDLE_EXTERNAL_FRAMES==='1' && env.CANDLE_RECONCILE_TOKEN &&
         request.headers.get('Authorization')==='Bearer '+env.CANDLE_RECONCILE_TOKEN) {
-      if (!await freshBiQuote(Date.now())) return Response.json({status:'market-quote-unavailable'},{status:503,headers});
       try {
+        if (!await freshBiQuote(Date.now())) return Response.json({status:'market-quote-unavailable'},{status:503,headers});
         const receipt=await collectFrame(env,reconcile[1],true);
         return Response.json(receipt,{headers});
       } catch(error) {
         console.error('BOB_CANDLE_RECONCILE_FAILED',reconcile[1],error.name,error.message);
-        const reason=String(error.message).match(/^(?:BiQuote HTTP \d{3}|Unexpected BiQuote series|Invalid provider timestamp|Invalid provider candle|Missing or regressing closed series|D1 rejected biquote\/[a-z0-9]+ delta: \d+|Missing verified D1 baseline|D1 delta readback unavailable: \d+|D1 provider readback mismatch|Window memo checksum mismatch)$/)?.[0] || 'storage-or-upstream-error';
+        const reason=String(error.message).match(/^(?:BiQuote HTTP \d{3}|Unexpected BiQuote series|Invalid provider timestamp|Invalid provider candle|Missing or regressing closed series|D1 rejected biquote\/[a-z0-9]+ delta: \d+|Missing verified D1 baseline|D1 delta readback unavailable: \d+|D1 provider readback mismatch|Window memo checksum mismatch|Response is not JSON|AbortSignal.timeout is not a function|Network connection lost\\.|The operation was aborted\\.)$/)?.[0] || 'storage-or-upstream-error';
         return Response.json({status:'failed',frame:reconcile[1],reason},{status:503,headers});
       }
     }
@@ -627,13 +627,13 @@ async function candleCheckpoint(key, request, db, env) {
 // Provider acquisition runs inside Cloudflare. There is no Render callback.
 async function biquoteJson(path) {
   const response = await fetch('https://biquote.io/api/XAUUSD' + path, {
-    redirect:'error', signal:AbortSignal.timeout(10000),
+    redirect:'manual', signal:AbortSignal.timeout(10000),
     headers:{Accept:'application/json','User-Agent':'Bob-Cloudflare-Candles/1.0'}
   });
   if (!response.ok) throw Error('BiQuote HTTP ' + response.status);
   const raw = await response.text();
   if (raw.length > 1500000) throw Error('BiQuote response too large');
-  return JSON.parse(raw);
+  try { return JSON.parse(raw); } catch { throw Error('Response is not JSON'); }
 }
 
 export function biquoteHourTarget(previous, packet, now) {

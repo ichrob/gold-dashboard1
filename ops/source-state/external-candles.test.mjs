@@ -42,7 +42,8 @@ test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows'
     body,headers:{Authorization:'Bearer test','Content-Length':String(Buffer.byteLength(body))}}),env,{})).status,200);
   t.mock.method(Date,'now',()=>now);
   const urls=[];
-  t.mock.method(globalThis,'fetch',async url=>{
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(options.redirect,'manual');
     urls.push(url);
     return Response.json(url.endsWith('/api/XAUUSD')?{symbol:'XAUUSD',marketState:'open',stale:false,lastQuoteAt:new Date(now).toISOString()}:packet([bar(0),bar(1)]));
   });
