@@ -71,7 +71,8 @@ export default {
         return new Response(null, {status:409, headers});
       }
     }
-    if (path === '/v1/candle-history/biquote/1m') return historicalMinute(request, env);
+    if (path === '/v1/candle-history/biquote/1m' || path === '/v1/candle-history/biquote/1m/page')
+      return historicalMinute(request, env, path.endsWith('/page'));
     if (path === '/v1/candle-results/background-probe' && request.method === 'GET' && env.CANDLE_ANALYSIS) {
       const q=new URL(request.url).searchParams;
       return env.CANDLE_ANALYSIS.fetch('https://analysis.internal/probe?frame='+encodeURIComponent(q.get('frame') || '15m'));
@@ -1090,14 +1091,19 @@ export async function immutableCandleArchive(request, bucket, kind, digest) {
   return new Response(null,{status:204,headers});
 }
 
-async function historicalMinute(request, env) {
+async function historicalMinute(request, env, paged) {
   if (request.method !== 'GET') return new Response(null,{status:405,headers});
   const params=new URL(request.url).searchParams;
-  const manifestId=params.get('manifest'), clock=Number(params.get('openTime')), asOf=params.get('asOf');
+  const manifestId=params.get('manifest'), asOf=params.get('asOf'), cutoff=Date.parse(asOf);
+  const minute=60000;
+  const lastClosed=Math.floor(cutoff/minute)*minute-minute;
+  const clock=paged ? Number(params.get('beforeOpenTime') ?? lastClosed+minute)-minute :
+    Number(params.get('openTime'));
   if (!/^[0-9a-f]{64}$/.test(manifestId || '') || !Number.isSafeInteger(clock) || clock<=0 ||
-      clock%60000 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
-      !Number.isFinite(Date.parse(asOf)) || Date.parse(asOf)>Date.now() || clock+60000>Date.parse(asOf))
+      clock%minute || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
+      !Number.isFinite(cutoff) || cutoff>Date.now() || clock>lastClosed)
     return new Response(null,{status:400,headers});
+  const first=paged ? Math.max(minute,clock-127*minute) : clock;
   const prefix='gold-candle-history/v1/';
   const saved=await env.CANDLE_ARCHIVE.get(prefix+'snapshots/'+manifestId+'.json');
   if (!saved) return new Response(null,{status:404,headers});
@@ -1106,7 +1112,7 @@ async function historicalMinute(request, env) {
   const manifest=JSON.parse(raw), key='biquote/1m';
   if (manifest.version!==1 || manifest.key!==key || !Array.isArray(manifest.pages))
     return new Response(null,{status:400,headers});
-  const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=clock);
+  const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=first);
   if (pages.length > 16) return new Response(null,{status:503,headers});
   const revisions=[];
   for (const p of pages) {
@@ -1125,8 +1131,25 @@ async function historicalMinute(request, env) {
     if (text.length!==p.uncompressedBytes || await candleHash(text)!==p.sourceReceipt.sha256)
       return new Response(null,{status:503,headers});
     for(const row of JSON.parse(text)) {
-      if(row.source_key===key && row.open_time===clock && row.recorded_at<=asOf) revisions.push(row);
+      if(row.source_key===key && row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf)
+        revisions.push(row);
     }
+  }
+  if (paged) {
+    // Return the two original clocks and fingerprints separately. Imported D1
+    // observations cannot stand in for PostgreSQL evidence at an earlier cutoff.
+    const db=env.DB.withSession('first-primary');
+    const live=await db.prepare(`SELECT open_time,digest,payload,d1_first_seen_ms
+      FROM bob_candle_d1_revision_v1
+      WHERE source_key=? AND open_time BETWEEN ? AND ?
+      ORDER BY open_time,digest LIMIT 513`).bind(key,first,clock).all();
+    if (live.results.length>512) return new Response(null,{status:503,headers});
+    return Response.json({key,manifest:manifestId,asOf,firstOpenTime:first,lastOpenTime:clock,
+      nextBeforeOpenTime:first>minute?first:null,
+      archiveRevisions:revisions,
+      d1Revisions:live.results.filter(row=>Number.isSafeInteger(row.d1_first_seen_ms) &&
+        row.d1_first_seen_ms<=cutoff)
+    },{headers});
   }
   return Response.json({key,openTime:clock,asOf,manifest:manifestId,
     status:revisions.length===0?'absent':revisions.length===1?'unique':'ambiguous',revisions},{headers});

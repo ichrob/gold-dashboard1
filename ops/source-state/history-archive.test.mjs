@@ -55,3 +55,57 @@ test('minute research reads observations at their original microsecond cutoff', 
     assert.deepEqual(record.revisions,rows.slice(0,count));
   }
 });
+
+test('history pages keep archive and native original observation clocks across the cursor', async () => {
+  const {gzipSync}=await import('node:zlib');
+  const {DatabaseSync}=await import('node:sqlite');
+  const hash=data=>createHash('sha256').update(data).digest('hex');
+  const key='biquote/1m', minute=60000;
+  const first=2*minute, later=3*minute;
+  const at='1970-01-01T02:11:00.000001Z', cutoff=Date.parse(at);
+  const rows=[first,later,later,later].map((open_time,i)=>({
+    source_key:key,open_time,recorded_at:i<3?at:'1970-01-01T02:11:00.000002Z',
+    fingerprint:String(i).repeat(64),payload:{close:i+1}}));
+  const objects=new Map();
+  function page(part) {
+    const data=JSON.stringify(part), gzip=gzipSync(data), digest=hash(gzip);
+    const path='gold-candle-history/v1/'+digest+'.json.gz';
+    objects.set(path,gzip);
+    const cursor=r=>[key,r.open_time,r.fingerprint];
+    return {key:path,compressedSha256:digest,compressedBytes:gzip.length,uncompressedBytes:data.length,
+      sourceReceipt:{first:cursor(part[0]),last:cursor(part.at(-1)),sha256:hash(data)}};
+  }
+  const manifest=JSON.stringify({version:1,key,pages:[page(rows.slice(0,2)),page(rows.slice(2))]});
+  const bucket={async get(path) {
+    if(path.endsWith('/'+hash(manifest)+'.json')) return {text:async()=>manifest};
+    const gzip=objects.get(path);
+    return gzip?{body:new Response(gzip).body,size:gzip.length}:null;
+  }};
+  const db=new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE bob_candle_d1_revision_v1(source_key,open_time,digest,payload,d1_first_seen_ms,PRIMARY KEY(source_key,open_time,digest)) WITHOUT ROWID');
+    const insert=db.prepare('INSERT INTO bob_candle_d1_revision_v1 VALUES(?,?,?,?,?)');
+    insert.run(key,first,'a','{"close":1}',cutoff);
+    insert.run(key,later,'b','{"close":2}',cutoff-1);
+    insert.run(key,later,'c','{"close":3}',cutoff);
+    insert.run(key,later,'d','{"close":4}',cutoff+1);
+    insert.run(key,later,'e','{"close":5}',null);
+    insert.run('xaus/1m',later,'f','{"close":6}',cutoff);
+    const env={WRITE_TOKEN:'test',CANDLE_ARCHIVE:bucket,DB:{withSession:()=>({
+      prepare:sql=>({bind:(...args)=>({all:()=>({results:db.prepare(sql).all(...args)})})})
+    })}};
+    const url='https://worker.test/v1/candle-history/biquote/1m/page?manifest='+hash(manifest)+'&asOf='+at;
+    const fetchPage=(suffix='',token='test')=>worker.fetch(new Request(url+suffix,{headers:{Authorization:'Bearer '+token}}),env);
+    assert.equal((await fetchPage('','wrong')).status,403);
+    assert.equal((await fetchPage('&beforeOpenTime=123')).status,400);
+    const newer=await (await fetchPage()).json();
+    assert.equal(newer.firstOpenTime,later);
+    assert.equal(newer.lastOpenTime,130*minute);
+    assert.deepEqual(newer.archiveRevisions,rows.slice(1,3));
+    assert.deepEqual(newer.d1Revisions.map(r=>[r.digest,r.d1_first_seen_ms]),[['b',cutoff-1],['c',cutoff]]);
+    const older=await (await fetchPage('&beforeOpenTime='+newer.nextBeforeOpenTime)).json();
+    assert.equal(older.nextBeforeOpenTime,null);
+    assert.deepEqual(older.archiveRevisions,[rows[0]]);
+    assert.deepEqual(older.d1Revisions.map(r=>r.digest),['a']);
+  } finally { db.close(); }
+});
