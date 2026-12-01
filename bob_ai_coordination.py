@@ -11,6 +11,8 @@ from bob_issue_watchdog import CODES, issue_title, github_request, open_issue_ro
 REPO = "ichrob/gold-dashboard1"
 MARKER = "<!-- BOB_AI_HANDOFF_V1:"
 MAX_PER_RUN = 3
+MAX_COMMENT_ROWS = 250
+COMMENT_PAGE_SIZES = (20, 10, 5, 2, 1)
 TRUSTED_COMMENT_AUTHORS = frozenset(("ichrob", "github-actions[bot]"))
 # Diagnostic code only; never emit arbitrary issue text, logs or data.
 HINTS = {
@@ -110,6 +112,52 @@ def handoff(code, number):
     )
 
 
+def trusted_handoff_exists(*, number, code, token, repo, requester):
+    """Read a complete bounded comment history without oversized responses.
+
+    A single ``per_page=100`` response can exceed github_request's deliberate
+    200 kB cap when an established incident contains long evidence comments.
+    Restart at page one with a smaller page size after that exact bounded-read
+    failure.  Finding a trusted marker is conclusive; absence is conclusive
+    only after reaching the end of the history.  Never publish a duplicate
+    from a partial list.
+    """
+    marker = MARKER + code + " -->"
+    for size in COMMENT_PAGE_SIZES:
+        try:
+            seen = 0
+            for page in range(1, (MAX_COMMENT_ROWS // size) + 2):
+                comments = requester(
+                    "GET",
+                    (f"/issues/{number}/comments?per_page={size}"
+                     f"&page={page}"),
+                    token=token,
+                    repo=repo,
+                )
+                if not isinstance(comments, list) or len(comments) > size:
+                    raise ValueError("invalid-comment-list")
+                seen += len(comments)
+                if seen > MAX_COMMENT_ROWS:
+                    raise ValueError("comment-list-too-large")
+                if any(
+                    isinstance(item, dict)
+                    and isinstance(item.get("body"), str)
+                    and isinstance(item.get("user"), dict)
+                    and item["user"].get("login") in TRUSTED_COMMENT_AUTHORS
+                    and marker in item["body"]
+                    for item in comments
+                ):
+                    return True
+                if len(comments) < size:
+                    return False
+            raise ValueError("comment-list-too-large")
+        except ValueError as exc:
+            if str(exc) == "GitHub response too large":
+                continue
+            raise
+    raise ValueError("GitHub response too large")
+
+
 def coordinate(*, token, repo, requester=github_request, limit=MAX_PER_RUN):
     if not token or repo != REPO or type(limit) is not int or not 1 <= limit <= MAX_PER_RUN:
         raise ValueError("configuration-denied")
@@ -118,15 +166,8 @@ def coordinate(*, token, repo, requester=github_request, limit=MAX_PER_RUN):
     for number, code in cases:
         if added >= limit:
             break
-        comments = requester("GET", f"/issues/{number}/comments?per_page=100", token=token, repo=repo)
-        if not isinstance(comments, list) or len(comments) >= 100:
-            # Cannot verify completeness -> fail closed, never duplicate.
-            continue
-        marker = MARKER + code + " -->"
-        if any(isinstance(x, dict) and isinstance(x.get("body"), str)
-               and isinstance(x.get("user"), dict)
-               and x["user"].get("login") in TRUSTED_COMMENT_AUTHORS
-               and marker in x["body"] for x in comments):
+        if trusted_handoff_exists(number=number, code=code, token=token,
+                                  repo=repo, requester=requester):
             continue
         requester("POST", f"/issues/{number}/comments", token=token, repo=repo,
                   data={"body": handoff(code, number)})
