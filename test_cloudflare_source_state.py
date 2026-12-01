@@ -57,6 +57,24 @@ class CloudflareSourceTests(unittest.TestCase):
             self.assertEqual(row['revision'], 2)
             db.assert_called_once()
 
+    def test_upstream_http_failure_evidence_preserves_error_without_secrets(self):
+        for method, code in (('GET', 429), ('PUT', 500), ('PUT', 409)):
+            with self.subTest(method=method, code=code):
+                error = HTTPError('https://private.invalid/path', code, 'private-body', {}, None)
+                opener = MagicMock()
+                opener.open.side_effect = error
+                with patch.object(external, 'build_opener', return_value=opener), \
+                        patch('builtins.print') as log:
+                    with self.assertRaises(HTTPError) as raised:
+                        external.exchange(method, 'private-token')
+                    self.assertIs(raised.exception, error)
+                    opener.open.assert_called_once()
+                    if code == 409:
+                        log.assert_not_called()
+                    else:
+                        log.assert_called_once_with(
+                            f'BOB_SOURCE_D1_HTTP method={method} status={code}', flush=True)
+
     @patch.dict('os.environ', BOB_SOURCE_D1_TOKEN='test')
     def test_external_failure_does_not_reactivate_postgres(self):
         db = MagicMock()
