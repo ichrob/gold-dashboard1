@@ -2282,6 +2282,8 @@ if __name__ == "__main__":
     # One opt-in, read-only catalog/WAL check, with no maintenance actions.
     import storage_repack_survey
     storage_repack_survey.start_if_enabled()
+    import cloudflare_candle_publish
+    cloudflare_candle_publish.start_if_enabled()
     # Optional, rollback-only pgstattuple probe: no permanent extension or
     # source update; its separate flag is off by default.
     import storage_repack_bloat_probe
