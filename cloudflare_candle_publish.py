@@ -14,7 +14,8 @@ def exchange(key, token, method, packet=None):
     url = 'https://bob-source-state.robsimon.workers.dev/v1/candles/' + key
     body = None if packet is None else canonical(packet).encode('ascii')
     req = Request(url, data=body, method=method, headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+        'Accept': 'application/json', 'User-Agent': 'Bob-Candle-Checkpoint/1.0'})
     try:
         with build_opener(NoRedirect()).open(req, timeout=15) as response:
             if method == 'HEAD':
