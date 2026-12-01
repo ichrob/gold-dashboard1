@@ -57,7 +57,7 @@ class Default(WorkerEntrypoint):
             if not isinstance(saved, str):
                 raise ValueError("invalid checkpoint")
             request["state"] = decode(saved.encode("utf-8"))
-        state_bytes = canonical(advance_checked(request))
+        state_bytes = canonical(advance_checked(request, reuse_signal_context=True))
         # The private checkpoint consumer only needs these three fields. Hash
         # the exact canonical bytes we are about to send, without re-encoding
         # the full model state or sorting and hashing the candle bundle again.
