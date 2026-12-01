@@ -25,9 +25,33 @@ export default class extends WorkerEntrypoint {
       if (checkpoint.nextDigest !== input.expectedStateDigest) throw new Error("checkpoint gap");
       // Python verifies the saved predecessor using canonical Python JSON.
     }
-    const result = JSON.parse(await this.env.MODEL.transition(snapshot, checkpoint?.stateJson ?? null));
-    if (result.nextStateDigest !== expectedNextDigest || result.realOrders !== false)
-      throw new Error("simulation mismatch");
+    // Keep the complete numerical representation inside Python. The service
+    // binding carries text and the first tick has no saved predecessor field.
+    const envelope = checkpoint ? {snapshot, saved:checkpoint.stateJson} : {snapshot};
+    let phase = "model-invocation";
+    let result;
+    try {
+      const response = await this.env.MODEL.fetch("https://model.internal/transition", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(envelope)
+      });
+      if (!response.ok) {
+        const code = await response.text();
+        const known = ["predecessor-digest","clock","size","model-input","module","attribute",
+                       "runtime","model","envelope"];
+        phase = known.includes(code) ? code : "model-http-" + response.status;
+        throw new Error("model rejected");
+      }
+      phase = "model-response";
+      result = await response.json();
+      phase = "next-digest";
+      if (result.nextStateDigest !== expectedNextDigest || result.realOrders !== false)
+        throw new Error("simulation mismatch");
+    } catch {
+      // Two fixed private receipts. No prices, input snapshots or accounts.
+      await this.env.CHECKPOINTS.put("simulation-shadow/diagnosis/" + family + ".json",
+        JSON.stringify({family, checkedAt:input.now, phase}));
+      throw new Error("comparison failed");
+    }
     const body = JSON.stringify({stateJson:result.stateJson, checkedAt:input.now,
       nextDigest:result.nextStateDigest, snapshotHash:await hash(snapshot)});
     const written = await this.env.CHECKPOINTS.put(key, body, {

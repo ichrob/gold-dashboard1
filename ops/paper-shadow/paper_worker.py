@@ -1,6 +1,7 @@
 """Private Cloudflare service-binding adapter for Bob's two paper simulations."""
 import base64
 import hashlib
+import json
 import tempfile
 import zlib
 from pathlib import Path
@@ -27,7 +28,26 @@ from paper_offload_simulation_tick import evaluate
 
 class Default(WorkerEntrypoint):
     async def fetch(self, request):
-        return Response("Not found", status=404)
+        if request.method != "POST" or str(request.url) != "https://model.internal/transition":
+            return Response("Not found", status=404)
+        try:
+            raw = await request.text()
+            if len(raw) > 6 * MAX_BYTES:
+                return Response("envelope", status=413)
+            packet = json.loads(raw)
+            if not isinstance(packet, dict) or not {"snapshot"} <= packet.keys() <= {"snapshot", "saved"}:
+                return Response("envelope", status=400)
+            result = self.transition(packet["snapshot"], packet.get("saved"))
+            return Response(result, headers={"Content-Type": "application/json"})
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+            known = {"checkpoint digest mismatch": "predecessor-digest",
+                     "simulation did not accept observation": "clock",
+                     "payload-too-large": "size", "request-too-large": "size"}
+            return Response(known.get(str(exc), "model-input"), status=422)
+        except Exception as exc:
+            code = {"ModuleNotFoundError": "module", "ImportError": "module",
+                    "AttributeError": "attribute", "RuntimeError": "runtime"}.get(type(exc).__name__, "model")
+            return Response(code, status=500)
 
     def transition(self, snapshot, saved=None):
         if not isinstance(snapshot, str) or len(snapshot) > MAX_BYTES:
