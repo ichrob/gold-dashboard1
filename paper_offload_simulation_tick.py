@@ -10,7 +10,7 @@ import independent_intraday_paper as intraday
 from paper_offload_entry_pilot import MAX_BYTES, canonical, decode, digest
 
 
-def advance_checked(request):
+def advance_checked(request, *, reuse_signal_context=False):
     fields = {"protocol", "state", "expectedStateDigest", "now", "market", "bundle"}
     if not isinstance(request, dict) or request.get("protocol") != "bob-paper-tick-v1":
         raise ValueError("unknown protocol")
@@ -47,7 +47,8 @@ def advance_checked(request):
     if version == shadow.VERSION:
         result = shadow.advance(*args, request["profiles"])
     else:
-        result = intraday.advance(*args)
+        result = (intraday.advance(*args, reuse_signal_context=True)
+                  if reuse_signal_context else intraday.advance(*args))
     if result.get("version") != version or result.get("checkedAt") != now:
         raise ValueError("simulation did not accept observation")
     return result

@@ -173,26 +173,7 @@ def _ema_gate(name, five, reference, side, atr):
                 gapAtr=round(gap/atr, 5), limitAtr=multiple,
                 gapPct=round(100*gap/reference, 5), rule=policy)
 
-def _signals(bundle, now, name, not_before=None):
-    if name == "early800":
-        # This arm intentionally trades only immediately after an original
-        # completed 5m breakout confirmed by separately closed 15m bars.
-        five, error = rapid.original_five_minute_bars(bundle, now)
-        if not five:
-            return None, error or "no-original-5m"
-        atr = rapid.atr5(five)
-        if not positive(atr):
-            return None, "atr-unavailable"
-        breakout = rapid.candidate_signals([], now, original_bars=five)["breakout"]
-        side = breakout.get("direction")
-        if side not in ("LONG", "SHORT"):
-            return None, "no-5m-breakout"
-        if original_15m_direction(bundle, now) != side:
-            return None, "no-15m-alignment"
-        return dict(direction=side, closedAt=breakout["closedAt"],
-                    signalKind="5m-breakout-15m-confirmed", atr=atr,
-                    referenceClose=five[-1]["close"]), None
-
+def _continuation_context(bundle, now):
     # Unlike the 800 EUR 5m-breakout arm, this 1000 EUR *1m* arm must not
     # wait for a NEW 5m close. The old shared 90s 5m freshness gate wrongly
     # blocked valid, newly closed 1m continuation signals for most of each
@@ -235,6 +216,40 @@ def _signals(bundle, now, name, not_before=None):
         reference=five[-1]["close"]
     else:
         return None, "no-1m-5m-continuation"
+    return (five, atr, side, clock, kind, reference), None
+
+
+def _signals(bundle, now, name, not_before=None, signal_context=None):
+    if name == "early800":
+        # This arm intentionally trades only immediately after an original
+        # completed 5m breakout confirmed by separately closed 15m bars.
+        five, error = rapid.original_five_minute_bars(bundle, now)
+        if not five:
+            return None, error or "no-original-5m"
+        atr = rapid.atr5(five)
+        if not positive(atr):
+            return None, "atr-unavailable"
+        breakout = rapid.candidate_signals([], now, original_bars=five)["breakout"]
+        side = breakout.get("direction")
+        if side not in ("LONG", "SHORT"):
+            return None, "no-5m-breakout"
+        if original_15m_direction(bundle, now) != side:
+            return None, "no-15m-alignment"
+        return dict(direction=side, closedAt=breakout["closedAt"],
+                    signalKind="5m-breakout-15m-confirmed", atr=atr,
+                    referenceClose=five[-1]["close"]), None
+
+    # Reuse only the common, account-independent calculation from this
+    # very same observation. Epoch cutoffs and EMA rules remain per account.
+    if signal_context is None:
+        context, error = _continuation_context(bundle, now)
+    else:
+        if "continuation" not in signal_context:
+            signal_context["continuation"] = _continuation_context(bundle, now)
+        context, error = signal_context["continuation"]
+    if context is None:
+        return None, error
+    five, atr, side, clock, kind, reference = context
     # Ignore already-closed signals at the moment a new paper arm starts.
     if finite(not_before) and clock <= not_before:
         return None, "awaiting-new-signal-after-gap"
@@ -743,7 +758,8 @@ def _risk_loss_report(state, total_closed):
     return out
 
 
-def _advance_core(old, bundle, market, now, research=False, research_cap=None):
+def _advance_core(old, bundle, market, now, research=False, research_cap=None,
+                  signal_context=None):
     # Isolated fixed-reference research opportunities; default rules unchanged.
     """Pure testable transition. Never rewrites existing paper control tables."""
     state=copy.deepcopy(old)
@@ -891,8 +907,9 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None):
         if finite(a.get("lastExitAt")) and now-a["lastExitAt"]<3*MINUTE:
             a["lastWait"]="cooldown"
             continue
+        signal_args = {} if signal_context is None else {"signal_context": signal_context}
         sig, reason=_signals(bundle,now,name,
-                             not_before=a.get("epochStartedAt"))
+                             not_before=a.get("epochStartedAt"), **signal_args)
         if sig is None:
             a["lastWait"]=reason
             if reason in ("minute-evidence-invalid", "minute-history-gap",
@@ -1238,7 +1255,7 @@ def _daily_risk_report(daily):
         olderMissingDaysReconstructed=False,originalDeletionAuthorized=False)
 
 
-def _advance_risk_study(previous, bundle, market, now):
+def _advance_risk_study(previous, bundle, market, now, signal_context=None):
     if not finite(now) or now<=0:
         return previous
     if not isinstance(previous,dict) or previous.get("version")!=RISK_STUDY_VERSION:
@@ -1250,7 +1267,8 @@ def _advance_risk_study(previous, bundle, market, now):
                 checkedAt=now,arms={})
     for name,cap in RISK_STUDY_CAPS.items():
         result["arms"][name]=_advance_core(previous["arms"][name],
-            bundle,market,now,research=True,research_cap=cap)
+            bundle,market,now,research=True,research_cap=cap,
+            **({} if signal_context is None else {"signal_context": signal_context}))
     p=result["arms"]["researchOnly"]["accounts"]["flex1000"]["position"]
     if p and p["enteredAt"]==now:
         p["researchComparedCaps"]=[
@@ -1311,11 +1329,13 @@ def _risk_study_report(study):
               "in after-cap evidence. The cap is not a guaranteed loss bound."))
 
 
-def advance(old, bundle, market, now):
+def advance(old, bundle, market, now, *, reuse_signal_context=False):
     """Original model transition; independent audits may never block it."""
-    modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now), now)
+    # Opt-in private worker only. Never carry evidence across observations.
+    signal_args = {"signal_context": {}} if reuse_signal_context else {}
+    modeled = _audit_entry_gate(old, _advance_core(old, bundle, market, now, **signal_args), now)
     try:
-        study=_advance_risk_study(old.get("riskBudgetStudy"),bundle,market,now)
+        study=_advance_risk_study(old.get("riskBudgetStudy"),bundle,market,now, **signal_args)
         if study is not None:
             modeled["riskBudgetStudy"]=study
         modeled.pop("riskBudgetStudyError",None)
