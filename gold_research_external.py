@@ -20,7 +20,7 @@ import memory_watch
 
 _EXECUTOR_RECEIPT_FIELDS = {
     "schemaVersion", "executor", "stage", "updatedAt", "lastInvokedAt",
-    "lastLocalDay", "lastLocalHour", "lastInvocationStatus", "lastWindowAt",
+    "lastLocalDay", "lastLocalHour", "lastInvocationSource", "lastInvocationStatus", "lastWindowAt",
     "lastWindowDay", "lastClaimAttemptAt", "lastClaimDay", "lastClaimStatus",
     "lastClaimLeaseObserved", "lastResultAt", "lastResultDay", "lastResultStatus",
     "lastCompleteAt", "lastCompleteDay", "lastCompleteStatus", "lastErrorAt",
@@ -82,9 +82,13 @@ def main():
     now = datetime.now(timezone.utc)
     local = now.astimezone(daily.ZONE)
     observed_at = now.isoformat()
+    invocation_source = os.environ.get("BOB_RESEARCH_INVOCATION_SOURCE")
+    if invocation_source != "registered-entry-2251":
+        invocation_source = "unknown"
     _write_executor_receipt("invoked", now, lastInvokedAt=observed_at,
                             lastLocalDay=local.date().isoformat(),
-                            lastLocalHour=local.hour)
+                            lastLocalHour=local.hour,
+                            lastInvocationSource=invocation_source)
     if local.weekday() >= 5 or local.hour != 20 or closed_seconds("gold", int(now.timestamp()*1000)):
         _write_executor_receipt("outside-window", now,
                                 lastInvocationStatus="outside-window")
