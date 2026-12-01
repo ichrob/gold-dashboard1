@@ -177,16 +177,17 @@ class ExactArchiveTests(unittest.TestCase):
 
     def test_preflight_uses_existing_h1_refresh_and_never_approves_trading(self):
         from types import SimpleNamespace
-        from unittest.mock import patch
+        from unittest.mock import Mock, patch
         import candle_reliability as c
         native = [bar(START+i*HOUR) for i in range(31)]
-        fake = SimpleNamespace(_live_cache={"history":{"bars_by_tf":{"1h":native}}})
-        with patch("server._dmi_hourly_ready", return_value=False), \
-             patch("server.dmi_hourly_alternative", return_value=[]), \
-             patch("server._refresh_dmi_hourly_if_needed") as refresh, \
-             patch.object(c, "_DMI_PREFLIGHT_STATE", None):
-            result = c.refresh_dmi_preflight(__import__("server"), now=NOW/1000)
-        refresh.assert_called_once_with(native)
+        fake = SimpleNamespace(
+            _live_cache={"history":{"bars_by_tf":{"1h":native}}},
+            _dmi_hourly_ready=Mock(return_value=False),
+            dmi_hourly_alternative=Mock(return_value=[]),
+            _refresh_dmi_hourly_if_needed=Mock())
+        with patch.object(c, "_DMI_PREFLIGHT_STATE", None):
+            result = c.refresh_dmi_preflight(fake, now=NOW/1000)
+        fake._refresh_dmi_hourly_if_needed.assert_called_once_with(native)
         self.assertEqual(result, {"state":"warming", "researchOnly":True,
                                   "tradeApproved":False})
 
