@@ -31,20 +31,22 @@ class Capture:
         self.lock = threading.Lock()
 
     def batch(self):
-        enabled = False
+        return Batch(self)
+
+    def reserve(self):
         if self.deadline:
             with self.lock:
                 if (self.remaining and self.wall() < self.deadline
                         and self.mono() < self.monotone_deadline):
                     self.remaining -= 1
-                    enabled = True
-        return Batch(self, enabled)
+                    return True
+        return False
 
 
 class Batch:
-    def __init__(self, capture, enabled):
+    def __init__(self, capture):
         self.capture = capture
-        self.id = uuid.uuid4().hex if enabled else None
+        self.id = None
         self.pending = []
         self.started = set()
 
@@ -67,9 +69,14 @@ class Batch:
 
     @contextlib.contextmanager
     def family(self, family):
-        if self.id is None or family not in FAMILIES or family in self.started:
+        if family not in FAMILIES or family in self.started:
             yield
             return
+        if self.id is None:
+            if not self.capture.reserve():
+                yield
+                return
+            self.id = uuid.uuid4().hex
         self.started.add(family)
         run, started = uuid.uuid4().hex, self.capture.mono()
         self._mark(family, run, started, "begin")
