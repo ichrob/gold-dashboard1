@@ -56,6 +56,10 @@ export default {
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
     if (path === '/v1/candle-history/biquote/1m') return historicalMinute(request, env);
+    if (path === '/v1/candle-results/background-probe' && request.method === 'GET' && env.CANDLE_ANALYSIS) {
+      const q=new URL(request.url).searchParams;
+      return env.CANDLE_ANALYSIS.fetch('https://analysis.internal/probe?frame='+encodeURIComponent(q.get('frame') || '15m'));
+    }
     const xaus = /^\/v1\/candle-reconcile\/xaus\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
     if (xaus && request.method==='POST') {
       if (!await freshBiQuote(Date.now())) return Response.json({status:'market-quote-unavailable'},{status:503,headers});
