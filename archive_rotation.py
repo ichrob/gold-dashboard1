@@ -112,7 +112,13 @@ def _download(drive, proof, identity, destination):
     sealed.unlink()
 
 
-def retire(drive, old, new, record_coverage, prior=None):
+def retire(drive, old, new, record_coverage, prior=None, *, prepare_only=False):
+    """Explicit prepare-only caller must hold the existing archive coordination lock.
+
+    The scheduled caller is unchanged. Prepare one authorized replacement with
+    the normal durable reservation, quota preflight and verified remote restore,
+    but retain the original even if an ETag is available.
+    """
     if (not _proven(old, drive.folder_id) or not _proven(new, drive.folder_id)
             or len({old['driveFileId'],new['driveFileId'],old['receiptFileId'],new['receiptFileId']}) != 4):
         return 'proof-incomplete'
@@ -132,7 +138,7 @@ def retire(drive, old, new, record_coverage, prior=None):
         return 'covered-backup-removed'
     if not _single_revision(drive, old['driveFileId']):
         return 'historical-revisions-retained'
-    if not before[3]:
+    if not before[3] and not prepare_only:
         return 'version-precondition-unavailable'
     root = os.environ.get('BOB_ARCHIVE_WORK_DIRECTORY','/tmp/bob-archive')
     with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -188,6 +194,11 @@ def retire(drive, old, new, record_coverage, prior=None):
     if (_identity(drive, new) != after or _metadata(drive, recipe_id) != info
             or not _single_revision(drive, old['driveFileId'])):
         return 'drive-version-changed'
+    if prepare_only:
+        return 'replacement-prepared-original-retained'
+    # The explicit preparation path must never weaken the deletion condition.
+    if not before[3]:
+        return 'version-precondition-unavailable'
     request = drive.api.files().delete(fileId=old['driveFileId'])
     request.headers['If-Match'] = before[3]
     request.execute(num_retries=0)
