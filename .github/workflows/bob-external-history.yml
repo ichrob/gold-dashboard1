@@ -59,6 +59,25 @@ jobs:
           if free < 25:
               raise SystemExit("Below 25% available RAM")
           PYTHON
+      - name: Verify Aiven read-only SQL over TLS
+        if: github.event_name == 'push'
+        run: |
+          export BOB_AIVEN_HISTORY_CA_FILE="$RUNNER_TEMP/history-ca.pem"
+          umask 077
+          printf '%s\\n' "$BOB_AIVEN_HISTORY_CA_PEM" > "$BOB_AIVEN_HISTORY_CA_FILE"
+          python -m pip install --quiet 'psycopg[binary]>=3.2,<4'
+          python - <<'PYTHON'
+          import os
+          from aiven_readonly_probe import probe
+
+          result = probe({
+              "BOB_AIVEN_TEST_DATABASE_URL": os.environ["BOB_AIVEN_HISTORY_URL"],
+              "BOB_AIVEN_TEST_CA_FILE": os.environ["BOB_AIVEN_HISTORY_CA_FILE"],
+          })
+          if result != {"status": "connected-read-only", "readOnly": True}:
+              raise SystemExit(result["status"])
+          print("Aiven SQL TLS readback: connected-read-only")
+          PYTHON
       - name: Evaluate verified B2 archive
         if: github.event_name != 'push'
         run: |
