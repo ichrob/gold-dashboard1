@@ -6,7 +6,9 @@ or infer that an added/removed file is deployed, healthy or used at runtime.
 import re
 from pathlib import Path
 
-_MAX_ROOT_ENTRIES = 1500
+# PR #2224 merged tree contains 1501 tracked root entries (518 eligible).
+# Leave room for test/build artifacts and growth while retaining a hard scan cap.
+_MAX_ROOT_ENTRIES = 3000
 _MAX_MODULES = 900
 _MODULE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,139}\.(?:py|js|mjs|cjs)\Z")
 _SUFFIXES = (".py", ".js", ".mjs", ".cjs")
