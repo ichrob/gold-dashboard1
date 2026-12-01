@@ -164,13 +164,13 @@ def harvest(conn):
     if time.monotonic() - _last_check < 30:
         return
     # Rotate by key even when an unchanged result causes no physical row update.
-    sql = """SELECT id,started_at,ends_at,plan,result FROM bob_stop_target_tests
-             WHERE complete=FALSE AND id>%s ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED"""
+    sql = """SELECT id,started_at,ends_at,plan,result,checked_at FROM bob_stop_target_tests
+             WHERE complete=FALSE AND id>%s ORDER BY id LIMIT 20"""
     rows = conn.execute(sql, (_batch_after,)).fetchall()
     if not rows and _batch_after:
         rows = conn.execute(sql, ("",)).fetchall()
     now = datetime.now(timezone.utc)
-    for key, start, end, plan, saved in rows:
+    for key, start, end, plan, saved, checked in rows:
         checkpoint = saved.get("_progress")
         upper = min(end, now)
         if checkpoint:
@@ -203,7 +203,10 @@ def harvest(conn):
             continue
         if result != saved:
             conn.execute("""UPDATE bob_stop_target_tests SET result=%s::jsonb,checked_at=%s,
-                         complete=%s WHERE id=%s""", (json.dumps(result),now,result["complete"],key))
+                         complete=%s WHERE id=(SELECT id FROM bob_stop_target_tests WHERE id=%s
+                         AND NOT complete AND checked_at IS NOT DISTINCT FROM %s FOR UPDATE SKIP LOCKED)
+                         AND checked_at IS NOT DISTINCT FROM %s""",
+                         (json.dumps(result),now,result["complete"],key,checked,checked))
     _batch_after = rows[-1][0] if rows else ""
     _last_check = time.monotonic()
 
