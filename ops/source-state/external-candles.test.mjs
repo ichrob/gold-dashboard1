@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {biquoteHourTarget, biquoteTarget, dueFrames} from './worker.mjs';
+import {biquoteHourTarget, biquoteTarget, dueFrames, initialCandleCatchupAllowed} from './worker.mjs';
 const hour=3600000, start=Date.UTC(2026,10,20), now=start+8*hour;
 const bar=(index,close=2001)=>({openTime:new Date(start+index*hour).toISOString(),
   open:2000,high:2002,low:1999,close,isOpen:false});
@@ -96,4 +96,13 @@ test('all six intervals are scheduled and only complete candles pass',()=>{
     const result=biquoteTarget([],{...packet([make(0),make(1)]),interval:frame},start+step,frame);
     assert.deepEqual(result.changed,[start]);
   }
+});
+
+
+test('initial candle backfill is opt-in while live deltas stay enabled',()=>{
+  assert.equal(initialCandleCatchupAllowed(0,65,undefined),false);
+  assert.equal(initialCandleCatchupAllowed(0,2000,'0'),false);
+  assert.equal(initialCandleCatchupAllowed(0,2000,'1'),true);
+  assert.equal(initialCandleCatchupAllowed(0,64,undefined),true);
+  assert.equal(initialCandleCatchupAllowed(166,2000,undefined),true);
 });
