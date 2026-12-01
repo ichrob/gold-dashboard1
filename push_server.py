@@ -1313,8 +1313,11 @@ class Handler(BaseHTTPRequestHandler):
                         count = conn.execute("SELECT count(*) FROM subscriptions WHERE general_enabled=TRUE").fetchone()[0]
                         return {"activeMonitors": count, "activeTrades": 0}
                     count = conn.execute("SELECT count(*) FROM subscriptions WHERE general_enabled=TRUE OR (trade_enabled=TRUE AND active_trade=TRUE)").fetchone()[0]
-                    trades = conn.execute("SELECT count(*) FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE").fetchone()[0]
-                    return {"activeMonitors": count, "activeTrades": trades}
+                    trades, other_basis = conn.execute("""SELECT count(*), count(*) FILTER (
+                        WHERE trade_monitor IS NOT NULL AND trade_monitor->>'instrument' IS DISTINCT FROM 'XAU/USD')
+                        FROM subscriptions WHERE trade_enabled=TRUE AND active_trade=TRUE""").fetchone()
+                    return {"activeMonitors": count, "activeTrades": trades,
+                            "externalFibOnly": bool(os.environ.get('BOB_EXTERNAL_FIB_TOKEN') and not other_basis)}
                 result = read_db_report("monitor-status", monitor_status_report)
                 send_json(self, 200, result)
                 return
@@ -2022,6 +2025,20 @@ class Handler(BaseHTTPRequestHandler):
                 bars_by_tf = payload.get("barsByTf", {})
                 if not isinstance(bars_by_tf, dict):
                     raise ValueError("Kerzendaten fehlen")
+                external_only = payload.get('externalFibOnly') is True
+                snapshots, external = {}, {}
+                if external_only:
+                    if not os.environ.get('BOB_EXTERNAL_FIB_TOKEN'):
+                        send_json(self, 503, {'error': 'External monitor unavailable'})
+                        return
+                    # Release the connection before contacting the external evaluator.
+                    with db() as conn:
+                        snapshots = dict(conn.execute("""SELECT id,trade_monitor FROM subscriptions
+                            WHERE trade_enabled AND active_trade AND trade_monitor->>'instrument'='XAU/USD'""").fetchall())
+                    try:
+                        external = fibonacci_monitor.external_results(snapshots, os.environ['BOB_EXTERNAL_FIB_TOKEN'])
+                    except (OSError, ValueError, TypeError, KeyError) as exc:
+                        print('BOB_FIB external_unavailable='+type(exc).__name__, flush=True)
                 sent = 0
                 with db() as conn:
                     # Overlapping scanner cycles carry the same monitor work. Rows
@@ -2037,17 +2054,23 @@ class Handler(BaseHTTPRequestHandler):
                     """).fetchall()
                     key = vapid() if rows else None
                     for sid, sub, monitor in rows:
-                        monitor_bars = bars_by_tf.get(monitor['timeframe'], [])
-                        checkpoint, alerts, status = fibonacci_monitor.advance_monitor(monitor, monitor_bars)
+                        if external_only:
+                            if snapshots.get(sid) != monitor:
+                                continue  # New or concurrently advanced monitor. Retry on the next poll.
+                            checkpoint, alerts, status, last_close = external.get(sid, (dict(monitor), [], 'unavailable', None))
+                        else:
+                            monitor_bars = bars_by_tf.get(monitor['timeframe'], [])
+                            checkpoint, alerts, status = fibonacci_monitor.advance_monitor(monitor, monitor_bars)
                         # Weekend candle gaps are not failures when a genuine
                         # final Friday candle is present. Do not silence older outages.
                         clock_ms = int(time.time() * 1000)
                         if status == 'unavailable' and monitor.get('dataHealth') != 'unavailable' and background_push.gold_weekend_close(clock_ms) is not None:
-                            step = fibonacci_monitor.STEPS[monitor['timeframe']]
-                            last_close = max((bar['openTime'] + step for bar in monitor_bars
-                                              if isinstance(bar, dict) and type(bar.get('openTime')) in (int, float)
-                                              and bar.get('instrument') == monitor['instrument']
-                                              and bar.get('isOpen') is False), default=None)
+                            if not external_only:
+                                step = fibonacci_monitor.STEPS[monitor['timeframe']]
+                                last_close = max((bar['openTime'] + step for bar in monitor_bars
+                                                  if isinstance(bar, dict) and type(bar.get('openTime')) in (int, float)
+                                                  and bar.get('instrument') == monitor['instrument']
+                                                  and bar.get('isOpen') is False), default=None)
                             if background_push.weekend_quote_at_close(clock_ms, last_close):
                                 status = 'closed'
                         checkpoint, alerts = fibonacci_monitor.notification_alerts(checkpoint, alerts)
