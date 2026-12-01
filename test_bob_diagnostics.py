@@ -841,6 +841,95 @@ class FocusedReadAccessTests(unittest.TestCase):
         self.assertFalse(data['realOrders'])
         self.assertEqual(diagnostics_reader.call_count,1)
 
+    def test_selected_focus_keeps_evidence_and_reads_only_required_routes(self):
+        import server
+        from unittest.mock import patch
+        simulation = {'status':'observed', 'modelPlanAudit':{'status':'observed'},
+                      'researchReports':{'items':[{'calculatedAt':42, 'report':{
+                          'learningCycle':{'selfReview':{'mode':'RESEARCH_ONLY'}}}}]},
+                      'gapEvidence':{'status':'partial'}, 'accounts':[],
+                      'analysis':{'status':'observed', 'timeframes':{}}}
+        def remote(path):
+            if path == '/simulation-status':
+                return simulation
+            return {'status':'observed'}
+        routes = {
+            'mobile': {'/android-diagnostic-status', '/android-read-status', '/simulation-status'},
+            'sources': {'/simulation-status', '/push-delivery-history'},
+            'products': {'/simulation-status'},
+            'simulation': {'/simulation-status', '/comparison-status', '/risk-paper'},
+        }
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for owner, name in ((server, 'background_health'),
+                                (server.auto_collection, 'status'),
+                                (server.degiro_sync, 'status'),
+                                (server.candle_reliability, 'snapshot'),
+                                (diagnostics, 'analysis_snapshot'),
+                                (diagnostics, 'market_snapshot')):
+                stack.enter_context(patch.object(owner, name, return_value={'status':'unavailable'}))
+            self._compare_focused_inputs(server, remote, routes)
+
+    def _compare_focused_inputs(self, server, remote, routes):
+        from unittest.mock import patch
+        with patch('time.monotonic', return_value=123456), patch('time.time', return_value=1795910000), patch.object(
+            server, 'read_private_report_for_mcp', side_effect=remote
+        ) as read, patch.object(server, 'read_private_product_audit_for_mcp',
+                                return_value={'status':'observed'}) as audit:
+            full = server.read_diagnostics_for_mcp()
+            for focus, expected in routes.items():
+                with self.subTest(focus=focus):
+                    read.reset_mock()
+                    audit.reset_mock()
+                    report = server.read_diagnostics_for_mcp(focus)
+                    self.assertCountEqual([c.args[0] for c in read.call_args_list], expected)
+                    self.assertEqual(audit.call_count, int(focus in ('products', 'mobile')))
+                    projected = diagnostics.focused_report(report, focus)
+                    reference = diagnostics.focused_report(full, focus)
+                    self.assertEqual(projected['areas'], reference['areas'])
+                    self.assertEqual(projected['summary'], reference['summary'])
+
+    def test_storage_focus_reads_only_storage_and_keeps_projection(self):
+        import server
+        req = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+               'params': {'name': 'bob_diagnostics', 'arguments': {'focus': 'storage'}}}
+        full = Mock(side_effect=AssertionError('unexpected full report'))
+        from unittest.mock import patch
+        for value in ({'status': 'observed', 'databaseBytes': 12345}, None):
+            with self.subTest(value=value), patch.object(server, 'read_private_report_for_mcp') as read:
+                if value is None:
+                    read.side_effect = RuntimeError('unavailable')
+                else:
+                    read.return_value = value
+                _, reply = bob_mcp.handle(req, Mock(), full,
+                                          storage_reader=server.read_storage_diagnostics_for_mcp)
+                result = json.loads(reply['result']['content'][0]['text'])
+                read.assert_called_once_with('/storage-health')
+                full.assert_not_called()
+                self.assertEqual(set(result['areas']), {'storageBrief'})
+                self.assertTrue(result['readOnly'])
+                self.assertEqual(result['areas']['storageBrief']['databaseBytes'],
+                                 12345 if value else None)
+
+    def test_trade_focus_uses_small_dedicated_reader(self):
+        full = Mock(side_effect=AssertionError('full report must not run'))
+        trades = Mock(return_value=diagnostics.collect({
+            'holdingMonitor':lambda:{'positionsReceived':2,'issuerObservationsCurrent':1},
+            'simulationAndPush':lambda:{'status':'observed','details':{
+                'status':'observed','areas':{
+                    'tradeMonitoring':{'status':'observed','items':[]},
+                    'tradeEvents':{'status':'observed','items':[]},
+                    'pushObservations':{'status':'observed','items':[]}}}}}))
+        req={'jsonrpc':'2.0','id':1,'method':'tools/call',
+             'params':{'name':'bob_diagnostics','arguments':{'focus':'trades'}}}
+        _, resp=bob_mcp.handle(req,Mock(),full,trade_reader=trades)
+        self.assertFalse(resp['result']['isError'])
+        data=json.loads(resp['result']['content'][0]['text'])
+        self.assertEqual(data['areas']['holdingMonitor']['positionsReceived'],2)
+        self.assertEqual(data['areas']['simulationAndPush']['details']['areas']['tradeMonitoring']['status'],'observed')
+        full.assert_not_called()
+        trades.assert_called_once()
+
     def test_two_experimental_paper_accounts_survive_bounded_focus(self):
         experimental={'status':'observed','version':'independent-intraday-paper-20261123-v1',
             'accountCount':2,'realOrders':False,'productProfitVerified':False,

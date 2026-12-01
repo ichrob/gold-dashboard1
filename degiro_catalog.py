@@ -323,7 +323,8 @@ def snapshot():
 
 def session(now=None):
     now = (now or datetime.now(ZONE)).astimezone(ZONE)
-    if now.weekday() >= 5 or not 8 <= now.hour < 22:
+    if (now.weekday() >= 5 or not 8 <= now.hour < 22
+            or __import__('closed_market_policy').closed_seconds('products', int(now.timestamp()*1000))):
         return None
     return (now.date().isoformat(), "morning" if now.hour < 18 else "evening")
 

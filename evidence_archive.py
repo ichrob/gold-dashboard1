@@ -27,7 +27,7 @@ bob_future_predictions bob_future_truths bob_product_predictions bob_product_tru
 bob_paper_cases bob_paper_control bob_paper_days bob_paper_products bob_paper_stop_studies
 bob_precision_cases bob_precision_cohorts bob_precision_quotes bob_precision_events
 bob_precision_learning bob_intraday_comparison bob_list_price_anchors bob_list_price_pairs
-bob_manual_paper_observations bob_manual_paper_watch bob_research_replays
+bob_manual_paper_observations bob_manual_paper_watch bob_research_replays bob_intraday_research_daily
 bob_strategy_lab_daily bob_strategy_lab_revisions bob_weekend_archive bob_zukunft_observations
 bob_trade_comparisons bob_real_trade_price_curve bob_stop_target_tests bob_risk_paper_cases
 bob_risk_paper bob_exit_quality_cases bob_exit_quality_protocol bob_adaptive_events
@@ -54,6 +54,7 @@ def selected_tables():
     # These tables are optional before the first explicitly approved pilot.
     # A restored pointer without its ledger would be unresolvable history.
     cold_ledgers = {
+        'bob_source_state', 'bob_source_hour_history',
         'bob_cold_metric_batches', 'bob_cold_analysis_batches',
         'bob_cold_observation_objects', 'bob_cold_observation_scan',
         'bob_cold_decision_product_objects', 'bob_cold_decision_product_refs',
@@ -308,7 +309,15 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
                 if restored != {k:item[k] for k in ('bytes','rows','sha256')}:
                     raise ValueError('Restored PostgreSQL values differ from original export')
                 conn.rollback()  # Release all objects and disk for this segment.
+    # Include only tables actually restored, so a missing table in an older
+    # snapshot remains distinguishable from an archived table with zero rows.
+    research_rows = {}
+    for item in manifest['tables']:
+        name = item['name']
+        if name in ('bob_candle_evidence', 'bob_intraday_research_daily'):
+            research_rows[name] = research_rows.get(name, 0) + item['rows']
     return dict(version=VERSION, archiveSha256=expected_sha256, restoreVerified=True,
+                restoredResearchRows=research_rows,
                 verifiedAt=datetime.now(timezone.utc).isoformat(), tables=len({t['name'] for t in manifest['tables']}), segments=len(manifest['tables']),
                 restoreIsolation='session-temporary-tables' if temporary_session else 'separate-database',
                 rows=sum(t['rows'] for t in manifest['tables']),

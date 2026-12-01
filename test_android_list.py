@@ -9,6 +9,17 @@ def batch():
     def png(suffix):return base64.b64encode(b'\x89PNG\r\n\x1a\n'+b'\0\0\0\rIHDR'+struct.pack('>II',709,1200)+b'\x08\x02\0\0\0'+suffix).decode()
     return {'batchId':'a'*32,'sessionId':'b'*32,'images':[{'at':datetime.fromtimestamp(NOW-10+i,timezone.utc).isoformat(),'png':png(bytes([i])*8)} for i in range(2)]}
 class ListTests(unittest.TestCase):
+    def test_block_summary_matches_full_decode_and_rejects_trailing_data(self):
+        import hashlib
+        for size in (0, 1, 49151, 49152, 49153, 110003):
+            raw = bytes(i % 251 for i in range(size))
+            encoded = base64.b64encode(raw).decode()
+            self.assertEqual(images._png_summary(encoded),
+                             (raw[:24], size, hashlib.sha256(raw).digest()))
+        padded = base64.b64encode(b"x"*49151).decode()
+        with self.assertRaises(ValueError):
+            images._png_summary(padded + "AAAA")
+
     def test_status_exposes_recognition_counts_without_image_contents(self):
         from unittest.mock import MagicMock
         conn=MagicMock()
@@ -155,6 +166,12 @@ class ListTests(unittest.TestCase):
         self.assertIs(images.validate(value,NOW),value)
         self.assertEqual(images.non_evidentiary_footer_indices(value['images']),{3})
         self.assertEqual(len(value['images']),4)
+        phone = copy.deepcopy(value)
+        del phone['images'][3]['appText']
+        isin = 'DE000SQ02JQ6'
+        row = 'SG Gold Turbo Unlimited Mini Call BAR 2166 BP 2125.38 Bv 10 | '+isin+' Societe Generale OTC EUR'
+        phone['images'][3]['localOcr'] = {'expectedIsins':[isin], 'passes':[[row], [row]]}
+        self.assertIs(images.validate(phone,NOW),phone)
         # Earlier duplicate screenshots and final copies of a NON-adjacent
         # image remain rejected, as do replayed/unchanged capture timestamps.
         for mutate in (

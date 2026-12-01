@@ -88,10 +88,51 @@ class MailRecoveryTests(unittest.TestCase):
             env={'os':os,'time':SimpleNamespace(monotonic=lambda:clock[0],sleep=sleep),
                  'PUSH_SERVICE_URL':'','PUSH_SERVICE_TOKEN':'','print':lambda *a,**k:None}
             exec(compile(ast.Module(body=[function],type_ignores=[]),'server-loop-test','exec'),env)
-            with patch.object(recovery,'recover',side_effect=read),patch.object(recovery,'submit',return_value=0):
+            with patch.dict(os.environ, {'BOB_EMAIL_RECOVERY_INTERVAL_SECONDS':'300'}), patch.object(recovery,'recover',side_effect=read),patch.object(recovery,'submit',return_value=0):
                 with self.assertRaises(StopIteration): env['_agentmail_recovery_loop']()
             self.assertEqual(calls,expected)
-            self.assertEqual(sleeps,[30,30,30])
+            self.assertEqual(sleeps,[30,300,300] if fails else [300,300,300])
+
+    def test_progress_seeds_exact_durable_receipts_and_expires(self):
+        clock=[0]
+        progress=recovery.RecoveryProgress(clock=lambda:clock[0])
+        record={'status':'pending-review','quantity':1,'totalChf':6.04}
+        payload={'messageId':'fixture','record':record}
+        progress.seed({'ok':True,'items':[{'messageId':'fixture',
+            'version':recovery.trade_email_import.VERSION,'result':record}]})
+        self.assertTrue(progress.known(payload))
+        self.assertFalse(progress.known({'messageId':'fixture','record':{**record,'totalChf':7}}))
+        clock[0]=recovery.RECHECK_SECONDS
+        self.assertFalse(progress.known(payload))
+        for i in range(recovery.MAX_PROGRESS+1):
+            progress.acknowledge({'messageId':str(i),'record':record})
+        self.assertEqual(len(progress.confirmed),recovery.MAX_PROGRESS)
+        self.assertFalse(progress.known({'messageId':'0','record':record}))
+
+    def test_success_ack_skips_only_unchanged_and_partial_failure_retries(self):
+        progress=recovery.RecoveryProgress(clock=lambda:0)
+        first={'messageId':'a','record':{'status':'pending-review','quantity':1}}
+        second={'messageId':'b','record':{'status':'pending-review','quantity':2}}
+        with patch.object(recovery,'_private_request',side_effect=[
+                {'ok':True,'new':True}, OSError('fixture'), {'ok':True,'new':False},
+                {'ok':True,'new':True}]) as post:
+            with self.assertRaises(OSError):
+                recovery.submit([first,second],'https://fixture','token',progress)
+            self.assertEqual(recovery.submit([first,second],'https://fixture','token',progress),1)
+            self.assertEqual(recovery.submit([first,second],'https://fixture','token',progress),0)
+            amended={**first,'record':{**first['record'],'feeEvidence':{'sumChecked':True}}}
+            self.assertEqual(recovery.submit([amended],'https://fixture','token',progress),1)
+            self.assertEqual(post.call_count,4)
+
+    def test_invalid_ack_is_not_progress(self):
+        payload={'messageId':'a','record':{'status':'pending-review'}}
+        progress=recovery.RecoveryProgress()
+        with patch.object(recovery,'_private_request',return_value={'ok':True}):
+            with self.assertRaises(ValueError):
+                recovery.submit([payload],'https://fixture','token',progress)
+        self.assertFalse(progress.known(payload))
+        self.assertEqual([recovery.retry_seconds(n,300) for n in range(1,7)],
+                         [30,60,120,240,300,300])
 
     def test_historical_pdf_uses_existing_sender_checked_attachment_import(self):
         mid='<pdf@example.test>'

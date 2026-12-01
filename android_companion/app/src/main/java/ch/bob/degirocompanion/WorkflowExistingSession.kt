@@ -14,16 +14,36 @@ internal object WorkflowExistingSession {
 
     fun block(frame: WorkflowFrame): String? {
         if (frame.app != WorkflowAppRoute.DEGIRO) return "andere App"
-        if (LocalWorkflow.protected(frame) || LoginDialogPolicy.modalEvidence(frame.nodes.map { it.label }.toSet()) ||
-            frame.nodes.any { login.containsMatchIn(it.label) })
-            return "Anmeldung oder Verifizierung erforderlich · bitte selbst in DEGIRO anmelden"
+        // Preserve the original stop predicates and precedence. Report evidence, not an
+        // assumed login state; never copy labels, field values, or other screen content.
+        if (LocalWorkflow.protected(frame)) {
+            return when {
+                frame.nodes.any { it.password } ->
+                    "PASSWORTFELD · geschütztes Eingabefeld erkannt"
+                frame.nodes.any { VerificationChallenge.detected(it.label) } ->
+                    "VERIFIZIERUNGSMERKMAL · Hinweis erkannt, tatsächliche Geräteprüfung nicht bestätigt"
+                else -> "SCHUTZMERKMAL · geschütztes Merkmal erkannt"
+            }
+        }
+        if (LoginDialogPolicy.modalEvidence(frame.nodes.map { it.label }.toSet()))
+            return "DIALOGMERKMAL · möglicher Anmeldedialog, Anmeldung nicht bestätigt"
+        if (frame.nodes.any { login.containsMatchIn(it.label) })
+            return "ANMELDEHINWEIS · Beschriftungsmerkmal erkannt, offene Anmeldung nicht bestätigt"
         if (frame.nodes.any { orderForm.containsMatchIn(it.label) })
-            return "Order- oder Zahlungsformular · allgemeine Navigation angehalten"
+            return "Order- oder Zahlungsformular · Beschriftungsmerkmal erkannt, tatsächliches Formular nicht bestätigt; allgemeine Navigation angehalten"
         return null
     }
 
     private fun productIds(text: String) = isinPattern.findAll(text.uppercase())
         .map { it.value }.filter(SeriesEvidence::validIsin).toSet()
+
+    /** Dedicated, read-only held-product test; no generic click permission.
+     * Re-evaluate the entire current portfolio schema, never trust a supplied row index alone. */
+    fun permitsHeldProduct(frame: WorkflowFrame, parents: List<Int>, target: StopLossPortfolioSurface.Target): Boolean {
+        if (block(frame) != null) return false
+        val actual = StopLossPortfolioSurface.inspect(frame, parents)
+        return actual.code == "OPEN_DETAIL" && actual.target == target
+    }
 
     fun permits(frame: WorkflowFrame, step: WorkflowStep, index: Int): Boolean {
         if (block(frame) != null) return false

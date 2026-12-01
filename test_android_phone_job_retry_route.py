@@ -17,7 +17,8 @@ class PhoneJobRetryRouteTests(unittest.TestCase):
         self.assertIn("completed:(()->Unit)? = null",start)
         self.assertIn("DetailAutoRetryPolicy.allowed(",start)
         self.assertIn("completed?.invoke()",start)
-        self.assertIn("start(c,completed)",start)
+        self.assertIn("startInternal(c,completed,true)",start)
+        self.assertIn("startInternal(c,completed,false)",source.split("\n    fun start(",1)[1])
         manual = (ANDROID / "ProductReadActivity.kt").read_text(encoding="utf-8")
         self.assertIn("ProductDetailDelivery.start(this) { refresh() }",manual)
 

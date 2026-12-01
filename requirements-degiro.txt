@@ -13,3 +13,6 @@ certifi>=2026.10.19
 
 # Free issuer KID contract parsing; no OCR or external service.
 pypdf==6.21.4
+
+# Bounded opt-in Aiven Valkey startup connection test.
+-r requirements-research-cache.txt

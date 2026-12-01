@@ -108,6 +108,10 @@ def calculate(result, basis, fx, now=None, quote_override=None):
         raise ValueError('Basiswert nicht unterstützt')
     quote = quote_override if quote_override is not None else select_analysis_quote(result, now)
     currency = quote.get('currency')
+    if (quote.get('isin') is not None and quote.get('isin') != result.get('isin')
+            or quote.get('estimated') or quote.get('priceKind') in
+            ('calculated', 'calculated-turbo', 'model', 'estimated')):
+        raise ValueError('Produktkurs gehört nicht zum bestätigten Originalmodell')
     # Native CHF research is possible without silently turning the product
     # into EUR. Executable quote and product release stay independently gated.
     if (currency not in ('EUR', 'CHF') or fx.get('result') != 'success'
@@ -117,6 +121,9 @@ def calculate(result, basis, fx, now=None, quote_override=None):
                                (quote['ask'], basis['price'], m['ratio'], fx['rates'][currency]))
     if min(price, gold, ratio, rate) <= 0:
         raise ValueError('Positive Berechnungswerte fehlen')
+    value = gold*rate*ratio/price
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError('Hebel-Berechnungswert ungültig')
     times = [q.stamp(v) for v in (quote['askAt'], basis['at'], fx['data_updated_at'], fx['effective_at'][currency])]
     ages = [(now-t).total_seconds() for t in times]
     if min(ages) < 0 or max(ages) > 1800:
@@ -125,13 +132,13 @@ def calculate(result, basis, fx, now=None, quote_override=None):
     inputs_fresh = (max(ages) <= MAX_INPUT_AGE_SECONDS and skew <= MAX_SKEW_SECONDS and basis.get('delayed') is not True
              and fx.get('source') == 'live' and fx.get('sources', {}).get(currency) == 'live'
              and fx.get('market_session') == 'open')
-    return dict(available=True,value=gold*rate*ratio/price, at=min(times).isoformat(), calculatedAt=now.isoformat(),
+    return dict(available=True,value=value, at=min(times).isoformat(), calculatedAt=now.isoformat(),
                 fresh=inputs_fresh and not basis.get('estimated',False), inputsFresh=inputs_fresh, state='CFD-basierte Schätzung; Quellenalter und Zeitabstand separat prüfen' if basis.get('estimated') else 'aktuelle Eingangsdaten' if inputs_fresh else 'veraltete oder zeitlich abweichende Eingangsdaten',
                 kind='calculated-gearing', label='Von Bob geschätzter Hebel auf Basis des Investing-CFD' if basis.get('estimated') else 'Von Bob berechneter Hebel',
                 maxInputAgeSeconds=round(max(ages),1), skewSeconds=round(skew,1),
                 maxAllowedInputAgeSeconds=MAX_INPUT_AGE_SECONDS, maxAllowedSkewSeconds=MAX_SKEW_SECONDS,
                 inputs=dict(priceSide='ask',basisEstimated=bool(basis.get('estimated',False)),basisDelayed=bool(basis.get('delayed',False)),basisPriceUsd=gold,basisAt=times[1].isoformat(),basisSource=basis['source'],
-                            contract=m.get('contract'),ratio=ratio,askEur=price if currency=='EUR' else None,
+                            underlyingType=kind,contract=m.get('contract'),ratio=ratio,askEur=price if currency=='EUR' else None,
                             askNative=price,quoteCurrency=currency,askAt=times[0].isoformat(),
                             priceSource=quote.get('source',result.get('source')),usdEur=rate,
                             currencyModelEvidence=m.get('currencyModelEvidence'),
@@ -293,13 +300,20 @@ def current_evidence(result, now=None):
             (i['basisPriceUsd'], i['usdEur'], i['ratio'], i['askNative'], c['value'])]
         if min(gold, rate, ratio, ask, value) <= 0 or i['quoteCurrency'] not in ('EUR','CHF'):
             return None
+        if (i.get('underlyingType') != m.get('underlyingType')
+                or m.get('underlyingType') not in ('SPOT','FUTURE')
+                or (m.get('underlyingType') == 'FUTURE' and
+                    (not m.get('contract') or i.get('contract') != m.get('contract')))
+                or i.get('priceKind') in ('calculated','calculated-turbo','model','estimated')
+                or not max(times) <= q.stamp(c['calculatedAt']) <= now):
+            return None
         if ratio != m.get('ratio') or not math.isclose(value,gold*rate*ratio/ask,rel_tol=1e-9):
             return None
         if q.stamp(c['at']) != min(times):
             return None
         return dict(value=value, at=min(times).isoformat(), current=True,
                     kind='calculated-gearing', label='Berechneter Hebel · Zeitnachweis bestätigt')
-    except (KeyError, TypeError, ValueError, OverflowError):
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError, ZeroDivisionError):
         return None
 
 

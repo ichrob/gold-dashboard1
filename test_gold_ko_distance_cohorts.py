@@ -214,6 +214,56 @@ class KoDistanceTest(unittest.TestCase):
         self.assertEqual(state["eligiblePricePairs"],0)
 
 
+    def test_prospective_pair_diagnostics_distinguish_market_and_actual_checks(self):
+        selection,quotes=documents()
+        old=s.seed(NOW-1000)
+        old["originalQuoteChecks"]=26580
+        before=copy.deepcopy(old)
+        neutral=market()
+        neutral["direction"]="NEUTRAL"
+        a,b,c,d,e=self._patch()
+        with (a,b,c,d,e):
+            skipped=s.advance(old,neutral,selection,quotes,NOW)
+        diag=skipped["entryDiagnostics"]
+        self.assertEqual(diag["startedAt"],NOW)
+        self.assertEqual(diag["proofChecks"],0)
+        self.assertEqual(diag["last"]["stage"],"no-confirmed-market-direction")
+        self.assertEqual(skipped["originalQuoteChecks"],26581)
+        self.assertEqual(skipped["eligiblePricePairs"],0)
+        self.assertEqual(old,before)
+        bad=copy.deepcopy(quotes)
+        for quote in bad.values():
+            quote["leverageObservation"]["current"]=False
+        a,b,c,d,e=self._patch()
+        with (a,b,c,d,e):
+            rejected=s.advance(skipped,market(NOW+1000),selection,bad,NOW+1000)
+        diag=rejected["entryDiagnostics"]
+        self.assertEqual(diag["proofChecks"],3)
+        self.assertEqual(diag["proofAccepted"],0)
+        self.assertEqual(diag["last"]["stage"],"no-verified-issuer-pair")
+        a,b,c,d,e=self._patch()
+        with (a,b,c,d,e):
+            entered=s.advance(rejected,market(NOW+2000),selection,quotes,NOW+2000)
+        self.assertEqual(entered["eligiblePricePairs"],3)
+        self.assertEqual(entered["entryDiagnostics"]["proofChecks"],6)
+        self.assertEqual(entered["entryDiagnostics"]["proofAccepted"],3)
+        self.assertEqual(entered["entryDiagnostics"]["last"]["eligibleBands"],3)
+        self.assertEqual(entered["entryDiagnostics"]["last"]["dataAt"],NOW+1000)
+        self.assertEqual(entered["entryDiagnostics"]["stageCounts"],
+            {"no-confirmed-market-direction":1,"no-verified-issuer-pair":1,
+             "verified-issuer-pair":1})
+        self.assertNotIn("DE000",json.dumps(entered["entryDiagnostics"]))
+
+    def test_missing_market_does_not_crash_or_count_issuer_checks(self):
+        selection,quotes=documents()
+        old=s.seed(NOW-1000)
+        result=s.advance(old,None,selection,quotes,NOW)
+        self.assertEqual(result["entryDiagnostics"]["last"]["stage"],"analysis-not-ready")
+        self.assertEqual(result["entryDiagnostics"]["proofChecks"],0)
+        self.assertEqual(result["originalQuoteChecks"],0)
+        self.assertTrue(all(a["started"]==0 for a in result["arms"].values()))
+        self.assertNotIn("entryDiagnostics",old)
+
     def test_invalid_clock_is_unknown_without_leaking_arbitrary_payload(self):
         import bob_diagnostics
         state={"status":"collecting","checkedAt":float("nan"),

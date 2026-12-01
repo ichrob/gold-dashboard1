@@ -96,6 +96,32 @@ class BridgeTests(unittest.TestCase):
         snap['accounts'][0]['positionsSourceAt'] = None
         self.assertFalse(b.status()['fresh'])
 
+    def test_issuer_valuation_requires_current_matching_holdings(self):
+        from datetime import timedelta
+        data = fixtures()
+        row = data['/accounts/' + A + '/positions/all']['results'][0]
+        row.update(instrument={'kind':'stock','symbol':'DE000FG309G0'}, units='2',
+                   currency='EUR',price='12',cost_basis='4')
+        snap = b.read_snapshot(CONFIG, lambda path, _: data[path])
+        account = snap['accounts'][0]
+        p = account['positions'][0]
+        at = datetime.now(timezone.utc).isoformat()
+        p['issuerObservation'] = dict(isin=p['isin'],currency='EUR',identityVerified=True,
+                                     bid='5',ask='6',bidAt=at,askAt=at)
+        b._STATE.update(code='READ_OK',snapshot=snap)
+        def observed():
+            return b.status()['snapshot']['accounts'][0]['positions'][0]
+        self.assertEqual(observed()['observedPositionValue'],'10')
+        self.assertEqual(observed()['observedUnrealizedPnl'],'2')
+        self.assertEqual(observed()['valuationComparison']['state'],'OUTSIDE_OBSERVED_SPREAD')
+        account['positionsSourceAt'] = (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+        self.assertIsNone(observed()['observedPositionValue'])
+        self.assertIsNone(observed()['observedUnrealizedPnl'])
+        account['positionsSourceAt'] = at
+        p['issuerObservation']['currency'] = 'CHF'
+        self.assertIsNone(observed()['observedPositionValue'])
+        self.assertEqual(observed()['valuationComparison']['state'],'NO_CURRENT_MATCH')
+
     def test_disabled_connections_never_read_cached_holdings_as_live(self):
         data = fixtures(); data['/authorizations'][0]['disabled'] = True
         calls = []
@@ -162,6 +188,38 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn('SECRET_VALUE',json.dumps(report))
         self.assertEqual(report['connectionWatch']['pushesSent'],0)
         self.assertEqual(report['connectionWatch']['emailsSent'],0)
+
+    @patch('background_push.trade_monitor_open', lambda: True)
+    def test_weekday_gold_closure_preserves_account_refresh(self):
+        # Exercise exactly one loop iteration, no provider call or real wait.
+        for closed in (3600, 0):
+            with self.subTest(closed=closed), \
+                    patch('background_push.gold_weekend_seconds_remaining', return_value=0), \
+                    patch('closed_market_policy.closed_seconds', return_value=closed), \
+                    patch.object(b, 'refresh') as refresh, \
+                    patch.object(b, 'auto_probe_catalog') as catalog, \
+                    patch.object(b, 'auto_probe_account_symbol') as symbol, \
+                    patch.object(b, '_WAKE') as wake:
+                wake.wait.side_effect = StopIteration
+                with self.assertRaises(StopIteration):
+                    b._loop()
+                refresh.assert_called_once_with()
+                wake.wait.assert_called_once_with(60)
+                if closed:
+                    catalog.assert_not_called()
+                    symbol.assert_not_called()
+                else:
+                    catalog.assert_called_once_with()
+                    symbol.assert_called_once_with()
+
+    @patch('background_push.trade_monitor_open', lambda: True)
+    def test_holdings_quote_loop_remains_independent_of_gold_closure(self):
+        with patch('closed_market_policy.closed_seconds', return_value=3600), \
+                patch.object(b, 'observation_tick') as observe, \
+                patch.object(b.time, 'sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                b._quote_loop()
+            observe.assert_called_once_with()
 
     def test_errors_are_sanitized_and_not_retried_in_a_loop(self):
         opener = Mock(); opener.open.side_effect = HTTPError('https://private?secret=DO_NOT_ECHO', 429, 'DO_NOT_ECHO', {'Retry-After': '3600'}, None)
