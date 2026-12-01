@@ -49,6 +49,13 @@ class AivenProviderMetricsTests(unittest.TestCase):
         self.assertEqual(called[0][2], b'{"period":"hour"}')
         self.assertTrue(called[0][1]["Authorization"].startswith("aivenv1 "))
 
+    def test_provider_data_envelope(self):
+        payload = metrics()
+        for name, chart in payload["metrics"].items():
+            payload["metrics"][name] = {"data": chart, "total_series": 1}
+        result = read(env(), lambda *_: payload, NOW)
+        self.assertEqual(result["host"]["memoryUsedPct"], 35.0)
+
     def test_not_authorized_or_server_failure_redacted(self):
         def fail(*_args):
             raise RuntimeError("secret TOKEN exposure at https://api.aiven.io")
