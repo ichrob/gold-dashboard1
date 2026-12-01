@@ -85,6 +85,62 @@ class RamDetectiveTests(unittest.TestCase):
         self.assertEqual(records[-1]['samples'],3)
 
 
+    def test_buffer_cache_summary_units_and_safe_schema(self):
+        conn=MagicMock()
+        conn.execute.return_value.fetchall.return_value=[('custom"schema',True,True)]
+        conn.execute.return_value.fetchone.return_value=(100,20,5,3,8192)
+        result=r.buffer_cache_once(conn)
+        self.assertEqual(result['status'],'observed')
+        self.assertEqual(result['usedBufferBytes'],819200)
+        self.assertEqual(result['totalBufferBytes'],983040)
+        self.assertEqual(result['buffersDirty'],5)
+        sql=[x.args[0] for x in conn.execute.call_args_list]
+        self.assertEqual(sql[0],'SET TRANSACTION READ ONLY')
+        self.assertIn('"custom""schema".pg_buffercache_summary()',sql[-1])
+        self.assertIn('not-resident-memory',result['scope'])
+
+    def test_buffer_cache_no_query_without_unique_permission(self):
+        for candidates in ([],[('public',False,True)],[('public',True,False)],
+                           [('public',True,True),('other',True,True)]):
+            conn=MagicMock()
+            conn.execute.return_value.fetchall.return_value=candidates
+            result=r.buffer_cache_once(conn)
+            self.assertEqual(result['status'],'unavailable')
+            self.assertNotIn('usedBufferBytes',result)
+            self.assertEqual(conn.execute.call_count,5)
+            conn.execute.return_value.fetchone.assert_not_called()
+
+    def test_buffer_cache_errors_are_unknown_and_not_retried(self):
+        conn=MagicMock()
+        conn.execute.return_value.fetchall.return_value=[('public',True,True)]
+        conn.execute.return_value.fetchone.side_effect=RuntimeError('private')
+        result=r.buffer_cache_once(conn)
+        self.assertEqual(result['reason'],'query-unavailable')
+        self.assertNotIn('private',json.dumps(result))
+        self.assertEqual(conn.execute.call_count,6)
+
+    def test_buffer_only_run_no_regular_samples_or_retry(self):
+        connection=MagicMock()
+        records=[]
+        sleeper=MagicMock()
+        with patch.object(r,'sample') as sample, patch.object(
+                r,'buffer_cache_once',return_value={'status':'unavailable'}) as probe:
+            r.run(60,connect=connection,clock=lambda:0,sleep=sleeper,
+                  output=records.append,buffer_cache_only=True)
+        probe.assert_called_once()
+        sample.assert_not_called()
+        sleeper.assert_not_called()
+        self.assertEqual(connection.call_count,1)
+        self.assertEqual(records[-1]['samples'],1)
+
+    def test_buffer_only_still_requires_deadline(self):
+        with patch.dict(os.environ,{'BOB_RAM_BUFFERCACHE_ONCE':'1',
+                                    'BOB_RAM_DETECTIVE_UNTIL':''}), patch.object(r.threading,'Thread') as t:
+            self.assertFalse(r.start())
+            t.assert_not_called()
+
+
+
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class LiveProbeTests(unittest.TestCase):
     def test_real_catalogs(self):
@@ -96,3 +152,33 @@ class LiveProbeTests(unittest.TestCase):
             self.assertGreaterEqual(result['vacuumWorkers'],0)
             self.assertGreaterEqual(result['counters']['tempBytes'],0)
             self.assertEqual(conn.info.transaction_status,psycopg.pq.TransactionStatus.IDLE)
+
+    @unittest.skipUnless(os.environ.get('GITHUB_ACTIONS')=='true',
+                         'Extension installation only in isolated GitHub CI')
+    def test_real_buffer_cache_summary(self):
+        import psycopg
+        dsn=os.environ['BOB_TEST_DATABASE_URL']
+        self.assertNotEqual(dsn,os.environ.get('DATABASE_URL'),
+                            'Never install into the application database')
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            if conn.info.server_version < 160000:
+                self.skipTest('pg_buffercache_summary requires PostgreSQL 16+')
+            existed=conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_extension "
+                "WHERE extname='pg_buffercache')").fetchone()[0]
+            if not existed:
+                conn.execute('CREATE EXTENSION pg_buffercache')
+            try:
+                result=r.buffer_cache_once(conn)
+                self.assertEqual(result['status'],'observed',result)
+                self.assertGreater(result['totalBufferBytes'],0)
+                self.assertEqual(result['totalBufferBytes'],
+                    (result['buffersUsed']+result['buffersUnused'])*result['blockSizeBytes'])
+                self.assertEqual(result['usedBufferBytes'],
+                    result['buffersUsed']*result['blockSizeBytes'])
+                self.assertEqual(conn.info.transaction_status,
+                                 psycopg.pq.TransactionStatus.IDLE)
+            finally:
+                if not existed:
+                    conn.execute('DROP EXTENSION pg_buffercache')
+            print('BOB_PG_BUFFERCACHE_INTEGRATION_PROOF status=passed server_major='+str(conn.info.server_version//10000), flush=True)
