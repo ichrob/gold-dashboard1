@@ -27,5 +27,6 @@ class WeekendPortfolioTests(unittest.TestCase):
     def test_manual_check_during_pause(self):
         self.assertEqual(self.run_cycle(7200, True), (1, 0, 0, 7200))
 
+    @patch('background_push.trade_monitor_open', lambda: True)
     def test_normal_session_resumes(self):
         self.assertEqual(self.run_cycle(0), (1, 0, 1, 60))
