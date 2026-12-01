@@ -22,7 +22,9 @@ const headers = {'Cache-Control': 'no-store'};
 
 export default {
   async scheduled(event, env, ctx) {
-    if (event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
+    if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
+      ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
+    } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
     }
   },
@@ -617,10 +619,16 @@ async function biquoteJson(path) {
 }
 
 export function biquoteHourTarget(previous, packet, now) {
-  if (packet?.symbol !== 'XAUUSD' || packet.interval !== '1h' ||
+  return biquoteTarget(previous, packet, now, '1h', 64);
+}
+
+export function biquoteTarget(previous, packet, now, frame, maxChanges=4000) {
+  const step=candleClock[frame]*60000;
+  if (!step) throw Error('Invalid interval');
+  if (packet?.symbol !== 'XAUUSD' || packet.interval !== frame ||
       !Array.isArray(packet.bars) || !packet.bars.length || packet.bars.length > 1000)
     throw Error('Unexpected BiQuote series');
-  const old = candleWindow(previous,'biquote','1h');
+  const old = candleWindow(previous,'biquote',frame);
   const incoming = new Map();
   const seen = new Set();
   for (const b of packet.bars) {
@@ -628,13 +636,13 @@ export function biquoteHourTarget(previous, packet, now) {
         !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.0+)?(?:Z|[+-]\d\d:\d\d)$/.test(b.openTime))
       throw Error('Invalid provider timestamp');
     const clock = Date.parse(b.openTime);
-    if (!Number.isSafeInteger(clock) || clock <= 0 || clock % 3600000 || clock > now ||
+    if (!Number.isSafeInteger(clock) || clock <= 0 || clock % step || clock > now ||
         seen.has(clock) || typeof b.isOpen !== 'boolean' ||
         [b.open,b.high,b.low,b.close].some(p=>!Number.isFinite(p) || p<=0) ||
         b.high < Math.max(b.open,b.close) || b.low > Math.min(b.open,b.close))
       throw Error('Invalid provider candle');
     seen.add(clock);
-    if (b.isOpen || clock+3600000 > now) continue;
+    if (b.isOpen || clock+step > now) continue;
     const prior = old.rows.get(clock);
     const match = prior && JSON.parse(prior);
     if (match && ['open','high','low','close'].every(k=>match[k]===b[k])) {
@@ -652,43 +660,88 @@ export function biquoteHourTarget(previous, packet, now) {
   const target = new Map([...old.rows].filter(([clock])=>clock<clocks[0]));
   for (const clock of clocks) target.set(clock,incoming.get(clock));
   const rows = [...target.values()].slice(-2000);
-  const final = candleWindow(rows,'biquote','1h');
+  const final = candleWindow(rows,'biquote',frame);
   const changed=[...new Set([...old.rows.keys(),...final.rows.keys()])]
     .filter(t=>old.rows.get(t)!==final.rows.get(t)).sort((a,b)=>a-b);
-  if (changed.length>64) throw Error('External series requires bounded catch-up');
+  if (changed.length>maxChanges) throw Error('External series requires bounded catch-up');
   return {rows,changed,final};
 }
 
 async function collectBiQuoteHour(env, now) {
+  if (await freshBiQuote(now)) await collectFrame(env,'1h',false);
+}
+
+export function dueFrames(now) {
+  const minute=Math.floor(now/60000);
+  // Spread slower windows across minutes to avoid a six-series CPU burst.
+  return Object.keys(candleClock).filter(frame=>minute % candleClock[frame] ===
+    ({'1m':0,'5m':1,'15m':2,'30m':3,'1h':4,'4h':5})[frame]);
+}
+
+async function collectBiQuoteFrames(env, now) {
+  if (!await freshBiQuote(now)) return;
+  const jobs=await Promise.allSettled(dueFrames(now).map(frame=>collectFrame(env,frame,true)));
+  const failures=jobs.filter(job=>job.status==='rejected');
+  if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
+}
+
+async function freshBiQuote(now) {
   const local = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',weekday:'short'}).format(now);
   if (local==='Sat'||local==='Sun') return;
   const quote=await biquoteJson('');
   const stamp=Date.parse(quote.lastQuoteAt);
   if (quote.symbol!=='XAUUSD'||quote.marketState!=='open'||quote.stale!==false||
-      !Number.isFinite(stamp)||stamp>now+60000||Date.now()-stamp>60000) return;
-  const packet=await biquoteJson('/ohlc?interval=1h&limit=1000');
-  const key='biquote/1h', db=env.DB.withSession('first-primary');
+      !Number.isFinite(stamp)||stamp>now+60000||Date.now()-stamp>60000) return false;
+  return true;
+}
+
+async function collectFrame(env,frame,memoized) {
+  const packet=await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
+  const key='biquote/'+frame, db=env.DB.withSession('first-primary');
   const request=(method,obj)=>{
     const body=obj===undefined?undefined:JSON.stringify(obj);
     return new Request('https://candle.internal/',{method,body,headers:body===undefined?{}:
       {'Content-Length':String(new TextEncoder().encode(body).length)}});
   };
-  const get=await candleCheckpoint(key,request('GET'),db,env);
-  if (!get.ok) throw Error('Missing verified D1 baseline');
-  const baseline=await get.json();
-  const target=biquoteHourTarget(baseline.rows,packet,Date.now());
-  if (!target.changed.length) return;
-  const digest=await candleHash(target.final.text);
-  const put=await candleCheckpoint(key,request('PUT',{revision:baseline.head.revision,
-    previous:baseline.rows,rows:target.rows}),db,env);
-  if (!put.ok) throw Error('D1 rejected provider delta: '+put.status);
-  const revision=baseline.head.revision+1;
-  const proof=await candleCheckpoint(key,request('POST',{revision,digest,clocks:target.changed}),db,env);
-  if (!proof.ok) throw Error('D1 delta readback unavailable: '+proof.status);
-  const actual=await proof.json();
-  const expected=target.changed.filter(t=>target.final.rows.has(t)).map(t=>[t,target.final.rows.get(t)]);
-  if (actual.head.digest!==digest || actual.head.revision!==revision ||
-      JSON.stringify(actual.rows.map(r=>[r.open_time,r.payload]))!==JSON.stringify(expected))
-    throw Error('D1 provider readback mismatch');
+  let baseline;
+  if (memoized) {
+    const memo=await db.prepare(`SELECT h.revision,h.digest,m.payload FROM bob_candle_d1_head_v1 h
+      JOIN bob_candle_window_memo_v1 m ON m.source_key=h.source_key AND m.revision=h.revision
+      WHERE h.source_key=?`).bind(key).first();
+    if (memo) {
+      const rows=JSON.parse(memo.payload);
+      if (await candleHash('['+rows.join(',')+']')!==memo.digest) throw Error('Window memo checksum mismatch');
+      baseline={head:memo,rows};
+    }
+  }
+  const cold=!baseline;
+  if (cold) {
+    const get=await candleCheckpoint(key,request('GET'),db,env);
+    if (!get.ok) throw Error('Missing verified D1 baseline');
+    baseline=await get.json();
+  }
+  const target=biquoteTarget(baseline.rows,packet,Date.now(),frame);
+  const revision=baseline.head.revision+Number(target.changed.length>0);
+  if (target.changed.length) {
+    const digest=await candleHash(target.final.text);
+    const put=await candleCheckpoint(key,request('PUT',{revision:baseline.head.revision,
+      previous:baseline.rows,rows:target.rows}),db,env);
+    if (!put.ok) throw Error('D1 rejected '+key+' delta: '+put.status);
+    for(let i=0;i<target.changed.length;i+=64) {
+      const clocks=target.changed.slice(i,i+64);
+      const proof=await candleCheckpoint(key,request('POST',{revision,digest,clocks}),db,env);
+      if (!proof.ok) throw Error('D1 delta readback unavailable: '+proof.status);
+      const actual=await proof.json();
+      const expected=clocks.filter(t=>target.final.rows.has(t)).map(t=>[t,target.final.rows.get(t)]);
+      if (actual.head.digest!==digest || actual.head.revision!==revision ||
+          JSON.stringify(actual.rows.map(r=>[r.open_time,r.payload]))!==JSON.stringify(expected))
+        throw Error('D1 provider readback mismatch');
+    }
+  }
+  if (memoized && (cold || target.changed.length)) {
+    await db.prepare(`INSERT INTO bob_candle_window_memo_v1(source_key,revision,payload)
+      VALUES(?,?,?) ON CONFLICT(source_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload
+      WHERE excluded.revision>=bob_candle_window_memo_v1.revision`).bind(key,revision,JSON.stringify(target.rows)).run();
+  }
   console.log('BOB_EXTERNAL_CANDLE',key,revision,target.changed.length);
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {biquoteHourTarget} from './worker.mjs';
+import {biquoteHourTarget, biquoteTarget, dueFrames} from './worker.mjs';
 const hour=3600000, start=Date.UTC(2026,10,20), now=start+8*hour;
 const bar=(index,close=2001)=>({openTime:new Date(start+index*hour).toISOString(),
   open:2000,high:2002,low:1999,close,isOpen:false});
@@ -30,9 +30,10 @@ import worker from './worker.mjs';
 test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows',async(t)=>{
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
+  db.exec(readFileSync(new URL('./candle-window-memo.sql',import.meta.url),'utf8'));
   const schema=readFileSync(new URL('../../cloudflare_candle_delta.py',import.meta.url),'utf8').split('SCHEMA = (')[1].split('\n)')[0];
   for(const [,sql] of schema.matchAll(/"""([\s\S]*?)"""/g)) db.exec(sql);
-  const session={prepare:sql=>({bind:(...args)=>({all:()=>({results:db.prepare(sql).all(...args)}),first:()=>db.prepare(sql).get(...args)})}),
+  const session={prepare:sql=>({bind:(...args)=>({all:()=>({results:db.prepare(sql).all(...args)}),first:()=>db.prepare(sql).get(...args),run:()=>db.prepare(sql).run(...args)})}),
     batch:statements=>{db.exec('BEGIN');try{const result=statements.map(s=>s.all());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};
   const env={DB:{withSession:()=>session},WRITE_TOKEN:'test',CANDLE_CHECKPOINT_WRITES:'1',CANDLE_EXTERNAL_H1:'1'};
   const base=biquoteHourTarget([],packet([bar(0)]),now).rows;
@@ -50,4 +51,34 @@ test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows'
   await Promise.all(pending);
   assert.deepEqual(urls,['https://biquote.io/api/XAUUSD','https://biquote.io/api/XAUUSD/ohlc?interval=1h&limit=1000']);
   assert.deepEqual({...db.prepare('SELECT revision,row_count FROM bob_candle_d1_head_v1').get()},{revision:2,row_count:2});
+  const multi={...env,CANDLE_EXTERNAL_FRAMES:'1'};
+  const frame='1m', minute=60000;
+  const first={...bar(0),openTime:new Date(now-2*minute).toISOString()};
+  const second={...bar(1),openTime:new Date(now-minute).toISOString()};
+  const firstRows=biquoteTarget([],{...packet([first]),interval:frame},now,frame).rows;
+  const seed=JSON.stringify({previous:[],rows:firstRows,revision:0});
+  await worker.fetch(new Request('https://example.invalid/v1/candles/biquote/1m',{method:'PUT',body:seed,
+    headers:{Authorization:'Bearer test','Content-Length':String(Buffer.byteLength(seed))}}),multi,{});
+  globalThis.fetch=async url=>Response.json(url.endsWith('/api/XAUUSD')?
+    {symbol:'XAUUSD',marketState:'open',stale:false,lastQuoteAt:new Date(now).toISOString()}:
+    {...packet([first,second]),interval:frame});
+  for(let i=0;i<2;i++) {
+    const jobs=[];
+    await worker.scheduled({cron:'* * * * 1-5',scheduledTime:now},multi,{waitUntil:p=>jobs.push(p)});
+    await Promise.all(jobs);
+  }
+  assert.equal(db.prepare("SELECT revision FROM bob_candle_window_memo_v1 WHERE source_key='biquote/1m'").get().revision,2);
+
+});
+
+test('all six intervals are scheduled and only complete candles pass',()=>{
+  const intervals={'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+  for (const [frame,minutes] of Object.entries(intervals)) {
+    const slots=Array.from({length:240},(_,i)=>start+i*60000).filter(t=>dueFrames(t).includes(frame));
+    assert.equal(slots.length,240/minutes);
+    const step=minutes*60000;
+    const make=i=>({...bar(0),openTime:new Date(start+i*step).toISOString()});
+    const result=biquoteTarget([],{...packet([make(0),make(1)]),interval:frame},start+step,frame);
+    assert.deepEqual(result.changed,[start]);
+  }
 });
