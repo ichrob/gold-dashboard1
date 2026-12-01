@@ -689,16 +689,26 @@ async function collectBiQuoteHour(env, now) {
   if (await freshBiQuote(now)) await collectFrame(env,'1h',false);
 }
 
-export function dueFrames(now) {
+export function dueFrames(now, heads) {
+  const latest=new Map(heads.map(row=>[row.source_key,row.latest]));
+  const due=['1m','5m','15m','30m','1h','4h'].filter(frame=>{
+    const step=candleClock[frame]*60000;
+    const closed=Math.floor(now/step)*step-step;
+    return (latest.get('biquote/'+frame) || 0)<closed;
+  });
+  if(due.length<=3) return due;
   const minute=Math.floor(now/60000);
-  // Spread slower windows across minutes to avoid a six-series CPU burst.
-  return Object.keys(candleClock).filter(frame=>minute % candleClock[frame] ===
-    ({'1m':0,'5m':1,'15m':2,'30m':3,'1h':4,'4h':5})[frame]);
+  // On close boundaries prioritize trading frames. Rotate one slot on retries
+  // so a temporarily unavailable fast series cannot starve slower intervals.
+  const third=minute%3===0?2:2+(Math.floor(minute/3)%(due.length-2));
+  return [due[0],due[1],due[third]];
 }
 
 async function collectBiQuoteFrames(env, now) {
   if (!await freshBiQuote(now)) return;
-  const jobs=await Promise.allSettled(dueFrames(now).map(frame=>collectFrame(env,frame,true)));
+  const db=env.DB.withSession('first-primary');
+  const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
+  const jobs=await Promise.allSettled(dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true)));
   const failures=jobs.filter(job=>job.status==='rejected');
   if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
 }
