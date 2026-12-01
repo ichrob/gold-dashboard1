@@ -1698,6 +1698,7 @@ def start_preflight(database):
 
 def _worker(db):
     import paper_shadow_feed as shadow_feed
+    import paper_family_marker
     last_quality_generation=0
     while True:
         _bundle_ready.wait(timeout=30)
@@ -1707,7 +1708,8 @@ def _worker(db):
         if bundle and background_push.degiro_session() == 'trading':
             comparisons = []
             try:
-                with db() as conn:
+                # Marker context exits only AFTER the database context.
+                with paper_family_marker.batch() as family_trace, db() as conn:
                     if conn.execute('SELECT pg_try_advisory_xact_lock(72610408)').fetchone()[0]:
                         import research_restart
                         try:
@@ -2030,7 +2032,7 @@ def _worker(db):
                         # accounts. This transaction is independent of the
                         # existing 15 ledgers and all broker/product routines.
                         try:
-                            with conn.transaction():
+                            with family_trace.family('independent-intraday'), conn.transaction():
                                 comparison = __import__('independent_intraday_paper').tick(
                                     conn,bundle,market,int(time.time()*1000))
                             if comparison and shadow_feed.enabled():
@@ -2041,7 +2043,7 @@ def _worker(db):
                         # Separate direction-confirmed counterfactual study. Never
                         # changes any account, product approval or real trade.
                         try:
-                            with conn.transaction():
+                            with family_trace.family('confirmed-scenario'), conn.transaction():
                                 comparison = __import__('confirmed_scenario_shadow').tick(
                                     conn,bundle,market,int(time.time()*1000))
                             if comparison and shadow_feed.enabled():
