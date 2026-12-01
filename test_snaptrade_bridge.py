@@ -129,6 +129,8 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(b.holding_monitor_interval(snap,at),b.INTERVAL)
         self.assertEqual(b.holding_monitor_interval(snap,at.replace(hour=22)),b.BACKGROUND_INTERVAL)
         self.assertEqual(b.holding_monitor_interval(snap,at.replace(day=28)),b.BACKGROUND_INTERVAL)
+        holiday = at.replace(month=12, day=25)
+        self.assertEqual(b.holding_monitor_interval(snap,holiday),b.BACKGROUND_INTERVAL)
         for change in (dict(units='0'),dict(isin=None),dict(name='Synthetic Gold Faktor')):
             test = {'accounts':[{'positions':[dict(position,**change)]}]}
             self.assertEqual(b.holding_monitor_interval(test,at),b.BACKGROUND_INTERVAL)

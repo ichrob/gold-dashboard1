@@ -983,10 +983,9 @@ def _quote_loop():
 
 def holding_monitor_interval(snapshot, now=None):
     """Bounded read cadence for observed gold turbo holdings; no trade approval."""
-    from zoneinfo import ZoneInfo
+    from background_push import trade_monitor_open
     now = now or datetime.now(timezone.utc)
-    local = now.astimezone(ZoneInfo('Europe/Zurich'))
-    if local.weekday() >= 5 or not 8 <= local.hour < 22:
+    if not trade_monitor_open(int(now.timestamp() * 1000)):
         return BACKGROUND_INTERVAL
     for account in (snapshot or {}).get('accounts', []):
         for position in account.get('positions', []):
@@ -1277,7 +1276,7 @@ def _loop():
             try:
                 load_config()
             except ReadError:
-                _WAKE.wait(min(weekend, 60))
+                _WAKE.wait(min(weekend or 60, 60))
                 continue
         _WAKE.wait(weekend or 60)
 
