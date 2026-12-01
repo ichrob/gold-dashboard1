@@ -56,16 +56,37 @@ def publish(key, token, rows, head):
     return {'key': key, 'rows': len(rows), 'digest': target, 'revision': saved['head']['revision']}
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('key', choices=['biquote/' + frame for frame in FRAMES])
-    key = parser.parse_args().key
+def transfer(key, *, bootstrap_only=False):
     token = os.environ['BOB_SOURCE_D1_TOKEN']
     head = exchange(key, token, 'HEAD')
+    if bootstrap_only and head is not None:
+        return {'key': key, 'status': 'already-initialized', 'revision': head['revision']}
     import psycopg
     with psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=5,
                          options='-c default_transaction_read_only=on -c statement_timeout=5000') as conn:
         row = conn.execute('SELECT payload FROM bob_candle_checkpoints WHERE key=%s', (key,)).fetchone()
     if row is None:
-        raise SystemExit('Source checkpoint unavailable')
-    print(json.dumps(publish(key, token, row[0], head)))
+        raise ValueError('Source checkpoint unavailable')
+    return publish(key, token, row[0], head)
+
+
+def start_if_enabled():
+    key = os.environ.get('BOB_D1_CANDLE_BOOTSTRAP')
+    if key not in {'biquote/' + frame for frame in FRAMES}:
+        return
+    import threading
+
+    def run():
+        try:
+            print('BOB_D1_CANDLE_BOOTSTRAP', json.dumps(transfer(key, bootstrap_only=True)), flush=True)
+        except Exception as exc:
+            print('BOB_D1_CANDLE_BOOTSTRAP', key, type(exc).__name__,
+                  getattr(exc, 'code', None), flush=True)
+
+    threading.Thread(target=run, name='candle-d1-bootstrap', daemon=True).start()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('key', choices=['biquote/' + frame for frame in FRAMES])
+    print(json.dumps(transfer(parser.parse_args().key)))
