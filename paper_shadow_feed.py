@@ -4,6 +4,7 @@ import os
 import queue
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from paper_offload_entry_pilot import canonical, digest
@@ -22,7 +23,7 @@ _thread = None
 def enabled():
     try:
         return (int(os.environ.get("BOB_PAPER_SHADOW_COMPARE_UNTIL", "0")) > time.time()
-                and bool(os.environ.get("BOB_SOURCE_D1_TOKEN")))
+                and bool(os.environ.get("BOB_PAPER_COMPARE_TOKEN")))
     except ValueError:
         return False
 
@@ -56,8 +57,9 @@ def deliver(item):
     from bob_auth import NoRedirect
     family, now, raw, expected = item
     req = Request(URL, data=raw, method="POST", headers={
-        "Authorization": "Bearer " + os.environ["BOB_SOURCE_D1_TOKEN"],
-        "Content-Type": "application/json", "X-Bob-Paper-Family": family,
+        "Authorization": "Bearer " + os.environ["BOB_PAPER_COMPARE_TOKEN"],
+        "Content-Type": "application/json", "User-Agent": "Bob-Paper-Comparison/1.0",
+        "X-Bob-Paper-Family": family,
         "X-Bob-Next-Digest": expected})
     with build_opener(NoRedirect()).open(req, timeout=5) as response:
         result = json.loads(response.read(1025))
@@ -82,6 +84,15 @@ def _run():
                     code = getattr(exc, "code", None)
                     if isinstance(code, int):
                         status += "-" + str(code)
+                    if isinstance(exc, HTTPError) and exc.code == 403:
+                        try:
+                            detail = exc.read(512)
+                        except OSError:
+                            detail = b""
+                        if detail == b"paper-auth":
+                            status += "-route-token"
+                        elif b"1010" in detail:
+                            status += "-edge-1010"
                 print(f"BOB_PAPER_SHADOW_COMPARE family={family} checkedAt={now} status={status}", flush=True)
         finally:
             _pending.task_done()
