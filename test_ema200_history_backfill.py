@@ -68,7 +68,10 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         complete = [dict(row, source='native') for row in dated]
         self.assertIs(server.prefer_native_history(complete, dated, 240), complete)
 
-    def test_dmi_alternative_reuses_bounded_cache_without_network_or_mutation(self):
+    # Freeze at a midweek clock: the missing bar must not be the permitted
+    # New York 17:00 daily maintenance break (CI wall-clock dependent).
+    @patch.object(server.time, 'time', return_value=1796214600)
+    def test_dmi_alternative_reuses_bounded_cache_without_network_or_mutation(self, _clock):
         native = [dict(b, source='biquote · XAU/USD Broker/MT5') for b in candle_series(100)]
         alternate = [dict(b, source='XAUS · datierte XAU/USD-Historie') for b in candle_series(100)]
         server._ema_backfill_series['1h'] = alternate
@@ -84,7 +87,8 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
             self.assertEqual(server.dmi_hourly_alternative(gap), [])
             fetch.assert_not_called()
 
-    def test_dmi_gap_refreshes_alternate_without_replacing_native(self):
+    @patch.object(server.time, 'time', return_value=1796214600)
+    def test_dmi_gap_refreshes_alternate_without_replacing_native(self, _clock):
         native = [dict(b, source='biquote · XAU/USD Broker/MT5') for b in candle_series(240)]
         native.pop(-18)
         full = candle_series(64,value=4320)
@@ -99,7 +103,8 @@ class EMA200HistoryWarmupTests(unittest.TestCase):
         self.assertEqual(server._ema_backfill_series,{})
         self.assertEqual(server._technical_history['1h'],native)
 
-    def test_dmi_gap_failed_refresh_is_rate_limited_and_retains_native(self):
+    @patch.object(server.time, 'time', return_value=1796214600)
+    def test_dmi_gap_failed_refresh_is_rate_limited_and_retains_native(self, _clock):
         native = [dict(b,source='biquote · XAU/USD Broker/MT5') for b in candle_series(240)]
         native.pop(-18)
         now = time.time()
