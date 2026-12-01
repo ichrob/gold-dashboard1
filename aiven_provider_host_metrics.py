@@ -64,13 +64,17 @@ def _chart_pairs(chart):
         return []
     result = []
     for row in chart.get("rows", []):
-        if not isinstance(row, dict) or not isinstance(row.get("c"), list) or len(row["c"]) != 2:
+        if isinstance(row, list) and len(row) == 2:
+            time_value, percent_value = row
+        elif isinstance(row, dict) and isinstance(row.get("c"), list) and len(row["c"]) == 2:
+            cells = row["c"]
+            if any(not isinstance(cell, dict) for cell in cells):
+                return []
+            time_value, percent_value = (cell.get("v") for cell in cells)
+        else:
             return []
-        cells = row["c"]
-        if any(not isinstance(cell, dict) for cell in cells):
-            return []
-        stamp = _instant(cells[0].get("v"))
-        value = _percent(cells[1].get("v"))
+        stamp = _instant(time_value)
+        value = _percent(percent_value)
         if stamp and value is not None:
             result.append((stamp, value))
     return result
