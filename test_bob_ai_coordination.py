@@ -49,12 +49,39 @@ class CoordinationTests(unittest.TestCase):
             if method == "GET":
                 return comments.get(number, [])
             posts.append((number, data["body"]))
-            comments.setdefault(number, []).append({"body": data["body"]})
+            comments.setdefault(number, []).append({
+                "body": data["body"], "user": {"login": "github-actions[bot]"}
+            })
             return {}
         with patch.object(c, "open_issue_rows", return_value=rows):
             self.assertEqual(c.coordinate(token="x", repo=c.REPO, requester=requester), 2)
             self.assertEqual(c.coordinate(token="x", repo=c.REPO, requester=requester), 0)
         self.assertEqual(len(posts), 2)
+
+    def test_untrusted_marker_cannot_forge_delivery_receipt(self):
+        rows = [issue("push-unhealthy", 5)]
+        comments = {5: [{"body": c.MARKER + "push-unhealthy -->",
+                         "user": {"login": "attacker"}}]}
+        posts = []
+        def requester(method, path, *, token, repo, data=None):
+            if method == "GET":
+                return comments[5]
+            posts.append(data["body"])
+            return {}
+        with patch.object(c, "open_issue_rows", return_value=rows):
+            self.assertEqual(c.coordinate(token="x", repo=c.REPO, requester=requester), 1)
+        self.assertEqual(len(posts), 1)
+
+    def test_trusted_receipt_survives_restart_without_duplicate(self):
+        rows = [issue("ci-main-failed", 2323)]
+        existing = [{"body": c.handoff("ci-main-failed", 2323),
+                     "user": {"login": "github-actions[bot]"}}]
+        def requester(method, path, *, token, repo, data=None):
+            if method == "GET":
+                return existing
+            self.fail("restart must not redeliver an acknowledged handoff")
+        with patch.object(c, "open_issue_rows", return_value=rows):
+            self.assertEqual(c.coordinate(token="x", repo=c.REPO, requester=requester), 0)
 
     def test_limits_and_full_comment_history_fail_closed(self):
         rows = [issue("push-unhealthy", 3), issue("scanner-unreachable", 4),

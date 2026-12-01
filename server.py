@@ -327,7 +327,7 @@ def ensure_fibonacci_monitor():
             _FIB_THREAD = threading.Thread(target=fibonacci_monitor_loop, name='bob-fibonacci', daemon=True)
             _FIB_THREAD.start()
 
-def service_health():
+def service_health(*, record_repair=None):
     """Liveness stays independent of providers; report readiness honestly."""
     collection = auto_collection.health()
     import auxiliary_workers
@@ -363,7 +363,10 @@ def service_health():
             'sourceRecovery': product_source_recovery.health(),
             'marketRecovery': __import__('market_recovery').health(),
             'strategyResearch': strategy_lab_background.status(), 'assistanceCodes': bob_assistance.pending_codes()}
-    bob_self_healing.observe(result)
+    if record_repair is None:
+        record_repair = repair_supervision.render_analysis_enabled()
+    if record_repair:
+        bob_self_healing.observe(result)
     result["repairPendingCodes"] = bob_self_healing.pending_codes()
     return result
 
@@ -395,19 +398,32 @@ def maintain_known_workers():
         ensure_fibonacci_monitor)
 
 
+def _healing_watch_cycle():
+    """Run one local cycle, or only the liveness pulse after external cutover.
+
+    The external mode is intentionally dormant until deployment configuration
+    is changed after the GitHub E2E acceptance.  In that mode Render does not
+    run restart analysis, recovery recomputation, diagnostic persistence, or
+    self-healing event persistence.  Passive /health reads remain available for
+    unavoidable live detection and acceptance.
+    """
+    import repair_supervision
+    if repair_supervision.render_analysis_enabled():
+        maintain_known_workers()
+        import market_recovery
+        market_recovery.tick()
+        observed_health = service_health(record_repair=True)
+        import diagnostic_history
+        diagnostic_history.health(observed_health)
+    repair_supervision.completed()
+
+
 def _healing_watch_loop():
     # Avoid classifying cold-start warmup as a repair incident.
     time.sleep(90)
     while True:
         try:
-            maintain_known_workers()
-            import market_recovery
-            market_recovery.tick()
-            observed_health = service_health()
-            import diagnostic_history
-            diagnostic_history.health(observed_health)
-            import repair_supervision
-            repair_supervision.completed()
+            _healing_watch_cycle()
         except Exception as exc:
             print("BOB_HEALING_WATCH error=" + type(exc).__name__, flush=True)
         time.sleep(30)
@@ -1805,7 +1821,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/self-healing":
-            body = json.dumps(bob_self_healing.snapshot(service_health()), ensure_ascii=False,
+            local_analysis = __import__('repair_supervision').render_analysis_enabled()
+            body = json.dumps(bob_self_healing.snapshot(
+                                  service_health(record_repair=local_analysis),
+                                  record=local_analysis), ensure_ascii=False,
                               separators=(",", ":")).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
