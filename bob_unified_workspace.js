@@ -448,7 +448,7 @@ function mountSimpleHome(doc,workspace){
  const tradePanel=doc.getElementById('bob-view-trade'),push=doc.getElementById('bobTradePushControls');
  if(tradePanel&&push){
   const button=doc.createElement('button');button.type='button';button.id='bobOpenMonitoring';button.textContent='Überwachung einstellen';
-  tradePanel.querySelector('h2')?.after(button);
+  (push.parentElement===tradePanel?push:tradePanel.querySelector('h2'))?.after(button);
   button.addEventListener('click',()=>{for(let p=push.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;push.scrollIntoView({block:'start'});push.querySelector('button')?.focus({preventScroll:true});});
  }
  refresh();root.setInterval(refresh,1000);
