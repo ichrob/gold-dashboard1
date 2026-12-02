@@ -163,5 +163,13 @@ test('shared external intake commits every source timeframe before handing it to
       const rows=db.prepare('select payload from bob_candle_d1_revision_v1 where source_key=? and open_time=?').all(key,start);
       assert.ok(rows.some(r=>JSON.parse(r.payload).close===close),key);
     }
+    const url='https://test.invalid/v1/candles/'+key;
+    const headers={Authorization:'Bearer capture'};
+    const restored=await worker.fetch(new Request(url,{headers}),env);
+    assert.equal(restored.status,200,key);
+    const checkpoint=await restored.json();
+    assert.ok(checkpoint.rows.some(raw=>JSON.parse(raw).close===4),key);
+    const denied=await worker.fetch(new Request(url,{method:'PUT',headers,body:'{}'}),env);
+    assert.ok([401,403].includes(denied.status),key);
   }
 });
