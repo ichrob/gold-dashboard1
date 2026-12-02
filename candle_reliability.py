@@ -305,41 +305,27 @@ def handle(conn,action,payload):
                     if identity not in seen:
                         seen.add(identity);candidates.append(row)
             lookup_phase='clocks'
-            # A range scan followed by GROUP BY still visited every stored
-            # revision in the interval and exceeded the production statement
-            # bound. Probe each validated incoming clock by the PK prefix and
-            # stop after the first matching revision instead.
-            recorded=set()
-            # Keep each exact-clock probe below the same bounded statement
-            # shape as the revision and insert lookups. A single 1200+ clock
-            # array still required enough cold PK probes to exceed the
-            # production statement budget even though it no longer scanned a
-            # range. Chunking changes neither the clocks checked nor the
-            # fail-closed transaction boundary.
-            clocks_to_probe=list(dict.fromkeys(row['openTime'] for row in candidates))
-            for start in range(0,len(clocks_to_probe),32):
-                clocks=clocks_to_probe[start:start+32]
-                recorded.update(row[0] for row in conn.execute('''SELECT candidate.open_time
-                    FROM unnest(%s::bigint[]) AS candidate(open_time)
+            # Compare each bounded candidate inside PostgreSQL and return only
+            # its ordinal. Do not materialize every historical JSON revision
+            # for a clock in the client (a corrected clock can have many).
+            # The lateral index-prefix lookup stops at the first exact JSONB
+            # match; numeric equality does not rely on a text fingerprint.
+            # Keep candidate order, the 32-row bound and the same transaction.
+            evidence_rows=[]
+            for start in range(0,len(candidates),32):
+                batch=candidates[start:start+32]
+                matched={row[0] for row in conn.execute('''SELECT candidate.ordinality
+                    FROM jsonb_array_elements(%s::jsonb) WITH ORDINALITY
+                        AS candidate(payload,ordinality)
                     JOIN LATERAL (
                         SELECT 1 FROM bob_candle_evidence evidence
                         WHERE evidence.source_key=%s
-                            AND evidence.open_time=candidate.open_time
+                            AND evidence.open_time=(candidate.payload->>'openTime')::numeric::bigint
+                            AND evidence.payload=candidate.payload
                         LIMIT 1
-                    ) found ON TRUE''',(clocks,key)).fetchall())
-            known={}
-            lookup_phase='revisions'
-            recorded_clocks=[clock for clock in clocks_to_probe if clock in recorded]
-            for start in range(0,len(recorded_clocks),32):
-                clocks=recorded_clocks[start:start+32]
-                existing=conn.execute('''SELECT open_time,payload
-                    FROM bob_candle_evidence
-                    WHERE source_key=%s AND open_time=ANY(%s)''',(key,clocks)).fetchall()
-                for open_time,stored in existing:
-                    known.setdefault(open_time,[]).append(stored)
-            evidence_rows=[row for row in candidates
-                if row['openTime'] not in recorded or not any(
-                    stored==row for stored in known.get(row['openTime'],[]))]
+                    ) found ON TRUE''',(json.dumps(batch,allow_nan=False),key)).fetchall()}
+                evidence_rows.extend(row for ordinal,row in enumerate(batch,1)
+                                     if ordinal not in matched)
         except Exception as exc:
             print('BOB_CANDLE_WRITE stage=evidence batch=lookup phase=' +
                   lookup_phase + ' error=' + type(exc).__name__, flush=True)
