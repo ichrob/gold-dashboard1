@@ -171,11 +171,14 @@ class WorkflowService : AccessibilityService() {
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
             if (root == null) {
+                run?.observePostClick(null)?.forEach(::noteFavorites)
                 stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "NO_WINDOW"; saveStopLossProgress(it) } }
                 favoritesRetryCycle.reset()
                 noteFavorites("NO_WINDOW")
             }
             else if (root.packageName?.toString() != selected) {
+                run?.observePostClick(WorkflowFrame(root.packageName?.toString().orEmpty(),root.windowId,emptyList()))
+                    ?.forEach(::noteFavorites)
                 stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "DEGIRO_NOT_FOREGROUND"; saveStopLossProgress(it) } }
                 favoritesRetryCycle.reset()
                 noteFavorites("OTHER_WINDOW")
@@ -572,6 +575,7 @@ class WorkflowService : AccessibilityService() {
                         return
                     }
                 }
+                active?.observePostClick(actionFrame)?.forEach(::noteFavorites)
                 active?.tick(actionFrame, nowForRetry, unlocked) { step, index ->
                     if (existingDegiroSession && !WorkflowExistingSession.permits(rawFrame, step, index))
                         return@tick false
