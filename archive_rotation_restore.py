@@ -13,7 +13,7 @@ import evidence_archive as archive
 from archive_upload_recovery import _metadata, _verified_metadata
 
 
-def _recipe_for(drive, old_sha, old_id, work, index):
+def _recipe_for(drive, old_sha, old_id, work, index, *, forbidden_ids=()):
     prefix = 'bob-covered-'+old_sha+'-'
     if not re.fullmatch('[A-Za-z0-9_-]{10,200}',drive.folder_id):
         raise ValueError('Invalid private folder')
@@ -23,6 +23,8 @@ def _recipe_for(drive, old_sha, old_id, work, index):
     if reply.get('incompleteSearch') or reply.get('nextPageToken') or len(matches) != 1:
         raise ValueError('Unique recovery recipe required')
     found = matches[0]
+    if found.get('id') == old_id or found.get('id') in forbidden_ids:
+        raise ValueError('Recovery recipe aliases an original archive')
     data = _metadata(drive,found['id'])
     name = data['name']
     if not re.fullmatch(prefix+r'[0-9a-f]{64}\.json\.aesgcm',name):
@@ -178,7 +180,7 @@ def recover(drive, file_id, checksum, destination, *, replacement_only=False):
             seen.add(checksum)
             seen_ids.add(file_id)
             if file_id == excluded:
-                packed,checksum,file_id = _recipe_for(drive,checksum,file_id,work,len(stack))
+                packed,checksum,file_id = _recipe_for(drive,checksum,file_id,work,len(stack), forbidden_ids=seen_ids)
                 stack.append(packed)
                 continue
             proof = {'driveFileId':file_id, 'archiveSha256':checksum}
@@ -190,7 +192,7 @@ def recover(drive, file_id, checksum, destination, *, replacement_only=False):
             else:
                 _download(drive,proof,identity,current)
                 break
-            packed,checksum,file_id = _recipe_for(drive,checksum,file_id,work,len(stack))
+            packed,checksum,file_id = _recipe_for(drive,checksum,file_id,work,len(stack), forbidden_ids=seen_ids)
             stack.append(packed)
         for packed in reversed(stack):
             restored = work/'previous.zip'
