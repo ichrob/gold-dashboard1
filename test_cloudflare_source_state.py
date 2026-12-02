@@ -82,3 +82,42 @@ class CloudflareSourceTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 external.handle('read', {}, db)
         db.assert_not_called()
+
+    @patch.dict('os.environ', BOB_SOURCE_D1_TOKEN='test')
+    def test_same_owner_replay_skips_put_but_new_clock_and_owner_do_not(self):
+        db = MagicMock()
+        clock = candles.time.time()
+        owner = clock - 100
+        row = {'payload': {}, 'owner': owner, 'revision': 1}
+        writes = []
+
+        def exchange(method, token, packet=None):
+            nonlocal row
+            if method == 'GET':
+                return copy.deepcopy(row)
+            writes.append(copy.deepcopy(packet))
+            row = dict(copy.deepcopy(packet), revision=packet['revision'] + 1)
+
+        packet = {'ownerStartedAt': owner, 'statistics': {
+            'analysis/1m': {'state': 'current', 'checkedAt': clock - 20}}}
+        with patch.object(external, 'exchange', side_effect=exchange):
+            first = external.handle('write', packet, db)
+            self.assertEqual(first['acceptedObservations'], 1)
+            revision = row['revision']
+            original = copy.deepcopy(row)
+            replay = external.handle('write', packet, db)
+            self.assertEqual(replay['acceptedObservations'], 0)
+            self.assertEqual(replay['statistics'], first['statistics'])
+            self.assertTrue(replay['acceptsObservationPair'])
+            self.assertEqual(row, original)
+            self.assertEqual(len(writes), 1)
+            newer = copy.deepcopy(packet)
+            newer['statistics']['analysis/1m']['checkedAt'] = clock - 10
+            self.assertEqual(external.handle('write', newer, db)['acceptedObservations'], 1)
+            self.assertEqual(row['revision'], revision + 1)
+            new_owner = dict(newer, ownerStartedAt=owner + 1)
+            self.assertEqual(external.handle('write', new_owner, db)['acceptedObservations'], 0)
+            self.assertEqual(row['revision'], revision + 2)
+            self.assertEqual(row['owner'], owner + 1)
+            self.assertEqual(len(writes), 3)
+            db.assert_not_called()
