@@ -928,15 +928,23 @@ async function collectXausFrames(env, now) {
   if(hour<8 || hour>=22) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
-  const due=dueFrames(now,heads.results,'xaus');
-  // One additional provider transfer per minute leaves room for the primary
-  // trading frames on the same Workers Free invocation. Prefer a due 1m
-  // read on alternate ticks, rotating the other slot across slower frames.
-  const minute=Math.floor(now/60000);
-  const slower=due.filter(frame=>frame!=='1m');
-  const frame=due.includes('1m') && (!(minute%2) || !slower.length) ? '1m' :
-    slower[Math.floor(minute/2)%Math.max(1,slower.length)];
-  if(frame) await collectFrame(env,frame,true,'xaus');
+  const frame = xausCollectionFrame(now, heads.results);
+  await collectFrame(env, frame, true, 'xaus');
+}
+
+export function xausCollectionFrame(now, heads) {
+  const due = dueFrames(now, heads, 'xaus');
+  const minute = Math.floor(now / 60000);
+  if (minute % 2 === 0 && due.includes('1m')) return '1m';
+  const slower = due.filter(frame => frame !== '1m');
+  if (slower.length) return slower[Math.floor(minute / 2) % slower.length];
+  if (minute % 2 === 0) return '1m';
+
+  // Spend the other transfer on corrections even when the next close is hours away.
+  // Shift the rotation each block so regular 5m/15m closes cannot monopolize a slot.
+  const frames = ['5m', '15m', '30m', '1h', '4h'];
+  const slot = Math.floor(minute / 2) + Math.floor(minute / 10);
+  return frames[slot % frames.length];
 }
 
 async function collectFrame(env,frame,memoized,source='biquote') {
