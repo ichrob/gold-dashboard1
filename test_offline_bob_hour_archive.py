@@ -196,6 +196,57 @@ class ExactArchiveTests(unittest.TestCase):
         result=recover_original_hours(conn,"biquote/1h",[START],now_ms=NOW)
         self.assertEqual(result["invalidClocks"],[START])
 
+    def test_external_exact_hour_coverage_rejects_unknown_and_preserves_ambiguity(self):
+        import io
+        import json
+        from datetime import datetime, timezone
+        from urllib.parse import parse_qs, urlsplit
+        from offline_bob_hour_archive import recover_external_original_hours
+        from cloudflare_candle_history_receipt import receipt
+        clocks=[START,START+HOUR,START+2*HOUR,START+3*HOUR]
+        a,b,c,d=clocks
+        stamp=datetime.fromtimestamp(NOW/1000,timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        key="biquote/1h"
+        def row(clock,fp,**patch):
+            return dict(source_key=key,open_time=clock,fingerprint=fp,
+                        recorded_at=stamp,payload=bar(clock,**patch))
+        originals=[row(a,HASH),row(b,HASH),row(b,OTHER_HASH,close=2006),row(d,HASH)]
+        expected={}
+        for clock in clocks:
+            expected[str(clock)]=receipt([r for r in originals if r["open_time"]==clock],now=NOW/1000)
+            expected[str(clock)]["fingerprintValid"]=clock!=d
+        cov=dict(version="original-hour-coverage-v1",sourceKey=key,manifest="c"*64,
+                 sourceReceiptSha256="d"*64,asOfMs=NOW,deltas=[],clocks=expected)
+        class Opener:
+            def __init__(self,rows):
+                self.rows=rows
+                self.calls=0
+            def open(self,request,timeout):
+                self.calls+=1
+                assert timeout==3
+                u=urlsplit(request.full_url)
+                assert u.path.endswith("/biquote/1h/page")
+                before=int(parse_qs(u.query)["beforeOpenTime"][0])
+                first=before-128*HOUR
+                return io.BytesIO(json.dumps(dict(key=key,manifest=cov["manifest"],asOf=stamp,
+                    firstOpenTime=first,lastOpenTime=before-HOUR,nextBeforeOpenTime=first,
+                    archiveRevisions=self.rows,d1Revisions=[{"payload":bar(c)}])).encode())
+        op=Opener(originals)
+        result=recover_external_original_hours(op,"token",key,clocks,now_ms=NOW,coverage=cov)
+        self.assertEqual(op.calls,1)
+        self.assertEqual([r["originalOpenAt"] for r in result["recovered"]],[a])
+        self.assertEqual(result["ambiguousClocks"],[b])
+        self.assertEqual(result["missingClocks"],[c])
+        self.assertEqual(result["invalidClocks"],[d])
+        self.assertFalse(result["tradeApproved"])
+        self.assertFalse(result["complete"])
+        with self.assertRaisesRegex(ValueError,"coverage mismatch"):
+            recover_external_original_hours(Opener(originals[:-1]),"token",key,clocks,now_ms=NOW,coverage=cov)
+        op=Opener(originals)
+        with self.assertRaisesRegex(ValueError,"coverage unavailable"):
+            recover_external_original_hours(op,"token",key,clocks,now_ms=NOW,coverage=None)
+        self.assertEqual(op.calls,0)
+
 
 if __name__ == "__main__":
     unittest.main()
