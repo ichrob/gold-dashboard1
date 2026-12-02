@@ -1,4 +1,4 @@
-"""Retire one fully covered daily Drive backup after a verified weekend backup."""
+"""Prepare verified Drive recovery recipes while retaining every original."""
 from datetime import datetime, timezone
 import gzip
 import json
@@ -115,10 +115,13 @@ def _download(drive, proof, identity, destination):
 def retire(drive, old, new, record_coverage, prior=None, *, prepare_only=False):
     """Explicit prepare-only caller must hold the existing archive coordination lock.
 
-    The scheduled caller is unchanged. Prepare one authorized replacement with
-    the normal durable reservation, quota preflight and verified remote restore,
-    but retain the original even if an ETag is available.
+    Since 2026-12-01 the owner has revoked all archive deletion approval.
+    The normal scheduled caller may record the policy state, but must not
+    download, upload or mutate archive objects. Only explicit prepare-only
+    callers may build and verify a recipe under the existing lock.
     """
+    if not prepare_only:
+        return 'deletion-disabled-by-policy'
     if (not _proven(old, drive.folder_id) or not _proven(new, drive.folder_id)
             or len({old['driveFileId'],new['driveFileId'],old['receiptFileId'],new['receiptFileId']}) != 4):
         return 'proof-incomplete'
@@ -138,8 +141,6 @@ def retire(drive, old, new, record_coverage, prior=None, *, prepare_only=False):
         return 'covered-backup-removed'
     if not _single_revision(drive, old['driveFileId']):
         return 'historical-revisions-retained'
-    if not before[3] and not prepare_only:
-        return 'version-precondition-unavailable'
     root = os.environ.get('BOB_ARCHIVE_WORK_DIRECTORY','/tmp/bob-archive')
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp)
@@ -184,8 +185,8 @@ def retire(drive, old, new, record_coverage, prior=None, *, prepare_only=False):
         recipes.restore(_read(packed), path/'new.zip', path/'reconstructed.zip')
     if _identity(drive, new) != after or _identity(drive, old) != before:
         return 'drive-version-changed'
-    # Commit the substitution evidence before touching this one Drive object.
-    # Proof receipts and the replacement file have distinct IDs and are retained.
+    # Persist coverage evidence. Both original archives and both proof
+    # receipts remain intact; the recipe is an additional recoverable object.
     record_coverage({'status':'coverage-verified','coverageVerified':True, 'oldArchiveSha256':old['archiveSha256'],
                      'replacementArchiveSha256':new['archiveSha256'],
                      'replacementDriveFileId':new['driveFileId'], 'objectBytes':before[1],
@@ -194,22 +195,15 @@ def retire(drive, old, new, record_coverage, prior=None, *, prepare_only=False):
     if (_identity(drive, new) != after or _metadata(drive, recipe_id) != info
             or not _single_revision(drive, old['driveFileId'])):
         return 'drive-version-changed'
-    if prepare_only:
-        return 'replacement-prepared-original-retained'
-    # The explicit preparation path must never weaken the deletion condition.
-    if not before[3]:
-        return 'version-precondition-unavailable'
-    request = drive.api.files().delete(fileId=old['driveFileId'])
-    request.headers['If-Match'] = before[3]
-    request.execute(num_retries=0)
-    return 'covered-backup-removed'
+    return 'replacement-prepared-original-retained'
 
 
 def after_backup(db, drive, day, attempt, new):
     if datetime.now(ZoneInfo('Europe/Zurich')).weekday() < 5 or not _proven(new, drive.folder_id):
         return
     # Called while the existing archive coordination lock is still held, after
-    # the verified new receipt committed. Rotate only regular daily archives.
+    # the verified new receipt committed. Record the disabled rotation policy
+    # for regular daily archives without preparing any extra objects.
     if attempt != 'scheduled':
         return
     with db() as conn:
