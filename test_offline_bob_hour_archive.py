@@ -247,6 +247,34 @@ class ExactArchiveTests(unittest.TestCase):
             recover_external_original_hours(op,"token",key,clocks,now_ms=NOW,coverage=None)
         self.assertEqual(op.calls,0)
 
+    def test_configured_external_hour_route_fails_closed_without_sql(self):
+        import hashlib
+        import json
+        import os
+        from unittest.mock import patch
+        import push_server
+        key="biquote/1h"
+        handler=object.__new__(push_server.Handler)
+        handler.path="/market-candles/read"
+        handler.headers={"X-Bob-Push-Token":"test-token"}
+        payload=dict(key=key,purpose="hourly-gap-research",missingClocks=[START])
+        with patch.dict(os.environ,{"BOB_EXTERNAL_HOUR_ARCHIVE_ENABLE":"1",
+                                     "BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE":"",
+                                     "BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256":""}), \\
+                patch.object(push_server,"PUSH_SERVICE_TOKEN","test-token"), \\
+                patch.object(push_server,"json_body",return_value=payload), \\
+                patch.object(push_server,"db") as db, \\
+                patch.object(push_server,"send_json") as send:
+            push_server.Handler.do_POST(handler)
+            db.assert_not_called()
+            self.assertEqual(send.call_args.args[1],503)
+            with patch("offline_bob_hour_archive.configured_external_hours",
+                       return_value={"storage":"cloudflare-r2","researchOnly":True}) as read:
+                push_server.Handler.do_POST(handler)
+                read.assert_called_once()
+                db.assert_not_called()
+                self.assertEqual(send.call_args.args[1],200)
+
 
 if __name__ == "__main__":
     unittest.main()
