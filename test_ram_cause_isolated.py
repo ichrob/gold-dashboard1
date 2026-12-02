@@ -64,6 +64,18 @@ def pressure_totals(raw):
     return totals
 
 
+def memory_events(raw):
+    counts = {}
+    for line in raw.splitlines():
+        fields = line.split()
+        if fields and fields[0] in {"low", "high", "max", "oom", "oom_kill",
+                                    "oom_group_kill"}:
+            if len(fields) != 2 or not fields[1].isdigit() or fields[0] in counts:
+                raise ValueError("invalid memory event counter")
+            counts[fields[0]] = int(fields[1])
+    return counts
+
+
 def stable_delta(before, after):
     """Group-complete, same-reset-epoch monotonic counter deltas only."""
     if not before or before.keys() != after.keys():
@@ -92,6 +104,7 @@ class RamCauseCounterTests(unittest.TestCase):
         self.assertEqual(process_bytes("Rss: 7 kB\nPss_Shmem: 1 kB"),
                          {"Rss": 7168, "Pss_Shmem": 1024})
         self.assertEqual(pressure_totals("some avg10=0.00 total=12"), {"some": 12})
+        self.assertEqual(memory_events("high 0\noom_kill 2"), {"high": 0, "oom_kill": 2})
         self.assertEqual(cgroup_snapshot("file 100\nshmem 50", None),
                          {"file": 100, "shmem": 50})
         for raw in ("Pss: 1 B", "Rss: 1 kB\nRss: 2 kB"):
@@ -180,8 +193,14 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                                                       "/sys/fs/cgroup/memory.pressure"))
                 except (OSError, subprocess.SubprocessError, ValueError):
                     pressure = {}
+                try:
+                    events = memory_events(docker("exec", cid, "cat",
+                                                  "/sys/fs/cgroup/memory.events"))
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    events = {}
                 return dict(cgroup_snapshot(stat, cur),
                             pressureTotalUs=pressure or None,
+                            memoryEvents=events or None,
                             sampledFromUnixNs=t0, sampledToUnixNs=time.time_ns())
             except (OSError, subprocess.SubprocessError, ValueError):
                 return {}
@@ -203,10 +222,11 @@ class IsolatedRamMechanismTests(unittest.TestCase):
         def sample(conn, phase):
             conn.execute("SELECT pg_stat_clear_snapshot()")
             cache = ram_detective.buffer_cache_once(conn)
-            phases.append((phase, physical(), stats(conn),
-                           {k:cache.get(k) for k in
+            logical = {k:cache.get(k) for k in
                             ("status","buffersUsed","buffersUnused","buffersDirty",
-                             "blockSizeBytes","usedBufferBytes")}))
+                             "blockSizeBytes","usedBufferBytes")}
+            logical["workBackendContexts"] = ram_detective.memory_details(conn)["observerContexts"]
+            phases.append((phase, physical(), stats(conn), logical))
         with psycopg.connect(dsn, autocommit=True, connect_timeout=3) as conn:
             self.assertEqual(conn.info.server_version // 10000, 18)
             self.assertEqual(conn.execute("SELECT current_database()").fetchone()[0],
