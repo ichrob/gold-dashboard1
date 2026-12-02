@@ -125,3 +125,102 @@ def recommend(data, resources, evidence, *, now):
         result.update(status='candidate-for-review', candidate=provider)
         break
     return result
+
+
+# Bounded batch planner. Existing reservations are counted conservatively even
+# when already reflected in usage; missing inventory must never mean zero.
+_PROVIDER_KEYS = {
+    'b2': ('b2_disk',), 'drive': ('drive_disk',),
+    'turso': ('turso_disk',), 'aiven': ('aiven_disk', 'aiven_pg_ram'),
+}
+
+
+def _job_key(row):
+    import re
+    if type(row) is not dict:
+        return None
+    key, version = row.get('jobId'), row.get('dataVersion')
+    if (type(key) is str and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', key)
+            and type(version) is str and re.fullmatch(r'[0-9a-f]{64}', version)):
+        return key, version
+    return None
+
+
+def plan_batch(jobs, resources, reservation_snapshot, *, now):
+    """Plan sequentially against one verified reservation snapshot.
+
+    A candidate only consumes a local planning allowance; this is NOT an
+    atomic reservation, a transfer-budget ledger, or execution authorization.
+    An external coordinator must independently revalidate all such gates.
+    Job IDs and immutable data digests bind each provider proof. Input order
+    defines priority. Duplicate or conflicting job IDs are never planned twice.
+    """
+    result = dict(status='reservation-inventory-unverified', plans=[],
+                  readOnly=True, planOnly=True, mutationAuthorized=False,
+                  deletionAuthorized=False, physicalBytesFreed=None,
+                  paidFallbackAllowed=False, atomicReservationCreated=False,
+                  aggregateTransferBudgetVerified=False)
+    snap = reservation_snapshot
+    if (type(snap) is not dict or snap.get('verified') is not True
+            or snap.get('complete') is not True or not _time(now)
+            or not _time(snap.get('observedAt'))
+            or not 0 <= now-snap['observedAt'] <= 300
+            or type(snap.get('reservations')) is not list
+            or len(snap['reservations']) > 128):
+        return result
+    reservations, totals = {}, {}
+    for row in snap['reservations']:
+        key = _job_key(row)
+        if key is None or key[0] in reservations:
+            return result
+        provider, peak = row.get('provider'), row.get('peakBytes')
+        if (type(provider) is not str or provider not in _PROVIDER_KEYS
+                or type(peak) is not dict or set(peak) != set(_PROVIDER_KEYS[provider])
+                or any(type(v) is not int or not 0 < v <= 10**16 for v in peak.values())):
+            return result
+        reservations[key[0]] = key[1]
+        for resource, value in peak.items():
+            totals[resource] = totals.get(resource, 0) + value
+    if type(jobs) is not list or len(jobs) > 64:
+        result['status'] = 'invalid-job-batch'
+        return result
+    keys = [_job_key(row) for row in jobs]
+    if any(key is None for key in keys):
+        result['status'] = 'invalid-job-batch'
+        return result
+    # Reject a whole conflicting batch rather than making input order decide
+    # between different versions of the same job.
+    versions = dict(reservations)
+    for key, version in keys:
+        if key in versions and versions[key] != version:
+            result['status'] = 'job-version-conflict'
+            return result
+        versions[key] = version
+    projected = {k: dict(v) for k, v in resources.items()
+                 if k in RESOURCES and type(v) is dict} if type(resources) is dict else {}
+    for resource, value in totals.items():
+        row = projected.get(resource)
+        if row is not None and type(row.get('used')) is int:
+            row['used'] += value
+    seen = set(reservations)
+    result['status'] = 'planned-review-only'
+    for index, job in enumerate(jobs):
+        key, version = keys[index]
+        if key in seen:
+            result['plans'].append(dict(index=index, status='already-planned-or-reserved',
+                                        candidate=None))
+            continue
+        seen.add(key)
+        evidence = job.get('evidence')
+        bound = {p: v for p, v in evidence.items()
+                 if type(v) is dict and v.get('jobId') == key
+                 and v.get('dataVersion') == version} if type(evidence) is dict else {}
+        data = job.get('data')
+        plan = recommend(data, projected, bound, now=now)
+        provider = plan['candidate']
+        if provider is not None:
+            for resource in _PROVIDER_KEYS[provider]:
+                projected[resource]['used'] += data['peakBytes'][resource]
+        result['plans'].append(dict(index=index, status=plan['status'],
+                                    candidate=provider, blocked=plan['blocked']))
+    return result
