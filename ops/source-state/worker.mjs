@@ -36,6 +36,22 @@ export default {
     if (path === '/v1/candles/biquote/1m' && request.method === 'GET' && env.CANDLE_REPLAY_READ_TOKEN &&
         request.headers.get('Authorization') === 'Bearer '+env.CANDLE_REPLAY_READ_TOKEN)
       return candleCheckpoint('biquote/1m',request,env.DB.withSession('first-primary'),env);
+    const shared = /^\/v1\/xaus-observation\/(5m|15m|30m)$/.exec(path);
+    if (shared) {
+      if (!env.XAUS_OBSERVATION_TOKEN || request.headers.get('Authorization') !== 'Bearer '+env.XAUS_OBSERVATION_TOKEN)
+        return reply(403);
+      if (request.method !== 'GET') return reply(405);
+      const range = new URL(request.url).searchParams.get('range');
+      if (!['5d','1mo'].includes(range)) return reply(400);
+      try {
+        const packet = await xausPacket(shared[1], range);
+        const observed = Date.now();
+        const receipt = await collectFrame(env,shared[1],true,'xaus',packet,observed);
+        return Response.json({packet,observed,receipt},{headers:{...headers,'Cache-Control':'no-store'}});
+      } catch {
+        return reply(503);
+      }
+    }
     const reconcile=path.match(/^\/v1\/candle-reconcile\/biquote\/(1m|5m|15m|30m|1h|4h)$/);
     if (reconcile && request.method==='POST' && env.CANDLE_EXTERNAL_FRAMES==='1' && env.CANDLE_RECONCILE_TOKEN &&
         request.headers.get('Authorization')==='Bearer '+env.CANDLE_RECONCILE_TOKEN) {
@@ -910,10 +926,10 @@ async function freshBiQuote(now) {
   return true;
 }
 
-async function xausPacket(frame) {
+async function xausPacket(frame, requestedRange) {
   const base=frame==='4h'?'1h':frame;
   const ranges={'1m':'5d','5m':'1mo','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'};
-  const url='https://xaus.com/api/v1/chart?symbol=xau&range='+ranges[frame]+'&interval='+base+
+  const url='https://xaus.com/api/v1/chart?symbol=xau&range='+(requestedRange ?? ranges[frame])+'&interval='+base+
     '&fresh='+Math.floor(Date.now()/60000)*60000;
   const response=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(10000),
     headers:{'User-Agent':'Bob/1.4',Accept:'application/json'}});
@@ -947,8 +963,8 @@ export function xausCollectionFrame(now, heads) {
   return frames[slot % frames.length];
 }
 
-async function collectFrame(env,frame,memoized,source='biquote') {
-  const packet=source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
+async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null) {
+  const packet=captured ?? (source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000'));
   const key=source+'/'+frame, db=env.DB.withSession('first-primary');
   const request=(method,obj)=>{
     const body=obj===undefined?undefined:JSON.stringify(obj);
@@ -975,7 +991,7 @@ async function collectFrame(env,frame,memoized,source='biquote') {
       baseline=await get.json();
     }
   }
-  const target=source==='xaus' ? xausTarget(baseline.rows,packet,Date.now(),frame) :
+  const target=source==='xaus' ? xausTarget(baseline.rows,packet,observed ?? Date.now(),frame) :
     biquoteTarget(baseline.rows,packet,Date.now(),frame);
   const revision=baseline.head.revision+Number(target.changed.length>0);
   if (target.changed.length) {
