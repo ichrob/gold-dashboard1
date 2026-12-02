@@ -445,10 +445,54 @@ def matched_email_chf_settlement(snapshot, sale, imported):
             'exitReason':'other'}
 
 
+def terminal_late_sale(snapshot, imported):
+    """A terminal lifecycle is not a fill. Match only a complete, unique late mail pair.
+
+    A broker redemption/zero cash settlement needs its own original evidence.
+    Never turn the issuer lifecycle flag into a sale price or payment.
+    """
+    if (snapshot.get('active') is not False or snapshot.get('closureSource')!='issuer-terminal'
+            or snapshot.get('exitReceipt') or snapshot.get('settlement') or snapshot.get('actualExecution')):
+        return None
+    from trade_workflow import receipt_clock
+    try:
+        purchase=snapshot['purchase']
+        bought=receipt_clock({'executedAt':purchase.get('at'),'executedLocal':purchase.get('executedLocal')})
+        proof=snapshot['terminalEvidence']
+        if proof.get('kind')!='issuer-terminal':return None
+        ended=datetime.fromisoformat(proof['observedAt'].replace('Z','+00:00'))
+        if ended.tzinfo is None:return None
+        end=ended.astimezone(ZoneInfo('Europe/Zurich')).replace(tzinfo=None)
+    except (KeyError,TypeError,ValueError,AttributeError):return None
+    product=snapshot.get('product') or {}
+    if not product.get('isin') or proof.get('isin')!=product['isin'] or proof.get('currency')!=product.get('currency'):
+        return None
+    sales={}
+    for record in imported:
+        if not isinstance(record,dict) or record.get('isin')!=product['isin'] or record.get('status')!='pending-review':
+            continue
+        try: at=receipt_clock(record)
+        except (KeyError,TypeError,ValueError,AttributeError):return None
+        if at<bought or at>end:continue
+        # Another purchase or any partial/ambiguous sale makes automatic matching unsafe.
+        if record.get('side')=='BUY':
+            if at!=bought:return None
+            continue
+        if record.get('side')!='SELL' or not sale_matches(snapshot,record):return None
+        digest=record['orderIdDigest']
+        fingerprint=(at,record.get('quantity'),record.get('priceEur'),record.get('totalChf'),record.get('costsChf'))
+        if digest in sales and sales[digest][0]!=fingerprint:return None
+        sales[digest]=(fingerprint,record)
+    if len(sales)!=1:return None
+    sale=next(iter(sales.values()))[1]
+    pair=matched_email_chf_settlement(snapshot,sale,imported)
+    return (sale,pair) if pair is not None else None
+
+
 def recover_closed_settlements(conn):
     """Retry late receipts for closed trades without reopening or overwriting fills."""
     rows=conn.execute("""SELECT id,snapshot FROM bob_real_trades WHERE active=FALSE
-      AND snapshot->'exitReceipt' IS NOT NULL
+      AND (snapshot->'exitReceipt' IS NOT NULL OR snapshot->>'closureSource'='issuer-terminal')
       AND (snapshot->'settlement' IS NULL OR snapshot->'settlement'='null'::jsonb)
       AND (snapshot->'actualExecution' IS NULL OR snapshot->'actualExecution'='null'::jsonb)
       ORDER BY updated_at DESC LIMIT 100 FOR UPDATE""").fetchall()
@@ -458,9 +502,24 @@ def recover_closed_settlements(conn):
     count=0
     for tid,snapshot in rows:
         sale=snapshot.get('exitReceipt') or {}
-        if not sale_matches(snapshot,sale):continue
-        pair=matched_email_chf_settlement(snapshot,sale,imported)
-        if pair is None:continue
+        if not sale and snapshot.get('closureSource')=='issuer-terminal':
+            matched=terminal_late_sale(snapshot,imported)
+            if matched is None:continue
+            sale,pair=matched
+            # Do not allocate the same sale to another position or guess between
+            # multiple journaled purchases of this ISIN. Existing record-only
+            # purchase rows are excluded from the competing active trade check.
+            conflict=conn.execute("""SELECT id FROM bob_real_trades WHERE id<>%s AND
+              (snapshot->'exitReceipt'->>'orderIdDigest'=%s OR
+               (snapshot->'product'->>'isin'=%s AND
+                COALESCE(snapshot->>'recordOnly','false')<>'true')) LIMIT 1""",
+              (tid,sale['orderIdDigest'],sale['isin'])).fetchone()
+            if conflict:continue
+            snapshot={**snapshot,'exitReceipt':{**sale,'source':'Später zugeordnete DEGIRO-Mailbelege (keine direkte Brokerabrechnung)'}}
+        else:
+            if not sale_matches(snapshot,sale):continue
+            pair=matched_email_chf_settlement(snapshot,sale,imported)
+            if pair is None:continue
         snapshot={**snapshot,'settlement':pair}
         snapshot['evaluation']=trade_risk_review.evaluation(snapshot)
         conn.execute('UPDATE bob_real_trades SET snapshot=%s::jsonb,updated_at=now() WHERE id=%s',
