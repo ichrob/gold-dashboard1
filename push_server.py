@@ -724,6 +724,9 @@ def run_audit_harvest_once(database, *, scheduled_at=None):
 
 
 def run_test_repair_once(database):
+    if os.environ.get('BOB_SIMULATION_PAUSED') == '1':
+        print('BOB_TEST_REPAIR simulation_paused', flush=True)
+        return time.time() + 120
     if historical_markets_closed(int(time.time() * 1000)):
         print('BOB_TEST_REPAIR market_closed_repair_paused', flush=True)
         return
