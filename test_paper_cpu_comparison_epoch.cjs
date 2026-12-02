@@ -20,7 +20,7 @@ vm.runInNewContext(source, ctx);
 
 function fixture() {
   const store = new Map(), anchors = {}, legacy = new Map();
-  let sequence = 0, modelCalls = 0, writes = 0;
+  let sequence = 0, modelCalls = 0, writes = 0, claims = 0;
   const state = (family, checkedAt) => ({version:versions[family],checkedAt,
     startedAt:base-3000000, syntheticBalance:1234,realOrders:false});
   for (const family of Object.keys(versions)) {
@@ -43,7 +43,8 @@ function fixture() {
         const v=store.get(key);
         if (onlyIf.etagDoesNotMatch==='*' ? !!v : v?.etag!==onlyIf.etagMatches) return null;
         store.set(key,{body,etag:'write-'+(++sequence)});
-        writes++;
+        if (key.includes('/claims/')) claims++;
+        else writes++;
         return {etag:'write-'+sequence};
       }
     },
@@ -62,7 +63,7 @@ function fixture() {
     const expected=sha(JSON.stringify({...old,checkedAt:now}));
     return [family,raw,expected];
   };
-  return {env,store,anchors,packet,legacy,calls:()=>modelCalls,writes:()=>writes,
+  return {env,store,anchors,packet,legacy,calls:()=>modelCalls,writes:()=>writes,claims:()=>claims,
     worker:()=>new ctx.Worker(env)};
 }
 
@@ -106,6 +107,7 @@ function fixture() {
     assert.equal(cp.measurementGap,true);
     assert.equal(cp.realOrders,false);
     assert.equal(cp.matched,2);
+    assert.equal(f.claims(),2);
     assert.equal(cp.seedCheckedAt,base-30000);
     assert.equal(cp.seedDigest,JSON.parse(first[1]).expectedStateDigest);
     assert.equal(cp.legacyDigest,f.anchors[family].nextDigest);
@@ -125,6 +127,16 @@ function fixture() {
   const both=await Promise.allSettled([f.worker().compare(...first),f.worker().compare(...first)]);
   assert.ok(both.some(x=>x.status==='fulfilled'&&x.value.status==='matched'));
   assert.equal(f.writes(),1);
+  assert.equal(f.calls(),1);
+  assert.equal(f.claims(),1);
+  assert.equal(both.filter(x=>x.status==='fulfilled').length,1);
+  assert.match(both.find(x=>x.status==='rejected').reason.message,/already reserved/);
+  const second=f.packet(family,base,base+30000);
+  const secondRace=await Promise.allSettled([f.worker().compare(...second),f.worker().compare(...second)]);
+  assert.ok(secondRace.some(x=>x.status==='fulfilled'&&x.value.status==='matched'));
+  assert.equal(f.calls(),2);
+  assert.equal(f.claims(),2);
+  assert.equal(f.writes(),2);
   const key='simulation-shadow/comparison/'+epoch+'/'+family+'.json';
   const old=f.store.get(key);
   const cp=JSON.parse(old.body);
@@ -143,5 +155,39 @@ function fixture() {
   };
   await assert.rejects(other.worker().compare(...first),/epoch result mismatch/);
   assert.equal(other.writes(),0);
-  console.log('BOB_PAPER_CPU_EPOCH_TEST two_families=true legacy_preserved=true restart_replay=true gap_rejected=true budget=2 cas=true integrity=true mock_provider=true');
+  assert.equal(other.claims(),1);
+  await assert.rejects(other.worker().compare(...first),/already reserved/);
+  assert.equal(other.calls(),1);
+  // A failure after one successful comparison cannot consume more Python
+  // invocations on retry/restart, and the accepted checkpoint stays intact.
+  const failed=fixture();
+  await failed.worker().compare(...first);
+  const accepted=failed.store.get(key).body;
+  let failedCalls=0;
+  failed.env.MODEL.fetch=async()=>{failedCalls++;throw new Error('lost acknowledgement');};
+  await assert.rejects(failed.worker().compare(...second),/lost acknowledgement/);
+  await assert.rejects(failed.worker().compare(...second),/already reserved/);
+  assert.equal(failedCalls,1);
+  assert.equal(failed.claims(),2);
+  assert.equal(failed.writes(),1);
+  assert.equal(failed.store.get(key).body,accepted);
+  assert.equal((await failed.worker().compare(...first)).status,'replayed');
+  // If reservation consumes the rest of the wall-clock window, no model
+  // call is made. No recovery/reset of a burned slot is permitted.
+  const expiry=fixture();
+  const put=expiry.env.CHECKPOINTS.put.bind(expiry.env.CHECKPOINTS);
+  expiry.env.CHECKPOINTS.put=async(...args)=>{
+    const out=await put(...args);
+    if(args[0].includes('/claims/'))wall=base+60000;
+    return out;
+  };
+  try {
+    await assert.rejects(expiry.worker().compare(...first),/epoch expired/);
+    assert.equal(expiry.calls(),0);
+    assert.equal(expiry.claims(),1);
+    assert.equal(expiry.writes(),0);
+  } finally {wall=base;}
+  await assert.rejects(expiry.worker().compare(...first),/already reserved/);
+  assert.equal(expiry.calls(),0);
+  console.log('BOB_PAPER_CPU_EPOCH_TEST two_families=true legacy_preserved=true restart_replay=true gap_rejected=true budget=2 preinvoke_claim=true failure_retry_blocked=true cas=true integrity=true mock_provider=true');
 })().catch(e=>{console.error(e);process.exitCode=1;});
