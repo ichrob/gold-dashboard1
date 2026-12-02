@@ -175,16 +175,75 @@ def forecast(rows, now):
                 automaticProductionChange=False)
 
 
+
+def backtest(rows):
+    """Compare passive warning rules on saved minute observations only.
+
+    Each horizon requires an intact history and future, with constant limit.
+    Already-high windows are excluded from early-warning quality. Overlapping
+    windows are not independent; this is descriptive, not a release decision.
+    The near-limit comparator is experimental and never changes live behavior.
+    """
+    if not isinstance(rows, list) or len(rows) > 10080:
+        raise ValueError("expected at most seven days of minute rows")
+    previous = None
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 3 or
+                type(row[0]) is not int or row[0] % 60 or
+                (previous is not None and row[0] <= previous) or
+                any(type(v) not in (int, float) or not math.isfinite(v) for v in row[1:]) or
+                row[1] < 0 or row[2] <= 0 or not math.isfinite(row[1] / row[2] * 100)):
+            raise ValueError("invalid or unordered observation")
+        previous = row[0]
+    horizons = {h: {rule: dict(tp=0, fp=0, tn=0, fn=0)
+                    for rule in ("trend", "trend_or_near_limit")}
+                for h in (15, 30, 60)}
+    incomplete_history = already_high = 0
+    incomplete_future = dict.fromkeys(horizons, 0)
+    for i in range(29, len(rows)):
+        history = rows[i-29:i+1]
+        result = forecast(history, history[-1][0] + 60)
+        if result["status"] == "unknown":
+            incomplete_history += 1
+            continue
+        if result["status"] in ("at-or-above-80", "recently-high"):
+            already_high += 1
+            continue
+        current = result["latestPct"]
+        recent = result["recentMedianPct"]
+        slope = result["slopePpPerMinute"]
+        for h, rules in horizons.items():
+            future = rows[i+1:i+h+1]
+            if (len(future) != h or future[-1][0] != history[-1][0] + h*60 or
+                    any(row[2] != history[-1][2] for row in future)):
+                incomplete_future[h] += 1
+                continue
+            hit = any(row[1] / row[2] * 100 >= 80 for row in future)
+            trend = slope > 0 and (80 - max(current, recent)) / slope <= h
+            near = max(current, recent) >= 75
+            for rule, predicted in (("trend", trend),
+                                    ("trend_or_near_limit", trend or near)):
+                rules[rule][("tp" if hit else "fp") if predicted else
+                            ("fn" if hit else "tn")] += 1
+    return dict(scope="retrospective-overlapping-windows-not-live-validation",
+                observations=len(rows), horizons=horizons,
+                incompleteHistory=incomplete_history, alreadyHigh=already_high,
+                incompleteFuture=incomplete_future, candidateThresholdPct=75,
+                automaticProductionChange=False)
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
-    parser.add_argument("--forecast", type=int, metavar="NOW")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
+    modes.add_argument("--forecast", type=int, metavar="NOW")
+    modes.add_argument("--backtest", action="store_true")
     args = parser.parse_args()
-    if args.forecast is not None and args.render_window:
-        parser.error("choose only one mode")
     payload = json.load(sys.stdin)
-    if args.forecast is not None:
+    if args.backtest:
+        report = backtest(payload)
+    elif args.forecast is not None:
         report = forecast(payload, args.forecast)
     else:
         report = render_minutes(payload, *args.render_window) if args.render_window else evaluate(payload)
