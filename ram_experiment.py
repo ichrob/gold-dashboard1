@@ -6,6 +6,7 @@ The evidence fields and context keys come from the operator's joined deployment,
 job, workload and health observations. Unknown inputs withhold interpretation.
 No network, production actions, or generated samples.
 """
+import datetime as dt
 import json
 import math
 import statistics
@@ -16,6 +17,43 @@ PHASES = ("baseline", "paused", "returned")
 CONTEXT = ("instance", "revision", "market_band", "cpu_band",
            "connection_band", "concurrent_jobs")
 EVIDENCE = ("job_stopped", "job_returned", "queue_preserved", "live_healthy")
+
+
+def render_minutes(payload, start, end):
+    """Join existing Render series on exact UTC minute boundaries in [start,end)."""
+    if type(start) is not int or type(end) is not int or start % 60 or end % 60 or end <= start:
+        raise ValueError("invalid minute window")
+    names = ("memory_usage", "memory_limit", "active_connections", "cpu_usage")
+    metrics = {}
+    for metric in payload["metrics"]:
+        name = metric["type"]
+        if name not in names:
+            continue
+        series = metric["data"]
+        if name in metrics or len(series) != 1:
+            raise ValueError("ambiguous Render series: " + name)
+        points = {}
+        for sample in series[0]["values"]:
+            stamp = dt.datetime.fromisoformat(sample["timestamp"].replace("Z", "+00:00"))
+            if stamp.tzinfo is None or stamp.second or stamp.microsecond:
+                raise ValueError("invalid minute timestamp")
+            t = int(stamp.timestamp())
+            if not start <= t < end:
+                continue
+            v = sample["value"]
+            if t in points or type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+                raise ValueError("duplicate or invalid Render sample")
+            if name == "memory_limit" and not v or name == "active_connections" and v != int(v):
+                raise ValueError("invalid limit or connection count")
+            points[t] = v
+        metrics[name] = points
+    rows, missing = [], []
+    for t in range(start, end, 60):
+        if all(t in metrics.get(k, {}) for k in names):
+            rows.append([t] + [metrics[k][t] for k in names])
+        else:
+            missing.append(t)
+    return {"columns": ["unix_seconds", *names], "minutes": rows, "missing_minutes": missing}
 
 
 def window_summary(rows):
@@ -94,4 +132,10 @@ def evaluate(trials):
 
 
 if __name__ == "__main__":
-    print(json.dumps(evaluate(json.load(sys.stdin)), allow_nan=False))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
+    args = parser.parse_args()
+    payload = json.load(sys.stdin)
+    report = render_minutes(payload, *args.render_window) if args.render_window else evaluate(payload)
+    print(json.dumps(report, allow_nan=False))
