@@ -12,6 +12,7 @@ const versions = {'confirmed-scenario':'confirmed-scenario-shadow-v1',
   'independent-intraday':'independent-intraday-paper-20261123-v1'};
 const epoch = 'cpu-2386-v1';
 const revision = '4e31498ff8c01aebe7ec49e26bba6d8c6f6d0fad';
+const modelVersionId = '11111111-2222-4333-8444-555555555555';
 const base = 1796198400000;
 let wall = base+45000;
 const ctx = {MockEntrypoint:class {constructor(env){this.env=env;}},
@@ -32,7 +33,7 @@ function fixture() {
     anchors[family] = {checkedAt:base-600000,nextDigest:sha(stateJson)};
   }
   const env = {
-    PAPER_CPU_COMPARE_EPOCH:JSON.stringify({epoch,revision,issuedAt:base-1000,
+    PAPER_CPU_COMPARE_EPOCH:JSON.stringify({epoch,revision,modelVersionId,issuedAt:base-1000,
       expiresAt:base+60000,anchors}),
     CHECKPOINTS:{
       async get(key) {
@@ -50,13 +51,14 @@ function fixture() {
         return {etag:'write-'+sequence};
       }
     },
-    MODEL:{async fetch(_url,{body}) {
+    MODEL:{async fetch(_url,{body,headers}) {
       modelCalls++;
+      assert.equal(headers["X-Bob-Model-Version"],modelVersionId);
       const envelope=JSON.parse(body), packet=JSON.parse(envelope.snapshot);
       const predecessor=envelope.saved===undefined?packet.state:JSON.parse(envelope.saved);
       assert.equal(sha(JSON.stringify(predecessor)),packet.expectedStateDigest);
       const stateJson=JSON.stringify({...predecessor,checkedAt:packet.now});
-      return {ok:true,json:async()=>({stateJson,nextStateDigest:sha(stateJson),realOrders:false})};
+      return {ok:true,headers:new Headers({"X-Bob-Model-Version":modelVersionId}),json:async()=>({stateJson,nextStateDigest:sha(stateJson),realOrders:false})};
     }}
   };
   const packet=(family,previousAt,now)=>{
@@ -109,6 +111,7 @@ function fixture() {
     assert.equal(cp.measurementGap,true);
     assert.equal(cp.realOrders,false);
     assert.equal(cp.matched,2);
+    assert.equal(cp.modelVersionId,modelVersionId);
     assert.equal(f.claims(),2);
     assert.equal(cp.seedCheckedAt,base-30000);
     assert.equal(cp.seedDigest,JSON.parse(first[1]).expectedStateDigest);
@@ -123,6 +126,30 @@ function fixture() {
     await assert.rejects(f.worker().compare(...third),/invalid comparison epoch/);
     assert.equal(f.writes(),2);
   }
+  // Missing runtime pin is rejected before claims; a wrong response version
+  // cannot commit a result and never releases its already-burned slot.
+  const unpinned=fixture();
+  const missing=JSON.parse(unpinned.env.PAPER_CPU_COMPARE_EPOCH);
+  delete missing.modelVersionId;
+  unpinned.env.PAPER_CPU_COMPARE_EPOCH=JSON.stringify(missing);
+  const pinPacket=unpinned.packet("confirmed-scenario",base-30000,base);
+  await assert.rejects(unpinned.worker().compare(...pinPacket),/invalid comparison epoch/);
+  assert.equal(unpinned.claims(),0);
+  const wrong=fixture();
+  const invoke=wrong.env.MODEL.fetch;
+  wrong.env.MODEL.fetch=async(...args)=>{const r=await invoke(...args);return {...r,headers:new Headers({"X-Bob-Model-Version":"wrong"})};};
+  await assert.rejects(wrong.worker().compare(...pinPacket),/epoch model version mismatch/);
+  assert.equal(wrong.writes(),0);
+  assert.equal(wrong.claims(),1);
+  await assert.rejects(wrong.worker().compare(...pinPacket),/already reserved/);
+  assert.equal(wrong.calls(),1);
+  const swapped=fixture();
+  await swapped.worker().compare(...pinPacket);
+  const changed=JSON.parse(swapped.env.PAPER_CPU_COMPARE_EPOCH);
+  changed.modelVersionId="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  swapped.env.PAPER_CPU_COMPARE_EPOCH=JSON.stringify(changed);
+  await assert.rejects(swapped.worker().compare(...swapped.packet("confirmed-scenario",base,base+30000)),/epoch checkpoint integrity/);
+  assert.equal(swapped.calls(),1);
   // An authenticated but future-dated observation must not burn a claim.
   const clock=fixture();
   const future=clock.packet('confirmed-scenario',base+30000,base+45001);
@@ -182,7 +209,7 @@ function fixture() {
     const r=await original(...args);
     const out=await r.json();
     out.stateJson+=' ';
-    return {ok:true,json:async()=>out};
+    return {ok:true,headers:r.headers,json:async()=>out};
   };
   await assert.rejects(other.worker().compare(...first),/epoch result mismatch/);
   assert.equal(other.writes(),0);
