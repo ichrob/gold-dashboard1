@@ -105,7 +105,9 @@ class CloudflareSourceTests(unittest.TestCase):
             self.assertEqual(first['acceptedObservations'], 1)
             revision = row['revision']
             original = copy.deepcopy(row)
-            replay = external.handle('write', packet, db)
+            with patch.object(external, '_record_transfer') as record:
+                replay = external.handle('write', packet, db)
+                record.assert_called_once_with('/put-skipped-replay', 0)
             self.assertEqual(replay['acceptedObservations'], 0)
             self.assertEqual(replay['statistics'], first['statistics'])
             self.assertTrue(replay['acceptsObservationPair'])
@@ -121,3 +123,32 @@ class CloudflareSourceTests(unittest.TestCase):
             self.assertEqual(row['owner'], owner + 1)
             self.assertEqual(len(writes), 3)
             db.assert_not_called()
+
+    def test_egress_counts_acknowledged_put_body_only(self):
+        opener = MagicMock()
+        response = opener.open.return_value.__enter__.return_value
+        response.status = 204
+        packet = {'revision': 1, 'owner': 2, 'payload': {}}
+        with patch.object(external, 'build_opener', return_value=opener), \
+                patch.object(external, '_record_transfer') as record:
+            external.exchange('PUT', 'test', packet)
+            req = opener.open.call_args.args[0]
+            record.assert_called_once_with('/put-acknowledged', len(req.data))
+            record.reset_mock()
+            response.status = 200
+            with self.assertRaises(OSError):
+                external.exchange('PUT', 'test', packet)
+            record.assert_not_called()
+
+    def test_egress_report_contains_fixed_categories_and_no_payload(self):
+        from json_egress_counter import EgressCounter
+        counter = EgressCounter(routes={'/put-acknowledged', '/put-skipped-replay'})
+        with patch.object(external, '_TRANSFER', counter), \
+                patch('json_egress_counter.time.time', side_effect=[1, 2, 3601]), \
+                patch('builtins.print') as log:
+            external._record_transfer('/put-acknowledged', 123)
+            external._record_transfer('/put-skipped-replay', 0)
+            external._record_transfer('/put-acknowledged', 456)
+        log.assert_called_once_with(
+            'BOB_SOURCE_STATE_EGRESS {"utcHour":0,"routes":{"/put-acknowledged":[1,123],"/put-skipped-replay":[1,0]}}',
+            flush=True)
