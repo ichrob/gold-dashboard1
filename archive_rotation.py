@@ -1,4 +1,4 @@
-"""Prepare verified Drive recovery recipes while retaining every original."""
+"""Prepare Drive recovery recipes; conditional retirement requires separate proof."""
 from datetime import datetime, timezone
 import gzip
 import json
@@ -115,10 +115,12 @@ def _download(drive, proof, identity, destination):
 def retire(drive, old, new, record_coverage, prior=None, *, prepare_only=False):
     """Explicit prepare-only caller must hold the existing archive coordination lock.
 
-    Since 2026-12-01 the owner has revoked all archive deletion approval.
-    The normal scheduled caller may record the policy state, but must not
-    download, upload or mutate archive objects. Only explicit prepare-only
-    callers may build and verify a recipe under the existing lock.
+    The 2026-12-02 owner policy permits only individually qualified old
+    originals to be retired. There is not yet an admitted conditional mutation
+    path: full reference coverage, independent replacement-only restore,
+    provider-enforced version fencing, durable audit and fresh quota are
+    required in addition to the existing proofs. Until then the normal
+    scheduler is fail-closed. Explicit prepare-only remains non-deleting.
     """
     if not prepare_only:
         return 'deletion-disabled-by-policy'
@@ -138,7 +140,7 @@ def retire(drive, old, new, record_coverage, prior=None, *, prepare_only=False):
         from archive_rotation_restore import recover
         with tempfile.TemporaryDirectory(dir=os.environ.get('BOB_ARCHIVE_WORK_DIRECTORY','/tmp/bob-archive')) as tmp:
             recover(drive,old['driveFileId'],old['archiveSha256'],Path(tmp)/'recovery.zip')
-        return 'covered-backup-removed'
+        return 'historical-original-absent-recovery-verified'
     if not _single_revision(drive, old['driveFileId']):
         return 'historical-revisions-retained'
     root = os.environ.get('BOB_ARCHIVE_WORK_DIRECTORY','/tmp/bob-archive')
@@ -210,7 +212,8 @@ def after_backup(db, drive, day, attempt, new):
         row = conn.execute("""SELECT day,receipt->'receipt',receipt->'rotation' FROM bob_archive_attempts
             WHERE day < %s AND status='verified' AND attempt='scheduled'
             AND receipt#>>'{receipt,driveFolderId}'=%s
-            AND COALESCE(receipt#>>'{rotation,status}','') <> 'covered-backup-removed'
+            AND COALESCE(receipt#>>'{rotation,status}','') NOT IN
+                ('covered-backup-removed','historical-original-absent-recovery-verified')
             AND receipt#>>'{receipt,encryptionVersion}'='aes-256-gcm-stream-v1'
             AND receipt#>>'{receipt,restoreTargetPolicy}'='aiven-uri-validated'
             AND COALESCE(receipt#>>'{rotation,lastCheckedDay}','') <> %s
