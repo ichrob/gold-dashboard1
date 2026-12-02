@@ -1,5 +1,5 @@
 import unittest
-from storage_manager_policy import assess
+from storage_manager_policy import assess, recommend
 
 NOW = 1796241000
 
@@ -52,6 +52,77 @@ class StorageManagerPolicyTests(unittest.TestCase):
                          'other':sample()}, now=NOW)
         self.assertNotIn('other', result['resources'])
         self.assertNotIn('not-for-output', repr(result))
+
+
+class StorageRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.data = dict({'class':'closed-original'}, closed=True,
+                         activeDependency=False, sourceRetained=True,
+                         peakBytes={'b2_disk':10, 'drive_disk':10})
+        self.resources = {'b2_disk':sample(50), 'drive_disk':sample(50)}
+        self.proofs = {provider:dict(verified=True, freeTierConfirmed=True,
+                       allOperationAndTransferBudgetsConfirmed=True,
+                       readerCompatible=True, observedAt=NOW,
+                       peakBytes={key:10}, **{'class':'closed-original'})
+                       for provider,key in (('b2','b2_disk'),('drive','drive_disk'))}
+
+    def plan(self):
+        return recommend(self.data, self.resources, self.proofs, now=NOW)
+
+    def test_archive_preference_and_no_mutation(self):
+        result = self.plan()
+        self.assertEqual(result['candidate'], 'b2')
+        self.assertEqual(result['status'], 'candidate-for-review')
+        self.assertFalse(result['mutationAuthorized'])
+        self.assertFalse(result['deletionAuthorized'])
+        self.assertFalse(result['paidFallbackAllowed'])
+        self.assertIsNone(result['physicalBytesFreed'])
+
+    def test_peak_reserve_fallback_and_no_render_fallback(self):
+        self.resources['b2_disk'] = sample(61)
+        self.assertEqual(self.plan()['candidate'], 'drive')
+        self.resources['drive_disk'] = sample(61)
+        self.resources['render_disk'] = sample(1)
+        self.assertIsNone(self.plan()['candidate'])
+        self.assertEqual(self.plan()['blocked']['b2'], 'insufficient-peak-reserve')
+
+    def test_unknown_or_active_data_protected(self):
+        for change in ({'class':'live-signal'}, {'closed':False},
+                       {'activeDependency':True}, {'sourceRetained':False}):
+            with self.subTest(change=change):
+                result = recommend(dict(self.data, **change), self.resources, self.proofs, now=NOW)
+                self.assertEqual(result['status'], 'protected')
+                self.assertIsNone(result['candidate'])
+
+    def test_requires_current_bound_budget_and_reader_proofs(self):
+        self.proofs.pop('drive')
+        for change in ({'observedAt':NOW-301}, {'freeTierConfirmed':False},
+                       {'allOperationAndTransferBudgetsConfirmed':False},
+                       {'readerCompatible':False}, {'peakBytes':{'b2_disk':9}},
+                       {'class':'closed-journal'}):
+            with self.subTest(change=change):
+                result = recommend(self.data, self.resources,
+                    {'b2':dict(self.proofs['b2'], **change)}, now=NOW)
+                self.assertIsNone(result['candidate'])
+
+    def test_aiven_requires_ram_and_disk_peak(self):
+        data = dict(self.data, **{'class':'closed-historical-computation',
+                    'peakBytes':{'aiven_disk':10,'aiven_pg_ram':10}})
+        proof = dict(self.proofs['b2'], **{'class':data['class'], 'peakBytes':data['peakBytes']})
+        resources = {'aiven_disk':sample(40)}
+        self.assertIsNone(recommend(data, resources, {'aiven':proof}, now=NOW)['candidate'])
+        resources['aiven_pg_ram'] = sample(61)
+        self.assertIsNone(recommend(data, resources, {'aiven':proof}, now=NOW)['candidate'])
+        resources['aiven_pg_ram'] = sample(60)
+        self.assertEqual(recommend(data, resources, {'aiven':proof}, now=NOW)['candidate'],'aiven')
+
+    def test_stale_capacity_and_bad_peak_fail_closed(self):
+        self.resources['b2_disk'] = sample(at=NOW-301)
+        self.proofs.pop('drive')
+        self.assertIsNone(self.plan()['candidate'])
+        self.resources['b2_disk'] = sample(40)
+        self.data['peakBytes']['b2_disk'] = True
+        self.assertIsNone(self.plan()['candidate'])
 
 
 if __name__ == '__main__':
