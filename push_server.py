@@ -1859,7 +1859,18 @@ class Handler(BaseHTTPRequestHandler):
                 read_token = os.environ.get('BOB_SOURCE_D1_TOKEN')
                 if key == 'biquote/1m':
                     read_token = os.environ.get('BOB_CANDLE_REPLAY_READ_TOKEN') or read_token
-                if (path == '/market-candles/read' and isinstance(key, str) and key in candle_reliability.KEYS
+                if (path == '/market-candles/read' and payload.get('purpose') == 'hourly-gap-research'
+                        and os.environ.get('BOB_EXTERNAL_HOUR_ARCHIVE_ENABLE') == '1'):
+                    from offline_bob_hour_archive import configured_external_hours
+                    try:
+                        result = configured_external_hours(key, payload.get('missingClocks'),
+                                                           now_ms=int(time.time()*1000))
+                    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                        # No automatic return to PostgreSQL after external cutover.
+                        send_json(self,503,{'error':'Originalstundenarchiv nicht verifiziert',
+                                            'retryable':True})
+                        return
+                elif (path == '/market-candles/read' and isinstance(key, str) and key in candle_reliability.KEYS
                         and not payload.get('purpose') and read_token):
                     from cloudflare_candle_publish import exchange, verified_rows
                     checkpoint = exchange(key, read_token, 'GET')
