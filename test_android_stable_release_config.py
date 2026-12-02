@@ -46,7 +46,17 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertGreaterEqual(
             workflow.count("if: steps.update.outputs.needs_release == 'true'"), 7)
         self.assertIn('conclusion', workflow)
-        self.assertIn('grep -Fxq "$GITHUB_SHA"', workflow)
+        for release in (RELEASE, RELEASE.with_name("android-zentrale-release.yml")):
+            with self.subTest(release=release.name):
+                policy = release.read_text(encoding="utf-8")
+                self.assertIn('actions/runs/$run_id', policy)
+                self.assertIn('--arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY"', policy)
+                self.assertIn('.head_sha == $sha and .head_branch == "main" and .event == "push"', policy)
+                self.assertIn('.head_repository.full_name == $repo and .repository.full_name == $repo', policy)
+                self.assertIn('.path == ".github/workflows/ci.yml"', policy)
+                self.assertIn('.status == "completed" and .conclusion == "success"', policy)
+                self.assertIn('head_sha=$GITHUB_SHA&status=success', policy)
+                self.assertIn('any(.workflow_runs[]; .head_sha == $sha and .conclusion == "success")', policy)
         self.assertIn('BOB_ANDROID_KEYSTORE_BASE64', workflow)
         self.assertIn('BOB_ANDROID_STORE_PASSWORD', workflow)
         self.assertIn('BOB_ANDROID_KEY_PASSWORD', workflow)
