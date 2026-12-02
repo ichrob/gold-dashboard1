@@ -11,6 +11,11 @@ def trial(start):
 
 
 class ExperimentTests(unittest.TestCase):
+    def test_low_band_uses_interpolated_tenth_percentile(self):
+        from ram_experiment import window_summary
+        rows = [[i * 60, i, 100] for i in range(30)]
+        self.assertAlmostEqual(window_summary(rows)["p10"], 2.9)
+
     def test_independent_reversals(self):
         r = evaluate([trial(0), trial(5400)])
         self.assertTrue(r["verdict"].startswith("repeatable-association"))
