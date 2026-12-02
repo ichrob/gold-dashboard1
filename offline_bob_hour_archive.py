@@ -162,6 +162,43 @@ def recover_external_original_hours(opener, token, source_key, missing_clocks, *
             "complete":len(recovered)==len(missing_clocks)}
 
 
+def configured_external_hours(source_key, missing_clocks, *, now_ms):
+    """Operator-configured, research-only routing. Never falls back to SQL.
+
+    The coverage JSON must come from the independently verified original
+    source, with a pinned checksum and evidence of the legacy writer drain.
+    Its cutoff must be recent; stale or incomplete evidence is unavailable.
+    Configuration alone is not a substitute for the external cutover audit.
+    """
+    import hashlib
+    import json
+    import os
+    from urllib.request import build_opener
+    from bob_auth import NoRedirect
+    raw=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE","")
+    pin=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256","")
+    if not raw or len(raw.encode())>65536 or hashlib.sha256(raw.encode()).hexdigest()!=pin:
+        raise ValueError("pinned original hour coverage unavailable")
+    config=json.loads(raw)
+    if not isinstance(config,dict) or config.get("legacyWriterDrainVerified") is not True:
+        raise ValueError("original writer drain not verified")
+    coverage=config.get("series",{}).get(source_key)
+    if (not isinstance(coverage,dict) or type(coverage.get("asOfMs")) is not int
+            or not 0<=now_ms-coverage["asOfMs"]<=30000):
+        raise ValueError("original hour coverage expired")
+    # Bind the exact requested clocks to the independently verified receipt.
+    entries=coverage.get("clocks")
+    if not isinstance(entries,dict) or not isinstance(missing_clocks,(list,tuple)):
+        raise ValueError("original hour coverage unavailable")
+    requested={str(t) for t in missing_clocks}
+    if not requested.issubset(entries):
+        raise ValueError("original hour coverage incomplete")
+    selected=dict(coverage,clocks={k:entries[k] for k in requested})
+    return recover_external_original_hours(build_opener(NoRedirect()),
+        os.environ.get("BOB_SOURCE_D1_TOKEN"),source_key,missing_clocks,
+        now_ms=now_ms,coverage=selected)
+
+
 def gap_plan(native, *, now_ms):
     """Find only bounded interior gaps of the newest 31 closed source bars.
 
