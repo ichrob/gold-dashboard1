@@ -55,6 +55,48 @@ def product_reference(quote, receipt, lookup):
         p[k]=(c.get(k) or {}).get('value',model.get(k,m.get(k)))
     return bp.product_model(p,p['direction'])
 
+# The existing worker checks at most one active position, outside SQL locks.
+_terminal_checks={}
+def terminal_evidence(product, quote, now=None):
+    """Only exact, recent, original SG terminal flags; never infer a fill."""
+    now=now or datetime.now(timezone.utc)
+    if not isinstance(product,dict) or not isinstance(quote,dict):return None
+    isin=product.get('isin');currency=product.get('currency')
+    meta=quote.get('metadata') or {}
+    raw=meta.get('sgStatus')
+    if (not isin or not currency or quote.get('isin')!=isin
+        or quote.get('productVerified') is not True or quote.get('sourceFailure')
+        or quote.get('lastSourceFailureStage') or quote.get('quoteFailureCode')
+        or not str(quote.get('source') or '').startswith('Société Générale ·')
+        or (meta.get('currency') or quote.get('currency'))!=currency
+        or meta.get('status')!=2 or type(raw) is not int or not raw & (2|8|16|32)):
+        return None
+    try:
+        at=datetime.fromisoformat(quote['termsCheckedAt'].replace('Z','+00:00'))
+        if at.tzinfo is None or not 0<=(now-at).total_seconds()<=300:return None
+    except (KeyError,ValueError,TypeError,AttributeError):return None
+    return dict(isin=isin,currency=currency,source=quote['source'],
+                observedAt=at.isoformat(),issuerRawStatus=raw,kind='issuer-terminal',
+                settlementConfirmed=False,brokerOrder=False)
+
+def check_active_terminal(db, tid, snapshot, quote_fetch):
+    import real_trade_journal as journal
+    product=snapshot.get('product') or {}
+    isin=product.get('isin')
+    if not isin:return False
+    key=(tid,isin)
+    now=time.monotonic()
+    if now-_terminal_checks.get(key,float('-inf'))<120:return False
+    _terminal_checks.clear()
+    _terminal_checks[key]=now
+    evidence=terminal_evidence(product,quote_fetch(isin))
+    if not evidence:return False
+    with db() as conn:
+        closed=journal.close_issuer_terminal(conn,tid,snapshot,evidence)
+        if closed:conn.commit()
+    if closed:_state.update(status='closed',message='Emittent bestätigt Produktende; Abrechnung noch offen.')
+    return closed
+
 def tick(db,bundle,quote_fetch=None,lookup=None):
     import real_trade_journal as journal
     from product_quotes import get_quote
@@ -62,8 +104,12 @@ def tick(db,bundle,quote_fetch=None,lookup=None):
     quote_fetch=quote_fetch or get_quote;lookup=lookup or historical_lookup
     _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat())
     with db() as conn:
-        if conn.execute('SELECT 1 FROM bob_real_trades WHERE active=TRUE LIMIT 1').fetchone():
-            _state.update(status='active',message='Serverüberwachung läuft.');return
+        active=conn.execute('SELECT id,snapshot FROM bob_real_trades WHERE active=TRUE ORDER BY opened_at LIMIT 1').fetchone()
+    if active:
+        _state.update(status='active',message='Serverüberwachung läuft.')
+        check_active_terminal(db,active[0],active[1],quote_fetch)
+        return
+    with db() as conn:
         rows=conn.execute('SELECT message_id,payload FROM bob_trade_email_import ORDER BY imported_at DESC LIMIT 100').fetchall()
         records=[p.get('result') or {} for _,p in rows]
         candidates={}
