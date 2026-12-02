@@ -92,6 +92,15 @@ class ArchiveSafety(unittest.TestCase):
         }
         self.assertTrue(required <= archive.selected_tables())
 
+    def test_study_restore_counts_distinguish_missing_from_empty_and_sum_segments(self):
+        items = [dict(name='bob_model_paper_trial', rows=2),
+                 dict(name='bob_model_paper_trial', rows=3),
+                 dict(name='bob_independent_intraday_paper', rows=0),
+                 dict(name='bob_oauth', rows=99)]
+        self.assertEqual(archive.restored_study_rows(items),
+                         {'bob_model_paper_trial': 5, 'bob_independent_intraday_paper': 0})
+        self.assertEqual(archive.restored_study_rows([]), {})
+
     def test_decision_product_pointers_have_restorable_backup_ledgers(self):
         # A backup of bob_decision_audit alone would preserve the pointer
         # but lose its content address. Restore must include the immutable
