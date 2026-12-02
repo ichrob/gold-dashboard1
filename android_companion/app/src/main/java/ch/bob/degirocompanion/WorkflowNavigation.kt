@@ -421,17 +421,42 @@ internal object WorkflowNavigation {
         return frame.copy(nodes=nodes)
     }
 
-    fun selected(step: WorkflowStep, frame: WorkflowFrame): Boolean {
-        if (!isTab(step.target) || LocalWorkflow.protected(frame)) return false
+    data class PostClickState(val targetSelected:Boolean,val destinationVisible:Boolean)
+
+    /** Read-only evidence after an issued Favorites click. These components are
+     * deliberately separate: neither an accepted action nor the still-visible
+     * target proves that the destination was selected. */
+    fun postClickState(step:WorkflowStep,frame:WorkflowFrame):PostClickState {
+        if (!isTab(step.target) || LocalWorkflow.protected(frame) || frame.app!=WorkflowAppRoute.DEGIRO)
+            return PostClickState(false,false)
         val matches = frame.nodes.filter {
             isTab(it.label) || it.id == step.target
         }
-        if (matches.singleOrNull()?.let { it.selected && !it.editable && !it.password } == true) return true
-        val tab = matches.filter { it.clickable && !it.editable }.singleOrNull() ?: return false
-        if (tab.selected) return true
-        if (frame.app != WorkflowAppRoute.DEGIRO || !frame.contains("Märkte") || !frame.contains("Portfolio")) return false
-        val hasHeading = matches.any { !it.clickable && !it.editable && it !== tab }
-        return hasHeading && frame.contains("Produkt suchen")
+        val tab=matches.filter { it.clickable && !it.editable && !it.password }.singleOrNull()
+        val targetSelected=matches.singleOrNull()?.let { it.selected && !it.editable && !it.password }==true ||
+            tab?.selected==true
+        val destinationVisible=tab!=null && frame.contains("Märkte") && frame.contains("Portfolio") &&
+            matches.any { !it.clickable && !it.editable && !it.password && it!==tab } && frame.contains("Produkt suchen")
+        return PostClickState(targetSelected,destinationVisible)
+    }
+
+    fun postClickEvidence(step:WorkflowStep,baseline:WorkflowFrame,frame:WorkflowFrame?):Set<String> = buildSet {
+        if (!isTab(step.target)) return@buildSet
+        if (frame==null) { add("POST_CLICK_ROOT_MISSING"); return@buildSet }
+        if (frame.app!=baseline.app) {
+            add("POST_CLICK_APP_CHANGED")
+            if (frame.window!=baseline.window) add("POST_CLICK_WINDOW_CHANGED")
+            return@buildSet
+        }
+        add(if (frame.window==baseline.window) "POST_CLICK_WINDOW_SAME" else "POST_CLICK_WINDOW_CHANGED")
+        val state=postClickState(step,frame)
+        add(if (state.targetSelected) "POST_CLICK_TARGET_SELECTED" else "POST_CLICK_TARGET_UNSELECTED")
+        add(if (state.destinationVisible) "POST_CLICK_DESTINATION_VISIBLE" else "POST_CLICK_DESTINATION_MISSING")
+    }
+
+    fun selected(step: WorkflowStep, frame: WorkflowFrame): Boolean {
+        val state=postClickState(step,frame)
+        return state.targetSelected || state.destinationVisible
     }
 }
 
