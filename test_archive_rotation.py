@@ -153,6 +153,16 @@ class RotationTests(unittest.TestCase):
                     recover(drive,old['driveFileId'],old['archiveSha256'],
                             self.root/'must-not-fallback.zip',replacement_only=True)
             self.assertFalse((self.root/'must-not-fallback.zip').exists())
+            # A malicious/incorrect list result must not alias the excluded original.
+            drive.download.reset_mock()
+            with patch.object(api.list.return_value.execute, 'side_effect',
+                              lambda: {'files':[{'id':old['driveFileId'],'name':'alias'}]}), \
+                    patch('archive_rotation_restore._metadata') as metadata_lookup:
+                with self.assertRaises(ValueError):
+                    recover(drive,old['driveFileId'],old['archiveSha256'],
+                            self.root/'aliased-recipe.zip',replacement_only=True)
+                metadata_lookup.assert_not_called()
+                drive.download.assert_not_called()
             api.delete.assert_not_called()
             # Simulate a separate historical missing-object scenario in this
             # in-memory fixture only, to prove the recovery reader still works.
