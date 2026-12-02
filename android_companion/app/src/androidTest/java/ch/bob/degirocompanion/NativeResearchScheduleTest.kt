@@ -5,6 +5,7 @@ import android.app.job.JobScheduler
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,6 +14,17 @@ import java.time.ZonedDateTime
 @RunWith(AndroidJUnit4::class)
 class NativeResearchScheduleTest {
     @Test fun localOptInAndStopKeepShadowJobSeparate() {
+        // JobService callbacks run on the main looper. Keep simulated timestamps
+        // and assertions in one main-thread transaction so a real scheduler
+        // callback cannot replace the simulated receipt mid-test.
+        var result: Result<Unit>? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            result = runCatching { verifyScheduleAndReceipts() }
+        }
+        checkNotNull(result).getOrThrow()
+    }
+
+    private fun verifyScheduleAndReceipts() {
         val c = ApplicationProvider.getApplicationContext<Context>()
         val scheduler = c.getSystemService(JobScheduler::class.java)
         NativeResearchSchedule.stop(c)
