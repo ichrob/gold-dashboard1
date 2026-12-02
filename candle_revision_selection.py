@@ -85,4 +85,16 @@ def read_external(selection, key, manifest, as_of, opener, token):
                     or row['recorded_at'] > stamp):
                 raise ValueError('Out-of-scope candle revision')
             revisions.append(row)
+        for row in page.get('d1Revisions', []):
+            clock, raw = row['open_time'], row['payload']
+            seen = row['d1_first_seen_ms']
+            if (type(clock) is not int or not first <= clock <= last
+                    or type(seen) is not int or not 0 < seen <= int(as_of.timestamp() * 1000)
+                    or not isinstance(raw, str)
+                    or hashlib.sha256(raw.encode()).hexdigest() != row['digest']):
+                raise ValueError('Invalid external candle revision')
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or payload.get('openTime') != clock:
+                raise ValueError('Invalid external candle payload')
+            revisions.append({'open_time': clock, 'payload': payload})
     return resolve(selection, revisions)
