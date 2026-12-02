@@ -134,6 +134,8 @@ def transition(old,state,now,source_at=None):
 
 
 def init(conn):
+    import candle_original_delivery
+    candle_original_delivery.init(conn)
     conn.execute("""CREATE TABLE IF NOT EXISTS bob_candle_evidence (
         source_key TEXT NOT NULL, open_time BIGINT NOT NULL,
         fingerprint TEXT NOT NULL, payload JSONB NOT NULL,
@@ -353,20 +355,28 @@ def handle(conn,action,payload):
             # ON CONFLICT remains necessary for concurrent first-time writers.
             batch_started = time.perf_counter()
             try:
-                conn.execute("""WITH incoming AS MATERIALIZED (
+                incoming_sql = """WITH incoming AS MATERIALIZED (
                     SELECT %s::text AS source_key,
                         (value->>'openTime')::numeric::bigint AS open_time,
                         encode(sha256(convert_to(value::text,'UTF8')),'hex') AS fingerprint,
                         value AS payload
                     FROM jsonb_array_elements(%s::jsonb)
-                )
-                INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                )"""
+                insert_sql = """INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
                 SELECT i.source_key,i.open_time,i.fingerprint,i.payload FROM incoming i
                 WHERE NOT EXISTS (
                     SELECT 1 FROM bob_candle_evidence e
                     WHERE e.source_key=i.source_key AND e.open_time=i.open_time
                         AND e.fingerprint=i.fingerprint)
-                ON CONFLICT DO NOTHING""",(key,json.dumps(
+                ON CONFLICT DO NOTHING"""
+                if key == 'xaus/1h' and os.environ.get('BOB_SOURCE_D1_TOKEN'):
+                    statement = incoming_sql + ', added AS (' + insert_sql + """
+                        RETURNING open_time,fingerprint)
+                        INSERT INTO bob_xaus_h1_pending_originals(open_time,fingerprint)
+                        SELECT open_time,fingerprint FROM added ON CONFLICT DO NOTHING"""
+                else:
+                    statement = incoming_sql + ' ' + insert_sql
+                conn.execute(statement,(key,json.dumps(
                     evidence_rows[start:start+evidence_batch_size],allow_nan=False)))
             except Exception as exc:
                 # Keep the established marker for existing watchers; add a
