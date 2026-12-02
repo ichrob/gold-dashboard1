@@ -40,3 +40,47 @@ class PostCommitPacketTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(rapid.original_five_minute_bars(request["bundle"], now), (local_bars, None))
         self.assertEqual(evaluate(request)["nextStateDigest"], expected)
+
+
+class SenderDeadlineTests(unittest.TestCase):
+    def test_paused_or_expired_queue_never_opens_network(self):
+        import os
+        from unittest.mock import patch
+        import paper_shadow_feed as feed
+        item = ("confirmed-scenario", 1000, b"{}", "a"*64)
+        for paused, now in (("1", 99), ("0", 100), ("0", 101)):
+            with self.subTest(paused=paused, now=now), patch.dict(os.environ, {
+                    "BOB_SIMULATION_PAUSED": paused,
+                    "BOB_PAPER_SHADOW_COMPARE_UNTIL": "100",
+                    "BOB_PAPER_COMPARE_TOKEN": "synthetic-token"}, clear=True), patch.object(
+                    feed.time, "time", return_value=now), patch.object(feed, "build_opener") as opener:
+                self.assertFalse(feed.enabled())
+                self.assertEqual(feed.deliver(item), "skipped-disabled")
+                opener.assert_not_called()
+
+    def test_deadline_crossed_during_request_setup(self):
+        import os
+        from unittest.mock import patch
+        import paper_shadow_feed as feed
+        item = ("confirmed-scenario", 1000, b"{}", "a"*64)
+        with patch.dict(os.environ, {"BOB_SIMULATION_PAUSED": "0",
+                "BOB_PAPER_SHADOW_COMPARE_UNTIL": "100",
+                "BOB_PAPER_COMPARE_TOKEN": "synthetic-token"}, clear=True), patch.object(
+                feed.time, "time", side_effect=[99, 100]), patch.object(feed, "build_opener") as opener:
+            self.assertEqual(feed.deliver(item), "skipped-disabled")
+            opener.return_value.open.assert_not_called()
+
+    def test_current_window_preserves_original_confirmation(self):
+        import os
+        from unittest.mock import patch
+        import paper_shadow_feed as feed
+        item = ("confirmed-scenario", 1000, b"{}", "a"*64)
+        with patch.dict(os.environ, {"BOB_SIMULATION_PAUSED": "0",
+                "BOB_PAPER_SHADOW_COMPARE_UNTIL": "100",
+                "BOB_PAPER_COMPARE_TOKEN": "synthetic-token"}, clear=True), patch.object(
+                feed.time, "time", return_value=99), patch.object(feed, "build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.read.return_value = json.dumps(dict(status="matched", checkedAt=1000,
+                                                        nextDigest="a"*64)).encode()
+            self.assertEqual(feed.deliver(item), "matched")
+            opener.return_value.open.assert_called_once()
