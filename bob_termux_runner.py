@@ -23,7 +23,22 @@ def execute(script, timeout=20, output_limit=8192):
     except (OSError, RuntimeError):
         return launch_failure('TERMUX_RUNNER_WORKDIR_FAILED')
     # No inherited tokens or stdin/password prompts. This is still the Termux UID.
-    env={k:v for k,v in os.environ.items() if k in ('HOME','PREFIX','PATH','TMPDIR','LANG','ANDROID_ROOT','ANDROID_DATA','LD_LIBRARY_PATH')}
+    # Preserve only documented, non-credential Termux runtime metadata.
+    # RUN_COMMAND and the interactive terminal can have different environments.
+    # Do not synthesize values, source login scripts, or inherit arbitrary secrets.
+    allowed = (
+        'HOME','PREFIX','PATH','TMPDIR','LANG','ANDROID_ROOT','ANDROID_DATA',
+        'LD_LIBRARY_PATH','TERMUX__HOME','TERMUX__PREFIX','TERMUX__ROOTFS',
+        'TERMUX__PROJECT_DIR','TERMUX__APPS_DIR','TERMUX_APP__DATA_DIR',
+        'TERMUX_APP__FILES_DIR','TERMUX_APP__PACKAGE_NAME','TERMUX_APP__USER_ID',
+        'TERMUX_APP__AM_SOCKET_SERVER_ENABLED',
+    )
+    env={k:v for k,v in os.environ.items() if k in allowed}
+    # Keep the official Termux runtime library only if already inherited.
+    # Never add a preload or pass arbitrary loader paths from the environment.
+    preload = os.environ.get('LD_PRELOAD')
+    if prefix == '/data/data/com.termux/files/usr' and preload == prefix + '/lib/libtermux-exec.so':
+        env['LD_PRELOAD'] = preload
     shell=str(Path(prefix)/'bin/bash')
     try:
         process=subprocess.Popen([shell,'--noprofile','--norc','-c',script],cwd=work,env=env,
