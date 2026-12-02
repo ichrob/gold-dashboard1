@@ -77,6 +77,17 @@ class SelfHealingTests(unittest.TestCase):
 
 
 class WatchdogTests(unittest.TestCase):
+    def test_only_explicit_owner_pause_suppresses_paper_alarm(self):
+        for state, reason, alarm in (
+            ("paused", "owner-storage-pause", False), ("paused", None, True),
+            ("degraded", "owner-storage-pause", True),
+        ):
+            push = {"ok": True, "paperObservation": {"state": state, "pauseReason": reason}}
+            with self.subTest(state=state, reason=reason), patch.object(watchdog, "datetime") as clock:
+                clock.now.return_value.hour = 10
+                codes = watchdog.classify(healthy(), {"status": "ok"}, push)
+                self.assertEqual("paper-unhealthy" in codes, alarm)
+
     def test_fixed_public_diagnostic_codes(self):
         app = healthy()
         push = {"ok": True, "paperObservation": {"state": "ok"}, "productAuditCodes": []}

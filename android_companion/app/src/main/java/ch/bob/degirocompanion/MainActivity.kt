@@ -304,10 +304,23 @@ class MainActivity : Activity() {
                         NativeResearchSchedule.status(this) else "Nativer Forschungsplaner konnte nicht registriert werden."
                 }.show()
         }
-        button("Forschung · nativen Teststatus anzeigen") {
+        button("Forschung ohne Termux aktivieren") {
+            runCatching {
+                val publicKey = ResearchIdentity.publicKey()
+                AlertDialog.Builder(this).setTitle("Forschung auf diesem Gerät")
+                    .setMessage("Bob berechnet freigegebene Tagesberichte werktags im 20-Uhr-Fenster. Die Forschungspause gilt auch hier. Bei aktiver Handy-Diagnose meldet Bob den öffentlichen Geräteschlüssel automatisch zur Kopplung.")
+                    .setNeutralButton("Öffentlichen Schlüssel kopieren") { _, _ ->
+                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Bob Forschungsgerät", publicKey))
+                    }.setPositiveButton("Aktivieren") { _, _ ->
+                        NativeResearchSchedule.enableExecution(this)
+                        researchScheduleStatus.text = NativeResearchSchedule.status(this)
+                    }.setNegativeButton("Abbrechen", null).show()
+            }.onFailure { researchScheduleStatus.text = "Geräteschlüssel nicht verfügbar." }
+        }
+        button("Forschung · Gerätestatus anzeigen") {
             researchScheduleStatus.text = NativeResearchSchedule.status(this)
         }
-        button("Forschung · nativen Test stoppen") {
+        button("Forschung · Geräteforschung stoppen") {
             NativeResearchSchedule.stop(this)
             researchScheduleStatus.text = NativeResearchSchedule.status(this)
         }

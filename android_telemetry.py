@@ -264,8 +264,20 @@ def validate_native_research(value, observed):
     """Only bounded timestamps and scheduler state; no report or execution claim."""
     from zoneinfo import ZoneInfo
     fields = {'enabled', 'scheduled', 'lastStartMs', 'lastWindowMs'}
-    if not isinstance(value, dict) or set(value) != fields:
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {'pairingPublicKey'}):
         raise ValueError('Invalid native research receipt fields')
+    if 'pairingPublicKey' in value:
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        public = value['pairingPublicKey']
+        if value.get('enabled') is not True or not isinstance(public, str) or len(public) != 392:
+            raise ValueError('Invalid research public key')
+        raw = base64.b64decode(public, validate=True)
+        key = serialization.load_der_public_key(raw)
+        if (not isinstance(key, rsa.RSAPublicKey) or key.key_size != 2048 or key.public_numbers().e != 65537
+                or key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != raw):
+            raise ValueError('Invalid research public key')
     if any(type(value[k]) is not bool for k in ('enabled', 'scheduled')):
         raise ValueError('Invalid native research scheduler flags')
     if value['scheduled'] and not value['enabled']:

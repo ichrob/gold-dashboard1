@@ -16,6 +16,22 @@ class StartupHealthTests(unittest.TestCase):
   with patch.dict(server.FIB_MONITOR_HEALTH,configured=True),patch.object(server,'_FIB_THREAD',None),patch.object(server.threading,'Thread',return_value=worker) as ctor:
    server.ensure_fibonacci_monitor();server.ensure_fibonacci_monitor()
    ctor.assert_called_once();worker.start.assert_called_once()
+ def test_research_restart_respects_owner_pause(self):
+  for flag, expected in (('1', False), ('0', True)):
+   with (self.subTest(flag=flag),
+       patch.dict(server.os.environ, BOB_SIMULATION_PAUSED=flag),
+       patch.object(server, 'PUSH_SERVICE_URL', 'configured'),
+       patch.object(server, 'PUSH_SERVICE_TOKEN', 'configured'),
+       patch.object(server.strategy_lab_background, 'status', return_value={'running':False}),
+       patch.object(server.candle_reliability, 'start'),
+       patch.object(server.snaptrade_bridge, 'start'),
+       patch('auxiliary_workers.maintain'),
+       patch.object(server.auto_collection, 'health', return_value={}),
+       patch.object(server.bob_self_healing, 'restart_worker') as restart,
+   ):
+    server.maintain_known_workers()
+    decisions = [args[1] for args, _ in restart.call_args_list if args[0] == 'research-worker-stopped']
+    self.assertEqual(decisions, [expected])
  def test_external_cycle_keeps_only_local_liveness_pulse(self):
   with patch('repair_supervision.render_analysis_enabled',return_value=False), \
        patch('repair_supervision.completed') as completed, \

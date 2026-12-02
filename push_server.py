@@ -1408,7 +1408,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(payload, dict):
                     raise ValueError("Invalid report request")
                 import datetime as dt
-                send_json(self, 200, handoff.handle(db, payload, dt.datetime.now(dt.timezone.utc)))
+                send_json(self, 200, handoff.handle(db, payload, dt.datetime.now(dt.timezone.utc),
+                    native=self.headers.get("X-Bob-Research-Executor") == "bob-handy"))
                 return
             if path == '/phone-access':
                 supplied = self.headers.get('X-Bob-Push-Token', '')

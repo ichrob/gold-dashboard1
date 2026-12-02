@@ -213,5 +213,9 @@ test('all twelve history routes honor their source, frame, original revision and
     for (const invalid of [step,129*step+1,130*step])
       assert.equal((await get(key+'/page',{...limited,firstOpenTime:String(invalid)})).status,400);
     assert.equal(queries,3);
+    env.NATIVE_HISTORY_READ_TOKEN='handset-read';
+    const mobile=await get(key+'/page',limited,'handset-read');
+    assert.equal(mobile.status,key==='biquote/1m'?200:403);
+    assert.equal((await get(key,params,'handset-read')).status,403);
   }
 });

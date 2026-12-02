@@ -20,3 +20,16 @@ test('polls health separately and requires successful CI and two matching builds
   assert.equal(value.release.state,'unconfirmed');
   assert.equal(value.health.scanner,false);
 });
+
+test('preserves only a confirmed owner pause in the watchdog input', async () => {
+  for (const [state, pauseReason, expected] of [
+    ['paused', 'owner-storage-pause', {state:'paused', pauseReason:'owner-storage-pause'}],
+    ['paused', 'untrusted', {state:'degraded'}],
+    ['degraded', 'owner-storage-pause', {state:'degraded'}],
+  ]) {
+    let snapshot;
+    const store = {async get(){}, async put(_, raw){snapshot = JSON.parse(raw)}};
+    await observe(1800000, store, async () => Response.json({ok:true, paperObservation:{state, pauseReason}}));
+    assert.deepEqual(snapshot.inputs.push.paperObservation, expected);
+  }
+});

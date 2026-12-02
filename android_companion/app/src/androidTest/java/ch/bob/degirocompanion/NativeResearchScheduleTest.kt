@@ -24,6 +24,18 @@ class NativeResearchScheduleTest {
         checkNotNull(result).getOrThrow()
     }
 
+    @Test fun appContainsResearchRuntimeAndZurichClock() {
+        val c = ApplicationProvider.getApplicationContext<Context>()
+        if (!com.chaquo.python.Python.isStarted()) {
+            com.chaquo.python.Python.start(com.chaquo.python.android.AndroidPlatform(c))
+        }
+        val python = com.chaquo.python.Python.getInstance()
+        val module = python.getModule("bob_native_research")
+        assertTrue(module.containsKey("run"))
+        val clock = python.getModule("zoneinfo").callAttr("ZoneInfo", "Europe/Zurich")
+        assertEquals("Europe/Zurich", clock.toString())
+    }
+
     private fun verifyScheduleAndReceipts() {
         val c = ApplicationProvider.getApplicationContext<Context>()
         val scheduler = c.getSystemService(JobScheduler::class.java)
@@ -40,6 +52,7 @@ class NativeResearchScheduleTest {
             assertFalse(NativeResearchSchedule.record(c, info.id))
             assertTrue(NativeResearchSchedule.enable(c))
             assertNotNull(scheduler.getPendingJob(info.id))
+            assertFalse(NativeResearchSchedule.executeEnabled(c))
             assertFalse(NativeResearchSchedule.record(c, 2251))
             val now = ZonedDateTime.parse("2026-12-02T20:15:00+01:00[Europe/Zurich]")
             assertTrue(NativeResearchSchedule.record(c, info.id, now))
