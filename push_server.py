@@ -884,6 +884,13 @@ def deliver_background_inputs(bundle):
 
 def run_background(bundle):
     sent = 0
+    # Claim durable closure notices before ordinary monitoring; provider I/O
+    # happens outside the database transaction and only for opted-in devices.
+    try:
+        import trade_completion_notice
+        sent += trade_completion_notice.deliver(db, send_phone_access_push)
+    except Exception as exc:
+        print('BOB_TRADE_COMPLETION error='+type(exc).__name__,flush=True)
     with db() as conn:
         # Evaluate frozen plans even if no device currently has a trade or Push
         # enabled. Isolate failures from alert delivery and interactive reports.
