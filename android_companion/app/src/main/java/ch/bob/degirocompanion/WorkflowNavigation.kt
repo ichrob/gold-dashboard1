@@ -427,7 +427,7 @@ internal object WorkflowNavigation {
      * deliberately separate: neither an accepted action nor the still-visible
      * target proves that the destination was selected. */
     fun postClickState(step:WorkflowStep,frame:WorkflowFrame):PostClickState {
-        if (!isTab(step.target) || LocalWorkflow.protected(frame) || frame.app!=WorkflowAppRoute.DEGIRO)
+        if (!isTab(step.target) || LocalWorkflow.protected(frame))
             return PostClickState(false,false)
         val matches = frame.nodes.filter {
             isTab(it.label) || it.id == step.target
@@ -435,7 +435,8 @@ internal object WorkflowNavigation {
         val tab=matches.filter { it.clickable && !it.editable && !it.password }.singleOrNull()
         val targetSelected=matches.singleOrNull()?.let { it.selected && !it.editable && !it.password }==true ||
             tab?.selected==true
-        val destinationVisible=tab!=null && frame.contains("Märkte") && frame.contains("Portfolio") &&
+        val destinationVisible=frame.app==WorkflowAppRoute.DEGIRO && tab!=null &&
+            frame.contains("Märkte") && frame.contains("Portfolio") &&
             matches.any { !it.clickable && !it.editable && !it.password && it!==tab } && frame.contains("Produkt suchen")
         return PostClickState(targetSelected,destinationVisible)
     }
