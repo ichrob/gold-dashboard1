@@ -41,3 +41,41 @@ test('native and Termux registrations cannot both claim a day', async () => {
   assert.equal((await worker.fetch(call('/claim'),{DEVICE_TOKEN:'old',RESEARCH_EXECUTOR:'bob-handy'})).status,403);
   assert.equal((await worker.fetch(call('/native/claim'),{DEVICE_TOKEN:'old',RESEARCH_EXECUTOR:'bob-handy'})).status,403);
 });
+
+test('paired native phone reads only leased historical pages and completes once', async t => {
+  const now = Date.parse('2026-12-02T19:10Z');
+  t.mock.method(Date,'now',()=>now);
+  const keys = await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,
+    publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+  const db = new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
+  const env = {NATIVE_PUBLIC_KEY:Buffer.from(await crypto.subtle.exportKey('spki',keys.publicKey)).toString('base64'),
+    RESEARCH_EXECUTOR:'bob-handy',RESEARCH_PAUSED:'1',NATIVE_ARCHIVE_MANIFEST:'a'.repeat(64),ARCHIVE_READ_TOKEN:'test-only',
+    DB:{prepare(sql){const stmt=db.prepare(sql);return {bind:(...args)=>({run:()=>stmt.run(...args),first:()=>stmt.get(...args)})};}}};
+  async function post(path,day='',lease='') {
+    const stamp=String(now/1000), message=[stamp,'POST',path,day,lease].join('\n');
+    const signature=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',keys.privateKey,new TextEncoder().encode(message));
+    return worker.fetch(new Request('https://example.test'+path,{method:'POST',headers:{'X-Device-Time':stamp,
+      'X-Device-Signature':Buffer.from(signature).toString('base64'),'X-Report-Day':day,'X-Report-Lease':lease}}),env);
+  }
+  await worker.scheduled({scheduledTime:now},env);
+  assert.equal((await post('/native/claim')).status,204);
+  env.RESEARCH_PAUSED='0';
+  const claim=await (await post('/native/claim')).json();
+  assert.equal(claim.day,'2026-12-02');
+  const page='/native/page?before='+now;
+  assert.equal((await post(page,claim.day,'wrong')).status,409);
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(new URL(url).host,'bob-source-state.robsimon.workers.dev');
+    assert.equal(new URL(url).searchParams.get('beforeOpenTime'),String(now));
+    assert.equal(options.headers.Authorization,'Bearer test-only');
+    return Response.json({key:'biquote/1m'});
+  });
+  assert.equal((await post(page,claim.day,claim.lease)).status,200);
+  env.RESEARCH_PAUSED='1';
+  assert.equal((await post('/native/complete',claim.day,claim.lease)).status,409);
+  env.RESEARCH_PAUSED='0';
+  assert.equal((await post('/native/complete',claim.day,claim.lease)).status,204);
+  assert.equal((await post('/native/complete',claim.day,claim.lease)).status,409);
+});
