@@ -57,6 +57,12 @@ def handle(action, payload, db):
         if action == 'write':
             _, accepted = candles.apply_statistics(saved, payload, data)
             current_owner = owner
+            # A validated replay with no new observation and the same owner
+            # is already acknowledged by the existing committed GET snapshot.
+            # Never skip initialization, ownership transitions or new clocks.
+            if revision > 0 and owner == previous_owner and accepted == 0:
+                return {'ok': True, 'statistics': saved, 'acceptsObservationPair': True,
+                        'sourceLayout': 'cloudflare-d1', 'acceptedObservations': 0}
         try:
             exchange('PUT', token, {'payload': saved, 'revision': revision, 'owner': current_owner})
         except HTTPError as exc:
