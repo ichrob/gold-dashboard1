@@ -23,15 +23,32 @@ from cloudflare_candle_backup_stage import original_hour_coverage, pages, source
 from cloudflare_candle_history_bundle import pack
 from cloudflare_candle_history_r2 import stage_delta_rows, valid_delta_window
 from cloudflare_candle_delta import canonical
-from cloudflare_candle_snapshot_receipt import verify_snapshot
+from cloudflare_candle_snapshot_receipt import SnapshotReceipt, verify_snapshot
+from cloudflare_candle_history_receipt import PAGE_LIMIT
+
+def compare_base_history(db, base, *, now):
+    """Compare every original through the pinned base's last clock in one backup."""
+    expected = base["source"]
+    actual = SnapshotReceipt(expected["snapshotId"], now=now)
+    cursor = db.execute(
+        """SELECT row_json FROM candle_stage WHERE source_key=? AND open_time<=?
+           ORDER BY open_time,fingerprint""",
+        (base["key"], expected["last"][1]))
+    while batch := cursor.fetchmany(PAGE_LIMIT):
+        actual.add([json.loads(row[0]) for row in batch])
+    result = actual.result()
+    return dict(matches=canonical(result) == canonical(expected),
+                rows=result["count"], sha256=result["sha256"],
+                throughOpenTime=expected["last"][1])
+
 
 def prepare_hour_tails(db, stage_result, verified, requests, private_root, *, now):
     """Stage append-only H1 deltas from this verified backup, without any network.
 
     The base manifests must be pinned to already independently restored R2
     objects. Only open times strictly after each base's last original are
-    considered. Older-clock corrections and post-backup data remain separate
-    gates. This function cannot authorize publication or a writer cutover.
+    considered for new pages. Earlier clocks are compared against the pinned
+    base. Post-backup data remain a separate check. This function cannot authorize publication or a writer cutover.
     """
     if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
             or verified["snapshotId"] != stage_result["archiveSha256"]
@@ -76,18 +93,18 @@ def prepare_hour_tails(db, stage_result, verified, requests, private_root, *, no
                    WHERE source_key=? AND open_time>=? AND open_time<?
                    ORDER BY open_time,fingerprint LIMIT 501""",
                 (key,start,end)).fetchall()]
-            # No overlap with the pinned base by construction; older-clock
-            # revisions must be checked in a separate overlap comparison.
+            # The append window starts after the base's last original.
             manifest, count = stage_delta_rows(key,base_id,start,end,rows,{},work,now)
+            comparison = compare_base_history(db, base, now=now)
             if manifest is None:
-                prepared.append((None, dict(key=key,rows=0,startOpenTime=start,
+                prepared.append((None, dict(key=key,baseComparison=comparison,rows=0,startOpenTime=start,
                     endOpenTimeExclusive=end,base=base_id)))
                 continue
             verified_delta = verify_snapshot(manifest["source"],
                 ((page,(work/page["compressedSha256"]).read_bytes())
                  for page in manifest["pages"]),now=now)
             digest = hashlib.sha256(canonical(manifest).encode("ascii")).hexdigest()
-            prepared.append((manifest, dict(key=key,rows=count,manifest=digest,
+            prepared.append((manifest, dict(key=key,baseComparison=comparison,rows=count,manifest=digest,
                 sourceDigest=verified_delta["sha256"],startOpenTime=start,
                 endOpenTimeExclusive=end,base=base_id)))
         # Preserve only the small verified compressed tails in owner-only storage.
@@ -108,7 +125,8 @@ def prepare_hour_tails(db, stage_result, verified, requests, private_root, *, no
             result=dict(status="prepared-local-hour-tails", backupCreatedAt=stage_result["createdAt"],
                         sourceReceiptSha256=verified["sha256"], outputDirectory=str(output),
                         tails=[info for _,info in prepared], remoteUpload=False,
-                        earlierClockCorrectionsVerified=False, postBackupCoverageVerified=False,
+                        earlierClockCorrectionsVerified=all(info["baseComparison"]["matches"] for _, info in prepared),
+                        postBackupCoverageVerified=False,
                         writerDrainVerified=False)
             with (output/"receipt.json").open("x",encoding="ascii") as stream:
                 stream.write(canonical(result))
