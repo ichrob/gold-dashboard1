@@ -24,6 +24,7 @@ chaquopy {
     defaultConfig {
         version = "3.11"
         buildPython("python3.11")
+        pip { install("tzdata==2026.6") }
     }
     sourceSets.getByName("main") {
         srcDir("build/generated/research/python")
