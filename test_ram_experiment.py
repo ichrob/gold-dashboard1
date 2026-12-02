@@ -55,3 +55,40 @@ class RenderJoinTests(unittest.TestCase):
                     [series("memory_limit", 0)], [series("cpu_usage", None)]):
             with self.assertRaises(ValueError):
                 render_minutes({"metrics": bad}, 0, 60)
+
+
+class ForecastTests(unittest.TestCase):
+    def run_forecast(self, values, now=1800):
+        from ram_experiment import forecast
+        return forecast([[i * 60, v, 100] for i, v in enumerate(values)], now)
+
+    def test_rising_and_flat(self):
+        rising = self.run_forecast([50 + i for i in range(30)])
+        self.assertEqual(rising["status"], "trend-warning")
+        self.assertEqual(rising["estimatedMinutesTo80"], 1.0)
+        self.assertFalse(rising["automaticProductionChange"])
+        self.assertEqual(self.run_forecast([55] * 30)["status"], "no-trend-warning")
+
+    def test_observed_breach_not_hidden_by_falling_trend(self):
+        r = self.run_forecast([110 - i for i in range(30)])
+        self.assertEqual(r["status"], "at-or-above-80")
+        self.assertEqual(r["latestPct"], 81)
+        self.assertEqual(r["minutesAbove80"], 30)
+        self.assertIsNone(r["estimatedMinutesTo80"])
+
+    def test_stale_incomplete_gap_and_changed_limit(self):
+        from ram_experiment import forecast
+        rows = [[i * 60, 50, 100] for i in range(30)]
+        for now in (1799, 1921, 1700):
+            self.assertEqual(forecast(rows, now)["status"], "unknown")
+        self.assertEqual(forecast(rows[:-1], 1800)["status"], "unknown")
+        rows[3][0] += 60
+        self.assertEqual(forecast(rows, 1800)["status"], "unknown")
+        rows[3][0] -= 60
+        rows[3][2] = 200
+        self.assertEqual(forecast(rows, 1800)["status"], "unknown")
+
+    def test_exact_threshold_and_real_zero(self):
+        self.assertEqual(self.run_forecast([80] * 30)["status"], "at-or-above-80")
+        self.assertEqual(self.run_forecast([0] * 30)["latestPct"], 0)
+        self.assertEqual(self.run_forecast([0] * 29 + [None])["status"], "unknown")
