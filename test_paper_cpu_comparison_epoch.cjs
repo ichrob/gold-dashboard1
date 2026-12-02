@@ -124,16 +124,27 @@ function fixture() {
   const f=fixture();
   const family='confirmed-scenario';
   const first=f.packet(family,base-30000,base);
-  const both=await Promise.allSettled([f.worker().compare(...first),f.worker().compare(...first)]);
-  assert.ok(both.some(x=>x.status==='fulfilled'&&x.value.status==='matched'));
+  // Explicitly hold the winning invocation in flight so the competing
+  // sender cannot see an already committed result and simply replay it.
+  async function race(packet) {
+    const original=f.env.MODEL.fetch;
+    let entered,release;
+    const ready=new Promise(resolve=>{entered=resolve;});
+    const hold=new Promise(resolve=>{release=resolve;});
+    f.env.MODEL.fetch=async(...args)=>{entered();await hold;return original(...args);};
+    const winner=f.worker().compare(...packet);
+    try {
+      await Promise.race([ready,winner.then(()=>{throw new Error('missing invocation barrier');})]);
+      await assert.rejects(f.worker().compare(...packet),/already reserved/);
+    } finally {release();f.env.MODEL.fetch=original;}
+    assert.equal((await winner).status,'matched');
+  }
+  await race(first);
   assert.equal(f.writes(),1);
   assert.equal(f.calls(),1);
   assert.equal(f.claims(),1);
-  assert.equal(both.filter(x=>x.status==='fulfilled').length,1);
-  assert.match(both.find(x=>x.status==='rejected').reason.message,/already reserved/);
   const second=f.packet(family,base,base+30000);
-  const secondRace=await Promise.allSettled([f.worker().compare(...second),f.worker().compare(...second)]);
-  assert.ok(secondRace.some(x=>x.status==='fulfilled'&&x.value.status==='matched'));
+  await race(second);
   assert.equal(f.calls(),2);
   assert.equal(f.claims(),2);
   assert.equal(f.writes(),2);
