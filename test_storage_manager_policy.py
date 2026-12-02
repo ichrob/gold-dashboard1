@@ -1,5 +1,5 @@
 import unittest
-from storage_manager_policy import assess, recommend
+from storage_manager_policy import assess, recommend, plan_batch
 
 NOW = 1796241000
 
@@ -123,6 +123,69 @@ class StorageRouteTests(unittest.TestCase):
         self.resources['b2_disk'] = sample(40)
         self.data['peakBytes']['b2_disk'] = True
         self.assertIsNone(self.plan()['candidate'])
+
+
+class StorageBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.resources = {'b2_disk':sample(50), 'drive_disk':sample(50)}
+        self.snapshot = dict(verified=True, complete=True, observedAt=NOW, reservations=[])
+
+    def job(self, key, version='a'*64):
+        data = dict({'class':'closed-original'}, closed=True, activeDependency=False,
+                    sourceRetained=True, peakBytes={'b2_disk':15,'drive_disk':15})
+        evidence = {p:dict(verified=True, freeTierConfirmed=True,
+                    allOperationAndTransferBudgetsConfirmed=True, readerCompatible=True,
+                    observedAt=NOW, jobId=key, dataVersion=version,
+                    peakBytes={p+'_disk':15}, **{'class':'closed-original'})
+                    for p in ('b2','drive')}
+        return dict(jobId=key, dataVersion=version, data=data, evidence=evidence)
+
+    def plan(self, jobs):
+        return plan_batch(jobs,self.resources,self.snapshot,now=NOW)
+
+    def test_batch_does_not_overbook_or_mutate_input(self):
+        result = self.plan([self.job('one'),self.job('two'),self.job('three')])
+        self.assertEqual([p['candidate'] for p in result['plans']], ['b2','drive',None])
+        self.assertEqual(self.resources['b2_disk']['used'],50)
+        self.assertFalse(result['atomicReservationCreated'])
+        self.assertFalse(result['aggregateTransferBudgetVerified'])
+        self.assertFalse(result['mutationAuthorized'])
+
+    def test_duplicate_job_and_existing_reservation_counted_once(self):
+        self.snapshot['reservations'] = [dict(jobId='existing',dataVersion='a'*64,
+                                        provider='b2',peakBytes={'b2_disk':15})]
+        result = self.plan([self.job('existing'),self.job('one'),self.job('one')])
+        self.assertEqual([p['candidate'] for p in result['plans']], [None,'drive',None])
+        self.assertEqual(result['plans'][0]['status'],'already-planned-or-reserved')
+        self.assertEqual(result['plans'][2]['status'],'already-planned-or-reserved')
+
+    def test_conflicting_versions_block_entire_batch(self):
+        result = self.plan([self.job('one'),self.job('one','b'*64)])
+        self.assertEqual(result['status'],'job-version-conflict')
+        self.assertEqual(result['plans'],[])
+
+    def test_stale_or_incomplete_snapshot_blocks_batch(self):
+        for change in ({'observedAt':NOW-301},{'complete':False},
+                       {'reservations':[dict(jobId='x',dataVersion='a'*64,
+                                  provider='b2',peakBytes={'b2_disk':True})]}):
+            with self.subTest(change=change):
+                result=plan_batch([self.job('one')],self.resources,
+                                  dict(self.snapshot,**change),now=NOW)
+                self.assertEqual(result['status'],'reservation-inventory-unverified')
+                self.assertEqual(result['plans'],[])
+
+    def test_proof_bound_to_specific_job_version(self):
+        job = self.job('one')
+        job['evidence']['b2']['dataVersion']='b'*64
+        job['evidence']['drive']['jobId']='other'
+        self.assertIsNone(self.plan([job])['plans'][0]['candidate'])
+
+    def test_reservation_duplicate_blocks_inventory(self):
+        reservation=dict(jobId='x',dataVersion='a'*64,provider='b2',
+                         peakBytes={'b2_disk':15})
+        self.snapshot['reservations']=[reservation,reservation]
+        self.assertEqual(self.plan([self.job('one')])['status'],
+                         'reservation-inventory-unverified')
 
 
 if __name__ == '__main__':
