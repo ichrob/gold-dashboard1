@@ -206,5 +206,12 @@ test('all twelve history routes honor their source, frame, original revision and
     assert.equal(older.nextBeforeOpenTime,null);
     assert.deepEqual(older.archiveRevisions,[]);
     assert.equal(queries,2);
+    const limited={manifest:id,asOf:cutoff,firstOpenTime:String(129*step)};
+    const single=await (await get(key+'/page',limited)).json();
+    assert.equal(single.firstOpenTime,single.lastOpenTime);
+    assert.deepEqual(single.archiveRevisions,[]);
+    for (const invalid of [step,129*step+1,130*step])
+      assert.equal((await get(key+'/page',{...limited,firstOpenTime:String(invalid)})).status,400);
+    assert.equal(queries,3);
   }
 });

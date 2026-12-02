@@ -110,13 +110,13 @@ def recover_external_original_hours(opener, token, source_key, missing_clocks, *
                 or (proof["count"] == 1 and type(proof.get("fingerprintValid")) is not bool)):
             raise ValueError("invalid original clock receipt")
     before=max(missing_clocks)+HOUR
-    first=max(HOUR,before-128*HOUR)
-    if min(missing_clocks)<first:
+    first=min(missing_clocks)
+    if before-first>128*HOUR:
         raise ValueError("hour request exceeds one archive page")
     at=datetime.fromtimestamp(coverage["asOfMs"]/1000,timezone.utc)
     stamp=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     query=urlencode({"manifest":coverage["manifest"],"asOf":stamp,
-                     "beforeOpenTime":before,"delta":deltas},doseq=True)
+                     "beforeOpenTime":before,"firstOpenTime":first,"delta":deltas},doseq=True)
     url="https://bob-source-state.robsimon.workers.dev/v1/candle-history/"+source_key+"/page?"+query
     with opener.open(Request(url,headers={"Authorization":"Bearer "+token,
                     "User-Agent":"Bob-External-Hour-Archive/1"}),timeout=3) as response:

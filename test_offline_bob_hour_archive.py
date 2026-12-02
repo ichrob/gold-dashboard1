@@ -227,7 +227,8 @@ class ExactArchiveTests(unittest.TestCase):
                 u=urlsplit(request.full_url)
                 assert u.path.endswith("/biquote/1h/page")
                 before=int(parse_qs(u.query)["beforeOpenTime"][0])
-                first=before-128*HOUR
+                first=int(parse_qs(u.query)["firstOpenTime"][0])
+                assert first==min(clocks) and before==max(clocks)+HOUR
                 return io.BytesIO(json.dumps(dict(key=key,manifest=cov["manifest"],asOf=stamp,
                     firstOpenTime=first,lastOpenTime=before-HOUR,nextBeforeOpenTime=first,
                     archiveRevisions=self.rows,d1Revisions=[{"payload":bar(c)}])).encode())

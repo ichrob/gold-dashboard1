@@ -1115,7 +1115,10 @@ async function historicalSeries(request, env, key, frame, paged) {
       clock%step || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
       !Number.isFinite(cutoff) || cutoff>Date.now() || clock>lastClosed)
     return new Response(null,{status:400,headers});
-  const first=paged ? Math.max(step,clock-127*step) : clock;
+  const earliest=paged ? Math.max(step,clock-127*step) : clock;
+  const first=Number(params.get('firstOpenTime') ?? earliest);
+  if (!Number.isSafeInteger(first) || first%step || first<earliest || first>clock)
+    return new Response(null,{status:400,headers});
   const prefix='gold-candle-history/v1/';
   const saved=await env.CANDLE_ARCHIVE.get(prefix+'snapshots/'+manifestId+'.json');
   if (!saved) return new Response(null,{status:404,headers});
