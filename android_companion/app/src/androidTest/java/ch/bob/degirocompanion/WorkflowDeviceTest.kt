@@ -164,9 +164,11 @@ class WorkflowDeviceTest {
                 // Start and stop on the same main-loop turn. No DEGIRO launch,
                 // gesture, broker account, or screenshot is needed for this regression.
                 val service = WorkflowService.instance!!
-                assertTrue(service.beginAutomatic(WorkflowAppRoute.DEGIRO,command,false))
-                assertEquals(id,service.repairId)
-                WorkflowService.stop()
+                for (direct in listOf(command, "Drücke den Favoriten-Knopf", "Klicke auf Favoriten")) {
+                    assertTrue("Direct command rejected: $direct",service.beginAutomatic(WorkflowAppRoute.DEGIRO,direct,false))
+                    assertEquals(id,service.repairId)
+                    WorkflowService.stop()
+                }
                 assertTrue(service.beginReplay(WorkflowAppRoute.DEGIRO,steps,command))
                 assertEquals(id,service.repairId)
                 WorkflowService.stop()
