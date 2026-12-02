@@ -169,6 +169,16 @@ test('shared external intake commits every source timeframe before handing it to
     assert.equal(restored.status,200,key);
     const checkpoint=await restored.json();
     assert.ok(checkpoint.rows.some(raw=>JSON.parse(raw).close===4),key);
+    const selected=checkpoint.rows.map(raw=>JSON.parse(raw)).filter(row=>row.openTime===start);
+    assert.equal(selected.length,1);
+    async function prove(rows) {
+      const body=JSON.stringify(rows);
+      return worker.fetch(new Request('https://test.invalid/v1/candle-proof/'+key,{
+        method:'POST',headers:{...headers,'Content-Length':String(new TextEncoder().encode(body).length)},body}),env);
+    }
+    assert.equal((await prove(selected)).status,200);
+    assert.equal((await prove([{...selected[0],close:3}])).status,200);
+    assert.equal((await prove([{...selected[0],close:3.25}])).status,409);
     const denied=await worker.fetch(new Request(url,{method:'PUT',headers,body:'{}'}),env);
     assert.ok([401,403].includes(denied.status),key);
   }
