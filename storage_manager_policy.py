@@ -224,3 +224,39 @@ def plan_batch(jobs, resources, reservation_snapshot, *, now):
         result['plans'].append(dict(index=index, status=plan['status'],
                                     candidate=provider, blocked=plan['blocked']))
     return result
+
+
+def from_storage_snapshot(storage):
+    """Reuse the existing authenticated volume snapshot, never collect data.
+
+    The configured Render allocation is a known operator-set value, not the
+    logical database size. Other provider capacities must remain unknown
+    until dedicated current evidence is available. Historical archive quota
+    and SQL health are explicitly not capacity observations.
+    """
+    from storage_capacity import ALLOCATION_BYTES
+
+    rows = storage if type(storage) is dict else {}
+    volume = rows.get('renderVolume')
+    resources = {}
+    if (type(volume) is dict and volume.get('status') == 'observed'
+            and volume.get('source') == 'render-metrics-api'
+            and volume.get('scope') == 'volume-usage'
+            and volume.get('unit') == 'bytes'
+            and type(rows.get('configuredAllocationBytes')) is int
+            and rows['configuredAllocationBytes'] == ALLOCATION_BYTES):
+        resources['render_disk'] = dict(
+            verified=True, unit='bytes', used=volume.get('diskUsage'),
+            limit=ALLOCATION_BYTES, observedAt=volume.get('observedAt'))
+    return assess(resources, now=rows.get('observedAt'))
+
+
+def compact_storage_status(storage):
+    """Bounded presentation for the existing diagnostic brief, no new queries."""
+    assessment = from_storage_snapshot(storage)
+    rows = assessment['resources']
+    disk = rows['render_disk']
+    observed = sum(row['usedPct'] is not None for row in rows.values())
+    return dict(renderDiskStatus=disk['status'], renderDiskUsedPct=disk['usedPct'],
+                observedResources=observed, totalResources=len(rows),
+                planOnly=True, mutationAuthorized=False)
