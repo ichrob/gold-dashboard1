@@ -177,6 +177,30 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(persist.call_count,3)
         api.delete.assert_not_called()
 
+    def test_recovery_rejects_repeated_object_id_with_different_digest(self):
+        from archive_rotation_restore import recover
+        from httplib2 import Response
+        from googleapiclient.errors import HttpError
+        old_id, base_id = 'fixture-old-id', 'fixture-base-id'
+        missing = HttpError(Response({'status':404}), b'{}')
+        for target in (old_id, base_id):
+            with self.subTest(repeated_id=target):
+                drive = MagicMock()
+                destination = self.root / ('cycle-' + target + '.zip')
+                with patch('archive_rotation_restore._recipe_for', side_effect=[
+                        (self.root/'first.gz', 'b'*64, base_id),
+                        (self.root/'second.gz', 'c'*64, target)]) as recipe, \
+                        patch.object(rotation, '_identity', side_effect=missing) as identity, \
+                        patch.object(rotation, '_download') as download:
+                    with self.assertRaisesRegex(ValueError, 'Invalid recovery chain'):
+                        recover(drive, old_id, 'a'*64, destination, replacement_only=True)
+                    self.assertEqual(recipe.call_count, 2)
+                    identity.assert_called_once_with(
+                        drive, {'driveFileId':base_id, 'archiveSha256':'b'*64})
+                    download.assert_not_called()
+                    drive.download.assert_not_called()
+                    self.assertFalse(destination.exists())
+
     def test_unique_old_value_reconstructed_with_compact_residual(self):
         from archive_rotation_recipe import verified_recipe,restore
         old = self.snapshot(20,['a','a','b','d'])
