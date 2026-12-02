@@ -6,6 +6,24 @@ import org.junit.Test
 class WorkflowNavigationTest {
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+    @Test fun postClickEvidenceSeparatesWindowSelectionAndDestination() {
+        val baseline=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
+            listOf(WorkflowNode("Favoriten","tab",false,true)))
+        assertEquals(setOf("POST_CLICK_ROOT_MISSING"),
+            WorkflowNavigation.postClickEvidence(step,baseline,null))
+        assertEquals(setOf("POST_CLICK_WINDOW_SAME","POST_CLICK_TARGET_UNSELECTED","POST_CLICK_DESTINATION_MISSING"),
+            WorkflowNavigation.postClickEvidence(step,baseline,baseline))
+        val selected=baseline.copy(nodes=listOf(WorkflowNode("Favoriten","tab",false,true,selected=true)))
+        assertEquals(setOf("POST_CLICK_WINDOW_CHANGED","POST_CLICK_TARGET_SELECTED","POST_CLICK_DESTINATION_MISSING"),
+            WorkflowNavigation.postClickEvidence(step,baseline,selected.copy(window=2)))
+        val destination=baseline.copy(nodes=baseline.nodes+listOf(
+            WorkflowNode("Favoriten","heading",false,false), WorkflowNode("Märkte","",false,false),
+            WorkflowNode("Portfolio","",false,false), WorkflowNode("Produkt suchen","",false,false)))
+        assertEquals(setOf("POST_CLICK_WINDOW_SAME","POST_CLICK_TARGET_UNSELECTED","POST_CLICK_DESTINATION_VISIBLE"),
+            WorkflowNavigation.postClickEvidence(step,baseline,destination))
+        assertEquals(setOf("POST_CLICK_APP_CHANGED","POST_CLICK_WINDOW_CHANGED"),
+            WorkflowNavigation.postClickEvidence(step,baseline,WorkflowFrame("org.other",2,emptyList())))
+    }
     @Test fun actionContextEvidenceSeparatesMissingRootTargetAndChangedContext() {
         val app=WorkflowAppRoute.DEGIRO
         assertEquals(emptySet<String>(),WorkflowNavigation.actionContextEvidence(true,true,app,1,app,1))
