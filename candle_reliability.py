@@ -433,7 +433,14 @@ def restore(server):
     with _LOCK:
         if isinstance(statistics,dict):_STATS.update(statistics)
     for key in sorted(KEYS):
-        rows=validated(key,request('read',{'key':key}).get('rows',[]))
+        if os.environ.get('BOB_DIRECT_CANDLE_RESTORE') == '1':
+            from cloudflare_candle_publish import exchange, verified_rows
+            token = os.environ.get('CANDLE_OBSERVATION_TOKEN')
+            if not token:
+                raise ValueError('Direct candle restore requires an observation token')
+            rows = verified_rows(key, exchange(key, token, 'GET'))
+        else:
+            rows = validated(key, request('read', {'key':key}).get('rows', []))
         if not rows:continue
         source,tf=key.split('/')
         with _LOCK:

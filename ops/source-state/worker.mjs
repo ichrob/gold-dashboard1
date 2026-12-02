@@ -36,6 +36,10 @@ export default {
     if (path === '/v1/candles/biquote/1m' && request.method === 'GET' && env.CANDLE_REPLAY_READ_TOKEN &&
         request.headers.get('Authorization') === 'Bearer '+env.CANDLE_REPLAY_READ_TOKEN)
       return candleCheckpoint('biquote/1m',request,env.DB.withSession('first-primary'),env);
+    if (/^\/v1\/candles\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.test(path) &&
+        request.method === 'GET' && env.CANDLE_OBSERVATION_TOKEN &&
+        request.headers.get('Authorization') === 'Bearer '+env.CANDLE_OBSERVATION_TOKEN)
+      return candleCheckpoint(path.slice('/v1/candles/'.length),request,env.DB.withSession('first-primary'),env);
     const shared = /^\/v1\/xaus-observation\/(5m|15m|30m)$/.exec(path);
     const provider = /^\/v1\/provider-observation\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
     if (shared || provider) {
