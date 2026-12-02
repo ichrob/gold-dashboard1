@@ -427,6 +427,8 @@ def send_json(handler, status, payload):
             handler.end_headers()
             while chunk := body.read(BUFFER_BYTES):
                 handler.wfile.write(chunk)
+            from json_egress_counter import record_response
+            record_response(getattr(handler, 'path', ''), length)
         except (BrokenPipeError, ConnectionResetError):
             # The request may already have committed. Never retry it or write a
             # second error response to a disconnected caller.
