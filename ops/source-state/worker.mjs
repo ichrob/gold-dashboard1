@@ -302,9 +302,15 @@ async function operations(request, db, env, ctx) {
 // Pack expired operational events in a separate KV namespace. Retry by content
 // hash. The archive projection is not a complete independent restore proof.
 async function archiveOperations(db, archive, now) {
+  const cursor = await db.prepare(
+    'SELECT received,event_id,generation FROM bob_operations_archive_cursor_v1 WHERE singleton=1'
+  ).first();
+  if (!cursor) throw new Error('Operational archive cursor missing');
   const {results} = await db.prepare(
-    'SELECT id,received,event FROM bob_operations_v1 WHERE received<? ORDER BY received,id LIMIT 128'
-  ).bind(now-604800).all();
+    `SELECT id,received,event FROM bob_operations_v1
+     WHERE (received,id)>(?,?) AND received<min(?,unixepoch()-604800)
+     ORDER BY received,id LIMIT 128`
+  ).bind(cursor.received,cursor.event_id,now-604800).all();
   if (!results.length) return;
   const data = JSON.stringify(results);
   const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
@@ -318,6 +324,11 @@ async function archiveOperations(db, archive, now) {
   }
   if (!stream || await new Response(stream.pipeThrough(new DecompressionStream('gzip'))).text() !== data)
     throw new Error('Operational archive readback incomplete');
+  const last = results.at(-1);
+  await db.prepare(
+    `UPDATE bob_operations_archive_cursor_v1 SET received=?,event_id=?,generation=generation+1
+     WHERE singleton=1 AND generation=?`
+  ).bind(last.received,last.id,cursor.generation).run();
   // Fail closed: this projection omits dependent legacy codes and compact
   // health samples. A matching KV readback does not authorize original
   // retirement. Preserve the original and all references until native target
