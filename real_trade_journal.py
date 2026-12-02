@@ -252,6 +252,9 @@ def handle(conn,action,payload):
                 raise ValueError('Überwachung passt nicht zum gespeicherten Kauf')
             snapshot['purchase']=old.get('purchase')
         if previous and previous[1].get('purchase'):snapshot['purchase']=previous[1]['purchase']
+        if previous and previous[1].get('terminalEvidence'):
+            for key in ('terminalEvidence','closureSource','monitoringStatus','closedAt'):
+                snapshot[key]=previous[1].get(key)
         if previous and previous[1].get('exitReceipt'):
             snapshot['exitReceipt']=previous[1]['exitReceipt']
             snapshot['closedAt']=previous[1].get('closedAt')
@@ -465,6 +468,32 @@ def recover_closed_settlements(conn):
         event(conn,tid,'settlement-recovered',snapshot['evaluation'],'settlement-'+sale['orderIdDigest'])
         count+=1
     return count
+
+
+def close_issuer_terminal(conn,tid,expected,evidence):
+    """Close only the observed, unchanged trade; no settlement or fill inference."""
+    row=conn.execute('SELECT active,snapshot,opened_at FROM bob_real_trades WHERE id=%s FOR UPDATE',(tid,)).fetchone()
+    if not row or not row[0]:return False
+    current=row[1]
+    product=current.get('product') or {}
+    if (product.get('isin')!=evidence.get('isin') or product.get('currency')!=evidence.get('currency')
+        or product!=(expected.get('product') or {})
+        or current.get('monitorStartedAt')!=expected.get('monitorStartedAt')
+        or evidence.get('kind')!='issuer-terminal'):return False
+    try:
+        observed=datetime.fromisoformat(evidence['observedAt'])
+        opened=datetime.fromisoformat(current['monitorStartedAt'].replace('Z','+00:00')) if current.get('monitorStartedAt') else row[2]
+        if observed.tzinfo is None or opened.tzinfo is None or observed<opened:return False
+    except (KeyError,TypeError,ValueError,AttributeError):return False
+    snapshot={**current,'active':False,'closedAt':datetime.now(timezone.utc).isoformat(),
+              'closureSource':'issuer-terminal','monitoringStatus':'closed','terminalEvidence':evidence}
+    conn.execute("""UPDATE bob_real_trades SET active=FALSE,snapshot=%s::jsonb,
+      settings=jsonb_set(settings,'{trade}','null'::jsonb),
+      state=state-'trade'-'continuedCalculation'-'continuedPlan',updated_at=now()
+      WHERE id=%s AND active=TRUE""",(json.dumps(snapshot),tid))
+    event(conn,tid,'issuer-terminal-monitoring-closed',evidence,'issuer-terminal')
+    sync_devices(conn)
+    return True
 
 
 def reconcile_sales(conn):
