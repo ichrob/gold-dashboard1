@@ -70,12 +70,14 @@ export default class extends WorkerEntrypoint {
   async #compareCpuEpoch(family, snapshot, expectedNextDigest) {
     const epoch = "cpu-2386-v1";
     const revision = "4e31498ff8c01aebe7ec49e26bba6d8c6f6d0fad";
+    // GitHub merge commit #2386, 2026-12-01T20:21:26Z.
+    const revisionIntegratedAt = 1796156486000;
     const config = JSON.parse(this.env.PAPER_CPU_COMPARE_EPOCH);
     const wall = Date.now();
     const validClock = t => Number.isSafeInteger(t) && t > 0;
     if (!config || config.epoch !== epoch || config.revision !== revision ||
         !validClock(config.issuedAt) || !validClock(config.expiresAt) ||
-        config.issuedAt > wall || wall >= config.expiresAt ||
+        config.issuedAt < revisionIntegratedAt || config.issuedAt > wall || wall >= config.expiresAt ||
         config.expiresAt - config.issuedAt > 900000 ||
         !config.anchors || Object.keys(config.anchors).length !== families.size ||
         [...families].some(f => !validClock(config.anchors[f]?.checkedAt) ||
@@ -91,7 +93,7 @@ export default class extends WorkerEntrypoint {
         !digest.test(input.expectedStateDigest || "") ||
         !validClock(predecessorAt) || !validClock(input.now) ||
         predecessorAt >= input.now || input.now < config.issuedAt ||
-        input.now >= config.expiresAt || predecessorAt <= anchor.checkedAt)
+        input.now > wall || input.now >= config.expiresAt || predecessorAt <= anchor.checkedAt)
       throw new Error("invalid epoch observation");
 
     // Pin the preserved legacy evidence. Do not overwrite it or interpret the
@@ -138,7 +140,7 @@ export default class extends WorkerEntrypoint {
       epoch, revision, family, slot, predecessorAt,
       predecessorDigest:input.expectedStateDigest, snapshotHash,
       comparisonOnly:true, realOrders:false
-    }), {onlyIf:{etagDoesNotMatch:"*"}});
+    }), {onlyIf:new Headers({"If-None-Match":"*"})});
     if (!claim) throw new Error("epoch invocation already reserved");
     // Expiry or interruption after reservation burns this slot. Never retry
     // an uncertain invocation; keep earlier matched evidence intact.
