@@ -410,7 +410,9 @@ def maintain_known_workers():
     research_state = strategy_lab_background.status()
     bob_self_healing.restart_worker(
         "research-worker-stopped",
-        bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN and not research_state.get("running")),
+        bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN
+             and os.environ.get("BOB_SIMULATION_PAUSED") != "1"
+             and not research_state.get("running")),
         lambda: strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state))
     bob_self_healing.restart_worker(
         "background-worker-stopped",
