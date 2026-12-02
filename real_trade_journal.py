@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import background_push
 import product_trade_history
 import trade_risk_review
+import trade_completion_notice
 
 def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_real_trades (
@@ -16,6 +17,7 @@ def init(conn):
       recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), kind TEXT NOT NULL,
       dedup TEXT UNIQUE NOT NULL, payload JSONB NOT NULL)''')
     conn.execute('CREATE INDEX IF NOT EXISTS bob_real_trade_events_trade ON bob_real_trade_events(trade_id,seq)')
+    trade_completion_notice.init(conn)
     product_trade_history.init(conn)
     import product_comparison_worker
     product_comparison_worker.init(conn)
@@ -551,6 +553,7 @@ def close_issuer_terminal(conn,tid,expected,evidence):
       state=state-'trade'-'continuedCalculation'-'continuedPlan',updated_at=now()
       WHERE id=%s AND active=TRUE""",(json.dumps(snapshot),tid))
     event(conn,tid,'issuer-terminal-monitoring-closed',evidence,'issuer-terminal')
+    trade_completion_notice.enqueue(conn,tid)
     sync_devices(conn)
     return True
 
@@ -584,6 +587,7 @@ def reconcile_sales(conn):
         event(conn,tid,'sale-email-monitoring-closed',snapshot['exitReceipt'],receipt['orderIdDigest'])
         review=trade_risk_review.evaluation(snapshot)
         event(conn,tid,'trade-evaluated',review,'email-sale-'+receipt['orderIdDigest'])
+        trade_completion_notice.enqueue(conn,tid)
         rows=[row for row in rows if row[0]!=tid];count+=1
     if count:sync_devices(conn)
     return count
