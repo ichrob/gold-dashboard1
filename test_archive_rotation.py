@@ -167,6 +167,9 @@ class RotationTests(unittest.TestCase):
             # Simulate a separate historical missing-object scenario in this
             # in-memory fixture only, to prove the recovery reader still works.
             del objects[old['driveFileId']]
+            # MagicMock side_effect takes precedence over return_value. Clear the
+            # alias-probe callback explicitly before the independent history case.
+            api.list.return_value.execute.side_effect = None
             api.list.return_value.execute.return_value = {'files':[{'id':'fixture-recipe','name':names['fixture-recipe']}]}
             output = self.root/'recovered.zip'
             recover(drive,old['driveFileId'],old['archiveSha256'],output)
