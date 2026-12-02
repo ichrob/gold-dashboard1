@@ -6,6 +6,8 @@ import re
 import hmac
 import secrets
 import drafts
+import goals
+import sys
 import publish
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
@@ -35,6 +37,7 @@ def github(path, payload=None, timeout=90):
     elif payload is not None:
         raise ValueError("GitHub-Schreibzugriff benötigt BOB_GITHUB_TOKEN.")
     elif not (path.startswith("/contents/") or path.startswith("/git/trees/") or
+              re.fullmatch(r"/issues/[0-9]+(?:/comments\?per_page=1&page=[0-9]+)?", path) or
               path == "/git/ref/heads/main" or path.startswith("/issues?")):
         raise ValueError("Für diese GitHub-Funktion ist ein Token erforderlich.")
     return request_json("https://api.github.com/repos/" + REPO + path, payload,
@@ -141,7 +144,7 @@ def plan(task, path=""):
         ]})
     return {"plan": result["message"]["content"]}
 
-def propose_change(task, path, save_draft=False):
+def propose_change(task, path, save_draft=False, draft_id=None):
     """Return an unexecuted, local preview tied to the exact source contents."""
     import ast
     import difflib
@@ -183,10 +186,10 @@ def propose_change(task, path, save_draft=False):
             "status":"Vorschlag, nicht ausgeführt oder veröffentlicht",
             "syntax_check":"Python-Syntax gültig (keine Funktionstests)" if path.lower().endswith(".py") else "Keine automatische Syntaxprüfung"}
     if save_draft:
-        preview["draft_id"] = drafts.save(task, preview, original)
+        preview["draft_id"] = drafts.save(task, preview, original, ident=draft_id)
     return preview
 
-def start_task(task, path=""):
+def start_task(task, path="", *, context=None, index=None, draft_id=None):
     """One request from a natural-language task to a saved, unexecuted draft."""
     task = validate_task(task)
     if not MODEL:
@@ -197,7 +200,7 @@ def start_task(task, path=""):
         selected = path.strip()
         method = "Explizit ausgewählte Datei"
     else:
-        index = find_sources(task)
+        index = index if index is not None else find_sources(task)
         candidates = [x for x in index["files"]
                       if isinstance(x.get("size"), int) and 0 < x["size"] <= LIMIT
                       and re.search(r"\.(py|java|kt|js|ts|tsx|jsx|html|css|md)$", x["path"], re.I)]
@@ -208,7 +211,14 @@ def start_task(task, path=""):
             return {"status":"needs_file","message":"Dateizuordnung ist nicht eindeutig. Bitte passende Datei auswählen.","candidates":[x["path"] for x in candidates]}
         selected = top["path"]
         method = "Automatischer Dateikandidat anhand des Pfads; fachlich zu prüfen"
-    proposal = propose_change(task, selected, save_draft=True)
+    options = {"draft_id": draft_id} if draft_id else {}
+    try:
+        proposal = propose_change(context or task, selected, save_draft=True, **options)
+    except ValueError as exc:
+        if not context or not str(exc).startswith(("Python-Syntaxfehler", "Der Vorschlag enthält keine Änderung")):
+            raise
+        feedback = "Korrigiere den ersten Entwurf. Prüfergebnis: " + str(exc) + "\n"
+        proposal = propose_change((feedback + context)[:6000], selected, save_draft=True, **options)
     return {"status":"draft_ready","selection":method,"proposal":proposal}
 
 def diagnostics():
@@ -252,8 +262,9 @@ def diagnostics():
 PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bob Entwickler</title>
 <style>body{background:#111b2b;color:#edf3fb;font:17px system-ui;margin:0}main{max-width:680px;margin:auto;padding:20px}section{background:#1e2c40;padding:18px;border-radius:14px;margin:16px 0}textarea,input,button{box-sizing:border-box;font:inherit;border-radius:8px;padding:12px}textarea,input:not([type=checkbox]){width:100%;background:#0e1826;color:white;border:1px solid #52647b}button{background:#a7d8ff;color:#10243a;border:0;margin:6px 0;cursor:pointer}button:disabled{opacity:.5}a{color:#a7d8ff}small{color:#b3c4d6}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:12px 0}label{display:block;margin:12px 0}</style></head><body><main>
 <h1>Bob Entwickler</h1><p>Deine persönliche Entwicklungszentrale</p>
-<section><h2>Was möchtest du verändern?</h2><textarea id="task" rows="5" maxlength="6000" placeholder="Beschreibe deinen Wunsch auf Deutsch"></textarea>
-<button id="start">Auftrag starten (lokaler Entwurf)</button><div id="choices"></div>
+<section><h2>Was möchtest du verändern?</h2><textarea id="task" rows="5" maxlength="6000" placeholder="Ziel eingeben oder über die Tastatur diktieren"></textarea>
+<label>Screenshot zum Ziel (PNG)<input id="goalImage" type="file" accept="image/png"></label>
+<button id="goal">Ziel bearbeiten</button> <button id="start">Auftrag starten (lokaler Entwurf)</button><div id="choices"></div>
 <label>Optionale Quelldatei für KI-Plan<input id="path" placeholder="Pfad im Repository"></label>
 <button id="search">Programmstellen finden</button> <button id="plan">KI-Plan erstellen</button> <button id="proposal">Codevorschlag erstellen</button>
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
@@ -296,6 +307,16 @@ $('diagnose').onclick=()=>run($('diagnose'),async()=>{const list=$('diagnostics'
 $('refreshdrafts').onclick=()=>run($('refreshdrafts'),refreshDrafts);
 
 async function startDraft(task,path){$('choices').replaceChildren();$('copydiff').hidden=true;latestProposal=null;$('output').textContent='Dateien werden gesucht und ein lokaler Änderungsentwurf wird erstellt …';const r=await api('/api/start',{task,path});if(r.status==='draft_ready'){$('path').value=r.proposal.path;showProposal(r.proposal);$('output').textContent=r.selection+'\\n'+$('output').textContent;await refreshDrafts();return} $('output').textContent=r.message;for(const path of r.candidates){draftButton($('choices'),path,async()=>{ $('path').value=path;await startDraft(task,path) })}}
+$('goal').onclick=()=>run($('goal'),async()=>{
+ const file=$('goalImage').files[0];
+ if(file && file.size>2100000)throw Error('Bitte einen kleineren Screenshot wählen.');
+ let image='';
+ if(file)image=await new Promise((ok,fail)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=()=>fail(Error('Bild konnte nicht geöffnet werden.'));reader.readAsDataURL(file)});
+ const r=await api('/api/goal',{task:$('task').value,image,path:$('path').value});
+ $('copydiff').hidden=true;
+ $('output').textContent=[r.kind+' · '+r.status,...r.specialists,r.message,...r.sources].join('\\n');
+ if(r.draft_id)await refreshDrafts();
+});
 $('start').onclick=()=>run($('start'),()=>startDraft($('task').value,$('path').value));
 $('task').addEventListener('input',()=>{$('path').value='';$('choices').replaceChildren()});
 $('proposal').onclick=()=>run($('proposal'),async()=>{latestProposal=null;$('copydiff').hidden=true;$('output').textContent='Lokaler Codevorschlag wird erstellt …';const r=await api('/api/proposal',{task:$('task').value,path:$('path').value});showProposal(r);await refreshDrafts()});
@@ -328,11 +349,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if post:
                 n = int(self.headers.get("Content-Length", "0"))
-                if not 0 < n <= 32000:
+                if not 0 < n <= (2900000 if path == "/api/goal" else 32000):
                     raise ValueError("Ungültige Anfragegröße.")
                 data = json.loads(self.rfile.read(n))
                 if not isinstance(data, dict):
                     raise ValueError("Ungültige Anfrage.")
+                if path == "/api/goal":
+                    return self.respond(200, goals.handle(data.get("task"), data.get("image", ""), data.get("path", ""), sys.modules[__name__]))
                 if path == "/api/tasks":
                     return self.respond(201, submit(data.get("task"), data.get("public_ack")))
                 if path == "/api/search":
@@ -369,4 +392,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("Bob Entwickler: http://127.0.0.1:" + str(PORT), flush=True)
+    goals.start_recovery(sys.modules[__name__])
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
