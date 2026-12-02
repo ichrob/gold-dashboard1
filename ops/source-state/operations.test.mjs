@@ -29,13 +29,48 @@ test('original times, immutable retries, repair evidence, verified archive', asy
   assert.equal(report.events.length,1);
   assert.deepEqual(report.totals,[{good:1,bad:0,first:at,last:at}]);
   assert.equal((await call({op:'put',event:{...e,stage:'input'}})).status,400);
+  // Include both actual FK-dependent evidence representations.
+  env.HEALTH_CODE_STORAGE='compact';
+  const compact={...e,id:'c'.repeat(32),payload:{evidenceVersion:2,goodCodes:['compact-job'],badCodes:[]}};
+  assert.equal(await (await call({op:'put',event:compact})).json(),true);
   sql.exec('UPDATE bob_operations_v1 SET received=1');
-  await call({op:'put',event:{...e,id:'0'.repeat(32),stage:'transport',payload:{outcome:'ok'}}});
+  const oldOriginals=()=>sql.prepare('SELECT * FROM bob_operations_v1 WHERE received=1 ORDER BY id').all();
+  const evidence=()=>[
+    sql.prepare('SELECT * FROM bob_operation_codes_v1 ORDER BY code,observed,event_id').all(),
+    sql.prepare('SELECT * FROM bob_health_samples_v2 ORDER BY flags,observed,event_id').all(),
+    sql.prepare('SELECT * FROM bob_health_flags_v2 ORDER BY code,flags').all()
+  ];
+  const originalsBefore=oldOriginals(), evidenceBefore=evidence();
+  assert.equal(originalsBefore.length,2);
+  assert.deepEqual(evidenceBefore.map(rows=>rows.length),[1,1,1]);
+  const repairs=[{code:'job',after:at-1},{code:'compact-job',after:at-1}];
+  const totalsBefore=(await (await call({op:'report',repairs})).json()).totals;
+  assert.deepEqual(totalsBefore,[{good:1,bad:0,first:at,last:at},{good:1,bad:0,first:at,last:at}]);
+  const trigger={...e,id:'0'.repeat(32),stage:'transport',payload:{outcome:'ok'}};
+  assert.equal(await (await call({op:'put',event:trigger})).json(),true);
   await Promise.all(pending);
+  assert.equal(kv.size,1);
   const packed=await new Response(new Blob([[...kv.values()][0]]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
-  assert.equal(JSON.parse(packed[0].event).at,at);
-  assert.equal(sql.prepare('SELECT count(*) n FROM bob_operation_codes_v1').get().n,0);
-  assert.equal(sql.prepare('SELECT count(*) n FROM bob_operations_v1').get().n,1);
+  assert.deepEqual(packed,originalsBefore.map(({id,received,event})=>({id,received,event})));
+  // A successful gzip readback lacks independent restore and reference
+  // parity: neither original nor either dependent evidence may disappear.
+  assert.deepEqual(oldOriginals(),originalsBefore);
+  assert.deepEqual(evidence(),evidenceBefore);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bob_operations_v1').get().n,3);
+  assert.deepEqual((await (await call({op:'report',repairs})).json()).totals,totalsBefore);
+  // A retry reuses the same archive and does not retire the source.
+  assert.equal(await (await call({op:'put',event:trigger})).json(),true);
+  await Promise.all(pending);
+  assert.equal(kv.size,1);
+  assert.deepEqual(oldOriginals(),originalsBefore);
+  assert.deepEqual(evidence(),evidenceBefore);
+  // An invalid archive readback also preserves all evidence and the ACK.
+  archive.get=()=>new Blob(['invalid gzip']).stream();
+  assert.equal(await (await call({op:'put',event:trigger})).json(),true);
+  await assert.rejects(pending.at(-1));
+  assert.deepEqual(oldOriginals(),originalsBefore);
+  assert.deepEqual(evidence(),evidenceBefore);
+  assert.deepEqual((await (await call({op:'report',repairs})).json()).totals,totalsBefore);
   sql.close();
 });
 
