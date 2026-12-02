@@ -62,3 +62,58 @@ class OfflineCandleProofTests(unittest.TestCase):
                     self.assertEqual(list(scratch.iterdir()),[])
             self.assertTrue(source.exists())
             self.assertTrue(encrypted.exists())
+
+    def test_prepare_hour_tails_from_verified_backup_without_network(self):
+        import hashlib
+        from datetime import timezone
+        from cloudflare_candle_delta import canonical
+        from cloudflare_candle_history_bundle import pack, restore
+        from cloudflare_candle_snapshot_receipt import SnapshotReceipt
+        from test_cloudflare_candle_delta import candles
+        step=3600000
+        cutoff=(NOW//3600-1)*step
+        key="biquote/1h"
+        def original(clock, finger):
+            return dict(source_key=key,open_time=clock,fingerprint=finger*64,
+                        payload=dict(candles(1)[0],openTime=clock),
+                        recorded_at=datetime.fromtimestamp((cutoff-1000)/1000,timezone.utc)
+                        .strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        base_row=original(cutoff-3*step,"a")
+        newer=[original(cutoff-2*step,"b"),original(cutoff-step,"c")]
+        page,_=pack([base_row],now=NOW)
+        sr=SnapshotReceipt("fixture-base",now=NOW);sr.add([base_row])
+        base=dict(version=1,key=key,source=sr.result(),pages=[page])
+        # Round-trip the manifest just as it is received from R2.
+        base=json.loads(canonical(base))
+        pin=hashlib.sha256(canonical(base).encode("ascii")).hexdigest()
+        request=[dict(baseManifest=base,baseSha256=pin)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);scratch=root/"private";scratch.mkdir(mode=0o700)
+            source=root/"fixture.zip";encrypted=root/"fixture.aesgcm";receipt=root/"verified.json"
+            digest=fixture(source,[base_row]+newer,created_at=datetime.fromtimestamp(cutoff/1000,timezone.utc).isoformat())
+            receipt.write_text(json.dumps(dict(version="bob-evidence-archive-v3",
+                scope="reviewed-evidence-tables-not-full-database-backup",encryptionVerified=True,
+                encryptionVersion="aes-256-gcm-stream-v1",remoteDownloadVerified=True,
+                restoreVerified=True,restoreIsolation="separate-database-instance",
+                deletionPermitted=False,evidenceDeleted=False,recoveryKeyVerified=True,
+                archiveSha256=digest,restoredResearchRows={"bob_candle_evidence":3})))
+            with patch.dict(os.environ,{"PUSH_SERVICE_TOKEN":"synthetic-fixture-root-1234567890",
+                    "BOB_ARCHIVE_RECOVERY_ROOT_TOKEN":"synthetic-fixture-root-1234567890"}):
+                encryption.seal(source,encrypted,digest)
+                with patch.object(p.shutil,"disk_usage",return_value=type("Usage",(),{"free":4*1024**3})()):
+                    result=p.proof(encrypted,receipt,scratch,now=NOW,hour_tail_request=request)
+                    proof=result["hourTailPreparation"]
+                    self.assertFalse(proof["remoteUpload"])
+                    self.assertFalse(proof["writerDrainVerified"])
+                    self.assertFalse(proof["earlierClockCorrectionsVerified"])
+                    info=proof["tails"][0];self.assertEqual(info["rows"],2)
+                    output=Path(proof["outputDirectory"])
+                    manifest=json.loads((output/info["manifest"]/"manifest.json").read_text())
+                    self.assertEqual(hashlib.sha256(canonical(manifest).encode("ascii")).hexdigest(),info["manifest"])
+                    pg=manifest["pages"][0]
+                    self.assertEqual(restore(pg,(output/info["manifest"]/pg["compressedSha256"]).read_bytes(),now=NOW),newer)
+                    self.assertEqual(len(list(scratch.iterdir())),1)
+                    with self.assertRaisesRegex(ValueError,"pinned H1 base mismatch"):
+                        p.proof(encrypted,receipt,scratch,now=NOW,hour_tail_request=[dict(request[0],baseSha256="0"*64)])
+                    self.assertEqual(len(list(scratch.iterdir())),1)
+            self.assertTrue(encrypted.exists())
