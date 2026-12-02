@@ -76,6 +76,7 @@ export default {
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
+    if (path === '/v1/candle-originals/xaus/1h') return receiveXausOriginals(request,env.CANDLE_ARCHIVE);
     const history = /^\/v1\/candle-history\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)(\/page)?$/.exec(path);
     if (history)
       return historicalSeries(request, env, history[1]+'/'+history[2], history[2], Boolean(history[3]));
@@ -1124,6 +1125,78 @@ export async function immutableCandleArchive(request, bucket, kind, digest) {
   return new Response(null,{status:204,headers});
 }
 
+const originalDayMs = 86400000;
+const originalKey = day => 'gold-candle-originals/v1/xaus/1h/' + day + '.json';
+const originalId = row => row.open_time + '/' + row.fingerprint;
+
+function originalEqual(a, b) {
+  const fields = ['openTime','open','high','low','close','source','instrument','isOpen','providerIsOpen'];
+  return a.source_key === b.source_key && a.open_time === b.open_time &&
+    a.fingerprint === b.fingerprint && a.recorded_at === b.recorded_at &&
+    Object.keys(a.payload).length === fields.length && Object.keys(b.payload).length === fields.length &&
+    fields.every(k => a.payload[k] === b.payload[k]);
+}
+
+function validOriginal(row) {
+  const p = row?.payload;
+  if (row?.source_key !== 'xaus/1h' || !Number.isSafeInteger(row.open_time) ||
+      row.open_time <= 0 || row.open_time % 3600000 || !/^[a-f0-9]{64}$/.test(row.fingerprint) ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(row.recorded_at) || !p) return false;
+  const at = Date.parse(row.recorded_at);
+  return Number.isFinite(at) && at >= row.open_time + 3600000 && at <= Date.now()+60000 &&
+    p.openTime === row.open_time && p.source === candleSource.xaus && p.instrument === 'XAU/USD' &&
+    p.isOpen === false && p.providerIsOpen === false && Object.keys(p).length === 9 &&
+    [p.open,p.high,p.low,p.close].every(v => Number.isFinite(v) && v > 0) &&
+    p.low <= Math.min(p.open,p.close) && p.high >= Math.max(p.open,p.close);
+}
+
+async function readOriginalDay(bucket, day) {
+  const object = await bucket.get(originalKey(day));
+  if (!object) return {rows:[], etag:null};
+  if (object.size > 1500000) throw Error('Original day exceeds read budget');
+  const rows = await object.json();
+  if (!Array.isArray(rows) || rows.some(r => !validOriginal(r) ||
+      Math.floor(r.open_time / originalDayMs) !== day)) throw Error('Invalid stored original day');
+  return {rows, etag:object.etag};
+}
+
+async function appendOriginalDay(bucket, day, batch) {
+  for (let attempt=0; attempt<3; attempt++) {
+    const saved = await readOriginalDay(bucket,day);
+    const map = new Map(saved.rows.map(r=>[originalId(r),r]));
+    for (const row of batch) {
+      const previous = map.get(originalId(row));
+      if (previous && !originalEqual(previous,row)) throw Error('Conflicting original revision');
+      map.set(originalId(row),row);
+    }
+    if (map.size === saved.rows.length) return;
+    const data = JSON.stringify([...map.values()]);
+    if (new TextEncoder().encode(data).length>1500000) throw Error('Original day exceeds write budget');
+    const condition = saved.etag ? {etagMatches:saved.etag} : {etagDoesNotMatch:'*'};
+    if (!await bucket.put(originalKey(day),data,{onlyIf:condition})) continue;
+    const actual = new Map((await readOriginalDay(bucket,day)).rows.map(r=>[originalId(r),r]));
+    if (batch.every(r=>actual.has(originalId(r)) && originalEqual(actual.get(originalId(r)),r))) return;
+    throw Error('Original readback failed');
+  }
+  throw Error('Original day changed concurrently');
+}
+
+async function receiveXausOriginals(request, bucket) {
+  if (request.method !== 'POST' || !bucket) return reply(405);
+  const size = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(size) || size<1 || size>32768) return reply(413);
+  const rows = await request.json();
+  if (!Array.isArray(rows) || !rows.length || rows.length>16 || !rows.every(validOriginal)) return reply(400);
+  const days = new Map();
+  for (const row of rows) {
+    const day = Math.floor(row.open_time / originalDayMs);
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(row);
+  }
+  for (const [day, batch] of days) await appendOriginalDay(bucket,day,batch);
+  return Response.json(rows.map(r=>[r.open_time,r.fingerprint,r.recorded_at]),{headers});
+}
+
 async function historicalSeries(request, env, key, frame, paged) {
   if (request.method !== 'GET') return new Response(null,{status:405,headers});
   const params=new URL(request.url).searchParams;
@@ -1209,12 +1282,21 @@ async function historicalSeries(request, env, key, frame, paged) {
         revisions.push(row);
     }
   }
-  if (deltas.length) {
+  const useOriginalDays = key === 'xaus/1h' && env.XAUS_ORIGINAL_DELIVERY === '1';
+  if (useOriginalDays) {
+    for (let day=Math.floor(first/originalDayMs); day<=Math.floor(clock/originalDayMs); day++) {
+      const saved = await readOriginalDay(env.CANDLE_ARCHIVE,day);
+      for (const row of saved.rows) {
+        if (row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf) revisions.push(row);
+      }
+    }
+  }
+  if (deltas.length || useOriginalDays) {
     const identities=new Map();
     for (const row of revisions) {
       const id=JSON.stringify([row.open_time,row.fingerprint]);
       const prior=identities.get(id);
-      if (prior && JSON.stringify(prior)!==JSON.stringify(row))
+      if (prior && !(useOriginalDays ? originalEqual(prior,row) : JSON.stringify(prior)===JSON.stringify(row)))
         return new Response(null,{status:503,headers});
       identities.set(id,row);
     }
