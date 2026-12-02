@@ -88,6 +88,10 @@ internal object NativeResearchSchedule {
             .put("scheduled", registered)
             .put("lastStartMs", start ?: org.json.JSONObject.NULL)
             .put("lastWindowMs", window ?: org.json.JSONObject.NULL)
+            .apply {
+                if (executeEnabled(c)) runCatching { ResearchIdentity.publicKey() }
+                    .getOrNull()?.let { put("pairingPublicKey", it) }
+            }
     }
 
     fun record(c: Context, id: Int, now: ZonedDateTime = ZonedDateTime.now(zone)): Boolean {

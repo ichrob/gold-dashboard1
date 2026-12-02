@@ -308,7 +308,7 @@ class MainActivity : Activity() {
             runCatching {
                 val publicKey = ResearchIdentity.publicKey()
                 AlertDialog.Builder(this).setTitle("Forschung auf diesem Gerät")
-                    .setMessage("Bob berechnet freigegebene Tagesberichte werktags im 20-Uhr-Fenster. Die Forschungspause gilt auch hier. Für die einmalige Kopplung kann der öffentliche Geräteschlüssel kopiert werden.")
+                    .setMessage("Bob berechnet freigegebene Tagesberichte werktags im 20-Uhr-Fenster. Die Forschungspause gilt auch hier. Bei aktiver Handy-Diagnose meldet Bob den öffentlichen Geräteschlüssel automatisch zur Kopplung.")
                     .setNeutralButton("Öffentlichen Schlüssel kopieren") { _, _ ->
                         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Bob Forschungsgerät", publicKey))
                     }.setPositiveButton("Aktivieren") { _, _ ->
