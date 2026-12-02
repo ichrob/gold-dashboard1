@@ -26,6 +26,20 @@ class ReplayTests(unittest.TestCase):
         rows.clear()  # deleting the original working input cannot affect the package
         self.assertTrue(replay.replay(envelope)['matches'])
 
+    def test_independent_input_rows_must_match_in_full_before_replay(self):
+        rows, report, envelope = fixture()
+        comparison = replay.replay(envelope, external_rows=copy.deepcopy(rows))
+        self.assertTrue(comparison['matches'])
+        self.assertTrue(comparison['inputsMatch'])
+        self.assertEqual(comparison['report'], report)
+        changed = copy.deepcopy(rows)
+        changed[0]['close'] += 0.01
+        for candidate in (rows[:-1], rows[::-1], changed, []):
+            with self.subTest(count=len(candidate)):
+                result = replay.replay(envelope, external_rows=candidate)
+                self.assertFalse(result['matches'])
+                self.assertFalse(result['resultCompared'])
+
     def test_legacy_same_day_result_gets_new_package_instead_of_false_replay_claim(self):
         import strategy_lab_background as bg
         from zoneinfo import ZoneInfo

@@ -1896,6 +1896,9 @@ class Handler(BaseHTTPRequestHandler):
                         conn.execute("SET LOCAL statement_timeout='1500ms'")
                         result=candle_reliability.handle(conn,path.rsplit('/',1)[-1],payload)
                         conn.commit()
+                    if path == '/market-candles/write' and key == 'xaus/1h' and read_token:
+                        import candle_original_delivery
+                        candle_original_delivery.wake(db)
                 send_json(self,200,result)
                 return
             if path in ('/market-spots/read','/market-spots/write'):

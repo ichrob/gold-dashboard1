@@ -27,7 +27,7 @@ test('bad provenance, duplicate clock, regression, oversized delta fail before w
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker from './worker.mjs';
-test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows',async(t)=>{
+function candleTestDatabase(t) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   db.exec(readFileSync(new URL('./candle-window-memo.sql',import.meta.url),'utf8'));
@@ -35,6 +35,10 @@ test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows'
   for(const [,sql] of schema.matchAll(/"""([\s\S]*?)"""/g)) db.exec(sql);
   const session={prepare:sql=>({all:()=>({results:db.prepare(sql).all()}),bind:(...args)=>({all:()=>({results:db.prepare(sql).all(...args)}),first:()=>db.prepare(sql).get(...args),run:()=>db.prepare(sql).run(...args)})}),
     batch:statements=>{db.exec('BEGIN');try{const result=statements.map(s=>s.all());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};
+  return {db,session};
+}
+test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows',async(t)=>{
+  const {db,session}=candleTestDatabase(t);
   const env={DB:{withSession:()=>session},WRITE_TOKEN:'test',CANDLE_CHECKPOINT_WRITES:'1',CANDLE_EXTERNAL_H1:'1'};
   const base=biquoteHourTarget([],packet([bar(0)]),now).rows;
   const body=JSON.stringify({previous:[],rows:base,revision:0});
@@ -96,4 +100,96 @@ test('all six intervals are scheduled and only complete candles pass',()=>{
     const result=biquoteTarget([],{...packet([make(0),make(1)]),interval:frame},start+step,frame);
     assert.deepEqual(result.changed,[start]);
   }
+});
+
+test('shared XAUS observation returns only after the same provider correction was stored',async t=>{
+  const {db,session}=candleTestDatabase(t);
+  const env={DB:{withSession:()=>session},XAUS_OBSERVATION_TOKEN:'capture',CANDLE_CHECKPOINT_WRITES:'1'};
+  const request=(frame,range='1mo',token='capture')=>new Request(
+    'https://test.invalid/v1/xaus-observation/'+frame+'?range='+range,{headers:{Authorization:'Bearer '+token}});
+  let close=3, calls=0;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async url=>{
+    const q=new URL(url).searchParams;
+    assert.equal(q.get('range'),'5d');
+    calls++;
+    return Response.json({symbol:'xau',currency:'USD',interval:q.get('interval'),label:'Gold (XAU/USD)',
+      points:[{t:start/1000,o:2,h:5,l:1,c:close}]});
+  });
+  assert.equal((await worker.fetch(request('5m','5d','wrong'),env)).status,403);
+  assert.equal((await worker.fetch(request('5m','1y'),env)).status,400);
+  for(const frame of ['5m','15m','30m']){
+    for(close of [3,4]){
+      const response=await worker.fetch(request(frame,'5d'),env);
+      assert.equal(response.status,200);
+      const data=await response.json();
+      assert.equal(data.observed,now);
+      assert.equal(data.packet.points[0].c,close);
+      assert.equal(data.receipt.sourceKey,'xaus/'+frame);
+      const saved=db.prepare('select payload from bob_candle_d1_revision_v1 where source_key=? and open_time=?').all('xaus/'+frame,start);
+      assert.ok(saved.some(row=>JSON.parse(row.payload).close===close));
+    }
+  }
+  close=5;
+  assert.equal((await worker.fetch(request('5m','5d'),{...env,CANDLE_CHECKPOINT_WRITES:'0'})).status,503);
+  assert.equal(calls,7);
+});
+
+test('shared external intake commits every source timeframe before handing it to the consumer',async t=>{
+  const {db,session}=candleTestDatabase(t);
+  const env={DB:{withSession:()=>session},CANDLE_OBSERVATION_TOKEN:'capture',WRITE_TOKEN:'test',CANDLE_CHECKPOINT_WRITES:'1'};
+  t.mock.method(Date,'now',()=>now);
+  let close=3;
+  t.mock.method(globalThis,'fetch',async url=>{
+    const u=new URL(url),interval=u.searchParams.get('interval');
+    if(u.hostname==='biquote.io')return Response.json({symbol:'XAUUSD',interval,bars:[{openTime:new Date(start).toISOString(),open:2,high:5,low:1,close,isOpen:false}]});
+    assert.equal(u.hostname,'xaus.com');
+    return Response.json({symbol:'xau',currency:'USD',interval,label:'Gold (XAU/USD)',
+      points:Array.from({length:interval==='1h'?4:1},(_,i)=>({t:(start+i*hour)/1000,o:2,h:5,l:1,c:close}))});
+  });
+  for(const source of ['biquote','xaus'])for(const [frame,range] of Object.entries({'1m':'5d','5m':'5d','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'})){
+    const key=source+'/'+frame;
+    if(source==='biquote'){
+      const rows=biquoteTarget([],{symbol:'XAUUSD',interval:frame,bars:[{openTime:new Date(start).toISOString(),open:2,high:5,low:1,close:2,isOpen:false}]},now,frame).rows;
+      const body=JSON.stringify({previous:[],rows,revision:0});
+      assert.equal((await worker.fetch(new Request('https://test.invalid/v1/candles/'+key,{method:'PUT',body,headers:{Authorization:'Bearer test','Content-Length':String(body.length)}}),env)).status,200);
+    }
+    for(close of [3,4]){
+      const req=new Request('https://test.invalid/v1/provider-observation/'+key+(source==='xaus'?'?range='+range:''),{headers:{Authorization:'Bearer capture'}});
+      const result=await worker.fetch(req,env);
+      assert.equal(result.status,200,key);
+      const data=await result.json();
+      assert.equal(data.receipt.sourceKey,key);
+      const rows=db.prepare('select payload from bob_candle_d1_revision_v1 where source_key=? and open_time=?').all(key,start);
+      assert.ok(rows.some(r=>JSON.parse(r.payload).close===close),key);
+    }
+    const url='https://test.invalid/v1/candles/'+key;
+    const headers={Authorization:'Bearer capture'};
+    const restored=await worker.fetch(new Request(url,{headers}),env);
+    assert.equal(restored.status,200,key);
+    const checkpoint=await restored.json();
+    assert.ok(checkpoint.rows.some(raw=>JSON.parse(raw).close===4),key);
+    const selected=checkpoint.rows.map(raw=>JSON.parse(raw)).filter(row=>row.openTime===start);
+    assert.equal(selected.length,1);
+    async function prove(rows) {
+      const body=JSON.stringify(rows);
+      return worker.fetch(new Request('https://test.invalid/v1/candle-proof/'+key,{
+        method:'POST',headers:{...headers,'Content-Length':String(new TextEncoder().encode(body).length)},body}),env);
+    }
+    assert.equal((await prove(selected)).status,200);
+    assert.equal((await prove([{...selected[0],close:3}])).status,200);
+    assert.equal((await prove([{...selected[0],close:3.25}])).status,409);
+    const denied=await worker.fetch(new Request(url,{method:'PUT',headers,body:'{}'}),env);
+    assert.ok([401,403].includes(denied.status),key);
+  }
+});
+
+test('scanner statistics credential can read source health only',async()=>{
+  const env={SCANNER_STATISTICS_TOKEN:'health',DB:{withSession:()=>({
+    prepare:()=>({first:async()=>({revision:2,owner:1,payload:'{}'})})})}};
+  const get=path=>worker.fetch(new Request('https://test.invalid'+path,{
+    headers:{Authorization:'Bearer health'}}),env);
+  assert.deepEqual(await (await get('/v1/statistics')).json(),{revision:2,owner:1,payload:{}});
+  for(const path of ['/v1/candles/xaus/1h','/v1/operations','/v1/capacity'])
+    assert.equal((await get(path)).status,403,path);
 });

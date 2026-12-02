@@ -105,7 +105,9 @@ class OfflineCandleProofTests(unittest.TestCase):
                     proof=result["hourTailPreparation"]
                     self.assertFalse(proof["remoteUpload"])
                     self.assertFalse(proof["writerDrainVerified"])
-                    self.assertFalse(proof["earlierClockCorrectionsVerified"])
+                    self.assertTrue(proof["earlierClockCorrectionsVerified"])
+                    self.assertEqual(proof["tails"][0]["baseComparison"]["rows"], 1)
+                    self.assertFalse(proof["postBackupCoverageVerified"])
                     info=proof["tails"][0];self.assertEqual(info["rows"],2)
                     output=Path(proof["outputDirectory"])
                     manifest=json.loads((output/info["manifest"]/"manifest.json").read_text())
@@ -117,3 +119,48 @@ class OfflineCandleProofTests(unittest.TestCase):
                         p.proof(encrypted,receipt,scratch,now=NOW,hour_tail_request=[dict(request[0],baseSha256="0"*64)])
                     self.assertEqual(len(list(scratch.iterdir())),1)
             self.assertTrue(encrypted.exists())
+
+    def test_base_comparison_detects_older_clock_revision(self):
+        import sqlite3
+        from cloudflare_candle_snapshot_receipt import SnapshotReceipt
+        rows = sample()
+        key = rows[0]["source_key"]
+        row = rows[0]
+        expected = SnapshotReceipt("pinned-base", now=NOW)
+        expected.add([row])
+        base = {"key": key, "source": expected.result()}
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE candle_stage(source_key, open_time, fingerprint, row_json)")
+            def insert(record):
+                db.execute("INSERT INTO candle_stage VALUES(?,?,?,?)",
+                           (key, record["open_time"], record["fingerprint"], json.dumps(record)))
+            self.assertFalse(p.compare_base_history(db, base, now=NOW)["matches"])
+            insert(row)
+            self.assertTrue(p.compare_base_history(db, base, now=NOW)["matches"])
+            changed = dict(row, fingerprint="e"*64)
+            self.assertNotEqual(row["fingerprint"], changed["fingerprint"])
+            insert(changed)
+            check = p.compare_base_history(db, base, now=NOW)
+            self.assertFalse(check["matches"])
+            self.assertEqual(check["rows"], 2)
+            from cloudflare_candle_history_bundle import restore
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                # Later observation of the extra revision can be isolated exactly.
+                later = dict(changed, recorded_at="2026-11-30T00:00:00.000000Z")
+                db.execute("UPDATE candle_stage SET row_json=? WHERE fingerprint=?",
+                           (json.dumps(later), later["fingerprint"]))
+                result = p.stage_base_difference(db, base, check, folder, now=NOW)
+                self.assertEqual(result["kind"], "verified-additions")
+                def unpack(result):
+                    return [r for page in result["pages"] for r in restore(
+                        page, (folder/page["compressedSha256"]).read_bytes(), now=NOW)]
+                self.assertEqual(unpack(result), [later])
+                # A changed original with the same identity cannot pass the full digest.
+                altered = dict(row, recorded_at="2026-11-29T00:00:00.000000Z")
+                db.execute("UPDATE candle_stage SET row_json=? WHERE fingerprint=?",
+                           (json.dumps(altered), row["fingerprint"]))
+                result = p.stage_base_difference(db, base, check, folder, now=NOW)
+                self.assertEqual(result["kind"], "source-prefix-for-comparison")
+                self.assertCountEqual([r["recorded_at"] for r in unpack(result)],
+                                      [later["recorded_at"], altered["recorded_at"]])

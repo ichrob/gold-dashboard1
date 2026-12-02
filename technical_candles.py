@@ -1,5 +1,6 @@
 """Independent, keyless XAU/USD broker candles; never substitutes the spot quote."""
 import candle_reliability
+import external_candle_observation
 import math
 import threading
 import time
@@ -59,7 +60,10 @@ def fetch(interval, fetch_json):
             return [dict(b) for b in saved[1]]
         rows = saved[1] if saved else []
         try:
-            payload = fetch_json(f'https://biquote.io/api/XAUUSD/ohlc?interval={interval}&limit=1000', retries=0, timeout=12)
+            if external_candle_observation.enabled('biquote', interval):
+                payload = external_candle_observation.fetch('biquote', interval, None, MINUTES[interval], 0, 12)
+            else:
+                payload = fetch_json(f'https://biquote.io/api/XAUUSD/ohlc?interval={interval}&limit=1000', retries=0, timeout=12)
             fresh = normalize(payload, interval)
             candle_reliability.observe('biquote',interval,fresh)
             # A lagging upstream replica must not replace a newer confirmed

@@ -23,15 +23,68 @@ from cloudflare_candle_backup_stage import original_hour_coverage, pages, source
 from cloudflare_candle_history_bundle import pack
 from cloudflare_candle_history_r2 import stage_delta_rows, valid_delta_window
 from cloudflare_candle_delta import canonical
-from cloudflare_candle_snapshot_receipt import verify_snapshot
+from cloudflare_candle_snapshot_receipt import SnapshotReceipt, verify_snapshot
+from cloudflare_candle_history_receipt import PAGE_LIMIT
+
+def compare_base_history(db, base, *, now, excluded=()):
+    """Compare every original through the pinned base's last clock in one backup."""
+    expected = base["source"]
+    actual = SnapshotReceipt(expected["snapshotId"], now=now)
+    cursor = db.execute(
+        """SELECT row_json FROM candle_stage WHERE source_key=? AND open_time<=?
+           ORDER BY open_time,fingerprint""",
+        (base["key"], expected["last"][1]))
+    while batch := cursor.fetchmany(PAGE_LIMIT):
+        rows = [json.loads(raw) for raw, in batch]
+        kept = [r for r in rows if (r["open_time"], r["fingerprint"]) not in excluded]
+        if kept:
+            actual.add(kept)
+    result = actual.result()
+    return dict(matches=canonical(result) == canonical(expected),
+                rows=result["count"], sha256=result["sha256"],
+                throughOpenTime=expected["last"][1])
+
+
+def stage_base_difference(db, base, comparison, directory, *, now):
+    """Retain exact additions only if removing them reproduces the entire pinned base.
+
+    Otherwise preserve the verified source prefix for an offline identity merge.
+    Neither output is a published correction manifest.
+    """
+    key = base["key"]
+    last = base["source"]["last"][1]
+    extra = comparison["rows"] - base["source"]["count"]
+    if 0 < extra <= PAGE_LIMIT:
+        latest = db.execute(
+            """SELECT row_json FROM candle_stage WHERE source_key=? AND open_time<=?
+               ORDER BY json_extract(row_json,'$.recorded_at') DESC,open_time,fingerprint
+               LIMIT ?""", (key, last, extra))
+        candidates = sorted((json.loads(raw) for raw, in latest),
+                            key=lambda row: (row["open_time"], row["fingerprint"]))
+        excluded = {(r["open_time"], r["fingerprint"]) for r in candidates}
+        if compare_base_history(db, base, now=now, excluded=excluded)["matches"]:
+            page, data = pack(candidates, now=now)
+            (directory / page["compressedSha256"]).write_bytes(data)
+            return {"kind": "verified-additions", "pages": [page]}
+
+    cursor = db.execute(
+        """SELECT row_json FROM candle_stage WHERE source_key=? AND open_time<=?
+           ORDER BY open_time,fingerprint""", (key, last))
+    pages = []
+    while batch := cursor.fetchmany(PAGE_LIMIT):
+        page, data = pack([json.loads(raw) for raw, in batch], now=now)
+        (directory / page["compressedSha256"]).write_bytes(data)
+        pages.append(page)
+    return {"kind": "source-prefix-for-comparison", "pages": pages}
+
 
 def prepare_hour_tails(db, stage_result, verified, requests, private_root, *, now):
     """Stage append-only H1 deltas from this verified backup, without any network.
 
     The base manifests must be pinned to already independently restored R2
     objects. Only open times strictly after each base's last original are
-    considered. Older-clock corrections and post-backup data remain separate
-    gates. This function cannot authorize publication or a writer cutover.
+    considered for new pages. Earlier clocks are compared against the pinned
+    base. Post-backup data remain a separate check. This function cannot authorize publication or a writer cutover.
     """
     if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
             or verified["snapshotId"] != stage_result["archiveSha256"]
@@ -76,18 +129,20 @@ def prepare_hour_tails(db, stage_result, verified, requests, private_root, *, no
                    WHERE source_key=? AND open_time>=? AND open_time<?
                    ORDER BY open_time,fingerprint LIMIT 501""",
                 (key,start,end)).fetchall()]
-            # No overlap with the pinned base by construction; older-clock
-            # revisions must be checked in a separate overlap comparison.
+            # The append window starts after the base's last original.
             manifest, count = stage_delta_rows(key,base_id,start,end,rows,{},work,now)
+            comparison = compare_base_history(db, base, now=now)
+            if not comparison["matches"]:
+                comparison["difference"] = stage_base_difference(db, base, comparison, work, now=now)
             if manifest is None:
-                prepared.append((None, dict(key=key,rows=0,startOpenTime=start,
+                prepared.append((None, dict(key=key,baseComparison=comparison,rows=0,startOpenTime=start,
                     endOpenTimeExclusive=end,base=base_id)))
                 continue
             verified_delta = verify_snapshot(manifest["source"],
                 ((page,(work/page["compressedSha256"]).read_bytes())
                  for page in manifest["pages"]),now=now)
             digest = hashlib.sha256(canonical(manifest).encode("ascii")).hexdigest()
-            prepared.append((manifest, dict(key=key,rows=count,manifest=digest,
+            prepared.append((manifest, dict(key=key,baseComparison=comparison,rows=count,manifest=digest,
                 sourceDigest=verified_delta["sha256"],startOpenTime=start,
                 endOpenTimeExclusive=end,base=base_id)))
         # Preserve only the small verified compressed tails in owner-only storage.
@@ -95,6 +150,13 @@ def prepare_hour_tails(db, stage_result, verified, requests, private_root, *, no
         output = Path(tempfile.mkdtemp(prefix="bob-hour-tail-ready-",dir=private_root))
         try:
             for manifest, info in prepared:
+                comparison = info["baseComparison"]
+                if "difference" in comparison:
+                    diff_dir = output / ("compare-" + info["base"])
+                    diff_dir.mkdir(mode=0o700)
+                    for page in comparison["difference"]["pages"]:
+                        name = page["compressedSha256"]
+                        shutil.copyfile(work / name, diff_dir / name)
                 if manifest is None:
                     continue
                 dest=output/info["manifest"]
@@ -108,7 +170,8 @@ def prepare_hour_tails(db, stage_result, verified, requests, private_root, *, no
             result=dict(status="prepared-local-hour-tails", backupCreatedAt=stage_result["createdAt"],
                         sourceReceiptSha256=verified["sha256"], outputDirectory=str(output),
                         tails=[info for _,info in prepared], remoteUpload=False,
-                        earlierClockCorrectionsVerified=False, postBackupCoverageVerified=False,
+                        earlierClockCorrectionsVerified=all(info["baseComparison"]["matches"] for _, info in prepared),
+                        postBackupCoverageVerified=False,
                         writerDrainVerified=False)
             with (output/"receipt.json").open("x",encoding="ascii") as stream:
                 stream.write(canonical(result))
