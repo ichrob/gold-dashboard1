@@ -201,8 +201,15 @@ async function handset(request, db) {
     return ok(true);
   }
   if (op === 'run-get' && Array.isArray(keys) && keys.length > 0 && keys.length <= 10 && keys.every(key)) {
-    const rows = await db.prepare('SELECT digest,payload FROM bob_handset_runs_v1 WHERE digest IN ('+
-      keys.map(()=>'?').join(',')+')').bind(...keys).all();
+    const digests = [...new Set(keys)];
+    const lookup = 'SELECT digest,payload FROM bob_handset_runs_v1 WHERE digest=?';
+    // D1 limits compound SELECTs to five terms. Keep each lookup indexed and
+    // return separate payload rows in a single consistent statement.
+    const groups = [digests.slice(0, 5), digests.slice(5)].filter(group => group.length);
+    const sql = groups.map(group =>
+      'SELECT * FROM (' + group.map(() => lookup).join(' UNION ALL ') + ')'
+    ).join(' UNION ALL ');
+    const rows = await db.prepare(sql).bind(...digests).all();
     return ok(Object.fromEntries(rows.results.map(r=>[r.digest,r.payload])));
   }
   if (!key(scope)) return bad();
