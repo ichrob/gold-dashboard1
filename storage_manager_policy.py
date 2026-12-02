@@ -57,3 +57,71 @@ def assess(resources, *, now):
     return dict(resources=result, readOnly=True, planOnly=True,
                 mutationAuthorized=False, deletionAuthorized=False,
                 physicalBytesFreed=None, paidFallbackAllowed=False)
+
+
+# Preference order is a planning decision, not a claim of installed adapters.
+# Critical hot data remains with its existing owner; no automatic Render fallback.
+_ROUTES = {
+    'closed-original': (('b2', ('b2_disk',)), ('drive', ('drive_disk',))),
+    'validated-evaluation': (('turso', ('turso_disk',)),),
+    'closed-historical-computation': (('aiven', ('aiven_disk', 'aiven_pg_ram')),),
+    'closed-journal': (('turso', ('turso_disk',)),),
+}
+
+
+def recommend(data, resources, evidence, *, now):
+    """Recommend at most one candidate from existing observations, with no I/O.
+
+    data: explicit class, estimated peak bytes per resource. evidence: per
+    provider, verified fresh free-tier cost/transfer budget and reader proof.
+    Evidence must be bound to the exact class and peak resource estimates.
+    No migration, deletion, credentials, or provider calls are authorized.
+    """
+    result = dict(status='protected', candidate=None, blocked={},
+                  readOnly=True, planOnly=True, mutationAuthorized=False,
+                  deletionAuthorized=False, physicalBytesFreed=None,
+                  paidFallbackAllowed=False)
+    if type(data) is not dict:
+        return result
+    kind = data.get('class')
+    if (type(kind) is not str or kind not in _ROUTES
+            or data.get('closed') is not True or data.get('activeDependency') is not False
+            or data.get('sourceRetained') is not True):
+        return result
+    result['status'] = 'no-verified-candidate'
+    observations = resources if type(resources) is dict else {}
+    proofs = evidence if type(evidence) is dict else {}
+    measured = assess(observations, now=now)['resources']
+    estimates = data.get('peakBytes')
+    if type(estimates) is not dict:
+        return result
+    for provider, required in _ROUTES[kind]:
+        proof = proofs.get(provider)
+        if (type(proof) is not dict or proof.get('verified') is not True
+                or proof.get('freeTierConfirmed') is not True
+                or proof.get('allOperationAndTransferBudgetsConfirmed') is not True
+                or proof.get('readerCompatible') is not True
+                or proof.get('class') != kind
+                or not _time(now) or not _time(proof.get('observedAt'))
+                or not 0 <= now-proof['observedAt'] <= 300):
+            result['blocked'][provider] = 'missing-current-provider-proof'
+            continue
+        increments = {key: estimates.get(key) for key in required}
+        if (any(type(v) is not int or not 0 < v <= 10**16 for v in increments.values())
+                or type(proof.get('peakBytes')) is not dict
+                or proof['peakBytes'] != increments
+                or any(type(v) is not int for v in proof['peakBytes'].values())):
+            result['blocked'][provider] = 'missing-bound-peak-estimate'
+            continue
+        if any(measured[key]['status'] != 'within-target' for key in required):
+            result['blocked'][provider] = 'resource-unavailable-or-above-target'
+            continue
+        # Compare exact integer quantities, including peak scratch/overlap
+        # estimates, against the target reserve. Never round for decisions.
+        if any((observations[key]['used'] + increments[key])*100
+               > RESOURCES[key][2]*observations[key]['limit'] for key in required):
+            result['blocked'][provider] = 'insufficient-peak-reserve'
+            continue
+        result.update(status='candidate-for-review', candidate=provider)
+        break
+    return result
