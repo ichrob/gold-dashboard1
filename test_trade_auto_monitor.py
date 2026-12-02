@@ -83,6 +83,7 @@ class ServerActivationTests(AutoMonitorTests):
 
 class TerminalTradeTests(unittest.TestCase):
  def setUp(self):
+  a._terminal_checks.clear()
   self.now=datetime(2026,12,2,9,tzinfo=timezone.utc)
   self.product={'isin':'DE000FG309G0','currency':'EUR'}
   self.quote={'isin':self.product['isin'],'productVerified':True,
@@ -121,3 +122,13 @@ class TerminalTradeTests(unittest.TestCase):
     self.assertFalse(j.close_issuer_terminal(c,'test-trade',snap,proof))
     sync.assert_not_called()
    self.assertEqual(c.execute.call_count,1)
+ def test_terminal_throttle_is_independent_per_trade_identity(self):
+  fetch=Mock(return_value={})
+  with patch.object(a.time,'monotonic',side_effect=[100,101,102]):
+   self.assertFalse(a.check_active_terminal(Mock(),'trade-1',
+    {'product':self.product},fetch))
+   self.assertFalse(a.check_active_terminal(Mock(),'trade-2',
+    {'product':self.product},fetch))
+   self.assertFalse(a.check_active_terminal(Mock(),'trade-1',
+    {'product':self.product},fetch))
+  self.assertEqual(fetch.call_count,2)
