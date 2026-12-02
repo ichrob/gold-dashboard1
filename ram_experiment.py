@@ -132,11 +132,60 @@ def evaluate(trials):
     return dict(job=job, verdict=verdict, accepted=accepted, missing=gaps)
 
 
+
+def forecast(rows, now):
+    """Passive warning from exactly 30 consecutive complete UTC minutes.
+
+    A heuristic, not a probability, a host-memory attribution or a release gate.
+    now is the actual observation time in Unix seconds; stale data fails closed.
+    The trend uses two disjoint ten-minute medians, 20 minutes apart.
+    """
+    unknown = {"status": "unknown", "scope": "passive-trend-not-causality"}
+    if type(now) is not int or not isinstance(rows, list) or len(rows) != 30:
+        return dict(unknown, reason="need-30-complete-minutes-and-observation-time")
+    try:
+        summary = window_summary(rows)
+    except (ValueError, TypeError, OverflowError, statistics.StatisticsError):
+        return dict(unknown, reason="invalid-window")
+    age = now - summary["end"]
+    if age < 60 or age > 180:
+        return dict(unknown, reason="incomplete-or-stale-window", ageSeconds=age)
+    percentages = [100 * (used / limit) for _, used, limit in rows]
+    if not all(math.isfinite(p) for p in percentages):
+        return dict(unknown, reason="nonfinite-percentage")
+    early = statistics.median(percentages[:10])
+    recent = statistics.median(percentages[-10:])
+    slope = (recent - early) / 20
+    latest = percentages[-1]
+    # A falling trend never suppresses an already measured threshold breach.
+    crossing = (80 - max(latest, recent)) / slope if slope > 0 and max(latest, recent) < 80 else None
+    if latest >= 80:
+        status = "at-or-above-80"
+    elif recent >= 80:
+        status = "recently-high"
+    elif crossing is not None and crossing <= 60:
+        status = "trend-warning"
+    else:
+        status = "no-trend-warning"
+    return dict(status=status, scope=unknown["scope"], latestPct=latest,
+                recentMedianPct=recent, slopePpPerMinute=slope, ageSeconds=age,
+                observedPeakPct=summary["peak"], minutesAbove80=summary["above80"],
+                estimatedMinutesTo80=round(crossing, 1) if crossing is not None and crossing <= 60 else None,
+                action="review-existing-load-and-reserve" if status != "no-trend-warning" else "continue-observation",
+                automaticProductionChange=False)
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
+    parser.add_argument("--forecast", type=int, metavar="NOW")
     args = parser.parse_args()
+    if args.forecast is not None and args.render_window:
+        parser.error("choose only one mode")
     payload = json.load(sys.stdin)
-    report = render_minutes(payload, *args.render_window) if args.render_window else evaluate(payload)
+    if args.forecast is not None:
+        report = forecast(payload, args.forecast)
+    else:
+        report = render_minutes(payload, *args.render_window) if args.render_window else evaluate(payload)
     print(json.dumps(report, allow_nan=False))
