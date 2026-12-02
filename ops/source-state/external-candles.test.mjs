@@ -27,7 +27,7 @@ test('bad provenance, duplicate clock, regression, oversized delta fail before w
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker from './worker.mjs';
-test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows',async(t)=>{
+function candleTestDatabase(t) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   db.exec(readFileSync(new URL('./candle-window-memo.sql',import.meta.url),'utf8'));
@@ -35,6 +35,10 @@ test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows'
   for(const [,sql] of schema.matchAll(/"""([\s\S]*?)"""/g)) db.exec(sql);
   const session={prepare:sql=>({all:()=>({results:db.prepare(sql).all()}),bind:(...args)=>({all:()=>({results:db.prepare(sql).all(...args)}),first:()=>db.prepare(sql).get(...args),run:()=>db.prepare(sql).run(...args)})}),
     batch:statements=>{db.exec('BEGIN');try{const result=statements.map(s=>s.all());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};
+  return {db,session};
+}
+test('scheduled acquisition reads only BiQuote and verifies the changed D1 rows',async(t)=>{
+  const {db,session}=candleTestDatabase(t);
   const env={DB:{withSession:()=>session},WRITE_TOKEN:'test',CANDLE_CHECKPOINT_WRITES:'1',CANDLE_EXTERNAL_H1:'1'};
   const base=biquoteHourTarget([],packet([bar(0)]),now).rows;
   const body=JSON.stringify({previous:[],rows:base,revision:0});
@@ -96,4 +100,37 @@ test('all six intervals are scheduled and only complete candles pass',()=>{
     const result=biquoteTarget([],{...packet([make(0),make(1)]),interval:frame},start+step,frame);
     assert.deepEqual(result.changed,[start]);
   }
+});
+
+test('shared XAUS observation returns only after the same provider correction was stored',async t=>{
+  const {db,session}=candleTestDatabase(t);
+  const env={DB:{withSession:()=>session},XAUS_OBSERVATION_TOKEN:'capture',CANDLE_CHECKPOINT_WRITES:'1'};
+  const request=(frame,range='1mo',token='capture')=>new Request(
+    'https://test.invalid/v1/xaus-observation/'+frame+'?range='+range,{headers:{Authorization:'Bearer '+token}});
+  let close=3, calls=0;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async url=>{
+    const q=new URL(url).searchParams;
+    assert.equal(q.get('range'),'5d');
+    calls++;
+    return Response.json({symbol:'xau',currency:'USD',interval:q.get('interval'),label:'Gold (XAU/USD)',
+      points:[{t:start/1000,o:2,h:5,l:1,c:close}]});
+  });
+  assert.equal((await worker.fetch(request('5m','5d','wrong'),env)).status,403);
+  assert.equal((await worker.fetch(request('5m','1y'),env)).status,400);
+  for(const frame of ['5m','15m','30m']){
+    for(close of [3,4]){
+      const response=await worker.fetch(request(frame,'5d'),env);
+      assert.equal(response.status,200);
+      const data=await response.json();
+      assert.equal(data.observed,now);
+      assert.equal(data.packet.points[0].c,close);
+      assert.equal(data.receipt.sourceKey,'xaus/'+frame);
+      const saved=db.prepare('select payload from bob_candle_d1_revision_v1 where source_key=? and open_time=?').all('xaus/'+frame,start);
+      assert.ok(saved.some(row=>JSON.parse(row.payload).close===close));
+    }
+  }
+  close=5;
+  assert.equal((await worker.fetch(request('5m','5d'),{...env,CANDLE_CHECKPOINT_WRITES:'0'})).status,503);
+  assert.equal(calls,7);
 });
