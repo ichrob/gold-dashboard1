@@ -47,15 +47,24 @@ def unpack(envelope):
     return package,compressed
 
 
-def replay(envelope):
+def replay(envelope, *, external_rows=None):
     package,_=unpack(envelope)
     # Never execute code delivered by a request or loaded from the database.
     # For an older engine, use the matching reviewed Git revision offline.
     if package['sources']!=sources():raise ValueError('Matching reviewed engine required')
-    report=strategy_lab.run(package['rows'],cost_bps=package['costBpsPerSide'])
-    report=research_learning.enrich(report,package['rows'],package['previous'],day=package['day'])
+    rows = package['rows'] if external_rows is None else external_rows
+    if external_rows is not None and not isinstance(rows, list):
+        raise ValueError('External replay rows must be an ordered list')
+    if external_rows is not None and canonical(rows) != canonical(package['rows']):
+        return dict(matches=False, inputsMatch=False, resultCompared=False,
+                    expectedRows=len(package['rows']), externalRows=len(rows))
+    report=strategy_lab.run(rows,cost_bps=package['costBpsPerSide'])
+    report=research_learning.enrich(report,rows,package['previous'],day=package['day'])
     report['learningCycle']['checkpoint']=package['checkpoint']
-    return dict(matches=canonical(report)==canonical(package['expected']),report=report)
+    result = dict(matches=canonical(report)==canonical(package['expected']), report=report)
+    if external_rows is not None:
+        result.update(inputsMatch=True, resultCompared=True, externalRows=len(rows))
+    return result
 
 
 def init(conn):
@@ -96,8 +105,32 @@ def diagnostics(conn):
 
 
 if __name__ == '__main__':
-    import sys
-    envelope=json.loads(Path(sys.argv[1]).read_text())
-    result=replay(envelope.get('replay',envelope))
-    print(json.dumps(dict(matches=result['matches'],version=result['report']['version'])))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('envelope', type=Path)
+    parser.add_argument('--external-rows', type=Path,
+                        help='Ordered JSON input array from the independent archive reader')
+    parser.add_argument('--expected-id', help='Independently pinned replay ID')
+    args = parser.parse_args()
+    envelope = json.loads(args.envelope.read_bytes())
+    envelope = envelope.get('replay', envelope)
+    if args.expected_id is not None and args.expected_id != envelope.get('id'):
+        parser.error('Unexpected replay ID')
+    if args.external_rows is None:
+        result = replay(envelope)
+        summary = dict(matches=result['matches'], version=result['report']['version'])
+    else:
+        if not args.expected_id:
+            parser.error('--external-rows requires --expected-id')
+        with args.external_rows.open('rb') as stream:
+            raw = stream.read(MAX_RAW + 1)
+        if len(raw) > MAX_RAW:
+            parser.error('External input exceeds replay size limit')
+        rows = json.loads(raw)
+        if not isinstance(rows, list):
+            parser.error('External replay rows must be an ordered list')
+        result = replay(envelope, external_rows=rows)
+        summary = {key: value for key, value in result.items() if key != 'report'}
+        summary['replayId'] = args.expected_id
+    print(json.dumps(summary))
     raise SystemExit(0 if result['matches'] else 1)
