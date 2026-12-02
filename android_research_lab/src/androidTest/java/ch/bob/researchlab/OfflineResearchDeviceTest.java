@@ -36,12 +36,12 @@ public class OfflineResearchDeviceTest {
         String input = asset(c, "fixture.json");
         String expected = asset(c, "expected.json");
         long started = SystemClock.elapsedRealtime();
-        int pssBefore = Debug.getPss();
+        long pssBefore = Debug.getPss();
         if (!Python.isStarted()) Python.start(new AndroidPlatform(c));
         String actual = Python.getInstance().getModule("bob_native_lab")
                 .callAttr("calculate_fixture", input).toJava(String.class);
         long elapsed = SystemClock.elapsedRealtime() - started;
-        int pssAfter = Debug.getPss();
+        long pssAfter = Debug.getPss();
         assertEquals(expected, actual);
         JSONObject report = new JSONObject(actual);
         assertEquals("descriptive_only", report.getString("status"));
