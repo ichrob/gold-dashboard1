@@ -15,7 +15,8 @@ import uuid
 
 def cgroup_snapshot(text, current):
     """Return available nonnegative byte/event counters; missing != zero."""
-    allowed = ("anon", "file", "kernel", "pgscan", "pgsteal",
+    allowed = ("anon", "file", "shmem", "file_mapped", "file_dirty",
+               "inactive_file", "active_file", "kernel", "pgscan", "pgsteal",
                "workingset_refault_file")
     values = {}
     for line in text.splitlines():
@@ -33,6 +34,34 @@ def cgroup_snapshot(text, current):
             raise ValueError("negative memory.current")
         values["current"] = value
     return values
+
+
+def process_bytes(raw):
+    """One backend's smaps_rollup; overlapping categories are never summed."""
+    fields = {"Rss", "Pss", "Anonymous", "Pss_Anon", "Pss_File", "Pss_Shmem",
+              "Shared_Clean", "Shared_Dirty", "Private_Clean", "Private_Dirty"}
+    values = {}
+    for line in raw.splitlines():
+        key, _, value = line.partition(":")
+        if key in fields:
+            match = re.fullmatch(r"\s*(\d+)\s+kB\s*", value)
+            if not match or key in values:
+                raise ValueError("invalid smaps counter")
+            values[key] = int(match[1]) * 1024
+    return values
+
+
+def pressure_totals(raw):
+    """Cgroup PSI stall time in microseconds for some/all runnable tasks."""
+    totals = {}
+    for line in raw.splitlines():
+        fields = line.split()
+        if fields and fields[0] in ("some", "full"):
+            values = [x[6:] for x in fields[1:] if x.startswith("total=")]
+            if len(values) != 1 or not values[0].isdigit() or fields[0] in totals:
+                raise ValueError("invalid pressure total")
+            totals[fields[0]] = int(values[0])
+    return totals
 
 
 def stable_delta(before, after):
@@ -59,6 +88,18 @@ def stable_delta(before, after):
 
 
 class RamCauseCounterTests(unittest.TestCase):
+    def test_process_and_pressure_units_and_coverage(self):
+        self.assertEqual(process_bytes("Rss: 7 kB\nPss_Shmem: 1 kB"),
+                         {"Rss": 7168, "Pss_Shmem": 1024})
+        self.assertEqual(pressure_totals("some avg10=0.00 total=12"), {"some": 12})
+        self.assertEqual(cgroup_snapshot("file 100\nshmem 50", None),
+                         {"file": 100, "shmem": 50})
+        for raw in ("Pss: 1 B", "Rss: 1 kB\nRss: 2 kB"):
+            with self.assertRaises(ValueError):
+                process_bytes(raw)
+        with self.assertRaises(ValueError):
+            pressure_totals("full total=-1")
+
     def test_missing_cgroup_fields_remain_missing(self):
         self.assertEqual(cgroup_snapshot("anon 100\nfile 80\n", "200"),
                          {"anon": 100, "file": 80, "current": 200})
@@ -133,10 +174,15 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                              "cat /sys/fs/cgroup/memory.stat && "
                              "printf '\\n--CURRENT--\\n' && "
                              "cat /sys/fs/cgroup/memory.current")
-                t1 = time.time_ns()
                 stat, cur = raw.split("\n--CURRENT--\n", 1)
+                try:
+                    pressure = pressure_totals(docker("exec", cid, "cat",
+                                                      "/sys/fs/cgroup/memory.pressure"))
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    pressure = {}
                 return dict(cgroup_snapshot(stat, cur),
-                            sampledFromUnixNs=t0, sampledToUnixNs=t1)
+                            pressureTotalUs=pressure or None,
+                            sampledFromUnixNs=t0, sampledToUnixNs=time.time_ns())
             except (OSError, subprocess.SubprocessError, ValueError):
                 return {}
 
@@ -149,6 +195,7 @@ class IsolatedRamMechanismTests(unittest.TestCase):
             return {"io": io, "wal": {"wal": (wal[0], [wal[1]])}}
 
         phases = []
+        sleeping_backend_bytes = None
         schema = "ram_proof_" + uuid.uuid4().hex
         ext_created = False
         thread = None
@@ -227,12 +274,19 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                     if row and row[0] == "PgSleep":
                         # Capture cgroup before expensive SQL/log processing.
                         phys = physical()
+                        try:
+                            resident = process_bytes(docker(
+                                "exec", "--user", "postgres", cid, "cat",
+                                f"/proc/{int(holder['pid'])}/smaps_rollup"))
+                        except (OSError, subprocess.SubprocessError, ValueError):
+                            resident = {}
                         after = conn.execute(
                             "SELECT wait_event FROM pg_stat_activity WHERE pid=%s",
                             (holder["pid"],)).fetchone()
                         # Do not label this as a within-query measurement
                         # unless it is bracketed by confirmed PgSleep.
                         if after and after[0] == "PgSleep":
+                            sleeping_backend_bytes = resident or None
                             phases.append(("backend_sleep", phys, stats(conn), {}))
                             seen = True
                         break
@@ -263,6 +317,7 @@ class IsolatedRamMechanismTests(unittest.TestCase):
         print("BOB_RAM_ISOLATED_MECHANISM_PROOF " + json.dumps({
             "scope":"isolated-ci-not-production-causality",
             "status":"passed", "server_major":18, "backendSleepObserved":seen,
+            "sleepingBackendBytes":sleeping_backend_bytes,
             "hostCoverageStatus":"observed" if all(x[1] for x in phases) else "partial-or-unavailable",
             "cgroupCoverage":sum(bool(x[1]) for x in phases),
             "phases":results}, separators=(",",":"), allow_nan=False), flush=True)
