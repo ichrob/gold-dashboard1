@@ -35,10 +35,15 @@ class AutoMonitorTests(unittest.TestCase):
    with self.subTest(metadata=metadata,model=model):
     q=self.quote();q['metadata'].update(metadata);q['productModel'].update(model)
     with self.assertRaises(ValueError):a.product_reference(q,self.receipt(),self.lookup)
- def test_active_trade_skips_network(self):
-  c=Mock();c.execute.return_value.fetchone.return_value=(1,)
+ def test_active_trade_checks_terminal_without_starting_new_trade(self):
+  c=Mock();snapshot={'product':{'isin':'DE000FG309G0','currency':'EUR'}}
+  c.execute.return_value.fetchone.return_value=('test-trade',snapshot)
   db=Mock();db.return_value.__enter__=Mock(return_value=c);db.return_value.__exit__=Mock(return_value=False)
-  fetch=Mock();a.tick(db,{},quote_fetch=fetch);fetch.assert_not_called()
+  fetch=Mock()
+  with patch.object(a,'check_active_terminal') as check:
+   a.tick(db,{},quote_fetch=fetch)
+  check.assert_called_once_with(db,'test-trade',snapshot,fetch)
+  fetch.assert_not_called()
  def test_delay_is_not_backdated(self):
   out=a.timing(dict(purchase=dict(executedLocal='14.10.2026 13:00:00'),monitorStartedAt='2026-10-14T11:00:30Z'))
   self.assertEqual(out['delaySeconds'],30);self.assertTrue(out['timezoneAssumed'])
@@ -75,3 +80,44 @@ class ServerActivationTests(AutoMonitorTests):
   with patch.object(w,'eligible_purchase',return_value=True),patch.object(w,'import_purchase',side_effect=ValueError('Verkauf vorhanden')),patch.object(a.curve,'calculate',return_value={'fxRate':.9}),patch.object(a.bp,'analyze',return_value=market),patch('real_trade_journal.handle') as save:
    with self.assertRaises(ValueError):a.tick(db,{},quote_fetch=lambda _:self.quote(),lookup=self.lookup)
    save.assert_not_called()
+
+class TerminalTradeTests(unittest.TestCase):
+ def setUp(self):
+  self.now=datetime(2026,12,2,9,tzinfo=timezone.utc)
+  self.product={'isin':'DE000FG309G0','currency':'EUR'}
+  self.quote={'isin':self.product['isin'],'productVerified':True,
+    'source':'Société Générale · Direktimport','termsCheckedAt':self.now.isoformat(),
+    'metadata':{'currency':'EUR','status':2,'sgStatus':8}}
+ def test_exact_original_terminal_evidence_only(self):
+  proof=a.terminal_evidence(self.product,self.quote,self.now)
+  self.assertEqual(proof['kind'],'issuer-terminal')
+  self.assertFalse(proof['settlementConfirmed'])
+  for change in ({'isin':'OTHER'},{'productVerified':False},{'sourceFailure':True},
+    {'source':'Model'},{'termsCheckedAt':'2026-12-01T09:00:00+00:00'},
+    {'termsCheckedAt':'2026-12-02T09:01:00+00:00'},
+    {'metadata':{'currency':'EUR','status':2,'sgStatus':0}},
+    {'metadata':{'currency':'EUR','status':1,'sgStatus':8}},
+    {'metadata':{'currency':'CHF','status':2,'sgStatus':8}},
+    {'quoteFailureCode':'SG_SOURCE_UNAVAILABLE'}):
+   with self.subTest(change=change):
+    self.assertIsNone(a.terminal_evidence(self.product,{**self.quote,**change},self.now))
+ def test_close_only_matching_active_trade_and_never_infer_settlement(self):
+  import real_trade_journal as j
+  import json
+  snap={'active':True,'product':self.product,'monitorStartedAt':'2026-12-02T08:00:00+00:00'}
+  proof=a.terminal_evidence(self.product,self.quote,self.now)
+  c=Mock();c.execute.return_value.fetchone.return_value=(True,snap,self.now)
+  with patch.object(j,'sync_devices') as sync,patch.object(j,'event') as event:
+   self.assertTrue(j.close_issuer_terminal(c,'test-trade',snap,proof))
+   sync.assert_called_once_with(c)
+   event.assert_called_once()
+  saved=json.loads(c.execute.call_args_list[1].args[1][0])
+  self.assertFalse(saved['active']);self.assertEqual(saved['closureSource'],'issuer-terminal')
+  self.assertNotIn('actualExecution',saved);self.assertNotIn('settlement',saved)
+  for row in ((False,snap,self.now),(True,{**snap,'product':{**self.product,'isin':'OTHER'}},self.now),
+    (True,{**snap,'monitorStartedAt':'2026-12-02T10:00:00+00:00'},self.now)):
+   c=Mock();c.execute.return_value.fetchone.return_value=row
+   with patch.object(j,'sync_devices') as sync:
+    self.assertFalse(j.close_issuer_terminal(c,'test-trade',snap,proof))
+    sync.assert_not_called()
+   self.assertEqual(c.execute.call_count,1)
