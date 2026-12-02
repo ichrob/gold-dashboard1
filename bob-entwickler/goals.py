@@ -77,7 +77,7 @@ def handle(task, image, path, api):
         raise ValueError("Ungültiger Dateipfad.")
     if not isinstance(image, str):
         raise ValueError("Ungültiger Screenshot.")
-    key = hashlib.sha256(json.dumps([unicodedata.normalize("NFC", task), image, path]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([" ".join(unicodedata.normalize("NFC", task).split()), image, path]).encode()).hexdigest()
     # Serialize local starts, including simultaneous submissions from separate tabs.
     evidence = screenshot_text(image) if image else ""
     with LOCK:
@@ -115,8 +115,8 @@ def run_goal(key, task, evidence, path, api):
         if any("Abruf fehlgeschlagen." in note for note in notes):
             raise ValueError("Fachbericht noch nicht erreichbar. Wiederaufnahme vorgemerkt.")
     elif kind in ("Untersuchung", "Kontrolle"):
-        message = api.plan(prompt, path)["plan"]
-        status = "Analyseplan erstellt"
+        message = api.plan(prompt, path, investigate=True)["plan"]
+        status = "Quellenanalyse erstellt"
     else:
         if saved:
             result = {"status": "draft_ready", "proposal": {**json.loads(saved[0]), "draft_id": draft_id}}
