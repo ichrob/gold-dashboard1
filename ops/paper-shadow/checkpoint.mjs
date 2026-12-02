@@ -72,10 +72,12 @@ export default class extends WorkerEntrypoint {
     const revision = "4e31498ff8c01aebe7ec49e26bba6d8c6f6d0fad";
     // GitHub merge commit #2386, 2026-12-01T20:21:26Z.
     const revisionIntegratedAt = 1796156486000;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
     const config = JSON.parse(this.env.PAPER_CPU_COMPARE_EPOCH);
     const wall = Date.now();
     const validClock = t => Number.isSafeInteger(t) && t > 0;
     if (!config || config.epoch !== epoch || config.revision !== revision ||
+        typeof config.modelVersionId !== "string" || !uuid.test(config.modelVersionId) ||
         !validClock(config.issuedAt) || !validClock(config.expiresAt) ||
         config.issuedAt < revisionIntegratedAt || config.issuedAt > wall || wall >= config.expiresAt ||
         config.expiresAt - config.issuedAt > 900000 ||
@@ -112,6 +114,7 @@ export default class extends WorkerEntrypoint {
     const snapshotHash = await hash(snapshot);
     if (cp) {
       if (cp.epoch !== epoch || cp.revision !== revision ||
+          cp.modelVersionId !== config.modelVersionId ||
           cp.legacyDigest !== anchor.nextDigest || cp.legacyCheckedAt !== anchor.checkedAt ||
           !validClock(cp.seedCheckedAt) || !digest.test(cp.seedDigest || "") ||
           !validClock(cp.checkedAt) || ![1,2].includes(cp.matched) ||
@@ -137,7 +140,7 @@ export default class extends WorkerEntrypoint {
       family + "-" + slot + ".json";
     if (Date.now() >= config.expiresAt) throw new Error("epoch expired");
     const claim = await this.env.CHECKPOINTS.put(claimKey, JSON.stringify({
-      epoch, revision, family, slot, predecessorAt,
+      epoch, revision, modelVersionId:config.modelVersionId, family, slot, predecessorAt,
       predecessorDigest:input.expectedStateDigest, snapshotHash,
       comparisonOnly:true, realOrders:false
     }), {onlyIf:new Headers({"If-None-Match":"*"})});
@@ -147,9 +150,11 @@ export default class extends WorkerEntrypoint {
     if (Date.now() >= config.expiresAt) throw new Error("epoch expired");
     const envelope = cp ? {snapshot, saved:cp.stateJson} : {snapshot};
     const response = await this.env.MODEL.fetch("https://model.internal/transition", {
-      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(envelope)
+      method:"POST", headers:{"Content-Type":"application/json", "X-Bob-Model-Version":config.modelVersionId}, body:JSON.stringify(envelope)
     });
     if (!response.ok) throw new Error("epoch model rejected");
+    if (response.headers.get("X-Bob-Model-Version") !== config.modelVersionId)
+      throw new Error("epoch model version mismatch");
     const result = await response.json();
     if (result.realOrders !== false || result.nextStateDigest !== expectedNextDigest ||
         typeof result.stateJson !== "string" || result.stateJson.length > limit ||
@@ -161,7 +166,7 @@ export default class extends WorkerEntrypoint {
     // One durable CAS writer per family for this diagnostic key. Never publish
     // an authoritative ledger. Preserve the seed and gap metadata on all writes.
     if (Date.now() >= config.expiresAt) throw new Error("epoch expired");
-    const body = JSON.stringify({epoch, revision, comparisonOnly:true,
+    const body = JSON.stringify({epoch, revision, modelVersionId:config.modelVersionId, comparisonOnly:true,
       measurementGap:true, realOrders:false, legacyDigest:anchor.nextDigest,
       legacyCheckedAt:anchor.checkedAt, seedDigest:cp ? cp.seedDigest : input.expectedStateDigest,
       seedCheckedAt:cp ? cp.seedCheckedAt : predecessorAt, matched:cp ? cp.matched+1 : 1,
