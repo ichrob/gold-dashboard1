@@ -87,7 +87,10 @@ def check_active_terminal(db, tid, snapshot, quote_fetch):
     key=(tid,isin)
     now=time.monotonic()
     if now-_terminal_checks.get(key,float('-inf'))<120:return False
-    _terminal_checks.clear()
+    # Keep independent active identities throttled.  Remove only expired
+    # entries so alternating IDs cannot make each other bypass the interval.
+    for stale,checked in list(_terminal_checks.items()):
+        if now-checked>=120:_terminal_checks.pop(stale,None)
     _terminal_checks[key]=now
     evidence=terminal_evidence(product,quote_fetch(isin))
     if not evidence:return False
