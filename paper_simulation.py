@@ -1701,6 +1701,7 @@ def _worker(db):
     import paper_family_marker
     last_quality_generation=0
     while True:
+        simulation_paused = __import__('os').environ.get('BOB_SIMULATION_PAUSED') == '1'
         _bundle_ready.wait(timeout=30)
         with _guard:
             _bundle_ready.clear()
@@ -1714,7 +1715,8 @@ def _worker(db):
                         import research_restart
                         try:
                             with conn.transaction():
-                                research_restart.start(conn,time.time()*1000)
+                                if not simulation_paused:
+                                    research_restart.start(conn,time.time()*1000)
                         except Exception as restart_exc:
                             print("BOB_QUALITY_RESTART error="+type(restart_exc).__name__,flush=True)
                         feed=conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
@@ -1733,7 +1735,7 @@ def _worker(db):
                             sync(conn,known);feed=(known,)
                         evidence=feed[0]
                         import paper_portfolios
-                        active_cases=paper_portfolios.active_cases(conn)
+                        active_cases={} if simulation_paused else paper_portfolios.active_cases(conn)
                         now=time.time()*1000
                         settings=dict(timeframe='15m',trailAtr=1.5,learningPolicy=rule_learning.policy(conn))
                         import handset_planning
@@ -1747,13 +1749,14 @@ def _worker(db):
                         active_isins=[c['product']['isin'] for c in active_cases.values() if c.get('product',{}).get('isin')]
                         try:
                             with conn.transaction():active_isins+=ranking_lifecycle.active_isins(conn)
-                            with conn.transaction():active_isins+=paper_stop_study.active_isins(conn)
-                            with conn.transaction():active_isins+=__import__("paper_entry_exit_comparison").active_isins(conn)
-                            with conn.transaction():active_isins+=__import__("risk_paper").active_isins(conn)
-                            with conn.transaction():
-                                shadow_positions=conn.execute("SELECT payload FROM bob_shadow_study_control WHERE study=%s",("product-e2e",)).fetchone()
-                                if shadow_positions and (shadow_positions[0].get("position") or {}).get("isin"):
-                                    active_isins.append(shadow_positions[0]["position"]["isin"])
+                            if not simulation_paused:
+                                with conn.transaction():active_isins+=paper_stop_study.active_isins(conn)
+                                with conn.transaction():active_isins+=__import__("paper_entry_exit_comparison").active_isins(conn)
+                                with conn.transaction():active_isins+=__import__("risk_paper").active_isins(conn)
+                                with conn.transaction():
+                                    shadow_positions=conn.execute("SELECT payload FROM bob_shadow_study_control WHERE study=%s",("product-e2e",)).fetchone()
+                                    if shadow_positions and (shadow_positions[0].get("position") or {}).get("isin"):
+                                        active_isins.append(shadow_positions[0]["position"]["isin"])
                         except Exception as exc:print('BOB_RANKING_EXITS lookup_error='+type(exc).__name__,flush=True)
                         import product_repair_learning
                         try:
@@ -1777,7 +1780,8 @@ def _worker(db):
                             with conn.transaction():
                                 risk_now=time.time()*1000
                                 risk_quotes={isin:paper_quote(q,risk_now,isin) for isin,q in quotes.items()}
-                                __import__('risk_paper').tick(conn,bundle,evidence,risk_quotes,risk_now)
+                                if not simulation_paused:
+                                    __import__('risk_paper').tick(conn,bundle,evidence,risk_quotes,risk_now)
                         except Exception as exc:
                             print('BOB_RISK_PAPER error='+type(exc).__name__,flush=True)
                         bundle,market=analyze_latest_bundle(bundle,settings,latest_paper_bundle,
@@ -1822,9 +1826,16 @@ def _worker(db):
                             with conn.transaction():
                                 import product_precision
                                 product_precision.capture(conn,market,selection,precision_quotes,bundle.get('spots'),time.time()*1000)
-                                ranking_learning.capture(conn,market,selection,precision_quotes,bundle.get('spots'),time.time()*1000,simulation_quotes=quotes)
+                                if not simulation_paused:
+                                    ranking_learning.capture(conn,market,selection,precision_quotes,bundle.get('spots'),time.time()*1000,simulation_quotes=quotes)
                                 ranking_lifecycle.tick(conn,market,quotes,int(time.time()*1000))
                         except Exception as exc:print('BOB_PRECISION_CAPTURE error='+type(exc).__name__,flush=True)
+                        # Owner-requested temporary freeze: commit only the preceding product/audit work.
+                        # Do not advance, close, retire, or backfill any virtual ledger.
+                        if simulation_paused:
+                            conn.commit()
+                            print('BOB_PAPER paused=owner-storage-pause',flush=True)
+                            continue
                         # Independent extra research account receives its own direction
                         # and derived stop/target; same exact product validator and quotes.
                         early_market=paper_portfolios.early_paper_market(market,now)

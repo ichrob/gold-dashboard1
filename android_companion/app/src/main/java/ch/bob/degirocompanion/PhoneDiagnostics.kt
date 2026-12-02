@@ -317,6 +317,10 @@ internal object PhoneDiagnostics {
                     }
                 }
                 report.put("runDelivery",MorningReadRun.deliveryDiagnostic(c))
+                // Piggyback on existing paired snapshots; never schedule extra uploads.
+                runCatching { NativeResearchSchedule.diagnostic(c) }.getOrNull()?.let {
+                    report.put("nativeResearch", it)
+                }
                 WorkflowRepair.report(c)?.let { report.put("workflowRepair", it) }
                 WorkflowHealth.diagnostic(c)?.let { report.put("workflow", it) }
                 ProductDetailDelivery.diagnostic(c)?.let { report.put("detailTransfer",it) }

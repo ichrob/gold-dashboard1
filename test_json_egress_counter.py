@@ -14,6 +14,22 @@ class EgressCounterTests(unittest.TestCase):
         self.assertEqual(counter.record("/health", 0, 7200)["routes"],
                          {"/health": [1, 7]})
 
+    def test_report_and_market_routes_separate_from_unknown(self):
+        counter = EgressCounter()
+        counter.record("/diagnostics?private=secret", 1200, 10)
+        counter.record("/market-candles/read", 4000, 20)
+        counter.record("/market-spots/read", 2000, 30)
+        counter.record("/research-status", 100, 40)
+        counter.record("/unknown/private", 10, 50)
+        result = counter.record("/health", 1, 3600)
+        self.assertEqual(result["routes"], {
+            "/diagnostics": [1, 1200],
+            "/market-candles/read": [1, 4000],
+            "/market-spots/read": [1, 2000],
+            "/research-status": [1, 100],
+            "other": [1, 10],
+        })
+
     def test_bounded_cardinality(self):
         counter = EgressCounter()
         for i in range(1000):

@@ -301,7 +301,7 @@ async function operations(request, db, env, ctx) {
 }
 
 // Pack expired operational events in a separate KV namespace. Retry by content
-// hash and remove only the exact immutable rows whose archive was read back.
+// hash. The archive projection is not a complete independent restore proof.
 async function archiveOperations(db, archive, now) {
   const {results} = await db.prepare(
     'SELECT id,received,event FROM bob_operations_v1 WHERE received<? ORDER BY received,id LIMIT 128'
@@ -319,8 +319,11 @@ async function archiveOperations(db, archive, now) {
   }
   if (!stream || await new Response(stream.pipeThrough(new DecompressionStream('gzip'))).text() !== data)
     throw new Error('Operational archive readback incomplete');
-  await db.prepare('DELETE FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?))')
-    .bind(JSON.stringify(results.map(r=>r.id))).run();
+  // Fail closed: this projection omits dependent legacy codes and compact
+  // health samples. A matching KV readback does not authorize original
+  // retirement. Preserve the original and all references until native target
+  // parity, independent restore, cutover and conditional retirement gates
+  // are implemented and proven. Archive capture and request ACK stay intact.
 }
 
 async function ledger(request,db) {

@@ -136,6 +136,10 @@ class Boundary(unittest.TestCase):
             'FOCUSED_MULTIPLE_BLOCKERS': 1, 'FOCUSED_BLOCK_NO_CLICK': 1,
             'ACTION_TARGET_MISSING': 1, 'ACTION_ROOT_MISSING': 1, 'ACTION_APP_CHANGED': 1, 'ACTION_WINDOW_CHANGED': 1, 'FOCUSED_PARTIAL_CLICK_NEIGHBOR': 1, 'FOCUSED_PARTIAL_CLICK_LAUNCHER': 1, 'FOCUSED_PARTIAL_CLICK_OTHER_NAMED': 1, 'FOCUSED_PARTIAL_CLICK_UNNAMED': 1})
         self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
+        p['workflow'] = dict(valid, favoritesObservations={code: 1 for code in ('POST_CLICK_ROOT_MISSING', 'POST_CLICK_APP_CHANGED', 'POST_CLICK_WINDOW_CHANGED', 'POST_CLICK_WINDOW_SAME', 'POST_CLICK_TARGET_SELECTED', 'POST_CLICK_TARGET_UNSELECTED', 'POST_CLICK_DESTINATION_VISIBLE', 'POST_CLICK_DESTINATION_MISSING')})
+        self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
+        with self.assertRaises(ValueError):
+            a.validate_report(dict(p, workflow=dict(valid, favoritesObservations={'POST_CLICK_PRIVATE_TEXT': 1})))
         for counts in ({'VISUAL_PRIVATE_TEXT': 1}, {'VISUAL_READY': 65536},
                        {'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):
             with self.assertRaises(ValueError):

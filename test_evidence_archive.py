@@ -75,6 +75,32 @@ class ArchiveSafety(unittest.TestCase):
         for profile in POLICIES:
             self.assertTrue(set(names(profile).values()) <= tables)
 
+    def test_all_reviewed_independent_study_tables_are_archived(self):
+        required = {
+            'bob_model_paper_trial',
+            'bob_confirmed_scenario_shadow',
+            'bob_short_regime_state',
+            'bob_ko_distance_state',
+            'bob_independent_intraday_paper',
+            'bob_intraday_timing_state',
+            'bob_intraday_timing_cases',
+            'bob_intraday_ko_leverage',
+            'bob_entry_opportunity_state',
+            'bob_rapid_leverage_state',
+            'bob_rapid_leverage_cases',
+            'bob_early_warning_spot_cases',
+        }
+        self.assertTrue(required <= archive.selected_tables())
+
+    def test_study_restore_counts_distinguish_missing_from_empty_and_sum_segments(self):
+        items = [dict(name='bob_model_paper_trial', rows=2),
+                 dict(name='bob_model_paper_trial', rows=3),
+                 dict(name='bob_independent_intraday_paper', rows=0),
+                 dict(name='bob_oauth', rows=99)]
+        self.assertEqual(archive.restored_study_rows(items),
+                         {'bob_model_paper_trial': 5, 'bob_independent_intraday_paper': 0})
+        self.assertEqual(archive.restored_study_rows([]), {})
+
     def test_decision_product_pointers_have_restorable_backup_ledgers(self):
         # A backup of bob_decision_audit alone would preserve the pointer
         # but lose its content address. Restore must include the immutable
