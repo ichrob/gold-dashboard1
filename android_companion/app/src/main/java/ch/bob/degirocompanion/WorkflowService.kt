@@ -816,8 +816,13 @@ class WorkflowService : AccessibilityService() {
         val text = WorkflowAiPolicy.commands(steps)
         if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false
         if (title.isNotBlank()) recipeTitle = title
-        repairId = caseId
-        if (caseId != null && resolveFavoritesTab) {
+        // Every explicitly requested Favorites replay belongs to the one
+        // already-open local repair episode, not only retries launched from the
+        // history card. Without this inheritance the semantic click can be
+        // accepted twice while the bounded, independently verified visual
+        // fallback stays disabled as VISUAL_CONTEXT until timeout.
+        repairId = caseId ?: if (resolveFavoritesTab) WorkflowRepair.openId(this) else null
+        if (repairId != null && resolveFavoritesTab) {
             val now = SystemClock.elapsedRealtime()
             until = now + WorkflowNavigation.TEST_DURATION_MS
             autoObservation = WorkflowAutoObservation(app, now, steps.single(), WorkflowNavigation.TEST_DURATION_MS)
