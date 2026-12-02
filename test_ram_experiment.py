@@ -92,3 +92,38 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual(self.run_forecast([80] * 30)["status"], "at-or-above-80")
         self.assertEqual(self.run_forecast([0] * 30)["latestPct"], 0)
         self.assertEqual(self.run_forecast([0] * 29 + [None])["status"], "unknown")
+
+
+class BacktestTests(unittest.TestCase):
+    def test_near_limit_candidate_and_real_future_breach(self):
+        from ram_experiment import backtest
+        rows = [[i*60, 76 if i < 30 else 85, 100] for i in range(45)]
+        r = backtest(rows)
+        self.assertEqual(r["horizons"][15]["trend"]["fn"], 1)
+        self.assertEqual(r["horizons"][15]["trend_or_near_limit"]["tp"], 1)
+        self.assertEqual(r["horizons"][30]["trend"]["fn"], 0)
+        self.assertFalse(r["automaticProductionChange"])
+
+    def test_future_gap_and_changed_limit_excluded(self):
+        from ram_experiment import backtest
+        rows = [[i*60, 76, 100] for i in range(45)]
+        rows[32][2] = 200
+        r = backtest(rows)
+        self.assertEqual(sum(r["horizons"][15]["trend"].values()), 0)
+        self.assertGreater(r["incompleteFuture"][15], 0)
+        rows = [[i*60, 76, 100] for i in range(46) if i != 32]
+        self.assertEqual(sum(backtest(rows)["horizons"][15]["trend"].values()), 0)
+
+    def test_already_high_is_not_forecast_success(self):
+        from ram_experiment import backtest
+        r = backtest([[i*60, 85, 100] for i in range(45)])
+        self.assertEqual(r["alreadyHigh"], 16)
+        self.assertEqual(sum(r["horizons"][15]["trend"].values()), 0)
+
+    def test_invalid_and_flat_data(self):
+        from ram_experiment import backtest
+        rows = [[i*60, 55, 100] for i in range(45)]
+        self.assertEqual(backtest(rows)["horizons"][15]["trend"]["tn"], 1)
+        rows[2][0] = rows[1][0]
+        with self.assertRaises(ValueError):
+            backtest(rows)
