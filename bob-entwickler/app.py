@@ -273,6 +273,7 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
 <button id="submit">Auftrag erfassen</button><pre id="output" role="status"></pre><button id="copydiff" hidden>Änderungsvergleich kopieren</button></section>
 <section><h2>Fehlerzentrale / Bereitschaft</h2><button id="diagnose">Verbindungen prüfen</button><ul id="diagnostics"></ul><small>Prüft lokale Voraussetzungen, ohne Aufträge zu veröffentlichen oder Code auszuführen.</small></section>
+<section><h2>Bearbeitungsberichte</h2><button id="goalHistory">Letzte Berichte anzeigen</button><ul id="goalReports"></ul></section>
 <section><h2>Lokale Änderungsentwürfe</h2><button id="refreshdrafts">Entwürfe aktualisieren</button><ul id="draftlist"></ul><div id="publishreview"></div><small>Original und Vorschlag bleiben lokal gespeichert. Archivierte Entwürfe können wiederhergestellt werden. Kein Eingriff in den produktiven Code.</small></section>
 <section><h2>Auftragsübersicht</h2><button id="refresh">Aktualisieren</button><ul id="tasks"></ul><small>Zeigt bis zu 100 zuletzt aktualisierte Repository-Issues, gefiltert auf Bob Entwickler. Ein geschlossenes Issue ist kein Nachweis für eine APK.</small></section>
 <section><h2>Werkzeuge</h2><p><a href="https://github.com/ichrob/gold-dashboard1" target="_blank" rel="noopener">Quellcode</a> · <a href="https://github.com/ichrob/gold-dashboard1/pulls" target="_blank" rel="noopener">Änderungen</a> · <a href="https://github.com/ichrob/gold-dashboard1/actions" target="_blank" rel="noopener">Tests &amp; Builds</a> · <a href="https://github.com/ichrob/gold-dashboard1/releases" target="_blank" rel="noopener">Releases &amp; APK</a></p>
@@ -310,6 +311,13 @@ $('diagnose').onclick=()=>run($('diagnose'),async()=>{const list=$('diagnostics'
 $('refreshdrafts').onclick=()=>run($('refreshdrafts'),refreshDrafts);
 
 async function startDraft(task,path){$('choices').replaceChildren();$('copydiff').hidden=true;latestProposal=null;$('output').textContent='Dateien werden gesucht und ein lokaler Änderungsentwurf wird erstellt …';const r=await api('/api/start',{task,path});if(r.status==='draft_ready'){$('path').value=r.proposal.path;showProposal(r.proposal);$('output').textContent=r.selection+'\\n'+$('output').textContent;await refreshDrafts();return} $('output').textContent=r.message;for(const path of r.candidates){draftButton($('choices'),path,async()=>{ $('path').value=path;await startDraft(task,path) })}}
+$('goalHistory').onclick=()=>run($('goalHistory'),async()=>{
+ const rows=await api('/api/goal-reports');
+ const items=rows.map(r=>{const li=document.createElement('li'),details=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('pre');
+ title.textContent=r.status+' · '+r.goal;body.textContent=[r.kind,...r.specialists,r.message,...r.sources].join('\\n');
+ details.append(title,body);li.append(details);return li});
+ $('goalReports').replaceChildren(...items);
+});
 $('goal').onclick=()=>run($('goal'),async()=>{
  const file=$('goalImage').files[0];
  if(file && file.size>2100000)throw Error('Bitte einen kleineren Screenshot wählen.');
@@ -377,6 +385,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, drafts.archive(data.get("id"), data.get("archived")))
                 if path == "/api/plan":
                     return self.respond(200, plan(data.get("task"), data.get("path", "")))
+            elif path == "/api/goal-reports":
+                return self.respond(200, goals.recent_reports())
             elif path == "/api/diagnostics":
                 return self.respond(200, diagnostics())
             elif path == "/api/drafts":

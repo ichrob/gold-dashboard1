@@ -20,15 +20,26 @@ SPECIALISTS = (
 LOCK = threading.Lock()
 
 
-def classify(goal):
+def classify(goal, api=None):
     for kind, pattern in (
         ("Reparatur", r"reparier|beheb|korrigier|bring.+wieder|lös[et]?\b.+problem|geht nicht|funktioniert nicht"),
         ("Untersuchung", r"warum|wieso|weshalb|untersuch|ursache|finde.+heraus"),
-        ("Kontrolle", r"prüf|kontrollier|überwach|teste|wie (steht|läuft)|ist .+fertig"),
+        ("Kontrolle", r"prüf|kontrollier|überwach|teste|wie (steht|läuft)|ist .+fertig|schau.+ob"),
+        ("Entwicklung", r"entwickl|erstell|bau|ergänz|implementier|integrier|hinzufüg|optimiere"),
     ):
         if re.search(pattern, goal, re.I):
             return kind
-    return "Entwicklung"
+    if api and api.MODEL:
+        kinds = {"Reparatur", "Untersuchung", "Kontrolle", "Entwicklung"}
+        answer = api.request_json("http://127.0.0.1:11434/api/chat", {
+            "model": api.MODEL, "stream": False, "format": "json",
+            "messages": [{"role": "system", "content": "Ordne das Ziel einer Auftragsart zu. Antworte als JSON "
+                          "mit art: Reparatur, Untersuchung, Kontrolle oder Entwicklung."},
+                         {"role": "user", "content": goal}]})
+        kind = json.loads(answer["message"]["content"]).get("art")
+        if isinstance(kind, str) and kind in kinds:
+            return kind
+    return "Untersuchung"
 
 
 def screenshot_text(encoded):
@@ -84,7 +95,6 @@ def handle(task, image, path, api):
 
 
 def run_goal(key, task, evidence, path, api):
-    kind = classify(task)
     with drafts.connection() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS goal_reports
                    (id TEXT PRIMARY KEY, goal TEXT NOT NULL, kind TEXT NOT NULL, report TEXT NOT NULL,
@@ -101,6 +111,8 @@ def run_goal(key, task, evidence, path, api):
         db.execute("UPDATE pending_goals SET last_attempt=strftime('%s','now') WHERE id=?", (key,))
         draft_id = db.execute("SELECT draft_id FROM pending_goals WHERE id=?", (key,)).fetchone()[0]
         saved = db.execute("SELECT payload FROM drafts WHERE id=?", (draft_id,)).fetchone()
+    kind = classify(task, api)
+    with drafts.connection() as db:
         previous = db.execute("SELECT goal FROM goal_reports WHERE kind=? AND id<>? ORDER BY created DESC LIMIT 3",
                               (kind, key)).fetchall()
     names, notes = evidence_for(task + " " + evidence, api.github)
@@ -176,3 +188,11 @@ def start_recovery(api):
             except Exception:
                 delay = min(delay * 2, 1800)
     threading.Thread(target=monitor, name="goal-recovery", daemon=True).start()
+
+
+def recent_reports():
+    with drafts.connection() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_reports'").fetchone():
+            return []
+        rows = db.execute("SELECT goal,report FROM goal_reports ORDER BY created DESC,rowid DESC LIMIT 20")
+        return [{"goal": row["goal"], **json.loads(row["report"])} for row in rows]
