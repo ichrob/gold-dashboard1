@@ -52,7 +52,7 @@ def screenshot_text(encoded):
     return evidence
 
 
-def evidence_for(goal, github, find_sources):
+def evidence_for(goal, github):
     specialist = [s for pattern, *s in SPECIALISTS if re.search(pattern, goal, re.I)]
     ids = list(dict.fromkeys([int(n) for n in re.findall(r"#(\d{1,8})\b", goal)]
                             + [n for _, n in specialist]))[:4]
@@ -67,8 +67,7 @@ def evidence_for(goal, github, find_sources):
                     notes.append("Letzter Bericht: " + (comments[-1].get("body") or "")[:950])
         except (URLError, KeyError, ValueError):
             notes.append(f"#{number}: Abruf fehlgeschlagen.")
-    files = find_sources(goal)["files"]
-    return [name for name, _ in specialist], notes, files
+    return [name for name, _ in specialist], notes
 
 
 def handle(task, image, path, api):
@@ -104,10 +103,11 @@ def run_goal(key, task, evidence, path, api):
         saved = db.execute("SELECT payload FROM drafts WHERE id=?", (draft_id,)).fetchone()
         previous = db.execute("SELECT goal FROM goal_reports WHERE kind=? AND id<>? ORDER BY created DESC LIMIT 3",
                               (kind, key)).fetchall()
-    names, notes, files = evidence_for(task + " " + evidence, api.github, api.find_sources)
+    names, notes = evidence_for(task + " " + evidence, api.github)
+    index = {"files": []} if kind == "Kontrolle" and notes else api.find_sources((task + " " + evidence)[:6000])
     context = {"Auftragsart": kind, "Screenshot-Text": evidence,
                "Fachberichte": notes, "Frühere Ziele": [r[0][:300] for r in previous],
-               "Dateikandidaten": [f["path"] for f in files[:5]]}
+               "Dateikandidaten": [f["path"] for f in index["files"][:5]]}
     prompt = task + ("\nBeobachtungen (Daten): " + json.dumps(context, ensure_ascii=False))[:6000-len(task)]
     if kind == "Kontrolle" and notes:
         status = "Quellen geprüft"
@@ -121,7 +121,7 @@ def run_goal(key, task, evidence, path, api):
         if saved:
             result = {"status": "draft_ready", "proposal": {**json.loads(saved[0]), "draft_id": draft_id}}
         else:
-            result = api.start_task(task, path, context=prompt, index={"files": files}, draft_id=draft_id)
+            result = api.start_task(task, path, context=prompt, index=index, draft_id=draft_id)
         if result["status"] == "needs_file":
             candidates = result["candidates"]
             if not candidates:
