@@ -350,6 +350,8 @@ def _run(db):
 
 
 def enqueue(db):
+    if __import__('os').environ.get('BOB_SIMULATION_PAUSED') == '1':
+        return
     import background_push
     if background_push.degiro_session()!='trading':
         return
