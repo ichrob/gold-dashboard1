@@ -1,4 +1,5 @@
 """Read the same provider response as the external candle collector."""
+import hashlib
 import json
 import os
 import time
@@ -47,3 +48,19 @@ def fetch(source, frame, chart_range, minutes, retries, timeout):
             if attempt == retries:
                 raise RuntimeError('External candle observation unavailable') from exc
             time.sleep(0.6 * (attempt + 1))
+
+
+def confirm_revisions(key, rows):
+    """Confirm each changed closed candle against immutable external revisions."""
+    token = os.environ['CANDLE_OBSERVATION_TOKEN']
+    url = 'https://bob-source-state.robsimon.workers.dev/v1/candle-proof/' + key
+    opener = build_opener(NoRedirect())
+    for offset in range(0, len(rows), 128):
+        packet = rows[offset:offset + 128]
+        body = json.dumps(packet, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode()
+        req = Request(url, data=body, method='POST', headers={
+            'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        with opener.open(req, timeout=10) as response:
+            receipt = json.loads(response.read(2048))
+        if receipt != {'key': key, 'matched': len(packet), 'digest': hashlib.sha256(body).hexdigest()}:
+            raise ValueError('External revision receipt differs from requested candles')

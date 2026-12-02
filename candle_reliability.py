@@ -20,6 +20,7 @@ _ROWS = {}
 _CHECKS = {}
 _STATS = {}
 _SAVED = {}
+_CONFIRMED_ROWS = {}
 _EVIDENCE_SCAN = {}
 _STORAGE = {'state':'starting','lastSavedAt':None,'restoredSeries':0}
 _STARTED = time.time()
@@ -439,6 +440,8 @@ def restore(server):
             if not token:
                 raise ValueError('Direct candle restore requires an observation token')
             rows = verified_rows(key, exchange(key, token, 'GET'))
+            if os.environ.get('BOB_CANDLE_WRITER') in ('verify', 'external'):
+                _CONFIRMED_ROWS[key] = {bar['openTime']: bar for bar in rows}
         else:
             rows = validated(key, request('read', {'key':key}).get('rows', []))
         if not rows:continue
@@ -511,9 +514,18 @@ def cycle(server, now=None, paused=False):
         if _SAVED.get(key)==digest:continue
         request_started = time.perf_counter()
         try:
-            result = request('write',{'key':key,'rows':rows})
-            if result.get('ok') is not True:
-                raise ValueError('Checkpoint write not acknowledged')
+            mode = os.environ.get('BOB_CANDLE_WRITER', 'render')
+            if mode != 'external':
+                result = request('write', {'key':key, 'rows':rows})
+                if result.get('ok') is not True:
+                    raise ValueError('Checkpoint write not acknowledged')
+            if mode in ('verify', 'external'):
+                from external_candle_observation import confirm_revisions
+                previous = _CONFIRMED_ROWS.get(key, {})
+                changed = [bar for bar in rows if bar != previous.get(bar['openTime'])]
+                confirm_revisions(key, changed)
+                _CONFIRMED_ROWS[key] = {bar['openTime']: bar for bar in rows}
+                print(f'BOB_CANDLE_RECEIPT mode={mode} key={key} changes={len(changed)}', flush=True)
         except (OSError, ValueError, TypeError) as exc:
             # The key is an allowlisted original candle series and never a URL.
             # One error may not starve later series or reliability heartbeat.

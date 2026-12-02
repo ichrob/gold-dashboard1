@@ -40,6 +40,29 @@ export default {
         request.method === 'GET' && env.CANDLE_OBSERVATION_TOKEN &&
         request.headers.get('Authorization') === 'Bearer '+env.CANDLE_OBSERVATION_TOKEN)
       return candleCheckpoint(path.slice('/v1/candles/'.length),request,env.DB.withSession('first-primary'),env);
+    const proof = /^\/v1\/candle-proof\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
+    if (proof) {
+      if (!env.CANDLE_OBSERVATION_TOKEN || request.headers.get('Authorization') !== 'Bearer '+env.CANDLE_OBSERVATION_TOKEN) return reply(403);
+      if (request.method !== 'POST') return reply(405);
+      const size = Number(request.headers.get('Content-Length'));
+      if (!Number.isSafeInteger(size) || size < 2 || size > 65536) return reply(413);
+      const body = await request.text();
+      let rows;
+      try {
+        rows = JSON.parse(body);
+        if (!Array.isArray(rows) || !rows.length || rows.length > 128) return reply(400);
+        candleWindow(rows.map(row=>JSON.stringify(row)),proof[1],proof[2]);
+      } catch { return reply(400); }
+      const key = proof[1]+'/'+proof[2];
+      const db = env.DB.withSession('first-primary');
+      const result = await db.prepare(`SELECT count(*) AS matched FROM json_each(?) AS input
+        WHERE EXISTS (SELECT 1 FROM bob_candle_d1_revision_v1 AS r
+          WHERE r.source_key=? AND r.open_time=json_extract(input.value,'$.openTime')
+          AND NOT EXISTS (SELECT key,value FROM json_each(input.value)
+                          EXCEPT SELECT key,value FROM json_each(r.payload)))`).bind(body,key).first();
+      if (result.matched !== rows.length) return reply(409);
+      return Response.json({key,matched:result.matched,digest:await candleHash(body)},{headers});
+    }
     const shared = /^\/v1\/xaus-observation\/(5m|15m|30m)$/.exec(path);
     const provider = /^\/v1\/provider-observation\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
     if (shared || provider) {
