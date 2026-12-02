@@ -183,3 +183,13 @@ test('shared external intake commits every source timeframe before handing it to
     assert.ok([401,403].includes(denied.status),key);
   }
 });
+
+test('scanner statistics credential can read source health only',async()=>{
+  const env={SCANNER_STATISTICS_TOKEN:'health',DB:{withSession:()=>({
+    prepare:()=>({first:async()=>({revision:2,owner:1,payload:'{}'})})})}};
+  const get=path=>worker.fetch(new Request('https://test.invalid'+path,{
+    headers:{Authorization:'Bearer health'}}),env);
+  assert.deepEqual(await (await get('/v1/statistics')).json(),{revision:2,owner:1,payload:{}});
+  for(const path of ['/v1/candles/xaus/1h','/v1/operations','/v1/capacity'])
+    assert.equal((await get(path)).status,403,path);
+});
