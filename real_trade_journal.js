@@ -71,7 +71,7 @@
  function workflowState(trades,current,plan){
   const active=trades.find(t=>t.active&&t.id===current?.tradeId)||trades.find(t=>t.active);
   const pending=trades.find(t=>t.snapshot.recordOnly&&!t.snapshot.consumed);
-  const closed=trades.find(t=>!t.active&&!t.snapshot.recordOnly&&(t.snapshot.exitReceipt||t.snapshot.actualExecution||t.snapshot.settlement));
+  const closed=trades.find(t=>!t.active&&!t.snapshot.recordOnly&&(t.snapshot.exitReceipt||t.snapshot.actualExecution||t.snapshot.settlement||t.snapshot.terminalEvidence?.kind==='issuer-terminal'));
   const chosen=active||pending||closed;
   const same=chosen&&chosen.id===current?.tradeId;
   const validPlan=!!(same&&current?.active&&plan?.available);
@@ -140,20 +140,20 @@
   info.textContent='In DEGIRO die ISIN '+p.isin+' prüfen. Für einen vollständigen Ausstieg '+qty+
    ' bestätigte Stück verkaufen. Offene Stop-/Verkaufsorders, Handelsplatz, Geldkurs und Gebühren selbst prüfen. '+
    'Teilverkäufe können im derzeitigen Bob-Journal noch nicht als verbleibende Position automatisch abgeglichen werden. '+
-   'Nach tatsächlicher Ausführung den Verkaufsbeleg in Bob dokumentieren.';
+   'Nach tatsächlicher Ausführung gleicht Bob die vorhandenen Brokerbelege automatisch ab. Fehlende Nachweise bleiben offen.';
   sale.append(sellHead,info);section.append(stop,sale,link);
   return section;
  }
  function renderWorkflow(){
   const root=el('tradeWorkflow');if(!root)return;
   const current=window.BobTradeSync?.current(),plan=window.BobTradeSync?.plan?.();
-  const state=workflowState(latestTrades,current,plan),labels=['Kauf erkannt und gespeichert','Produkt- und Referenzdaten ergänzt','Stop-Loss und Ziel berechnet','Hintergrundüberwachung eingerichtet','Trade-Push mit Gerät verbunden','Verkauf erkannt · Überwachung beendet','Ergebnis und Verlauf dokumentiert'];
+  const state=workflowState(latestTrades,current,plan),labels=['Kauf erkannt und gespeichert','Produkt- und Referenzdaten ergänzt','Stop-Loss und Ziel berechnet','Hintergrundüberwachung eingerichtet','Trade-Push mit Gerät verbunden','Abschluss erkannt · Überwachung beendet','Ergebnis und Verlauf dokumentiert'];
   root.replaceChildren();const h=document.createElement('h3');h.textContent='Dein Trade · Schritt für Schritt';root.append(h);
   const list=document.createElement('ol');list.style.paddingLeft='26px';
   labels.forEach((label,i)=>{const li=document.createElement('li');li.style.cssText='padding:6px 0;'+(state.steps[i]?'color:#15803d;font-weight:600':'');li.textContent=(state.steps[i]?'✓ Erledigt · ':'○ Offen · ')+label;list.append(li);});root.append(list);
   const note=document.createElement('p');note.setAttribute('role','status');
-  note.textContent=workflowError||(!state.chosen?emailState:state.closed?'Verkauf dokumentiert. Kosten und Nettoergebnis nur, soweit belegt.':state.active?'Serverüberwachung eingerichtet. Ein grüner Push-Haken bestätigt die Geräteverbindung, nicht den Empfang jeder Nachricht.':'Kauf gespeichert. Der Server prüft Produkt- und Marktdaten und startet die Überwachung automatisch. Fehlende Nachweise bleiben sichtbar.');root.append(note);
-  if(state.closed){const snap=state.closed.snapshot,p=snap.product||{},sale=snap.exitReceipt;const result=document.createElement('p');if(Number.isFinite(snap.settlement?.netCHF))result.textContent='Netto laut abgeglichener Abrechnung: '+snap.settlement.netCHF.toFixed(2)+' CHF';else if(snap.actualExecution?.netCHF!==undefined)result.textContent='Ergebnis nach erfassten Kosten: '+Number(snap.actualExecution.netCHF).toFixed(2)+' CHF';else if(snap.actualExecution?.netEUR!==undefined)result.textContent='Ergebnis nach erfassten Kosten: '+Number(snap.actualExecution.netEUR).toFixed(2)+' EUR';else if((p.currency||'EUR')==='EUR'&&sale&&Number.isFinite(p.entry)&&Number.isFinite(sale.priceEur))result.textContent='Ergebnis vor Kosten: '+((sale.priceEur-p.entry)*sale.quantity).toFixed(2)+' EUR · Nettoergebnis wartet auf vollständige Gebühren/Abrechnung.';else result.textContent='Abrechnung unter Lernen → Echter Trade.';root.append(result);}
+  note.textContent=workflowError||(!state.chosen?emailState:state.closed?(state.closed.snapshot.terminalEvidence?.kind==='issuer-terminal'?'Produktende vom Emittenten bestätigt. Überwachung beendet; tatsächliche Abrechnung wird nachgeführt, sobald belegt.':'Verkauf dokumentiert. Kosten und Nettoergebnis nur, soweit belegt.'):state.active?'Serverüberwachung eingerichtet. Ein grüner Push-Haken bestätigt die Geräteverbindung, nicht den Empfang jeder Nachricht.':'Kauf gespeichert. Der Server prüft Produkt- und Marktdaten und startet die Überwachung automatisch. Fehlende Nachweise bleiben sichtbar.');root.append(note);
+  if(state.closed){const snap=state.closed.snapshot,p=snap.product||{},sale=snap.exitReceipt;const result=document.createElement('p');if(Number.isFinite(snap.settlement?.netCHF))result.textContent='Netto laut abgeglichener Abrechnung: '+snap.settlement.netCHF.toFixed(2)+' CHF';else if(snap.actualExecution?.netCHF!==undefined)result.textContent='Ergebnis nach erfassten Kosten: '+Number(snap.actualExecution.netCHF).toFixed(2)+' CHF';else if(snap.actualExecution?.netEUR!==undefined)result.textContent='Ergebnis nach erfassten Kosten: '+Number(snap.actualExecution.netEUR).toFixed(2)+' EUR';else if((p.currency||'EUR')==='EUR'&&sale&&Number.isFinite(p.entry)&&Number.isFinite(sale.priceEur))result.textContent='Ergebnis vor Kosten: '+((sale.priceEur-p.entry)*sale.quantity).toFixed(2)+' EUR · Nettoergebnis wartet auf vollständige Gebühren/Abrechnung.';else result.textContent='Abrechnung noch offen · kein bestätigter Nettoverlust oder -gewinn. Verlauf unter Lernen → Echter Trade.';root.append(result);}
   if(state.chosen){const identity=document.createElement('p');identity.textContent=state.chosen.snapshot.product?.isin||'';root.append(identity);}
   if(state.validPlan){
    for(const [key,label] of [['stop','Stop-Loss'],['target','Ziel']]){
@@ -203,8 +203,21 @@
   el('purchaseReload').onclick=loadPurchases;loadPurchases();
  }
  async function loadPurchases(){
-  const root=el('purchaseList');if(!root||loadingPurchases)return;loadingPurchases=true;
-  try{let r=await request('read',{});latestTrades=r.trades;latestReadAt=Date.now();try{await importMailPurchase();r=await request('read',{});latestTrades=r.trades;latestReadAt=Date.now();workflowError='';}catch(err){workflowError=err.message;}renderWorkflow();reconcileClosed(r.trades);await flush();if(queue.length||busy)return;root.replaceChildren();
+  const root=el('purchaseList'),current=window.BobTradeSync?.current?.();
+  if(loadingPurchases||(!root&&!(current?.active&&!current.test)))return;
+  loadingPurchases=true;
+  try{
+   let r=await request('read',{});
+   if(!Array.isArray(r.trades))throw Error('Tradejournal unvollständig');
+   latestTrades=r.trades;latestReadAt=Date.now();workflowError='';
+   // Apply authoritative closures before mail lookup, rendering, or stale queue writes.
+   reconcileClosed(r.trades);
+   if(!root){await flush();return;}
+   if(!r.trades.some(t=>t.active||t.snapshot.recordOnly&&!t.snapshot.consumed)){
+    try{await importMailPurchase();r=await request('read',{});latestTrades=r.trades;latestReadAt=Date.now();reconcileClosed(r.trades);}
+    catch(err){workflowError=err.message;}
+   }
+   renderWorkflow();await flush();if(queue.length||busy)return;root.replaceChildren();
    const active=r.trades.filter(t=>t.active&&!t.snapshot.recordOnly);
    if(active.length===1&&window.BobTradeSync?.restore(active[0].snapshot)){el('purchaseStatus').textContent='Überwachung vom Server übernommen · Stopp und Ziel werden automatisch aktualisiert.';return;}
    for(const t of r.trades.filter(t=>t.snapshot.recordOnly&&!t.snapshot.consumed)){
@@ -215,19 +228,19 @@
    if(!root.childNodes.length)root.textContent='Noch kein gespeicherter Kauf. E-Mail-Eingang unten prüfen oder Kauf manuell erfassen.';
    const pending=r.trades.filter(t=>t.snapshot.recordOnly&&!t.snapshot.consumed),field=k=>document.querySelector('[data-exit="'+k+'"]');
    if(pending.length===1&&!r.trades.some(t=>t.active)&&!window.BobTradeSync?.current()?.active&&['isin','entry','quantity','direction'].every(k=>field(k)&&((k==='direction'&&!field('isin').value.trim())||!field(k).value.trim()||String(field(k).value).trim()===String(k==='direction'?pending[0].snapshot.dir:pending[0].snapshot.product[k])||String(field(k).value).trim()===String(k==='direction'?window.BobTradeSync?.current()?.dir:window.BobTradeSync?.current()?.product?.[k]))))await preparePurchase(pending[0]);
-  }catch(e){workflowError='Serverkäufe nicht abrufbar: '+e.message;el('purchaseStatus').textContent=workflowError;}finally{loadingPurchases=false;renderWorkflow();}
+  }catch(e){workflowError='Serverkäufe nicht abrufbar: '+e.message;if(el('purchaseStatus'))el('purchaseStatus').textContent=workflowError;}finally{loadingPurchases=false;renderWorkflow();}
  }
  function reconcileClosed(trades){
   const closed=new Map(trades.filter(t=>!t.active&&!t.snapshot.recordOnly).map(t=>[t.id,t.snapshot]));
   const current=window.BobTradeSync?.current(),snapshot=closed.get(current?.tradeId);
-  if(snapshot&&window.BobTradeSync?.close({...snapshot,active:false})&&el('purchaseStatus'))el('purchaseStatus').textContent='Trade geschlossen · Trade-Push und Überwachung beendet. Verlauf unter Lernen → Echter Trade.';
+  if(snapshot&&window.BobTradeSync?.close({...snapshot,active:false})&&el('purchaseStatus'))el('purchaseStatus').textContent=snapshot.terminalEvidence?.kind==='issuer-terminal'?'Produktende bestätigt · Trade automatisch geschlossen. Abrechnung noch offen. Verlauf unter Lernen → Echter Trade.':'Trade automatisch geschlossen · Trade-Push und Überwachung beendet. Verlauf unter Lernen → Echter Trade.';
   // An old device may have queued plan updates. Keep their evidence in the
   // closed journal without trying to reopen the position and blocking sync.
   queue=queue.map(item=>item.trade?.active&&closed.has(item.trade.tradeId)?{
    ...item,trade:{...closed.get(item.trade.tradeId),active:false},
    event:{...item.event,staleClientTrade:item.trade}
   }:item);
-  localStorage.setItem(storage,JSON.stringify(queue));
+  try{localStorage.setItem(storage,JSON.stringify(queue));}catch(e){status('Lokale Sicherung nicht verfügbar; Serverabschluss bleibt gültig.');}
  }
  async function preparePurchase(t){
   if(preparing)return;
@@ -248,9 +261,12 @@
    el('purchaseStatus').textContent=queue.length?'Überwachung lokal vorbereitet; Serverspeicherung wird erneut versucht.':'Überwachung automatisch gestartet und gespeichert · Stopp und Ziel in '+(p.currency||'EUR')+' pro Stück (geschätzt).';
   }catch(err){workflowError='Datenabruf noch offen: '+err.message;el('purchaseStatus').textContent=workflowError;}finally{preparing=false;}
  }
- window.BobRealTrades={knownPurchases:()=>latestTrades,monitorStatus:()=>({fresh:Date.now()-latestReadAt<90000,at:latestReadAt,pending:latestTrades.filter(t=>t.snapshot.recordOnly&&!t.snapshot.consumed).length,active:latestTrades.find(t=>t.active&&t.id===window.BobTradeSync?.current()?.tradeId)}),capture,load,reconcileClosed,workflowState,renderWorkflow};
- document.addEventListener('DOMContentLoaded',()=>{el('realTradeLoad')?.addEventListener('click',load);flush();purchasePanel();});
+ window.BobRealTrades={knownPurchases:()=>latestTrades,monitorStatus:()=>({fresh:Date.now()-latestReadAt<90000,at:latestReadAt,pending:latestTrades.filter(t=>t.snapshot.recordOnly&&!t.snapshot.consumed).length,active:latestTrades.find(t=>t.active&&t.id===window.BobTradeSync?.current()?.tradeId)}),capture,load,reconcileClosed,workflowState,renderWorkflow,refreshClosure:loadPurchases};
+ document.addEventListener('DOMContentLoaded',()=>{el('realTradeLoad')?.addEventListener('click',load);purchasePanel();if(window.BobTradeSync?.current?.()?.active)loadPurchases();else flush();});
  document.addEventListener('click',e=>{if(e.target.closest?.('[data-view="learning"]'))load();purchasePanel();});
  if(typeof navigator!=='undefined'&&navigator.serviceWorker)navigator.serviceWorker.addEventListener('message',event=>{if(event.data?.type==='BOB_PUSH_CLICK'&&event.data.data?.kind==='trade'){location.hash='trade';loadPurchases();}});
- window.addEventListener('online',()=>{flush();loadPurchases();});setInterval(()=>{flush();if(!preparing)loadPurchases();},30000);
+ const refresh=()=>{if(!preparing)loadPurchases();if(!window.BobTradeSync?.current?.()?.active&&!loadingPurchases)flush();};
+ window.addEventListener('online',refresh);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+ setInterval(refresh,30000);
 })();
