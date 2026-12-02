@@ -13,9 +13,9 @@ const versions = {'confirmed-scenario':'confirmed-scenario-shadow-v1',
 const epoch = 'cpu-2386-v1';
 const revision = '4e31498ff8c01aebe7ec49e26bba6d8c6f6d0fad';
 const base = 1796198400000;
-let wall = base;
+let wall = base+45000;
 const ctx = {MockEntrypoint:class {constructor(env){this.env=env;}},
-  crypto:webcrypto, TextEncoder, Date:{now:()=>wall}};
+  crypto:webcrypto, TextEncoder, Headers, Date:{now:()=>wall}};
 vm.runInNewContext(source, ctx);
 
 function fixture() {
@@ -41,7 +41,9 @@ function fixture() {
       },
       async put(key,body,{onlyIf}) {
         const v=store.get(key);
-        if (onlyIf.etagDoesNotMatch==='*' ? !!v : v?.etag!==onlyIf.etagMatches) return null;
+        const createOnly = onlyIf instanceof Headers ? onlyIf.get('If-None-Match')==='*' : onlyIf.etagDoesNotMatch==='*';
+        if (key.includes('/claims/')) assert.equal(onlyIf.get('If-None-Match'), '*');
+        if (createOnly ? !!v : v?.etag!==onlyIf.etagMatches) return null;
         store.set(key,{body,etag:'write-'+(++sequence)});
         if (key.includes('/claims/')) claims++;
         else writes++;
@@ -121,6 +123,24 @@ function fixture() {
     await assert.rejects(f.worker().compare(...third),/invalid comparison epoch/);
     assert.equal(f.writes(),2);
   }
+  // An authenticated but future-dated observation must not burn a claim.
+  const clock=fixture();
+  const future=clock.packet('confirmed-scenario',base+30000,base+45001);
+  await assert.rejects(clock.worker().compare(...future),/invalid epoch observation/);
+  assert.equal(clock.claims(),0);
+  assert.equal(clock.calls(),0);
+  // A measurement window predating the original candidate integration is invalid.
+  const historical=fixture();
+  const earlier=JSON.parse(historical.env.PAPER_CPU_COMPARE_EPOCH);
+  const integrated=1796156486000;
+  earlier.issuedAt=integrated-2000; earlier.expiresAt=integrated+1000;
+  historical.env.PAPER_CPU_COMPARE_EPOCH=JSON.stringify(earlier);
+  wall=integrated;
+  try {
+    await assert.rejects(historical.worker().compare(...historical.packet('confirmed-scenario',integrated-1000,integrated)),/invalid comparison epoch/);
+    assert.equal(historical.claims(),0);
+    assert.equal(historical.calls(),0);
+  } finally {wall=base+45000;}
   const f=fixture();
   const family='confirmed-scenario';
   const first=f.packet(family,base-30000,base);
@@ -197,8 +217,8 @@ function fixture() {
     assert.equal(expiry.calls(),0);
     assert.equal(expiry.claims(),1);
     assert.equal(expiry.writes(),0);
-  } finally {wall=base;}
+  } finally {wall=base+45000;}
   await assert.rejects(expiry.worker().compare(...first),/already reserved/);
   assert.equal(expiry.calls(),0);
-  console.log('BOB_PAPER_CPU_EPOCH_TEST two_families=true legacy_preserved=true restart_replay=true gap_rejected=true budget=2 preinvoke_claim=true failure_retry_blocked=true cas=true integrity=true mock_provider=true');
+  console.log('BOB_PAPER_CPU_EPOCH_TEST two_families=true legacy_preserved=true restart_replay=true gap_rejected=true budget=2 preinvoke_claim=true future_clock_blocked=true revision_clock_blocked=true failure_retry_blocked=true cas=true integrity=true mock_provider=true');
 })().catch(e=>{console.error(e);process.exitCode=1;});
