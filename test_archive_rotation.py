@@ -44,7 +44,7 @@ class RotationTests(unittest.TestCase):
         self.assertFalse(rotation.covered(self.snapshot(20, ['a','a']), self.snapshot(21, ['a','b','c'])))
         self.assertFalse(rotation.covered(self.snapshot(22, [1]), self.snapshot(21, [1,2])))
 
-    def test_only_the_covered_object_is_removed_after_durable_proof(self):
+    def test_originals_retained_even_after_durable_proof(self):
         drive = MagicMock(folder_id='fixture-folder')
         objects = {}
         def seal(day, values):
@@ -97,13 +97,18 @@ class RotationTests(unittest.TestCase):
         with patch.object(rotation,'_identity',side_effect=identity), \
                 patch('archive_upload_recovery._metadata',side_effect=metadata), \
                 patch('archive_rotation_restore._metadata',side_effect=metadata):
-            self.assertEqual(rotation.retire(drive, old, {**new,'restoreVerified':False}, persist),'proof-incomplete')
+            self.assertEqual(rotation.retire(drive,old,new,persist),'deletion-disabled-by-policy')
+            drive.upload.assert_not_called()
+            drive.download.assert_not_called()
+            persist.assert_not_called()
+            self.assertEqual(rotation.retire(drive, old, {**new,'restoreVerified':False}, persist,
+                                             prepare_only=True),'proof-incomplete')
             api.delete.assert_not_called()
             with self.assertRaises(OSError):
-                rotation.retire(drive,old,new,MagicMock(side_effect=OSError))
+                rotation.retire(drive,old,new,MagicMock(side_effect=OSError),prepare_only=True)
             api.delete.assert_not_called()
             etag[0] = None
-            self.assertEqual(rotation.retire(drive,old,new,persist),'version-precondition-unavailable')
+            self.assertEqual(rotation.retire(drive,old,new,persist),'deletion-disabled-by-policy')
             drive.upload.assert_not_called()
             api.delete.assert_not_called()
             self.assertEqual(rotation.retire(drive,old,new,persist,prepare_only=True),
@@ -117,23 +122,27 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(prior['recipeDriveFileId'],'fixture-recipe')
             self.assertEqual(drive.upload.call_count,1)
             self.assertEqual(rotation.retire(drive,old,new,persist,prior),
-                             'version-precondition-unavailable')
+                             'deletion-disabled-by-policy')
             api.delete.assert_not_called()
             etag[0] = '"fixture-etag"'
             self.assertEqual(rotation.retire(drive,old,new,persist,prior,prepare_only=True),
                              'replacement-prepared-original-retained')
             api.delete.assert_not_called()
             self.assertEqual(drive.upload.call_count,1)
-            self.assertEqual(rotation.retire(drive,old,new,persist,prior),'covered-backup-removed')
+            self.assertEqual(rotation.retire(drive,old,new,persist,prior),'deletion-disabled-by-policy')
             self.assertEqual(drive.upload.call_count,1)
+            self.assertIn(old['driveFileId'],objects)
+            self.assertIn(new['driveFileId'],objects)
+            api.delete.assert_not_called()
+            # Simulate a separate historical missing-object scenario in this
+            # in-memory fixture only, to prove the recovery reader still works.
             del objects[old['driveFileId']]
             api.list.return_value.execute.return_value = {'files':[{'id':'fixture-recipe','name':names['fixture-recipe']}]}
             output = self.root/'recovered.zip'
             recover(drive,old['driveFileId'],old['archiveSha256'],output)
             self.assertEqual(archive.digest(output),old['archiveSha256'])
-        self.assertEqual(persist.call_count,4)
-        api.delete.assert_called_once_with(fileId=old['driveFileId'])
-        self.assertEqual(api.delete.return_value.headers['If-Match'],'"fixture-etag"')
+        self.assertEqual(persist.call_count,3)
+        api.delete.assert_not_called()
 
     def test_unique_old_value_reconstructed_with_compact_residual(self):
         from archive_rotation_recipe import verified_recipe,restore
