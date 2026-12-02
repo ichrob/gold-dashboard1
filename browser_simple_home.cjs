@@ -125,6 +125,19 @@ const {chromium}=require('playwright');
  });
  await page.locator('#test-prepare').click();
  assert(await page.locator('#bob-view-trade').isVisible());
+ // Alarm controls remain visible directly below the heading, no disclosure.
+ const alarms=page.locator('#bobTradePushControls');
+ assert(await alarms.isVisible());
+ assert.equal(await alarms.evaluate(el=>el.closest('details')),null);
+ assert.equal(await alarms.evaluate(el=>el.parentElement.id),'bob-view-trade');
+ assert.equal(await alarms.evaluate(el=>el.previousElementSibling.tagName),'H2');
+ for(const id of ['generalPushBtn','tradePushBtn']){
+  const control=page.locator('#'+id);
+  assert.equal(await control.count(),1);
+  assert(await control.isVisible());
+  assert.match(await control.innerText(),/🔔 Ein|🔕 Aus/);
+  assert.match(await control.getAttribute('aria-pressed'),/^(true|false)$/);
+ }
  assert(await page.locator('#dg2-form').isVisible());
  assert.equal(await page.locator('#dg2-form [name="isin"]').inputValue(),'DE000FG14AV8');
  await page.locator('#dg2-form [name="budget"]').fill('1000');
@@ -155,6 +168,8 @@ const {chromium}=require('playwright');
  await page.evaluate(()=>{window.BobTradeSync={current:()=>({active:true,product:{isin:'DE000FG14AV8'}}),overview:()=>({})};});
  await page.waitForFunction(()=>document.querySelector('#bobTradeModeTitle').textContent==='Dein aktiver Trade');
  assert.equal(await page.locator('#bobTradePreparation').evaluate(el=>el.open),false);
+ assert(await page.locator('#bobTradePushControls').isVisible(),'Alarm switches stay visible with an active trade');
+ assert.equal(await page.locator('#bobTradePushControls').evaluate(el=>el.previousElementSibling.tagName),'H2');
  assert(!(await page.locator('#bobPurchaseMatch').isVisible()));
  await page.screenshot({path:'/tmp/bob-simple-trade.png',fullPage:true});
  assert.deepEqual(errors,[]);
