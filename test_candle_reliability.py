@@ -638,6 +638,54 @@ class DatabaseTests(unittest.TestCase):
                              c.validated('biquote/1m',rows))
             conn.execute('DROP SCHEMA '+schema+' CASCADE')
 
+    def test_bounded_evidence_match_with_many_revisions_and_numeric_scale(self):
+        import psycopg
+        schema = 'candle_many_revisions_' + str(time.time_ns())
+        key = 'biquote/1m'
+        rows = candle_series(64, step=60000)
+        for row in rows:
+            row['source'] = c.SOURCES['biquote']
+        # An integer in the candidate and a scaled JSONB number in legacy
+        # evidence must compare equal without relying on fingerprint text.
+        rows[0]['high'] = 1000000000
+        clock = rows[0]['openTime']
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn, patch.object(c, '_EVIDENCE_SCAN', {}):
+            conn.execute('CREATE SCHEMA ' + schema)
+            conn.execute('SET search_path TO ' + schema)
+            c.init(conn)
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            conn.execute("""UPDATE bob_candle_evidence SET fingerprint='legacy-exact',
+                payload=jsonb_set(payload,'{high}','1000000000.000'::jsonb)
+                WHERE source_key=%s AND open_time=%s""", (key, clock))
+            conn.execute("""INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                SELECT e.source_key,e.open_time,'legacy-other-' || n,
+                    jsonb_set(e.payload,'{high}',to_jsonb(1000000000::bigint+n))
+                FROM bob_candle_evidence e CROSS JOIN generate_series(1,128) n
+                WHERE e.source_key=%s AND e.open_time=%s AND e.fingerprint='legacy-exact'""",
+                (key, clock))
+            def count():
+                return conn.execute('SELECT count(*) FROM bob_candle_evidence WHERE source_key=%s AND open_time=%s',
+                                    (key, clock)).fetchone()[0]
+            self.assertEqual(count(),129)
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            self.assertEqual(count(),129)
+            # Keep a matching payload in another source, but remove the exact
+            # match here. None of the 128 other revisions may mask the gap.
+            conn.execute("""INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                SELECT 'xaus/1m',open_time,fingerprint,payload FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time=%s AND fingerprint='legacy-exact'""", (key, clock))
+            conn.execute("""DELETE FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time=%s AND fingerprint='legacy-exact'""", (key, clock))
+            self.assertEqual(count(),128)
+            c._EVIDENCE_SCAN.clear()
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            self.assertEqual(count(),129)
+            self.assertEqual(conn.execute("""SELECT count(*) FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time=%s AND payload=%s::jsonb""",
+                (key, clock, json.dumps(c.validated(key, rows)[0]))).fetchone()[0],1)
+            self.assertEqual(c.handle(conn, 'read', {'key': key})['rows'], c.validated(key, rows))
+            conn.execute('DROP SCHEMA ' + schema + ' CASCADE')
+
     def test_restart_archive_and_monitor_fence(self):
         import psycopg
         schema='candles_'+str(time.time_ns())
