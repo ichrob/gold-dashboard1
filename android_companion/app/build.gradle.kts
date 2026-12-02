@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.chaquo.python") version "17.2.0"
 }
 
 // These values are supplied only to the trusted, manually triggered release
@@ -22,6 +23,7 @@ android {
         // It installs alongside previously built test apps on first adoption.
         applicationId = "ch.bob.degirocompanion.stable"
         minSdk = 26
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         targetSdk = 35
         versionCode = System.getenv("BOB_ANDROID_VERSION_CODE")?.toIntOrNull()
             ?.takeIf { it in 16..2100000000 } ?: 16
@@ -70,3 +72,28 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }
+
+val researchModules = listOf(
+    "gold_context_research.py", "gold_indicator_research.py", "gold_intraday_research.py",
+    "gold_opportunity_research.py", "gold_paired_structure_research.py", "gold_product_research.py",
+    "gold_research_center.py", "gold_research_forward.py", "gold_research_offline_core.py",
+    "gold_research_validation.py"
+)
+val researchSources = tasks.register<Sync>("prepareResearchSources") {
+    from(rootProject.projectDir.parentFile) { include(researchModules) }
+    into(layout.buildDirectory.dir("generated/research/python"))
+}
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        val pythonCache = System.getenv("RUNNER_TOOL_CACHE")?.let { file(it).resolve("Python") }
+        val cached = pythonCache?.listFiles()?.filter { it.name.startsWith("3.11.") }
+            ?.sortedByDescending { it.name.substringAfterLast('.').toIntOrNull() ?: 0 }
+            ?.map { it.resolve("x64/bin/python3.11") }?.firstOrNull { it.canExecute() }
+        buildPython(cached?.absolutePath ?: "python3.11")
+        pip { install("tzdata==2026.6") }
+    }
+    sourceSets.getByName("main") { srcDir(layout.buildDirectory.dir("generated/research/python").get().asFile) }
+}
+tasks.matching { it.name.contains("Python") }
+    .configureEach { dependsOn(researchSources) }

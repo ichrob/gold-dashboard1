@@ -70,6 +70,9 @@ export default {
         return new Response(null, {status:409, headers});
       }
     }
+    if (path === '/v1/candle-history/biquote/1m/page' && request.method === 'GET' &&
+        env.NATIVE_HISTORY_READ_TOKEN && request.headers.get('Authorization') === 'Bearer '+env.NATIVE_HISTORY_READ_TOKEN)
+      return historicalMinute(request,env,true);
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
