@@ -6,8 +6,21 @@ from urllib.request import Request, build_opener
 
 from bob_auth import NoRedirect
 import candle_reliability as candles
+from json_egress_counter import EgressCounter
 
 ENDPOINT = 'https://bob-source-state.robsimon.workers.dev/v1/statistics'
+_TRANSFER = EgressCounter(routes={'/put-acknowledged', '/put-skipped-replay'})
+
+
+def _record_transfer(category, size):
+    # Body bytes of acknowledged PUTs only; replay skips count as zero bytes.
+    # No credentials, payloads, new requests, or persistent writes.
+    try:
+        report = _TRANSFER.record(category, size)
+        if report is not None:
+            print('BOB_SOURCE_STATE_EGRESS ' + json.dumps(report, separators=(',', ':')), flush=True)
+    except Exception:
+        pass
 
 
 def exchange(method, token, packet=None):
@@ -20,6 +33,7 @@ def exchange(method, token, packet=None):
             if method == 'PUT':
                 if response.status != 204:
                     raise OSError('Source state write was not acknowledged')
+                _record_transfer('/put-acknowledged', len(data))
                 return
             raw = response.read(1048577)
             if len(raw) > 1048576:
@@ -57,6 +71,13 @@ def handle(action, payload, db):
         if action == 'write':
             _, accepted = candles.apply_statistics(saved, payload, data)
             current_owner = owner
+            # A validated replay with no new observation and the same owner
+            # is already acknowledged by the existing committed GET snapshot.
+            # Never skip initialization, ownership transitions or new clocks.
+            if revision > 0 and owner == previous_owner and accepted == 0:
+                _record_transfer('/put-skipped-replay', 0)
+                return {'ok': True, 'statistics': saved, 'acceptsObservationPair': True,
+                        'sourceLayout': 'cloudflare-d1', 'acceptedObservations': 0}
         try:
             exchange('PUT', token, {'payload': saved, 'revision': revision, 'owner': current_owner})
         except HTTPError as exc:
