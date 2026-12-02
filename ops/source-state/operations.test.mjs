@@ -7,7 +7,8 @@ import worker from './worker.mjs';
 test('original times, immutable retries, repair evidence, verified archive', async () => {
   const sql = new DatabaseSync(':memory:');
   sql.exec(readFileSync(new URL('./operations-schema.sql',import.meta.url),'utf8'));
-  const session = {prepare:query=>({bind:(...args)=>({
+  sql.exec(readFileSync(new URL('./operations-archive-cursor.sql',import.meta.url),'utf8'));
+  const session = {prepare:query=>({first:()=>sql.prepare(query).get(),bind:(...args)=>({
     all:()=>({results:sql.prepare(query).all(...args)}),run:()=>sql.prepare(query).run(...args)
   })}),batch:stmts=>stmts.map(s=>s.all())};
   const kv = new Map();
@@ -65,12 +66,52 @@ test('original times, immutable retries, repair evidence, verified archive', asy
   assert.deepEqual(oldOriginals(),originalsBefore);
   assert.deepEqual(evidence(),evidenceBefore);
   // An invalid archive readback also preserves all evidence and the ACK.
+  const beforeFailure=sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get();
+  sql.prepare('INSERT INTO bob_operations_v1 VALUES(?,?,?,?,?)').run('e'.repeat(32),'transport',at,2,'{}');
+  const beforeRetry=sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get();
   archive.get=()=>new Blob(['invalid gzip']).stream();
   assert.equal(await (await call({op:'put',event:trigger})).json(),true);
   await assert.rejects(pending.at(-1));
+  assert.deepEqual(sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get(),beforeRetry);
+  assert.equal(beforeRetry.received,beforeFailure.received);
   assert.deepEqual(oldOriginals(),originalsBefore);
   assert.deepEqual(evidence(),evidenceBefore);
   assert.deepEqual((await (await call({op:'report',repairs})).json()).totals,totalsBefore);
+  // Several pages share one receipt time. A concurrent historical import
+  // during readback invalidates the pending acknowledgement.
+  const cursor=()=>sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get();
+  const insert=sql.prepare('INSERT INTO bob_operations_v1 VALUES(?,?,?,?,?)');
+  for(let i=1;i<=260;i++) insert.run('1'+i.toString(16).padStart(31,'0'),'transport',at,3,'{}');
+  const readArchive=key=>kv.has(key)?new Blob([kv.get(key)]).stream():null;
+  let interrupted=false;
+  archive.get=key=>{
+    if(kv.has(key) && !interrupted) {
+      interrupted=true;
+      insert.run('1'.repeat(31)+'0','transport',at,0.5,'{}');
+    }
+    return readArchive(key);
+  };
+  async function advance() {
+    assert.equal(await (await call({op:'put',event:trigger})).json(),true);
+    await pending.at(-1);
+  }
+  await advance();
+  assert.equal(interrupted,true);
+  assert.equal(cursor().received,0.5);
+  assert.equal(cursor().event_id,'');
+  archive.get=readArchive;
+  for(let i=0;i<3;i++) await advance();
+  const completed=cursor();
+  assert.equal(completed.received,3);
+  const archivedIds=new Set();
+  for(const value of kv.values()) {
+    const stream=new Blob([value]).stream().pipeThrough(new DecompressionStream('gzip'));
+    for(const row of await new Response(stream).json()) archivedIds.add(row.id);
+  }
+  assert.deepEqual(archivedIds,new Set(sql.prepare('SELECT id FROM bob_operations_v1 WHERE received<=3').all().map(r=>r.id)));
+  archive.get=()=>assert.fail('fully archived page read again');
+  await advance();
+  assert.deepEqual(cursor(),completed);
   sql.close();
 });
 
@@ -107,7 +148,9 @@ test('repair summaries, episode ordering, signed-receipt lookup and paged delive
 });
 
 
-test('compact evidence matches legacy across retries, mode changes and strict clock boundaries', async () => {
+test('compact evidence matches legacy across retries, mode changes and strict clock boundaries', async (t) => {
+  let receiptMs = Date.now();
+  t.mock.method(Date, 'now', () => receiptMs);
   function harness() {
     const sql = new DatabaseSync(':memory:');
     sql.exec(readFileSync(new URL('./operations-schema.sql',import.meta.url),'utf8'));
@@ -135,6 +178,7 @@ test('compact evidence matches legacy across retries, mode changes and strict cl
       evidenceVersion:i%5?2:1}
   }));
   for (const [i,event] of events.entries()) {
+    receiptMs += 1000;
     mixed.env.HEALTH_CODE_STORAGE=i>=8 && i<40?'compact':'legacy';
     for (const h of [reference,mixed]) await h.call({op:'put',event});
   }
