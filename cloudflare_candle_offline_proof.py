@@ -17,11 +17,11 @@ import time
 
 import bob_offline_key_escrow as escrow
 import drive_archive_encryption as encryption
-from cloudflare_candle_backup_stage import stage, pages, source_receipt
+from cloudflare_candle_backup_stage import original_hour_coverage, pages, source_receipt, stage
 from cloudflare_candle_history_bundle import pack
 from cloudflare_candle_snapshot_receipt import verify_snapshot
 
-def proof(archive, receipt_path, scratch_root, *, now):
+def proof(archive, receipt_path, scratch_root, *, now, hour_request=None):
     """Use the existing authorized recovery root in this local process only."""
     digest = escrow.verified_receipt_digest(receipt_path)
     receipt = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
@@ -62,12 +62,15 @@ def proof(archive, receipt_path, scratch_root, *, now):
                     after = manifest["sourceReceipt"]["last"]
                     yield manifest, compressed
             verified = verify_snapshot(source, bundles(), now=now)
+            coverage = (original_hour_coverage(db, result, verified, now=now, **hour_request)
+                        if hour_request is not None else None)
         finally:
             db.close()
     return dict(status="verified-local-candle-roundtrip",
                 archiveSha256=digest, originalRows=expected,
                 verifiedRows=verified["count"], snapshotSha256=verified["sha256"],
-                **totals, productionDataChanged=False, remoteUpload=False)
+                **totals, productionDataChanged=False, remoteUpload=False,
+                **({"originalHourCoverage": coverage} if coverage is not None else {}))
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -76,6 +79,8 @@ def main(argv=None):
     parser.add_argument("--scratch-root", required=True)
     parser.add_argument("--escrow", required=True,
                         help="existing locally encrypted offline escrow file")
+    parser.add_argument("--hour-coverage-request",
+                        help="private JSON with source_key, clocks, manifest and optional deltas")
     args = parser.parse_args(argv)
     key_name = "BOB_ARCHIVE_RECOVERY_ROOT_TOKEN"
     try:
@@ -83,6 +88,17 @@ def main(argv=None):
             raise ValueError("local interactive terminal required")
         if key_name in os.environ:
             raise ValueError("use a fresh local process")
+        hour_request = None
+        if args.hour_coverage_request:
+            with open(args.hour_coverage_request, "rb") as request_file:
+                raw = request_file.read(16385)
+            if len(raw) > 16384:
+                raise ValueError("hour coverage request exceeds bound")
+            hour_request = json.loads(raw)
+            if (not isinstance(hour_request, dict)
+                    or not {"source_key", "clocks", "manifest"} <= hour_request.keys()
+                    or set(hour_request) - {"source_key", "clocks", "manifest", "deltas"}):
+                raise ValueError("invalid hour coverage request")
         password = getpass.getpass("Offline escrow passphrase (hidden): ")
         root = escrow.unlock_escrow(args.escrow, password)
         del password
@@ -91,7 +107,8 @@ def main(argv=None):
         os.environ[key_name] = root.decode("utf-8")
         del root
         try:
-            result = proof(args.archive, args.receipt, args.scratch_root, now=time.time())
+            result = proof(args.archive, args.receipt, args.scratch_root,
+                           now=time.time(), hour_request=hour_request)
         finally:
             os.environ.pop(key_name, None)
         print(json.dumps(result, sort_keys=True))

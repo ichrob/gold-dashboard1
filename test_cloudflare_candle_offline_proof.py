@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from pathlib import Path
 import os
 import tempfile
@@ -37,7 +38,12 @@ class OfflineCandleProofTests(unittest.TestCase):
                 encryption.seal(source, encrypted, digest)
                 with patch.object(p.shutil,"disk_usage",
                         return_value=type("Usage",(),{"free":4*1024**3})()):
-                    result = p.proof(encrypted, receipt, scratch, now=NOW)
+                    clock = int(datetime.fromisoformat("2026-11-29T21:00:00+00:00").timestamp() * 1000)
+                    result = p.proof(encrypted, receipt, scratch, now=NOW,
+                                     hour_request={"source_key":"biquote/1h", "clocks":[clock],
+                                                   "manifest":"b" * 64})
+                    self.assertEqual(result["originalHourCoverage"]["clocks"][str(clock)]["count"], 0)
+                    self.assertNotIn("legacyWriterDrainVerified", result["originalHourCoverage"])
                     self.assertEqual(result["verifiedRows"],len(rows))
                     self.assertFalse(result["remoteUpload"])
                     self.assertFalse(result["productionDataChanged"])
