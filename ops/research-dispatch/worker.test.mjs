@@ -34,3 +34,10 @@ test('duplicate dispatch, lease expiration, stale acknowledgement and completion
   assert.equal((await finish(second)).status,204);
   assert.equal((await call('/claim')).status,204);
 });
+
+test('native and Termux registrations cannot both claim a day', async () => {
+  const call = path => new Request('https://example.org'+path, {method:'POST',headers:{Authorization:'Bearer old'}});
+  assert.equal((await worker.fetch(call('/native/claim'),{DEVICE_TOKEN:'old'})).status,403);
+  assert.equal((await worker.fetch(call('/claim'),{DEVICE_TOKEN:'old',RESEARCH_EXECUTOR:'bob-handy'})).status,403);
+  assert.equal((await worker.fetch(call('/native/claim'),{DEVICE_TOKEN:'old',RESEARCH_EXECUTOR:'bob-handy'})).status,403);
+});

@@ -9,7 +9,7 @@ import android.content.Context
 import java.time.ZonedDateTime
 import java.time.ZoneId
 
-/** Local opt-in shadow scheduler; cannot claim, calculate or transmit research. */
+/** Existing shadow registrations require separate local consent for execution. */
 internal object NativeResearchSchedule {
     const val JOB_ID = 8298
     const val INTERVAL_MS = 900_000L
@@ -35,8 +35,19 @@ internal object NativeResearchSchedule {
         return accepted
     }
 
+    fun executeEnabled(c: Context) = enabled(c) && prefs(c).getBoolean("execute", false)
+
+    fun enableExecution(c: Context): Boolean {
+        if (!enable(c)) return false
+        return prefs(c).edit().putBoolean("execute", true).commit()
+    }
+
+    fun outcome(c: Context, message: String) {
+        prefs(c).edit().putString("lastResult", message).apply()
+    }
+
     fun stop(c: Context) {
-        prefs(c).edit().putBoolean("enabled", false).commit()
+        prefs(c).edit().putBoolean("enabled", false).putBoolean("execute", false).commit()
         scheduler(c).cancel(JOB_ID)
     }
 
@@ -47,7 +58,8 @@ internal object NativeResearchSchedule {
             scheduler(c).getPendingJob(JOB_ID) == null -> "Nicht eingeplant"
             else -> "Eingeplant"
         }
-        return "Forschung · nativer Test: $state · keine Berechnung. Letzter Start: " +
+        val mode = if (executeEnabled(c)) "Geräteberechnung" else "Planertest"
+        return "Forschung · $mode · $state · " + (p.getString("lastResult", null) ?: "keine Ergebnisquittung") + ". Letzter Start: " +
             (p.getString("lastStart", null) ?: "noch keiner") +
             " · letztes Werktagsfenster: " + (p.getString("lastWindow", null) ?: "noch keines")
     }
@@ -89,9 +101,33 @@ internal object NativeResearchSchedule {
 }
 
 class NativeResearchJob : JobService() {
+    private var current: java.util.concurrent.atomic.AtomicBoolean? = null
     override fun onStartJob(params: JobParameters): Boolean {
-        NativeResearchSchedule.record(this, params.jobId)
+        val now = ZonedDateTime.now(ZoneId.of("Europe/Zurich"))
+        if (!NativeResearchSchedule.record(this, params.jobId, now) ||
+            !NativeResearchSchedule.executeEnabled(this) || now.hour != 20 || now.dayOfWeek.value > 5) return false
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        current?.set(false)
+        current = active
+        Thread {
+            val result = try {
+                NativeResearchRun(applicationContext) {
+                    active.get() && NativeResearchSchedule.executeEnabled(this)
+                }.run()
+            } catch (e: Exception) { "Ausführung zurückgestellt · " + e.javaClass.simpleName }
+            android.os.Handler(mainLooper).post {
+                if (current === active && active.get()) {
+                    NativeResearchSchedule.outcome(this, result)
+                    current = null
+                    jobFinished(params, false)
+                }
+            }
+        }.start()
+        return true
+    }
+    override fun onStopJob(params: JobParameters): Boolean {
+        current?.set(false)
+        current = null
         return false
     }
-    override fun onStopJob(params: JobParameters): Boolean = false
 }

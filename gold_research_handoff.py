@@ -19,7 +19,8 @@ def authorized(headers, body):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
-    public = os.environ.get("BOB_RESEARCH_DEVICE_PUBLIC_KEY", "")
+    native = headers.get("X-Bob-Research-Executor") == "bob-handy"
+    public = os.environ.get("BOB_NATIVE_RESEARCH_PUBLIC_KEY" if native else "BOB_RESEARCH_DEVICE_PUBLIC_KEY", "")
     stamp = headers.get("X-Device-Time", "")
     if not public or not stamp.isascii() or not stamp.isdigit() or len(stamp) != 10 or abs(time.time()-int(stamp)) > 60:
         return False
@@ -47,9 +48,13 @@ def archive_page(conn, at, cursor):
     return rows
 
 
-def handle(db, payload, now):
+def handle(db, payload, now, *, native=False):
     from closed_market_policy import closed_seconds
     action = payload.get("action")
+    if native and action not in ("ping", "start", "store"):
+        raise ValueError("unknown native operation")
+    if os.environ.get("BOB_SIMULATION_PAUSED") == "1":
+        return {"status": "owner_storage_pause"}
     if action == "ping":
         return {"status": "paired"}
     cutoff = payload.get("cutoff")
