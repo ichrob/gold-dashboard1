@@ -134,6 +134,26 @@ class RotationTests(unittest.TestCase):
             self.assertIn(old['driveFileId'],objects)
             self.assertIn(new['driveFileId'],objects)
             api.delete.assert_not_called()
+            # A real replacement-only readback must not even query the old object.
+            # Keep the old object present throughout this proof.
+            drive.download.reset_mock()
+            with patch.object(rotation, '_identity', wraps=identity) as observed_identity:
+                independent = self.root/'replacement-only.zip'
+                recover(drive,old['driveFileId'],old['archiveSha256'],independent,
+                        replacement_only=True)
+                self.assertEqual(archive.digest(independent),old['archiveSha256'])
+                self.assertNotIn(old['driveFileId'],
+                    [call.args[1]['driveFileId'] for call in observed_identity.call_args_list])
+                self.assertNotIn(old['driveFileId'],
+                    [call.args[0] for call in drive.download.call_args_list])
+            self.assertIn(old['driveFileId'],objects)
+            with patch('archive_rotation_restore._recipe_for',
+                       side_effect=ValueError('No independent recipe')):
+                with self.assertRaises(ValueError):
+                    recover(drive,old['driveFileId'],old['archiveSha256'],
+                            self.root/'must-not-fallback.zip',replacement_only=True)
+            self.assertFalse((self.root/'must-not-fallback.zip').exists())
+            api.delete.assert_not_called()
             # Simulate a separate historical missing-object scenario in this
             # in-memory fixture only, to prove the recovery reader still works.
             del objects[old['driveFileId']]
