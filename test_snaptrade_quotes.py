@@ -101,3 +101,29 @@ class HoldingQuotesTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class TerminalObservationTests(unittest.TestCase):
+    def test_sg_terminal_without_chart_and_exact_identity(self):
+        p=dict(isin=SG_ISIN,currency='EUR',source='Société Générale · Direktimport')
+        raw=dict(Isin=SG_ISIN,Id=1,Currency='EUR',ExchangeCode='CBDE',Status=8)
+        calls=[]
+        def get(url):
+            calls.append(url)
+            return raw
+        proof=q.terminal_observation(p,get,NOW)
+        self.assertEqual(proof['issuerRawStatus'],8)
+        self.assertFalse(proof['settlementConfirmed'])
+        self.assertEqual(len(calls),1)
+        self.assertIn('/Products/',calls[0])
+        for change in ({'Status':0},{'Status':65},{'Isin':'WRONG'},{'Currency':'CHF'}):
+            self.assertIsNone(q.terminal_observation(p,lambda url:dict(raw,**change),NOW))
+    def test_bnp_explicit_terminal_not_generic_cancellation(self):
+        p=dict(isin=ISIN,currency='EUR',source='BNP Paribas · Direktimport')
+        data=snapshot()
+        data['result']['config']['isKnockedOut']=True
+        proof=q.terminal_observation(p,lambda *args:data,NOW)
+        self.assertTrue(proof['issuerKnockedOut'])
+        self.assertFalse(proof['settlementConfirmed'])
+        data=snapshot();data['result']['config']['isCanceled']=True
+        self.assertIsNone(q.terminal_observation(p,lambda *args:data,NOW))
