@@ -126,6 +126,23 @@ export default class extends WorkerEntrypoint {
     // On the first comparison Python validates the complete authenticated
     // Render predecessor's canonical digest; subsequently it validates saved.
     // A later checkpoint can never seed another epoch at this fixed key.
+    // Reserve the expensive invocation BEFORE calling Python. Result CAS
+    // alone protects the ledger but cannot bound concurrent or failed CPU
+    // attempts across sender processes/restarts. Four fixed receipt keys
+    // maximum for this epoch; never release a claim after ambiguous failure.
+    const slot = cp ? cp.matched + 1 : 1;
+    const claimKey = "simulation-shadow/comparison/" + epoch + "/claims/" +
+      family + "-" + slot + ".json";
+    if (Date.now() >= config.expiresAt) throw new Error("epoch expired");
+    const claim = await this.env.CHECKPOINTS.put(claimKey, JSON.stringify({
+      epoch, revision, family, slot, predecessorAt,
+      predecessorDigest:input.expectedStateDigest, snapshotHash,
+      comparisonOnly:true, realOrders:false
+    }), {onlyIf:{etagDoesNotMatch:"*"}});
+    if (!claim) throw new Error("epoch invocation already reserved");
+    // Expiry or interruption after reservation burns this slot. Never retry
+    // an uncertain invocation; keep earlier matched evidence intact.
+    if (Date.now() >= config.expiresAt) throw new Error("epoch expired");
     const envelope = cp ? {snapshot, saved:cp.stateJson} : {snapshot};
     const response = await this.env.MODEL.fetch("https://model.internal/transition", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(envelope)
