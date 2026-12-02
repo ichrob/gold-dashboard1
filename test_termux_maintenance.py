@@ -202,4 +202,26 @@ class Runner(unittest.TestCase):
     def test_background_pipe_does_not_block_return_forever(self):
         self.assertEqual(runner.execute('sleep 5 & wait',timeout=.05)['status'],'timeout')
 
+
+    def test_runtime_metadata_is_preserved_without_widening_secret_inheritance(self):
+        with patch.dict(os.environ, {
+            'PREFIX': '/data/data/com.termux/files/usr',
+            'TERMUX_APP__AM_SOCKET_SERVER_ENABLED': 'true',
+            'TERMUX_APP__PACKAGE_NAME': 'com.termux',
+            'TERMUX__PREFIX': '/data/data/com.termux/files/usr',
+            'LD_PRELOAD': '/data/data/com.termux/files/usr/lib/libtermux-exec.so',
+            'TERMUX_APP__FAKE_TOKEN': 'private',
+        }), patch.object(runner.subprocess, 'Popen', side_effect=OSError) as spawn:
+            runner.execute('printf ok')
+            env = spawn.call_args.kwargs['env']
+            self.assertEqual(env['TERMUX_APP__AM_SOCKET_SERVER_ENABLED'], 'true')
+            self.assertEqual(env['TERMUX_APP__PACKAGE_NAME'], 'com.termux')
+            self.assertEqual(env['LD_PRELOAD'], '/data/data/com.termux/files/usr/lib/libtermux-exec.so')
+            self.assertNotIn('TERMUX_APP__FAKE_TOKEN', env)
+            self.assertNotIn('BOB_TEST_PRIVATE_SECRET', env)
+        with patch.dict(os.environ, {'LD_PRELOAD': '/tmp/untrusted.so'}), \
+                patch.object(runner.subprocess, 'Popen', side_effect=OSError) as spawn:
+            runner.execute('printf ok')
+            self.assertNotIn('LD_PRELOAD', spawn.call_args.kwargs['env'])
+
 if __name__=='__main__':unittest.main()
