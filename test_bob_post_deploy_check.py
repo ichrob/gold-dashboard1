@@ -48,6 +48,21 @@ class DeployClassificationTests(unittest.TestCase):
         self.assertEqual(classify(SHA, run(elapsed=-3600), a, b, NOW)["state"], "failed")
         self.assertEqual(classify("short", run(), a, b, NOW)["state"], "failed")
 
+    def test_missing_ci_is_pending_only_while_main_commit_is_in_grace(self):
+        a, b = self.healthy()
+        fresh = (NOW - timedelta(seconds=6)).isoformat()
+        old = (NOW - timedelta(seconds=3600)).isoformat()
+        future = (NOW + timedelta(seconds=3600)).isoformat()
+        self.assertEqual(
+            classify(SHA, [], a, b, NOW, main_created_at=fresh),
+            {"state": "pending", "reason": "no-ci-evidence"})
+        self.assertEqual(
+            classify(SHA, [], a, b, NOW, main_created_at=old),
+            {"state": "failed", "reason": "no-ci-evidence"})
+        self.assertEqual(
+            classify(SHA, [], a, b, NOW, main_created_at=future),
+            {"state": "failed", "reason": "ci-time-in-future"})
+
     def test_running_ci_is_pending_only_within_bounded_period(self):
         a, b = self.healthy()
         self.assertEqual(classify(SHA, run(status="in_progress", conclusion=None), a, b, NOW)["state"], "pending")
@@ -57,6 +72,7 @@ class DeployClassificationTests(unittest.TestCase):
         calls = []
         responses = [
             {"object": {"sha": SHA}},
+            [{"sha": SHA, "commit": {"committer": {"date": NOW.isoformat()}}}],
             {"workflow_runs": run()},
         ]
 
@@ -65,9 +81,10 @@ class DeployClassificationTests(unittest.TestCase):
             return responses.pop(0)
 
         with patch("tools.bob_post_deploy_check.github_json", side_effect=fake_github_json):
-            self.assertEqual(read_ci_evidence(), (SHA, run()))
+            self.assertEqual(read_ci_evidence(), (SHA, NOW.isoformat(), run()))
         self.assertEqual(calls, [
             "/git/ref/heads/main",
+            "/commits?sha=" + SHA + "&per_page=1",
             "/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5",
         ])
 
@@ -81,7 +98,7 @@ class DeployClassificationTests(unittest.TestCase):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory)/"output"
                 summary = Path(directory)/"summary"
-                with patch.object(check, "read_ci_evidence", return_value=(SHA, run())), \
+                with patch.object(check, "read_ci_evidence", return_value=(SHA, NOW.isoformat(), run())), \
                      patch.object(check, "read_health", return_value={}), \
                      patch.object(check, "classify", return_value={"state":state,"reason":"fixture"}), \
                      patch.dict(os.environ, {"GITHUB_OUTPUT":str(output), "GITHUB_STEP_SUMMARY":str(summary)}), \
