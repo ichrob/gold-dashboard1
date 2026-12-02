@@ -21,6 +21,27 @@ def technical_report(**changes):
         clickAttempts=None, clicksAccepted=None, clicksRejected=None, confirmed=0, total=1), **changes)
 
 class Boundary(unittest.TestCase):
+    def test_native_research_receipt_is_only_bounded_scheduler_evidence(self):
+        now = datetime(2026, 12, 2, 20, 0, tzinfo=timezone.utc)
+        p = report(now)
+        window = int(datetime(2026, 12, 2, 19, 15, tzinfo=timezone.utc).timestamp()*1000)
+        start = int(datetime(2026, 12, 2, 19, 45, tzinfo=timezone.utc).timestamp()*1000)
+        valid = dict(enabled=True, scheduled=True, lastStartMs=start, lastWindowMs=window)
+        self.assertEqual(a.validate_report(dict(p, nativeResearch=valid), now)['nativeResearch'], valid)
+        a.validate_report(p, now)  # Installed older apps remain compatible.
+        for bad in (dict(valid, enabled=False), dict(valid, scheduled=1),
+                    dict(valid, lastStartMs=None), dict(valid, lastWindowMs=start+1),
+                    dict(valid, lastStartMs=True), dict(valid, lastStartMs=10**30),
+                    dict(valid, lastWindowMs=window-3600000),
+                    dict(valid, lastWindowMs=window-4*86400000),
+                    dict(valid, computed=True), dict(valid, token='private')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                a.validate_report(dict(p, nativeResearch=bad), now)
+        stopped = dict(valid, enabled=False, scheduled=False)
+        self.assertEqual(a.validate_report(dict(p, nativeResearch=stopped), now)['nativeResearch'], stopped)
+        empty = dict(enabled=True, scheduled=True, lastStartMs=None, lastWindowMs=None)
+        self.assertEqual(a.validate_report(dict(p, nativeResearch=empty), now)['nativeResearch'], empty)
+
     def test_technical_report_validation_is_strict(self):
         valid=technical_report()
         self.assertEqual(a.validate_workflow_report(valid),valid)

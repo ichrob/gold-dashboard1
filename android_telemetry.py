@@ -258,10 +258,34 @@ def validate_degiro_ram(value, now):
         raise ValueError('Inconsistent sampled RAM')
     return dict(value)
 
+def validate_native_research(value, observed):
+    """Only bounded timestamps and scheduler state; no report or execution claim."""
+    from zoneinfo import ZoneInfo
+    fields = {'enabled', 'scheduled', 'lastStartMs', 'lastWindowMs'}
+    if not isinstance(value, dict) or set(value) != fields:
+        raise ValueError('Invalid native research receipt fields')
+    if any(type(value[k]) is not bool for k in ('enabled', 'scheduled')):
+        raise ValueError('Invalid native research scheduler flags')
+    if value['scheduled'] and not value['enabled']:
+        raise ValueError('Inconsistent native research scheduler flags')
+    start, window = value['lastStartMs'], value['lastWindowMs']
+    for at in (start, window):
+        if at is not None and (type(at) is not int or
+                not 1577836800000 <= at <= int(observed.timestamp()*1000)+60000):
+            raise ValueError('Invalid native research receipt time')
+    if window is not None:
+        if start is None or window > start:
+            raise ValueError('Inconsistent native research receipt time')
+        local = datetime.fromtimestamp(window/1000, ZoneInfo('Europe/Zurich'))
+        if local.weekday() >= 5 or local.hour != 20:
+            raise ValueError('Invalid native research window')
+    return dict(value)
+
+
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest'}
+    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest','nativeResearch'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -337,6 +361,8 @@ def validate_report(value, now=None):
         validate_detail_transfer(value['detailTransfer'],now)
     if 'degiroRam' in value:
         validate_degiro_ram(value['degiroRam'],now)
+    if 'nativeResearch' in value:
+        validate_native_research(value['nativeResearch'],at)
     return dict(value)
 
 WORKFLOW_REPORT_FIELDS = {'schemaVersion','reportId','appVersionCode','finishedAtMs','outcome','failureCode',
