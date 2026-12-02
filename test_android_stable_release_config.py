@@ -77,6 +77,21 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertIn("rm -f", workflow)
         self.assertNotIn("pull_request:", workflow)
 
+    def test_manual_ci_id_uses_same_strict_verification_as_automatic_release(self):
+        workflow = RELEASE.read_text(encoding="utf-8")
+        self.assertIn("ci_run_id:", workflow)
+        self.assertIn("BOB_MANUAL_CI_RUN_ID: ${{ inputs.ci_run_id }}", workflow)
+        gate = workflow.split("Require green Bob main CI for this exact commit", 1)[1].split(
+            "Exact main commit passed Bob CI.", 1)[0]
+        self.assertIn('[[ "$BOB_MANUAL_CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]', gate)
+        self.assertIn('run_id="$BOB_MANUAL_CI_RUN_ID"', gate)
+        self.assertEqual(gate.count('actions/runs/$run_id'), 1)
+        self.assertIn('.head_sha == $sha and .head_branch == "main" and .event == "push"', gate)
+        self.assertIn('.head_repository.full_name == $repo and .repository.full_name == $repo', gate)
+        self.assertIn('.path == ".github/workflows/ci.yml"', gate)
+        self.assertIn('.status == "completed" and .conclusion == "success"', gate)
+        self.assertNotIn("continue-on-error", gate)
+
     def test_network_trust_is_limited_to_exact_bob_host(self):
         import xml.etree.ElementTree as ET
         root=ET.parse(ROOT / "android_companion/app/src/main/res/xml/diagnostic_network.xml").getroot()
