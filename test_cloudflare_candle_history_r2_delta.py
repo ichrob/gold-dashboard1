@@ -45,7 +45,8 @@ class CandleArchiveDeltaTests(unittest.TestCase):
         first, new = sample()
         key = "biquote/1h"
         step = 3600000
-        start = first["open_time"] // step * step
+        # An hour must already be closed at the fixed fixture time.
+        start = int(NOW * 1000) // step * step - step
         for row in (first, new):
             row["source_key"] = key
             row["open_time"] = start
