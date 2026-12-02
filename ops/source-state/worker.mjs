@@ -120,8 +120,10 @@ export default {
     if (path === '/v1/candle-history/biquote/1m/page' && request.method === 'GET' &&
         env.NATIVE_HISTORY_READ_TOKEN && request.headers.get('Authorization') === 'Bearer '+env.NATIVE_HISTORY_READ_TOKEN)
       return historicalSeries(request,env,'biquote/1m','1m',true);
-    if (!env.WRITE_TOKEN ||
-        request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
+    const statisticsAccess = path === '/v1/statistics' && env.SCANNER_STATISTICS_TOKEN &&
+      request.headers.get('Authorization') === 'Bearer ' + env.SCANNER_STATISTICS_TOKEN;
+    if (!statisticsAccess && (!env.WRITE_TOKEN ||
+        request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN))
       return new Response(null, {status: 403, headers});
     if (path === '/v1/candle-originals/xaus/1h') return receiveXausOriginals(request,env.CANDLE_ARCHIVE);
     const history = /^\/v1\/candle-history\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)(\/page)?$/.exec(path);

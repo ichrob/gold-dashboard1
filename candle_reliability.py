@@ -404,6 +404,9 @@ def handle(conn,action,payload):
 
 
 def request(action,payload):
+    if payload.get('key') == 'statistics' and os.environ.get('SCANNER_STATISTICS_TOKEN'):
+        import cloudflare_source_state
+        return cloudflare_source_state.handle(action, payload, None, token=os.environ['SCANNER_STATISTICS_TOKEN'])
     base=os.environ.get('PUSH_SERVICE_URL','').rstrip('/')
     token=os.environ.get('PUSH_SERVICE_TOKEN','')
     if not base or not token:raise OSError('Checkpoint storage unavailable')

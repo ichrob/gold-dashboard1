@@ -59,7 +59,8 @@ def confirm_revisions(key, rows):
         packet = rows[offset:offset + 128]
         body = json.dumps(packet, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode()
         req = Request(url, data=body, method='POST', headers={
-            'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+            'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+            'User-Agent': 'Bob-Provider-Observation/1'})
         with opener.open(req, timeout=10) as response:
             receipt = json.loads(response.read(2048))
         if receipt != {'key': key, 'matched': len(packet), 'digest': hashlib.sha256(body).hexdigest()}:
