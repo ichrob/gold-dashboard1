@@ -150,3 +150,72 @@ test('history pages keep archive and native original observation clocks across t
     assert.deepEqual(older.d1Revisions.map(r=>r.digest),['a']);
   } finally { db.close(); }
 });
+
+test('all twelve history routes honor their source, frame, original revision and page cursor', async () => {
+  const {gzipSync}=await import('node:zlib');
+  const hash=data=>createHash('sha256').update(data).digest('hex');
+  const root='gold-candle-history/v1/';
+  const clocks={'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+  for (const source of ['biquote','xaus']) for (const [frame,minutes] of Object.entries(clocks)) {
+    const key=source+'/'+frame, step=minutes*60000, clock=2*step;
+    const cutoff=new Date(130*step+1000).toISOString().replace(/\.\d{3}Z$/,'.000001Z');
+    const rows=[{source_key:key,open_time:clock,recorded_at:new Date(3*step).toISOString().replace('.000Z','.000001Z'),
+      fingerprint:'a'.repeat(64),payload:{close:1}}];
+    const data=JSON.stringify(rows), gzip=gzipSync(data), digest=hash(gzip);
+    const cursor=[key,clock,rows[0].fingerprint];
+    const page={key:root+digest+'.json.gz',compressedSha256:digest,
+      compressedBytes:gzip.length,uncompressedBytes:data.length,
+      sourceReceipt:{first:cursor,last:cursor,sha256:hash(data)}};
+    const manifest=JSON.stringify({version:1,key,pages:[page]}), id=hash(manifest);
+    let queries=0;
+    const env={WRITE_TOKEN:'test',CANDLE_ARCHIVE:{get(path) {
+      if(path===root+'snapshots/'+id+'.json')return {text:async()=>manifest};
+      if(path===page.key)return {body:new Response(gzip).body,size:gzip.length};
+      return null;
+    }}, DB:{withSession:()=>({prepare:sql=>({bind:(actual,first,last)=>({all:()=>{
+      queries++;
+      assert.equal(actual,key);
+      assert.equal(first%step,0);assert.equal(last%step,0);
+      assert.ok(last-first<=127*step);
+      assert.match(sql,/LIMIT 513/);
+      return {results:[]};
+    }})})})}};
+    const base='https://worker.test/v1/candle-history/';
+    const get=(route,params,token='test')=>worker.fetch(new Request(base+route+'?'+new URLSearchParams(params),
+      {headers:{Authorization:'Bearer '+token}}),env);
+    const params={manifest:id,asOf:cutoff,openTime:String(clock)};
+    assert.equal((await get(key,params,'wrong')).status,403);
+    const exact=await get(key,params);
+    assert.equal(exact.status,200,key);
+    assert.deepEqual((await exact.json()).revisions,rows);
+    assert.equal((await get(key,{...params,openTime:String(clock+1)})).status,400);
+    const other=(source==='xaus'?'biquote':'xaus')+'/'+frame;
+    assert.equal((await get(other,params)).status,400);
+    assert.equal((await get(key,{...params,openTime:String(130*step)})).status,400);
+    const newer=await get(key+'/page',{manifest:id,asOf:cutoff});
+    assert.equal(newer.status,200);
+    const result=await newer.json();
+    assert.equal(result.key,key);
+    assert.equal(result.firstOpenTime,2*step);
+    assert.equal(result.lastOpenTime,129*step);
+    assert.equal(result.nextBeforeOpenTime,2*step);
+    assert.deepEqual(result.archiveRevisions,rows);
+    const older=await (await get(key+'/page',{manifest:id,asOf:cutoff,beforeOpenTime:String(result.nextBeforeOpenTime)})).json();
+    assert.equal(older.firstOpenTime,step);
+    assert.equal(older.lastOpenTime,step);
+    assert.equal(older.nextBeforeOpenTime,null);
+    assert.deepEqual(older.archiveRevisions,[]);
+    assert.equal(queries,2);
+    const limited={manifest:id,asOf:cutoff,firstOpenTime:String(129*step)};
+    const single=await (await get(key+'/page',limited)).json();
+    assert.equal(single.firstOpenTime,single.lastOpenTime);
+    assert.deepEqual(single.archiveRevisions,[]);
+    for (const invalid of [step,129*step+1,130*step])
+      assert.equal((await get(key+'/page',{...limited,firstOpenTime:String(invalid)})).status,400);
+    assert.equal(queries,3);
+    env.NATIVE_HISTORY_READ_TOKEN='handset-read';
+    const mobile=await get(key+'/page',limited,'handset-read');
+    assert.equal(mobile.status,key==='biquote/1m'?200:403);
+    assert.equal((await get(key,params,'handset-read')).status,403);
+  }
+});

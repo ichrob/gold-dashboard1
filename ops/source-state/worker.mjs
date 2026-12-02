@@ -70,11 +70,15 @@ export default {
         return new Response(null, {status:409, headers});
       }
     }
+    if (path === '/v1/candle-history/biquote/1m/page' && request.method === 'GET' &&
+        env.NATIVE_HISTORY_READ_TOKEN && request.headers.get('Authorization') === 'Bearer '+env.NATIVE_HISTORY_READ_TOKEN)
+      return historicalSeries(request,env,'biquote/1m','1m',true);
     if (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403, headers});
-    if (path === '/v1/candle-history/biquote/1m' || path === '/v1/candle-history/biquote/1m/page')
-      return historicalMinute(request, env, path.endsWith('/page'));
+    const history = /^\/v1\/candle-history\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)(\/page)?$/.exec(path);
+    if (history)
+      return historicalSeries(request, env, history[1]+'/'+history[2], history[2], Boolean(history[3]));
     if (path === '/v1/candle-results/background-probe' && request.method === 'GET' && env.CANDLE_ANALYSIS) {
       const q=new URL(request.url).searchParams;
       return env.CANDLE_ANALYSIS.fetch('https://analysis.internal/probe?frame='+encodeURIComponent(q.get('frame') || '15m'));
@@ -302,9 +306,15 @@ async function operations(request, db, env, ctx) {
 // Pack expired operational events in a separate KV namespace. Retry by content
 // hash. The archive projection is not a complete independent restore proof.
 async function archiveOperations(db, archive, now) {
+  const cursor = await db.prepare(
+    'SELECT received,event_id,generation FROM bob_operations_archive_cursor_v1 WHERE singleton=1'
+  ).first();
+  if (!cursor) throw new Error('Operational archive cursor missing');
   const {results} = await db.prepare(
-    'SELECT id,received,event FROM bob_operations_v1 WHERE received<? ORDER BY received,id LIMIT 128'
-  ).bind(now-604800).all();
+    `SELECT id,received,event FROM bob_operations_v1
+     WHERE (received,id)>(?,?) AND received<min(?,unixepoch()-604800)
+     ORDER BY received,id LIMIT 128`
+  ).bind(cursor.received,cursor.event_id,now-604800).all();
   if (!results.length) return;
   const data = JSON.stringify(results);
   const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
@@ -318,6 +328,11 @@ async function archiveOperations(db, archive, now) {
   }
   if (!stream || await new Response(stream.pipeThrough(new DecompressionStream('gzip'))).text() !== data)
     throw new Error('Operational archive readback incomplete');
+  const last = results.at(-1);
+  await db.prepare(
+    `UPDATE bob_operations_archive_cursor_v1 SET received=?,event_id=?,generation=generation+1
+     WHERE singleton=1 AND generation=?`
+  ).bind(last.received,last.id,cursor.generation).run();
   // Fail closed: this projection omits dependent legacy codes and compact
   // health samples. A matching KV readback does not authorize original
   // retirement. Preserve the original and all references until native target
@@ -1102,25 +1117,28 @@ export async function immutableCandleArchive(request, bucket, kind, digest) {
   return new Response(null,{status:204,headers});
 }
 
-async function historicalMinute(request, env, paged) {
+async function historicalSeries(request, env, key, frame, paged) {
   if (request.method !== 'GET') return new Response(null,{status:405,headers});
   const params=new URL(request.url).searchParams;
   const manifestId=params.get('manifest'), asOf=params.get('asOf'), cutoff=Date.parse(asOf);
-  const minute=60000;
-  const lastClosed=Math.floor(cutoff/minute)*minute-minute;
-  const clock=paged ? Number(params.get('beforeOpenTime') ?? lastClosed+minute)-minute :
+  const step=candleClock[frame]*60000;
+  const lastClosed=Math.floor(cutoff/step)*step-step;
+  const clock=paged ? Number(params.get('beforeOpenTime') ?? lastClosed+step)-step :
     Number(params.get('openTime'));
   if (!/^[0-9a-f]{64}$/.test(manifestId || '') || !Number.isSafeInteger(clock) || clock<=0 ||
-      clock%minute || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
+      clock%step || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
       !Number.isFinite(cutoff) || cutoff>Date.now() || clock>lastClosed)
     return new Response(null,{status:400,headers});
-  const first=paged ? Math.max(minute,clock-127*minute) : clock;
+  const earliest=paged ? Math.max(step,clock-127*step) : clock;
+  const first=Number(params.get('firstOpenTime') ?? earliest);
+  if (!Number.isSafeInteger(first) || first%step || first<earliest || first>clock)
+    return new Response(null,{status:400,headers});
   const prefix='gold-candle-history/v1/';
   const saved=await env.CANDLE_ARCHIVE.get(prefix+'snapshots/'+manifestId+'.json');
   if (!saved) return new Response(null,{status:404,headers});
   const raw=await saved.text();
   if (await candleHash(raw)!==manifestId) return new Response(null,{status:503,headers});
-  const manifest=JSON.parse(raw), key='biquote/1m';
+  const manifest=JSON.parse(raw);
   if (manifest.version!==1 || manifest.key!==key || !Array.isArray(manifest.pages))
     return new Response(null,{status:400,headers});
   const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=first);
@@ -1207,7 +1225,7 @@ async function historicalMinute(request, env, paged) {
       ORDER BY open_time,digest LIMIT 513`).bind(key,first,clock).all();
     if (live.results.length>512) return new Response(null,{status:503,headers});
     return Response.json({key,manifest:manifestId,...(deltas.length?{deltas}:{}),asOf,firstOpenTime:first,lastOpenTime:clock,
-      nextBeforeOpenTime:first>minute?first:null,
+      nextBeforeOpenTime:first>step?first:null,
       archiveRevisions:revisions,
       d1Revisions:live.results.filter(row=>Number.isSafeInteger(row.d1_first_seen_ms) &&
         row.d1_first_seen_ms<=cutoff)

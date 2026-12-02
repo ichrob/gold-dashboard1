@@ -43,7 +43,8 @@ ROUTES = frozenset({
 
 
 class EgressCounter:
-    def __init__(self):
+    def __init__(self, routes=ROUTES):
+        self._routes = frozenset(routes)
         self._lock = threading.Lock()
         self._hour = None
         self._counts = {}
@@ -51,7 +52,7 @@ class EgressCounter:
     def record(self, path, length, now=None):
         hour = int(time.time() if now is None else now) // 3600
         route = urlsplit(path).path
-        route = route if route in ROUTES else "other"
+        route = route if route in self._routes else "other"
         if type(length) is not int or length < 0:
             return None
         with self._lock:

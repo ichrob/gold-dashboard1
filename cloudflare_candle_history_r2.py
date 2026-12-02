@@ -10,10 +10,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from bob_auth import NoRedirect
-from candle_reliability import KEYS
+from candle_reliability import KEYS, FRAMES
 from cloudflare_candle_delta import canonical
 from cloudflare_candle_history_bundle import MAX_PAGE_BYTES, pack, restore
-from cloudflare_candle_history_receipt import HEX64, PAGE_LIMIT
+from cloudflare_candle_history_receipt import HEX64, PAGE_LIMIT, normalized_page
 from cloudflare_candle_snapshot_receipt import SnapshotReceipt, verify_snapshot
 
 BASE = 'https://bob-source-state.robsimon.workers.dev/v1/candle-archive/'
@@ -143,12 +143,27 @@ def stage_delta(conn, key, base, start, end, archived, directory, now):
         to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
         FROM bob_candle_evidence WHERE source_key=%s AND open_time>=%s AND open_time<%s
         ORDER BY open_time,fingerprint LIMIT %s""", (key, start, end, PAGE_LIMIT + 1)).fetchall()
-    if len(records) > PAGE_LIMIT:
+    rows = [dict(zip(('source_key','open_time','fingerprint','payload','recorded_at'), record))
+            for record in records]
+    return stage_delta_rows(key, base, start, end, rows, archived, directory, now)
+
+
+def stage_delta_rows(key, base, start, end, rows, archived, directory, now):
+    """Build only missing original revisions from an independently verified source.
+
+    Shared by the legacy bounded SQL path and the external restored-backup
+    path. No new SQL connection or upload is opened here.
+    """
+    if not valid_delta_window(key, base, start, end, now):
+        raise ValueError('Invalid original delta window')
+    if len(rows) > PAGE_LIMIT:
         raise ValueError('Delta range exceeds source read budget')
+    records = normalized_page(rows, now=now)
     missing = archived.copy()
     delta = []
-    for record in records:
-        row = dict(zip(('source_key','open_time','fingerprint','payload','recorded_at'), record))
+    for row in records:
+        if row['source_key'] != key or not start <= row['open_time'] < end:
+            raise ValueError('Original row outside delta scope')
         saved = missing.pop((row['open_time'], row['fingerprint']), None)
         if saved is None:
             delta.append(row)
@@ -166,6 +181,37 @@ def stage_delta(conn, key, base, start, end, archived, directory, now):
                 'delta':{'base':base, 'startOpenTime':start, 'endOpenTimeExclusive':end}}
     return manifest, len(records)
 
+
+def valid_delta_window(key, base, start, end, now):
+    if key not in KEYS or not isinstance(base, str) or not HEX64.fullmatch(base):
+        return False
+    step = FRAMES[key.split('/')[1]] * 60000
+    return (type(start) is int and type(end) is int and start > 0
+            and start % step == end % step == 0
+            and 0 < end-start <= 256*step and end <= now*1000)
+
+
+def stage_restored_delta(scratch, stage_result, expected_receipt, key, base, start,
+                         end, archived, directory, now):
+    """Use an already restored private SQLite archive, never Render PostgreSQL.
+
+    The caller supplies the independent original source receipt. Revalidate the
+    entire staged receipt before selecting a bounded source-specific window.
+    This proves the backup snapshot only, not later revisions or live coverage.
+    The caller still owns remote quota, immutable upload and readback gates.
+    """
+    from cloudflare_candle_backup_stage import source_receipt
+    if not valid_delta_window(key, base, start, end, now):
+        raise ValueError('Invalid original delta window')
+    actual = source_receipt(scratch, stage_result, now=now)
+    if canonical(actual) != canonical(expected_receipt):
+        raise ValueError('Independent restored source receipt mismatch')
+    rows = [json.loads(r[0]) for r in scratch.execute(
+        """SELECT row_json FROM candle_stage
+           WHERE source_key=? AND open_time>=? AND open_time<?
+           ORDER BY open_time,fingerprint LIMIT ?""",
+        (key, start, end, PAGE_LIMIT+1)).fetchall()]
+    return stage_delta_rows(key, base, start, end, rows, archived, directory, now)
 
 def publish_delta(key, base, start, end):
     import psycopg

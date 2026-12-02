@@ -129,8 +129,10 @@ def classify(app, background, push, *, market_open=True):
     else:
         if market_open and 8 <= datetime.now(ZoneInfo("Europe/Zurich")).hour < 22:
             paper = push.get("paperObservation")
-            if isinstance(paper, dict) and paper.get("state") not in ("ok", "warming"):
-                errors.append("paper-unhealthy")
+            if isinstance(paper, dict):
+                owner_paused = paper.get("state") == "paused" and paper.get("pauseReason") == "owner-storage-pause"
+                if not owner_paused and paper.get("state") not in ("ok", "warming"):
+                    errors.append("paper-unhealthy")
         if market_open:
             # Fixed public-safe research signals only. Absence/unavailability
             # is UNKNOWN: never interpret missing data as a verified recovery.
