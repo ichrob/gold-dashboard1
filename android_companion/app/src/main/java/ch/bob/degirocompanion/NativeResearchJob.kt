@@ -52,6 +52,32 @@ internal object NativeResearchSchedule {
             " · letztes Werktagsfenster: " + (p.getString("lastWindow", null) ?: "noch keines")
     }
 
+    // Only technical scheduling evidence, never a research result.
+    // Included in the existing opt-in phone diagnostic snapshot.
+    fun diagnostic(c: Context, observed: java.time.Instant = java.time.Instant.now()): org.json.JSONObject {
+        val p = prefs(c)
+        val active = p.getBoolean("enabled", false)
+        val registered = active && scheduler(c).getPendingJob(JOB_ID) != null
+        fun receiptTime(key: String): Long? = runCatching {
+            val raw = p.getString(key, null) ?: return@runCatching null
+            ZonedDateTime.parse(raw).toInstant().toEpochMilli().takeIf {
+                it in 1577836800000L..(observed.toEpochMilli()+60000L)
+            }
+        }.getOrNull()
+        val start = receiptTime("lastStart")
+        val window = receiptTime("lastWindow")?.takeIf {
+            start != null && it <= start &&
+                java.time.Instant.ofEpochMilli(it).atZone(zone).let { local ->
+                    local.dayOfWeek.value <= 5 && local.hour == 20
+                }
+        }
+        return org.json.JSONObject()
+            .put("enabled", active)
+            .put("scheduled", registered)
+            .put("lastStartMs", start ?: org.json.JSONObject.NULL)
+            .put("lastWindowMs", window ?: org.json.JSONObject.NULL)
+    }
+
     fun record(c: Context, id: Int, now: ZonedDateTime = ZonedDateTime.now(zone)): Boolean {
         if (id != JOB_ID || !enabled(c)) return false
         val local = now.withZoneSameInstant(zone)
