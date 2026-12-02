@@ -134,3 +134,34 @@ test('shared XAUS observation returns only after the same provider correction wa
   assert.equal((await worker.fetch(request('5m','5d'),{...env,CANDLE_CHECKPOINT_WRITES:'0'})).status,503);
   assert.equal(calls,7);
 });
+
+test('shared external intake commits every source timeframe before handing it to the consumer',async t=>{
+  const {db,session}=candleTestDatabase(t);
+  const env={DB:{withSession:()=>session},CANDLE_OBSERVATION_TOKEN:'capture',WRITE_TOKEN:'test',CANDLE_CHECKPOINT_WRITES:'1'};
+  t.mock.method(Date,'now',()=>now);
+  let close=3;
+  t.mock.method(globalThis,'fetch',async url=>{
+    const u=new URL(url),interval=u.searchParams.get('interval');
+    if(u.hostname==='biquote.io')return Response.json({symbol:'XAUUSD',interval,bars:[{openTime:new Date(start).toISOString(),open:2,high:5,low:1,close,isOpen:false}]});
+    assert.equal(u.hostname,'xaus.com');
+    return Response.json({symbol:'xau',currency:'USD',interval,label:'Gold (XAU/USD)',
+      points:Array.from({length:interval==='1h'?4:1},(_,i)=>({t:(start+i*hour)/1000,o:2,h:5,l:1,c:close}))});
+  });
+  for(const source of ['biquote','xaus'])for(const [frame,range] of Object.entries({'1m':'5d','5m':'5d','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'})){
+    const key=source+'/'+frame;
+    if(source==='biquote'){
+      const rows=biquoteTarget([],{symbol:'XAUUSD',interval:frame,bars:[{openTime:new Date(start).toISOString(),open:2,high:5,low:1,close:2,isOpen:false}]},now,frame).rows;
+      const body=JSON.stringify({previous:[],rows,revision:0});
+      assert.equal((await worker.fetch(new Request('https://test.invalid/v1/candles/'+key,{method:'PUT',body,headers:{Authorization:'Bearer test','Content-Length':String(body.length)}}),env)).status,200);
+    }
+    for(close of [3,4]){
+      const req=new Request('https://test.invalid/v1/provider-observation/'+key+(source==='xaus'?'?range='+range:''),{headers:{Authorization:'Bearer capture'}});
+      const result=await worker.fetch(req,env);
+      assert.equal(result.status,200,key);
+      const data=await result.json();
+      assert.equal(data.receipt.sourceKey,key);
+      const rows=db.prepare('select payload from bob_candle_d1_revision_v1 where source_key=? and open_time=?').all(key,start);
+      assert.ok(rows.some(r=>JSON.parse(r.payload).close===close),key);
+    }
+  }
+});

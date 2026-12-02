@@ -2,6 +2,7 @@ import sys
 if __name__ == '__main__':
     sys.modules.setdefault('server', sys.modules[__name__])
 import candle_reliability
+import external_candle_observation
 import bob_passkey
 import bob_handy_landing
 import bob_app_links
@@ -883,37 +884,13 @@ def _ema_history_sufficient(rows, minutes, now=None, minimum=EMA200_WARMUP_BARS)
 
 
 def fetch_xaus_observation(interval, chart_range, now, retries, timeout=None):
-    """Give the scanner the same provider packet that external storage acknowledged."""
-    token = os.environ.get('XAUS_OBSERVATION_TOKEN')
-    if interval not in ('5m', '15m', '30m') or not token:
-        url = (f"https://xaus.com/api/v1/chart?symbol=xau&range={chart_range}"
-               f"&interval={interval}&fresh={int(now // 60) * 60000}")
-        return fetch_json(url, retries=retries, user_agent="Bob/1.4", timeout=timeout)
-
-    from urllib.parse import urlencode
-    from urllib.request import build_opener
-    url = ('https://bob-source-state.robsimon.workers.dev/v1/xaus-observation/'
-           + interval + '?' + urlencode({'range': chart_range}))
-    req = Request(url, headers={'Authorization': 'Bearer ' + token,
-                                'User-Agent': 'Bob-XAUS-Observation/1', 'Accept': 'application/json'})
-    step = technical_candles.MINUTES[interval] * 60000
-    for attempt in range(retries + 1):
-        try:
-            with build_opener(bob_auth.NoRedirect()).open(req, timeout=timeout or UPSTREAM_TIMEOUT) as response:
-                body = response.read(4_100_001)
-            if len(body) > 4_100_000:
-                raise ValueError('Oversized external observation')
-            data = json.loads(body)
-            receipt, packet, observed = data['receipt'], data['packet'], data['observed']
-            if (receipt['sourceKey'] != 'xaus/' + interval or receipt['revision'] < 1
-                    or packet['interval'] != interval or type(observed) is not int
-                    or observed // step != int(time.time()*1000) // step):
-                raise ValueError('Unconfirmed external XAUS observation')
-            return packet
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            if attempt == retries:
-                raise RuntimeError('External XAUS observation unavailable') from exc
-            time.sleep(0.6 * (attempt + 1))
+    if external_candle_observation.enabled('xaus', interval):
+        return external_candle_observation.fetch('xaus', interval, chart_range,
+            technical_candles.MINUTES[interval], retries, timeout or UPSTREAM_TIMEOUT)
+    base = '1h' if interval == '4h' else interval
+    url = (f"https://xaus.com/api/v1/chart?symbol=xau&range={chart_range}"
+           f"&interval={base}&fresh={int(now // 60) * 60000}")
+    return fetch_json(url, retries=retries, user_agent="Bob/1.4", timeout=timeout)
 
 
 def _ema200_history_backfill(interval, range_value, observed, standby=False, *, dmi_only=False):
@@ -940,9 +917,8 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False, *, 
     if retry:
         try:
             # Ask for enough real source history for every displayed timeframe.
-            fetch_interval = '1h' if interval == '4h' else interval
             history_range = {'1m':'5d','5m':'1mo','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'}[interval]
-            payload = fetch_xaus_observation(fetch_interval, history_range, now, retries=0, timeout=8)
+            payload = fetch_xaus_observation(interval, history_range, now, retries=0, timeout=8)
             points = payload.get('points') if isinstance(payload, dict) else None
             if isinstance(points, list):
                 rows = normalize_chart_points(points, 60 if interval == '4h' else minutes)
@@ -1176,9 +1152,7 @@ def fetch_research_hourly_history(interval, range_value):
     # The research worker already retries insufficient reports at 30-minute
     # intervals. One existing-provider request, no extra live-loop fetches.
     try:
-        payload = fetch_json(
-            f"https://xaus.com/api/v1/chart?symbol=xau&range=3mo&interval=1h&fresh={int(time.time() // 60) * 60000}",
-            retries=0, user_agent="Bob/1.4", timeout=8)
+        payload = fetch_xaus_observation('1h', '3mo', time.time(), retries=0, timeout=8)
         points = payload.get('points') if isinstance(payload, dict) else None
         if not isinstance(points, list):
             return direct
