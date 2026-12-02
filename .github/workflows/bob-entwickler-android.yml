@@ -45,7 +45,7 @@ jobs:
           mkdir -p apk
           cp bob-entwickler/android/app/build/outputs/apk/debug/app-debug.apk apk/Bob-Entwickler-0.1.1-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose apk/Bob-Entwickler-0.1.1-debug.apk
-          git archive --format=zip --output=apk/Bob-Entwickler-0.1.1-KI-Zentrale.zip HEAD bob-entwickler/app.py bob-entwickler/drafts.py bob-entwickler/publish.py bob-entwickler/README.md
+          git archive --format=zip --output=apk/Bob-Entwickler-0.1.1-KI-Zentrale.zip HEAD bob-entwickler/app.py bob-entwickler/goals.py bob-entwickler/drafts.py bob-entwickler/publish.py bob-entwickler/README.md
           (cd apk && sha256sum *.apk *.zip > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:

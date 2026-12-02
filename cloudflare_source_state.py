@@ -69,13 +69,15 @@ def exchange(method, token, packet=None):
         raise
 
 
-def handle(action, payload, db):
-    token = os.environ['BOB_SOURCE_D1_TOKEN']
+def handle(action, payload, db, *, token=None):
+    token = token or os.environ['BOB_SOURCE_D1_TOKEN']
     if action == 'write':
         owner, data = candles.statistics_input(payload)
     for _ in range(3):
         row = exchange('GET', token)
         if row is None:
+            if db is None:
+                raise OSError("Source statistics have not been initialized")
             # Import the last committed state exactly once, before accepting writes.
             with db() as conn:
                 record = conn.execute('SELECT owner_started FROM bob_source_reliability WHERE id=1 FOR SHARE').fetchone()

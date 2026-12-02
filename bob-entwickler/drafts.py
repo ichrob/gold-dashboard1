@@ -39,7 +39,7 @@ def connection():
     finally:
         db.close()
 
-def save(task, proposal, original):
+def save(task, proposal, original, ident=None):
     if not isinstance(task,str) or not task.strip() or len(task)>6000:
         raise ValueError("Ungültiger Auftrag.")
     if not isinstance(original,str) or hashlib.sha256(original.encode()).hexdigest()!=proposal["base_sha256"]:
@@ -47,7 +47,7 @@ def save(task, proposal, original):
     payload=json.dumps({**proposal,"original":original},ensure_ascii=False)
     if len(payload.encode())>MAX_PAYLOAD:
         raise ValueError("Entwurf zu groß.")
-    ident=uuid.uuid4().hex
+    ident=ident or uuid.uuid4().hex
     timestamp=now()
     with connection() as db:
         db.execute("BEGIN IMMEDIATE")
