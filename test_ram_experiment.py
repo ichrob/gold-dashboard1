@@ -32,3 +32,21 @@ class ExperimentTests(unittest.TestCase):
             row[1] = 59
         self.assertTrue(evaluate([trial(0), t])["verdict"].startswith("consistent-reversible"))
         self.assertEqual(evaluate([t])["verdict"], "insufficient-evidence")
+
+
+class RenderJoinTests(unittest.TestCase):
+    def test_exact_join_preserves_zero_reports_gap(self):
+        from ram_experiment import render_minutes
+        def series(name, value):
+            return {"type": name, "data": [{"values": [
+                {"timestamp": "1970-01-01T00:00:00Z", "value": value}]}]}
+        metrics = [series(k, v) for k, v in
+                   (("memory_usage", 2), ("memory_limit", 1), ("cpu_usage", 0),
+                    ("active_connections", 0))]
+        result = render_minutes({"metrics": metrics}, 0, 120)
+        self.assertEqual(result["minutes"], [[0, 2, 1, 0, 0]])
+        self.assertEqual(result["missing_minutes"], [60])
+        for bad in (metrics + metrics[:1], [series("active_connections", 1.5)],
+                    [series("memory_limit", 0)], [series("cpu_usage", None)]):
+            with self.assertRaises(ValueError):
+                render_minutes({"metrics": bad}, 0, 60)
