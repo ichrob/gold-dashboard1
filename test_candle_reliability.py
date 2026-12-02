@@ -667,6 +667,80 @@ class DatabaseTests(unittest.TestCase):
                 return conn.execute('SELECT count(*) FROM bob_candle_evidence WHERE source_key=%s AND open_time=%s',
                                     (key, clock)).fetchone()[0]
             self.assertEqual(count(),129)
+            # Only run execution-plan measurements on the already isolated CI
+            # PostgreSQL test database, never against the production report path.
+            if os.environ.get('GITHUB_ACTIONS') == 'true' and conn.info.dbname == 'bob_auth_test':
+                self.assertEqual(conn.execute('SELECT current_schema()').fetchone()[0], schema)
+                batch = c.validated(key, rows)[:32]
+                clocks = [row['openTime'] for row in batch]
+                clock_sql = """SELECT candidate.open_time
+                    FROM unnest(%s::bigint[]) AS candidate(open_time)
+                    JOIN LATERAL (SELECT 1 FROM bob_candle_evidence evidence
+                        WHERE evidence.source_key=%s
+                            AND evidence.open_time=candidate.open_time
+                        LIMIT 1) found ON TRUE"""
+                old_sql = """SELECT open_time,payload FROM bob_candle_evidence
+                    WHERE source_key=%s AND open_time=ANY(%s)"""
+                new_sql = """SELECT candidate.ordinality
+                    FROM jsonb_array_elements(%s::jsonb) WITH ORDINALITY
+                        AS candidate(payload,ordinality)
+                    JOIN LATERAL (SELECT 1 FROM bob_candle_evidence evidence
+                        WHERE evidence.source_key=%s
+                            AND evidence.open_time=(candidate.payload->>'openTime')::numeric::bigint
+                            AND evidence.payload=candidate.payload
+                        LIMIT 1) found ON TRUE"""
+                encoded = json.dumps(batch, allow_nan=False)
+                def old_lookup():
+                    recorded = [r[0] for r in conn.execute(clock_sql, (clocks,key)).fetchall()]
+                    stored = conn.execute(old_sql, (key,recorded)).fetchall()
+                    known = {}
+                    for at, payload in stored:
+                        known.setdefault(at, []).append(payload)
+                    return {i for i,row in enumerate(batch,1)
+                            if any(saved == row for saved in known.get(row['openTime'], []))}, stored
+                def new_lookup():
+                    matched = conn.execute(new_sql, (encoded,key)).fetchall()
+                    return {r[0] for r in matched}, matched
+                # Alternate execution order, use medians, and never assert a
+                # noisy absolute time threshold. Response size is reserialized
+                # decoded JSON, NOT wire bytes or resident memory.
+                times = {'old': [], 'new': []}
+                sizes = {}
+                counts = {}
+                for order in (('old','new'), ('new','old'), ('old','new')):
+                    for label in order:
+                        began = time.perf_counter()
+                        matched, transferred = (old_lookup if label == 'old' else new_lookup)()
+                        times[label].append((time.perf_counter()-began)*1000)
+                        self.assertEqual(matched, set(range(1,len(batch)+1)))
+                        sizes[label] = len(json.dumps(transferred,allow_nan=False).encode())
+                        counts[label] = len(transferred)
+                self.assertEqual(counts['new'],32)
+                self.assertEqual(counts['old'],160)
+                self.assertLess(sizes['new'],sizes['old'])
+                def plan(sql, params):
+                    data = conn.execute('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql,params).fetchone()[0][0]
+                    node = data['Plan']
+                    return {'executionMs': data['Execution Time'],
+                            'planningMs': data.get('Planning Time'),
+                            'actualRows': node['Actual Rows'],
+                            'sharedHitBlocks': node.get('Shared Hit Blocks',0),
+                            'sharedReadBlocks': node.get('Shared Read Blocks',0),
+                            'localHitBlocks': node.get('Local Hit Blocks',0),
+                            'localReadBlocks': node.get('Local Read Blocks',0),
+                            'tempReadBlocks': node.get('Temp Read Blocks',0),
+                            'tempWrittenBlocks': node.get('Temp Written Blocks',0)}
+                plans = {'oldClock':plan(clock_sql,(clocks,key)),
+                         'oldRevision':plan(old_sql,(key,clocks)),
+                         'new':plan(new_sql,(encoded,key))}
+                print('BOB_CANDLE_EVIDENCE_LOOKUP_PLAN '+json.dumps({
+                    'status':'observed','scope':'isolated-ci-synthetic-warm',
+                    'candidates':len(batch),'extraRevisions':128,
+                    'decodedRows':counts,'reserializedBytes':sizes,
+                    'medianClientMs':{k:sorted(v)[1] for k,v in times.items()},
+                    'plans':plans},sort_keys=True,allow_nan=False),flush=True)
+            else:
+                print('BOB_CANDLE_EVIDENCE_LOOKUP_PLAN status=not-run-isolated-ci-required',flush=True)
             c.handle(conn, 'write', {'key': key, 'rows': rows})
             self.assertEqual(count(),129)
             # Keep a matching payload in another source, but remove the exact
