@@ -60,6 +60,108 @@ def recover_original_hours(conn, source_key, missing_clocks, *, now_ms):
             "complete": len(recovered) == len(missing_clocks)}
 
 
+def recover_external_original_hours(opener, token, source_key, missing_clocks, *,
+                                    now_ms, coverage):
+    """Bounded external research reader, using independently supplied receipts.
+
+    The operator must provide a verified original-source coverage receipt for
+    the exact requested clocks, including empty clocks and fingerprint checks.
+    A manifest's presence or D1-native OHLC equality does not establish this.
+    This reader makes one bounded HTTPS request and never accesses PostgreSQL.
+    It is deliberately not a live cutover authorization.
+    """
+    import json
+    from datetime import datetime, timezone
+    from urllib.parse import urlencode
+    from urllib.request import Request
+    from cloudflare_candle_history_receipt import HEX64, normalized_page, receipt
+    if (source_key not in ("biquote/1h", "xaus/1h")
+            or type(now_ms) is not int or not isinstance(missing_clocks, (list, tuple))
+            or not 0 < len(missing_clocks) <= MAX_MISSING
+            or any(type(t) is not int or t <= 0 or t % HOUR
+                   or t + HOUR > now_ms for t in missing_clocks)
+            or len(set(missing_clocks)) != len(missing_clocks)):
+        raise ValueError("invalid bounded archive request")
+    if (not token or not isinstance(coverage, dict)
+            or coverage.get("sourceKey") != source_key
+            or coverage.get("version") != "original-hour-coverage-v1"
+            or not isinstance(coverage.get("manifest"), str)
+            or not HEX64.fullmatch(coverage["manifest"])
+            or not isinstance(coverage.get("sourceReceiptSha256"), str)
+            or not HEX64.fullmatch(coverage["sourceReceiptSha256"])
+            or type(coverage.get("asOfMs")) is not int
+            or not max(missing_clocks)+HOUR <= coverage["asOfMs"] <= now_ms):
+        raise ValueError("independent archive coverage unavailable")
+    deltas = coverage.get("deltas")
+    expected = coverage.get("clocks")
+    if (not isinstance(deltas,list) or len(deltas)>8 or len(set(deltas))!=len(deltas)
+            or any(not isinstance(d,str) or not HEX64.fullmatch(d) for d in deltas)
+            or not isinstance(expected,dict)
+            or set(expected) != {str(t) for t in missing_clocks}):
+        raise ValueError("incomplete archive coverage")
+    # Clock receipts are from the independently verified original snapshot,
+    # not from the destination response. For unique rows, the original
+    # PostgreSQL fingerprint must have been independently checked at source.
+    for proof in expected.values():
+        if (not isinstance(proof,dict) or type(proof.get("count")) is not int
+                or not 0 <= proof["count"] <= 500
+                or not isinstance(proof.get("sha256"),str)
+                or not HEX64.fullmatch(proof["sha256"])
+                or (proof["count"] == 1 and type(proof.get("fingerprintValid")) is not bool)):
+            raise ValueError("invalid original clock receipt")
+    before=max(missing_clocks)+HOUR
+    first=max(HOUR,before-128*HOUR)
+    if min(missing_clocks)<first:
+        raise ValueError("hour request exceeds one archive page")
+    at=datetime.fromtimestamp(coverage["asOfMs"]/1000,timezone.utc)
+    stamp=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    query=urlencode({"manifest":coverage["manifest"],"asOf":stamp,
+                     "beforeOpenTime":before,"delta":deltas},doseq=True)
+    url="https://bob-source-state.robsimon.workers.dev/v1/candle-history/"+source_key+"/page?"+query
+    with opener.open(Request(url,headers={"Authorization":"Bearer "+token,
+                    "User-Agent":"Bob-External-Hour-Archive/1"}),timeout=3) as response:
+        raw=response.read(1500001)
+    if len(raw)>1500000:
+        raise ValueError("external hour page exceeds budget")
+    page=json.loads(raw)
+    if (page.get("key")!=source_key or page.get("manifest")!=coverage["manifest"]
+            or page.get("asOf")!=stamp or page.get("firstOpenTime")!=first
+            or page.get("lastOpenTime")!=before-HOUR
+            or page.get("nextBeforeOpenTime")!=(first if first>HOUR else None)):
+        raise ValueError("external hour page boundary mismatch")
+    rows=normalized_page(page.get("archiveRevisions"),now=at.timestamp())
+    grouped={clock:[] for clock in missing_clocks}
+    for row in rows:
+        clock=row["open_time"]
+        if row["source_key"]!=source_key or not first<=clock<before or row["recorded_at"]>stamp:
+            raise ValueError("out-of-scope original revision")
+        if clock in grouped:
+            grouped[clock].append(row)
+    recovered, missing, ambiguous, invalid = [], [], [], []
+    for clock in sorted(missing_clocks):
+        originals=grouped[clock]
+        actual=receipt(originals,now=at.timestamp())
+        proof=expected[str(clock)]
+        if actual["count"]!=proof["count"] or actual["sha256"]!=proof["sha256"]:
+            raise ValueError("original clock coverage mismatch")
+        if not originals:
+            missing.append(clock)
+        elif len(originals)>1:
+            ambiguous.append(clock)
+        elif not proof["fingerprintValid"]:
+            invalid.append(clock)
+        else:
+            row=originals[0]
+            recovered.append({"bar":row["payload"],"fingerprint":row["fingerprint"],
+                              "originalOpenAt":clock,"kind":"archive-original"})
+    return {"version":"bounded-original-hour-lookup-v1","researchOnly":True,
+            "tradeApproved":False,"sourceKey":source_key,
+            "calculatedAt":now_ms,"archiveAsOfMs":coverage["asOfMs"],
+            "storage":"cloudflare-r2","recovered":recovered,"missingClocks":missing,
+            "ambiguousClocks":ambiguous,"invalidClocks":invalid,
+            "complete":len(recovered)==len(missing_clocks)}
+
+
 def gap_plan(native, *, now_ms):
     """Find only bounded interior gaps of the newest 31 closed source bars.
 
