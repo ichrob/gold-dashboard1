@@ -1,4 +1,6 @@
 import copy
+import gzip
+import io
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
@@ -9,6 +11,33 @@ import cloudflare_source_state as external
 
 
 class CloudflareSourceTests(unittest.TestCase):
+    def read_snapshot(self, raw, encoding=None):
+        opener = MagicMock()
+        response = opener.open.return_value.__enter__.return_value
+        response.headers = {} if encoding is None else {'Content-Encoding': encoding}
+        response.read.side_effect = io.BytesIO(raw).read
+        with patch.object(external, 'build_opener', return_value=opener):
+            result = external.exchange('GET', 'test')
+        self.assertEqual(opener.open.call_args.args[0].get_header('Accept-encoding'), 'gzip')
+        return result
+
+    def test_compressed_and_plain_snapshots_have_identical_results(self):
+        raw = b'{"revision":42}'
+        zipped = gzip.compress(raw)
+        with patch.object(external, '_record_transfer') as record:
+            self.assertEqual(self.read_snapshot(zipped, 'gzip'), self.read_snapshot(raw))
+            self.assertEqual([c.args for c in record.call_args_list], [
+                ('/get-gzip', len(zipped)), ('/get-gzip-decoded', len(raw)),
+                ('/get-identity', len(raw))])
+
+    def test_snapshot_limits_and_invalid_responses(self):
+        raw = b'0' + b' ' * (external.MAX_STATE_BYTES - 1)
+        self.assertEqual(self.read_snapshot(gzip.compress(raw), 'gzip'), 0)
+        for body, encoding in [(raw + b' ', None), (gzip.compress(raw + b' '), 'gzip'),
+                               (gzip.compress(raw)[:-3], 'gzip'), (b'0', 'br')]:
+            with self.subTest(encoding=encoding), self.assertRaises((OSError, EOFError)):
+                self.read_snapshot(body, encoding)
+
     def test_weekend_skips_restore_reads_and_writes(self):
         background = MagicMock()
         background.gold_weekend_seconds_remaining.return_value = 7200
