@@ -40,7 +40,19 @@ bob_broker_venue_evidence bob_broker_venue_history bob_degiro_candidate_proofs
 bob_degiro_product_audit bob_storage_samples bob_metric_checks
 bob_history_eval_segments bob_history_eval_cursor
 bob_diagnostic_history bob_real_trades bob_real_trade_events bob_research_enhancements
-bob_research_transcripts bob_research_priorities bob_youtube_feed_archive bob_video_ocr'''.split())
+bob_research_transcripts bob_research_priorities bob_youtube_feed_archive bob_video_ocr
+bob_model_paper_trial
+bob_confirmed_scenario_shadow
+bob_short_regime_state
+bob_ko_distance_state
+bob_independent_intraday_paper
+bob_intraday_timing_state
+bob_intraday_timing_cases
+bob_intraday_ko_leverage
+bob_entry_opportunity_state
+bob_rapid_leverage_state
+bob_rapid_leverage_cases
+bob_early_warning_spot_cases'''.split())
 TYPE = re.compile(r'^(?:text|boolean|smallint|integer|bigint|real|double precision|bytea|json|jsonb|date|uuid|numeric(?:\(\d+(?:,\d+)?\))?|character varying(?:\(\d+\))?|character(?:\(\d+\))?|timestamp(?:\(\d+\))? (?:with|without) time zone|time(?:\(\d+\))? (?:with|without) time zone|interval)(?:\[\])?$')
 MAX_BYTES = 512 * 1024 * 1024  # compressed archive / remote download
 MAX_RAW_BYTES = 4 * 1024 * 1024 * 1024  # streamed, never held together
