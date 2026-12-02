@@ -260,10 +260,10 @@ class ExactArchiveTests(unittest.TestCase):
         payload=dict(key=key,purpose="hourly-gap-research",missingClocks=[START])
         with patch.dict(os.environ,{"BOB_EXTERNAL_HOUR_ARCHIVE_ENABLE":"1",
                                      "BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE":"",
-                                     "BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256":""}), \\
-                patch.object(push_server,"PUSH_SERVICE_TOKEN","test-token"), \\
-                patch.object(push_server,"json_body",return_value=payload), \\
-                patch.object(push_server,"db") as db, \\
+                                     "BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256":""}), \
+                patch.object(push_server,"PUSH_SERVICE_TOKEN","test-token"), \
+                patch.object(push_server,"json_body",return_value=payload), \
+                patch.object(push_server,"db") as db, \
                 patch.object(push_server,"send_json") as send:
             push_server.Handler.do_POST(handler)
             db.assert_not_called()
