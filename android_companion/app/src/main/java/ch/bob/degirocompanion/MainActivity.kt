@@ -294,6 +294,23 @@ class MainActivity : Activity() {
             NativeArchiveMaintenance.stop(this)
             nativeArchiveStatus.text = NativeArchiveMaintenance.status(this)
         }
+        val researchScheduleStatus = label(NativeResearchSchedule.status(this))
+        button("Forschung · nativen Hintergrundtest starten") {
+            AlertDialog.Builder(this).setTitle("Nativer Forschungsplaner: Test aktivieren?")
+                .setMessage("Android prüft ungefähr alle 15 Minuten bei ungetaktetem Netz und ausreichendem Akku, auch ohne Ladekabel. Es wird nur der lokale Start dokumentiert. Keine Berechnung, keine Fernwartung und keine Änderung des bestehenden Termux-Auftrags.")
+                .setNegativeButton("Abbrechen", null)
+                .setPositiveButton("Test aktivieren") { _, _ ->
+                    researchScheduleStatus.text = if (NativeResearchSchedule.enable(this))
+                        NativeResearchSchedule.status(this) else "Nativer Forschungsplaner konnte nicht registriert werden."
+                }.show()
+        }
+        button("Forschung · nativen Teststatus anzeigen") {
+            researchScheduleStatus.text = NativeResearchSchedule.status(this)
+        }
+        button("Forschung · nativen Test stoppen") {
+            NativeResearchSchedule.stop(this)
+            researchScheduleStatus.text = NativeResearchSchedule.status(this)
+        }
         val termuxStatus = label(TermuxBridge.displayStatus(this))
         termuxCheckLabel = termuxStatus
         val maintenanceStatus=label(TermuxMaintenance.message)
