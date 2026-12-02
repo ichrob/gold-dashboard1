@@ -53,7 +53,12 @@ def _read(path):
     return json.loads(raw)
 
 
-def recover(drive, file_id, checksum, destination):
+def recover(drive, file_id, checksum, destination, *, replacement_only=False):
+    """Verify reconstruction without accessing the original when explicitly requested.
+
+    No mutation or deletion authorization is implied by this read-only proof.
+    The excluded object is never queried or downloaded, even in a cyclic chain.
+    """
     from googleapiclient.errors import HttpError
     from archive_rotation import _download, _identity
 
@@ -61,8 +66,10 @@ def recover(drive, file_id, checksum, destination):
     if destination.exists():
         raise FileExistsError(destination)
     original = checksum
+    excluded = file_id if replacement_only else None
     stack = []
     seen = set()
+    seen_ids = set()
     with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         work = Path(directory)
         current = work/'base.zip'
@@ -71,6 +78,11 @@ def recover(drive, file_id, checksum, destination):
                     not re.fullmatch('[A-Za-z0-9_-]{10,200}',file_id)):
                 raise ValueError('Invalid recovery chain')
             seen.add(checksum)
+            seen_ids.add(file_id)
+            if file_id == excluded:
+                packed,checksum,file_id = _recipe_for(drive,checksum,file_id,work,len(stack))
+                stack.append(packed)
+                continue
             proof = {'driveFileId':file_id, 'archiveSha256':checksum}
             try:
                 identity = _identity(drive,proof)
@@ -97,6 +109,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('receipt',type=Path)
     parser.add_argument('destination',type=Path)
+    parser.add_argument('--replacement-only', action='store_true',
+                        help='Require remote recipe; never read original archive object')
     args=parser.parse_args()
     proof=json.loads(args.receipt.read_bytes())
-    recover(drive_client(metadata_db),proof['driveFileId'],proof['archiveSha256'],args.destination)
+    recover(drive_client(metadata_db),proof['driveFileId'],proof['archiveSha256'],args.destination,
+            replacement_only=args.replacement_only)
