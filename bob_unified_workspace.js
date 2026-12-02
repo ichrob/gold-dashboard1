@@ -397,7 +397,8 @@ function mountSimpleHome(doc,workspace){
   if(!banner){
    banner=doc.createElement('section');banner.id='bobTradeMode';banner.className='card';
    banner.innerHTML='<h3 id="bobTradeModeTitle"></h3><p id="bobTradeModeText" role="status"></p><button type="button" id="bobTradeModeAction"></button>';
-   panel.querySelector('h2').after(banner);
+   const alarms=doc.getElementById('bobTradePushControls');
+   (alarms?.parentElement===panel?alarms:panel.querySelector('h2')).after(banner);
   }
   const server=root.BobRealTrades?.monitorStatus?.(),pending=server?.fresh&&server.pending>0;
   const mode=expired?'expired':active?'active':pending?'pending':'prepare';
