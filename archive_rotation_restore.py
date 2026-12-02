@@ -175,7 +175,7 @@ def recover(drive, file_id, checksum, destination, *, replacement_only=False):
         current = work/'base.zip'
         while True:
             if (not re.fullmatch('[0-9a-f]{64}',checksum) or checksum in seen or
-                    not re.fullmatch('[A-Za-z0-9_-]{10,200}',file_id)):
+                    not re.fullmatch('[A-Za-z0-9_-]{10,200}',file_id) or file_id in seen_ids):
                 raise ValueError('Invalid recovery chain')
             seen.add(checksum)
             seen_ids.add(file_id)
