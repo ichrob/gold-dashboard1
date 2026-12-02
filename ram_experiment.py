@@ -77,8 +77,9 @@ def window_summary(rows):
     if len(limits) != 1:
         raise ValueError("limit changed")
     median = statistics.median(percentages)
+    p10 = statistics.quantiles(percentages, n=10, method="inclusive")[0]
     return dict(start=times[0], end=times[-1], limit=limits.pop(), count=len(rows),
-                median=median, mad=statistics.median(abs(x-median) for x in percentages),
+                p10=p10, median=median, mad=statistics.median(abs(x-median) for x in percentages),
                 peak=max(percentages), above80=sum(x > 80 for x in percentages),
                 in_target=sum(40 <= x <= 60 for x in percentages))
 
