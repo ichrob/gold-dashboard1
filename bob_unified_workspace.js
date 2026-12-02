@@ -393,6 +393,10 @@ function mountSimpleHome(doc,workspace){
  let lastTradeMode=null;
  function refreshTradeMode(active,expired){
   const panel=doc.getElementById('bob-view-trade'),preparation=doc.getElementById('bobTradePreparation');if(!panel||!preparation)return;
+  // Other independently mounted trade panels may insert after H2 during startup.
+  // Restore the existing alarm row to first position only when displaced.
+  const heading=panel.querySelector('h2'), alarmRow=doc.getElementById('bobTradePushControls');
+  if(heading&&alarmRow&&heading.nextElementSibling!==alarmRow)heading.after(alarmRow);
   let banner=doc.getElementById('bobTradeMode');
   if(!banner){
    banner=doc.createElement('section');banner.id='bobTradeMode';banner.className='card';
