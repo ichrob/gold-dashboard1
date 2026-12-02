@@ -336,20 +336,14 @@ class ReliabilityTests(unittest.TestCase):
             if 'SELECT payload FROM bob_candle_checkpoints' in sql:
                 return checkpoint
             if 'JOIN LATERAL' in sql:
-                self.assertLessEqual(len(params[0]),32)
+                batch=json.loads(params[0])
+                self.assertLessEqual(len(batch),32)
                 self.assertEqual(params[1],'biquote/1m')
-                clock_queries.append(list(params[0]))
-                recorded = MagicMock()
-                stored_clocks={row['openTime'] for row in stored}
-                recorded.fetchall.return_value=[(clock,) for clock in params[0]
-                                                  if clock in stored_clocks]
-                return recorded
-            if 'open_time=ANY' in sql:
-                revisions = MagicMock()
-                revisions.fetchall.return_value = [
-                    (row['openTime'], row) for row in stored
-                    if row['openTime'] in params[1]]
-                return revisions
+                clock_queries.append([row['openTime'] for row in batch])
+                matched = MagicMock()
+                matched.fetchall.return_value = [(i,) for i,row in enumerate(batch,1)
+                                                   if row in stored]
+                return matched
             if 'INSERT INTO bob_candle_evidence' in sql:
                 inserted.extend(json.loads(params[1]))
             return MagicMock()
@@ -357,7 +351,8 @@ class ReliabilityTests(unittest.TestCase):
         c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
         self.assertEqual(inserted, [rows[-2], rows[-1]])
         self.assertLessEqual(len(clock_queries), 2)
-        self.assertEqual(sum(map(len,clock_queries)), 34)
+        self.assertEqual(sum(map(len,clock_queries)), 35)
+        self.assertEqual(len(set(clock for batch in clock_queries for clock in batch)),34)
         self.assertEqual(sum('INSERT INTO bob_candle_evidence' in call.args[0]
                              for call in conn.execute.call_args_list), 1)
         checkpoint = [call for call in conn.execute.call_args_list
@@ -376,15 +371,10 @@ class ReliabilityTests(unittest.TestCase):
                 return checkpoint
             if 'JOIN LATERAL' in sql:
                 clock_queries.append((sql, params))
-                recorded = MagicMock()
-                recorded.fetchall.return_value = [(open_time,) for open_time in params[0]]
-                return recorded
-            if 'open_time=ANY' in sql:
-                revisions = MagicMock()
-                revisions.fetchall.return_value = [
-                    (row['openTime'], row) for row in rows
-                    if row['openTime'] in params[1]]
-                return revisions
+                matched = MagicMock()
+                matched.fetchall.return_value = [(i,) for i,row in
+                    enumerate(json.loads(params[0]),1) if row in rows]
+                return matched
             if 'BETWEEN' in sql or 'GROUP BY open_time' in sql:
                 raise TimeoutError('production range aggregation regression')
             return MagicMock()
@@ -393,15 +383,18 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(len(clock_queries), 1)
         probed=[]
         for sql, params in clock_queries:
-            self.assertIn('unnest(%s::bigint[])', sql)
+            self.assertIn('WITH ORDINALITY', sql)
+            self.assertIn('SELECT candidate.ordinality', sql)
             self.assertIn('evidence.source_key=%s', sql)
-            self.assertIn('evidence.open_time=candidate.open_time', sql)
+            self.assertIn("evidence.open_time=(candidate.payload->>'openTime')::numeric::bigint", sql)
+            self.assertIn('evidence.payload=candidate.payload', sql)
             self.assertIn('LIMIT 1', sql)
             self.assertNotIn('BETWEEN', sql)
             self.assertNotIn('GROUP BY', sql)
-            self.assertLessEqual(len(params[0]),32)
+            batch=json.loads(params[0])
+            self.assertLessEqual(len(batch),32)
             self.assertEqual(params[1], 'biquote/1m')
-            probed.extend(params[0])
+            probed.extend(row['openTime'] for row in batch)
         self.assertEqual(probed,[row['openTime'] for row in rows[:32]])
         self.assertFalse(any('INSERT INTO bob_candle_evidence' in call.args[0]
                              for call in conn.execute.call_args_list))
