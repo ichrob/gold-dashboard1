@@ -5,8 +5,16 @@ on:
   workflow_dispatch:
     inputs:
       digest:
-        description: SHA-256 of the verified private three-table B2 archive
+        description: SHA-256 from the independently verified archive receipt
         required: true
+        type: string
+      purpose:
+        type: choice
+        default: history
+        options: [history, journal-access, journal-checkpoint]
+      journal_free_reserve:
+        description: "Journal only: current B2 provider UTC timestamp, remaining free storage bytes, remaining free download bytes (CSV)"
+        required: false
         type: string
   push:
     branches: [main]
@@ -19,7 +27,7 @@ permissions:
   contents: read
 jobs:
   evaluate:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !startsWith(inputs.purpose, 'journal-'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -49,6 +57,12 @@ jobs:
               print('All runtime bindings present')
           PY
       - uses: actions/checkout@v4
+      - name: Verify journal access on checkpoint integration
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify bound B2 journal access for staging receipt 5560c625 (#2480)') && contains(github.event.head_commit.message, '[skip render]')
+        env:
+          DIGEST: 5560c625c02a37d7fd9ed735c12f7dec625fc7a41b9902b6e3835e827a4dde62
+          JOURNAL_MODE: journal-access
+        run: python ops/source-state/external/journal_checkpoint.py
       - name: Check Aiven RAM and disk reserve
         if: github.event_name == 'push'
         run: |
@@ -90,3 +104,27 @@ jobs:
           printf '%s\n' "$BOB_AIVEN_HISTORY_CA_PEM" > "$BOB_AIVEN_HISTORY_CA_FILE"
           python -m pip install --quiet 'psycopg[binary]>=3.2,<4' 'boto3>=1.35,<2'
           python -m external_history_batch evaluate "$DIGEST"
+
+  journal-checkpoint:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && startsWith(inputs.purpose, 'journal-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: bob-b2-journal-checkpoint
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - if: inputs.purpose == 'journal-checkpoint'
+        run: python -m pip install --quiet 'boto3>=1.38,<2'
+      - name: Read back or store the independently verified staging checkpoint
+        env:
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          TURSO_AUTH_TOKEN: ${{ inputs.purpose == 'journal-checkpoint' && secrets.TURSO_AUTH_TOKEN || '' }}
+          DIGEST: ${{ inputs.digest }}
+          JOURNAL_MODE: ${{ inputs.purpose }}
+          JOURNAL_FREE_RESERVE: ${{ inputs.journal_free_reserve }}
+        run: python ops/source-state/external/journal_checkpoint.py
