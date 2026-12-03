@@ -1,0 +1,94 @@
+import hashlib
+import io
+import unittest
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import journal_checkpoint as j
+
+
+class ProviderError(Exception):
+    def __init__(self, status, code):
+        self.response = {"ResponseMetadata": {"HTTPStatusCode": status}, "Error": {"Code": code}}
+
+
+class CheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock()
+        self.client.exceptions = SimpleNamespace(ClientError=ProviderError)
+        self.client.get_bucket_acl.return_value = {"Owner": {"ID": "owner"}, "Grants": [
+            {"Grantee": {"Type": "CanonicalUser", "ID": "owner"}}]}
+        self.client.head_object.side_effect = ProviderError(404, "404")
+        self.client.list_object_versions.return_value = {"IsTruncated": False}
+        self.client.put_object.return_value = {"VersionId": "v1"}
+        self.reader = Mock()
+        self.expected = {"bob_"+t: n for t, _, _, n in j.TABLES}
+
+    def test_budget_is_current_day_and_download_bound(self):
+        now = datetime(2026,12,3,17,tzinfo=timezone.utc)
+        valid = "2026-12-03T16:00:00Z,0,699984"
+        self.assertEqual(j.free_reserve(valid, now), 0)
+        for bad in ("2026-12-02T16:00:00Z,999999,999999",valid.replace("16:", "18:"),
+                    valid.replace("699984", "699983"), valid.replace(",0,", ",-1,"),
+                    valid.replace("Z", ""), None):
+            with self.assertRaises(ValueError):
+                j.free_reserve(bad, now)
+
+    def test_denied_is_not_absent(self):
+        for status, code in ((403,"AccessDenied"),(404,"NoSuchBucket")):
+            self.client.head_object.side_effect = ProviderError(status, code)
+            with self.assertRaises(ProviderError):
+                j.archive(self.client, self.reader, 999999)
+            self.client.put_object.assert_not_called()
+            self.reader.assert_not_called()
+
+    def test_version_marker_and_storage_shortage_block_writes(self):
+        for versions, storage in (({"DeleteMarkers":[{}]}, 999999), ({"IsTruncated": True},999999), ({},0)):
+            self.client.list_object_versions.return_value = versions
+            with self.assertRaises(ValueError):
+                j.archive(self.client, self.reader, storage)
+            self.client.put_object.assert_not_called()
+            self.reader.assert_not_called()
+
+    def test_private_bucket_required(self):
+        self.client.get_bucket_acl.return_value["Grants"].append(
+            {"Grantee": {"Type": "Group", "URI": "AllUsers"}})
+        with self.assertRaises(ValueError):
+            j.archive(self.client,self.reader,999999)
+        self.client.head_object.assert_not_called()
+
+    def test_existing_object_is_restored_without_turso_or_write(self):
+        self.client.head_object.side_effect = None
+        self.client.head_object.return_value = {"VersionId":"existing"}
+        self.client.get_object.return_value = {"ContentLength": 4, "Body": io.BytesIO(b"same"),
+                                               "ServerSideEncryption": "AES256"}
+        with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
+             patch.object(j, "verify_download", return_value=self.expected):
+            result = j.archive(self.client,self.reader,0)
+        self.assertFalse(result["created"])
+        self.client.get_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, VersionId="existing")
+        self.reader.assert_not_called()
+        self.client.put_object.assert_not_called()
+
+    def test_checked_input_only_and_conditional_create(self):
+        self.client.get_object.return_value = {"ContentLength": 4,"Body":io.BytesIO(b"same")}
+        with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
+             patch.object(j, "build", return_value=b"same"), patch.object(j,"verify_download",return_value=self.expected):
+            self.assertTrue(j.archive(self.client,self.reader,4)["created"])
+        self.client.put_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, Body=b"same",
+            ContentType="application/gzip", ServerSideEncryption="AES256", IfNoneMatch="*")
+        self.client.get_object.assert_called_once_with(Bucket=j.BUCKET,Key=j.KEY,VersionId="v1")
+
+    def test_landing_conflict_or_missing_rows_never_yields_candidate(self):
+        with self.assertRaises(ValueError):
+            j.build([])
+        with self.assertRaises(ValueError):
+            j.build([("operations_v1",2,["x"])])
+
+    def test_source_query_reads_only_six_staging_tables(self):
+        sql = j.row_query()
+        self.assertEqual(sql.count("FROM bob_next_"), 6)
+        self.assertNotIn("bob_current_status_v2", sql)
+        self.assertNotIn("INSERT", sql)
+        self.assertIn("LIMIT 6638", sql)
