@@ -285,7 +285,10 @@ def episode_backtest(payload):
             previous = dict.fromkeys(rules, False)
             for i in range(29, len(seg)-60):
                 result = forecast(seg[i-29:i+1], seg[i][0]+60)
-                if result["status"] in ("unknown", "at-or-above-80", "recently-high"):
+                # Exclude the post-breach recovery history from early-warning
+                # scoring, rather than counting a stale high median as a new alarm.
+                if (result["status"] in ("unknown", "at-or-above-80", "recently-high") or
+                        any(v >= 80 for v in values[i-29:i+1])):
                     previous = dict.fromkeys(rules, False)
                     continue
                 eligible += 1
