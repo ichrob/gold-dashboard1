@@ -233,6 +233,89 @@ def backtest(rows):
 
 
 
+
+def episode_backtest(payload):
+    """Score warning *starts* and threshold crossings on disjoint time periods.
+
+    Fixed 60-minute horizon. A long continuous warning counts once, at its
+    start; it is not credited for every minute. Each breach onset is counted
+    once. Only fully observed history/future at a constant limit is eligible.
+    A chronological split is supplied before evaluation; no fitting occurs.
+    This is offline validation, not a production alarm or physical diagnosis.
+    """
+    if not isinstance(payload, dict) or type(payload.get("split")) is not int or payload["split"] % 60:
+        raise ValueError("require UTC minute split")
+    rows = payload.get("minutes")
+    # Reuse strict schema and order validation without changing old backtest.
+    if not isinstance(rows, list) or len(rows) > 10080:
+        raise ValueError("expected at most seven days of minute rows")
+    prev = None
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 3 or type(row[0]) is not int or
+                row[0] % 60 or (prev is not None and row[0] <= prev) or
+                any(type(v) not in (int, float) or not math.isfinite(v) for v in row[1:]) or
+                row[1] < 0 or row[2] <= 0 or not math.isfinite(row[1] / row[2] * 100)):
+            raise ValueError("invalid or unordered observation")
+        prev = row[0]
+    split = payload["split"]
+    if not rows or not rows[0][0] < split <= rows[-1][0]:
+        raise ValueError("split must separate observed periods")
+
+    def period(data):
+        segments = []
+        for row in data:
+            if (not segments or row[0] != segments[-1][-1][0]+60 or
+                    row[2] != segments[-1][-1][2]):
+                segments.append([])
+            segments[-1].append(row)
+        rules = {name: dict(warnings=0, timelyWarnings=0, falseWarnings=0,
+                            detectedBreaches=0, missedBreaches=0)
+                 for name in ("trend", "trend_or_near_limit")}
+        eligible = breaches = censored = 0
+        for seg in segments:
+            values = [100 * (r[1] / r[2]) for r in seg]
+            onsets = {i for i in range(1, len(seg)) if values[i] >= 80 > values[i-1]}
+            # To call an onset scorable, all 60 possible lead minutes must
+            # have complete 30-min history and 60-min future in this period.
+            # Do not count a high already present at a segment's start.
+            scorable = {i for i in onsets if i >= 89 and i+59 < len(seg)}
+            breaches += len(scorable)
+            censored += len(onsets - scorable) + int(bool(values and values[0] >= 80))
+            starts = {name: [] for name in rules}
+            previous = dict.fromkeys(rules, False)
+            for i in range(29, len(seg)-60):
+                result = forecast(seg[i-29:i+1], seg[i][0]+60)
+                if result["status"] in ("unknown", "at-or-above-80", "recently-high"):
+                    previous = dict.fromkeys(rules, False)
+                    continue
+                eligible += 1
+                trend = result["status"] == "trend-warning"
+                near = max(result["latestPct"], result["recentMedianPct"]) >= 75
+                for name, predicted in (("trend", trend), ("trend_or_near_limit", trend or near)):
+                    if predicted and not previous[name]:
+                        starts[name].append(i)
+                    previous[name] = predicted
+            for name, times in starts.items():
+                found = set()
+                for i in times:
+                    hits = [j for j in onsets if i < j <= i+60]
+                    rules[name]["warnings"] += 1
+                    rules[name]["timelyWarnings" if hits else "falseWarnings"] += 1
+                    found.update(hits)
+                rules[name]["detectedBreaches"] += len(found & scorable)
+                rules[name]["missedBreaches"] += len(scorable - found)
+        for r in rules.values():
+            r["falseWarningFraction"] = (r["falseWarnings"]/r["warnings"] if r["warnings"] else None)
+            r["breachRecall"] = (r["detectedBreaches"]/breaches if breaches else None)
+        return dict(observations=len(data), segments=len(segments), eligibleMinutes=eligible,
+                    scorableBreaches=breaches, censoredBreaches=censored, rules=rules)
+    return dict(scope="chronological-offline-warning-starts-not-live-validation",
+                split=split, horizonMinutes=60, candidateThresholdPct=75,
+                earlier=period([r for r in rows if r[0] < split]),
+                later=period([r for r in rows if r[0] >= split]),
+                automaticProductionChange=False)
+
+
 def cache_episode(payload):
     """Compare existing exact host observations; no physical attribution from totals.
     Input: source, definition, instance and high/low/rebound snapshots. Each
@@ -437,12 +520,15 @@ if __name__ == "__main__":
     modes.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
     modes.add_argument("--forecast", type=int, metavar="NOW")
     modes.add_argument("--backtest", action="store_true")
+    modes.add_argument("--episode-backtest", action="store_true")
     modes.add_argument("--matched-evidence", action="store_true")
     modes.add_argument("--cache-episode", action="store_true")
     modes.add_argument("--cache-policy", type=int, metavar="NOW")
     args = parser.parse_args()
     payload = json.load(sys.stdin)
-    if args.matched_evidence:
+    if args.episode_backtest:
+        report = episode_backtest(payload)
+    elif args.matched_evidence:
         report = matched_evidence(payload)
     elif args.cache_episode:
         report = cache_episode(payload)

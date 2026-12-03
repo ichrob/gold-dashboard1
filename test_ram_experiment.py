@@ -277,3 +277,39 @@ class MatchedEvidenceTests(unittest.TestCase):
     def test_missing_repetition_is_not_proof(self):
         self.assertEqual(self.run_pairs([self.pair()])["status"], "insufficient-evidence")
         self.assertEqual(self.run_pairs([self.pair(), self.pair(7200)], "decrease")["contraryPairs"], 2)
+
+
+class EpisodeBacktestTests(unittest.TestCase):
+    def test_one_long_warning_not_counted_every_minute(self):
+        from ram_experiment import episode_backtest
+        rows = [[i*60, 76 if i < 100 else 82 if i < 103 else 55, 100] for i in range(200)]
+        rows += [[i*60, 55, 100] for i in range(200,400)]
+        r = episode_backtest(dict(minutes=rows, split=200*60))
+        a = r["earlier"]
+        self.assertEqual(a["scorableBreaches"], 1)
+        self.assertEqual(a["rules"]["trend_or_near_limit"]["warnings"], 1)
+        # Warning began 71 minutes before the breach: not a timely warning.
+        self.assertEqual(a["rules"]["trend_or_near_limit"]["falseWarnings"], 1)
+        self.assertEqual(a["rules"]["trend_or_near_limit"]["missedBreaches"], 1)
+        self.assertEqual(r["later"]["rules"]["trend"]["warnings"], 0)
+        self.assertFalse(r["automaticProductionChange"])
+
+    def test_timely_start_and_single_breach(self):
+        from ram_experiment import episode_backtest
+        rows = [[i*60, 55 if i < 60 else 76 if i < 100 else 82 if i < 105 else 55, 100]
+                for i in range(400)]
+        a = episode_backtest(dict(minutes=rows, split=200*60))["earlier"]
+        self.assertEqual(a["scorableBreaches"], 1)
+        self.assertEqual(a["rules"]["trend_or_near_limit"]["detectedBreaches"], 1)
+        self.assertEqual(a["rules"]["trend_or_near_limit"]["breachRecall"], 1)
+
+    def test_gap_limit_split_censor_and_unknown(self):
+        from ram_experiment import episode_backtest
+        rows = [[i*60, 82 if i == 100 else 55, 100] for i in range(400) if i != 90]
+        r = episode_backtest(dict(minutes=rows, split=200*60))
+        self.assertEqual(r["earlier"]["scorableBreaches"], 0)
+        self.assertEqual(r["earlier"]["censoredBreaches"], 1)
+        self.assertEqual(r["earlier"]["segments"], 2)
+        self.assertIsNone(r["earlier"]["rules"]["trend"]["breachRecall"])
+        with self.assertRaises(ValueError):
+            episode_backtest(dict(minutes=rows, split=1))
