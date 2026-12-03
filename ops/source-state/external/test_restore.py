@@ -103,3 +103,30 @@ class RestoreTest(unittest.TestCase):
             """)
             with self.assertRaisesRegex(ValueError, "health evidence differs"):
                 verify_health_evidence(db, True)
+
+    def test_independent_version_restore_never_falls_back_or_uploads(self):
+        import hashlib
+        import io
+        from unittest.mock import Mock
+        from verify_archive import restore_version
+        source = (self.schema + self.rows).encode()
+        digest = hashlib.sha256(source).hexdigest()
+        client = Mock()
+        location = {"Bucket":"archive", "Key":"checkpoint"}
+        client.get_object.return_value = {"VersionId":"v1",
+            "Body":io.BytesIO(gzip.compress(source)), "ServerSideEncryption":"AES256"}
+        counts = restore_version(client, location, "v1", digest, len(source))
+        self.assertEqual(counts["bob_operations_v1"], 1)
+        client.get_object.assert_called_once_with(**location, VersionId="v1")
+        client.reset_mock()
+        body = io.BytesIO(b"wrong")
+        client.get_object.return_value = {"VersionId":"v2", "Body":body}
+        with self.assertRaisesRegex(ValueError, "version differs"):
+            restore_version(client, location, "v1", digest, len(source))
+        self.assertTrue(body.closed)
+        client.get_object.assert_called_once_with(**location, VersionId="v1")
+        client.put_object.assert_not_called()
+        client.reset_mock()
+        with self.assertRaisesRegex(ValueError, "immutable"):
+            restore_version(client, location, "null", digest, len(source))
+        client.get_object.assert_not_called()
