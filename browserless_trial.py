@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import threading
 from pathlib import Path
 
 import requests
@@ -59,6 +60,14 @@ def capture(token, identity, moments, profile=None):
         return 'capture-failed', []
 
 
+def start(connect):
+    # Optional research can wait until the push service is serving requests.
+    timer = threading.Timer(90, run_once, args=(connect,))
+    timer.name = "bob-browserless-trial"
+    timer.daemon = True
+    timer.start()
+
+
 def run_once(connect):
     token=os.environ.get('BROWSERLESS_API_TOKEN', '').strip()
     if not token:
@@ -71,6 +80,10 @@ def run_once(connect):
             conn.execute('''CREATE TABLE IF NOT EXISTS bob_browserless_trial (
                 trial TEXT PRIMARY KEY, status TEXT NOT NULL, frame_count INTEGER NOT NULL DEFAULT 0,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
+            if conn.execute('SELECT 1 FROM bob_browserless_trial WHERE trial=%s',
+                            (TRIAL,)).fetchone():
+                print('BOB_BROWSERLESS_TRIAL status=already-reserved', flush=True)
+                return
             row=conn.execute('SELECT items FROM bob_youtube_feed_archive WHERE feed_key=%s',(archive.KEY,)).fetchone()
             entries=archive.sanitize(row[0]) if row else []
             candidate=None

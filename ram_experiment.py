@@ -397,7 +397,16 @@ def cache_policy(rows, now):
     values = [100 * (used / limit) for _, used, limit in rows]
     latest = values[-1]
     recent_breach = any(v >= 80 for v in values)
-    recovered = all(v < 75 for v in values[-15:])
+    # Once a breach has recovered, a subcritical rise cannot reopen its hold.
+    # A new breach starts a fresh recovery interval.
+    recovered = False
+    below_recovery_limit = 0
+    for value in values:
+        if value >= 80:
+            recovered = False
+        below_recovery_limit = below_recovery_limit + 1 if value < 75 else 0
+        if below_recovery_limit >= 15:
+            recovered = True
     if latest >= 80:
         status, action = "critical", "review-reserve-and-optional-background-load"
     elif recent_breach and not recovered:

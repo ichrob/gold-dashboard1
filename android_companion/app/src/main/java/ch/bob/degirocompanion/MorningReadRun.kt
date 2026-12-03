@@ -135,6 +135,20 @@ internal object MorningReadRun {
         after.forEach { (key,value) -> if(before[key]!=value) edit.putString(key,value) }
         return edit.commit()
     }
+    fun archiveCleanupPreview(c: Context): Pair<Int,String> {
+        val saved=entries(c)
+        return RunOutbox.archivedPending(saved) to RunOutbox.generation(saved)
+    }
+    fun discardOldProtocols(c: Context, expectedGeneration: String): Int {
+        check(!running && ProductDetailDelivery.cleanupIdle()) { "Lese- oder Übertragungslauf noch aktiv." }
+        val before=entries(c)
+        check(RunOutbox.currentConfirmed(before)) { "Aktuellen Bericht zuerst bestätigen lassen." }
+        check(RunOutbox.generation(before)==expectedGeneration) { "Berichtsbestand verändert; bitte erneut prüfen." }
+        val count=RunOutbox.archivedPending(before)
+        check(saveEntries(c,before,RunOutbox.discardArchives(before))) { "Löschen nicht bestätigt." }
+        PhoneDiagnostics.queue(c)
+        return count
+    }
     fun savedStatus(c: Context): String {
         val raw=latestSnapshot(c)
         if(raw==null) return if(prefs(c).getString("lastDelivered",null)!=null) "Letztes Protokoll von Bob bestätigt. Die Diagnose ist dort abrufbar." else "Noch kein Listenprotokoll übertragen."

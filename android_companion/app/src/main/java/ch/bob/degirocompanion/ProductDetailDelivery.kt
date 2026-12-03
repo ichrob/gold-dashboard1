@@ -95,6 +95,7 @@ internal object ProductDetailDelivery {
 
     private var streaming=false
     private var streamAgain=false
+    fun cleanupIdle() = !busy && !streaming
     /** Immutable per-product snapshots; never acknowledge/delete an active run. */
     fun streamCurrent(c:Context) {
         if(!MorningReadRun.running || !PhoneDiagnostics.paired(c)) return
@@ -193,7 +194,7 @@ internal object ProductDetailDelivery {
                 val status=PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch))
                 val receipt=status.optJSONObject("import")
                 when(DetailBatchReceiptPolicy.decide(batch,status.optString("batchId"),
-                    receipt?.optString("stage"))) {
+                    receipt?.optString("stage"), archived=entry.first.startsWith(RunOutbox.PREFIX))) {
                     DetailBatchReceiptPolicy.Decision.DEFER_UNAVAILABLE -> Outcome.UNAVAILABLE
                     DetailBatchReceiptPolicy.Decision.RETRY_LATER -> Outcome.NOT_READY
                     DetailBatchReceiptPolicy.Decision.UPLOAD -> {
@@ -219,8 +220,8 @@ internal object ProductDetailDelivery {
                         }
                     }
                     Outcome.UNAVAILABLE -> {
-                        // Old batches may have expired or belong to a different
-                        // paired key. Preserve evidence and try other entries.
+                        // Old batches may lack a receipt or still be importing.
+                        // Preserve evidence and try other entries.
                         p.deferred++
                         next(c,visited,p,completed)
                     }

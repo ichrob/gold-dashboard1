@@ -381,6 +381,11 @@ def project(storage):
         "scope": "physical-provider-volume-single-observation-not-savings"
     }
 
+    # Reuse the original authenticated sample, before the public projection
+    # strips provider identity. No new query, scheduler, or mutation gate.
+    from storage_manager_policy import compact_storage_status
+    result['storageManager'] = compact_storage_status(storage)
+
     # Read-only receipt for the *configured* weekend one-shot attempt.
     # A claimed ID is not evidence of a completed VACUUM, and even a
     # completed VACUUM does not prove provider-level physical savings.

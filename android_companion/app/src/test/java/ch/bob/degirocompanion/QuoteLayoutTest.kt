@@ -7,6 +7,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuoteLayoutTest {
+    @Test fun wrappedLeverageInOcrTitleUsesOneTextLayer() {
+        fun line(text: String, top: Int) = QuoteLayout.Line(text, 0, top, 480, top + 20)
+        val rows = listOf(line("SG Gold Turbo BEST Open-End Call", 10),
+            line("BAR 3100 BP 3100 Bv 10 LV", 45), line("8.75", 80))
+        val words = rows.flatMap { row -> row.text.split(" ").mapIndexed { i, word ->
+            QuoteLayout.Line(word, i * 50, row.top, i * 50 + 45, row.bottom)
+        } }
+        val result = QuoteLayout.extract(rows + words, rows)
+        assertEquals("8,75", result["Hebel"])
+        assertEquals("3100", result["KO-Schwelle"])
+        assertNull(result["Anzeigezeit"])
+        assertNull(QuoteLayout.extract(rows.dropLast(1) + words.take(2), rows.dropLast(1))["Hebel"])
+    }
+
     @Test fun productHeaderExcludesAccountBannerAndChart() {
         fun line(text:String,y:Int)=QuoteLayout.Line(text,0,y,300,y+20)
         val page=listOf(line("CHF 999,00 2,00 (1,00%)",0),line("SG Gold Knock-Out Warrant",30),

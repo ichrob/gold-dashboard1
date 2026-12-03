@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import evidence_archive as archive
@@ -15,6 +17,38 @@ from aiven_health import configured as aiven_restore_configured
 # Folder identity is private configuration, never committed to this public repo.
 FOLDER_ID = os.environ.get('BOB_ARCHIVE_DRIVE_FOLDER_ID', '')
 RESERVE_BYTES = 256 * 1024 * 1024
+
+
+@contextmanager
+def _traffic_phase(phase, path=None, *, segments=None):
+    """One bounded log per existing phase, never a second transfer or proof."""
+    started = time.monotonic()
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        try:
+            # A completed upload/download describes file bytes, not retries,
+            # headers, billed egress or integrity verification of a download.
+            size = Path(path).stat().st_size if completed and path is not None else None
+            record = {
+                'phase': phase, 'completed': completed, 'fileBytes': size,
+                'durationMs': round((time.monotonic() - started) * 1000),
+            }
+            if phase in ('local-restore', 'remote-restore'):
+                # Successful restore_check verified each COPY length and digest.
+                # Count only outbound payload, excluding the COPY TO readback.
+                sent = None
+                if completed and isinstance(segments, list) and segments and all(
+                    isinstance(item, dict) and type(item.get('bytes')) is int
+                    and item['bytes'] >= 0 for item in segments
+                ):
+                    sent = sum(item['bytes'] for item in segments)
+                record['logicalCopyBytesSent'] = sent
+            print('BOB_ARCHIVE_TRANSFER ' + json.dumps(record, separators=(',', ':')), flush=True)
+        except Exception:
+            pass  # Diagnostics cannot alter the original transfer or proof.
 
 
 class GoogleDrive:
@@ -150,7 +184,8 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
     checksum = result['sha256']
     # Check locally before consuming Drive storage, then restore again from Drive.
     progress('local-restore')
-    archive.restore_check(path, checksum, restore_dsn, temporary_session=temporary_session)
+    with _traffic_phase('local-restore', segments=result.get('tables')):
+        archive.restore_check(path, checksum, restore_dsn, temporary_session=temporary_session)
     encrypted = os.environ.get('BOB_ARCHIVE_ENCRYPT_BEFORE_UPLOAD') == '1'
     recovery_verified = False
     if encrypted:
@@ -162,11 +197,13 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
         seal_proof = sealing.seal(path, sealed, checksum)
         path.unlink()
         progress('encrypted-upload')
-        file_id = drive.upload(sealed, seal_proof['ciphertextSha256'])
+        with _traffic_phase('drive-encrypted-upload', sealed):
+            file_id = drive.upload(sealed, seal_proof['ciphertextSha256'])
         sealed.unlink()
         encrypted_download = work / 'downloaded.zip.aesgcm'
         progress('encrypted-download')
-        drive.download(file_id, encrypted_download)
+        with _traffic_phase('drive-encrypted-download', encrypted_download):
+            drive.download(file_id, encrypted_download)
         progress('authenticated-decrypt')
         downloaded = work / 'downloaded.zip'
         sealing.unseal(encrypted_download, downloaded, checksum)
@@ -182,12 +219,15 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
         # Legacy compatibility. This is not client-side encryption and cannot
         # authorize archival deletion of source diagnostic rows.
         progress('upload')
-        file_id = drive.upload(path, checksum)
+        with _traffic_phase('drive-upload', path):
+            file_id = drive.upload(path, checksum)
         downloaded = work / 'downloaded.zip'
         progress('download')
-        drive.download(file_id, downloaded)
+        with _traffic_phase('drive-download', downloaded):
+            drive.download(file_id, downloaded)
     progress('remote-restore')
-    receipt = archive.restore_check(downloaded, checksum, restore_dsn, temporary_session=temporary_session)
+    with _traffic_phase('remote-restore', segments=result.get('tables')):
+        receipt = archive.restore_check(downloaded, checksum, restore_dsn, temporary_session=temporary_session)
     receipt.update(restoreIsolation=isolation, restoreTargetPolicy=target_policy,
         driveFileId=file_id, driveFolderId=getattr(drive, 'folder_id', FOLDER_ID),
         remoteDownloadVerified=True, driveQuotaBefore=quota,
@@ -200,7 +240,8 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
     receipt_path.write_text(json.dumps(receipt, sort_keys=True, indent=2))
     os.chmod(receipt_path, 0o600)
     progress('receipt-upload')
-    receipt_id = drive.upload(receipt_path, archive.digest(receipt_path))
+    with _traffic_phase('drive-receipt-upload', receipt_path):
+        receipt_id = drive.upload(receipt_path, archive.digest(receipt_path))
     # Only redundant scratch copies after verified remote restore and receipt.
     # Database originals and the durable Drive archive remain untouched.
     downloaded.unlink()

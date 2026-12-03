@@ -199,6 +199,15 @@ class CachePolicyTests(unittest.TestCase):
         self.assertTrue(r["recoveryConfirmed"])
         self.assertEqual(self.policy([55]*14+[90]+[75]+[55]*14)["status"], "recovery-hold")
 
+    def test_only_a_new_breach_reopens_a_completed_recovery(self):
+        recovered = [85] + [55] * 15
+        r = self.policy(recovered + [76] * 14)
+        self.assertTrue(r["recoveryConfirmed"])
+        self.assertEqual(r["status"], "elevated")
+        r = self.policy(recovered + [85] + [55] * 13)
+        self.assertFalse(r["recoveryConfirmed"])
+        self.assertEqual(r["status"], "recovery-hold")
+
     def test_sustained_load_and_boundary(self):
         for values, status in (([55]*25+[70]*5, "elevated"),
                                ([55]*25+[61]*5, "investigate"),

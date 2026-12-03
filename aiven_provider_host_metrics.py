@@ -149,6 +149,17 @@ def read(environ=None, request_once=None, now=None):
         return {"status": "provider-metrics-unavailable"}
 
 
+def history_capacity_available(host):
+    """Require at least 25 percent free in both measured resources."""
+    if not isinstance(host, dict):
+        return False
+    for field in ("memoryUsedPct", "diskUsedPct"):
+        used = host.get(field)
+        if type(used) not in (int, float) or not 0 <= used <= 75:
+            return False
+    return True
+
+
 def main():
     result = read()
     print(json.dumps({"status": result["status"], "hostMetricObserved": result["status"] == "observed"}, sort_keys=True))

@@ -49,19 +49,18 @@ jobs:
               print('All runtime bindings present')
           PY
       - uses: actions/checkout@v4
-      - name: Measure Aiven RAM reserve
+      - name: Check Aiven RAM and disk reserve
         if: github.event_name == 'push'
         run: |
           python - <<'PYTHON'
-          from aiven_provider_host_metrics import read
+          from aiven_provider_host_metrics import history_capacity_available, read
           result = read()
           if result["status"] != "observed":
               raise SystemExit(result["status"])
           host = result["host"]
-          free = 100 - host["memoryUsedPct"]
-          print(f'{host["service"]} {host["observedAt"]} available RAM: {free:.2f}%')
-          if free < 25:
-              raise SystemExit("Below 25% available RAM")
+          if not history_capacity_available(host):
+              raise SystemExit("Aiven RAM or disk reserve below 25% or unconfirmed")
+          print(f'{host["service"]} {host["observedAt"]} RAM and disk reserve confirmed')
           PYTHON
       - name: Verify Aiven read-only SQL over TLS
         if: github.event_name == 'push'

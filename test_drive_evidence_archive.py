@@ -16,6 +16,53 @@ class FakeDrive:
 
 
 class DriveSafety(unittest.TestCase):
+    def test_traffic_phase_only_logs_completed_file_bytes_without_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'private-name.zip'
+            path.write_bytes(b'1234567')
+            with patch('builtins.print') as log:
+                with runner._traffic_phase('drive-encrypted-upload', path):
+                    pass
+                with self.assertRaisesRegex(ValueError, 'private error'):
+                    with runner._traffic_phase('drive-encrypted-download', path):
+                        raise ValueError('private error')
+                with runner._traffic_phase('remote-restore'):
+                    pass
+            records = [json.loads(call.args[0].split(' ', 1)[1]) for call in log.call_args_list]
+            self.assertEqual([(r['phase'], r['completed'], r['fileBytes']) for r in records], [
+                ('drive-encrypted-upload', True, 7),
+                ('drive-encrypted-download', False, None),
+                ('remote-restore', True, None)])
+            for call in log.call_args_list:
+                self.assertTrue(call.args[0].startswith('BOB_ARCHIVE_TRANSFER '))
+                self.assertNotIn('private', call.args[0])
+            with patch('builtins.print', side_effect=OSError('logging unavailable')):
+                with runner._traffic_phase('drive-upload', path):
+                    pass
+                with self.assertRaisesRegex(ValueError, 'original'):
+                    with runner._traffic_phase('drive-upload', path):
+                        raise ValueError('original')
+
+    def test_restore_copy_bytes_use_only_successful_complete_segment_lengths(self):
+        segments = [{'bytes': 17}, {'bytes': 0}, {'bytes': 23}]
+        with patch('builtins.print') as log:
+            for phase in ('local-restore', 'remote-restore'):
+                with runner._traffic_phase(phase, segments=segments):
+                    pass
+            for invalid in (None, [], [{'bytes': True}], [{'bytes': 17}, {}]):
+                with runner._traffic_phase('local-restore', segments=invalid):
+                    pass
+            with self.assertRaises(ValueError):
+                with runner._traffic_phase('remote-restore', segments=segments):
+                    raise ValueError('incomplete restore')
+            with runner._traffic_phase('drive-upload'):
+                pass
+        records = [json.loads(call.args[0].split(' ', 1)[1]) for call in log.call_args_list]
+        self.assertEqual([row['logicalCopyBytesSent'] for row in records[:-1]],
+                         [40, 40, None, None, None, None, None])
+        self.assertNotIn('logicalCopyBytesSent', records[-1])
+        self.assertTrue(all(row['fileBytes'] is None for row in records))
+
     def test_transport_leaves_308_for_resumable_upload_handler(self):
         with patch('google.oauth2.credentials.Credentials.from_authorized_user_info'), patch('googleapiclient.discovery.build') as build:
             runner.GoogleDrive(info={}, folder_id='fixture')
@@ -49,14 +96,17 @@ class DriveSafety(unittest.TestCase):
         drive = FakeDrive()
         def export(dsn, path, **kwargs):
             Path(path).write_bytes(b'test-archive')
-            return {'sha256': runner.archive.digest(path), 'databaseBytes': 10}
+            return {'sha256': runner.archive.digest(path), 'databaseBytes': 10, 'tables': [{'bytes': 41}]}
         def verify(path, checksum, dsn, **kwargs):
             return {'restoreVerified': True, 'deletionPermitted': False}
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(runner, 'verify_restore_isolation', return_value='separate-database-instance'), \
              patch.object(runner.archive, 'export', side_effect=export), \
-             patch.object(runner.archive, 'restore_check', side_effect=verify):
+             patch.object(runner.archive, 'restore_check', side_effect=verify), patch('builtins.print') as log:
             receipt = runner.run('source', AIVEN_TEST_URI, directory, drive)
+        phases = [json.loads(call.args[0].split(' ', 1)[1]) for call in log.call_args_list]
+        self.assertEqual([(row['phase'], row['logicalCopyBytesSent']) for row in phases
+                          if 'logicalCopyBytesSent' in row], [('local-restore', 41), ('remote-restore', 41)])
         self.assertEqual(receipt['restoreTargetPolicy'], 'aiven-uri-validated')
         self.assertEqual(json.loads(drive.files['1'])['restoreTargetPolicy'], 'aiven-uri-validated')
         self.assertNotIn('aivencloud.com', str(receipt))

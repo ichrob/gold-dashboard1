@@ -11,10 +11,20 @@ class BrowserlessTrialTests(unittest.TestCase):
             trial.run_once(connect)
         connect.assert_not_called()
 
-    def test_reserved_attempt_never_calls_provider(self):
+    def test_reserved_attempt_skips_source_reads(self):
+        connect = MagicMock()
+        conn = connect.return_value.__enter__.return_value
+        conn.execute.return_value.fetchone.return_value = (1,)
+        with patch.dict('os.environ', {'BROWSERLESS_API_TOKEN':'private'}), patch.object(trial, 'capture') as capture:
+            trial.run_once(connect)
+        self.assertEqual(conn.execute.call_count, 2)
+        self.assertIn('SELECT 1 FROM bob_browserless_trial', conn.execute.call_args.args[0])
+        capture.assert_not_called()
+
+    def test_concurrent_reservation_never_calls_provider(self):
         conn=MagicMock();connect=MagicMock()
         connect.return_value.__enter__.return_value=conn
-        conn.execute.return_value.fetchone.side_effect=[([],),({'sections':[{'evidence':[{'at':18}]}]},),None]
+        conn.execute.return_value.fetchone.side_effect=[None, ([],),({'sections':[{'evidence':[{'at':18}]}]},),None]
         with patch.dict('os.environ',{'BROWSERLESS_API_TOKEN':'private'}),patch('youtube_feed_archive.sanitize',return_value=[{}]),patch('youtube_feed_archive.selected_ids',return_value=['ZZcYAKr9FGY']),patch.object(trial,'capture') as capture,contextlib.redirect_stdout(io.StringIO()):
             trial.run_once(connect)
         capture.assert_not_called()

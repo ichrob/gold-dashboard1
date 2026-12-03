@@ -724,6 +724,9 @@ def run_audit_harvest_once(database, *, scheduled_at=None):
 
 
 def run_test_repair_once(database):
+    if os.environ.get('BOB_SIMULATION_PAUSED') == '1':
+        print('BOB_TEST_REPAIR simulation_paused', flush=True)
+        return time.time() + 120
     if historical_markets_closed(int(time.time() * 1000)):
         print('BOB_TEST_REPAIR market_closed_repair_paused', flush=True)
         return
@@ -2425,7 +2428,7 @@ if __name__ == "__main__":
     import browserless_profile
     threading.Thread(target=browserless_profile.probe,name="bob-browserless-profile-check",daemon=True).start()
     import browserless_trial
-    threading.Thread(target=browserless_trial.run_once,args=(db,),name="bob-browserless-trial",daemon=True).start()
+    browserless_trial.start(db)
     import handset_list_worker
     threading.Thread(target=handset_list_worker.loop,args=(db,),name="bob-handset-list",daemon=True).start()
     BobHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

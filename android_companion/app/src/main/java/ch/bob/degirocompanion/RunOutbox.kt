@@ -32,6 +32,9 @@ internal object RunOutbox {
     fun currentPending(entries: Map<String, String>) = CURRENT in entries
     fun currentConfirmed(entries: Map<String, String>) = CURRENT !in entries && RESUME in entries
     fun archivedPending(entries: Map<String, String>) = entries.keys.count { it.startsWith(PREFIX) }
+    /** Explicit owner cleanup: preserve current delivery and resume checkpoint. */
+    fun discardArchives(entries: Map<String, String>): Map<String, String> =
+        entries.filterKeys { !it.startsWith(PREFIX) }
     fun pendingKey(entries: Map<String, String>): String? = candidateKeys(entries).firstOrNull()
     fun start(entries: Map<String, String>, raw: String, archiveKey: String): Map<String, String> {
         require(archiveKey.startsWith(PREFIX) && archiveKey !in entries)
