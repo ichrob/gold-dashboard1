@@ -17,7 +17,7 @@ from verify_archive import verify_download
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from external_history_batch import BUCKET, b2_client
-from history_turso_index import URL, NoRedirect
+from history_turso_index import URL, NoRedirect, execute
 
 # Release receipt: #2314 / 7383769314, including the separate landing comparison.
 SQL_SHA = "5560c625c02a37d7fd9ed735c12f7dec625fc7a41b9902b6e3835e827a4dde62"
@@ -201,6 +201,23 @@ def journal_client():
     return client
 
 
+def reserve_upload():
+    # The regional S3 endpoint rejects conditional PUT. This durable unique row
+    # gives one runner one attempt, even after runner death or a lost response.
+    # Existing remote versions are restored without consulting this table.
+    execute("""CREATE TABLE IF NOT EXISTS bob_b2_journal_upload_claim_v1 (
+        object_key TEXT PRIMARY KEY NOT NULL, gzip_sha256 TEXT NOT NULL
+    )""")
+    execute("INSERT INTO bob_b2_journal_upload_claim_v1(object_key,gzip_sha256) VALUES (?,?)",
+            (KEY, GZIP_SHA))
+
+
+def assert_no_remote_version(client):
+    versions = client.list_object_versions(Bucket=BUCKET, Prefix=KEY, MaxKeys=2)
+    if versions.get("IsTruncated") or versions.get("Versions") or versions.get("DeleteMarkers"):
+        raise ValueError("Prior B2 version or hide marker requires owner review")
+
+
 def archive(client, reader, storage, *, allow_new):
     location = dict(Bucket=BUCKET, Key=KEY)
     try:
@@ -229,14 +246,14 @@ def archive(client, reader, storage, *, allow_new):
             raise ValueError("A new B2 checkpoint requires existing write and list permissions")
         # A hidden current version can make HEAD return 404. Check versions
         # before publication so an ambiguity never creates a second generation.
-        versions = client.list_object_versions(Bucket=BUCKET, Prefix=KEY, MaxKeys=2)
-        if (versions.get("IsTruncated") or versions.get("Versions") or versions.get("DeleteMarkers")):
-            raise ValueError("Prior B2 version or hide marker requires owner review")
+        assert_no_remote_version(client)
         if storage < GZIP_BYTES:
             raise ValueError("Insufficient verified free B2 storage")
         packed = build(reader())
+        reserve_upload()
+        assert_no_remote_version(client)
         put = client.put_object(**location, Body=packed, ContentType="application/gzip",
-                                ServerSideEncryption="AES256", IfNoneMatch="*", ContentLength=len(packed),
+                                ServerSideEncryption="AES256", ContentLength=len(packed),
                                 ContentMD5=base64.b64encode(hashlib.md5(packed, usedforsecurity=False).digest()).decode("ascii"))
         version = put.get("VersionId")
     else:
