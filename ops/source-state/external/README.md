@@ -74,7 +74,13 @@ frischen lokalen Datenbank.
 Das vorhandene Ziel in bob-operations-staging trägt das Präfix bob_next_.
 Die ersten fünf Tabellen und ihre Fremdschlüssel wurden am 03.12. direkt am
 Ziel geprüft. Die sechste isolierte Tabelle wird additiv mit
-native-journal-status.sql angelegt. Vor jedem Import werden Spalten,
+native-journal-staging.sql angelegt. Vor jedem Import werden Spalten,
 Typen, Primärschlüssel und die Referenzen der Evidenz geprüft. Der Import
 schreibt ausschließlich in diese sechs isolierten Tabellen. Der bestehende
 Produktivpfad für Statusansichten verwendet bob_current_status_v2.
+
+Für die Abnahme des nativen Bestands im Staging-Adapter
+`JOURNAL_TABLE_SET=next` setzen. Er greift dann für Operations, Ledger,
+Status-v1 und Archivcursor auf die isolierten Tabellen zu. SQL-Werte werden
+unverändert als Parameter übergeben. Die additive Migration legt den getrennten Archivcursor zunächst leer an.
+Erst den belegten Quellcursor übernehmen und danach das Archiv-Binding aktivieren.

@@ -9,9 +9,12 @@ function result(value) {
     meta: {changes: value.rowsAffected}};
 }
 
-export function session(client) {
+// Closed SQL templates are supplied by worker.mjs; all user data is bound.
+const journalTable = /\bbob_(?:operations_v1|operation_codes_v1|health_flags_v2|health_samples_v2|repairs_v1|status_views_v1|operations_archive_cursor_v1)\b/g;
+
+export function session(client, isolated = false) {
   function prepare(sql, args = []) {
-    const statement = {sql, args};
+    const statement = {sql: isolated ? sql.replace(journalTable, name => name.replace('bob_', 'bob_next_')) : sql, args};
     const all = async () => result(await client.execute(statement));
     return {statement, bind: (...values) => prepare(sql, values),
       all, run: all, first: async () => (await all()).results[0] ?? null};
@@ -38,7 +41,7 @@ export function stagingFetch(openClient) {
       return await worker.fetch(request, {WRITE_TOKEN: env.WRITE_TOKEN,
         HEALTH_CODE_STORAGE: env.HEALTH_CODE_STORAGE,
         OPS_ARCHIVE: env.OPS_ARCHIVE,
-        DB: {withSession: () => session(client)}}, context);
+        DB: {withSession: () => session(client, env.JOURNAL_TABLE_SET === 'next')}}, context);
     } finally {
       if (pending.length) ctx.waitUntil(Promise.allSettled(pending).then(() => client.close()));
       else client.close();
