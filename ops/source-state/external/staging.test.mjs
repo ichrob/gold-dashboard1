@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createClient} from '@libsql/client';
-import {session} from './staging.mjs';
+import {session, stagingFetch} from './staging.mjs';
 import worker from '../worker.mjs';
 
 test('libSQL preserves immutable health evidence, status freshness and atomic writes', async () => {
@@ -108,4 +108,72 @@ test('health evidence is stage-bound and survives compact/legacy retries without
   } finally {
     client.close();
   }
+});
+
+for (const failReadback of [false,true]) {
+  test('journal ACK precedes archive completion; readback failure='+failReadback, async () => {
+    const client = createClient({url:'file::memory:'});
+    const tasks = [];
+    let closeCount = 0;
+    let archiveBytes;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    try {
+      for (const name of ['operations-schema','operations-archive-cursor'])
+        await client.executeMultiple(await readFile(new URL('../'+name+'.sql',import.meta.url),'utf8'));
+      const old = Date.now()/1000-8*86400;
+      const archivedId = 'a'.repeat(32);
+      await client.execute({sql:'INSERT INTO bob_operations_v1 VALUES (?,?,?,?,?)',
+        args:[archivedId,'health',old,old,'{}']});
+      await client.execute({sql:'INSERT INTO bob_operation_codes_v1 VALUES (?,?,?,?,?)',
+        args:['job',old,archivedId,1,0]});
+      const fetch = stagingFetch(() => ({
+        execute: stmt => client.execute(stmt), batch: (stmts,mode) => client.batch(stmts,mode),
+        close() { closeCount++; }
+      }));
+      const archive = {
+        async get() {
+          await gate;
+          if (!archiveBytes || failReadback) return null;
+          return new Response(archiveBytes).body;
+        },
+        async put(key,bytes) { archiveBytes = bytes; }
+      };
+      const event = {id:'0'.repeat(32),traceId:'b'.repeat(32),stage:'transport',at:Date.now()/1000,payload:{}};
+      const body = JSON.stringify({op:'put',event});
+      const response = await fetch(new Request('https://example.invalid/v1/operations',{
+        method:'POST', body, headers:{Authorization:'Bearer test','Content-Length':String(Buffer.byteLength(body))}
+      }),{WRITE_TOKEN:'test',OPS_ARCHIVE:archive},{waitUntil(task) { tasks.push(task); }});
+      assert.equal(await response.json(),true);
+      assert.equal(closeCount,0);
+      release();
+      const [archived,closed] = await Promise.allSettled(tasks);
+      assert.equal(archived.status, failReadback?'rejected':'fulfilled');
+      if (failReadback) assert.match(archived.reason.message,/readback incomplete/);
+      assert.equal(closed.status,'fulfilled');
+      assert.equal(closeCount,1);
+      const cursor = await client.execute('SELECT event_id FROM bob_operations_archive_cursor_v1');
+      assert.equal(cursor.rows[0].event_id,failReadback?'':archivedId);
+      assert.equal((await client.execute('SELECT count(*) n FROM bob_operations_v1')).rows[0].n,2);
+      assert.equal((await client.execute('SELECT event_id FROM bob_operation_codes_v1')).rows[0].event_id,archivedId);
+    } finally { release(); await Promise.allSettled(tasks); client.close(); }
+  });
+}
+
+test('per-stage top 20 breaks receipt-time ties by original ID',async () => {
+  const client = createClient({url:'file::memory:'});
+  try {
+    await client.executeMultiple(await readFile(new URL('../operations-schema.sql',import.meta.url),'utf8'));
+    const db = session(client);
+    const received = Date.now()/1000;
+    const ids = Array.from({length:23},(_,i)=>i.toString(16).padStart(32,'0'));
+    for (const id of ids)
+      await client.execute({sql:'INSERT INTO bob_operations_v1 VALUES (?,?,?,?,?)',
+        args:[id,'transport',received,received,JSON.stringify({id,stage:'transport',at:received})]});
+    const body = JSON.stringify({op:'report',repairs:[]});
+    const request = new Request('https://example.invalid/v1/operations',{method:'POST',body,
+      headers:{Authorization:'Bearer t','Content-Length':String(Buffer.byteLength(body))}});
+    const response = await worker.fetch(request,{WRITE_TOKEN:'t',DB:{withSession:()=>db}},{});
+    assert.deepEqual((await response.json()).events.map(e=>e.id),ids.reverse().slice(0,20));
+  } finally { client.close(); }
 });

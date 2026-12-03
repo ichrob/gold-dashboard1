@@ -34,3 +34,26 @@ class RestoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, "Foreign key check failed"):
                 restore(snapshot.encode(), directory)
+
+    def test_replacement_only_restore_uses_external_digest_and_encryption(self):
+        import hashlib
+        import io
+        from verify_archive import verify_download
+        source = (self.schema + self.rows).encode()
+        digest = hashlib.sha256(source).hexdigest()
+        def download(encryption):
+            return {"Body": io.BytesIO(gzip.compress(source)), "ServerSideEncryption": encryption}
+        self.assertEqual(len(verify_download(download("AES256"), digest, len(source), require_compact=True)), 6)
+        with self.assertRaisesRegex(ValueError, "encryption"):
+            verify_download(download(None), digest, len(source), require_compact=True)
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            verify_download(download("AES256"), "0"*64, len(source), require_compact=True)
+
+    def test_compact_sample_requires_its_exact_dictionary(self):
+        source = self.schema + """
+            INSERT INTO bob_operations_v1 VALUES ('event','health',1,2,'{}');
+            INSERT INTO bob_health_samples_v2 VALUES ('[["job",1,0]]',1,'event');
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "compact journal references"):
+                restore(source.encode(), directory, require_compact=True)
