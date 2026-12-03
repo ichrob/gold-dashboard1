@@ -67,10 +67,13 @@ jobs:
           assert monitor.get('monitorStatus') in ('active','idle','checking'), 'Monitor not reporting a completed cycle'
 
           research=health.get('strategyResearch') or {}
-          assert research.get('enabled') is True and research.get('running') is True, 'Daily strategy research worker stopped'
-          if research_active and (local.hour>8 or local.minute>=25):
-              assert research.get('phase') not in ('retry','unconfigured','starting'), 'Research failed; waiting for retry'
-              assert research.get('lastAttemptAt') is not None, 'Research has not attempted a daily check'
+          if research.get('phase')=='owner-storage-pause':
+              assert research.get('enabled') is False and research.get('running') is False, 'Research owner-pause state inconsistent'
+          else:
+              assert research.get('enabled') is True and research.get('running') is True, 'Daily strategy research worker stopped'
+              if research_active and (local.hour>8 or local.minute>=25):
+                  assert research.get('phase') not in ('retry','unconfigured','starting'), 'Research failed; waiting for retry'
+                  assert research.get('lastAttemptAt') is not None, 'Research has not attempted a daily check'
 
           paper=push.get('paperObservation') or {}
           accounts_total=paper.get('accountsTotal')
@@ -79,7 +82,9 @@ jobs:
           # Permit future additions, but fail if the current inventory shrinks or any profile is unchecked.
           assert isinstance(accounts_total,int) and accounts_total>=7, 'Paper health inventory incomplete'
           assert paper.get('realOrders') is False, 'Paper-only safety marker missing'
-          if active:
+          if paper.get('pauseReason')=='owner-storage-pause':
+              assert paper.get('state')=='paused', 'Paper owner-pause state inconsistent'
+          elif active:
               if local.hour==8 and local.minute<10:
                   assert paper.get('state') in ('ok','warming'), 'Paper heartbeat unexpected at market open'
               else:
@@ -90,5 +95,5 @@ jobs:
               assert paper.get('state')=='paused', 'Off-hours paper should be paused'
           # These are heartbeat checks, NOT validation of real market quotes,
           # independently verified net returns, broker fills or trading success.
-          print(f'Bob health checks passed: market, monitor, {accounts_total} paper heartbeats, research worker')
+          print(f'Bob health checks passed: market, monitor, {accounts_total} paper accounts, research phase {research.get("phase")}')
           PY
