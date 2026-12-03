@@ -31,6 +31,8 @@ def restore(dump, directory, *, require_compact=False):
                 JOIN bob_operations_v1 e ON e.id=s.event_id
                 WHERE e.stage!='health' OR e.observed!=s.observed OR json_type(s.flags)!='array'
                   OR json_array_length(s.flags)=0 OR json_array_length(s.flags)!=(
+                    SELECT count(DISTINCT j.value->>0) FROM json_each(s.flags) j)
+                  OR json_array_length(s.flags)!=(
                     SELECT count(*) FROM bob_health_flags_v2 f WHERE f.flags=s.flags)
                   OR EXISTS (SELECT 1 FROM json_each(s.flags) j WHERE NOT EXISTS (
                     SELECT 1 FROM bob_health_flags_v2 f WHERE f.flags=s.flags

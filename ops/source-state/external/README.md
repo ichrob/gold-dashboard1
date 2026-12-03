@@ -70,3 +70,11 @@ Beide Werte stammen aus dem abgeschlossenen Quellmanifest. Der Aufruf benötigt
 ausschließlich das vorhandene B2-Objekt und Leserechte. Er prüft AES256,
 Originalgröße, SHA-256 und die Wiederherstellung aller sechs Tabellen in einer
 frischen lokalen Datenbank.
+
+Das vorhandene Ziel in bob-operations-staging trägt das Präfix bob_next_.
+Die ersten fünf Tabellen und ihre Fremdschlüssel wurden am 03.12. direkt am
+Ziel geprüft. Die sechste isolierte Tabelle wird additiv mit
+native-journal-status.sql angelegt. Vor jedem Import werden Spalten,
+Typen, Primärschlüssel und die Referenzen der Evidenz geprüft. Der Import
+schreibt ausschließlich in diese sechs isolierten Tabellen. Der bestehende
+Produktivpfad für Statusansichten verwendet bob_current_status_v2.

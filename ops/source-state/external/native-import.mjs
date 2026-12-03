@@ -95,9 +95,32 @@ export async function importSlice(client, bytes, expectedSha256) {
   const tx = await client.transaction('write');
   let inserted = 0;
   try {
+    const fkSetting = await tx.execute('PRAGMA foreign_keys');
+    requireMatch(fkSetting.rows[0]?.foreign_keys===1, 'Target foreign keys are disabled');
+    // The live status-v2 path shares this database. Import only into the
+    // isolated native tables; never fall back to an older canonical table.
     for (const [name,cols,keys] of specs) {
-      const select = 'SELECT '+cols.join(',')+' FROM '+name+' WHERE '+keys.map(k=>k+'=?').join(' AND ');
-      const insert = 'INSERT INTO '+name+'('+cols.join(',')+') VALUES('+cols.map(()=>'?').join(',')+')';
+      const target = name.replace('bob_', 'bob_next_');
+      const {rows} = await tx.execute('PRAGMA table_info('+target+')');
+      const actualKeys = rows.filter(r=>r.pk).sort((a,b)=>a.pk-b.pk).map(r=>r.name);
+      requireMatch(isDeepStrictEqual(rows.map(r=>r.name),cols) && isDeepStrictEqual(actualKeys,keys),
+        'Unexpected staging schema in '+target);
+      for (const col of rows) {
+        const expected = ['observed','received','at'].includes(col.name) ? 'REAL' :
+          ['good','bad'].includes(col.name) ? 'INTEGER' : 'TEXT';
+        requireMatch(col.type.toUpperCase()===expected && (col.notnull===1 || col.pk>0),
+          'Unexpected column contract in '+target);
+      }
+      if (cols.includes('event_id')) {
+        const fk = await tx.execute('PRAGMA foreign_key_list('+target+')');
+        requireMatch(fk.rows.some(r=>r.from==='event_id' && r.table==='bob_next_operations_v1' &&
+          r.to==='id' && r.on_delete==='CASCADE'),'Unexpected evidence reference in '+target);
+      }
+    }
+    for (const [name,cols,keys] of specs) {
+      const target = name.replace('bob_', 'bob_next_');
+      const select = 'SELECT '+cols.join(',')+' FROM '+target+' WHERE '+keys.map(k=>k+'=?').join(' AND ');
+      const insert = 'INSERT INTO '+target+'('+cols.join(',')+') VALUES('+cols.map(()=>'?').join(',')+')';
       for (const row of tables[name]) {
         const args = keys.map(k=>row[cols.indexOf(k)]);
         let {rows} = await tx.execute({sql:select,args});
@@ -116,7 +139,8 @@ export async function importSlice(client, bytes, expectedSha256) {
       ['bob_health_flags_v2','flags',[...new Set(tables.bob_health_flags_v2.map(r=>r[1]))]]
     ]) {
       if (!referenced.length) continue;
-      const {rows} = await tx.execute({sql:'SELECT count(*) n FROM '+name+' WHERE '+column+
+      const target = name.replace('bob_', 'bob_next_');
+      const {rows} = await tx.execute({sql:'SELECT count(*) n FROM '+target+' WHERE '+column+
         ' IN (SELECT value FROM json_each(?))',args:[JSON.stringify(referenced)]});
       requireMatch(rows[0].n === tables[name].length, 'Unexpected dependent rows in '+name);
     }
