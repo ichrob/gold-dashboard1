@@ -219,6 +219,37 @@ class PaperInputEvidenceTests(unittest.TestCase):
         self.assertNotIn("DELETE ",sql)
         self.assertIn("do not prove trade entries",result["note"])
 
+    def test_timeout_backoff_is_bounded_and_only_applies_to_the_owner_pause(self):
+        class Canceled(Exception):
+            sqlstate = "57014"
+            diag = Mock(message_primary="canceling statement due to statement timeout")
+
+        conn = Mock()
+        conn.transaction.return_value = _Tx()
+        conn.execute.side_effect = Canceled()
+        with (patch.dict(ev.os.environ, BOB_SIMULATION_PAUSED="1"),
+              patch.object(ev, "_paused_retry_at", 0),
+              patch.object(ev.time, "monotonic", return_value=100) as clock):
+            def read():
+                return ev.latest(conn, now_ms=1000000, session_mode="trading")
+            self.assertEqual(read()["reason"], "paper-input-query-unavailable")
+            self.assertEqual(read()["reason"], "paused-paper-input-timeout-backoff")
+            conn.execute.assert_called_once()
+            conn.execute.side_effect = None
+            conn.execute.return_value.fetchone.return_value = None
+            with patch.dict(ev.os.environ, BOB_SIMULATION_PAUSED="0"):
+                self.assertEqual(read()["status"], "not-yet-observed")
+            clock.return_value += ev._PAUSED_RETRY_SECONDS
+            self.assertEqual(read()["status"], "not-yet-observed")
+            self.assertEqual(conn.execute.call_count, 3)
+
+    def test_concurrent_paused_probe_does_not_wait_or_execute_sql(self):
+        conn = Mock()
+        with patch.dict(ev.os.environ, BOB_SIMULATION_PAUSED="1"), ev._paused_latest_lock:
+            result = ev.latest(conn, now_ms=1000000, session_mode="trading")
+        self.assertEqual(result["reason"], "paused-paper-input-read-in-progress")
+        conn.execute.assert_not_called()
+
     def test_weekend_without_capture_is_pause_not_system_failure(self):
         conn = Mock()
         conn.transaction.return_value = _Tx()
