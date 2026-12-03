@@ -175,3 +175,43 @@ class CacheEpisodeTests(unittest.TestCase):
         self.assertEqual(r["status"], "file-component-not-demonstrated")
         self.assertEqual(r["scope"], "isolated-cgroup")
         self.assertFalse(r["fullPhysicalPartitionProven"])
+
+
+class CachePolicyTests(unittest.TestCase):
+    def policy(self, values, now=1800):
+        from ram_experiment import cache_policy
+        return cache_policy([[i*60, v, 100] for i, v in enumerate(values)], now)
+
+    def test_immediate_critical_and_no_automatic_mutation(self):
+        r = self.policy([55]*29+[80])
+        self.assertEqual(r["status"], "critical")
+        self.assertEqual(r["minutesAtOrAbove80"], 1)
+        self.assertEqual(r["minutesInTarget"], 29)
+        for key in ("automaticProductionChange", "cacheEvictionAllowed",
+                    "databaseRestartAllowed"):
+            self.assertFalse(r[key])
+        self.assertEqual(r["physicalCause"], "unknown")
+
+    def test_recovery_hold_requires_fifteen_complete_minutes(self):
+        self.assertEqual(self.policy([55]*15+[90]+[55]*14)["status"], "recovery-hold")
+        r = self.policy([55]*14+[90]+[55]*15)
+        self.assertEqual(r["status"], "target")
+        self.assertTrue(r["recoveryConfirmed"])
+        self.assertEqual(self.policy([55]*14+[90]+[75]+[55]*14)["status"], "recovery-hold")
+
+    def test_sustained_load_and_boundary(self):
+        for values, status in (([55]*25+[70]*5, "elevated"),
+                               ([55]*25+[61]*5, "investigate"),
+                               ([55]*29+[70], "watch"),
+                               ([60]*30, "target"),
+                               ([0]*30, "below-target")):
+            self.assertEqual(self.policy(values)["status"], status)
+        self.assertEqual(self.policy([70]*30)["p95Pct"], 70)
+
+    def test_stale_or_incomplete_data_withholds_actions(self):
+        for r in (self.policy([85]*30, 1921), self.policy([85]*29),
+                  self.policy([55]*29+[None])):
+            self.assertEqual(r["status"], "unknown")
+            self.assertEqual(r["action"], "withhold-changes-check-observation")
+            self.assertFalse(r["automaticProductionChange"])
+
