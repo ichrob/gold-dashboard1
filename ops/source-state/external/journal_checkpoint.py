@@ -216,7 +216,8 @@ def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
     if counts != {"bob_"+t: n for t, _, _, n in TABLES}:
         raise ValueError("Restored counts differ from the independent source receipt")
     return {"created": head is None, "remoteRestoreVerified": True, "sourceSha256": SQL_SHA,
-            "gzipBytes": GZIP_BYTES, "counts": counts, "scope": "20261203-staging-only"}
+            "sourceBytes": SQL_BYTES, "gzipSha256": GZIP_SHA, "gzipBytes": GZIP_BYTES,
+            "objectVersionId": version, "counts": counts, "scope": "20261203-staging-only"}
 
 
 if __name__ == "__main__":
