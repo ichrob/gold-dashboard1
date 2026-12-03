@@ -118,6 +118,9 @@ class CheckpointTests(unittest.TestCase):
              patch.object(j, "verify_download", return_value=self.expected):
             result = j.archive(self.client, self.reader, 0, allow_new=False)
         self.assertFalse(result["created"])
+        self.assertEqual(result["objectVersionId"], "existing")
+        self.assertEqual(result["sourceBytes"], j.SQL_BYTES)
+        self.assertEqual(result["gzipSha256"], j.GZIP_SHA)
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, VersionId="existing")
         self.reader.assert_not_called()
         self.client.put_object.assert_not_called()
