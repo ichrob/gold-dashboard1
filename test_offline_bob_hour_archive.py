@@ -113,14 +113,17 @@ class ExactArchiveTests(unittest.TestCase):
         def read(action,payload):
             self.assertEqual(action,"read")
             return recover_original_hours(conn,payload["key"],payload["missingClocks"],now_ms=now)
-        with patch.object(c,"_DMI_ARCHIVE_ATTEMPT",None), patch.object(c,"_DMI_ARCHIVE_READBACK",None), patch.object(c,"request",side_effect=read) as req:
+        with patch.object(c,"_DMI_ARCHIVE_ATTEMPT",None), patch.object(c,"_DMI_ARCHIVE_READBACK",None), patch.object(c,"request",side_effect=read) as req, patch("builtins.print") as log:
             c.refresh_dmi_archive(server,now=now/1000)
             c.refresh_dmi_archive(server,now=now/1000+30)
             self.assertEqual(req.call_count,1)
+            context = " source=biquote/1h requestedOpenMs=" + ",".join(str(b["openTime"]) for b in full[15:18])
+            self.assertTrue(log.call_args.args[0].endswith(context))
             self.assertEqual(c.dmi_archive_candidate(native,now=now/1000),full)
             self.assertEqual(len(native),31)
             req.side_effect=OSError("unavailable")
             c.refresh_dmi_archive(server,now=now/1000+300)
+            log.assert_called_with("BOB_DMI_ARCHIVE_READ unavailable" + context, flush=True)
             self.assertEqual(c.dmi_archive_candidate(native,now=now/1000+300),[])
 
     def test_thanksgiving_gap_reports_exact_missing_and_ambiguous_clocks(self):
