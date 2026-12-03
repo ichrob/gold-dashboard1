@@ -41,8 +41,48 @@ def restore(dump, directory, *, require_compact=False):
                 LIMIT 1""").fetchone()
             if invalid:
                 raise ValueError("Incomplete compact journal references")
+        verify_health_evidence(db, compact <= tables)
         return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 for table in sorted(required)}
+
+
+def verify_health_evidence(db, has_compact):
+    """Compare derived evidence to original health events, including multiplicity.
+
+    Mirrors the writer's text-code filter, v2 good-bit and grouped OR semantics.
+    Older good codes retain their zero good bit; no historical rows are repaired.
+    An inconsistent snapshot must fail verification, not silently normalize.
+    """
+    compact_rows = """
+        UNION ALL
+        SELECT f.code,s.observed,s.event_id,f.good,f.bad,-1
+        FROM bob_health_samples_v2 s
+        JOIN bob_health_flags_v2 f ON f.flags=s.flags
+    """ if has_compact else ""
+    mismatch = db.execute("""
+        WITH bits AS (
+          SELECT e.id event_id,e.observed,j.value code,
+                 coalesce(json_extract(e.event,'$.payload.evidenceVersion')=2,0) good,0 bad
+          FROM bob_operations_v1 e,json_each(e.event,'$.payload.goodCodes') j
+          WHERE e.stage='health' AND j.type='text'
+          UNION ALL
+          SELECT e.id,e.observed,j.value,0,1
+          FROM bob_operations_v1 e,json_each(e.event,'$.payload.badCodes') j
+          WHERE e.stage='health' AND j.type='text'
+        ), expected AS (
+          SELECT code,observed,event_id,max(good) good,max(bad) bad
+          FROM bits GROUP BY code,observed,event_id
+        ), compared AS (
+          SELECT code,observed,event_id,good,bad,1 delta FROM expected
+          UNION ALL
+          SELECT code,observed,event_id,good,bad,-1 FROM bob_operation_codes_v1
+    """ + compact_rows + """
+        )
+        SELECT 1 FROM compared GROUP BY code,observed,event_id,good,bad
+        HAVING sum(delta) != 0 LIMIT 1
+    """).fetchone()
+    if mismatch:
+        raise ValueError("Journal health evidence differs from original events")
 
 
 def verify_download(download, digest, size, *, require_compact):
