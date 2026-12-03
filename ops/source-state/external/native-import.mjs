@@ -95,13 +95,18 @@ export async function importSlice(client, bytes, expectedSha256) {
   const tx = await client.transaction('write');
   let inserted = 0;
   try {
-    const fkSetting = await tx.execute('PRAGMA foreign_keys');
+    const targets = specs.map(([name])=>name.replace('bob_', 'bob_next_'));
+    const schemaQueries = ['PRAGMA foreign_keys', ...targets.map(target=>'PRAGMA table_info('+target+')'),
+      'PRAGMA foreign_key_list(bob_next_operation_codes_v1)', 'PRAGMA foreign_key_list(bob_next_health_samples_v2)'];
+    const meta = await tx.batch(schemaQueries);
+    const schema = new Map(schemaQueries.map((sql,i)=>[sql,meta[i]]));
+    const fkSetting = schema.get('PRAGMA foreign_keys');
     requireMatch(fkSetting.rows[0]?.foreign_keys===1, 'Target foreign keys are disabled');
     // The live status-v2 path shares this database. Import only into the
     // isolated native tables; never fall back to an older canonical table.
     for (const [name,cols,keys] of specs) {
       const target = name.replace('bob_', 'bob_next_');
-      const {rows} = await tx.execute('PRAGMA table_info('+target+')');
+      const {rows} = schema.get('PRAGMA table_info('+target+')');
       const actualKeys = rows.filter(r=>r.pk).sort((a,b)=>a.pk-b.pk).map(r=>r.name);
       requireMatch(isDeepStrictEqual(rows.map(r=>r.name),cols) && isDeepStrictEqual(actualKeys,keys),
         'Unexpected staging schema in '+target);
@@ -112,23 +117,32 @@ export async function importSlice(client, bytes, expectedSha256) {
           'Unexpected column contract in '+target);
       }
       if (cols.includes('event_id')) {
-        const fk = await tx.execute('PRAGMA foreign_key_list('+target+')');
+        const fk = schema.get('PRAGMA foreign_key_list('+target+')');
         requireMatch(fk.rows.some(r=>r.from==='event_id' && r.table==='bob_next_operations_v1' &&
           r.to==='id' && r.on_delete==='CASCADE'),'Unexpected evidence reference in '+target);
       }
     }
+    // One network batch for inserts and one for keyed readbacks. A write
+    // transaction can otherwise expire before a modest slice reaches Turso.
+    const inserts = [], readbacks = [], originals = [];
     for (const [name,cols,keys] of specs) {
       const target = name.replace('bob_', 'bob_next_');
-      const select = 'SELECT '+cols.join(',')+' FROM '+target+' WHERE '+keys.map(k=>k+'=?').join(' AND ');
-      const insert = 'INSERT INTO '+target+'('+cols.join(',')+') VALUES('+cols.map(()=>'?').join(',')+')';
+      const lookup = ' FROM '+target+' WHERE '+keys.map(k=>k+'=?').join(' AND ');
+      const insert = 'INSERT INTO '+target+'('+cols.join(',')+') SELECT '+cols.map(()=>'?').join(',')+
+        ' WHERE NOT EXISTS (SELECT 1'+lookup+')';
       for (const row of tables[name]) {
         const args = keys.map(k=>row[cols.indexOf(k)]);
-        let {rows} = await tx.execute({sql:select,args});
-        if (!rows.length) {
-          await tx.execute({sql:insert,args:row});
-          inserted++;
-          ({rows} = await tx.execute({sql:select,args}));
-        }
+        inserts.push({sql:insert,args:[...row,...args]});
+        readbacks.push({sql:'SELECT '+cols.join(',')+lookup,args});
+        originals.push({name,row});
+      }
+    }
+    if (inserts.length) {
+      const changed = await tx.batch(inserts);
+      inserted = changed.reduce((total,result)=>total+result.rowsAffected,0);
+      const restored = await tx.batch(readbacks);
+      for (const [index,{name,row}] of originals.entries()) {
+        const rows = restored[index].rows;
         requireMatch(rows.length===1 && isDeepStrictEqual(Array.from(rows[0]),row), 'Target conflict in '+name);
       }
     }
