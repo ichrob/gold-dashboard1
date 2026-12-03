@@ -64,20 +64,28 @@ def _safe_connection_failure_status(error):
     return 'connection-not-confirmed'
 
 
-def probe(environ=None, connect=None, *, coverage_day=None):
+def probe(environ=None, connect=None, *, coverage_day=None, include_failure_phase=False):
     """Return a bounded, secret-free status; never accept arbitrary SQL."""
+    phase = 'local-setup'
+
+    def failure(status, read_only=True):
+        result = {'status': status, 'readOnly': read_only}
+        if include_failure_phase:
+            result['failurePhase'] = phase
+        return result
+
     env = os.environ if environ is None else environ
     uri = env.get('BOB_AIVEN_TEST_DATABASE_URL', '')
     pem = env.get('BOB_AIVEN_TEST_CA_PEM', '').strip()
     root = env.get('BOB_AIVEN_TEST_CA_FILE', '') or '/etc/secrets/bob_aiven_ca.pem'
     if not uri or not (pem or Path(root).is_file()):
-        return {'status': 'not-configured', 'readOnly': True}
+        return failure('not-configured')
     if not _valid_aiven_uri(uri):
-        return {'status': 'invalid-configuration', 'readOnly': True}
+        return failure('invalid-configuration')
     # A full PEM can be entered as a second Render environment variable.
     if pem and (len(pem) > 32768 or not pem.startswith('-----BEGIN CERTIFICATE-----')
                 or not pem.endswith('-----END CERTIFICATE-----')):
-        return {'status': 'invalid-configuration', 'readOnly': True}
+        return failure('invalid-configuration')
     try:
         if connect is None:
             import psycopg
@@ -85,15 +93,17 @@ def probe(environ=None, connect=None, *, coverage_day=None):
         ca = _temporary_ca_certificate(pem + '\n') if pem else nullcontext(root)
         # Explicit settings override a weaker sslmode=require in Aiven's URI.
         with ca as ca_path:
+            phase = 'connect-tls'
             with connect(uri, sslmode='verify-full', sslrootcert=ca_path,
                          connect_timeout=5, autocommit=True,
                          application_name='bob_aiven_test_read_only',
                          options='-c default_transaction_read_only=on -c statement_timeout=1500') as conn:
+                phase = 'read-only-sql'
                 with conn.cursor() as cursor:
                     cursor.execute('BEGIN READ ONLY')
                     cursor.execute("SELECT current_setting('transaction_read_only')")
                     if cursor.fetchone()[0] != 'on':
-                        return {'status': 'read-only-not-confirmed', 'readOnly': False}
+                        return failure('read-only-not-confirmed', read_only=False)
                     if coverage_day is not None:
                         from datetime import date, datetime, time, timedelta
                         from zoneinfo import ZoneInfo
@@ -116,11 +126,11 @@ def probe(environ=None, connect=None, *, coverage_day=None):
                                     lastAt=last, extraRevisions=extra)
                     cursor.execute('SELECT 1')
                     if cursor.fetchone()[0] != 1:
-                        return {'status': 'query-not-confirmed', 'readOnly': True}
+                        return failure('query-not-confirmed')
         return {'status': 'connected-read-only', 'readOnly': True}
     except Exception as error:
         # libpq/psycopg exception strings can contain endpoints and credentials.
-        return {'status': _safe_connection_failure_status(error), 'readOnly': True}
+        return failure(_safe_connection_failure_status(error))
 
 
 def main():
