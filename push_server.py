@@ -2428,7 +2428,7 @@ if __name__ == "__main__":
     import browserless_profile
     threading.Thread(target=browserless_profile.probe,name="bob-browserless-profile-check",daemon=True).start()
     import browserless_trial
-    threading.Thread(target=browserless_trial.run_once,args=(db,),name="bob-browserless-trial",daemon=True).start()
+    browserless_trial.start(db)
     import handset_list_worker
     threading.Thread(target=handset_list_worker.loop,args=(db,),name="bob-handset-list",daemon=True).start()
     BobHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
