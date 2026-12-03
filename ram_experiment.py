@@ -232,6 +232,64 @@ def backtest(rows):
                 automaticProductionChange=False)
 
 
+
+def cache_episode(payload):
+    """Compare existing exact host observations; no physical attribution from totals.
+    Input: source, definition, instance and high/low/rebound snapshots. Each
+    snapshot has timestamp (epoch seconds), instance, usage_bytes, limit_bytes
+    and optional cgroup-v2 file, shmem, anon, inactive_file (all bytes).
+    The caller must verify all components refer to the same sample and instance.
+    """
+    unknown = dict(status="unknown", automaticProductionChange=False)
+    if not isinstance(payload, dict):
+        return dict(unknown, reason="missing-payload")
+    source, definition, instance = (payload.get(k) for k in ("source", "definition", "instance"))
+    if (source not in ("render-provider", "isolated-cgroup") or
+            definition not in ("cgroup-v2-memory.current", "provider-total-unspecified") or
+            not isinstance(instance, str) or instance.strip().lower() in ("", "unknown")):
+        return dict(unknown, reason="missing-provenance")
+    phases = ("high", "low", "rebound")
+    samples = [payload.get(p) for p in phases]
+    fields = ("file", "shmem", "anon", "inactive_file")
+    for s in samples:
+        if (not isinstance(s, dict) or s.get("instance") != instance or
+                any(type(s.get(k)) is not int for k in ("timestamp", "usage_bytes", "limit_bytes")) or
+                s["limit_bytes"] <= 0 or s["usage_bytes"] < 0):
+            return dict(unknown, reason="invalid-sample")
+        if any(s.get(k) is not None and (type(s[k]) is not int or s[k] < 0) for k in fields):
+            return dict(unknown, reason="invalid-component")
+        if s.get("file") is not None and any(s.get(k) is not None and s[k] > s["file"]
+                                            for k in ("shmem", "inactive_file")):
+            return dict(unknown, reason="inconsistent-file-components")
+    high, low, rebound = samples
+    if (not high["timestamp"] < low["timestamp"] < rebound["timestamp"] or
+            len({s["limit_bytes"] for s in samples}) != 1):
+        return dict(unknown, reason="unordered-or-limit-change")
+    if not low["usage_bytes"] < min(high["usage_bytes"], rebound["usage_bytes"]):
+        return dict(unknown, reason="no-drop-and-rebound")
+    values = []
+    for s in samples:
+        v = {"usage_bytes": s["usage_bytes"]}
+        if definition == "cgroup-v2-memory.current":
+            v.update({k: s.get(k) for k in fields})
+            v["file_minus_shmem"] = (s["file"] - s["shmem"] if s.get("file") is not None
+                                     and s.get("shmem") is not None else None)
+        values.append(v)
+    def delta(a, b):
+        return {k: b[k] - a[k] if a[k] is not None and b[k] is not None else None for k in a}
+    drop, recovery = delta(values[0], values[1]), delta(values[1], values[2])
+    aligned = all(v.get("file_minus_shmem") is not None for v in values)
+    association = aligned and drop["file_minus_shmem"] < 0 and recovery["file_minus_shmem"] > 0
+    return dict(status=("file-component-co-movement" if association else
+                        "file-component-not-demonstrated" if aligned else "physical-components-unknown"),
+                scope=source, definition=definition, instance=instance,
+                timestamps=dict(zip(phases, [s["timestamp"] for s in samples])),
+                components=dict(zip(phases, values)), dropDeltaBytes=drop,
+                reboundDeltaBytes=recovery, limitBytes=high["limit_bytes"],
+                fullPhysicalPartitionProven=False, reclaimableBytes=None,
+                automaticProductionChange=False)
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
@@ -239,9 +297,12 @@ if __name__ == "__main__":
     modes.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
     modes.add_argument("--forecast", type=int, metavar="NOW")
     modes.add_argument("--backtest", action="store_true")
+    modes.add_argument("--cache-episode", action="store_true")
     args = parser.parse_args()
     payload = json.load(sys.stdin)
-    if args.backtest:
+    if args.cache_episode:
+        report = cache_episode(payload)
+    elif args.backtest:
         report = backtest(payload)
     elif args.forecast is not None:
         report = forecast(payload, args.forecast)

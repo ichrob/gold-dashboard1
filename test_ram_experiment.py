@@ -127,3 +127,51 @@ class BacktestTests(unittest.TestCase):
         rows[2][0] = rows[1][0]
         with self.assertRaises(ValueError):
             backtest(rows)
+
+
+class CacheEpisodeTests(unittest.TestCase):
+    def episode(self):
+        return dict(source="render-provider", definition="cgroup-v2-memory.current",
+                    instance="db", **{phase: dict(instance="db", timestamp=i*30,
+                    limit_bytes=256, usage_bytes=usage, file=file, shmem=20,
+                    anon=40, inactive_file=10)
+                    for i, (phase, usage, file) in enumerate(
+                        (("high", 220, 150), ("low", 130, 60), ("rebound", 200, 130)))})
+
+    def test_file_change_without_reclaim_claim(self):
+        from ram_experiment import cache_episode
+        r = cache_episode(self.episode())
+        self.assertEqual(r["status"], "file-component-co-movement")
+        self.assertEqual(r["dropDeltaBytes"]["file_minus_shmem"], -90)
+        self.assertEqual(r["reboundDeltaBytes"]["file_minus_shmem"], 70)
+        self.assertIsNone(r["reclaimableBytes"])
+        self.assertFalse(r["fullPhysicalPartitionProven"])
+        self.assertFalse(r["automaticProductionChange"])
+
+    def test_missing_or_unspecified_components(self):
+        from ram_experiment import cache_episode
+        p = self.episode()
+        p["low"].pop("shmem")
+        r = cache_episode(p)
+        self.assertEqual(r["status"], "physical-components-unknown")
+        self.assertIsNone(r["dropDeltaBytes"]["file_minus_shmem"])
+        p["definition"] = "provider-total-unspecified"
+        self.assertEqual(cache_episode(p)["dropDeltaBytes"], {"usage_bytes": -90})
+
+    def test_unmatched_or_inconsistent_observations(self):
+        from ram_experiment import cache_episode
+        for change in (dict(instance="other"), dict(timestamp=0), dict(limit_bytes=512),
+                       dict(shmem=61), dict(file=-1), dict(usage_bytes=True)):
+            p = self.episode()
+            p["low"].update(change)
+            self.assertEqual(cache_episode(p)["status"], "unknown")
+
+    def test_non_file_drop_and_lab_scope(self):
+        from ram_experiment import cache_episode
+        p = self.episode()
+        p["source"] = "isolated-cgroup"
+        p["low"]["file"] = 150
+        r = cache_episode(p)
+        self.assertEqual(r["status"], "file-component-not-demonstrated")
+        self.assertEqual(r["scope"], "isolated-cgroup")
+        self.assertFalse(r["fullPhysicalPartitionProven"])
