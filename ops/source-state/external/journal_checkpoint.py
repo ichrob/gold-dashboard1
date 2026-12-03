@@ -188,6 +188,8 @@ def build(rows):
 def journal_client():
     # This checkpoint is below one MB and already fully buffered. B2's S3
     # endpoint can close a streaming PUT during its HTTP 100-continue handshake.
+    # On an ambiguous response, the next run must inspect versions before PUT.
+    os.environ["AWS_MAX_ATTEMPTS"] = "1"
     os.environ["AWS_REQUEST_CHECKSUM_CALCULATION"] = "when_required"
     client = b2_client()
 
