@@ -97,15 +97,29 @@ def verify_download(download, digest, size, *, require_compact):
         return restore(restored, after, require_compact=require_compact)
 
 
+def restore_version(client, location, version_id, digest, size):
+    """Read exactly the independently recorded version; never upload or retry."""
+    if not isinstance(version_id, str) or not version_id.strip() or version_id == "null":
+        raise ValueError("An immutable archive version is required")
+    download = client.get_object(**location, VersionId=version_id)
+    if download.get("VersionId") != version_id:
+        download["Body"].close()
+        raise ValueError("Archive version differs from the independent receipt")
+    return verify_download(download, digest, size, require_compact=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, nargs="?")
     parser.add_argument("--restore-sha256", help="Restore only, using an independent source digest")
     parser.add_argument("--source-bytes", type=int, help="Uncompressed size from source manifest")
+    parser.add_argument("--version-id", help="Immutable B2 version from the independent receipt (restore only)")
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--require-compact", action="store_true",
                         help="Require both compact journal tables in the snapshot")
     args = parser.parse_args()
+    if args.version_id is not None and (args.restore_sha256 is None or not args.version_id.strip() or args.version_id == "null"):
+        parser.error("--version-id requires restore-only mode and an immutable version")
     import boto3
     from botocore.exceptions import ClientError
     if args.restore_sha256 is not None:
@@ -127,7 +141,11 @@ def main():
                           aws_secret_access_key=os.environ["B2_APPLICATION_KEY"])
     location = {"Bucket": args.bucket, "Key": key}
     if args.restore_sha256 is not None:
-        print(key, verify_download(client.get_object(**location), digest, size, require_compact=True))
+        if args.version_id is not None:
+            counts = restore_version(client, location, args.version_id, digest, size)
+            print(key, "pinned-version-verified", counts)
+        else:
+            print(key, "current-version-only", verify_download(client.get_object(**location), digest, size, require_compact=True))
         return
     try:
         download = client.get_object(**location)
