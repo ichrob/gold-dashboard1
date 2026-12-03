@@ -198,9 +198,12 @@ def plan_batch(jobs, resources, reservation_snapshot, *, now):
         versions[key] = version
     projected = {k: dict(v) for k, v in resources.items()
                  if k in RESOURCES and type(v) is dict} if type(resources) is dict else {}
+    # Validate the original observation before adding reservations. A negative
+    # or otherwise invalid used counter must not become valid by addition.
+    base_assessment = assess(projected, now=now)['resources']
     for resource, value in totals.items():
         row = projected.get(resource)
-        if row is not None and type(row.get('used')) is int:
+        if row is not None and base_assessment[resource]['usedPct'] is not None:
             row['used'] += value
     seen = set(reservations)
     result['status'] = 'planned-review-only'
@@ -235,12 +238,14 @@ def from_storage_snapshot(storage):
     and SQL health are explicitly not capacity observations.
     """
     from storage_capacity import ALLOCATION_BYTES
+    from render_disk_metrics import RESOURCE
 
     rows = storage if type(storage) is dict else {}
     volume = rows.get('renderVolume')
     resources = {}
     if (type(volume) is dict and volume.get('status') == 'observed'
             and volume.get('source') == 'render-metrics-api'
+            and volume.get('resource') == RESOURCE
             and volume.get('scope') == 'volume-usage'
             and volume.get('unit') == 'bytes'
             and type(rows.get('configuredAllocationBytes')) is int
@@ -258,5 +263,7 @@ def compact_storage_status(storage):
     disk = rows['render_disk']
     observed = sum(row['usedPct'] is not None for row in rows.values())
     return dict(renderDiskStatus=disk['status'], renderDiskUsedPct=disk['usedPct'],
+                renderDiskObservedAt=(storage['renderVolume']['observedAt']
+                                      if disk['usedPct'] is not None else None),
                 observedResources=observed, totalResources=len(rows),
-                planOnly=True, mutationAuthorized=False)
+                planOnly=True, mutationAuthorized=False, deletionAuthorized=False)

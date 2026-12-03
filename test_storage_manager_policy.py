@@ -188,5 +188,45 @@ class StorageBatchTests(unittest.TestCase):
                          'reservation-inventory-unverified')
 
 
+    def test_negative_usage_cannot_be_repaired_by_reservation(self):
+        self.resources['b2_disk'] = sample(-5)
+        self.resources.pop('drive_disk')
+        self.snapshot['reservations'] = [dict(jobId='existing', dataVersion='a'*64,
+                                             provider='b2', peakBytes={'b2_disk':15})]
+        self.assertIsNone(self.plan([self.job('new')])['plans'][0]['candidate'])
+
+
+class StorageSnapshotAdapterTests(unittest.TestCase):
+    def snapshot(self):
+        from render_disk_metrics import RESOURCE
+        from storage_capacity import ALLOCATION_BYTES
+        return dict(observedAt=NOW, configuredAllocationBytes=ALLOCATION_BYTES,
+                    databaseBytes=123, archiveWorker={'driveQuotaAvailable': 123},
+                    renderVolume=dict(status='observed', source='render-metrics-api',
+                                      resource=RESOURCE, scope='volume-usage', unit='bytes',
+                                      diskUsage=1_900_000_000, observedAt=NOW-60))
+
+    def test_only_current_bound_provider_volume_is_observed(self):
+        from storage_manager_policy import compact_storage_status
+        result = compact_storage_status(self.snapshot())
+        self.assertEqual(result['renderDiskUsedPct'], 38.0)
+        self.assertEqual(result['renderDiskObservedAt'], NOW-60)
+        self.assertEqual(result['observedResources'], 1)
+        self.assertFalse(result['mutationAuthorized'])
+        self.assertFalse(result['deletionAuthorized'])
+
+    def test_wrong_resource_stale_and_logical_size_do_not_substitute(self):
+        from storage_manager_policy import compact_storage_status
+        for change in ({'resource':'other'}, {'source':'unknown'}, {'observedAt':NOW-301},
+                       {'observedAt':NOW+1}, {'unit':'GB'}, {'diskUsage':True}):
+            with self.subTest(change=change):
+                snapshot = self.snapshot()
+                snapshot['renderVolume'].update(change)
+                result = compact_storage_status(snapshot)
+                self.assertEqual(result['observedResources'], 0)
+                self.assertIsNone(result['renderDiskObservedAt'])
+                self.assertIsNone(result['renderDiskUsedPct'])
+
+
 if __name__ == '__main__':
     unittest.main()
