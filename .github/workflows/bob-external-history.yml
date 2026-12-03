@@ -58,7 +58,7 @@ jobs:
           PY
       - uses: actions/checkout@v4
       - name: Verify journal access on checkpoint integration
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Verify bound B2 journal access for staging receipt 5560c625 (#2480)'
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify bound B2 journal access for staging receipt 5560c625 (#2480)') && contains(github.event.head_commit.message, '[skip render]')
         env:
           DIGEST: 5560c625c02a37d7fd9ed735c12f7dec625fc7a41b9902b6e3835e827a4dde62
           JOURNAL_MODE: journal-access
