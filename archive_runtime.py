@@ -17,7 +17,7 @@ def load(conn):
 
 
 def save(conn, state):
-    conn.execute('INSERT INTO bob_settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+    conn.execute('INSERT INTO bob_settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE bob_settings.value IS DISTINCT FROM excluded.value',
                  (KEY, json.dumps(state)))
 
 
