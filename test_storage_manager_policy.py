@@ -215,6 +215,22 @@ class StorageSnapshotAdapterTests(unittest.TestCase):
         self.assertFalse(result['mutationAuthorized'])
         self.assertFalse(result['deletionAuthorized'])
 
+    def test_cached_samples_count_only_with_their_original_fresh_timestamp(self):
+        from storage_manager_policy import compact_storage_status
+        snap = self.snapshot()
+        snap['renderMemorySample'] = dict(verified=True, used=6, limit=10,
+                                          observedAt=NOW-299, unit='bytes')
+        snap['archiveDriveQuotaSample'] = dict(verified=True, used=4, limit=10,
+                                               observedAt=NOW-300, unit='bytes')
+        result = compact_storage_status(snap)
+        self.assertEqual((result['observedResources'], result['renderRamUsedPct'],
+                          result['driveDiskUsedPct']), (3, 60, 40))
+        snap['observedAt'] += 2
+        stale = compact_storage_status(snap)
+        self.assertEqual(stale['observedResources'], 1)
+        self.assertNotIn('driveDiskUsedPct', stale)
+        self.assertNotIn('renderRamUsedPct', stale)
+
     def test_wrong_resource_stale_and_logical_size_do_not_substitute(self):
         from storage_manager_policy import compact_storage_status
         for change in ({'resource':'other'}, {'source':'unknown'}, {'observedAt':NOW-301},

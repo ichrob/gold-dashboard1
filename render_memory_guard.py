@@ -97,6 +97,11 @@ def assess(usage, limits, now):
         # Two widely separated "good" snapshots are not evidence about
         # intervening spikes. Never fill gaps or interpolate missing readings.
         return denied
+    # Reuse the newest paired observation for the read-only storage dashboard.
+    latest = at[-1]
+    if maximum[latest] > 0:
+        denied['latestMemory'] = dict(verified=True, unit='bytes', used=used[latest],
+                                      limit=maximum[latest], observedAt=latest)
     # Require ten minutes of dense, aligned readings, not a last value/mean.
     for tick in at:
         limit = maximum[tick]
@@ -109,6 +114,12 @@ def assess(usage, limits, now):
             'newestSampleAt':at[-1]}
 
 
+def cached_memory():
+    """Return a copy without acquiring the network reader's lock or starting I/O."""
+    result = _cache or {}
+    return dict(result.get('latestMemory', {}))
+
+
 def report():
     """At most two authorized read-only Render metrics GETs per minute."""
     global _cache, _cached_at
@@ -118,7 +129,7 @@ def report():
     now = time.time()
     with _lock:
         if _cache is not None and 0 <= now - _cached_at < _CACHE_SECONDS:
-            result = dict(_cache)
+            result = {k: v for k, v in _cache.items() if k != 'latestMemory'}
             if (result.get('status') == 'memory-headroom-observed'
                     and not 0 <= now-result.get('newestSampleAt', 0) <= _FRESH):
                 return {'status':'memory-proof-unavailable',
@@ -141,8 +152,8 @@ def report():
             # Never log provider error bodies, redirect targets or credentials.
             result = {'status':'memory-proof-unavailable',
                       'maintenanceAuthorized':False}
-        _cache, _cached_at = dict(result), now
-        return dict(result)
+        _cache, _cached_at = result, now
+        return {k: v for k, v in result.items() if k != 'latestMemory'}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

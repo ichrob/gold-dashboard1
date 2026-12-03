@@ -40,7 +40,7 @@ def drive_client(db):
         info = credentials(conn)
         state = load(conn)
     return GoogleDrive(info=info, folder_id=state.get('folderId', ''),
-                       parent_id=os.environ.get('BOB_ARCHIVE_PARENT_FOLDER_ID', ''))
+                       parent_id=os.environ.get('BOB_ARCHIVE_PARENT_FOLDER_ID', ''), configured_archive=True)
 
 
 def prepare(db):
