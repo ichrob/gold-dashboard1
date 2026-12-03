@@ -63,6 +63,15 @@ class CheckpointTests(unittest.TestCase):
             self.client.put_object.assert_not_called()
             self.reader.assert_not_called()
 
+    def test_private_metadata_fallback_rejects_unverified_bucket(self):
+        self.client.get_bucket_acl.side_effect = ProviderError(403, "AccessDenied")
+        with patch.object(j, "verify_native_private_bucket", side_effect=ValueError) as check:
+            with self.assertRaises(ValueError):
+                j.archive(self.client, self.reader, 999999, allow_new=True)
+        check.assert_called_once_with()
+        self.client.head_object.assert_not_called()
+        self.client.put_object.assert_not_called()
+
     def test_private_bucket_required(self):
         self.client.get_bucket_acl.return_value["Grants"].append(
             {"Grantee": {"Type": "Group", "URI": "AllUsers"}})
