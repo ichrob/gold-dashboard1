@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RunOutboxTest {
+    @Test fun explicitArchiveCleanupPreservesCurrentAndResume() {
+        val entries=mapOf(RunOutbox.CURRENT to "current",RunOutbox.RESUME to "checkpoint",
+            "saved_run_1" to "old","saved_run_2" to "older")
+        val remaining=RunOutbox.discardArchives(entries)
+        assertEquals(mapOf(RunOutbox.CURRENT to "current",RunOutbox.RESUME to "checkpoint"),remaining)
+        assertEquals(0,RunOutbox.archivedPending(remaining))
+        assertEquals(2,RunOutbox.archivedPending(entries))
+        assertEquals(mapOf(RunOutbox.RESUME to "checkpoint"),
+            RunOutbox.discardArchives(entries-RunOutbox.CURRENT))
+    }
     @Test fun currentReceiptSurvivesDeferredArchivesAndLateArchiveAck() {
         val initial=RunOutbox.checkpoint(mapOf(RunOutbox.CURRENT to "latest",
             "saved_run_1" to "old", "saved_run_2" to "older"),"latest")
