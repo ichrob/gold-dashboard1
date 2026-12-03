@@ -1,4 +1,5 @@
 """Manual Turso staging checkpoint from the independently verified #2314 receipt."""
+import base64
 from contextlib import closing
 from datetime import datetime, timezone
 import gzip
@@ -35,6 +36,35 @@ TABLES = (
 )
 TIME_COLUMNS = {"observed", "received", "at"}
 MAX_REPLY = 12 * 1024 * 1024
+
+
+def scope_status(storage):
+    """Only bounded booleans about the single configured archive target."""
+    allowed = storage["allowed"]
+    buckets = allowed["buckets"]
+    prefix = allowed["namePrefix"]
+    capabilities = allowed["capabilities"]
+    bucket_allowed = buckets is None or (
+        isinstance(buckets, list) and any(b.get("name") == BUCKET for b in buckets))
+    return {"regionMatches": storage["s3ApiUrl"] == "https://s3.eu-central-003.backblazeb2.com",
+            "bucketAllowed": bucket_allowed,
+            "prefixAllowed": prefix is None or (isinstance(prefix,str) and KEY.startswith(prefix)),
+            "listFiles": "listFiles" in capabilities, "readFiles": "readFiles" in capabilities,
+            "writeFiles": "writeFiles" in capabilities}
+
+
+def inspect_access():
+    # Backblaze's fixed HTTPS native authorization endpoint. No redirect or
+    # subsequent use of the returned token, URLs, IDs or secret material.
+    basic = base64.b64encode((os.environ["B2_KEY_ID"]+":"+
+                              os.environ["B2_APPLICATION_KEY"]).encode()).decode("ascii")
+    request = Request("https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
+                      headers={"Authorization": "Basic "+basic, "Accept":"application/json"})
+    with build_opener(NoRedirect()).open(request, timeout=12) as response:
+        raw = response.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("Oversized B2 authorization metadata")
+    return scope_status(json.loads(raw)["apiInfo"]["storageApi"])
 
 
 def free_reserve(proof, now):
@@ -129,7 +159,7 @@ def build(rows):
     return packed
 
 
-def archive(client, reader, storage):
+def archive(client, reader, storage, *, allow_new):
     location = dict(Bucket=BUCKET, Key=KEY)
     acl = client.get_bucket_acl(Bucket=BUCKET)
     owner = acl["Owner"]["ID"]
@@ -146,6 +176,8 @@ def archive(client, reader, storage):
             raise
         head = None
     if head is None:
+        if not allow_new:
+            raise ValueError("A new B2 checkpoint requires existing write and list permissions")
         # A hidden current version can make HEAD return 404. Check versions
         # before publication so an ambiguity never creates a second generation.
         versions = client.list_object_versions(Bucket=BUCKET, Prefix=KEY, MaxKeys=2)
@@ -184,8 +216,15 @@ if __name__ == "__main__":
     try:
         if os.environ.get("DIGEST") != SQL_SHA:
             raise ValueError("Unknown journal source receipt")
-        reserve = free_reserve(os.environ.get("JOURNAL_FREE_RESERVE"), datetime.now(timezone.utc))
-        print(json.dumps(archive(b2_client(), read_turso, reserve), sort_keys=True))
+        scope = inspect_access()
+        print(json.dumps({"journalAccess": scope}, sort_keys=True))
+        if os.environ.get("JOURNAL_MODE") == "journal-checkpoint":
+            if not all(scope[k] for k in ("regionMatches","bucketAllowed","prefixAllowed","readFiles")):
+                raise ValueError("B2 key does not cover the fixed journal target")
+            reserve = free_reserve(os.environ.get("JOURNAL_FREE_RESERVE"), datetime.now(timezone.utc))
+            result = archive(b2_client(), read_turso, reserve,
+                             allow_new=scope["listFiles"] and scope["writeFiles"])
+            print(json.dumps(result, sort_keys=True))
     except Exception as exc:
         # No provider response bodies, SQL literals, URLs or credentials in CI.
         metadata = getattr(exc, "response", {}).get("ResponseMetadata", {})

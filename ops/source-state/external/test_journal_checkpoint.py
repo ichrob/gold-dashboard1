@@ -25,6 +25,18 @@ class CheckpointTests(unittest.TestCase):
         self.reader = Mock()
         self.expected = {"bob_"+t: n for t, _, _, n in j.TABLES}
 
+    def test_access_probe_is_bound_to_origin_bucket_and_key_prefix(self):
+        allowed = {"buckets":[{"name":j.BUCKET}], "namePrefix":"bob/operations/",
+                   "capabilities":["listFiles","readFiles","writeFiles"]}
+        storage = {"allowed": allowed, "s3ApiUrl":"https://s3.eu-central-003.backblazeb2.com"}
+        self.assertTrue(all(j.scope_status(storage).values()))
+        allowed["namePrefix"] = "bob/history/"
+        self.assertFalse(j.scope_status(storage)["prefixAllowed"])
+        allowed["buckets"] = [{"name":"other"}]
+        self.assertFalse(j.scope_status(storage)["bucketAllowed"])
+        storage["s3ApiUrl"] = "https://example.invalid"
+        self.assertFalse(j.scope_status(storage)["regionMatches"])
+
     def test_budget_is_current_day_and_download_bound(self):
         now = datetime(2026,12,3,17,tzinfo=timezone.utc)
         valid = "2026-12-03T16:00:00Z,0,699984"
@@ -39,7 +51,7 @@ class CheckpointTests(unittest.TestCase):
         for status, code in ((403,"AccessDenied"),(404,"NoSuchBucket")):
             self.client.head_object.side_effect = ProviderError(status, code)
             with self.assertRaises(ProviderError):
-                j.archive(self.client, self.reader, 999999)
+                j.archive(self.client, self.reader, 999999, allow_new=True)
             self.client.put_object.assert_not_called()
             self.reader.assert_not_called()
 
@@ -47,7 +59,7 @@ class CheckpointTests(unittest.TestCase):
         for versions, storage in (({"DeleteMarkers":[{}]}, 999999), ({"IsTruncated": True},999999), ({},0)):
             self.client.list_object_versions.return_value = versions
             with self.assertRaises(ValueError):
-                j.archive(self.client, self.reader, storage)
+                j.archive(self.client, self.reader, storage, allow_new=True)
             self.client.put_object.assert_not_called()
             self.reader.assert_not_called()
 
@@ -55,7 +67,7 @@ class CheckpointTests(unittest.TestCase):
         self.client.get_bucket_acl.return_value["Grants"].append(
             {"Grantee": {"Type": "Group", "URI": "AllUsers"}})
         with self.assertRaises(ValueError):
-            j.archive(self.client,self.reader,999999)
+            j.archive(self.client, self.reader, 999999, allow_new=True)
         self.client.head_object.assert_not_called()
 
     def test_existing_object_is_restored_without_turso_or_write(self):
@@ -65,7 +77,7 @@ class CheckpointTests(unittest.TestCase):
                                                "ServerSideEncryption": "AES256"}
         with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
              patch.object(j, "verify_download", return_value=self.expected):
-            result = j.archive(self.client,self.reader,0)
+            result = j.archive(self.client, self.reader, 0, allow_new=False)
         self.assertFalse(result["created"])
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, VersionId="existing")
         self.reader.assert_not_called()
@@ -75,7 +87,7 @@ class CheckpointTests(unittest.TestCase):
         self.client.head_object.side_effect = None
         self.client.head_object.return_value = {"VersionId":"existing", "ContentLength":j.GZIP_BYTES}
         with self.assertRaises(ValueError):
-            j.archive(self.client, self.reader, 9999999)
+            j.archive(self.client, self.reader, 9999999, allow_new=True)
         self.client.get_object.assert_not_called()
         self.client.put_object.assert_not_called()
 
@@ -83,7 +95,7 @@ class CheckpointTests(unittest.TestCase):
         self.client.get_object.return_value = {"ContentLength": 4,"VersionId":"v1","Body":io.BytesIO(b"same")}
         with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
              patch.object(j, "build", return_value=b"same"), patch.object(j,"verify_download",return_value=self.expected):
-            self.assertTrue(j.archive(self.client,self.reader,4)["created"])
+            self.assertTrue(j.archive(self.client, self.reader, 4, allow_new=True)["created"])
         self.client.put_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, Body=b"same",
             ContentType="application/gzip", ServerSideEncryption="AES256", IfNoneMatch="*")
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET,Key=j.KEY,VersionId="v1")
@@ -93,7 +105,7 @@ class CheckpointTests(unittest.TestCase):
         self.client.head_object.return_value = {"ContentLength":j.GZIP_BYTES,
                                                "ServerSideEncryption":"AES256","VersionId":"null"}
         with self.assertRaises(ValueError):
-            j.archive(self.client, self.reader, j.GZIP_BYTES)
+            j.archive(self.client, self.reader, j.GZIP_BYTES, allow_new=True)
         self.client.get_object.assert_not_called()
         self.reader.assert_not_called()
 
