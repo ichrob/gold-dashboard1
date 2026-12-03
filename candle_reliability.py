@@ -661,6 +661,7 @@ def refresh_dmi_archive(server, *, now=None):
         _DMI_ARCHIVE_STATUS = dict(status='checking', researchOnly=True, tradeApproved=False,
                                    sourceKey=key, attemptedAt=int(now*1000),
                                    requestedClocks=list(clocks), requested=len(clocks))
+    request_context = ' source=' + key + ' requestedOpenMs=' + ','.join(map(str, clocks))
     try:
         result = request('read', {'key':key, 'purpose':'hourly-gap-research',
                                   'missingClocks':clocks})
@@ -689,12 +690,12 @@ def refresh_dmi_archive(server, *, now=None):
                                        completedAt=int(time.time()*1000))
         print('BOB_DMI_ARCHIVE_READ recovered=' + str(len(recovered))
               + ' missing=' + str(len(categories[1])) + ' ambiguous=' + str(len(categories[2]))
-              + ' invalid=' + str(len(categories[3])), flush=True)
+              + ' invalid=' + str(len(categories[3])) + request_context, flush=True)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         with _LOCK:
             _DMI_ARCHIVE_STATUS.update(status='unavailable', error=type(exc).__name__,
                                        completedAt=int(time.time()*1000))
-        print('BOB_DMI_ARCHIVE_READ unavailable', flush=True)
+        print('BOB_DMI_ARCHIVE_READ unavailable' + request_context, flush=True)
 
 
 def dmi_archive_candidate(native, *, now=None):
