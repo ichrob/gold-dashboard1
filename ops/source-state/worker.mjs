@@ -24,6 +24,9 @@ export default {
   async scheduled(event, env, ctx) {
     if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
       ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
+      // Reuse the collector's weekday trigger and keep archiving independent of acquisition.
+      if (env.CANDLE_D1_R2_TAIL === '1' && Math.floor(event.scheduledTime / 60000) % 10 === 0)
+        ctx.waitUntil(archiveD1ObservationPage(env, event.scheduledTime));
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
     }
@@ -125,6 +128,15 @@ export default {
     if (!statisticsAccess && (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN))
       return new Response(null, {status: 403, headers});
+    const observationArchive = /^\/v1\/candle-archive\/d1-observations\/(head|[a-f0-9]{64})$/.exec(path);
+    if (observationArchive) {
+      if (request.method !== 'GET') return reply(405);
+      if (!env.CANDLE_ARCHIVE) return reply(503);
+      const id = observationArchive[1];
+      const record = id === 'head' ? (await readObservationHead(env.CANDLE_ARCHIVE))?.data :
+        await restoreD1ObservationPage(env.CANDLE_ARCHIVE, id);
+      return record ? Response.json(record,{headers}) : reply(404);
+    }
     if (path === '/v1/candle-originals/xaus/1h') return receiveXausOriginals(request,env.CANDLE_ARCHIVE);
     const history = /^\/v1\/candle-history\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)(\/page)?$/.exec(path);
     if (history)
@@ -1379,4 +1391,118 @@ async function historicalSeries(request, env, key, frame, paged) {
   }
   return Response.json({key,openTime:clock,asOf,manifest:manifestId,...(deltas.length?{deltas}:{}),
     status:revisions.length===0?'absent':revisions.length===1?'unique':'ambiguous',revisions},{headers});
+}
+
+// Native D1 observations have a different fingerprint and observation clock from
+// the older PostgreSQL archive. Preserve the producer's exact JSON text.
+const d1ArchivePrefix = 'gold-candle-history/v1/d1-observations/';
+const observationHash = /^[0-9a-f]{64}$/;
+const observationSeries = /^(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/;
+const observationPageLimit = 128;
+const observationPageBytes = 524288;
+const initialObservationCursor = start => [start, '', 0, ''];
+const observationCursor = row => [row.d1_first_seen_ms, row.source_key, row.open_time, row.digest];
+
+function validObservationCursor(cursor, start) {
+  if (!Array.isArray(cursor) || cursor.length !== 4) return false;
+  const [seen,series,clock,digest] = cursor;
+  return Number.isSafeInteger(seen) && seen >= start &&
+    (seen === start && series === '' && clock === 0 && digest === '' ||
+      observationSeries.test(series) && Number.isSafeInteger(clock) && clock > 0 && observationHash.test(digest));
+}
+
+function cursorFollows(left, right) {
+  for (let i=0; i<left.length; i++) {
+    if (left[i] !== right[i]) return left[i] > right[i];
+  }
+  return false;
+}
+
+async function validateObservationPage(page) {
+  if (page.version !== 1 || page.provenance !== 'd1-first-seen' ||
+      !Number.isSafeInteger(page.start) || page.start <= 0 || !validObservationCursor(page.after,page.start) ||
+      (page.previous === null ? page.after[1] !== '' :
+        !observationHash.test(page.previous) || page.after[1] === '') ||
+      !Array.isArray(page.rows) || !page.rows.length || page.rows.length > observationPageLimit)
+    throw Error('Invalid D1 observation page');
+  let prior = page.after;
+  for (const row of page.rows) {
+    const cursor = observationCursor(row);
+    if (!validObservationCursor(cursor,page.start) || !cursor[1] || !cursorFollows(cursor,prior))
+      throw Error('Invalid D1 observation order');
+    const [source,frame] = row.source_key.split('/');
+    const window = candleWindow([row.payload],source,frame);
+    if (window.latest !== row.open_time || row.open_time + candleClock[frame]*60000 > row.d1_first_seen_ms ||
+        await candleHash(row.payload) !== row.digest) throw Error('D1 observation identity mismatch');
+    prior = cursor;
+  }
+  return prior;
+}
+
+async function readObservationHead(bucket) {
+  const object = await bucket.get(d1ArchivePrefix+'head.json');
+  if (!object) return null;
+  if (object.size > 2048) throw Error('Oversized D1 observation head');
+  const data = await object.json();
+  if (data.version !== 1 || !observationHash.test(data.tip) ||
+      !Number.isSafeInteger(data.start) || data.start <= 0 ||
+      !validObservationCursor(data.after,data.start) || !data.after[1] || !object.etag)
+    throw Error('Invalid D1 observation head');
+  return {data,etag:object.etag};
+}
+
+export async function restoreD1ObservationPage(bucket, id) {
+  if (!observationHash.test(id)) throw Error('Invalid D1 observation digest');
+  const object = await bucket.get(d1ArchivePrefix+id+'.json.gz');
+  if (!object) return null;
+  if (object.size > observationPageBytes) throw Error('Oversized D1 observation object');
+  let size = 0;
+  const bounded = new TransformStream({transform(chunk,controller) {
+    size += chunk.byteLength;
+    if (size > observationPageBytes) throw Error('Oversized D1 observation text');
+    controller.enqueue(chunk);
+  }});
+  const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text();
+  if (await candleHash(text) !== id) throw Error('D1 archive checksum mismatch');
+  const page = JSON.parse(text);
+  await validateObservationPage(page);
+  return page;
+}
+
+export async function archiveD1ObservationPage(env, now) {
+  const start = Number(env.CANDLE_D1_R2_START_MS);
+  const end = now - 120000;
+  if (!Number.isSafeInteger(start) || start <= 0 || start > end || !env.CANDLE_ARCHIVE)
+    throw Error('Missing D1 archive boundary or binding');
+  const bucket = env.CANDLE_ARCHIVE;
+  const head = await readObservationHead(bucket);
+  if (head && head.data.start !== start) throw Error('D1 archive origin changed');
+  const after = head?.data.after ?? initialObservationCursor(start);
+  // Every new revision gets its first_seen timestamp in the committing D1 INSERT.
+  // A stable delay closes timestamp ties. NULL (unknown historical observation
+  // time) has separate provenance and is never promoted to a timestamped row.
+  const db = env.DB.withSession('first-primary');
+  const {results:rows} = await db.prepare(`SELECT source_key,open_time,digest,payload,d1_first_seen_ms
+    FROM bob_candle_d1_revision_v1 INDEXED BY bob_candle_d1_observation_archive_order
+    WHERE d1_first_seen_ms IS NOT NULL AND (d1_first_seen_ms,source_key,open_time,digest)>(?,?,?,?)
+      AND d1_first_seen_ms<=? ORDER BY d1_first_seen_ms,source_key,open_time,digest LIMIT ?`)
+    .bind(...after,end,observationPageLimit).all();
+  if (!rows.length) return {status:'caught-up',through:end,tip:head?.data.tip ?? null};
+  const page = {version:1,provenance:'d1-first-seen',start,previous:head?.data.tip ?? null,after,rows};
+  const last = await validateObservationPage(page);
+  const text = JSON.stringify(page);
+  if (new TextEncoder().encode(text).length > observationPageBytes) throw Error('Oversized D1 archive page');
+  const id = await candleHash(text);
+  const key = d1ArchivePrefix+id+'.json.gz';
+  if (!await bucket.head(key)) {
+    const compressed = await new Response(new Response(text).body.pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    await bucket.put(key,compressed,{onlyIf:{etagDoesNotMatch:'*'}});
+  }
+  // Only acknowledge a byte-verified, independently decodable remote page.
+  if (!await restoreD1ObservationPage(bucket,id)) throw Error('Missing D1 observation readback');
+  const next = {version:1,start,tip:id,after:last};
+  const updated = await bucket.put(d1ArchivePrefix+'head.json',JSON.stringify(next),
+    {onlyIf:head ? {etagMatches:head.etag} : {etagDoesNotMatch:'*'}});
+  if (!updated) return {status:'concurrent-update'};
+  return {status:'archived',tip:id,count:rows.length};
 }
