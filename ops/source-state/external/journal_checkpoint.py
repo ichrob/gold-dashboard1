@@ -17,7 +17,7 @@ from verify_archive import verify_download
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from external_history_batch import BUCKET, b2_client
-from history_turso_index import URL, NoRedirect
+from history_turso_index import URL, NoRedirect, execute
 
 # Release receipt: #2314 / 7383769314, including the separate landing comparison.
 SQL_SHA = "5560c625c02a37d7fd9ed735c12f7dec625fc7a41b9902b6e3835e827a4dde62"
@@ -54,9 +54,9 @@ def scope_status(storage):
             "writeFiles": "writeFiles" in capabilities}
 
 
-def inspect_access():
+def native_authorization():
     # Backblaze's fixed HTTPS native authorization endpoint. No redirect or
-    # subsequent use of the returned token, URLs, IDs or secret material.
+    # logging of provider responses or tokens. Native metadata uses a pinned origin.
     basic = base64.b64encode((os.environ["B2_KEY_ID"]+":"+
                               os.environ["B2_APPLICATION_KEY"]).encode()).decode("ascii")
     request = Request("https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
@@ -65,7 +65,33 @@ def inspect_access():
         raw = response.read(65537)
     if len(raw) > 65536:
         raise ValueError("Oversized B2 authorization metadata")
-    return scope_status(json.loads(raw)["apiInfo"]["storageApi"])
+    return json.loads(raw)
+
+
+def inspect_access():
+    return scope_status(native_authorization()["apiInfo"]["storageApi"])
+
+
+def verify_native_private_bucket():
+    # Scope the metadata query to the fixed B2 bucket. Never forward the native
+    # token to a URL supplied by a response or follow a redirect.
+    auth = native_authorization()
+    storage = auth["apiInfo"]["storageApi"]
+    endpoint = "https://api003.backblazeb2.com"
+    if storage["apiUrl"] != endpoint or not scope_status(storage)["regionMatches"]:
+        raise ValueError("Unexpected B2 metadata region")
+    bucket_id = "f7c2075657f02adaa42e0a1e"
+    request = Request(endpoint + "/b2api/v4/b2_list_buckets",
+                      data=json.dumps({"accountId": auth["accountId"], "bucketId": bucket_id}).encode(),
+                      headers={"Authorization": auth["authorizationToken"], "Content-Type": "application/json"})
+    with build_opener(NoRedirect()).open(request, timeout=12) as response:
+        raw = response.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("Oversized B2 metadata")
+    buckets = json.loads(raw)["buckets"]
+    if len(buckets) != 1 or (buckets[0]["bucketId"], buckets[0]["bucketName"], buckets[0]["bucketType"]) != (
+            bucket_id, BUCKET, "allPrivate"):
+        raise ValueError("Private journal bucket unconfirmed")
 
 
 def free_reserve(proof, now):
@@ -162,15 +188,55 @@ def build(rows):
     return packed
 
 
+def journal_client():
+    # This checkpoint is below one MB and already fully buffered. B2's S3
+    # endpoint can close a streaming PUT during its HTTP 100-continue handshake.
+    # On an ambiguous response, the next run must inspect versions before PUT.
+    os.environ["AWS_MAX_ATTEMPTS"] = "1"
+    os.environ["AWS_REQUEST_CHECKSUM_CALCULATION"] = "when_required"
+    client = b2_client()
+
+    def fixed_body(request, **kwargs):
+        if "Expect" in request.headers:
+            del request.headers["Expect"]
+
+    client.meta.events.register_last("before-sign.s3.PutObject", fixed_body)
+    return client
+
+
+def reserve_upload():
+    # The regional S3 endpoint rejects conditional PUT. This durable unique row
+    # gives one runner one attempt, even after runner death or a lost response.
+    # Existing remote versions are restored without consulting this table.
+    execute("""CREATE TABLE IF NOT EXISTS bob_b2_journal_upload_claim_v1 (
+        object_key TEXT PRIMARY KEY NOT NULL, gzip_sha256 TEXT NOT NULL
+    )""")
+    execute("INSERT INTO bob_b2_journal_upload_claim_v1(object_key,gzip_sha256) VALUES (?,?)",
+            (KEY, GZIP_SHA))
+
+
+def assert_no_remote_version(client):
+    versions = client.list_object_versions(Bucket=BUCKET, Prefix=KEY, MaxKeys=2)
+    if versions.get("IsTruncated") or versions.get("Versions") or versions.get("DeleteMarkers"):
+        raise ValueError("Prior B2 version or hide marker requires owner review")
+
+
 def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
     location = dict(Bucket=BUCKET, Key=KEY)
-    acl = client.get_bucket_acl(Bucket=BUCKET)
-    owner = acl["Owner"]["ID"]
-    if not owner or not acl["Grants"] or any(
-        g["Grantee"].get("Type") != "CanonicalUser" or g["Grantee"].get("ID") != owner
-        for g in acl["Grants"]
-    ):
-        raise ValueError("Private owner-only B2 bucket unconfirmed")
+    try:
+        acl = client.get_bucket_acl(Bucket=BUCKET)
+    except client.exceptions.ClientError as exc:
+        if (exc.response["ResponseMetadata"]["HTTPStatusCode"] != 403
+                or exc.response["Error"]["Code"] != "AccessDenied"):
+            raise
+        verify_native_private_bucket()
+    else:
+        owner = acl["Owner"]["ID"]
+        if not owner or not acl["Grants"] or any(
+            g["Grantee"].get("Type") != "CanonicalUser" or g["Grantee"].get("ID") != owner
+            for g in acl["Grants"]
+        ):
+            raise ValueError("Private owner-only B2 bucket unconfirmed")
     try:
         head = client.head_object(**location)
     except client.exceptions.ClientError as exc:
@@ -183,16 +249,19 @@ def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
             raise ValueError("A new B2 checkpoint requires existing write and list permissions")
         # A hidden current version can make HEAD return 404. Check versions
         # before publication so an ambiguity never creates a second generation.
-        versions = client.list_object_versions(Bucket=BUCKET, Prefix=KEY, MaxKeys=2)
-        if (versions.get("IsTruncated") or versions.get("Versions") or versions.get("DeleteMarkers")):
-            raise ValueError("Prior B2 version or hide marker requires owner review")
+        assert_no_remote_version(client)
         if storage < GZIP_BYTES:
             raise ValueError("Insufficient verified free B2 storage")
         packed = build(reader())
         if recheck_reserve is not None and recheck_reserve() < GZIP_BYTES:
             raise ValueError("Insufficient verified free B2 storage before upload")
+        reserve_upload()
+        assert_no_remote_version(client)
+        if recheck_reserve is not None and recheck_reserve() < GZIP_BYTES:
+            raise ValueError("Insufficient verified free B2 storage before upload")
         put = client.put_object(**location, Body=packed, ContentType="application/gzip",
-                                ServerSideEncryption="AES256", IfNoneMatch="*")
+                                ServerSideEncryption="AES256", ContentLength=len(packed),
+                                ContentMD5=base64.b64encode(hashlib.md5(packed, usedforsecurity=False).digest()).decode("ascii"))
         version = put.get("VersionId")
     else:
         if head.get("ContentLength") != GZIP_BYTES or head.get("ServerSideEncryption") != "AES256":
@@ -224,6 +293,11 @@ if __name__ == "__main__":
     try:
         if os.environ.get("DIGEST") != SQL_SHA:
             raise ValueError("Unknown journal source receipt")
+        # A mobile terminal can insert a line break when the displayed key wraps.
+        key = os.environ["B2_APPLICATION_KEY"].strip().replace("\r", "").replace("\n", "")
+        if not key or not key.isascii() or not key.isprintable() or " " in key:
+            raise ValueError("Invalid journal key format")
+        os.environ["B2_APPLICATION_KEY"] = key
         scope = inspect_access()
         print(json.dumps({"journalAccess": scope}, sort_keys=True))
         if os.environ.get("JOURNAL_MODE") == "journal-checkpoint":
@@ -233,12 +307,12 @@ if __name__ == "__main__":
             def recheck_reserve():
                 return free_reserve(proof, datetime.now(timezone.utc))
             reserve = recheck_reserve()
-            result = archive(b2_client(), read_turso, reserve,
+            result = archive(journal_client(), read_turso, reserve,
                              allow_new=scope["listFiles"] and scope["writeFiles"],
                              recheck_reserve=recheck_reserve)
             print(json.dumps(result, sort_keys=True))
     except Exception as exc:
         # No provider response bodies, SQL literals, URLs or credentials in CI.
-        metadata = getattr(exc, "response", {}).get("ResponseMetadata", {})
-        print("Journal checkpoint blocked:", type(exc).__name__, metadata.get("HTTPStatusCode", ""))
+        metadata = (getattr(exc, "response", None) or {}).get("ResponseMetadata", {})
+        print("Journal checkpoint blocked:", type(exc).__name__, metadata.get("HTTPStatusCode", getattr(exc, "code", "")))
         raise SystemExit(1) from None

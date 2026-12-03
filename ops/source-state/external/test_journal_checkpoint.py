@@ -77,9 +77,20 @@ class CheckpointTests(unittest.TestCase):
         self.client.put_object.assert_not_called()
         self.client.get_object.assert_not_called()
 
-    def test_expired_reserve_after_put_stops_download_without_retry(self):
+    def test_expired_after_claim_stops_before_put(self):
         recheck = Mock(side_effect=[j.GZIP_BYTES, ValueError("expired")])
-        with patch.object(j, "build", return_value=b"same"):
+        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload") as claim:
+            with self.assertRaisesRegex(ValueError, "expired"):
+                j.archive(self.client, self.reader, j.GZIP_BYTES,
+                          allow_new=True, recheck_reserve=recheck)
+        claim.assert_called_once()
+        self.assertEqual(self.client.list_object_versions.call_count, 2)
+        self.client.put_object.assert_not_called()
+        self.client.get_object.assert_not_called()
+
+    def test_expired_reserve_after_put_stops_download_without_retry(self):
+        recheck = Mock(side_effect=[j.GZIP_BYTES, j.GZIP_BYTES, ValueError("expired")])
+        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload"):
             with self.assertRaises(ValueError):
                 j.archive(self.client, self.reader, j.GZIP_BYTES,
                           allow_new=True, recheck_reserve=recheck)
@@ -101,6 +112,15 @@ class CheckpointTests(unittest.TestCase):
                 j.archive(self.client, self.reader, storage, allow_new=True)
             self.client.put_object.assert_not_called()
             self.reader.assert_not_called()
+
+    def test_private_metadata_fallback_rejects_unverified_bucket(self):
+        self.client.get_bucket_acl.side_effect = ProviderError(403, "AccessDenied")
+        with patch.object(j, "verify_native_private_bucket", side_effect=ValueError) as check:
+            with self.assertRaises(ValueError):
+                j.archive(self.client, self.reader, 999999, allow_new=True)
+        check.assert_called_once_with()
+        self.client.head_object.assert_not_called()
+        self.client.put_object.assert_not_called()
 
     def test_private_bucket_required(self):
         self.client.get_bucket_acl.return_value["Grants"].append(
@@ -134,14 +154,36 @@ class CheckpointTests(unittest.TestCase):
         self.client.get_object.assert_not_called()
         self.client.put_object.assert_not_called()
 
-    def test_checked_input_only_and_conditional_create(self):
+    @patch.object(j, "reserve_upload")
+    def test_checked_input_only_and_claimed_create(self, reserve):
         self.client.get_object.return_value = {"ContentLength": 4,"VersionId":"v1","Body":io.BytesIO(b"same")}
         with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
              patch.object(j, "build", return_value=b"same"), patch.object(j,"verify_download",return_value=self.expected):
             self.assertTrue(j.archive(self.client, self.reader, 4, allow_new=True)["created"])
+        reserve.assert_called_once_with()
+        self.assertEqual(self.client.list_object_versions.call_count, 2)
         self.client.put_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, Body=b"same",
-            ContentType="application/gzip", ServerSideEncryption="AES256", IfNoneMatch="*")
+            ContentType="application/gzip", ServerSideEncryption="AES256",
+            ContentLength=4, ContentMD5=j.base64.b64encode(hashlib.md5(b"same", usedforsecurity=False).digest()).decode("ascii"))
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET,Key=j.KEY,VersionId="v1")
+
+    def test_one_durable_claim_even_if_writer_dies(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as ledger, patch.object(j, "execute", ledger.execute):
+            j.reserve_upload()
+            with self.assertRaises(sqlite3.IntegrityError):
+                j.reserve_upload()
+            with patch.object(j, "build", return_value=b"same"):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    j.archive(self.client, self.reader, j.GZIP_BYTES, allow_new=True)
+        self.client.put_object.assert_not_called()
+
+    def test_version_appearing_after_claim_prevents_upload(self):
+        self.client.list_object_versions.side_effect = [{}, {"Versions": [{"VersionId":"other"}]}]
+        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload"):
+            with self.assertRaises(ValueError):
+                j.archive(self.client, self.reader, j.GZIP_BYTES, allow_new=True)
+        self.client.put_object.assert_not_called()
 
     def test_missing_version_stops_retry_before_download(self):
         self.client.head_object.side_effect = None
