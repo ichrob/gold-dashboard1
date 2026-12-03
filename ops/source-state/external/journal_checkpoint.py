@@ -55,7 +55,7 @@ def scope_status(storage):
 
 def native_authorization():
     # Backblaze's fixed HTTPS native authorization endpoint. No redirect or
-    # subsequent use of the returned token, URLs, IDs or secret material.
+    # logging of provider responses or tokens. Native metadata uses a pinned origin.
     basic = base64.b64encode((os.environ["B2_KEY_ID"]+":"+
                               os.environ["B2_APPLICATION_KEY"]).encode()).decode("ascii")
     request = Request("https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
@@ -251,7 +251,7 @@ if __name__ == "__main__":
             raise ValueError("Unknown journal source receipt")
         # A mobile terminal can insert a line break when the displayed key wraps.
         key = os.environ["B2_APPLICATION_KEY"].strip().replace("\r", "").replace("\n", "")
-        if not key or not key.isascii() or not key.isalnum():
+        if not key or not key.isascii() or not key.isprintable() or " " in key:
             raise ValueError("Invalid journal key format")
         os.environ["B2_APPLICATION_KEY"] = key
         scope = inspect_access()
