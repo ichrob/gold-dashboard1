@@ -113,6 +113,14 @@ class RamCauseCounterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pressure_totals("full total=-1")
 
+    def test_bracketed_current_requires_complete_in_statement_samples(self):
+        def snap(a, b, v):
+            return dict(sampledFromUnixNs=a, sampledToUnixNs=b, current=v)
+        self.assertEqual(bracketed_current([snap(10,20,5), snap(11,19,7),
+            snap(9,15,999), snap(19,21,999), snap(18,12,999),
+            snap(11,19,-1), {}, snap(11,19,0)],10,20), [5,7,0])
+        self.assertEqual(bracketed_current([snap(10,20,5)],20,10), [])
+
     def test_missing_cgroup_fields_remain_missing(self):
         self.assertEqual(cgroup_snapshot("anon 100\nfile 80\n", "200"),
                          {"anon": 100, "file": 80, "current": 200})
@@ -198,6 +206,120 @@ def work_mem_trials(conn, physical, comparison=None, rows=8192):
                 resultParity=True, settingRestored=True, observations=observations,
                 scope="isolated-ci-session-setting-not-production",
                 physicalPeakObserved=False, recommendation=None)
+
+
+
+def bracketed_current(samples, start_ns, end_ns):
+    """Samples entirely inside a measured statement; never infer a true peak."""
+    if type(start_ns) is not int or type(end_ns) is not int or end_ns <= start_ns:
+        return []
+    return [s["current"] for s in samples if isinstance(s, dict)
+            and all(type(s.get(k)) is int for k in
+                    ("sampledFromUnixNs", "sampledToUnixNs", "current"))
+            and start_ns <= s["sampledFromUnixNs"] <= s["sampledToUnixNs"] <= end_ns
+            and s["current"] >= 0]
+
+
+def maintenance_mem_trials(conn, physical, stats, schema):
+    """One bounded CI-only ABBA CREATE INDEX comparison at Render's reference.
+
+    The enclosing test already verifies the private PG18 service and DSN.
+    No server settings, production input or forced cache eviction. Each trial
+    rebuilds the same index on the same synthetic rows; interval I/O is not
+    per-query attribution. A sampled maximum is only a lower bound, not RSS
+    of the index builder or the true peak.
+    """
+    if not re.fullmatch(r"ram_proof_[0-9a-f]{32}", schema):
+        raise ValueError("unexpected isolated schema")
+    original, unit = conn.execute(
+        "SELECT setting,unit FROM pg_settings WHERE name='maintenance_work_mem'").fetchone()
+    if unit != "kB":
+        return {"status": "unavailable", "reason": "unsupported-unit"}
+    original = int(original)
+    table = schema + ".maintenance_trial"
+    index = schema + ".maintenance_trial_idx"
+    conn.execute("CREATE TABLE " + table + " (id integer NOT NULL, payload text NOT NULL)")
+    try:
+        # Fixed bounded input: 16,384 x 512-character keys plus row overhead.
+        conn.execute("INSERT INTO " + table + " SELECT i, repeat(md5(i::text),16)"
+                     " FROM generate_series(1,16384) i")
+        conn.execute("ANALYZE " + table)
+        digest_sql = ("SELECT count(*), md5(string_agg(id::text, ',' ORDER BY payload,id))"
+                      " FROM " + table)
+        expected = conn.execute(digest_sql).fetchone()
+        if expected[0] != 16384 or not isinstance(expected[1], str) or len(expected[1]) != 32:
+            raise AssertionError("synthetic reference result invalid")
+        observations = []
+        for kb in (16384, 8192, 8192, 16384):
+            conn.execute("SELECT pg_stat_force_next_flush()")
+            counters_before = stats(conn)
+            before = physical()
+            samples, failures = [], []
+            stop = threading.Event()
+            def observe():
+                # At most four snapshots; no extra DB connections or writes.
+                for _ in range(4):
+                    if stop.is_set():
+                        break
+                    try:
+                        value = physical()
+                        if value:
+                            samples.append(value)
+                    except Exception as exc:
+                        failures.append(type(exc).__name__)
+                        break
+                    if stop.wait(0.025):
+                        break
+            with conn.transaction():
+                conn.execute("SELECT set_config('maintenance_work_mem',%s,true)", (str(kb) + "kB",))
+                conn.execute("SET LOCAL max_parallel_maintenance_workers=0")
+                actual = int(conn.execute(
+                    "SELECT setting FROM pg_settings WHERE name='maintenance_work_mem'").fetchone()[0])
+                if actual != kb:
+                    raise AssertionError("maintenance_work_mem not applied")
+                worker = threading.Thread(target=observe, daemon=True)
+                start_wall = time.time_ns()
+                start_mono = time.monotonic_ns()
+                worker.start()
+                try:
+                    conn.execute("CREATE INDEX maintenance_trial_idx ON " + table + " (payload,id)")
+                finally:
+                    end_mono = time.monotonic_ns()
+                    end_wall = time.time_ns()
+                    stop.set()
+                    worker.join(20)
+                if worker.is_alive():
+                    raise AssertionError("bounded cgroup observation did not finish")
+            after = physical()
+            conn.execute("SELECT pg_stat_force_next_flush()")
+            counters_after = stats(conn)
+            restored = int(conn.execute(
+                "SELECT setting FROM pg_settings WHERE name='maintenance_work_mem'").fetchone()[0])
+            if restored != original:
+                raise AssertionError("maintenance setting not restored")
+            valid, size = conn.execute(
+                "SELECT indisvalid,pg_relation_size(indexrelid) FROM pg_index"
+                " WHERE indexrelid=to_regclass(%s)", (index,)).fetchone()
+            if not valid or size <= 0 or conn.execute(digest_sql).fetchone() != expected:
+                raise AssertionError("index or deterministic result differs")
+            inside = bracketed_current(samples, start_wall, end_wall)
+            observations.append(dict(maintenanceWorkMemKiB=actual,
+                buildMs=(end_mono-start_mono)/1e6, indexBytes=size,
+                resultParity=True, settingRestored=True,
+                cgroupBefore=before or None, cgroupAfter=after or None,
+                withinBuildSampleCount=len(inside),
+                observedPeakLowerBoundBytes=max(inside) if inside else None,
+                physicalPeakObserved=False, samplingErrors=len(failures),
+                ioIntervalDelta=stable_delta(counters_before["io"], counters_after["io"]),
+                walIntervalDelta=stable_delta(counters_before["wal"], counters_after["wal"])))
+            conn.execute("DROP INDEX " + index)
+        return dict(status="observed", scope="isolated-ci-session-setting-not-production",
+                    workloadRows=16384, baselineKiB=16384, candidateKiB=8192,
+                    repetitionsPerSetting=2, originalSettingKiB=original,
+                    observations=observations, resultParity=True, settingRestored=True,
+                    physicalPeakObserved=False, recommendation=None)
+    finally:
+        conn.execute("DROP TABLE IF EXISTS " + table)
 
 
 @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") == "true"
@@ -385,6 +507,7 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                 setting_trials = work_mem_trials(conn, physical)
                 render_reference_trials = [work_mem_trials(conn, physical, (1654, 827), rows)
                                            for rows in (4096, 8192)]
+                maintenance_trials = maintenance_mem_trials(conn, physical, stats, schema)
             finally:
                 if thread is not None and thread.is_alive():
                     thread.join(8)
@@ -412,4 +535,6 @@ class IsolatedRamMechanismTests(unittest.TestCase):
         print("BOB_RAM_WORK_MEM_COMPARISON " + json.dumps(setting_trials,
               separators=(",",":"), allow_nan=False), flush=True)
         print("BOB_RAM_RENDER_REFERENCE_WORK_MEM " + json.dumps(render_reference_trials,
+              separators=(",",":"), allow_nan=False), flush=True)
+        print("BOB_RAM_RENDER_REFERENCE_MAINTENANCE_MEM " + json.dumps(maintenance_trials,
               separators=(",",":"), allow_nan=False), flush=True)
