@@ -100,15 +100,36 @@ class CheckpointTests(unittest.TestCase):
         self.client.get_object.assert_not_called()
         self.client.put_object.assert_not_called()
 
-    def test_checked_input_only_and_conditional_create(self):
+    @patch.object(j, "reserve_upload")
+    def test_checked_input_only_and_claimed_create(self, reserve):
         self.client.get_object.return_value = {"ContentLength": 4,"VersionId":"v1","Body":io.BytesIO(b"same")}
         with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
              patch.object(j, "build", return_value=b"same"), patch.object(j,"verify_download",return_value=self.expected):
             self.assertTrue(j.archive(self.client, self.reader, 4, allow_new=True)["created"])
+        reserve.assert_called_once_with()
+        self.assertEqual(self.client.list_object_versions.call_count, 2)
         self.client.put_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, Body=b"same",
-            ContentType="application/gzip", ServerSideEncryption="AES256", IfNoneMatch="*",
+            ContentType="application/gzip", ServerSideEncryption="AES256",
             ContentLength=4, ContentMD5=j.base64.b64encode(hashlib.md5(b"same", usedforsecurity=False).digest()).decode("ascii"))
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET,Key=j.KEY,VersionId="v1")
+
+    def test_one_durable_claim_even_if_writer_dies(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as ledger, patch.object(j, "execute", ledger.execute):
+            j.reserve_upload()
+            with self.assertRaises(sqlite3.IntegrityError):
+                j.reserve_upload()
+            with patch.object(j, "build", return_value=b"same"):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    j.archive(self.client, self.reader, j.GZIP_BYTES, allow_new=True)
+        self.client.put_object.assert_not_called()
+
+    def test_version_appearing_after_claim_prevents_upload(self):
+        self.client.list_object_versions.side_effect = [{}, {"Versions": [{"VersionId":"other"}]}]
+        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload"):
+            with self.assertRaises(ValueError):
+                j.archive(self.client, self.reader, j.GZIP_BYTES, allow_new=True)
+        self.client.put_object.assert_not_called()
 
     def test_missing_version_stops_retry_before_download(self):
         self.client.head_object.side_effect = None
