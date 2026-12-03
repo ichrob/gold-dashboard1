@@ -53,7 +53,7 @@ def scope_status(storage):
             "writeFiles": "writeFiles" in capabilities}
 
 
-def inspect_access():
+def native_authorization():
     # Backblaze's fixed HTTPS native authorization endpoint. No redirect or
     # subsequent use of the returned token, URLs, IDs or secret material.
     basic = base64.b64encode((os.environ["B2_KEY_ID"]+":"+
@@ -64,7 +64,33 @@ def inspect_access():
         raw = response.read(65537)
     if len(raw) > 65536:
         raise ValueError("Oversized B2 authorization metadata")
-    return scope_status(json.loads(raw)["apiInfo"]["storageApi"])
+    return json.loads(raw)
+
+
+def inspect_access():
+    return scope_status(native_authorization()["apiInfo"]["storageApi"])
+
+
+def verify_native_private_bucket():
+    # Scope the metadata query to the fixed B2 bucket. Never forward the native
+    # token to a URL supplied by a response or follow a redirect.
+    auth = native_authorization()
+    storage = auth["apiInfo"]["storageApi"]
+    endpoint = "https://api003.backblazeb2.com"
+    if storage["apiUrl"] != endpoint or not scope_status(storage)["regionMatches"]:
+        raise ValueError("Unexpected B2 metadata region")
+    bucket_id = "f7c2075657f02adaa42e0a1e"
+    request = Request(endpoint + "/b2api/v4/b2_list_buckets",
+                      data=json.dumps({"accountId": auth["accountId"], "bucketId": bucket_id}).encode(),
+                      headers={"Authorization": auth["authorizationToken"], "Content-Type": "application/json"})
+    with build_opener(NoRedirect()).open(request, timeout=12) as response:
+        raw = response.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("Oversized B2 metadata")
+    buckets = json.loads(raw)["buckets"]
+    if len(buckets) != 1 or (buckets[0]["bucketId"], buckets[0]["bucketName"], buckets[0]["bucketType"]) != (
+            bucket_id, BUCKET, "allPrivate"):
+        raise ValueError("Private journal bucket unconfirmed")
 
 
 def free_reserve(proof, now):
@@ -161,13 +187,20 @@ def build(rows):
 
 def archive(client, reader, storage, *, allow_new):
     location = dict(Bucket=BUCKET, Key=KEY)
-    acl = client.get_bucket_acl(Bucket=BUCKET)
-    owner = acl["Owner"]["ID"]
-    if not owner or not acl["Grants"] or any(
-        g["Grantee"].get("Type") != "CanonicalUser" or g["Grantee"].get("ID") != owner
-        for g in acl["Grants"]
-    ):
-        raise ValueError("Private owner-only B2 bucket unconfirmed")
+    try:
+        acl = client.get_bucket_acl(Bucket=BUCKET)
+    except client.exceptions.ClientError as exc:
+        if (exc.response["ResponseMetadata"]["HTTPStatusCode"] != 403
+                or exc.response["Error"]["Code"] != "AccessDenied"):
+            raise
+        verify_native_private_bucket()
+    else:
+        owner = acl["Owner"]["ID"]
+        if not owner or not acl["Grants"] or any(
+            g["Grantee"].get("Type") != "CanonicalUser" or g["Grantee"].get("ID") != owner
+            for g in acl["Grants"]
+        ):
+            raise ValueError("Private owner-only B2 bucket unconfirmed")
     try:
         head = client.head_object(**location)
     except client.exceptions.ClientError as exc:
