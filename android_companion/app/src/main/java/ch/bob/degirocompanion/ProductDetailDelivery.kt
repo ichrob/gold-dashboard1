@@ -95,6 +95,7 @@ internal object ProductDetailDelivery {
 
     private var streaming=false
     private var streamAgain=false
+    fun cleanupIdle() = !busy && !streaming
     /** Immutable per-product snapshots; never acknowledge/delete an active run. */
     fun streamCurrent(c:Context) {
         if(!MorningReadRun.running || !PhoneDiagnostics.paired(c)) return
