@@ -235,9 +235,22 @@ class TailSafetyTests(unittest.TestCase):
                 "observedAt":SUNDAY-60, "diskUsage":660_000_000,"unit":"bytes"}
         with patch("archive_worker.status",return_value={"status":"ready"}), \
              patch("storage_budget.archive_status",return_value=verified), \
-             patch("render_disk_metrics.report",return_value=volume):
+             patch("render_disk_metrics.report",return_value=volume), \
+             patch("render_memory_guard.report",return_value={
+                 "status":"memory-headroom-observed"}) as ram:
             self.assertEqual(tail._preflight(conn,SUNDAY),
                              "approved-for-one-table-vacuum")
+            ram.assert_called_once()
+        for proof_state, expected in (
+                ('memory-pressure', 'memory-pressure'),
+                ('memory-proof-unavailable', 'memory-proof-unavailable')):
+            with self.subTest(memory=proof_state), \
+                 patch("archive_worker.status",return_value={"status":"ready"}), \
+                 patch("storage_budget.archive_status",return_value=verified), \
+                 patch("render_disk_metrics.report",return_value=volume), \
+                 patch("render_memory_guard.report",return_value={
+                     "status":proof_state}):
+                self.assertEqual(tail._preflight(conn,SUNDAY),expected)
         for bad in ({**volume,"diskUsage":4_500_000_000},
                     {**volume,"observedAt":SUNDAY-400},
                     {**volume,"resource":"another-volume"}):
@@ -279,6 +292,16 @@ class DurableClaimTests(unittest.TestCase):
                 self.assertEqual(second["status"],"already-claimed")
                 self.assertEqual(vacuum.call_count,1)
                 with factory() as conn:
+                    conn.execute("SET statement_timeout='3s'")
+                    with patch.dict(os.environ, {
+                            "BOB_STORAGE_TAIL_RECLAIM_ONCE": json.dumps(CONFIG)}):
+                        receipt = tail.receipt_status(conn)
+                    self.assertEqual(conn.execute("SHOW statement_timeout").fetchone()[0], '3s')
+                    self.assertEqual(receipt["status"], "observed")
+                    self.assertEqual(receipt["attemptStatus"], "completed")
+                    self.assertEqual(receipt["observedRelationBytesDecrease"], 0)
+                    self.assertIsNone(receipt["diskBytesFreed"])
+                    self.assertTrue(receipt["readOnly"])
                     row=conn.execute("SELECT status,relation_bytes_reduced "
                         "FROM bob_storage_tail_reclaim_attempts").fetchone()
                     self.assertEqual(row,("completed",0))
