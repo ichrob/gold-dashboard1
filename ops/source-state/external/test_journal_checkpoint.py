@@ -61,7 +61,7 @@ class CheckpointTests(unittest.TestCase):
     def test_existing_object_is_restored_without_turso_or_write(self):
         self.client.head_object.side_effect = None
         self.client.head_object.return_value = {"VersionId":"existing", "ContentLength":4, "ServerSideEncryption":"AES256"}
-        self.client.get_object.return_value = {"ContentLength": 4, "Body": io.BytesIO(b"same"),
+        self.client.get_object.return_value = {"ContentLength": 4, "VersionId":"existing", "Body": io.BytesIO(b"same"),
                                                "ServerSideEncryption": "AES256"}
         with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
              patch.object(j, "verify_download", return_value=self.expected):
@@ -80,13 +80,22 @@ class CheckpointTests(unittest.TestCase):
         self.client.put_object.assert_not_called()
 
     def test_checked_input_only_and_conditional_create(self):
-        self.client.get_object.return_value = {"ContentLength": 4,"Body":io.BytesIO(b"same")}
+        self.client.get_object.return_value = {"ContentLength": 4,"VersionId":"v1","Body":io.BytesIO(b"same")}
         with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
              patch.object(j, "build", return_value=b"same"), patch.object(j,"verify_download",return_value=self.expected):
             self.assertTrue(j.archive(self.client,self.reader,4)["created"])
         self.client.put_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, Body=b"same",
             ContentType="application/gzip", ServerSideEncryption="AES256", IfNoneMatch="*")
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET,Key=j.KEY,VersionId="v1")
+
+    def test_missing_version_stops_retry_before_download(self):
+        self.client.head_object.side_effect = None
+        self.client.head_object.return_value = {"ContentLength":j.GZIP_BYTES,
+                                               "ServerSideEncryption":"AES256","VersionId":"null"}
+        with self.assertRaises(ValueError):
+            j.archive(self.client, self.reader, j.GZIP_BYTES)
+        self.client.get_object.assert_not_called()
+        self.reader.assert_not_called()
 
     def test_landing_conflict_or_missing_rows_never_yields_candidate(self):
         with self.assertRaises(ValueError):

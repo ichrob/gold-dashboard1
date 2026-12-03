@@ -156,17 +156,18 @@ def archive(client, reader, storage):
         packed = build(reader())
         put = client.put_object(**location, Body=packed, ContentType="application/gzip",
                                 ServerSideEncryption="AES256", IfNoneMatch="*")
-        if put.get("VersionId"):
-            location["VersionId"] = put["VersionId"]
+        version = put.get("VersionId")
     else:
         if head.get("ContentLength") != GZIP_BYTES or head.get("ServerSideEncryption") != "AES256":
             raise ValueError("Existing checkpoint metadata conflicts with the verified receipt")
-        if head.get("VersionId"):
-            location["VersionId"] = head["VersionId"]
+        version = head.get("VersionId")
+    if not isinstance(version, str) or not version or version == "null":
+        raise ValueError("B2 object version not confirmed")
+    location["VersionId"] = version
     download = client.get_object(**location)
-    if download.get("ContentLength") != GZIP_BYTES:
+    if download.get("VersionId") != version or download.get("ContentLength") != GZIP_BYTES:
         download["Body"].close()
-        raise ValueError("B2 object length differs from the checkpoint receipt")
+        raise ValueError("B2 download version or length differs from the receipt")
     with closing(download["Body"]) as body:
         packed = body.read(GZIP_BYTES + 1)
     if len(packed) != GZIP_BYTES or hashlib.sha256(packed).hexdigest() != GZIP_SHA:
