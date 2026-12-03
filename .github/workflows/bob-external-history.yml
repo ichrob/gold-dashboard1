@@ -43,9 +43,13 @@ jobs:
       BOB_AIVEN_METRICS_ONCE: '1'
     steps:
       - name: Check runtime bindings
+        env:
+          JOURNAL_B2_BOUND: ${{ secrets.B2_JOURNAL_KEY_ID != '' && secrets.B2_JOURNAL_APPLICATION_KEY != '' }}
         run: |
           python - <<'PY'
           import os
+          if os.environ['GITHUB_EVENT_NAME'] == 'push':
+              print('Journal B2 bindings present: ' + os.environ['JOURNAL_B2_BOUND'])
           needed = ('B2_KEY_ID','B2_APPLICATION_KEY','TURSO_AUTH_TOKEN','BOB_AIVEN_HISTORY_URL',
                     'BOB_AIVEN_HISTORY_CA_PEM','BOB_AIVEN_METRICS_TOKEN')
           missing = [key for key in needed if not os.environ.get(key)]
@@ -57,12 +61,6 @@ jobs:
               print('All runtime bindings present')
           PY
       - uses: actions/checkout@v4
-      - name: Verify journal access on checkpoint integration
-        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify bound B2 journal access for staging receipt 5560c625 (#2480)') && contains(github.event.head_commit.message, '[skip render]')
-        env:
-          DIGEST: 5560c625c02a37d7fd9ed735c12f7dec625fc7a41b9902b6e3835e827a4dde62
-          JOURNAL_MODE: journal-access
-        run: python ops/source-state/external/journal_checkpoint.py
       - name: Check Aiven RAM and disk reserve
         if: github.event_name == 'push'
         run: |
@@ -121,10 +119,15 @@ jobs:
         run: python -m pip install --quiet 'boto3>=1.38,<2'
       - name: Read back or store the independently verified staging checkpoint
         env:
-          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_KEY_ID: ${{ secrets.B2_JOURNAL_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_JOURNAL_APPLICATION_KEY }}
           TURSO_AUTH_TOKEN: ${{ inputs.purpose == 'journal-checkpoint' && secrets.TURSO_AUTH_TOKEN || '' }}
           DIGEST: ${{ inputs.digest }}
           JOURNAL_MODE: ${{ inputs.purpose }}
           JOURNAL_FREE_RESERVE: ${{ inputs.journal_free_reserve }}
-        run: python ops/source-state/external/journal_checkpoint.py
+        run: |
+          if [[ -z "$B2_KEY_ID" || -z "$B2_APPLICATION_KEY" ]]; then
+            echo 'Journal checkpoint blocked: configure B2_JOURNAL_KEY_ID and B2_JOURNAL_APPLICATION_KEY.'
+            exit 1
+          fi
+          python ops/source-state/external/journal_checkpoint.py
