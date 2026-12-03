@@ -1339,7 +1339,7 @@ class ProductAuditTests(unittest.TestCase):
         self.assertIn('if path == "/api/degiro/audit":',scanner)
         self.assertIn('if path == "/product-audit":',push)
         self.assertIn('secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN)',push)
-        self.assertIn("degiro_product_audit.store(conn,evidence,quotes,now)",sim)
+        self.assertIn("degiro_product_audit.store(conn,evidence,quotes,now,**previous_audit)",sim)
         self.assertIn("SAVEPOINT bob_degiro_audit",sim)
         self.assertIn("ROLLBACK TO SAVEPOINT bob_degiro_audit",sim)
         self.assertNotIn('degiro_product_audit.read(conn)',scanner)
