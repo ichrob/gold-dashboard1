@@ -76,9 +76,10 @@ jobs:
           result = probe({
               "BOB_AIVEN_TEST_DATABASE_URL": os.environ["BOB_AIVEN_HISTORY_URL"],
               "BOB_AIVEN_TEST_CA_FILE": os.environ["BOB_AIVEN_HISTORY_CA_FILE"],
-          })
+          }, include_failure_phase=True)
           if result != {"status": "connected-read-only", "readOnly": True}:
-              raise SystemExit(result["status"])
+              phase = result.get("failurePhase", "local-setup")
+              raise SystemExit(f'{phase}: {result["status"]}')
           print("Aiven SQL TLS readback: connected-read-only")
           PYTHON
       - name: Evaluate verified B2 archive
