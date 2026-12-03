@@ -765,3 +765,13 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(report['repairFollowups'][0]['state'],'recurred')
             self.assertEqual(report['repairFollowups'][0]['recordedRecurrences'],1)
             conn.execute('DROP SCHEMA '+schema+' CASCADE')
+
+class JournalReaderOrderTests(unittest.TestCase):
+    def test_merge_breaks_receipt_time_ties_before_per_stage_limit(self):
+        import operational_journal
+        rows = [dict(id=f'{i:032x}', stage='health', _received=10) for i in range(22)]
+        expected = [row['id'] for row in reversed(rows[2:])]
+        for legacy, remote in [(rows[:11], rows[11:]), (rows[11:], rows[:11])]:
+            with patch.object(operational_journal, 'exchange', return_value={'events': remote, 'totals': []}):
+                sample, _ = operational_journal.merge(legacy, [])
+                self.assertEqual([row['id'] for row in sample], expected)
