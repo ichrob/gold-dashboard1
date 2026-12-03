@@ -216,6 +216,11 @@ if __name__ == "__main__":
     try:
         if os.environ.get("DIGEST") != SQL_SHA:
             raise ValueError("Unknown journal source receipt")
+        # A mobile terminal can insert a line break when the displayed key wraps.
+        key = os.environ["B2_APPLICATION_KEY"].strip().replace("\r", "").replace("\n", "")
+        if not key or not key.isascii() or not key.isalnum():
+            raise ValueError("Invalid journal key format")
+        os.environ["B2_APPLICATION_KEY"] = key
         scope = inspect_access()
         print(json.dumps({"journalAccess": scope}, sort_keys=True))
         if os.environ.get("JOURNAL_MODE") == "journal-checkpoint":
@@ -228,5 +233,5 @@ if __name__ == "__main__":
     except Exception as exc:
         # No provider response bodies, SQL literals, URLs or credentials in CI.
         metadata = getattr(exc, "response", {}).get("ResponseMetadata", {})
-        print("Journal checkpoint blocked:", type(exc).__name__, metadata.get("HTTPStatusCode", ""))
+        print("Journal checkpoint blocked:", type(exc).__name__, metadata.get("HTTPStatusCode", getattr(exc, "code", "")))
         raise SystemExit(1) from None
