@@ -278,9 +278,9 @@ def maintenance_mem_trials(conn, physical, stats, schema):
                 if actual != kb:
                     raise AssertionError("maintenance_work_mem not applied")
                 worker = threading.Thread(target=observe, daemon=True)
+                worker.start()
                 start_wall = time.time_ns()
                 start_mono = time.monotonic_ns()
-                worker.start()
                 try:
                     conn.execute("CREATE INDEX maintenance_trial_idx ON " + table + " (payload,id)")
                 finally:
