@@ -1,11 +1,12 @@
 // Offline preparation and bounded native libSQL imports of a closed journal slice.
 // The expected digest must come from an independently retained source manifest.
 import {createHash} from 'node:crypto';
-import {readFile,stat} from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {createClient} from '@libsql/client';
 
+const maxSliceBytes = 4*1024*1024;
 const specs = [
   ['bob_operations_v1', ['id','stage','observed','received','event'], ['id']],
   ['bob_operation_codes_v1', ['code','observed','event_id','good','bad'], ['code','observed','event_id']],
@@ -88,7 +89,7 @@ function validateTables(tables) {
 }
 
 export async function importSlice(client, bytes, expectedSha256) {
-  requireMatch(bytes.byteLength <= 4*1024*1024 && /^[a-f0-9]{64}$/.test(expectedSha256) &&
+  requireMatch(bytes.byteLength <= maxSliceBytes && /^[a-f0-9]{64}$/.test(expectedSha256) &&
     createHash('sha256').update(bytes).digest('hex') === expectedSha256, 'Source manifest digest mismatch');
   const tables = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   validateTables(tables);
@@ -166,13 +167,24 @@ export async function importSlice(client, bytes, expectedSha256) {
   } finally { tx.close(); }
 }
 
+async function readSlice(path) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of createReadStream(path)) {
+    size += chunk.length;
+    requireMatch(size <= maxSliceBytes, 'Source slice too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks,size);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , path, digest] = process.argv;
   const url = process.env.TURSO_DATABASE_URL;
   requireMatch(url && new URL(url).protocol==='libsql:' && process.env.TURSO_AUTH_TOKEN,
     'Authenticated Turso target required');
-  requireMatch((await stat(path)).size <= 4*1024*1024, 'Source slice too large');
+  const bytes = await readSlice(path);
   const client = createClient({url,authToken:process.env.TURSO_AUTH_TOKEN});
-  try { console.log(await importSlice(client,await readFile(path),digest)); }
+  try { console.log(await importSlice(client,bytes,digest)); }
   finally { client.close(); }
 }
