@@ -64,8 +64,12 @@ def fetch(isin):
     from product_quotes import issuer_json, valid_isin
     if not valid_isin(isin): return dict(state='unavailable',code='INVALID_ISIN')
     with _LOCK:
+        now=time.monotonic()
+        # Expired entries are never eligible for reuse.
+        for key in [key for key,entry in _CACHE.items() if entry[0]<=now]:
+            del _CACHE[key]
         cached=_CACHE.get(isin)
-        if cached and time.monotonic()<cached[0]: return copy.deepcopy(cached[1])
+        if cached and now<cached[0]: return copy.deepcopy(cached[1])
         try:
             product=issuer_json(API+'Products/'+isin,ORIGIN,timeout=8)
             if (product.get('Isin')!=isin or type(product.get('Id')) is not int
