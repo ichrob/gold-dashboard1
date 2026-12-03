@@ -107,26 +107,57 @@ class RestoreTest(unittest.TestCase):
     def test_independent_version_restore_never_falls_back_or_uploads(self):
         import hashlib
         import io
+        from datetime import datetime, timezone, timedelta
         from unittest.mock import Mock
         from verify_archive import restore_version
         source = (self.schema + self.rows).encode()
         digest = hashlib.sha256(source).hexdigest()
+        packed = gzip.compress(source, mtime=0)
+        gz_digest = hashlib.sha256(packed).hexdigest()
+        now = datetime.now(timezone.utc)
+        proof = f"{now.isoformat()},0,{len(packed)}"
         client = Mock()
         location = {"Bucket":"archive", "Key":"checkpoint"}
-        client.get_object.return_value = {"VersionId":"v1",
-            "Body":io.BytesIO(gzip.compress(source)), "ServerSideEncryption":"AES256"}
-        counts = restore_version(client, location, "v1", digest, len(source))
-        self.assertEqual(counts["bob_operations_v1"], 1)
+
+        def run(version="v1", reserve=proof):
+            return restore_version(client, location, version, digest, len(source),
+                                   gzip_digest=gz_digest, gzip_size=len(packed),
+                                   reserve_proof=reserve)
+
+        def response(data=packed, **overrides):
+            return {"VersionId":"v1", "ContentLength":len(packed),
+                    "Body":io.BytesIO(data), "ServerSideEncryption":"AES256", **overrides}
+
+        client.get_object.return_value = response()
+        self.assertEqual(run()["bob_operations_v1"], 1)
         client.get_object.assert_called_once_with(**location, VersionId="v1")
-        client.reset_mock()
-        body = io.BytesIO(b"wrong")
-        client.get_object.return_value = {"VersionId":"v2", "Body":body}
-        with self.assertRaisesRegex(ValueError, "version differs"):
-            restore_version(client, location, "v1", digest, len(source))
-        self.assertTrue(body.closed)
-        client.get_object.assert_called_once_with(**location, VersionId="v1")
-        client.put_object.assert_not_called()
+        changed_header = bytearray(packed)
+        changed_header[4] ^= 1
+        self.assertEqual(gzip.decompress(changed_header), source)
+        cases = [(response(VersionId="v2"), "version differs"),
+                 (response(ContentLength=len(packed)+1), "length differs"),
+                 (response(ContentLength=None), "length differs"),
+                 (response(bytes(changed_header)), "content differs"),
+                 (response(packed+b"x"), "content differs"),
+                 (response(packed[:-1]), "content differs"),
+                 (response(ServerSideEncryption=None), "encryption")]
+        for download, error in cases:
+            with self.subTest(error=error):
+                client.reset_mock()
+                client.get_object.return_value = download
+                with self.assertRaisesRegex(ValueError, error):
+                    run()
+                self.assertTrue(download["Body"].closed)
+                client.get_object.assert_called_once_with(**location, VersionId="v1")
+                client.put_object.assert_not_called()
+        for reserve in (None, f"{(now-timedelta(seconds=601)).isoformat()},0,{len(packed)}",
+                        f"{now.isoformat()},0,{len(packed)-1}"):
+            client.reset_mock()
+            with self.assertRaisesRegex(ValueError, "reserve"):
+                run(reserve=reserve)
+            client.get_object.assert_not_called()
         client.reset_mock()
         with self.assertRaisesRegex(ValueError, "immutable"):
-            restore_version(client, location, "null", digest, len(source))
+            run(version="null")
         client.get_object.assert_not_called()
+        client.put_object.assert_not_called()

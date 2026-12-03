@@ -2,11 +2,13 @@
 import argparse
 import gzip
 import hashlib
+import io
 import os
 import re
 import sqlite3
 import tempfile
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -97,15 +99,44 @@ def verify_download(download, digest, size, *, require_compact):
         return restore(restored, after, require_compact=require_compact)
 
 
-def restore_version(client, location, version_id, digest, size):
-    """Read exactly the independently recorded version; never upload or retry."""
-    if not isinstance(version_id, str) or not version_id.strip() or version_id == "null":
+def require_download_reserve(proof, now, gzip_size):
+    """Fresh same-UTC-day account-level reserve, observed by the owner."""
+    try:
+        stamp, storage, download = proof.split(",")
+        at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if (at.tzinfo is None or not storage.isascii() or not storage.isdecimal()
+                or not download.isascii() or not download.isdecimal()):
+            raise ValueError
+        at = at.astimezone(timezone.utc)
+        if (at > now or at.date() != now.date()
+                or (now - at).total_seconds() > 600 or int(download) < gzip_size):
+            raise ValueError
+    except (AttributeError, ValueError, OverflowError):
+        raise ValueError("Current provider download/storage reserve evidence required") from None
+
+
+def restore_version(client, location, version_id, digest, size, *, gzip_digest, gzip_size, reserve_proof):
+    """Read only the recorded version and check both independent byte receipts."""
+    if not isinstance(version_id, str) or not version_id.strip() or version_id.strip() == "null":
         raise ValueError("An immutable archive version is required")
+    if (not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
+            or type(size) is not int or size <= 0
+            or not isinstance(gzip_digest, str) or not re.fullmatch("[a-f0-9]{64}", gzip_digest)
+            or type(gzip_size) is not int or gzip_size <= 0):
+        raise ValueError("Complete independent source and gzip receipt required")
+    require_download_reserve(reserve_proof, datetime.now(timezone.utc), gzip_size)
     download = client.get_object(**location, VersionId=version_id)
-    if download.get("VersionId") != version_id:
-        download["Body"].close()
-        raise ValueError("Archive version differs from the independent receipt")
-    return verify_download(download, digest, size, require_compact=True)
+    with closing(download["Body"]) as body:
+        if download.get("VersionId") != version_id:
+            raise ValueError("Archive version differs from the independent receipt")
+        if download.get("ServerSideEncryption") != "AES256":
+            raise ValueError("B2 server-side encryption unconfirmed")
+        if download.get("ContentLength") != gzip_size:
+            raise ValueError("Compressed archive length differs from the independent receipt")
+        packed = body.read(gzip_size + 1)
+    if len(packed) != gzip_size or hashlib.sha256(packed).hexdigest() != gzip_digest:
+        raise ValueError("Compressed archive content differs from the independent receipt")
+    return verify_download({**download, "Body": io.BytesIO(packed)}, digest, size, require_compact=True)
 
 
 def main():
@@ -114,13 +145,22 @@ def main():
     parser.add_argument("--restore-sha256", help="Restore only, using an independent source digest")
     parser.add_argument("--source-bytes", type=int, help="Uncompressed size from source manifest")
     parser.add_argument("--version-id", help="Immutable B2 version from the independent receipt (restore only)")
+    parser.add_argument("--gzip-sha256", help="Compressed SHA-256 from independent receipt")
+    parser.add_argument("--gzip-bytes", type=int, help="Compressed size from independent receipt")
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--require-compact", action="store_true",
                         help="Require both compact journal tables in the snapshot")
     args = parser.parse_args()
     if args.version_id is not None and (args.restore_sha256 is None or not args.version_id.strip() or args.version_id == "null"):
         parser.error("--version-id requires restore-only mode and an immutable version")
+    if args.version_id is not None:
+        if (not args.gzip_sha256 or not re.fullmatch("[a-f0-9]{64}", args.gzip_sha256)
+                or args.gzip_bytes is None or args.gzip_bytes <= 0):
+            parser.error("Pinned restore requires --gzip-sha256 and --gzip-bytes")
+    elif args.gzip_sha256 is not None or args.gzip_bytes is not None:
+        parser.error("Compressed receipt requires --version-id")
     import boto3
+    from botocore.config import Config
     from botocore.exceptions import ClientError
     if args.restore_sha256 is not None:
         if (args.snapshot or not re.fullmatch("[a-f0-9]{64}", args.restore_sha256)
@@ -138,11 +178,15 @@ def main():
     client = boto3.client("s3", endpoint_url=os.environ["B2_ENDPOINT"],
                           region_name=os.environ["B2_REGION"],
                           aws_access_key_id=os.environ["B2_KEY_ID"],
-                          aws_secret_access_key=os.environ["B2_APPLICATION_KEY"])
+                          aws_secret_access_key=os.environ["B2_APPLICATION_KEY"],
+                          **({"config": Config(retries={"total_max_attempts": 1})}
+                             if args.version_id is not None else {}))
     location = {"Bucket": args.bucket, "Key": key}
     if args.restore_sha256 is not None:
         if args.version_id is not None:
-            counts = restore_version(client, location, args.version_id, digest, size)
+            counts = restore_version(client, location, args.version_id, digest, size,
+                                     gzip_digest=args.gzip_sha256, gzip_size=args.gzip_bytes,
+                                     reserve_proof=os.environ.get("JOURNAL_FREE_RESERVE"))
             print(key, "pinned-version-verified", counts)
         else:
             print(key, "current-version-only", verify_download(client.get_object(**location), digest, size, require_compact=True))
