@@ -335,6 +335,101 @@ def cache_policy(rows, now):
                 observationAgeSeconds=report["ageSeconds"],
                 trendStatus=report["status"])
 
+
+def matched_evidence(payload):
+    """Compare saved event/control windows, without queries or causal claims.
+
+    Each pair contains event/control blocks with before/after minute triples,
+    the same independently observed context, a named hypothesis and source.
+    Require full coverage, contiguous windows, a common limit, matched pre-load
+    and pre-trend, and disjoint samples across accepted pairs. A negative
+    control is essential: common changes are subtracted rather than credited
+    to the event. No automatic changes or physical memory attribution.
+    """
+    context_keys = ("instance", "revision", "market_band", "time_band",
+                    "cpu_band", "connection_band", "concurrent_jobs", "metric_definition")
+    if not isinstance(payload, dict) or not isinstance(payload.get("pairs"), list):
+        raise ValueError("expected pairs object")
+    hypothesis = payload.get("hypothesis")
+    direction = payload.get("direction")
+    if not isinstance(hypothesis, str) or not hypothesis.strip() or direction not in ("increase", "decrease"):
+        raise ValueError("require named hypothesis and expected direction")
+    if len(payload["pairs"]) > 100:
+        raise ValueError("at most 100 pairs")
+    accepted, rejected, occupied = [], [], []
+    sign = 1 if direction == "increase" else -1
+
+    def block_summary(block):
+        if not isinstance(block, dict):
+            raise ValueError("missing block")
+        ctx = tuple(block.get(k) for k in context_keys)
+        if any(not isinstance(v, str) or v.strip().lower() in ("", "unknown", "unavailable")
+               for v in ctx):
+            raise ValueError("unknown comparison context")
+        source = block.get("source")
+        if not isinstance(source, str) or source.strip().lower() in ("", "unknown", "unavailable"):
+            raise ValueError("missing provenance")
+        before, after = block["before"], block["after"]
+        if not isinstance(before, list) or not isinstance(after, list) or max(len(before), len(after)) > 360:
+            raise ValueError("invalid or excessive window length")
+        a, b = window_summary(before), window_summary(after)
+        if (a["limit"], a["count"]) != (b["limit"], b["count"]) or a["end"] + 60 != b["start"]:
+            raise ValueError("unequal windows or unobserved transition")
+        v = [used / limit * 100 for _, used, limit in before]
+        if not all(math.isfinite(x) for x in v + [b["median"], b["mad"], b["peak"]]):
+            raise ValueError("nonfinite percentage")
+        n = len(v) // 3
+        trend = statistics.median(v[-n:]) - statistics.median(v[:n])
+        return ctx, source, a, b, trend
+
+    for i, pair in enumerate(payload["pairs"]):
+        try:
+            if not isinstance(pair, dict):
+                raise ValueError("invalid pair")
+            if pair.get("event_observed") is not True or pair.get("control_event_absent") is not True:
+                raise ValueError("unverified event or negative control")
+            ectx, es, eb, ea, et = block_summary(pair["event"])
+            cctx, cs, cb, ca, ct = block_summary(pair["control"])
+            if ectx != cctx or (eb["limit"], eb["count"]) != (cb["limit"], cb["count"]):
+                raise ValueError("unmatched context, limit or duration")
+            # Fixed conservative matching tolerance, in percentage points.
+            if abs(eb["median"] - cb["median"]) > 5 or abs(et - ct) > 3:
+                raise ValueError("unmatched pre-load or pre-trend")
+            spans = [(eb["start"], ea["end"]), (cb["start"], ca["end"])]
+            if (max(spans[0][0], spans[1][0]) <= min(spans[0][1], spans[1][1]) or
+                    any(max(a, c) <= min(b, d) for a, b in spans for c, d in occupied)):
+                raise ValueError("overlapping or reused observations")
+            event_change = ea["median"] - eb["median"]
+            control_change = ca["median"] - cb["median"]
+            adjusted = event_change - control_change
+            noise = max(eb["mad"], ea["mad"], cb["mad"], ca["mad"], 1.0)
+            accepted.append(dict(pair=i, sources=[es, cs], windows=dict(
+                eventBefore=eb, eventAfter=ea, controlBefore=cb, controlAfter=ca),
+                eventChangePp=event_change, controlChangePp=control_change,
+                adjustedChangePp=adjusted, noiseFloorPp=noise,
+                preTrendDifferencePp=et-ct, supportsDirection=sign*adjusted > noise,
+                contradictsDirection=sign*adjusted < -noise))
+            occupied.extend(spans)
+        except (ValueError, KeyError, TypeError, OverflowError, statistics.StatisticsError) as exc:
+            rejected.append(dict(pair=i, reason=str(exc)))
+    support = sum(p["supportsDirection"] for p in accepted)
+    contrary = sum(p["contradictsDirection"] for p in accepted)
+    if len(accepted) < 2 or rejected:
+        status = "insufficient-evidence"
+    elif support == len(accepted):
+        status = "repeatable-adjusted-association"
+    elif contrary == len(accepted):
+        status = "expected-direction-contradicted-in-observed-windows"
+    else:
+        status = "mixed-or-no-clear-adjusted-association"
+    return dict(hypothesis=hypothesis, direction=direction, status=status,
+                scope="passive-matched-observations-not-causality",
+                accepted=accepted, rejected=rejected, supportingPairs=support,
+                contraryPairs=contrary, causalProof=False, physicalCause="unknown",
+                automaticProductionChange=False)
+
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
@@ -342,11 +437,14 @@ if __name__ == "__main__":
     modes.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
     modes.add_argument("--forecast", type=int, metavar="NOW")
     modes.add_argument("--backtest", action="store_true")
+    modes.add_argument("--matched-evidence", action="store_true")
     modes.add_argument("--cache-episode", action="store_true")
     modes.add_argument("--cache-policy", type=int, metavar="NOW")
     args = parser.parse_args()
     payload = json.load(sys.stdin)
-    if args.cache_episode:
+    if args.matched_evidence:
+        report = matched_evidence(payload)
+    elif args.cache_episode:
         report = cache_episode(payload)
     elif args.cache_policy is not None:
         report = cache_policy(payload, args.cache_policy)

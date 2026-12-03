@@ -215,3 +215,65 @@ class CachePolicyTests(unittest.TestCase):
             self.assertEqual(r["action"], "withhold-changes-check-observation")
             self.assertFalse(r["automaticProductionChange"])
 
+
+
+class MatchedEvidenceTests(unittest.TestCase):
+    def pair(self, offset=0, event_after=70, control_after=60):
+        def block(start, after):
+            return dict(instance="db-1", revision="rev1", market_band="closed",
+                        time_band="night", cpu_band="low", connection_band="low",
+                        concurrent_jobs="none", metric_definition="provider-total",
+                        source="saved-observations",
+                        before=[[start+i*60, 60, 100] for i in range(30)],
+                        after=[[start+(30+i)*60, after, 100] for i in range(30)])
+        return dict(event=block(offset, event_after), control=block(offset+3600, control_after),
+                    event_observed=True, control_event_absent=True)
+
+    def run_pairs(self, pairs, direction="increase"):
+        from ram_experiment import matched_evidence
+        return matched_evidence(dict(hypothesis="archive activity", direction=direction, pairs=pairs))
+
+    def test_repeated_association_not_causal(self):
+        r = self.run_pairs([self.pair(), self.pair(7200)])
+        self.assertEqual(r["status"], "repeatable-adjusted-association")
+        self.assertEqual(r["accepted"][0]["adjustedChangePp"], 10)
+        self.assertEqual(r["supportingPairs"], 2)
+        self.assertFalse(r["causalProof"])
+        self.assertFalse(r["automaticProductionChange"])
+
+    def test_common_change_and_contrary_direction(self):
+        r = self.run_pairs([self.pair(control_after=70), self.pair(7200, control_after=70)])
+        self.assertEqual(r["status"], "mixed-or-no-clear-adjusted-association")
+        self.assertEqual(r["accepted"][0]["adjustedChangePp"], 0)
+        r = self.run_pairs([self.pair(event_after=50), self.pair(7200, event_after=50)])
+        self.assertEqual(r["contraryPairs"], 2)
+        self.assertEqual(r["status"], "expected-direction-contradicted-in-observed-windows")
+
+    def test_overlap_and_reused_samples_rejected(self):
+        r = self.run_pairs([self.pair(), self.pair(3600)])
+        self.assertEqual(r["status"], "insufficient-evidence")
+        self.assertIn("overlapping", r["rejected"][0]["reason"])
+
+    def test_missing_context_event_gap_and_preload(self):
+        for change in ("context", "event", "gap", "preload", "limit"):
+            p = self.pair()
+            if change == "context":
+                p["control"]["instance"] = "unknown"
+            elif change == "event":
+                p["control_event_absent"] = False
+            elif change == "gap":
+                p["event"]["after"].pop(0)
+            elif change == "preload":
+                for row in p["control"]["before"]:
+                    row[1] = 75
+            else:
+                for row in p["control"]["after"]:
+                    row[2] = 200
+            with self.subTest(change=change):
+                r = self.run_pairs([p])
+                self.assertEqual(r["accepted"], [])
+                self.assertEqual(r["status"], "insufficient-evidence")
+
+    def test_missing_repetition_is_not_proof(self):
+        self.assertEqual(self.run_pairs([self.pair()])["status"], "insufficient-evidence")
+        self.assertEqual(self.run_pairs([self.pair(), self.pair(7200)], "decrease")["contraryPairs"], 2)
