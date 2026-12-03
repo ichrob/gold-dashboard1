@@ -181,7 +181,7 @@ def run(digest):
     host = aiven_provider_host_metrics.read().get('host') or {}
     service = 'bob-archive-restore'
     if (host.get('service') != service or not urlsplit(uri).hostname.startswith(service+'-')
-            or host['memoryUsedPct'] > 75):
+            or not aiven_provider_host_metrics.history_capacity_available(host)):
         raise RuntimeError('Aiven headroom unconfirmed')
     client = b2_client()
     with tempfile.TemporaryDirectory() as tmp:
