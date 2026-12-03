@@ -158,8 +158,11 @@ def archive(client, reader, storage):
                                 ServerSideEncryption="AES256", IfNoneMatch="*")
         if put.get("VersionId"):
             location["VersionId"] = put["VersionId"]
-    elif head.get("VersionId"):
-        location["VersionId"] = head["VersionId"]
+    else:
+        if head.get("ContentLength") != GZIP_BYTES or head.get("ServerSideEncryption") != "AES256":
+            raise ValueError("Existing checkpoint metadata conflicts with the verified receipt")
+        if head.get("VersionId"):
+            location["VersionId"] = head["VersionId"]
     download = client.get_object(**location)
     if download.get("ContentLength") != GZIP_BYTES:
         download["Body"].close()

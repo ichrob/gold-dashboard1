@@ -60,7 +60,7 @@ class CheckpointTests(unittest.TestCase):
 
     def test_existing_object_is_restored_without_turso_or_write(self):
         self.client.head_object.side_effect = None
-        self.client.head_object.return_value = {"VersionId":"existing"}
+        self.client.head_object.return_value = {"VersionId":"existing", "ContentLength":4, "ServerSideEncryption":"AES256"}
         self.client.get_object.return_value = {"ContentLength": 4, "Body": io.BytesIO(b"same"),
                                                "ServerSideEncryption": "AES256"}
         with patch.object(j, "GZIP_BYTES", 4), patch.object(j, "GZIP_SHA", hashlib.sha256(b"same").hexdigest()), \
@@ -69,6 +69,14 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(result["created"])
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, VersionId="existing")
         self.reader.assert_not_called()
+        self.client.put_object.assert_not_called()
+
+    def test_conflicting_remote_metadata_consumes_no_download(self):
+        self.client.head_object.side_effect = None
+        self.client.head_object.return_value = {"VersionId":"existing", "ContentLength":j.GZIP_BYTES}
+        with self.assertRaises(ValueError):
+            j.archive(self.client, self.reader, 9999999)
+        self.client.get_object.assert_not_called()
         self.client.put_object.assert_not_called()
 
     def test_checked_input_only_and_conditional_create(self):
