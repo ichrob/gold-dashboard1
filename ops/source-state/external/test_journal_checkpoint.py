@@ -106,7 +106,8 @@ class CheckpointTests(unittest.TestCase):
              patch.object(j, "build", return_value=b"same"), patch.object(j,"verify_download",return_value=self.expected):
             self.assertTrue(j.archive(self.client, self.reader, 4, allow_new=True)["created"])
         self.client.put_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, Body=b"same",
-            ContentType="application/gzip", ServerSideEncryption="AES256", IfNoneMatch="*")
+            ContentType="application/gzip", ServerSideEncryption="AES256", IfNoneMatch="*",
+            ContentLength=4, ContentMD5=j.base64.b64encode(hashlib.md5(b"same", usedforsecurity=False).digest()).decode("ascii"))
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET,Key=j.KEY,VersionId="v1")
 
     def test_missing_version_stops_retry_before_download(self):

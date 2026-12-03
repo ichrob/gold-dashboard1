@@ -185,6 +185,22 @@ def build(rows):
     return packed
 
 
+def journal_client():
+    # This checkpoint is below one MB and already fully buffered. B2's S3
+    # endpoint can close a streaming PUT during its HTTP 100-continue handshake.
+    # On an ambiguous response, the next run must inspect versions before PUT.
+    os.environ["AWS_MAX_ATTEMPTS"] = "1"
+    os.environ["AWS_REQUEST_CHECKSUM_CALCULATION"] = "when_required"
+    client = b2_client()
+
+    def fixed_body(request, **kwargs):
+        if "Expect" in request.headers:
+            del request.headers["Expect"]
+
+    client.meta.events.register_last("before-sign.s3.PutObject", fixed_body)
+    return client
+
+
 def archive(client, reader, storage, *, allow_new):
     location = dict(Bucket=BUCKET, Key=KEY)
     try:
@@ -220,7 +236,8 @@ def archive(client, reader, storage, *, allow_new):
             raise ValueError("Insufficient verified free B2 storage")
         packed = build(reader())
         put = client.put_object(**location, Body=packed, ContentType="application/gzip",
-                                ServerSideEncryption="AES256", IfNoneMatch="*")
+                                ServerSideEncryption="AES256", IfNoneMatch="*", ContentLength=len(packed),
+                                ContentMD5=base64.b64encode(hashlib.md5(packed, usedforsecurity=False).digest()).decode("ascii"))
         version = put.get("VersionId")
     else:
         if head.get("ContentLength") != GZIP_BYTES or head.get("ServerSideEncryption") != "AES256":
@@ -260,11 +277,11 @@ if __name__ == "__main__":
             if not all(scope[k] for k in ("regionMatches","bucketAllowed","prefixAllowed","readFiles")):
                 raise ValueError("B2 key does not cover the fixed journal target")
             reserve = free_reserve(os.environ.get("JOURNAL_FREE_RESERVE"), datetime.now(timezone.utc))
-            result = archive(b2_client(), read_turso, reserve,
+            result = archive(journal_client(), read_turso, reserve,
                              allow_new=scope["listFiles"] and scope["writeFiles"])
             print(json.dumps(result, sort_keys=True))
     except Exception as exc:
         # No provider response bodies, SQL literals, URLs or credentials in CI.
-        metadata = getattr(exc, "response", {}).get("ResponseMetadata", {})
+        metadata = (getattr(exc, "response", None) or {}).get("ResponseMetadata", {})
         print("Journal checkpoint blocked:", type(exc).__name__, metadata.get("HTTPStatusCode", getattr(exc, "code", "")))
         raise SystemExit(1) from None
