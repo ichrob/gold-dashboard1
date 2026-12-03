@@ -1,4 +1,5 @@
 """Compute the daily report from closed, externally archived BiQuote revisions."""
+import hashlib
 import json
 from collections import Counter
 from datetime import datetime, timezone
@@ -29,9 +30,19 @@ def run(bridge, cutoff, previous):
         # D1 observations which have no matching archived original invalidate this
         # history window. Never silently compute on an older version of a candle.
         archived = {(r["open_time"], center.canonical(r["payload"])) for r in rows}
-        if any((r["open_time"], center.canonical(json.loads(r["payload"]))) not in archived
-               for r in page["d1Revisions"]):
-            raise ValueError("external original coverage incomplete")
+        live = page["d1Revisions"]
+        if not isinstance(live, list) or len(live) > 512:
+            raise ValueError("live revision bound")
+        for revision in live:
+            clock, raw = revision["open_time"], revision["payload"]
+            seen = revision.get("d1_first_seen_ms")
+            if (type(clock) is not int or not first <= clock < before or clock % MINUTE
+                    or type(seen) is not int or not 0 < seen <= cutoff * 1000
+                    or not isinstance(raw, str)
+                    or hashlib.sha256(raw.encode()).hexdigest() != revision.get("digest")):
+                raise ValueError("invalid live revision")
+            if (clock, center.canonical(json.loads(raw))) not in archived:
+                raise ValueError("external original coverage incomplete")
         identities = set()
         for row in rows:
             clock, fingerprint, bar = row["open_time"], row["fingerprint"], row["payload"]
