@@ -230,7 +230,7 @@ def plan_batch(jobs, resources, reservation_snapshot, *, now):
 
 
 def from_storage_snapshot(storage):
-    """Reuse the existing authenticated volume snapshot, never collect data.
+    """Reuse existing authenticated provider observations, never collect data.
 
     The configured Render allocation is a known operator-set value, not the
     logical database size. Other provider capacities must remain unknown
@@ -242,7 +242,8 @@ def from_storage_snapshot(storage):
 
     rows = storage if type(storage) is dict else {}
     volume = rows.get('renderVolume')
-    resources = {}
+    resources = {'render_pg_ram': rows.get('renderMemorySample'),
+                 'drive_disk': rows.get('archiveDriveQuotaSample')}
     if (type(volume) is dict and volume.get('status') == 'observed'
             and volume.get('source') == 'render-metrics-api'
             and volume.get('resource') == RESOURCE
@@ -262,8 +263,12 @@ def compact_storage_status(storage):
     rows = assessment['resources']
     disk = rows['render_disk']
     observed = sum(row['usedPct'] is not None for row in rows.values())
-    return dict(renderDiskStatus=disk['status'], renderDiskUsedPct=disk['usedPct'],
+    result = dict(renderDiskStatus=disk['status'], renderDiskUsedPct=disk['usedPct'],
                 renderDiskObservedAt=(storage['renderVolume']['observedAt']
                                       if disk['usedPct'] is not None else None),
                 observedResources=observed, total=len(rows),
                 planOnly=True, mutationAuthorized=False, deletionAuthorized=False)
+    for name, field in (('render_pg_ram', 'renderRamUsedPct'), ('drive_disk', 'driveDiskUsedPct')):
+        if rows[name]['usedPct'] is not None:
+            result[field] = rows[name]['usedPct']
+    return result
