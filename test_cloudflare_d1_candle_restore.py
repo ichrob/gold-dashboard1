@@ -13,11 +13,15 @@ class ObservationRestoreTests(unittest.TestCase):
         self.pages = {}
         self.tip = None
         self.after = [120000, '', 0, '']
-        self.raw = '{"openTime":60000,"close":2.000}'
+        self.raw = []
         for seen in (120000, 120001):
             key = 'biquote/1m' if seen == 120000 else 'xaus/1m'
-            digest = hashlib.sha256(self.raw.encode()).hexdigest()
-            row = dict(source_key=key, open_time=60000, digest=digest, payload=self.raw, d1_first_seen_ms=seen)
+            label = 'biquote · XAU/USD Broker/MT5' if seen == 120000 else 'XAUS · datierte XAU/USD-Historie'
+            raw = json.dumps(dict(source=label,instrument='XAU/USD',openTime=60000,isOpen=False,
+                                  providerIsOpen=False,open=2,high=2,low=2,close=2)).replace('"close": 2','"close": 2.000')
+            self.raw.append(raw)
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            row = dict(source_key=key, open_time=60000, digest=digest, payload=raw, d1_first_seen_ms=seen)
             page = dict(version=1, provenance='d1-first-seen', start=120000, previous=self.tip,
                         after=self.after, rows=[row])
             data = json.dumps(page,separators=(',', ':')).encode()
@@ -29,11 +33,12 @@ class ObservationRestoreTests(unittest.TestCase):
     def test_archive_only_restore_checks_raw_identity_and_never_overwrites(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp, 'results.sqlite')
+            del self.pages['head']  # Recovery of an independently pinned tip.
             result = restore(output, self.pages.__getitem__, pinned_tip=self.tip)
             self.assertEqual((result['rows'], result['pages']), (2,2))
             conn = sqlite3.connect(output)
             try:
-                self.assertEqual(conn.execute('SELECT payload FROM observations').fetchall(), [(self.raw,)]*2)
+                self.assertEqual(conn.execute('SELECT payload FROM observations ORDER BY source_key').fetchall(), [(s,) for s in self.raw])
                 self.assertEqual(conn.execute('SELECT tip FROM receipt').fetchone()[0], self.tip)
             finally:
                 conn.close()
