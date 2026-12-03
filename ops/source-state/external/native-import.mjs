@@ -1,0 +1,140 @@
+// Offline preparation and bounded native libSQL imports of a closed journal slice.
+// The expected digest must come from an independently retained source manifest.
+import {createHash} from 'node:crypto';
+import {readFile,stat} from 'node:fs/promises';
+import {pathToFileURL} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
+import {createClient} from '@libsql/client';
+
+const specs = [
+  ['bob_operations_v1', ['id','stage','observed','received','event'], ['id']],
+  ['bob_operation_codes_v1', ['code','observed','event_id','good','bad'], ['code','observed','event_id']],
+  ['bob_health_flags_v2', ['code','flags','good','bad'], ['code','flags']],
+  ['bob_health_samples_v2', ['flags','observed','event_id'], ['flags','observed','event_id']],
+  ['bob_repairs_v1', ['id','kind','code','at','received'], ['id']],
+  ['bob_status_views_v1', ['name','key','at','payload'], ['name','key']]
+];
+
+function requireMatch(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function validateTables(tables) {
+  requireMatch(tables && isDeepStrictEqual(Object.keys(tables).sort(), specs.map(s=>s[0]).sort()),
+    'Expected all six journal tables');
+  let count = 0;
+  for (const [name,columns,keys] of specs) {
+    const rows = tables[name];
+    requireMatch(Array.isArray(rows), 'Invalid row list in '+name);
+    count += rows.length;
+    requireMatch(count <= 256, 'Split the source into smaller dependency-complete slices');
+    const seen = new Set();
+    for (const row of rows) {
+      requireMatch(Array.isArray(row) && row.length === columns.length, 'Invalid row width in '+name);
+      for (const [i,column] of columns.entries()) {
+        const value = row[i];
+        const valid = ['observed','received','at'].includes(column) ? Number.isFinite(value) :
+          ['good','bad'].includes(column) ? value === 0 || value === 1 : typeof value === 'string';
+        requireMatch(valid, 'Invalid '+name+'.'+column);
+      }
+      const key = JSON.stringify(keys.map(k=>row[columns.indexOf(k)]));
+      requireMatch(!seen.has(key), 'Duplicate source key in '+name);
+      seen.add(key);
+    }
+  }
+  const originals = new Map(tables.bob_operations_v1.map(([id,stage,at,,raw])=>{
+    const e = JSON.parse(raw);
+    requireMatch(e.id === id && e.stage === stage && e.at === at, 'Event identity mismatch');
+    return [id,e];
+  }));
+  const evidence = new Map();
+  function attach(id,at,entries) {
+    const e = originals.get(id);
+    requireMatch(e?.stage === 'health' && e.at === at, 'Orphan or mismatched evidence');
+    const found = evidence.get(id) ?? new Map();
+    for (const [code,good,bad] of entries) {
+      requireMatch(!found.has(code), 'Duplicate evidence representation');
+      found.set(code,[good,bad]);
+    }
+    evidence.set(id,found);
+  }
+  for (const [code,at,id,good,bad] of tables.bob_operation_codes_v1)
+    attach(id,at,[[code,good,bad]]);
+  const dictionary = new Map();
+  for (const [code,flags,good,bad] of tables.bob_health_flags_v2) {
+    const group = dictionary.get(flags) ?? new Map();
+    group.set(code,[good,bad]);
+    dictionary.set(flags,group);
+  }
+  for (const [flags,group] of dictionary) {
+    const entries = JSON.parse(flags);
+    requireMatch(Array.isArray(entries) && entries.length === group.size &&
+      new Set(entries.map(e=>e[0])).size === group.size &&
+      entries.every(([c,g,b])=>isDeepStrictEqual(group.get(c),[g,b])), 'Incomplete flags dictionary');
+  }
+  for (const [flags,at,id] of tables.bob_health_samples_v2) {
+    requireMatch(dictionary.has(flags) && !evidence.has(id),'Missing dictionary or mixed evidence');
+    attach(id,at,JSON.parse(flags));
+  }
+  for (const [id,e] of originals) {
+    if (e.stage !== 'health') continue;
+    const expected = new Map();
+    for (const code of e.payload.goodCodes ?? [])
+      if (typeof code === 'string') expected.set(code,[Number(e.payload.evidenceVersion===2),0]);
+    for (const code of e.payload.badCodes ?? [])
+      if (typeof code === 'string') expected.set(code,[expected.get(code)?.[0]??0,1]);
+    requireMatch(isDeepStrictEqual(expected,evidence.get(id)??new Map()), 'Missing or altered health evidence');
+  }
+}
+
+export async function importSlice(client, bytes, expectedSha256) {
+  requireMatch(bytes.byteLength <= 4*1024*1024 && /^[a-f0-9]{64}$/.test(expectedSha256) &&
+    createHash('sha256').update(bytes).digest('hex') === expectedSha256, 'Source manifest digest mismatch');
+  const tables = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  validateTables(tables);
+  const tx = await client.transaction('write');
+  let inserted = 0;
+  try {
+    for (const [name,cols,keys] of specs) {
+      const select = 'SELECT '+cols.join(',')+' FROM '+name+' WHERE '+keys.map(k=>k+'=?').join(' AND ');
+      const insert = 'INSERT INTO '+name+'('+cols.join(',')+') VALUES('+cols.map(()=>'?').join(',')+')';
+      for (const row of tables[name]) {
+        const args = keys.map(k=>row[cols.indexOf(k)]);
+        let {rows} = await tx.execute({sql:select,args});
+        if (!rows.length) {
+          await tx.execute({sql:insert,args:row});
+          inserted++;
+          ({rows} = await tx.execute({sql:select,args}));
+        }
+        requireMatch(rows.length===1 && isDeepStrictEqual(Array.from(rows[0]),row), 'Target conflict in '+name);
+      }
+    }
+    // An extra legacy/compact row on a pre-existing original also alters reports.
+    for (const [name, column, referenced] of [
+      ['bob_operation_codes_v1','event_id',tables.bob_operations_v1.map(r=>r[0])],
+      ['bob_health_samples_v2','event_id',tables.bob_operations_v1.map(r=>r[0])],
+      ['bob_health_flags_v2','flags',[...new Set(tables.bob_health_flags_v2.map(r=>r[1]))]]
+    ]) {
+      if (!referenced.length) continue;
+      const {rows} = await tx.execute({sql:'SELECT count(*) n FROM '+name+' WHERE '+column+
+        ' IN (SELECT value FROM json_each(?))',args:[JSON.stringify(referenced)]});
+      requireMatch(rows[0].n === tables[name].length, 'Unexpected dependent rows in '+name);
+    }
+    await tx.commit();
+    return {inserted};
+  } catch (error) {
+    if (!tx.closed) await tx.rollback();
+    throw error;
+  } finally { tx.close(); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , path, digest] = process.argv;
+  const url = process.env.TURSO_DATABASE_URL;
+  requireMatch(url && new URL(url).protocol==='libsql:' && process.env.TURSO_AUTH_TOKEN,
+    'Authenticated Turso target required');
+  requireMatch((await stat(path)).size <= 4*1024*1024, 'Source slice too large');
+  const client = createClient({url,authToken:process.env.TURSO_AUTH_TOKEN});
+  try { console.log(await importSlice(client,await readFile(path),digest)); }
+  finally { client.close(); }
+}

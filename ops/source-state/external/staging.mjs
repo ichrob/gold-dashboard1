@@ -23,18 +23,27 @@ export function session(client) {
   }};
 }
 
-export default {
-  async fetch(request, env, ctx) {
+export function stagingFetch(openClient) {
+  return async (request, env, ctx) => {
     if (!paths.has(new URL(request.url).pathname)) return new Response(null, {status: 404});
     if (!env.WRITE_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
       return new Response(null, {status: 403});
-    const client = createClient({url: env.TURSO_DATABASE_URL, authToken: env.TURSO_AUTH_TOKEN});
+    const client = openClient({url: env.TURSO_DATABASE_URL, authToken: env.TURSO_AUTH_TOKEN});
+    const pending = [];
+    const context = {waitUntil(task) {
+      pending.push(task);
+      ctx.waitUntil(task);
+    }};
     try {
       return await worker.fetch(request, {WRITE_TOKEN: env.WRITE_TOKEN,
         HEALTH_CODE_STORAGE: env.HEALTH_CODE_STORAGE,
-        DB: {withSession: () => session(client)}}, ctx);
+        OPS_ARCHIVE: env.OPS_ARCHIVE,
+        DB: {withSession: () => session(client)}}, context);
     } finally {
-      client.close();
+      if (pending.length) ctx.waitUntil(Promise.allSettled(pending).then(() => client.close()));
+      else client.close();
     }
-  }
-};
+  };
+}
+
+export default {fetch: stagingFetch(createClient)};

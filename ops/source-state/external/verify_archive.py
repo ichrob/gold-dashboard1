@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import os
+import re
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -24,30 +25,68 @@ def restore(dump, directory, *, require_compact=False):
             raise ValueError("SQLite integrity check failed")
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Foreign key check failed")
+        if compact <= tables:
+            invalid = db.execute("""
+                SELECT 1 FROM bob_health_samples_v2 s
+                JOIN bob_operations_v1 e ON e.id=s.event_id
+                WHERE e.stage!='health' OR e.observed!=s.observed OR json_type(s.flags)!='array'
+                  OR json_array_length(s.flags)=0 OR json_array_length(s.flags)!=(
+                    SELECT count(*) FROM bob_health_flags_v2 f WHERE f.flags=s.flags)
+                  OR EXISTS (SELECT 1 FROM json_each(s.flags) j WHERE NOT EXISTS (
+                    SELECT 1 FROM bob_health_flags_v2 f WHERE f.flags=s.flags
+                    AND f.code=j.value->>0 AND f.good=j.value->>1 AND f.bad=j.value->>2))
+                  OR EXISTS (SELECT 1 FROM bob_operation_codes_v1 c WHERE c.event_id=s.event_id)
+                LIMIT 1""").fetchone()
+            if invalid:
+                raise ValueError("Incomplete compact journal references")
         return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 for table in sorted(required)}
 
 
+def verify_download(download, digest, size, *, require_compact):
+    with closing(download["Body"]) as body:
+        if download.get("ServerSideEncryption") != "AES256":
+            raise ValueError("B2 server-side encryption unconfirmed")
+        with gzip.GzipFile(fileobj=body) as archive:
+            restored = archive.read(size + 1)
+    if len(restored) != size or hashlib.sha256(restored).hexdigest() != digest:
+        raise ValueError("Archive content differs from source manifest")
+    with tempfile.TemporaryDirectory() as after:
+        return restore(restored, after, require_compact=require_compact)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", type=Path)
+    parser.add_argument("snapshot", type=Path, nargs="?")
+    parser.add_argument("--restore-sha256", help="Restore only, using an independent source digest")
+    parser.add_argument("--source-bytes", type=int, help="Uncompressed size from source manifest")
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--require-compact", action="store_true",
                         help="Require both compact journal tables in the snapshot")
     args = parser.parse_args()
     import boto3
     from botocore.exceptions import ClientError
-    source = args.snapshot.read_bytes()
-    digest = hashlib.sha256(source).hexdigest()
+    if args.restore_sha256 is not None:
+        if (args.snapshot or not re.fullmatch("[a-f0-9]{64}", args.restore_sha256)
+                or args.source_bytes is None or args.source_bytes <= 0):
+            parser.error("Restore-only requires an independent SHA-256 and positive source size")
+        digest, size = args.restore_sha256, args.source_bytes
+    else:
+        if not args.snapshot or args.source_bytes is not None:
+            parser.error("Supply a snapshot or --restore-sha256 with --source-bytes")
+        source = args.snapshot.read_bytes()
+        digest, size = hashlib.sha256(source).hexdigest(), len(source)
+        with tempfile.TemporaryDirectory() as before:
+            counts = restore(source, before, require_compact=args.require_compact)
     key = f"bob/operations/{digest}.sql.gz"
-    with tempfile.TemporaryDirectory() as before:
-        counts = restore(source, before, require_compact=args.require_compact)
     client = boto3.client("s3", endpoint_url=os.environ["B2_ENDPOINT"],
                           region_name=os.environ["B2_REGION"],
                           aws_access_key_id=os.environ["B2_KEY_ID"],
                           aws_secret_access_key=os.environ["B2_APPLICATION_KEY"])
     location = {"Bucket": args.bucket, "Key": key}
-    size = len(source)
+    if args.restore_sha256 is not None:
+        print(key, verify_download(client.get_object(**location), digest, size, require_compact=True))
+        return
     try:
         download = client.get_object(**location)
     except ClientError as error:
@@ -55,16 +94,11 @@ def main():
                 or error.response.get("Error", {}).get("Code") not in {"NoSuchKey", "404", "NotFound"}):
             raise
         client.put_object(**location, Body=gzip.compress(source, mtime=0),
-                          ContentType="application/gzip")
+                          ContentType="application/gzip", ServerSideEncryption="AES256")
         download = client.get_object(**location)
     del source
-    with closing(download["Body"]) as body, gzip.GzipFile(fileobj=body) as archive:
-        restored = archive.read(size + 1)
-    if len(restored) != size or hashlib.sha256(restored).hexdigest() != digest:
-        raise ValueError("Archive content differs from source")
-    with tempfile.TemporaryDirectory() as after:
-        if restore(restored, after, require_compact=args.require_compact) != counts:
-            raise ValueError("Restored table counts differ")
+    if verify_download(download, digest, size, require_compact=args.require_compact) != counts:
+        raise ValueError("Restored table counts differ")
     print(key, counts)
 
 
