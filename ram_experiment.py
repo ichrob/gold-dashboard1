@@ -290,6 +290,51 @@ def cache_episode(payload):
                 automaticProductionChange=False)
 
 
+
+
+def cache_policy(rows, now):
+    """Recommend actions using existing minute observations, never execute them.
+
+    Immediate critical alert at >=80%; keep a recovery hold until 15
+    consecutive minutes below 75%. Five consecutive minutes above 60%
+    prompt investigation; at >=70% review optional background work.
+    All observations must be fresh, complete and at one fixed limit.
+    These are conservative policy thresholds, not physical memory evidence.
+    """
+    report = forecast(rows, now)
+    common = dict(scope="passive-cache-policy-not-physical-attribution",
+                  automaticProductionChange=False, physicalCause="unknown",
+                  cacheEvictionAllowed=False, databaseRestartAllowed=False)
+    if report["status"] == "unknown":
+        return dict(common, status="unknown", reason=report["reason"],
+                    action="withhold-changes-check-observation")
+    values = [100 * (used / limit) for _, used, limit in rows]
+    latest = values[-1]
+    recent_breach = any(v >= 80 for v in values)
+    recovered = all(v < 75 for v in values[-15:])
+    if latest >= 80:
+        status, action = "critical", "review-reserve-and-optional-background-load"
+    elif recent_breach and not recovered:
+        status, action = "recovery-hold", "maintain-protection-review-existing-load"
+    elif all(v >= 70 for v in values[-5:]):
+        status, action = "elevated", "review-reversible-optional-background-reduction"
+    elif all(v > 60 for v in values[-5:]):
+        status, action = "investigate", "compare-cache-and-process-evidence"
+    elif latest > 60:
+        status, action = "watch", "continue-observation"
+    elif latest < 40:
+        status, action = "below-target", "continue-observation"
+    else:
+        status, action = "target", "continue-observation"
+    return dict(common, status=status, action=action, latestPct=latest,
+                peakPct=max(values), medianPct=statistics.median(values),
+                p95Pct=statistics.quantiles(values, n=20, method="inclusive")[-1],
+                minutesAtOrAbove80=sum(v >= 80 for v in values),
+                minutesInTarget=sum(40 <= v <= 60 for v in values),
+                recoveryConfirmed=recovered if recent_breach else None,
+                observationAgeSeconds=report["ageSeconds"],
+                trendStatus=report["status"])
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
@@ -298,10 +343,13 @@ if __name__ == "__main__":
     modes.add_argument("--forecast", type=int, metavar="NOW")
     modes.add_argument("--backtest", action="store_true")
     modes.add_argument("--cache-episode", action="store_true")
+    modes.add_argument("--cache-policy", type=int, metavar="NOW")
     args = parser.parse_args()
     payload = json.load(sys.stdin)
     if args.cache_episode:
         report = cache_episode(payload)
+    elif args.cache_policy is not None:
+        report = cache_policy(payload, args.cache_policy)
     elif args.backtest:
         report = backtest(payload)
     elif args.forecast is not None:
