@@ -152,7 +152,8 @@ class WorkflowService : AccessibilityService() {
         if (resolveFavoritesTab) favoritesObservations[code] = ((favoritesObservations[code] ?: 0) + 1).coerceAtMost(65535)
     }
     private var generation = 0
-    private var repairId: String? = null
+    internal var repairId: String? = null
+        private set
     private var replaySteps: List<WorkflowStep>? = null
     private var automatic = false
     private var autoCloud = false
@@ -171,11 +172,14 @@ class WorkflowService : AccessibilityService() {
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
             if (root == null) {
+                run?.observePostClick(null)?.forEach(::noteFavorites)
                 stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "NO_WINDOW"; saveStopLossProgress(it) } }
                 favoritesRetryCycle.reset()
                 noteFavorites("NO_WINDOW")
             }
             else if (root.packageName?.toString() != selected) {
+                run?.observePostClick(WorkflowFrame(root.packageName?.toString().orEmpty(),root.windowId,emptyList()))
+                    ?.forEach(::noteFavorites)
                 stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "DEGIRO_NOT_FOREGROUND"; saveStopLossProgress(it) } }
                 favoritesRetryCycle.reset()
                 noteFavorites("OTHER_WINDOW")
@@ -572,6 +576,7 @@ class WorkflowService : AccessibilityService() {
                         return
                     }
                 }
+                active?.observePostClick(actionFrame)?.forEach(::noteFavorites)
                 active?.tick(actionFrame, nowForRetry, unlocked) { step, index ->
                     if (existingDegiroSession && !WorkflowExistingSession.permits(rawFrame, step, index))
                         return@tick false
@@ -756,7 +761,7 @@ class WorkflowService : AccessibilityService() {
         message = "Vormachen aktiv · nur gewählte App · keine automatische Ausführung"
         return true
     }
-    internal fun beginAutomatic(app: String, goal: String, cloud: Boolean): Boolean {
+    internal fun beginAutomatic(app: String, goal: String, cloud: Boolean, caseId: String? = null): Boolean {
         if (!WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) {
             stop(); message = "Besitzer-Hochschutz: Nur lesen aktiviert"; return false
         }
@@ -776,8 +781,16 @@ class WorkflowService : AccessibilityService() {
         if (named != null || WorkflowRepair.applies(app, plan)) replaySteps = plan
         resolveFavoritesTab = WorkflowRepair.applies(app, plan)
         if (resolveFavoritesTab) testReport = FavoritesTestReport.start(this)
+        // Direct owner commands and saved replays enter the same repair context.
+        // The existing visual target and protected-view checks still apply.
+        repairId = caseId ?: if (resolveFavoritesTab) WorkflowRepair.openId(this) else null
+        val now = SystemClock.elapsedRealtime()
+        val repairDuration = WorkflowNavigation.TEST_DURATION_MS.takeIf { resolveFavoritesTab && repairId != null }
+        if (repairDuration != null) until = now + repairDuration
         WorkflowHealth.record(this,"STARTED","NONE",0,0)
-        autoObservation = WorkflowAutoObservation(app, SystemClock.elapsedRealtime(), plan?.singleOrNull())
+        autoObservation = if (repairDuration != null)
+            WorkflowAutoObservation(app, now, plan?.singleOrNull(), repairDuration)
+        else WorkflowAutoObservation(app, now, plan?.singleOrNull())
         message = "Automatisch: öffne App und lese den Bildschirm"
         return true
     }
@@ -810,14 +823,8 @@ class WorkflowService : AccessibilityService() {
 
     internal fun beginReplay(app: String, steps: List<WorkflowStep>, request: String, title: String = "", caseId: String? = null): Boolean {
         val text = WorkflowAiPolicy.commands(steps)
-        if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false)) return false
+        if (LocalWorkflow.parse(text, WorkflowOwnerSettings.load(this).maxSteps) != steps || !beginAutomatic(app,text,false,caseId)) return false
         if (title.isNotBlank()) recipeTitle = title
-        repairId = caseId
-        if (caseId != null && resolveFavoritesTab) {
-            val now = SystemClock.elapsedRealtime()
-            until = now + WorkflowNavigation.TEST_DURATION_MS
-            autoObservation = WorkflowAutoObservation(app, now, steps.single(), WorkflowNavigation.TEST_DURATION_MS)
-        }
         replaySteps = steps; displayRequest = request.ifBlank { text }
         return true
     }

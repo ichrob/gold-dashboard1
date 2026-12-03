@@ -271,8 +271,14 @@ body.bob-mobile{font-size:16px}
 .bob-mobile #bobHomeProblems{border-left:4px solid #b45309;padding-left:12px}
 .bob-mobile #bobHomeDetails>.card{box-shadow:none}
 .bob-mobile [data-product-compact-summary] details{border-top:1px solid #dce3ed}
-.bob-mobile #bobTradePushControls .bob-trade-push-toggles .metric{min-height:0;padding:12px}
-.bob-mobile #bobTradePushControls .bob-push-card-icon{display:none}
+.bob-mobile #bobTradePushControls{padding:12px;margin-top:8px}
+.bob-mobile #bobTradePushControls h3{margin:0;font-size:16px}
+.bob-mobile #bobTradePushControls .bob-trade-push-toggles{margin-top:8px;gap:8px}
+.bob-mobile #bobTradePushControls .bob-trade-push-toggles .metric{min-height:0;padding:8px 5px;gap:5px;border-radius:12px}
+.bob-mobile #bobTradePushControls .bob-push-card-icon,
+.bob-mobile #bobTradePushControls .bob-push-card-description{display:none}
+.bob-mobile #bobTradePushControls .bob-trade-push-toggles .metric button{min-height:44px;margin-top:0}
+.bob-mobile #bobTradePushControls .bob-trade-push-toggles .metric label{font-size:13px}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
 
@@ -1810,7 +1816,7 @@ Die DEGIRO-Produktwahl bleibt manuell: verfügbare Wertpapiere, KO-Level, Finanz
   if(push){
    push.id='bobTradePushControls';
    const heading=push.querySelector('h3');
-   if(heading)heading.textContent='🔔 Push-Nachrichten';
+   if(heading)heading.textContent='Alarme';
    const pushGrid=push.querySelector('.grid');
    pushGrid?.classList.add('bob-trade-push-toggles');
    const names=pushGrid?.querySelectorAll('.metric label')||[];
@@ -2160,7 +2166,8 @@ Die DEGIRO-Produktwahl bleibt manuell: verfügbare Wertpapiere, KO-Level, Finanz
     const label=tradeToggle.querySelector('label');if(label)label.textContent='Aktiver Trade';
     pushGrid.append(tradeToggle);
    }
-   tradeDetails.append(push);
+   // Keep the original alarm buttons visible immediately below the trade heading.
+   panels.trade.querySelector('h2').after(push);
   }
   const settingsLink=document.createElement('div');settingsLink.className='bob-more-menu';
   settingsLink.innerHTML=menuButton('settings','⚙','Push und Verbindung','Push-Einrichtung öffnen')+menuButton('degiro2','↗','DEGIRO-Handy-Assistent','Auch direkt unter Mehr erreichbar');
@@ -2660,12 +2667,12 @@ function savePush(){pushState=BobPush.save(pushState);renderPush();}
 function renderPush(){
  const gb=$("generalPushBtn"),tb=$("tradePushBtn"),ts=$("tradeStateBtn"),tp=$("tradePushState"),ps=$("pushStatus");
  if(gb){
-  gb.textContent=pushState.general?"✓ Ein":"Aus";
+  gb.textContent=pushState.general?"🔔 Ein":"🔕 Aus";
   gb.setAttribute('aria-pressed',String(!!pushState.general));
   gb.setAttribute('aria-label','Marktbeobachtung: '+(pushState.general?'Ein – ausschalten':'Aus – einschalten'));
  }
  if(tb){
-  tb.textContent=pushState.trade?"✓ Ein":"Aus";
+  tb.textContent=pushState.trade?"🔔 Ein":"🔕 Aus";
   tb.setAttribute('aria-pressed',String(!!pushState.trade));
   tb.setAttribute('aria-label','Aktiver Trade: '+(pushState.trade?'Ein – ausschalten':'Aus – einschalten'));
  }

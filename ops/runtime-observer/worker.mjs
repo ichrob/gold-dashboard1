@@ -32,8 +32,12 @@ function projection(scanner, push, background) {
   for (const k of ['cfd-worker-stopped','spot-change-worker-stopped','comparison-worker-stopped'])
     if (app && scanner.auxiliaryWorkers?.[k]?.running===false) app.auxiliaryWorkers[k]={running:false};
   const sender = object(push) ? {ok:push.ok===true,build:build(push)} : null;
-  if (sender && object(push.paperObservation)) sender.paperObservation={state:
-    ['ok','warming'].includes(push.paperObservation.state)?push.paperObservation.state:'degraded'};
+  if (sender && object(push.paperObservation)) {
+    const {state, pauseReason} = push.paperObservation;
+    sender.paperObservation = state === 'paused' && pauseReason === 'owner-storage-pause'
+      ? {state, pauseReason}
+      : {state: ['ok', 'warming'].includes(state) ? state : 'degraded'};
+  }
   const h=push?.studyHealth;
   const studyCodes=['study-original-input-degraded','study-outcome-coverage-degraded','study-worker-stale'];
   if(sender && h?.scope==='bob-original-study-watchdog-v1' && h.readOnly===true && h.realOrders===false &&

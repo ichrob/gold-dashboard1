@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import zipfile
 
-from cloudflare_candle_history_receipt import normalized_page, PAGE_LIMIT
+from cloudflare_candle_history_receipt import HEX64, PAGE_LIMIT, normalized_page, receipt
 from cloudflare_candle_snapshot_receipt import SnapshotReceipt
 from cloudflare_candle_delta import canonical
 
@@ -61,12 +61,16 @@ def _decode(line, columns, *, now):
     if not re.fullmatch(r"[0-9]+", row["open_time"]):
         raise ValueError("invalid source clock")
     row["open_time"] = int(row["open_time"])
-    row["payload"] = json.loads(row["payload"])
+    # COPY provides the original JSONB text used for the PostgreSQL digest.
+    # A Python JSON serialization may remove significant numeric scale.
+    payload_text = row["payload"]
+    fingerprint_valid = hashlib.sha256(payload_text.encode("utf-8")).hexdigest() == row["fingerprint"]
+    row["payload"] = json.loads(payload_text)
     stamp = datetime.fromisoformat(row["recorded_at"])
     if stamp.tzinfo is None or stamp.utcoffset() != timezone.utc.utcoffset(stamp):
         raise ValueError("source recorded_at not UTC")
     row["recorded_at"] = stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    return normalized_page([row], now=now)[0]
+    return normalized_page([row], now=now)[0], fingerprint_valid
 
 def stage(archive, expected_sha, scratch, *, now):
     """Populate a private, empty scratch table in one rollback-safe transaction."""
@@ -88,7 +92,8 @@ def stage(archive, expected_sha, scratch, *, now):
             raise ValueError("isolated idle scratch connection required")
         with scratch:
             scratch.execute("BEGIN")
-            scratch.execute("CREATE TABLE candle_stage(source_key TEXT NOT NULL, open_time INTEGER NOT NULL, fingerprint TEXT NOT NULL, row_json TEXT NOT NULL, PRIMARY KEY(source_key,open_time,fingerprint)) WITHOUT ROWID")
+            scratch.execute("""CREATE TABLE candle_stage(source_key TEXT NOT NULL, open_time INTEGER NOT NULL, fingerprint TEXT NOT NULL, row_json TEXT NOT NULL,
+                fingerprint_valid INTEGER NOT NULL CHECK(fingerprint_valid IN (0,1)), PRIMARY KEY(source_key,open_time,fingerprint)) WITHOUT ROWID""")
             total = 0
             for seg in segments:
                 cols = seg["columns"]
@@ -104,12 +109,12 @@ def stage(archive, expected_sha, scratch, *, now):
                         line = stream.readline(MAX_LINE+1)
                         if not line:
                             break
-                        row = _decode(line, [c[0] for c in cols], now=now)
+                        row, fingerprint_valid = _decode(line, [c[0] for c in cols], now=now)
                         digest.update(line)
                         size += len(line)
                         count += 1
-                        scratch.execute("INSERT INTO candle_stage VALUES(?,?,?,?)",
-                            (row["source_key"], row["open_time"], row["fingerprint"], canonical(row)))
+                        scratch.execute("INSERT INTO candle_stage VALUES(?,?,?,?,?)",
+                            (row["source_key"], row["open_time"], row["fingerprint"], canonical(row), fingerprint_valid))
                 if (size, count, digest.hexdigest()) != (seg["bytes"], seg["rows"], seg["sha256"]):
                     raise ValueError("source COPY segment verification failed")
                 total += count
@@ -134,3 +139,54 @@ def source_receipt(scratch, stage_result, *, now):
     if result["count"] != stage_result["rows"]:
         raise ValueError("incomplete staged source")
     return result
+
+
+def original_hour_coverage(scratch, stage_result, verified_source, *,
+                           source_key, clocks, manifest, deltas=(), now):
+    """Build exact-clock receipts in the same trusted scratch as stage().
+
+    The original archive's verified creation time is a conservative cutoff.
+    These receipts are evidence from that backup, not a live writer-drain proof.
+    """
+    from offline_bob_hour_archive import HOUR, MAX_MISSING
+
+    created = datetime.fromisoformat(stage_result["createdAt"])
+    if created.utcoffset() != timezone.utc.utcoffset(created):
+        raise ValueError("backup creation time not UTC")
+    as_of = int(created.timestamp() * 1000)
+    if (source_key not in ("biquote/1h", "xaus/1h")
+            or not isinstance(clocks, (list, tuple))
+            or not 0 < len(clocks) <= MAX_MISSING
+            or any(type(clock) is not int or clock <= 0 or clock % HOUR
+                   or clock + HOUR > as_of for clock in clocks)
+            or len(set(clocks)) != len(clocks)
+            or max(clocks) - min(clocks) >= 128 * HOUR
+            or as_of > now * 1000
+            or not isinstance(manifest, str) or not HEX64.fullmatch(manifest)
+            or not isinstance(deltas, (list, tuple)) or len(deltas) > 8
+            or any(not isinstance(d, str) or not HEX64.fullmatch(d) for d in deltas)
+            or len(set(deltas)) != len(deltas)):
+        raise ValueError("invalid exact-hour backup request")
+    if (verified_source["snapshotId"] != stage_result["archiveSha256"]
+            or verified_source["count"] != stage_result["rows"]):
+        raise ValueError("verified source does not match staged backup")
+    cutoff = datetime.fromtimestamp(as_of / 1000, timezone.utc)
+    stamp = cutoff.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    proofs = {}
+    for clock in sorted(clocks):
+        rows = scratch.execute(
+            """SELECT row_json, fingerprint_valid FROM candle_stage
+               WHERE source_key=? AND open_time=?
+               ORDER BY fingerprint LIMIT ?""",
+            (source_key, clock, PAGE_LIMIT + 1)).fetchall()
+        if len(rows) > PAGE_LIMIT:
+            raise ValueError("original clock exceeds archive page budget")
+        observed = [(row, valid) for raw, valid in rows
+                    if (row := json.loads(raw))["recorded_at"] <= stamp]
+        proof = receipt([row for row, _ in observed], now=cutoff.timestamp())
+        proofs[str(clock)] = {"count": proof["count"], "sha256": proof["sha256"]}
+        if len(observed) == 1:
+            proofs[str(clock)]["fingerprintValid"] = bool(observed[0][1])
+    return dict(version="original-hour-coverage-v1", sourceKey=source_key,
+                manifest=manifest, deltas=list(deltas), sourceReceiptSha256=verified_source["sha256"],
+                asOfMs=as_of, clocks=proofs)

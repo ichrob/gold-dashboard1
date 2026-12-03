@@ -5,6 +5,7 @@ import hashlib
 import os
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 
@@ -45,15 +46,21 @@ def main():
                           region_name=os.environ["B2_REGION"],
                           aws_access_key_id=os.environ["B2_KEY_ID"],
                           aws_secret_access_key=os.environ["B2_APPLICATION_KEY"])
+    location = {"Bucket": args.bucket, "Key": key}
+    size = len(source)
     try:
-        client.head_object(Bucket=args.bucket, Key=key)
+        download = client.get_object(**location)
     except ClientError as error:
-        if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+        if (error.response["ResponseMetadata"]["HTTPStatusCode"] != 404
+                or error.response.get("Error", {}).get("Code") not in {"NoSuchKey", "404", "NotFound"}):
             raise
-        client.put_object(Bucket=args.bucket, Key=key, Body=gzip.compress(source, mtime=0),
+        client.put_object(**location, Body=gzip.compress(source, mtime=0),
                           ContentType="application/gzip")
-    restored = gzip.decompress(client.get_object(Bucket=args.bucket, Key=key)["Body"].read())
-    if hashlib.sha256(restored).hexdigest() != digest:
+        download = client.get_object(**location)
+    del source
+    with closing(download["Body"]) as body, gzip.GzipFile(fileobj=body) as archive:
+        restored = archive.read(size + 1)
+    if len(restored) != size or hashlib.sha256(restored).hexdigest() != digest:
         raise ValueError("Archive content differs from source")
     with tempfile.TemporaryDirectory() as after:
         if restore(restored, after, require_compact=args.require_compact) != counts:

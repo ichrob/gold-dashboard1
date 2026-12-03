@@ -427,6 +427,8 @@ def send_json(handler, status, payload):
             handler.end_headers()
             while chunk := body.read(BUFFER_BYTES):
                 handler.wfile.write(chunk)
+            from json_egress_counter import record_response
+            record_response(getattr(handler, 'path', ''), length)
         except (BrokenPipeError, ConnectionResetError):
             # The request may already have committed. Never retry it or write a
             # second error response to a disconnected caller.
@@ -722,6 +724,9 @@ def run_audit_harvest_once(database, *, scheduled_at=None):
 
 
 def run_test_repair_once(database):
+    if os.environ.get('BOB_SIMULATION_PAUSED') == '1':
+        print('BOB_TEST_REPAIR simulation_paused', flush=True)
+        return time.time() + 120
     if historical_markets_closed(int(time.time() * 1000)):
         print('BOB_TEST_REPAIR market_closed_repair_paused', flush=True)
         return
@@ -882,6 +887,13 @@ def deliver_background_inputs(bundle):
 
 def run_background(bundle):
     sent = 0
+    # Claim durable closure notices before ordinary monitoring; provider I/O
+    # happens outside the database transaction and only for opted-in devices.
+    try:
+        import trade_completion_notice
+        sent += trade_completion_notice.deliver(db, send_phone_access_push)
+    except Exception as exc:
+        print('BOB_TRADE_COMPLETION error='+type(exc).__name__,flush=True)
     with db() as conn:
         # Evaluate frozen plans even if no device currently has a trade or Push
         # enabled. Isolate failures from alert delivery and interactive reports.
@@ -1406,7 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(payload, dict):
                     raise ValueError("Invalid report request")
                 import datetime as dt
-                send_json(self, 200, handoff.handle(db, payload, dt.datetime.now(dt.timezone.utc)))
+                send_json(self, 200, handoff.handle(db, payload, dt.datetime.now(dt.timezone.utc),
+                    native=self.headers.get("X-Bob-Research-Executor") == "bob-handy"))
                 return
             if path == '/phone-access':
                 supplied = self.headers.get('X-Bob-Push-Token', '')
@@ -1857,7 +1870,18 @@ class Handler(BaseHTTPRequestHandler):
                 read_token = os.environ.get('BOB_SOURCE_D1_TOKEN')
                 if key == 'biquote/1m':
                     read_token = os.environ.get('BOB_CANDLE_REPLAY_READ_TOKEN') or read_token
-                if (path == '/market-candles/read' and isinstance(key, str) and key in candle_reliability.KEYS
+                if (path == '/market-candles/read' and payload.get('purpose') == 'hourly-gap-research'
+                        and os.environ.get('BOB_EXTERNAL_HOUR_ARCHIVE_ENABLE') == '1'):
+                    from offline_bob_hour_archive import configured_external_hours
+                    try:
+                        result = configured_external_hours(key, payload.get('missingClocks'),
+                                                           now_ms=int(time.time()*1000))
+                    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                        # No automatic return to PostgreSQL after external cutover.
+                        send_json(self,503,{'error':'Originalstundenarchiv nicht verifiziert',
+                                            'retryable':True})
+                        return
+                elif (path == '/market-candles/read' and isinstance(key, str) and key in candle_reliability.KEYS
                         and not payload.get('purpose') and read_token):
                     from cloudflare_candle_publish import exchange, verified_rows
                     checkpoint = exchange(key, read_token, 'GET')
@@ -1872,6 +1896,9 @@ class Handler(BaseHTTPRequestHandler):
                         conn.execute("SET LOCAL statement_timeout='1500ms'")
                         result=candle_reliability.handle(conn,path.rsplit('/',1)[-1],payload)
                         conn.commit()
+                    if path == '/market-candles/write' and key == 'xaus/1h' and read_token:
+                        import candle_original_delivery
+                        candle_original_delivery.wake(db)
                 send_json(self,200,result)
                 return
             if path in ('/market-spots/read','/market-spots/write'):

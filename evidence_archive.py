@@ -41,6 +41,19 @@ bob_degiro_product_audit bob_storage_samples bob_metric_checks
 bob_history_eval_segments bob_history_eval_cursor
 bob_diagnostic_history bob_real_trades bob_real_trade_events bob_research_enhancements
 bob_research_transcripts bob_research_priorities bob_youtube_feed_archive bob_video_ocr'''.split())
+STUDY_TABLES = frozenset('''bob_model_paper_trial
+bob_confirmed_scenario_shadow
+bob_short_regime_state
+bob_ko_distance_state
+bob_independent_intraday_paper
+bob_intraday_timing_state
+bob_intraday_timing_cases
+bob_intraday_ko_leverage
+bob_entry_opportunity_state
+bob_rapid_leverage_state
+bob_rapid_leverage_cases
+bob_early_warning_spot_cases'''.split())
+TABLES = TABLES | STUDY_TABLES
 TYPE = re.compile(r'^(?:text|boolean|smallint|integer|bigint|real|double precision|bytea|json|jsonb|date|uuid|numeric(?:\(\d+(?:,\d+)?\))?|character varying(?:\(\d+\))?|character(?:\(\d+\))?|timestamp(?:\(\d+\))? (?:with|without) time zone|time(?:\(\d+\))? (?:with|without) time zone|interval)(?:\[\])?$')
 MAX_BYTES = 512 * 1024 * 1024  # compressed archive / remote download
 MAX_RAW_BYTES = 4 * 1024 * 1024 * 1024  # streamed, never held together
@@ -255,6 +268,16 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
     return dict(sha256=digest(destination), **manifest)
 
 
+def restored_study_rows(items):
+    """Counts from verified segments only; missing table is not zero rows."""
+    result = {}
+    for item in items:
+        name = item['name']
+        if name in STUDY_TABLES:
+            result[name] = result.get(name, 0) + item['rows']
+    return result
+
+
 def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=False):
     import psycopg
     from psycopg import sql
@@ -318,6 +341,8 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
             research_rows[name] = research_rows.get(name, 0) + item['rows']
     return dict(version=VERSION, archiveSha256=expected_sha256, restoreVerified=True,
                 restoredResearchRows=research_rows,
+                restoredStudyRows=restored_study_rows(manifest['tables']),
+                studyArchiveSnapshotAt=manifest['createdAt'],
                 verifiedAt=datetime.now(timezone.utc).isoformat(), tables=len({t['name'] for t in manifest['tables']}), segments=len(manifest['tables']),
                 restoreIsolation='session-temporary-tables' if temporary_session else 'separate-database',
                 rows=sum(t['rows'] for t in manifest['tables']),

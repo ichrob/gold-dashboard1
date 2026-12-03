@@ -21,6 +21,27 @@ def technical_report(**changes):
         clickAttempts=None, clicksAccepted=None, clicksRejected=None, confirmed=0, total=1), **changes)
 
 class Boundary(unittest.TestCase):
+    def test_native_research_receipt_is_only_bounded_scheduler_evidence(self):
+        now = datetime(2026, 12, 2, 20, 0, tzinfo=timezone.utc)
+        p = report(now)
+        window = int(datetime(2026, 12, 2, 19, 15, tzinfo=timezone.utc).timestamp()*1000)
+        start = int(datetime(2026, 12, 2, 19, 45, tzinfo=timezone.utc).timestamp()*1000)
+        valid = dict(enabled=True, scheduled=True, lastStartMs=start, lastWindowMs=window)
+        self.assertEqual(a.validate_report(dict(p, nativeResearch=valid), now)['nativeResearch'], valid)
+        a.validate_report(p, now)  # Installed older apps remain compatible.
+        for bad in (dict(valid, enabled=False), dict(valid, scheduled=1),
+                    dict(valid, lastStartMs=None), dict(valid, lastWindowMs=start+1),
+                    dict(valid, lastStartMs=True), dict(valid, lastStartMs=10**30),
+                    dict(valid, lastWindowMs=window-3600000),
+                    dict(valid, lastWindowMs=window-4*86400000),
+                    dict(valid, computed=True), dict(valid, token='private')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                a.validate_report(dict(p, nativeResearch=bad), now)
+        stopped = dict(valid, enabled=False, scheduled=False)
+        self.assertEqual(a.validate_report(dict(p, nativeResearch=stopped), now)['nativeResearch'], stopped)
+        empty = dict(enabled=True, scheduled=True, lastStartMs=None, lastWindowMs=None)
+        self.assertEqual(a.validate_report(dict(p, nativeResearch=empty), now)['nativeResearch'], empty)
+
     def test_technical_report_validation_is_strict(self):
         valid=technical_report()
         self.assertEqual(a.validate_workflow_report(valid),valid)
@@ -115,6 +136,10 @@ class Boundary(unittest.TestCase):
             'FOCUSED_MULTIPLE_BLOCKERS': 1, 'FOCUSED_BLOCK_NO_CLICK': 1,
             'ACTION_TARGET_MISSING': 1, 'ACTION_ROOT_MISSING': 1, 'ACTION_APP_CHANGED': 1, 'ACTION_WINDOW_CHANGED': 1, 'FOCUSED_PARTIAL_CLICK_NEIGHBOR': 1, 'FOCUSED_PARTIAL_CLICK_LAUNCHER': 1, 'FOCUSED_PARTIAL_CLICK_OTHER_NAMED': 1, 'FOCUSED_PARTIAL_CLICK_UNNAMED': 1})
         self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
+        p['workflow'] = dict(valid, favoritesObservations={code: 1 for code in ('POST_CLICK_ROOT_MISSING', 'POST_CLICK_APP_CHANGED', 'POST_CLICK_WINDOW_CHANGED', 'POST_CLICK_WINDOW_SAME', 'POST_CLICK_TARGET_SELECTED', 'POST_CLICK_TARGET_UNSELECTED', 'POST_CLICK_DESTINATION_VISIBLE', 'POST_CLICK_DESTINATION_MISSING')})
+        self.assertEqual(a.validate_report(p)['workflow'], p['workflow'])
+        with self.assertRaises(ValueError):
+            a.validate_report(dict(p, workflow=dict(valid, favoritesObservations={'POST_CLICK_PRIVATE_TEXT': 1})))
         for counts in ({'VISUAL_PRIVATE_TEXT': 1}, {'VISUAL_READY': 65536},
                        {'private screen text': 1}, {'LABEL_PASSIVE': True}, {'NO_WINDOW': -1}):
             with self.assertRaises(ValueError):

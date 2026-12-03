@@ -46,6 +46,44 @@ class ExternalArchiveAssemblyTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             assembly.assemble(self.src, self.dest, digest)
 
+    def _source_zip(self, *, corrupt=False):
+        source = self.root / 'source.zip'
+        data = b'1\t' + b'abcde' * 20000 + b'\n'
+        item = dict(file='0.copy', bytes=len(data), rows=1,
+                    sha256=hashlib.sha256(data).hexdigest())
+        manifest = dict(self.manifest, tables=[item])
+        with zipfile.ZipFile(source, 'w', zipfile.ZIP_STORED) as z:
+            z.writestr('0.copy', data if not corrupt else b'x' + data[1:])
+            z.writestr('manifest.json', json.dumps(manifest))
+        return source, hashlib.sha256(source.read_bytes()).hexdigest(), data
+
+    def test_recompress_verified_smaller_candidate_and_no_overwrite(self):
+        source, digest, data = self._source_zip()
+        result = assembly.recompress(source, self.dest, digest)
+        self.assertTrue(result['candidatePublished'])
+        self.assertTrue(result['byteVerification'])
+        self.assertFalse(result['restoreVerified'])
+        self.assertFalse(result['deletionPermitted'])
+        self.assertGreater(result['savedBytes'], 0)
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(self.dest) as candidate:
+            self.assertEqual(candidate.read('manifest.json'), original.read('manifest.json'))
+            self.assertEqual(candidate.read('0.copy'), data)
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+        self.assertEqual(hashlib.sha256(self.dest.read_bytes()).hexdigest(), result['sha256'])
+        with self.assertRaises(FileExistsError):
+            assembly.recompress(source, self.dest, digest)
+        another = self.root / 'another.zip'
+        same = assembly.recompress(self.dest, another, result['sha256'])
+        self.assertEqual(same['status'], 'not-smaller')
+        self.assertFalse(another.exists())
+
+    def test_recompress_rejects_wrong_archive_or_segment_digest(self):
+        source, digest, _ = self._source_zip(corrupt=True)
+        for expected in ('0' * 64, digest):
+            with self.assertRaises(ValueError):
+                assembly.recompress(source, self.dest, expected)
+            self.assertFalse(self.dest.exists())
+
     def test_changed_segment(self):
         digest = self.seal()
         (self.src / '0.copy').write_bytes(self.data + b'x')

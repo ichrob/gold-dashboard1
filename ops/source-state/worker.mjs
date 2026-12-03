@@ -36,6 +36,53 @@ export default {
     if (path === '/v1/candles/biquote/1m' && request.method === 'GET' && env.CANDLE_REPLAY_READ_TOKEN &&
         request.headers.get('Authorization') === 'Bearer '+env.CANDLE_REPLAY_READ_TOKEN)
       return candleCheckpoint('biquote/1m',request,env.DB.withSession('first-primary'),env);
+    if (/^\/v1\/candles\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.test(path) &&
+        request.method === 'GET' && env.CANDLE_OBSERVATION_TOKEN &&
+        request.headers.get('Authorization') === 'Bearer '+env.CANDLE_OBSERVATION_TOKEN)
+      return candleCheckpoint(path.slice('/v1/candles/'.length),request,env.DB.withSession('first-primary'),env);
+    const proof = /^\/v1\/candle-proof\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
+    if (proof) {
+      if (!env.CANDLE_OBSERVATION_TOKEN || request.headers.get('Authorization') !== 'Bearer '+env.CANDLE_OBSERVATION_TOKEN) return reply(403);
+      if (request.method !== 'POST') return reply(405);
+      const size = Number(request.headers.get('Content-Length'));
+      if (!Number.isSafeInteger(size) || size < 2 || size > 65536) return reply(413);
+      const body = await request.text();
+      let rows;
+      try {
+        rows = JSON.parse(body);
+        if (!Array.isArray(rows) || !rows.length || rows.length > 128) return reply(400);
+        candleWindow(rows.map(row=>JSON.stringify(row)),proof[1],proof[2]);
+      } catch { return reply(400); }
+      const key = proof[1]+'/'+proof[2];
+      const db = env.DB.withSession('first-primary');
+      const result = await db.prepare(`SELECT count(*) AS matched FROM json_each(?) AS input
+        WHERE EXISTS (SELECT 1 FROM bob_candle_d1_revision_v1 AS r
+          WHERE r.source_key=? AND r.open_time=json_extract(input.value,'$.openTime')
+          AND NOT EXISTS (SELECT key,value FROM json_each(input.value)
+                          EXCEPT SELECT key,value FROM json_each(r.payload)))`).bind(body,key).first();
+      if (result.matched !== rows.length) return reply(409);
+      return Response.json({key,matched:result.matched,digest:await candleHash(body)},{headers});
+    }
+    const shared = /^\/v1\/xaus-observation\/(5m|15m|30m)$/.exec(path);
+    const provider = /^\/v1\/provider-observation\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/.exec(path);
+    if (shared || provider) {
+      const token = shared ? env.XAUS_OBSERVATION_TOKEN : env.CANDLE_OBSERVATION_TOKEN;
+      if (!token || request.headers.get('Authorization') !== 'Bearer '+token) return reply(403);
+      if (request.method !== 'GET') return reply(405);
+      const source = shared ? 'xaus' : provider[1], frame = shared ? shared[1] : provider[2];
+      const range = new URL(request.url).searchParams.get('range');
+      const ranges = {'1m':['5d'], '5m':['5d','1mo'], '15m':['5d','1mo'], '30m':['1mo'], '1h':['3mo'], '4h':['3mo']};
+      if (source === 'biquote' ? range !== null : !(shared ? ['5d','1mo'] : ranges[frame]).includes(range)) return reply(400);
+      try {
+        const packet = source === 'xaus' ? await xausPacket(frame, range) :
+          await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
+        const observed = Date.now();
+        const receipt = await collectFrame(env,frame,true,source,packet,observed);
+        return Response.json({packet,observed,receipt},{headers:{...headers,'Cache-Control':'no-store'}});
+      } catch {
+        return reply(503);
+      }
+    }
     const reconcile=path.match(/^\/v1\/candle-reconcile\/biquote\/(1m|5m|15m|30m|1h|4h)$/);
     if (reconcile && request.method==='POST' && env.CANDLE_EXTERNAL_FRAMES==='1' && env.CANDLE_RECONCILE_TOKEN &&
         request.headers.get('Authorization')==='Bearer '+env.CANDLE_RECONCILE_TOKEN) {
@@ -70,11 +117,18 @@ export default {
         return new Response(null, {status:409, headers});
       }
     }
-    if (!env.WRITE_TOKEN ||
-        request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN)
+    if (path === '/v1/candle-history/biquote/1m/page' && request.method === 'GET' &&
+        env.NATIVE_HISTORY_READ_TOKEN && request.headers.get('Authorization') === 'Bearer '+env.NATIVE_HISTORY_READ_TOKEN)
+      return historicalSeries(request,env,'biquote/1m','1m',true);
+    const statisticsAccess = path === '/v1/statistics' && env.SCANNER_STATISTICS_TOKEN &&
+      request.headers.get('Authorization') === 'Bearer ' + env.SCANNER_STATISTICS_TOKEN;
+    if (!statisticsAccess && (!env.WRITE_TOKEN ||
+        request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN))
       return new Response(null, {status: 403, headers});
-    if (path === '/v1/candle-history/biquote/1m' || path === '/v1/candle-history/biquote/1m/page')
-      return historicalMinute(request, env, path.endsWith('/page'));
+    if (path === '/v1/candle-originals/xaus/1h') return receiveXausOriginals(request,env.CANDLE_ARCHIVE);
+    const history = /^\/v1\/candle-history\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)(\/page)?$/.exec(path);
+    if (history)
+      return historicalSeries(request, env, history[1]+'/'+history[2], history[2], Boolean(history[3]));
     if (path === '/v1/candle-results/background-probe' && request.method === 'GET' && env.CANDLE_ANALYSIS) {
       const q=new URL(request.url).searchParams;
       return env.CANDLE_ANALYSIS.fetch('https://analysis.internal/probe?frame='+encodeURIComponent(q.get('frame') || '15m'));
@@ -197,8 +251,15 @@ async function handset(request, db) {
     return ok(true);
   }
   if (op === 'run-get' && Array.isArray(keys) && keys.length > 0 && keys.length <= 10 && keys.every(key)) {
-    const rows = await db.prepare('SELECT digest,payload FROM bob_handset_runs_v1 WHERE digest IN ('+
-      keys.map(()=>'?').join(',')+')').bind(...keys).all();
+    const digests = [...new Set(keys)];
+    const lookup = 'SELECT digest,payload FROM bob_handset_runs_v1 WHERE digest=?';
+    // D1 limits compound SELECTs to five terms. Keep each lookup indexed and
+    // return separate payload rows in a single consistent statement.
+    const groups = [digests.slice(0, 5), digests.slice(5)].filter(group => group.length);
+    const sql = groups.map(group =>
+      'SELECT * FROM (' + group.map(() => lookup).join(' UNION ALL ') + ')'
+    ).join(' UNION ALL ');
+    const rows = await db.prepare(sql).bind(...digests).all();
     return ok(Object.fromEntries(rows.results.map(r=>[r.digest,r.payload])));
   }
   if (!key(scope)) return bad();
@@ -300,11 +361,17 @@ async function operations(request, db, env, ctx) {
 }
 
 // Pack expired operational events in a separate KV namespace. Retry by content
-// hash and remove only the exact immutable rows whose archive was read back.
+// hash. The archive projection is not a complete independent restore proof.
 async function archiveOperations(db, archive, now) {
+  const cursor = await db.prepare(
+    'SELECT received,event_id,generation FROM bob_operations_archive_cursor_v1 WHERE singleton=1'
+  ).first();
+  if (!cursor) throw new Error('Operational archive cursor missing');
   const {results} = await db.prepare(
-    'SELECT id,received,event FROM bob_operations_v1 WHERE received<? ORDER BY received,id LIMIT 128'
-  ).bind(now-604800).all();
+    `SELECT id,received,event FROM bob_operations_v1
+     WHERE (received,id)>(?,?) AND received<min(?,unixepoch()-604800)
+     ORDER BY received,id LIMIT 128`
+  ).bind(cursor.received,cursor.event_id,now-604800).all();
   if (!results.length) return;
   const data = JSON.stringify(results);
   const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
@@ -318,8 +385,16 @@ async function archiveOperations(db, archive, now) {
   }
   if (!stream || await new Response(stream.pipeThrough(new DecompressionStream('gzip'))).text() !== data)
     throw new Error('Operational archive readback incomplete');
-  await db.prepare('DELETE FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?))')
-    .bind(JSON.stringify(results.map(r=>r.id))).run();
+  const last = results.at(-1);
+  await db.prepare(
+    `UPDATE bob_operations_archive_cursor_v1 SET received=?,event_id=?,generation=generation+1
+     WHERE singleton=1 AND generation=?`
+  ).bind(last.received,last.id,cursor.generation).run();
+  // Fail closed: this projection omits dependent legacy codes and compact
+  // health samples. A matching KV readback does not authorize original
+  // retirement. Preserve the original and all references until native target
+  // parity, independent restore, cutover and conditional retirement gates
+  // are implemented and proven. Archive capture and request ACK stay intact.
 }
 
 async function ledger(request,db) {
@@ -884,10 +959,10 @@ async function freshBiQuote(now) {
   return true;
 }
 
-async function xausPacket(frame) {
+async function xausPacket(frame, requestedRange) {
   const base=frame==='4h'?'1h':frame;
   const ranges={'1m':'5d','5m':'1mo','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'};
-  const url='https://xaus.com/api/v1/chart?symbol=xau&range='+ranges[frame]+'&interval='+base+
+  const url='https://xaus.com/api/v1/chart?symbol=xau&range='+(requestedRange ?? ranges[frame])+'&interval='+base+
     '&fresh='+Math.floor(Date.now()/60000)*60000;
   const response=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(10000),
     headers:{'User-Agent':'Bob/1.4',Accept:'application/json'}});
@@ -902,19 +977,27 @@ async function collectXausFrames(env, now) {
   if(hour<8 || hour>=22) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
-  const due=dueFrames(now,heads.results,'xaus');
-  // One additional provider transfer per minute leaves room for the primary
-  // trading frames on the same Workers Free invocation. Prefer a due 1m
-  // read on alternate ticks, rotating the other slot across slower frames.
-  const minute=Math.floor(now/60000);
-  const slower=due.filter(frame=>frame!=='1m');
-  const frame=due.includes('1m') && (!(minute%2) || !slower.length) ? '1m' :
-    slower[Math.floor(minute/2)%Math.max(1,slower.length)];
-  if(frame) await collectFrame(env,frame,true,'xaus');
+  const frame = xausCollectionFrame(now, heads.results);
+  await collectFrame(env, frame, true, 'xaus');
 }
 
-async function collectFrame(env,frame,memoized,source='biquote') {
-  const packet=source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
+export function xausCollectionFrame(now, heads) {
+  const due = dueFrames(now, heads, 'xaus');
+  const minute = Math.floor(now / 60000);
+  if (minute % 2 === 0 && due.includes('1m')) return '1m';
+  const slower = due.filter(frame => frame !== '1m');
+  if (slower.length) return slower[Math.floor(minute / 2) % slower.length];
+  if (minute % 2 === 0) return '1m';
+
+  // Spend the other transfer on corrections even when the next close is hours away.
+  // Shift the rotation each block so regular 5m/15m closes cannot monopolize a slot.
+  const frames = ['5m', '15m', '30m', '1h', '4h'];
+  const slot = Math.floor(minute / 2) + Math.floor(minute / 10);
+  return frames[slot % frames.length];
+}
+
+async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null) {
+  const packet=captured ?? (source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000'));
   const key=source+'/'+frame, db=env.DB.withSession('first-primary');
   const request=(method,obj)=>{
     const body=obj===undefined?undefined:JSON.stringify(obj);
@@ -941,8 +1024,8 @@ async function collectFrame(env,frame,memoized,source='biquote') {
       baseline=await get.json();
     }
   }
-  const target=source==='xaus' ? xausTarget(baseline.rows,packet,Date.now(),frame) :
-    biquoteTarget(baseline.rows,packet,Date.now(),frame);
+  const target=source==='xaus' ? xausTarget(baseline.rows,packet,observed ?? Date.now(),frame) :
+    biquoteTarget(baseline.rows,packet,observed ?? Date.now(),frame);
   const revision=baseline.head.revision+Number(target.changed.length>0);
   if (target.changed.length) {
     const put=await commitCandleWindow(key,db,env,baseline.head.revision,target.previous,target.final);
@@ -1099,25 +1182,100 @@ export async function immutableCandleArchive(request, bucket, kind, digest) {
   return new Response(null,{status:204,headers});
 }
 
-async function historicalMinute(request, env, paged) {
+const originalDayMs = 86400000;
+const originalKey = day => 'gold-candle-originals/v1/xaus/1h/' + day + '.json';
+const originalId = row => row.open_time + '/' + row.fingerprint;
+
+function originalEqual(a, b) {
+  const fields = ['openTime','open','high','low','close','source','instrument','isOpen','providerIsOpen'];
+  return a.source_key === b.source_key && a.open_time === b.open_time &&
+    a.fingerprint === b.fingerprint && a.recorded_at === b.recorded_at &&
+    Object.keys(a.payload).length === fields.length && Object.keys(b.payload).length === fields.length &&
+    fields.every(k => a.payload[k] === b.payload[k]);
+}
+
+function validOriginal(row) {
+  const p = row?.payload;
+  if (row?.source_key !== 'xaus/1h' || !Number.isSafeInteger(row.open_time) ||
+      row.open_time <= 0 || row.open_time % 3600000 || !/^[a-f0-9]{64}$/.test(row.fingerprint) ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(row.recorded_at) || !p) return false;
+  const at = Date.parse(row.recorded_at);
+  return Number.isFinite(at) && at >= row.open_time + 3600000 && at <= Date.now()+60000 &&
+    p.openTime === row.open_time && p.source === candleSource.xaus && p.instrument === 'XAU/USD' &&
+    p.isOpen === false && p.providerIsOpen === false && Object.keys(p).length === 9 &&
+    [p.open,p.high,p.low,p.close].every(v => Number.isFinite(v) && v > 0) &&
+    p.low <= Math.min(p.open,p.close) && p.high >= Math.max(p.open,p.close);
+}
+
+async function readOriginalDay(bucket, day) {
+  const object = await bucket.get(originalKey(day));
+  if (!object) return {rows:[], etag:null};
+  if (object.size > 1500000) throw Error('Original day exceeds read budget');
+  const rows = await object.json();
+  if (!Array.isArray(rows) || rows.some(r => !validOriginal(r) ||
+      Math.floor(r.open_time / originalDayMs) !== day)) throw Error('Invalid stored original day');
+  return {rows, etag:object.etag};
+}
+
+async function appendOriginalDay(bucket, day, batch) {
+  for (let attempt=0; attempt<3; attempt++) {
+    const saved = await readOriginalDay(bucket,day);
+    const map = new Map(saved.rows.map(r=>[originalId(r),r]));
+    for (const row of batch) {
+      const previous = map.get(originalId(row));
+      if (previous && !originalEqual(previous,row)) throw Error('Conflicting original revision');
+      map.set(originalId(row),row);
+    }
+    if (map.size === saved.rows.length) return;
+    const data = JSON.stringify([...map.values()]);
+    if (new TextEncoder().encode(data).length>1500000) throw Error('Original day exceeds write budget');
+    const condition = saved.etag ? {etagMatches:saved.etag} : {etagDoesNotMatch:'*'};
+    if (!await bucket.put(originalKey(day),data,{onlyIf:condition})) continue;
+    const actual = new Map((await readOriginalDay(bucket,day)).rows.map(r=>[originalId(r),r]));
+    if (batch.every(r=>actual.has(originalId(r)) && originalEqual(actual.get(originalId(r)),r))) return;
+    throw Error('Original readback failed');
+  }
+  throw Error('Original day changed concurrently');
+}
+
+async function receiveXausOriginals(request, bucket) {
+  if (request.method !== 'POST' || !bucket) return reply(405);
+  const size = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(size) || size<1 || size>32768) return reply(413);
+  const rows = await request.json();
+  if (!Array.isArray(rows) || !rows.length || rows.length>16 || !rows.every(validOriginal)) return reply(400);
+  const days = new Map();
+  for (const row of rows) {
+    const day = Math.floor(row.open_time / originalDayMs);
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(row);
+  }
+  for (const [day, batch] of days) await appendOriginalDay(bucket,day,batch);
+  return Response.json(rows.map(r=>[r.open_time,r.fingerprint,r.recorded_at]),{headers});
+}
+
+async function historicalSeries(request, env, key, frame, paged) {
   if (request.method !== 'GET') return new Response(null,{status:405,headers});
   const params=new URL(request.url).searchParams;
   const manifestId=params.get('manifest'), asOf=params.get('asOf'), cutoff=Date.parse(asOf);
-  const minute=60000;
-  const lastClosed=Math.floor(cutoff/minute)*minute-minute;
-  const clock=paged ? Number(params.get('beforeOpenTime') ?? lastClosed+minute)-minute :
+  const step=candleClock[frame]*60000;
+  const lastClosed=Math.floor(cutoff/step)*step-step;
+  const clock=paged ? Number(params.get('beforeOpenTime') ?? lastClosed+step)-step :
     Number(params.get('openTime'));
   if (!/^[0-9a-f]{64}$/.test(manifestId || '') || !Number.isSafeInteger(clock) || clock<=0 ||
-      clock%minute || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
+      clock%step || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(asOf || '') ||
       !Number.isFinite(cutoff) || cutoff>Date.now() || clock>lastClosed)
     return new Response(null,{status:400,headers});
-  const first=paged ? Math.max(minute,clock-127*minute) : clock;
+  const earliest=paged ? Math.max(step,clock-127*step) : clock;
+  const first=Number(params.get('firstOpenTime') ?? earliest);
+  if (!Number.isSafeInteger(first) || first%step || first<earliest || first>clock)
+    return new Response(null,{status:400,headers});
   const prefix='gold-candle-history/v1/';
   const saved=await env.CANDLE_ARCHIVE.get(prefix+'snapshots/'+manifestId+'.json');
   if (!saved) return new Response(null,{status:404,headers});
   const raw=await saved.text();
   if (await candleHash(raw)!==manifestId) return new Response(null,{status:503,headers});
-  const manifest=JSON.parse(raw), key='biquote/1m';
+  const manifest=JSON.parse(raw);
   if (manifest.version!==1 || manifest.key!==key || !Array.isArray(manifest.pages))
     return new Response(null,{status:400,headers});
   const pages=manifest.pages.filter(p=>p.sourceReceipt.first[1]<=clock && p.sourceReceipt.last[1]>=first);
@@ -1181,12 +1339,21 @@ async function historicalMinute(request, env, paged) {
         revisions.push(row);
     }
   }
-  if (deltas.length) {
+  const useOriginalDays = key === 'xaus/1h' && env.XAUS_ORIGINAL_DELIVERY === '1';
+  if (useOriginalDays) {
+    for (let day=Math.floor(first/originalDayMs); day<=Math.floor(clock/originalDayMs); day++) {
+      const saved = await readOriginalDay(env.CANDLE_ARCHIVE,day);
+      for (const row of saved.rows) {
+        if (row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf) revisions.push(row);
+      }
+    }
+  }
+  if (deltas.length || useOriginalDays) {
     const identities=new Map();
     for (const row of revisions) {
       const id=JSON.stringify([row.open_time,row.fingerprint]);
       const prior=identities.get(id);
-      if (prior && JSON.stringify(prior)!==JSON.stringify(row))
+      if (prior && !(useOriginalDays ? originalEqual(prior,row) : JSON.stringify(prior)===JSON.stringify(row)))
         return new Response(null,{status:503,headers});
       identities.set(id,row);
     }
@@ -1204,7 +1371,7 @@ async function historicalMinute(request, env, paged) {
       ORDER BY open_time,digest LIMIT 513`).bind(key,first,clock).all();
     if (live.results.length>512) return new Response(null,{status:503,headers});
     return Response.json({key,manifest:manifestId,...(deltas.length?{deltas}:{}),asOf,firstOpenTime:first,lastOpenTime:clock,
-      nextBeforeOpenTime:first>minute?first:null,
+      nextBeforeOpenTime:first>step?first:null,
       archiveRevisions:revisions,
       d1Revisions:live.results.filter(row=>Number.isSafeInteger(row.d1_first_seen_ms) &&
         row.d1_first_seen_ms<=cutoff)

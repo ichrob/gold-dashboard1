@@ -16,6 +16,33 @@ class FakeDrive:
 
 
 class DriveSafety(unittest.TestCase):
+    def test_traffic_phase_only_logs_completed_file_bytes_without_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'private-name.zip'
+            path.write_bytes(b'1234567')
+            with patch('builtins.print') as log:
+                with runner._traffic_phase('drive-encrypted-upload', path):
+                    pass
+                with self.assertRaisesRegex(ValueError, 'private error'):
+                    with runner._traffic_phase('drive-encrypted-download', path):
+                        raise ValueError('private error')
+                with runner._traffic_phase('remote-restore'):
+                    pass
+            records = [json.loads(call.args[0].split(' ', 1)[1]) for call in log.call_args_list]
+            self.assertEqual([(r['phase'], r['completed'], r['fileBytes']) for r in records], [
+                ('drive-encrypted-upload', True, 7),
+                ('drive-encrypted-download', False, None),
+                ('remote-restore', True, None)])
+            for call in log.call_args_list:
+                self.assertTrue(call.args[0].startswith('BOB_ARCHIVE_TRANSFER '))
+                self.assertNotIn('private', call.args[0])
+            with patch('builtins.print', side_effect=OSError('logging unavailable')):
+                with runner._traffic_phase('drive-upload', path):
+                    pass
+                with self.assertRaisesRegex(ValueError, 'original'):
+                    with runner._traffic_phase('drive-upload', path):
+                        raise ValueError('original')
+
     def test_transport_leaves_308_for_resumable_upload_handler(self):
         with patch('google.oauth2.credentials.Credentials.from_authorized_user_info'), patch('googleapiclient.discovery.build') as build:
             runner.GoogleDrive(info={}, folder_id='fixture')
