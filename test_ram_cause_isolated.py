@@ -113,6 +113,20 @@ class RamCauseCounterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pressure_totals("full total=-1")
 
+    def test_current_only_snapshot_validates_read_and_time_bracket(self):
+        for raw, times, expected in (
+                ("12345\n", (10, 20), {"current": 12345, "sampledFromUnixNs": 10,
+                                     "sampledToUnixNs": 20}),
+                ("0", (10, 10), {"current": 0, "sampledFromUnixNs": 10,
+                                  "sampledToUnixNs": 10}),
+                ("-1", (10, 20), {}),
+                ("1 2", (10, 20), {}),
+                ("123", (20, 10), {})):
+            with self.subTest(raw=raw, times=times):
+                ticks = iter(times)
+                self.assertEqual(current_only_snapshot(lambda: raw, lambda: next(ticks)),
+                                 expected)
+
     def test_bracketed_current_requires_complete_in_statement_samples(self):
         def snap(a, b, v):
             return dict(sampledFromUnixNs=a, sampledToUnixNs=b, current=v)
@@ -220,7 +234,19 @@ def bracketed_current(samples, start_ns, end_ns):
             and s["current"] >= 0]
 
 
-def maintenance_mem_trials(conn, physical, stats, schema):
+def current_only_snapshot(read_current, clock=time.time_ns):
+    """Timestamp a single cgroup-v2 memory.current read, not a true peak."""
+    start = clock()
+    raw = read_current()
+    end = clock()
+    if (not isinstance(raw, str) or not re.fullmatch(r"[0-9]+", raw.strip())
+            or end < start):
+        return {}
+    return dict(current=int(raw.strip()), sampledFromUnixNs=start,
+                sampledToUnixNs=end)
+
+
+def maintenance_mem_trials(conn, physical, stats, schema, current_only):
     """One bounded CI-only ABBA CREATE INDEX comparison at Render's reference.
 
     The enclosing test already verifies the private PG18 service and DSN.
@@ -256,13 +282,19 @@ def maintenance_mem_trials(conn, physical, stats, schema):
             before = physical()
             samples, failures = [], []
             stop = threading.Event()
+            begin = threading.Event()
             def observe():
+                if not begin.wait(2) or stop.is_set():
+                    return
                 # At most four snapshots; no extra DB connections or writes.
                 for _ in range(4):
                     if stop.is_set():
                         break
                     try:
-                        value = physical()
+                        # The full snapshot takes three Docker execs (~100ms).
+                        # Read only memory.current for within-statement samples;
+                        # the full component/PSI/event snapshots bracket the build.
+                        value = current_only()
                         if value:
                             samples.append(value)
                     except Exception as exc:
@@ -281,6 +313,7 @@ def maintenance_mem_trials(conn, physical, stats, schema):
                 worker.start()
                 start_wall = time.time_ns()
                 start_mono = time.monotonic_ns()
+                begin.set()
                 try:
                     conn.execute("CREATE INDEX maintenance_trial_idx ON " + table + " (payload,id)")
                 finally:
@@ -391,6 +424,12 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                             sampledFromUnixNs=t0, sampledToUnixNs=time.time_ns())
             except (OSError, subprocess.SubprocessError, ValueError):
                 return {}
+
+        def current_only():
+            if cgroup_mode != "private":
+                return {}
+            return current_only_snapshot(
+                lambda: docker("exec", cid, "cat", "/sys/fs/cgroup/memory.current"))
 
         def stats(conn):
             io = {tuple(row[:3]): (row[3], list(row[4:]))
@@ -507,7 +546,7 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                 setting_trials = work_mem_trials(conn, physical)
                 render_reference_trials = [work_mem_trials(conn, physical, (1654, 827), rows)
                                            for rows in (4096, 8192)]
-                maintenance_trials = maintenance_mem_trials(conn, physical, stats, schema)
+                maintenance_trials = maintenance_mem_trials(conn, physical, stats, schema, current_only)
             finally:
                 if thread is not None and thread.is_alive():
                     thread.join(8)
