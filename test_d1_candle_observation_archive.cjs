@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
-const { gzipSync } = require('node:zlib');
+const { gunzipSync, gzipSync } = require('node:zlib');
 const worker = import('./ops/source-state/worker.mjs');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const index = readFileSync('ops/source-state/candle-observation-archive-index.sql','utf8');
@@ -103,6 +103,12 @@ test('remote readback before ACK, restart recovery, CAS conflict, missing index 
   await assert.rejects(archiveD1ObservationPage(f.env,start+120000),/Missing D1 observation readback/);
   assert.ok(!f.objects.has(prefix+'head.json'));
   f.bucket.get=get;
+  const orphan = f.puts[0];
+  const original = f.objects.get(orphan);
+  f.objects.set(orphan,gzipSync(Buffer.concat([Buffer.from('\ufeff'),gunzipSync(original)])));
+  await assert.rejects(archiveD1ObservationPage(f.env,start+120000),/checksum mismatch/);
+  assert.ok(!f.objects.has(prefix+'head.json'));
+  f.objects.set(orphan,original);
   const results=await Promise.all([archiveD1ObservationPage(f.env,start+120000),archiveD1ObservationPage(f.env,start+120000)]);
   assert.deepEqual(results.map(r=>r.status).sort(),['archived','concurrent-update']);
   assert.equal(f.puts.filter(k=>k.endsWith('.gz')).length,1);
@@ -145,4 +151,38 @@ test('UTF-8 byte limit splits the largest complete prefix and resumes the remain
   assert.deepEqual(new Set([...first.rows,...next.rows].map(r=>r.digest)),expected);
   assert.equal((await archiveD1ObservationPage(f.env,start+120000)).status,'caught-up');
   assert.equal(f.puts.filter(k=>k.endsWith('.gz')).length,2);
+});
+
+test('existing scheduled tick reports verified archive, caught-up and failed runs',async t=>{
+  const {default:handler} = await worker;
+  const f = fixture();
+  f.insert('biquote','1m',start,2);
+  f.env.CANDLE_EXTERNAL_FRAMES = '1';
+  f.env.CANDLE_D1_R2_TAIL = '1';
+  const log = t.mock.method(console,'log',()=>{});
+  const error = t.mock.method(console,'error',()=>{});
+  // On this local Saturday the synthetic event reaches the archive branch,
+  // while the acquisition branch exits before any provider request.
+  const scheduledTime = Date.UTC(2026,0,3,12);
+  async function run(time) {
+    const pending = [];
+    await handler.scheduled({cron:'* * * * 1-5',scheduledTime:time},f.env,
+      {waitUntil:promise=>pending.push(promise)});
+    return Promise.allSettled(pending);
+  }
+  assert.ok((await run(scheduledTime)).every(job=>job.status==='fulfilled'));
+  const [marker,archived] = log.mock.calls[0].arguments;
+  assert.equal(marker,'BOB_D1_R2_ARCHIVE');
+  assert.deepEqual(archived,{scheduledTime,status:'archived',tip:JSON.parse(f.objects.get(prefix+'head.json')).tip,
+    count:1,cursorSeenMs:start});
+  await run(scheduledTime+60000);
+  assert.equal(log.mock.calls.length,1);
+  await run(scheduledTime+600000);
+  assert.deepEqual(log.mock.calls[1].arguments[1],{scheduledTime:scheduledTime+600000,status:'caught-up',
+    through:scheduledTime+480000,tip:archived.tip,cursorSeenMs:start});
+  assert.equal(f.puts.length,2);
+  f.db.exec('DROP INDEX bob_candle_d1_observation_archive_order');
+  assert.equal((await run(scheduledTime+1200000)).at(-1).status,'rejected');
+  assert.deepEqual(error.mock.calls[0].arguments,
+    ['BOB_D1_R2_ARCHIVE',{scheduledTime:scheduledTime+1200000,status:'error'}]);
 });

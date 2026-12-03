@@ -25,8 +25,15 @@ export default {
     if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
       ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
       // Reuse the collector's weekday trigger and keep archiving independent of acquisition.
-      if (env.CANDLE_D1_R2_TAIL === '1' && Math.floor(event.scheduledTime / 60000) % 10 === 0)
-        ctx.waitUntil(archiveD1ObservationPage(env, event.scheduledTime));
+      if (env.CANDLE_D1_R2_TAIL === '1' && Math.floor(event.scheduledTime / 60000) % 10 === 0) {
+        const scheduledTime = event.scheduledTime;
+        ctx.waitUntil(archiveD1ObservationPage(env, scheduledTime).then(result => {
+          console.log('BOB_D1_R2_ARCHIVE', {scheduledTime,...result});
+        }, error => {
+          console.error('BOB_D1_R2_ARCHIVE', {scheduledTime,status:'error'});
+          throw error;
+        }));
+      }
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
     }
@@ -690,7 +697,7 @@ const candleClock = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
 const candleSource = {biquote:'biquote · XAU/USD Broker/MT5',xaus:'XAUS · datierte XAU/USD-Historie'};
 
 async function candleHash(s) {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  const bytes = await crypto.subtle.digest('SHA-256', typeof s === 'string' ? new TextEncoder().encode(s) : s);
   return Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,'0')).join('');
 }
 
@@ -1451,7 +1458,7 @@ async function readObservationHead(bucket) {
   return {data,etag:object.etag};
 }
 
-export async function restoreD1ObservationPage(bucket, id) {
+async function readObservationPageBytes(bucket, id) {
   if (!observationHash.test(id)) throw Error('Invalid D1 observation digest');
   const object = await bucket.get(d1ArchivePrefix+id+'.json.gz');
   if (!object) return null;
@@ -1462,9 +1469,15 @@ export async function restoreD1ObservationPage(bucket, id) {
     if (size > observationPageBytes) throw Error('Oversized D1 observation text');
     controller.enqueue(chunk);
   }});
-  const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text();
-  if (await candleHash(text) !== id) throw Error('D1 archive checksum mismatch');
-  const page = JSON.parse(text);
+  const bytes = await new Response(object.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).arrayBuffer();
+  if (await candleHash(bytes) !== id) throw Error('D1 archive checksum mismatch');
+  return bytes;
+}
+
+export async function restoreD1ObservationPage(bucket, id) {
+  const bytes = await readObservationPageBytes(bucket,id);
+  if (!bytes) return null;
+  const page = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   await validateObservationPage(page);
   return page;
 }
@@ -1487,7 +1500,7 @@ export async function archiveD1ObservationPage(env, now) {
     WHERE d1_first_seen_ms IS NOT NULL AND (d1_first_seen_ms,source_key,open_time,digest)>(?,?,?,?)
       AND d1_first_seen_ms<=? ORDER BY d1_first_seen_ms,source_key,open_time,digest LIMIT ?`)
     .bind(...after,end,observationPageLimit).all();
-  if (!rows.length) return {status:'caught-up',through:end,tip:head?.data.tip ?? null};
+  if (!rows.length) return {status:'caught-up',through:end,tip:head?.data.tip ?? null,cursorSeenMs:after[0]};
   const page = {version:1,provenance:'d1-first-seen',start,previous:head?.data.tip ?? null,after,rows};
   const encoder = new TextEncoder();
   let text = JSON.stringify(page);
@@ -1512,11 +1525,12 @@ export async function archiveD1ObservationPage(env, now) {
     const compressed = await new Response(new Response(text).body.pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
     await bucket.put(key,compressed,{onlyIf:{etagDoesNotMatch:'*'}});
   }
-  // Only acknowledge a byte-verified, independently decodable remote page.
-  if (!await restoreD1ObservationPage(bucket,id)) throw Error('Missing D1 observation readback');
+  // A matching SHA of decompressed R2 bytes proves the page matches the page
+  // validated above. Independent restore still validates every row it reads.
+  if (!await readObservationPageBytes(bucket,id)) throw Error('Missing D1 observation readback');
   const next = {version:1,start,tip:id,after:last};
   const updated = await bucket.put(d1ArchivePrefix+'head.json',JSON.stringify(next),
     {onlyIf:head ? {etagMatches:head.etag} : {etagDoesNotMatch:'*'}});
   if (!updated) return {status:'concurrent-update'};
-  return {status:'archived',tip:id,count:page.rows.length};
+  return {status:'archived',tip:id,count:page.rows.length,cursorSeenMs:last[0]};
 }
