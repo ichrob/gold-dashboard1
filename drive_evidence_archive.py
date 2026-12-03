@@ -20,7 +20,7 @@ RESERVE_BYTES = 256 * 1024 * 1024
 
 
 @contextmanager
-def _traffic_phase(phase, path=None):
+def _traffic_phase(phase, path=None, *, segments=None):
     """One bounded log per existing phase, never a second transfer or proof."""
     started = time.monotonic()
     completed = False
@@ -31,12 +31,22 @@ def _traffic_phase(phase, path=None):
         try:
             # A completed upload/download describes file bytes, not retries,
             # headers, billed egress or integrity verification of a download.
-            # Restore phases do not expose SQL traffic or connection details.
             size = Path(path).stat().st_size if completed and path is not None else None
-            print('BOB_ARCHIVE_TRANSFER ' + json.dumps({
+            record = {
                 'phase': phase, 'completed': completed, 'fileBytes': size,
                 'durationMs': round((time.monotonic() - started) * 1000),
-            }, separators=(',', ':')), flush=True)
+            }
+            if phase in ('local-restore', 'remote-restore'):
+                # Successful restore_check verified each COPY length and digest.
+                # Count only outbound payload, excluding the COPY TO readback.
+                sent = None
+                if completed and isinstance(segments, list) and segments and all(
+                    isinstance(item, dict) and type(item.get('bytes')) is int
+                    and item['bytes'] >= 0 for item in segments
+                ):
+                    sent = sum(item['bytes'] for item in segments)
+                record['logicalCopyBytesSent'] = sent
+            print('BOB_ARCHIVE_TRANSFER ' + json.dumps(record, separators=(',', ':')), flush=True)
         except Exception:
             pass  # Diagnostics cannot alter the original transfer or proof.
 
@@ -174,7 +184,7 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
     checksum = result['sha256']
     # Check locally before consuming Drive storage, then restore again from Drive.
     progress('local-restore')
-    with _traffic_phase('local-restore'):
+    with _traffic_phase('local-restore', segments=result.get('tables')):
         archive.restore_check(path, checksum, restore_dsn, temporary_session=temporary_session)
     encrypted = os.environ.get('BOB_ARCHIVE_ENCRYPT_BEFORE_UPLOAD') == '1'
     recovery_verified = False
@@ -216,7 +226,7 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
         with _traffic_phase('drive-download', downloaded):
             drive.download(file_id, downloaded)
     progress('remote-restore')
-    with _traffic_phase('remote-restore'):
+    with _traffic_phase('remote-restore', segments=result.get('tables')):
         receipt = archive.restore_check(downloaded, checksum, restore_dsn, temporary_session=temporary_session)
     receipt.update(restoreIsolation=isolation, restoreTargetPolicy=target_policy,
         driveFileId=file_id, driveFolderId=getattr(drive, 'folder_id', FOLDER_ID),
