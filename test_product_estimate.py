@@ -1,5 +1,7 @@
 import copy
 import unittest
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -26,7 +28,11 @@ class ProductEstimateTests(unittest.TestCase):
         spot,fx=copy.deepcopy(data[3]),copy.deepcopy(data[4])
         spot.update(spot_usd_oz=gold,price_as_of=now.isoformat())
         fx.update(data_updated_at=now.isoformat(),effective_at={'EUR':now.isoformat()},rates={'EUR':fxrate})
-        sg._INPUT_CACHE.update(spot=(0,spot),fx=(0,fx))
+        # Publish after any in-flight refresh. Cache lifetime uses the adapter's
+        # monotonic clock; the historical source timestamps remain in the data.
+        for kind, value in (('spot', spot), ('fx', fx)):
+            with sg._INPUT_LOCKS[kind]:
+                sg._INPUT_CACHE[kind] = (time.monotonic(), value)
         return spot,fx
 
     def test_validation_uses_old_anchor_before_reanchoring(self):
@@ -68,8 +74,14 @@ class ProductEstimateTests(unittest.TestCase):
     def test_short_product_formula_and_current_fx(self):
         result,data=self.anchor();now=NOW+timedelta(seconds=110)
         spot,fx=self.inputs(data,now,4201.4,.885)
+        # A background spot reader must keep the supplied snapshot. An expired
+        # cache entry would fetch the older provider fixture and erase it here.
+        with patch.object(q, 'issuer_json', return_value=data[3]) as provider:
+            with ThreadPoolExecutor(max_workers=1) as reader:
+                self.assertEqual(reader.submit(sg.market_input, 'spot').result(timeout=2), spot)
+            provider.assert_not_called()
         stale=q.freshness(result,now);c=stale['calculatedProduct']
-        self.assertTrue(c['available']);self.assertFalse(stale['eligible'])
+        self.assertTrue(c['available'], c.get('reason'));self.assertFalse(stale['eligible'])
         gold0=result['leverageInputs']['spotUsd'];fx0=result['leverageInputs']['usdEur']
         strike=result['productModel']['strike']
         expected=result['ask']-.1*((4201.4-strike)*.885-(gold0-strike)*fx0)

@@ -51,11 +51,20 @@ def _traffic_phase(phase, path=None, *, segments=None):
             pass  # Diagnostics cannot alter the original transfer or proof.
 
 
+_last_archive_quota = {}
+
+
+def cached_archive_quota():
+    """Last account quota from the configured archive client's existing preflight."""
+    return dict(_last_archive_quota)
+
+
 class GoogleDrive:
-    def __init__(self, info=None, folder_id=None, parent_id=None):
+    def __init__(self, info=None, folder_id=None, parent_id=None, *, configured_archive=False):
         from google.oauth2.credentials import Credentials
         from googleapiclient.discovery import build
         # Supply through an approved secret store, never logs or repository.
+        self._observe_quota = configured_archive or (info is None and folder_id is None)
         info = info if info is not None else json.loads(os.environ['BOB_ARCHIVE_GOOGLE_AUTHORIZED_USER_JSON'])
         self.folder_id = FOLDER_ID if folder_id is None else folder_id
         self.parent_id = parent_id
@@ -89,13 +98,19 @@ class GoogleDrive:
             raise ValueError('Private writable archive folder not verified')
         if self.parent_id is not None and (not self.parent_id or folder.get('parents') != [self.parent_id]):
             raise ValueError('Archive parent placement not verified')
+        observed_at = time.time()
         quota = self.api.about().get(fields='storageQuota').execute(num_retries=2)['storageQuota']
         if 'limit' not in quota or 'usage' not in quota:
             raise ValueError('Drive quota unknown; no upload permitted')
         if any(not str(quota[key]).isascii() or not str(quota[key]).isdecimal()
                for key in ('limit', 'usage')):
             raise ValueError('Invalid Drive quota')
-        available = int(quota['limit']) - int(quota['usage'])
+        limit, used = int(quota['limit']), int(quota['usage'])
+        if self._observe_quota:
+            global _last_archive_quota
+            _last_archive_quota = dict(verified=True, unit='bytes', used=used,
+                                       limit=limit, observedAt=observed_at)
+        available = limit - used
         if available < required_bytes + RESERVE_BYTES:
             raise ValueError('Drive reserve reached; no upgrade or deletion permitted')
         return dict(availableBytes=available, reserveBytes=RESERVE_BYTES)
