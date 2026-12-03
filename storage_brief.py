@@ -256,7 +256,7 @@ def project(storage):
     missing = {"status": "not-observed", "readOnly": True,
                "physicalBytesFreed": None, "originalRowsChangedByThisView": False,
                "decisionProductPilotAuthorized": False,
-               "scope": "read-only-sample-not-physical-reclaim-proof"}
+               "scope": "read-only-sampled-status-not-physical-reclaim-proof"}
     if not isinstance(storage, dict):
         return missing
     result = dict(missing)
@@ -378,7 +378,7 @@ def project(storage):
                                else None),
         "observedAt": observed if valid else None,
         "unit": "bytes" if valid else None,
-        "scope": "provider-volume-single-sample-not-savings"
+        "scope": "physical-provider-volume-single-observation-not-savings"
     }
 
     # Reuse the original authenticated sample, before the public projection

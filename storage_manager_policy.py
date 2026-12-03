@@ -265,5 +265,5 @@ def compact_storage_status(storage):
     return dict(renderDiskStatus=disk['status'], renderDiskUsedPct=disk['usedPct'],
                 renderDiskObservedAt=(storage['renderVolume']['observedAt']
                                       if disk['usedPct'] is not None else None),
-                observedResources=observed, totalResources=len(rows),
+                observedResources=observed, total=len(rows),
                 planOnly=True, mutationAuthorized=False, deletionAuthorized=False)
