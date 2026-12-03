@@ -11,7 +11,15 @@ on:
       purpose:
         type: choice
         default: history
-        options: [history, journal-access, journal-checkpoint]
+        options: [history, journal-access, journal-checkpoint, journal-source, journal-import]
+      journal_source_version:
+        description: Immutable B2 version for the independently hashed D1 JSON export
+        required: false
+        type: string
+      journal_source_bytes:
+        description: UTF-8 byte count recorded at the D1 source
+        required: false
+        type: string
       journal_free_reserve:
         description: "Journal only: current B2 provider UTC timestamp, remaining free storage bytes, remaining free download bytes (CSV)"
         required: false
@@ -104,7 +112,7 @@ jobs:
           python -m external_history_batch evaluate "$DIGEST"
 
   journal-checkpoint:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && startsWith(inputs.purpose, 'journal-')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'journal-access' || inputs.purpose == 'journal-checkpoint')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -131,3 +139,41 @@ jobs:
             exit 1
           fi
           python ops/source-state/external/journal_checkpoint.py
+
+  journal-delta:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'journal-source' || inputs.purpose == 'journal-import')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: bob-b2-journal-checkpoint
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - working-directory: ops/source-state/external
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet 'boto3>=1.38,<2'
+      - name: Read fixed encrypted D1 export version and verify independent source receipt
+        working-directory: ops/source-state/external
+        env:
+          B2_KEY_ID: ${{ secrets.B2_JOURNAL_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_JOURNAL_APPLICATION_KEY }}
+          SOURCE_DIGEST: ${{ inputs.digest }}
+          SOURCE_BYTES: ${{ inputs.journal_source_bytes }}
+          SOURCE_VERSION: ${{ inputs.journal_source_version }}
+          JOURNAL_FREE_RESERVE: ${{ inputs.journal_free_reserve }}
+        run: python journal_delta_source.py
+      - working-directory: ops/source-state/external
+        env:
+          JOURNAL_MODE: ${{ inputs.purpose }}
+          SOURCE_DIGEST: ${{ inputs.digest }}
+          SOURCE_FILE: ${{ runner.temp }}/journal-source.json
+          TURSO_AUTH_TOKEN: ${{ inputs.purpose == 'journal-import' && secrets.TURSO_AUTH_TOKEN || '' }}
+        run: node journal-delta.mjs
+      - if: always()
+        run: rm -f -- "$RUNNER_TEMP/journal-source.json"

@@ -36,6 +36,7 @@ TABLES = (
 )
 TIME_COLUMNS = {"observed", "received", "at"}
 MAX_REPLY = 12 * 1024 * 1024
+MAX_RESERVE_AGE_SECONDS = 600
 
 
 def scope_status(storage):
@@ -94,14 +95,16 @@ def verify_native_private_bucket():
 
 
 def free_reserve(proof, now):
-    """Current UTC day's account-level remaining free bytes, observed by the owner."""
+    """Account-level free bytes observed within ten minutes, on the same UTC day."""
     try:
         stamp, storage, download = proof.split(",")
         at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
         if at.tzinfo is None or not storage.isascii() or not storage.isdecimal() or not download.isascii() or not download.isdecimal():
             raise ValueError
         at = at.astimezone(timezone.utc)
-        if at > now or at.date() != now.date() or int(download) < GZIP_BYTES:
+        if (at > now or at.date() != now.date()
+                or (now - at).total_seconds() > MAX_RESERVE_AGE_SECONDS
+                or int(download) < GZIP_BYTES):
             raise ValueError
         return int(storage)
     except (AttributeError, ValueError, OverflowError):
@@ -218,7 +221,7 @@ def assert_no_remote_version(client):
         raise ValueError("Prior B2 version or hide marker requires owner review")
 
 
-def archive(client, reader, storage, *, allow_new):
+def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
     location = dict(Bucket=BUCKET, Key=KEY)
     try:
         acl = client.get_bucket_acl(Bucket=BUCKET)
@@ -250,8 +253,12 @@ def archive(client, reader, storage, *, allow_new):
         if storage < GZIP_BYTES:
             raise ValueError("Insufficient verified free B2 storage")
         packed = build(reader())
+        if recheck_reserve is not None and recheck_reserve() < GZIP_BYTES:
+            raise ValueError("Insufficient verified free B2 storage before upload")
         reserve_upload()
         assert_no_remote_version(client)
+        if recheck_reserve is not None and recheck_reserve() < GZIP_BYTES:
+            raise ValueError("Insufficient verified free B2 storage before upload")
         put = client.put_object(**location, Body=packed, ContentType="application/gzip",
                                 ServerSideEncryption="AES256", ContentLength=len(packed),
                                 ContentMD5=base64.b64encode(hashlib.md5(packed, usedforsecurity=False).digest()).decode("ascii"))
@@ -263,6 +270,8 @@ def archive(client, reader, storage, *, allow_new):
     if not isinstance(version, str) or not version or version == "null":
         raise ValueError("B2 object version not confirmed")
     location["VersionId"] = version
+    if recheck_reserve is not None:
+        recheck_reserve()
     download = client.get_object(**location)
     if download.get("VersionId") != version or download.get("ContentLength") != GZIP_BYTES:
         download["Body"].close()
@@ -276,7 +285,8 @@ def archive(client, reader, storage, *, allow_new):
     if counts != {"bob_"+t: n for t, _, _, n in TABLES}:
         raise ValueError("Restored counts differ from the independent source receipt")
     return {"created": head is None, "remoteRestoreVerified": True, "sourceSha256": SQL_SHA,
-            "gzipBytes": GZIP_BYTES, "counts": counts, "scope": "20261203-staging-only"}
+            "sourceBytes": SQL_BYTES, "gzipSha256": GZIP_SHA, "gzipBytes": GZIP_BYTES,
+            "objectVersionId": version, "counts": counts, "scope": "20261203-staging-only"}
 
 
 if __name__ == "__main__":
@@ -293,9 +303,13 @@ if __name__ == "__main__":
         if os.environ.get("JOURNAL_MODE") == "journal-checkpoint":
             if not all(scope[k] for k in ("regionMatches","bucketAllowed","prefixAllowed","readFiles")):
                 raise ValueError("B2 key does not cover the fixed journal target")
-            reserve = free_reserve(os.environ.get("JOURNAL_FREE_RESERVE"), datetime.now(timezone.utc))
+            proof = os.environ.get("JOURNAL_FREE_RESERVE")
+            def recheck_reserve():
+                return free_reserve(proof, datetime.now(timezone.utc))
+            reserve = recheck_reserve()
             result = archive(journal_client(), read_turso, reserve,
-                             allow_new=scope["listFiles"] and scope["writeFiles"])
+                             allow_new=scope["listFiles"] and scope["writeFiles"],
+                             recheck_reserve=recheck_reserve)
             print(json.dumps(result, sort_keys=True))
     except Exception as exc:
         # No provider response bodies, SQL literals, URLs or credentials in CI.

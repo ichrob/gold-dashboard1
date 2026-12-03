@@ -37,15 +37,65 @@ class CheckpointTests(unittest.TestCase):
         storage["s3ApiUrl"] = "https://example.invalid"
         self.assertFalse(j.scope_status(storage)["regionMatches"])
 
-    def test_budget_is_current_day_and_download_bound(self):
+    def test_budget_is_current_day_fresh_and_download_bound(self):
         now = datetime(2026,12,3,17,tzinfo=timezone.utc)
-        valid = "2026-12-03T16:00:00Z,0,699984"
+        valid = "2026-12-03T16:50:00Z,0,699984"
         self.assertEqual(j.free_reserve(valid, now), 0)
+        self.assertEqual(j.free_reserve("2026-12-03T17:00:00Z,0,699984", now), 0)
         for bad in ("2026-12-02T16:00:00Z,999999,999999",valid.replace("16:", "18:"),
+                    "2026-12-03T16:49:59Z,999999,999999",
+                    "2026-12-03T00:00:00Z,999999,999999",
                     valid.replace("699984", "699983"), valid.replace(",0,", ",-1,"),
                     valid.replace("Z", ""), None):
             with self.assertRaises(ValueError):
                 j.free_reserve(bad, now)
+        with self.assertRaises(ValueError):
+            j.free_reserve("2026-12-02T23:59:00Z,999999,999999",
+                           datetime(2026,12,3,0,1,tzinfo=timezone.utc))
+
+    def test_expired_reserve_after_source_read_stops_before_upload(self):
+        with patch.object(j, "build", return_value=b"same"):
+            recheck = Mock(side_effect=ValueError("expired"))
+            with self.assertRaises(ValueError):
+                j.archive(self.client, self.reader, j.GZIP_BYTES,
+                          allow_new=True, recheck_reserve=recheck)
+        self.reader.assert_called_once()
+        recheck.assert_called_once()
+        self.client.put_object.assert_not_called()
+        self.client.get_object.assert_not_called()
+
+    def test_expired_reserve_stops_before_existing_version_download(self):
+        self.client.head_object.side_effect = None
+        self.client.head_object.return_value = {
+            "VersionId":"existing", "ContentLength":j.GZIP_BYTES,
+            "ServerSideEncryption":"AES256"}
+        recheck = Mock(side_effect=ValueError("expired"))
+        with self.assertRaises(ValueError):
+            j.archive(self.client, self.reader, 0, allow_new=False,
+                      recheck_reserve=recheck)
+        self.reader.assert_not_called()
+        self.client.put_object.assert_not_called()
+        self.client.get_object.assert_not_called()
+
+    def test_expired_after_claim_stops_before_put(self):
+        recheck = Mock(side_effect=[j.GZIP_BYTES, ValueError("expired")])
+        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload") as claim:
+            with self.assertRaisesRegex(ValueError, "expired"):
+                j.archive(self.client, self.reader, j.GZIP_BYTES,
+                          allow_new=True, recheck_reserve=recheck)
+        claim.assert_called_once()
+        self.assertEqual(self.client.list_object_versions.call_count, 2)
+        self.client.put_object.assert_not_called()
+        self.client.get_object.assert_not_called()
+
+    def test_expired_reserve_after_put_stops_download_without_retry(self):
+        recheck = Mock(side_effect=[j.GZIP_BYTES, j.GZIP_BYTES, ValueError("expired")])
+        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload"):
+            with self.assertRaises(ValueError):
+                j.archive(self.client, self.reader, j.GZIP_BYTES,
+                          allow_new=True, recheck_reserve=recheck)
+        self.client.put_object.assert_called_once()
+        self.client.get_object.assert_not_called()
 
     def test_denied_is_not_absent(self):
         for status, code in ((403,"AccessDenied"),(404,"NoSuchBucket")):
@@ -88,6 +138,10 @@ class CheckpointTests(unittest.TestCase):
              patch.object(j, "verify_download", return_value=self.expected):
             result = j.archive(self.client, self.reader, 0, allow_new=False)
         self.assertFalse(result["created"])
+        self.assertEqual(result["objectVersionId"], "existing")
+        self.assertEqual(result["sourceBytes"], j.SQL_BYTES)
+        self.assertEqual(result["gzipSha256"], hashlib.sha256(b"same").hexdigest())
+        self.assertEqual(result["gzipBytes"], 4)
         self.client.get_object.assert_called_once_with(Bucket=j.BUCKET, Key=j.KEY, VersionId="existing")
         self.reader.assert_not_called()
         self.client.put_object.assert_not_called()
