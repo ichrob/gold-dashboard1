@@ -116,3 +116,33 @@ test('remote readback before ACK, restart recovery, CAS conflict, missing index 
   await assert.rejects(archiveD1ObservationPage(f.env,start+121000),/identity mismatch/);
   assert.equal(f.objects.get(prefix+'head.json').toString(),head);
 });
+
+test('UTF-8 byte limit splits the largest complete prefix and resumes the remaining timestamp ties',async()=>{
+  const {archiveD1ObservationPage,restoreD1ObservationPage} = await worker;
+  const f = fixture();
+  // candleWindow checks the parsed canonical fields and raw.length <= 1800
+  // UTF-16 code units. Duplicated JSON members can contain multibyte text.
+  const large = '金'.repeat(1550);
+  const replace = f.db.prepare('UPDATE bob_candle_d1_revision_v1 SET payload=?,digest=? WHERE source_key=? AND digest=?');
+  const expected = new Set();
+  for (let i=1;i<=128;i++) {
+    const row=f.insert('xaus','1m',start,i);
+    const raw='{"source":"'+large+'",'+row.payload.slice(1);
+    assert.ok(raw.length<=1800);
+    expected.add(sha(raw));
+    replace.run(raw,sha(raw),row.source_key,row.digest);
+  }
+  const one=await archiveD1ObservationPage(f.env,start+120000);
+  const two=await archiveD1ObservationPage(f.env,start+120000);
+  assert.ok(one.count>0 && one.count<128);
+  assert.equal(one.count+two.count,128);
+  assert.equal(f.plans.length,2);
+  const first=await restoreD1ObservationPage(f.bucket,one.tip);
+  const next=await restoreD1ObservationPage(f.bucket,two.tip);
+  assert.equal(next.previous,one.tip);
+  assert.ok(Buffer.byteLength(JSON.stringify(first))<=524288);
+  assert.ok(Buffer.byteLength(JSON.stringify({...first,rows:[...first.rows,next.rows[0]]}))>524288);
+  assert.deepEqual(new Set([...first.rows,...next.rows].map(r=>r.digest)),expected);
+  assert.equal((await archiveD1ObservationPage(f.env,start+120000)).status,'caught-up');
+  assert.equal(f.puts.filter(k=>k.endsWith('.gz')).length,2);
+});

@@ -1489,9 +1489,23 @@ export async function archiveD1ObservationPage(env, now) {
     .bind(...after,end,observationPageLimit).all();
   if (!rows.length) return {status:'caught-up',through:end,tip:head?.data.tip ?? null};
   const page = {version:1,provenance:'d1-first-seen',start,previous:head?.data.tip ?? null,after,rows};
+  const encoder = new TextEncoder();
+  let text = JSON.stringify(page);
+  if (encoder.encode(text).byteLength > observationPageBytes) {
+    // D1 limits rows, but R2 restoration limits UTF-8 bytes. Keep the largest
+    // complete prefix; the unchanged keyset query resumes at its last row.
+    let size = encoder.encode(JSON.stringify({...page,rows:[]})).byteLength;
+    let count = 0;
+    for (const row of rows) {
+      size += encoder.encode(JSON.stringify(row)).byteLength + (count ? 1 : 0);
+      if (size > observationPageBytes) break;
+      count++;
+    }
+    if (!count) throw Error('Single D1 observation exceeds archive limit');
+    page.rows = rows.slice(0,count);
+    text = JSON.stringify(page);
+  }
   const last = await validateObservationPage(page);
-  const text = JSON.stringify(page);
-  if (new TextEncoder().encode(text).length > observationPageBytes) throw Error('Oversized D1 archive page');
   const id = await candleHash(text);
   const key = d1ArchivePrefix+id+'.json.gz';
   if (!await bucket.head(key)) {
@@ -1504,5 +1518,5 @@ export async function archiveD1ObservationPage(env, now) {
   const updated = await bucket.put(d1ArchivePrefix+'head.json',JSON.stringify(next),
     {onlyIf:head ? {etagMatches:head.etag} : {etagDoesNotMatch:'*'}});
   if (!updated) return {status:'concurrent-update'};
-  return {status:'archived',tip:id,count:rows.length};
+  return {status:'archived',tip:id,count:page.rows.length};
 }
