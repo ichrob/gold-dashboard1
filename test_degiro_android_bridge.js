@@ -65,7 +65,7 @@ const kotlin=fs.readFileSync('./android_companion/app/src/main/java/ch/bob/degir
 assert.match(manifest,/android.intent.action.SEND_MULTIPLE/);
 assert.match(kotlin,/Intent.ACTION_SEND_MULTIPLE/);
 assert.match(kotlin,/SeriesEvidence\.analyze\(texts\)/);
-assert.match(kotlin,/QuoteLayout\.extract\(coordinates\)/);
+assert.match(kotlin,/QuoteLayout\.extract\(lineBoxes \+ wordBoxes, lineBoxes\)/);
 assert.match(kotlin,/uris\.size > 4/);
 assert.match(kotlin,/Bildserie hat keine eindeutige gemeinsame ISIN/);
 
