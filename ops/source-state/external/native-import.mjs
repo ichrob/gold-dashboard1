@@ -20,7 +20,7 @@ function requireMatch(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function validateTables(tables) {
+export function validateTables(tables) {
   requireMatch(tables && isDeepStrictEqual(Object.keys(tables).sort(), specs.map(s=>s[0]).sort()),
     'Expected all six journal tables');
   let count = 0;
@@ -135,16 +135,19 @@ export async function importSlice(client, bytes, expectedSha256) {
         const args = keys.map(k=>row[cols.indexOf(k)]);
         inserts.push({sql:insert,args:[...row,...args]});
         readbacks.push({sql:'SELECT '+cols.join(',')+lookup,args});
-        originals.push({name,row});
+        originals.push({name,row,key:args});
       }
     }
     if (inserts.length) {
       const changed = await tx.batch(inserts);
       inserted = changed.reduce((total,result)=>total+result.rowsAffected,0);
       const restored = await tx.batch(readbacks);
-      for (const [index,{name,row}] of originals.entries()) {
+      for (const [index,{name,row,key}] of originals.entries()) {
         const rows = restored[index].rows;
-        requireMatch(rows.length===1 && isDeepStrictEqual(Array.from(rows[0]),row), 'Target conflict in '+name);
+        if (rows.length!==1 || !isDeepStrictEqual(Array.from(rows[0]),row)) {
+          const keyDigest=createHash('sha256').update(JSON.stringify(key)).digest('hex');
+          throw new Error('Target conflict in '+name+' key-sha256='+keyDigest);
+        }
       }
     }
     // An extra legacy/compact row on a pre-existing original also alters reports.

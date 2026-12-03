@@ -188,7 +188,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           node --test ../operations.test.mjs *.test.mjs
-          python -m unittest -q test_restore test_journal_checkpoint
+          python -m unittest -q test_restore test_journal_checkpoint test_delta_source
 
   # A fail-closed status for Render's native checksPass auto-deploy mode.
   release-gate:
