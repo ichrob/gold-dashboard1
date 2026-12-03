@@ -22,6 +22,17 @@ def metrics(memory=35, disk=22, date="2026-11-14T21:04:00Z"):
 
 
 class AivenProviderMetricsTests(unittest.TestCase):
+    def test_history_capacity_requires_both_reserves(self):
+        from aiven_provider_host_metrics import history_capacity_available
+        for memory, disk, allowed in [
+            (75, 75, True), (0, 0, True), (75.1, 40, False), (40, 75.1, False),
+            (50, None, False), (False, 10, False), (float("nan"), 5, False),
+            (20, -1, False), (50, "25", False),
+        ]:
+            with self.subTest(memory=memory, disk=disk):
+                self.assertEqual(history_capacity_available(
+                    {"memoryUsedPct": memory, "diskUsedPct": disk}), allowed)
+
     def test_disabled_and_missing_permissions_never_call_provider(self):
         called = []
         def fake(*args):
