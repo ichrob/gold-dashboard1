@@ -136,7 +136,7 @@ class RamCauseCounterTests(unittest.TestCase):
 
 
 
-def work_mem_trials(conn, physical):
+def work_mem_trials(conn, physical, comparison=None, rows=8192):
     """Bounded session-local comparison, only called behind isolated CI guards.
 
     Compare baseline and one lower setting in ABBA order. EXPLAIN sort space
@@ -144,13 +144,15 @@ def work_mem_trials(conn, physical):
     """
     setting, unit = conn.execute(
         "SELECT setting,unit FROM pg_settings WHERE name='work_mem'").fetchone()
-    baseline = int(setting)
-    if unit != "kB" or not 128 <= baseline <= 16384:
+    original = int(setting)
+    if unit != "kB" or not 128 <= original <= 16384:
         return {"status": "unavailable", "reason": "unsupported-baseline"}
-    candidate = max(64, baseline // 2)
+    baseline, candidate = comparison or (original, max(64, original // 2))
+    if not (64 <= candidate < baseline <= 16384 and rows in (4096, 8192)):
+        raise ValueError("unapproved isolated workload or setting")
     query = ("SELECT md5(string_agg(v, ',')) FROM "
              "(SELECT repeat(md5(i::text),8) AS v "
-             "FROM generate_series(1,8192) i ORDER BY v) sorted")
+             f"FROM generate_series(1,{rows}) i ORDER BY v) sorted")
     observations, digests = [], []
     for kb in (baseline, candidate, candidate, baseline):
         with conn.transaction():
@@ -185,13 +187,14 @@ def work_mem_trials(conn, physical):
         raise AssertionError("different deterministic query result")
     restored = int(conn.execute(
         "SELECT setting FROM pg_settings WHERE name='work_mem'").fetchone()[0])
-    if restored != baseline:
+    if restored != original:
         raise AssertionError("session setting not restored")
     complete = all(o["sorts"] and all(s["spaceType"] in ("Memory", "Disk") and
                    isinstance(s["spaceKiB"], (int, float)) for s in o["sorts"])
                    for o in observations)
     return dict(status="observed" if complete else "partial",
                 baselineKiB=baseline, candidateKiB=candidate,
+                originalSettingKiB=original, workloadRows=rows,
                 resultParity=True, settingRestored=True, observations=observations,
                 scope="isolated-ci-session-setting-not-production",
                 physicalPeakObserved=False, recommendation=None)
@@ -380,6 +383,8 @@ class IsolatedRamMechanismTests(unittest.TestCase):
                 self.assertTrue(all(x[3].get("status") == "observed"
                                     for x in phases if x[0] != "backend_sleep"))
                 setting_trials = work_mem_trials(conn, physical)
+                render_reference_trials = [work_mem_trials(conn, physical, (1654, 827), rows)
+                                           for rows in (4096, 8192)]
             finally:
                 if thread is not None and thread.is_alive():
                     thread.join(8)
@@ -405,4 +410,6 @@ class IsolatedRamMechanismTests(unittest.TestCase):
             "cgroupCoverage":sum(bool(x[1]) for x in phases),
             "phases":results}, separators=(",",":"), allow_nan=False), flush=True)
         print("BOB_RAM_WORK_MEM_COMPARISON " + json.dumps(setting_trials,
+              separators=(",",":"), allow_nan=False), flush=True)
+        print("BOB_RAM_RENDER_REFERENCE_WORK_MEM " + json.dumps(render_reference_trials,
               separators=(",",":"), allow_nan=False), flush=True)
