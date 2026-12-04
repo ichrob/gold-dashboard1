@@ -21,9 +21,9 @@ const target = 'libsql://bob-operations-staging-ichrob.aws-eu-central-1.turso.io
 // clocks even when a D1 JSON serializer uses a shorter decimal format.
 export const sourceSql = await readFile(new URL('./journal-delta.sql',import.meta.url),'utf8');
 
-export function prepare(rows, lo=first, hi=last) {
+export function prepare(rows, lo=first, hi=last, sparse=false) {
   const tables=blank(), dependents=new Map(), dictionaries=new Map();
-  let expected=lo;
+  let expected=lo,previousOrdinal=lo-1;
   for (const {t,n,a,b,c,d,e} of rows) {
     const clock = value => {
       if (typeof value !== 'string' || !value.trim() || !Number.isFinite(Number(value)))
@@ -31,7 +31,9 @@ export function prepare(rows, lo=first, hi=last) {
       return Number(value);
     };
     if (t===0) {
-      if (n!==expected++ || dependents.has(a)) throw new Error('Incomplete source interval');
+      if (!Number.isSafeInteger(n) || n<=previousOrdinal || n>hi || (!sparse && n!==expected) || dependents.has(a))
+        throw new Error('Incomplete source interval');
+      previousOrdinal=n;expected++;
       tables[ops].push([a,b,clock(c),clock(d),e]);
       dependents.set(a,[]);
     } else if (t===1 || t===3) {
@@ -48,7 +50,7 @@ export function prepare(rows, lo=first, hi=last) {
     else if (t===5) tables[status].push([a,b,clock(c),d]);
     else throw new Error('Unknown source table');
   }
-  if (expected!==hi+1 || tables[repairs].length>256 || tables[status].length>256)
+  if ((!sparse && expected!==hi+1) || tables[repairs].length>256 || tables[status].length>256)
     throw new Error('Incomplete or oversized source interval');
   for (const key of dictionaries.keys()) {
     if (!tables[samples].some(row=>row[0]===key)) throw new Error('Unreferenced source dictionary');
@@ -123,6 +125,16 @@ async function main() {
   const raw=await readFile(path);
   if (raw.length>8*1024*1024 || digest(raw)!==anchor) throw new Error('Source differs from independent receipt');
   const rows=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+  if (rows?.format==='bob-journal-members-v1') {
+    if(mode!=='journal-import') throw new Error('Target receipts required for membership validation');
+    const {applyMemberships}=await import('./journal-source-projection.mjs');
+    const client=createClient({url:target,authToken});
+    try {
+      const result=await applyMemberships(client,rows.windows);
+      console.log(JSON.stringify({bundle:anchor,b2Version:process.env.SOURCE_VERSION,verified:result}));
+    } finally {client.close();}
+    return;
+  }
   if (rows?.format==='bob-journal-chain-v2') {
     const {prepareWindow,applyWindow}=await import('./journal-continuation.mjs');
     if (!Array.isArray(rows.slices)||rows.slices.length<1||rows.slices.length>8)
