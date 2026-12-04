@@ -28,3 +28,23 @@ test('external request targets only a stopped worker and preserves two later sou
   scanner.repairSupervision.executor='local';
   assert.deepEqual(await requestRepairs(scanner,'test-only',()=>assert.fail()),{});
 });
+
+test('regressing original source clock cannot turn a repeated sample into a verified repair', () => {
+  const code='spot-change-worker-stopped';
+  const t=1796391326000;
+  const scanner={auxiliaryWorkers:{[code]:{running:true,state:'observed',successfulAt:t+10000}}};
+  let rows=confirmRepairs({},scanner,{[code]:'attempted'},t,t);
+  rows=confirmRepairs(rows,scanner,{},t+31000);
+  assert.equal(rows[code].sourceAt,t+10000);
+  scanner.auxiliaryWorkers[code].successfulAt=t+5000;
+  rows=confirmRepairs(rows,scanner,{},t+62000);
+  assert.equal(rows[code].state,'awaiting-progress');
+  assert.equal(rows[code].sourceAt,t+10000);
+  scanner.auxiliaryWorkers[code].successfulAt=t+10000;
+  rows=confirmRepairs(rows,scanner,{},t+93000);
+  assert.equal(rows[code].state,'awaiting-progress');
+  scanner.auxiliaryWorkers[code].successfulAt=t+94000;
+  rows=confirmRepairs(rows,scanner,{},t+124000);
+  assert.equal(rows[code].state,'verified');
+  assert.equal(rows[code].sourceAt,t+94000);
+});
