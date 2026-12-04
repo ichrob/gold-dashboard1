@@ -13,6 +13,7 @@ import degiro_sync
 import degiro_sandbox
 import degiro_sandbox_panel
 import snaptrade_bridge
+import repair_supervision
 import snaptrade_panel
 import vollautomatisch_panel
 import vollautomatisch_engine
@@ -371,7 +372,7 @@ def service_health(*, record_repair=None):
         reasons.append('market-feed-not-current')
     if FIB_MONITOR_HEALTH['configured'] and background['status'] != 'ok':
         reasons.append('background-not-current')
-    import repair_supervision, product_source_recovery
+    import product_source_recovery
     supervision = repair_supervision.health(_HEALING_WATCH_THREAD is not None and _HEALING_WATCH_THREAD.is_alive())
     if supervision['state'] in ('stopped', 'stalled'):
         reasons.append('repair-watch-stalled')
@@ -431,7 +432,6 @@ def _healing_watch_cycle():
     self-healing event persistence.  Passive /health reads remain available for
     unavoidable live detection and acceptance.
     """
-    import repair_supervision
     if repair_supervision.render_analysis_enabled():
         maintain_known_workers()
         import market_recovery
@@ -455,6 +455,8 @@ def _healing_watch_loop():
 
 def start_healing_watch():
     global _HEALING_WATCH_THREAD
+    if not repair_supervision.render_analysis_enabled():
+        return
     with _HEALING_WATCH_LOCK:
         if _HEALING_WATCH_THREAD is None or not _HEALING_WATCH_THREAD.is_alive():
             _HEALING_WATCH_THREAD = threading.Thread(
@@ -2061,8 +2063,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             # Idempotent worker checks; the independent 30-second local watcher
             # provides the same checks while the browser is closed.
-            start_healing_watch()
-            maintain_known_workers()
+            if repair_supervision.render_analysis_enabled():
+                start_healing_watch()
+                maintain_known_workers()
             body = json.dumps(service_health(),separators=(",",":")).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -3197,6 +3200,10 @@ if __name__ == "__main__":
     degiro_catalog.start()
     strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state)
     gold_research.start()
+    if not repair_supervision.render_analysis_enabled():
+        import auxiliary_workers
+        auxiliary_workers.start_initial(auto_collection.enabled())
+        snaptrade_bridge.start()
     start_healing_watch()
     start_agentmail_recovery()
     if os.environ.get("BOB_OPENSEARCH_PILOT_ENABLED") == "1":
