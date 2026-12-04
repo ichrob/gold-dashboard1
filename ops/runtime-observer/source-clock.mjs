@@ -1,7 +1,7 @@
 // One provider invocation owns ten non-overlapping half-minute slots.
 export async function sourceWindow(start, token, get = fetch, now = Date.now,
     sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), firstSample = () => {}) {
-  const first = Math.floor(start / 30000) * 30000;
+  const first = Math.ceil((start - 2000) / 30000) * 30000;
   let missed = 0;
   for (let i = 0; i < 10; i++) {
     const slot = first + i * 30000;
