@@ -539,9 +539,15 @@ def main():
         getattr(first, "worker_recovery", frozenset()),
         getattr(second, "worker_recovery", frozenset()),
     ]
-    healthy_twice = non_worker_recovery | set.intersection(
+    # A positive enabled/running projection is not sufficient when any poll
+    # still carries the same worker's pending fault code.  Fail closed across
+    # every observation made by this run, including the optional third product
+    # confirmation poll, so contradictory telemetry cannot close an incident.
+    observed_worker_faults = set().union(*confirmed_polls) & WORKER_CODES
+    healthy_workers = set.intersection(
         *(set(evidence) for evidence in worker_evidence)
-    )
+    ) - observed_worker_faults
+    healthy_twice = non_worker_recovery | healthy_workers
     at = utc_now()
     print("BOB_WATCHDOG at=" + at + " codes=" + ",".join(detected or ["healthy"]), flush=True)
     token = os.environ.get("GITHUB_TOKEN", "")
