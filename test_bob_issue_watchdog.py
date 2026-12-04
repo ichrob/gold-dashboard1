@@ -19,6 +19,64 @@ class WatchdogWorkflowStatusTests(unittest.TestCase):
         clear=True,
     )
     @patch.object(watchdog, "sync_issue", return_value="already-open")
+    @patch.object(watchdog, "utc_now", return_value="2026-12-04T16:00:00+00:00")
+    @patch.object(watchdog.time, "sleep")
+    @patch.object(
+        watchdog,
+        "probe",
+        side_effect=[
+            watchdog.ProbeResult([], worker_recovery=[]),
+            watchdog.ProbeResult([], worker_recovery=[]),
+        ],
+    )
+    def test_missing_worker_projection_is_not_recovery(
+        self, probe, sleep, utc_now, sync_issue
+    ):
+        mirror = SimpleNamespace(publish=Mock(return_value=0))
+        with patch.dict(sys.modules, {"bob_problem_mirror": mirror}):
+            self.assertEqual(watchdog.main(), 0)
+
+        recovery = sync_issue.call_args.kwargs["recovery_codes"]
+        self.assertTrue(watchdog.WORKER_CODES.isdisjoint(recovery))
+
+    @patch.dict(
+        os.environ,
+        {
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "ichrob/gold-dashboard1",
+        },
+        clear=True,
+    )
+    @patch.object(watchdog, "sync_issue", return_value="healthy")
+    @patch.object(watchdog, "utc_now", return_value="2026-12-04T16:00:00+00:00")
+    @patch.object(watchdog.time, "sleep")
+    @patch.object(
+        watchdog,
+        "probe",
+        side_effect=[
+            watchdog.ProbeResult([], worker_recovery=["market-worker-stopped"]),
+            watchdog.ProbeResult([], worker_recovery=["market-worker-stopped"]),
+        ],
+    )
+    def test_two_explicit_worker_observations_allow_recovery(
+        self, probe, sleep, utc_now, sync_issue
+    ):
+        mirror = SimpleNamespace(publish=Mock(return_value=0))
+        with patch.dict(sys.modules, {"bob_problem_mirror": mirror}):
+            self.assertEqual(watchdog.main(), 0)
+
+        recovery = sync_issue.call_args.kwargs["recovery_codes"]
+        self.assertIn("market-worker-stopped", recovery)
+
+    @patch.dict(
+        os.environ,
+        {
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "ichrob/gold-dashboard1",
+        },
+        clear=True,
+    )
+    @patch.object(watchdog, "sync_issue", return_value="already-open")
     @patch.object(watchdog, "utc_now", return_value="2026-10-21T09:15:58+00:00")
     @patch.object(watchdog.time, "sleep")
     @patch.object(
