@@ -14,7 +14,8 @@ def fixture():
              "head_sha": H, "head_repository": {"full_name": REPO},
              "repository": {"full_name": REPO}, "status": "completed",
              "conclusion": "success", "pull_requests": [{"number": 123,
-                 "head": {"sha": H}, "base": {"sha": B}}]}
+                 "head": {"sha": H}, "base": {"sha": B}}], "run_attempt": 1,
+             "run_started_at": "2026-12-04T11:00:00Z", "updated_at": "2026-12-04T11:01:00Z"}
             for n, (i, path) in enumerate(WORKFLOWS.items(), 1)]
     return p, c, runs
 
@@ -47,7 +48,7 @@ class Gate(unittest.TestCase):
     def test_newer_failure_blocks_old_success(self):
         p, c, r = fixture()
         newer = copy.deepcopy(r[0])
-        newer.update(id=99, conclusion="failure")
+        newer.update(id=99, conclusion="failure", run_started_at="2026-12-04T12:00:00Z", updated_at="2026-12-04T12:01:00Z")
         with self.assertRaises(ValueError):
             self.check(p, c, r + [newer])
 
@@ -68,4 +69,34 @@ class Gate(unittest.TestCase):
             with self.subTest(k=k), self.assertRaises(ValueError):
                 p, c, r = fixture()
                 p[k] = v
+                self.check(p, c, r)
+
+    def test_older_id_rerun_fails_after_newer_id_success(self):
+        p, c, r = fixture()
+        newer = copy.deepcopy(r[0])
+        newer.update(id=99)
+        r[0].update(run_attempt=2, conclusion="failure", run_started_at="2026-12-04T12:00:00Z", updated_at="2026-12-04T12:01:00Z")
+        with self.assertRaises(ValueError):
+            self.check(p, c, r + [newer])
+
+    def test_active_attempt_blocks_success(self):
+        p, c, r = fixture()
+        newer = copy.deepcopy(r[0])
+        newer.update(id=99)
+        r[0].update(run_attempt=2, status="in_progress", conclusion=None)
+        with self.assertRaises(ValueError):
+            self.check(p, c, r + [newer])
+
+    def test_tied_attempt_times_fail_closed(self):
+        p, c, r = fixture()
+        other = copy.deepcopy(r[0])
+        other.update(id=99, conclusion="failure")
+        with self.assertRaises(ValueError):
+            self.check(p, c, r + [other])
+
+    def test_invalid_attempt_metadata(self):
+        for k, v in (("run_attempt", True), ("run_started_at", None), ("updated_at", "2026-12-04T10:00:00Z")):
+            with self.subTest(k=k), self.assertRaises(ValueError):
+                p, c, r = fixture()
+                r[0][k] = v
                 self.check(p, c, r)
