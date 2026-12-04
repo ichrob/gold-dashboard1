@@ -245,8 +245,10 @@ def archive_status(conn):
         with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
             latest = conn.execute('''SELECT status,updated_at,receipt FROM bob_archive_attempts
                 ORDER BY updated_at DESC LIMIT 1''').fetchone()
-            verified = conn.execute('''SELECT status,updated_at,receipt FROM bob_archive_attempts
-                WHERE status='verified' ORDER BY updated_at DESC LIMIT 1''').fetchone()
+            verified = latest
+            if latest and latest[0] != 'verified':
+                verified = conn.execute('''SELECT status,updated_at,receipt FROM bob_archive_attempts
+                    WHERE status='verified' ORDER BY updated_at DESC LIMIT 1''').fetchone()
     except Exception:
         return process
     if not latest:
