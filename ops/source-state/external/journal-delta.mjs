@@ -125,6 +125,21 @@ async function main() {
   const raw=await readFile(path);
   if (raw.length>8*1024*1024 || digest(raw)!==anchor) throw new Error('Source differs from independent receipt');
   const rows=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+  if (rows?.format==='bob-journal-kv-only-v1') {
+    const {verifyArchivePacks,acceptArchive}=await import('./journal-kv-originals.mjs');
+    const archive=verifyArchivePacks(rows);
+    const version=process.env.SOURCE_VERSION;
+    if(mode==='journal-source') {
+      console.log(JSON.stringify({sourceSha256:anchor,sourceVersion:version,sourceBytes:raw.length,
+        packs:archive.packs.length,originals:archive.events.length,archiveOnly:archive.only.size}));
+      return;
+    }
+    const client=createClient({url:target,authToken});
+    try {
+      console.log(JSON.stringify(await acceptArchive(client,archive,{sha:anchor,version,bytes:raw.length})));
+    } finally {client.close();}
+    return;
+  }
   if (rows?.format==='bob-journal-members-v1') {
     if(mode!=='journal-import') throw new Error('Target receipts required for membership validation');
     const {applyMemberships}=await import('./journal-source-projection.mjs');

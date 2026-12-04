@@ -100,7 +100,7 @@ function matchesReadback(col, actual, expected) {
     isDeepStrictEqual(actual,expected);
 }
 
-export async function importSlice(client, bytes, expectedSha256) {
+export async function importSlice(client, bytes, expectedSha256, {beforeInsert,afterReadback}={}) {
   requireMatch(bytes.byteLength <= maxSliceBytes && /^[a-f0-9]{64}$/.test(expectedSha256) &&
     createHash('sha256').update(bytes).digest('hex') === expectedSha256, 'Source manifest digest mismatch');
   const tables = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
@@ -137,6 +137,7 @@ export async function importSlice(client, bytes, expectedSha256) {
     }
     // One network batch for inserts and one for keyed readbacks. A write
     // transaction can otherwise expire before a modest slice reaches Turso.
+    if (beforeInsert) await beforeInsert(tx);
     const inserts = [], readbacks = [], originals = [];
     for (const [name,cols,keys] of specs) {
       const target = name.replace('bob_', 'bob_next_');
@@ -183,6 +184,7 @@ export async function importSlice(client, bytes, expectedSha256) {
         ' IN (SELECT value FROM json_each(?))',args:[JSON.stringify(referenced)]});
       requireMatch(rows[0].n === tables[name].length, 'Unexpected dependent rows in '+name);
     }
+    if (afterReadback) await afterReadback(tx,inserted);
     await tx.commit();
     return {inserted};
   } catch (error) {
