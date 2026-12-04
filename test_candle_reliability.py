@@ -638,6 +638,27 @@ class DatabaseTests(unittest.TestCase):
                              c.validated('biquote/1m',rows))
             conn.execute('DROP SCHEMA '+schema+' CASCADE')
 
+    def test_integral_float_clock_reuses_existing_revision(self):
+        import psycopg
+        schema = 'candle_float_clock_' + str(time.time_ns())
+        key = 'biquote/1m'
+        row = candle_series(1, step=60000)[0]
+        row['source'] = c.SOURCES['biquote']
+        row['openTime'] = int(row['openTime'])
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn, patch.object(c, '_EVIDENCE_SCAN', {}):
+            conn.execute('CREATE SCHEMA ' + schema)
+            conn.execute('SET search_path TO ' + schema)
+            c.init(conn)
+            c.handle(conn, 'write', {'key': key, 'rows': [row]})
+            scaled = dict(row, openTime=float(row['openTime']))
+            c.handle(conn, 'write', {'key': key, 'rows': [scaled]})
+            for invalid in (row['openTime'] + 0.5, str(row['openTime'])):
+                with self.assertRaises(ValueError):
+                    c.handle(conn, 'write', {'key': key, 'rows': [dict(row, openTime=invalid)]})
+            stored = conn.execute('SELECT open_time FROM bob_candle_evidence WHERE source_key=%s', (key,)).fetchall()
+            self.assertEqual(stored, [(row['openTime'],)])
+            conn.execute('DROP SCHEMA ' + schema + ' CASCADE')
+
     def test_bounded_evidence_match_with_many_revisions_and_numeric_scale(self):
         import psycopg
         schema = 'candle_many_revisions_' + str(time.time_ns())
