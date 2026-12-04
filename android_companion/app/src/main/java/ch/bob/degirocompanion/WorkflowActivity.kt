@@ -50,6 +50,8 @@ class WorkflowActivity : Activity() {
     private var attachmentUri: Uri? = null
     private var attachmentBitmap: android.graphics.Bitmap? = null
     private var attachmentLabels = emptyList<String>()
+    private val notes by lazy { WorkflowNotes(java.io.File(filesDir, "auftragsnotizen")) }
+    private var savingNote = false
     private var attachmentBusy = false
     private var pendingScreenshotSend: Pair<Int, String>? = null
     private data class ScreenshotTicket(val reportId: String)
@@ -132,6 +134,10 @@ class WorkflowActivity : Activity() {
         })
         weighted(actions, button(actions, "Sprechen") { speakGoal() })
         weighted(actions, button(actions, "Senden") { sendMessage() })
+
+        val notesRow = LinearLayout(this); composer.addView(notesRow)
+        weighted(notesRow, button(notesRow, "Auftrag speichern") { saveNote() })
+        weighted(notesRow, button(notesRow, "Gespeicherte Aufträge") { showNotes() })
 
         settingsPanel = column().apply { setPadding(dp(12), 0, dp(12), 0) }
         label(settingsPanel, "Regel Nummer eins: Du bestimmst. Ein neuer Start ersetzt den bisherigen Auftrag; Stopp beendet ihn.")
@@ -433,6 +439,61 @@ class WorkflowActivity : Activity() {
         }
         dialog.show()
     }
+    private fun saveNote() {
+        if (savingNote) return
+        val text = goal.text.toString().trim()
+        val uri = attachmentUri
+        if (text.isEmpty()) { status.text = "Bitte zuerst einen Auftrag sprechen oder eingeben"; return }
+        if (uri != null && attachmentBitmap == null) { status.text = "Screenshot bitte erneut auswählen"; return }
+        pendingScreenshotSend = null
+        val generation = attachmentGeneration
+        savingNote = true
+        status.text = "Auftrag wird gespeichert …"
+        Thread {
+            val result = runCatching {
+                notes.save(text, uri?.let { selected -> WorkflowNotes.OpenImage { contentResolver.openInputStream(selected) ?: error("Screenshot nicht lesbar") } })
+            }
+            runOnUiThread {
+                savingNote = false
+                if (!isDestroyed) result.onSuccess {
+                    if (generation == attachmentGeneration && text == goal.text.toString().trim()) {
+                        clearAttachment()
+                        goal.setText("")
+                    }
+                    status.text = if (uri == null) "Auftrag gespeichert" else "Auftrag mit Screenshot gespeichert"
+                }.onFailure { status.text = "Speichern fehlgeschlagen · ${it.localizedMessage.orEmpty()}" }
+            }
+        }.start()
+    }
+
+    private fun showNotes() {
+        val entries = notes.list()
+        if (entries.isEmpty()) { status.text = "Noch keine gespeicherten Aufträge"; return }
+        val titles = entries.map { entry ->
+            java.io.File(entry, "auftrag.txt").bufferedReader().use { it.readLine().orEmpty().take(80) }
+        }
+        AlertDialog.Builder(this).setTitle("Gespeicherte Aufträge").setItems(titles.toTypedArray()) { _, index ->
+            val entry = entries[index]
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            body.addView(TextView(this).apply { text = java.io.File(entry, "auftrag.txt").readText(); setTextIsSelectable(true) })
+            val image = java.io.File(entry, "screenshot")
+            if (image.exists()) {
+                val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(image.path, options)
+                options.inJustDecodeBounds = false
+                options.inSampleSize = 1
+                while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1600) options.inSampleSize *= 2
+                body.addView(ImageView(this).apply {
+                    adjustViewBounds = true
+                    contentDescription = "Screenshot zum gespeicherten Auftrag"
+                    setImageBitmap(android.graphics.BitmapFactory.decodeFile(image.path, options))
+                })
+            }
+            AlertDialog.Builder(this).setTitle("Gespeicherter Auftrag")
+                .setView(ScrollView(this).apply { addView(body) }).setPositiveButton("Schließen", null).show()
+        }.setNegativeButton("Zurück", null).show()
+    }
+
     private fun pickAttachment() {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 106)
     }
@@ -442,7 +503,7 @@ class WorkflowActivity : Activity() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE"); putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
         }, request) }.onFailure { status.text = "Sprachdienst fehlt; Textfeld oder Tastaturmikrofon verwenden" }
     }
-    private fun speakGoal() = speak(105, "Auftrag sagen; danach Senden drücken")
+    private fun speakGoal() = speak(105, "Was soll Bob tun?")
     private fun showPanel(title: String, panel: LinearLayout) {
         panelDialog?.dismiss()
         (panel.parent as? android.view.ViewGroup)?.removeView(panel)
@@ -1946,7 +2007,7 @@ class WorkflowActivity : Activity() {
         when (request) {
             105 -> data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
                 if (PhoneTaskPlanParser.isStop(it)) { ownerOverride(); refresh() }
-                else if (it.length <= 300) { goal.setText(it); status.text = "Auftrag übernommen · mit START ausführen" }
+                else { goal.setText(it); status.text = "Diktat übernommen · Screenshot optional" }
             }
             101 -> data?.data?.let { readImage(it) }
             106 -> data?.data?.let { readImage(it, true) }
@@ -2242,7 +2303,8 @@ class WorkflowActivity : Activity() {
         if (WorkflowNamedActions.portfolioRequest(text) || LocalWorkflow.normalize(text).trimEnd('?', '.') in setOf("was hat sich seit meiner letzten prüfung geändert", "was hat sich in meinem depot geändert")) { openPortfolio(); return }
         if (handleIntegrationRequest(text) || planLocalRoutine(text) || handleLibraryRequest(text)) return
         val productCheck = WorkflowAppRoute.capability(text)
-        if (productCheck?.title == "Zehn Goldprodukte prüfen") {
+        if (productCheck != null && (productCheck.title == "Zehn Goldprodukte prüfen" ||
+                (productCheck.title == "Bob starten" && selectedApp.isBlank()))) {
             startActivity(Intent(this, ProductReadActivity::class.java).putExtra(ProductReadActivity.EXTRA_CAPABILITY, productCheck.title))
             return
         }

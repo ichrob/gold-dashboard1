@@ -130,3 +130,30 @@ class SamsungDispatchTests(unittest.TestCase):
             self.assertIn("BOB_RESEARCH_INVOCATION_SOURCE=registered-entry-2251", entry)
             self.assertFalse(scheduler_log.exists())
             self.assertIn("without registering a job", result.stdout)
+
+    def test_registration_preserves_job_and_network_without_charging_requirement(self):
+        repository = Path(__file__).resolve().parent
+        script = repository / "ops/research-dispatch/register-termux.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            pairing = home / ".config/bob-research/dispatch-pairing.pem"
+            pairing.parent.mkdir(parents=True)
+            pairing.write_text("test-only")
+            binaries = home / "bin"
+            binaries.mkdir()
+            scheduler = binaries / "termux-job-scheduler"
+            scheduler.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$SCHEDULER_LOG"\n')
+            scheduler.chmod(0o700)
+            scheduler_log = home / "scheduler-args"
+            env = os.environ.copy()
+            env.update({"HOME": str(home), "SCHEDULER_LOG": str(scheduler_log),
+                        "PATH": str(binaries) + os.pathsep + env["PATH"]})
+            subprocess.run(["bash", str(script)], cwd=repository, env=env,
+                           check=True, capture_output=True, text=True)
+            args = scheduler_log.read_text().splitlines()
+            self.assertEqual(args, [
+                "--job-id", "2251", "--script",
+                str(home / ".local/lib/bob-research/daily"),
+                "--period-ms", "900000", "--network", "unmetered",
+                "--charging", "false", "--persisted", "true",
+            ])

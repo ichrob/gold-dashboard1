@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {xausTarget} from './worker.mjs';
+import {xausTarget, xausCollectionFrame} from './worker.mjs';
 const h=3600000, t=24*h, now=t+5*h;
 const p=(ts,open=2)=>({t:ts/1000,o:open,h:5,l:1,c:3});
 const packet=(points,interval='1h')=>({symbol:'xau',label:'Gold (XAU/USD)',currency:'USD',interval,points});
@@ -15,4 +15,25 @@ test('XAUS preserves dated OHLC and accepts only complete four-hour source group
   const revised=xausTarget(result.rows,packet([p(t,4),...data.points.slice(1)]),now,'4h');
   assert.deepEqual(revised.changed,[t]);
   assert.equal(JSON.parse(revised.rows[0]).open,4);
+});
+
+test('XAUS revisits closed candles on its existing single transfer slot', () => {
+  const minutes = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+  const selected = new Set();
+  for (let i = 0; i < 10; i++) {
+    const at = (10000 + i) * 60000;
+    const heads = Object.entries(minutes).map(([frame, size]) => {
+      const step = size * 60000;
+      return {source_key:'xaus/' + frame, latest:Math.floor(at/step)*step-step};
+    });
+    if (i % 2 === 0) {
+      heads[0].latest -= 60000;
+      assert.equal(xausCollectionFrame(at, heads), '1m');
+    } else {
+      selected.add(xausCollectionFrame(at, heads));
+      heads[4].latest -= 3600000;
+      assert.equal(xausCollectionFrame(at, heads), '1h');
+    }
+  }
+  assert.deepEqual([...selected].sort(), ['15m','1h','30m','4h','5m']);
 });

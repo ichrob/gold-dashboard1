@@ -6,6 +6,16 @@ from unittest.mock import patch
 import evidence_repair as repair
 
 class RepairTests(unittest.TestCase):
+    def test_owner_pause_skips_historical_stage_before_database(self):
+        import push_server
+        from unittest.mock import Mock
+
+        database = Mock(side_effect=AssertionError("unexpected database access"))
+        with patch.dict(os.environ, BOB_SIMULATION_PAUSED="1"), \
+             patch.object(push_server.time, "time", return_value=1000):
+            self.assertEqual(push_server.run_test_repair_once(database), 1120)
+        database.assert_not_called()
+
     def test_scheduled_repairs_wait_for_either_market_to_open_before_sql(self):
         from unittest.mock import Mock
         import push_server

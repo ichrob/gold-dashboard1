@@ -207,3 +207,77 @@ class MailRecoveryTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class SaleRecoveryClosureTests(unittest.TestCase):
+    """Offline integration of recovery, parsing and the real closure decision."""
+
+    def test_recovered_full_sale_closes_only_matching_trade(self):
+        import datetime as dt
+        import json
+        from unittest.mock import Mock
+        import real_trade_journal as journal
+
+        # Synthetic execution layout; no live mail, account or order.
+        sale_text = (TEXT.replace("Auftrag\nKauf", "Auftrag\nVerkauf")
+                     .replace("EUR -5.95", "EUR 5.95")
+                     .replace("CHF -5.55", "CHF 5.55")
+                     .replace("CHF -6.04", "CHF 5.07"))
+        mid = "<synthetic-sale@example.test>"
+        subject = "DEGIRO - Transaktionsbestätigung: Verkauf"
+        def fake_get(url, key, cap):
+            self.assertTrue(url.startswith(recovery.BASE))
+            if "?" in url:
+                return {"messages": [{"message_id": mid, "inbox_id": recovery.INBOX,
+                                      "labels": ["received"], "subject": subject}]}
+            return {"message_id": mid, "inbox_id": recovery.INBOX,
+                    "from": "DEGIRO <notifications@degiro.com>",
+                    "subject": subject,
+                    "html": "<div>"+sale_text.replace("\n", "<br>")+"</div>"}
+
+        items = recovery.recover("fixture-token-only", "owner@example.test", fake_get,
+                                 now=dt.datetime(2026, 10, 3, tzinfo=dt.timezone.utc))
+        self.assertEqual(len(items), 1)
+        record = items[0]["record"]
+        self.assertEqual((record["side"], record["isin"], record["quantity"]),
+                         ("SELL", "DE000FG5GUX2", 1))
+        self.assertEqual(record["totalChf"], 5.07)
+        target = {"tradeId": "fixture-target", "active": True,
+                  "product": {"isin": record["isin"], "quantity": 1, "currency": "EUR"},
+                  "purchase": {"at": "2026-10-01T10:00:00+02:00"}}
+        other = {**target, "tradeId": "fixture-other",
+                 "product": {**target["product"], "isin": "DE000PJ9NCK0"}}
+
+        def connection(receipt, quantity=1, prior=None):
+            c = Mock()
+            t = {**target, "product": {**target["product"], "quantity": quantity}}
+            c.execute.return_value.fetchall.side_effect = [
+                [("fixture-target", t), ("fixture-other", other)],
+                [(mid, {"result": receipt})]]
+            c.execute.return_value.fetchone.return_value = prior
+            return c
+
+        conn = connection(record)
+        with patch.object(journal, "sync_devices") as sync, patch.object(journal, "event") as event:
+            self.assertEqual(journal.reconcile_sales(conn), 1)
+            sync.assert_called_once_with(conn)
+            self.assertEqual(event.call_args_list[0].args[1:3],
+                             ("fixture-target", "sale-email-monitoring-closed"))
+        updates = [call for call in conn.execute.call_args_list
+                   if "UPDATE bob_real_trades" in call.args[0]]
+        self.assertEqual(len(updates), 1)
+        saved, trade_id = updates[0].args[1]
+        self.assertEqual(trade_id, "fixture-target")
+        self.assertFalse(json.loads(saved)["active"])
+        self.assertEqual(json.loads(saved)["closureSource"], "sale-email")
+
+        # Duplicate receipt, partial execution, or unconfirmed execution may not close.
+        for c in (connection(record, prior=("already-closed",)),
+                  connection(record, quantity=2),
+                  connection({**record, "status": "incomplete"})):
+            with patch.object(journal, "sync_devices") as sync, patch.object(journal, "event") as event:
+                self.assertEqual(journal.reconcile_sales(c), 0)
+                sync.assert_not_called()
+                event.assert_not_called()
+            self.assertFalse(any("UPDATE bob_real_trades" in call.args[0]
+                                 for call in c.execute.call_args_list))

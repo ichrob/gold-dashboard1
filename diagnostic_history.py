@@ -375,6 +375,9 @@ def _sender(operational=False):
             with _LOCK:
                 if queue and queue[0]['id']==event['id']:queue.popleft()
                 _STATS['stored']+=1;_STATS['lastStoredAt']=time.time()
+                if event.get('stage') == 'health':
+                    _STATS['lastHealthAcknowledgedAt'] = _STATS['lastStoredAt']
+                    _STATS['lastHealthObservedAt'] = event['at']
         except Exception:
             with _LOCK:_STATS['failures']+=1
             time.sleep(10)
@@ -491,7 +494,7 @@ def _report(conn):
                      ('push-delivery'),('paper-input'),('health'),('transport')) stages(stage)
         CROSS JOIN LATERAL (SELECT * FROM bob_diagnostic_history WHERE stage=stages.stage
             AND recorded_at >= now()-interval '7 days'
-            ORDER BY recorded_at DESC LIMIT 20) h ORDER BY h.recorded_at DESC""").fetchall()
+            ORDER BY recorded_at DESC,id DESC LIMIT 20) h ORDER BY h.recorded_at DESC,h.id DESC""").fetchall()
     events=[dict(id=r[0],traceId=r[1],decisionId=r[2],stage=r[3],observedAt=r[4],build=r[5],_received=r[7],payload=diag.project(__import__('cold_analysis').resolve(conn,r[6],(r[0],r[3],r[4],r[5])),SCHEMAS[r[3]])) for r in rows]
     import operational_journal
     if operational_journal.enabled():
@@ -503,12 +506,12 @@ def _report(conn):
             max(h.observed_at),min(h.observed_at),
             (SELECT count(*) FROM bob_self_heal_events again WHERE again.code=e.code
                 AND again.kind='detected' AND again.event_at>e.event_at)
-            FROM (SELECT code,kind,event_at FROM bob_self_heal_events
+            FROM (SELECT event_id,code,kind,event_at FROM bob_self_heal_events
                   WHERE kind IN ('repair-verified','recovered') AND event_at>now()-interval '7 days'
-                  ORDER BY event_at DESC LIMIT 20) e
+                  ORDER BY event_at DESC,event_id DESC LIMIT 20) e
             LEFT JOIN bob_diagnostic_history h ON h.stage='health' AND h.observed_at>extract(epoch FROM e.event_at)
               AND (h.payload->'goodCodes' ? e.code OR h.payload->'badCodes' ? e.code)
-            GROUP BY e.code,e.kind,e.event_at ORDER BY e.event_at DESC''').fetchall()
+            GROUP BY e.event_id,e.code,e.kind,e.event_at ORDER BY e.event_at DESC,e.event_id DESC''').fetchall()
     if operational_journal.enabled():
         events, repairs = operational_journal.merge(events, repairs)
     for event in events:

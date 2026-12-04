@@ -62,7 +62,8 @@ def snapshot(conn, now_ms=None):
             ages.append((now_ms-value)/1000)
     # Initial market opening is allowed time to complete first fetch / cold-start.
     # At other times, a status of "ok" requires ALL active durable ledgers to advance.
-    if phase != "trading":
+    owner_paused = __import__('os').environ.get('BOB_SIMULATION_PAUSED') == '1'
+    if owner_paused or phase != "trading":
         state = "paused"
     elif checked == len(active_profiles)-terminal and (not ages or max(ages) <= 300):
         state = "ok"
@@ -73,7 +74,7 @@ def snapshot(conn, now_ms=None):
         minutes = local.hour*60+local.minute
         state = "warming" if minutes < 8*60+10 else "degraded"
     return {"state": state, "sessionMode": phase,
-            "pauseReason": "outside-user-trading-window-not-broker-market-closed" if state == "paused" else None,
+            "pauseReason": ("owner-storage-pause" if owner_paused else "outside-user-trading-window-not-broker-market-closed") if state == "paused" else None,
             "accountsTotal": len(active_profiles)-terminal,
             "accountsCompletedPreserved":terminal,
             "accountsConfiguredDue":len(active_profiles),

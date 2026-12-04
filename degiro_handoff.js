@@ -350,7 +350,8 @@ function mount(){
  if(tradePanel && location.pathname!=='/zentrale/workspace'){
   const preparation=document.createElement('details');preparation.id='bobTradePreparation';preparation.className='card bob-disclosure';
   const title=document.createElement('summary');title.textContent='Trade vorbereiten · vor dem Kauf';preparation.append(title,box);
-  tradePanel.querySelector('h2')?.after(preparation);
+  const alarmRow=document.getElementById('bobTradePushControls');
+  (alarmRow?.parentElement===tradePanel?alarmRow:tradePanel.querySelector('h2'))?.after(preparation);
   const legacy=document.createElement('button');legacy.type='button';legacy.dataset.view='trade';legacy.textContent='Vorbereitung in Mein Trade öffnen';legacy.onclick=()=>{preparation.open=true;};host.append(legacy);
   box.querySelector('h3').textContent='1 · Produkt wählen · 2 · Budget prüfen · 3 · DEGIRO öffnen';
   const explanation=document.createElement('details'),explanationTitle=document.createElement('summary');explanationTitle.textContent='Hinweise und Depotabgleich';explanation.append(explanationTitle);

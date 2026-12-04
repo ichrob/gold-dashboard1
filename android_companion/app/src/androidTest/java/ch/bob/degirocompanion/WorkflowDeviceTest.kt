@@ -146,6 +146,49 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun directFavoritesCommandInheritsOpenRepairLikeReplay() {
+        val prefs = context.getSharedPreferences("workflow_repair_v1",0)
+        val previous = prefs.getString("case", null)
+        val id = "ab00f229-8dbc-47aa-a16f-d48e24ec32c2"
+        val steps = listOf(WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab=true))
+        val command = WorkflowAiPolicy.commands(steps)
+        fun setCase(state:String) {
+            assertTrue(prefs.edit().putString("case",org.json.JSONObject()
+                .put("id",id).put("state",state).put("firstReason","OTHER")
+                .put("lastReason","TIMEOUT").put("firstVersion",11212)
+                .put("lastVersion",11529).toString()).commit())
+        }
+        try {
+            setCase("OPEN")
+            main {
+                // Start and stop on the same main-loop turn. No DEGIRO launch,
+                // gesture, broker account, or screenshot is needed for this regression.
+                val service = WorkflowService.instance!!
+                for (direct in listOf(command, "Drücke den Favoriten-Knopf", "Klicke auf Favoriten")) {
+                    assertTrue("Direct command rejected: $direct",service.beginAutomatic(WorkflowAppRoute.DEGIRO,direct,false))
+                    assertEquals(id,service.repairId)
+                    WorkflowService.stop()
+                }
+                assertTrue(service.beginReplay(WorkflowAppRoute.DEGIRO,steps,command))
+                assertEquals(id,service.repairId)
+                WorkflowService.stop()
+                assertTrue(service.beginAutomatic(app,goal,false))
+                assertNull(service.repairId)
+                WorkflowService.stop()
+            }
+            setCase("DEVICE_CONFIRMED")
+            main {
+                val service = WorkflowService.instance!!
+                assertTrue(service.beginAutomatic(WorkflowAppRoute.DEGIRO,command,false))
+                assertNull(service.repairId)
+                WorkflowService.stop()
+            }
+        } finally {
+            main { WorkflowService.stop() }
+            prefs.edit().putString("case",previous).commit()
+        }
+    }
+
     @Test fun repairKeepsFirstCauseAndRequiresMatchingDeviceClick() {
         context.getSharedPreferences("workflow_repair_v1",0).edit().clear().commit()
         WorkflowRepair.failed(context, "DEGIRO-Anmeldung: LOCAL_PIN_TIMEOUT", 0)
@@ -857,6 +900,9 @@ class WorkflowDeviceTest {
             assertEquals("Bob starten",button.text.toString())
             assertTrue(button.performClick())
             val startFeedback=field("startFeedback") as android.widget.TextView
+            val setup = field("readerSetup") as android.widget.Button
+            assertTrue("Disabled reader must expose an inline settings action", setup.isShown)
+            assertTrue(setup.text.contains(context.getString(R.string.product_reader_label)))
             assertTrue("Bob-start button did not retain its actual preflight failure",
                 startFeedback.text.toString().startsWith(
                     "Bob konnte nicht starten: Lesedienst nicht vollständig bereit."))

@@ -46,7 +46,17 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertGreaterEqual(
             workflow.count("if: steps.update.outputs.needs_release == 'true'"), 7)
         self.assertIn('conclusion', workflow)
-        self.assertIn('grep -Fxq "$GITHUB_SHA"', workflow)
+        for release in (RELEASE, RELEASE.with_name("android-zentrale-release.yml")):
+            with self.subTest(release=release.name):
+                policy = release.read_text(encoding="utf-8")
+                self.assertIn('actions/runs/$run_id', policy)
+                self.assertIn('--arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY"', policy)
+                self.assertIn('.head_sha == $sha and .head_branch == "main" and .event == "push"', policy)
+                self.assertIn('.head_repository.full_name == $repo and .repository.full_name == $repo', policy)
+                self.assertIn('.path == ".github/workflows/ci.yml"', policy)
+                self.assertIn('.status == "completed" and .conclusion == "success"', policy)
+                self.assertIn('head_sha=$GITHUB_SHA&status=success', policy)
+                self.assertIn('any(.workflow_runs[]; .head_sha == $sha and .conclusion == "success")', policy)
         self.assertIn('BOB_ANDROID_KEYSTORE_BASE64', workflow)
         self.assertIn('BOB_ANDROID_STORE_PASSWORD', workflow)
         self.assertIn('BOB_ANDROID_KEY_PASSWORD', workflow)
@@ -66,6 +76,21 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertNotIn('app-release.apk#Bob-Handy.apk', workflow)
         self.assertIn("rm -f", workflow)
         self.assertNotIn("pull_request:", workflow)
+
+    def test_manual_ci_id_uses_same_strict_verification_as_automatic_release(self):
+        workflow = RELEASE.read_text(encoding="utf-8")
+        self.assertIn("ci_run_id:", workflow)
+        self.assertIn("BOB_MANUAL_CI_RUN_ID: ${{ inputs.ci_run_id }}", workflow)
+        gate = workflow.split("Require green Bob main CI for this exact commit", 1)[1].split(
+            "Exact main commit passed Bob CI.", 1)[0]
+        self.assertIn('[[ "$BOB_MANUAL_CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]', gate)
+        self.assertIn('run_id="$BOB_MANUAL_CI_RUN_ID"', gate)
+        self.assertEqual(gate.count('actions/runs/$run_id'), 1)
+        self.assertIn('.head_sha == $sha and .head_branch == "main" and .event == "push"', gate)
+        self.assertIn('.head_repository.full_name == $repo and .repository.full_name == $repo', gate)
+        self.assertIn('.path == ".github/workflows/ci.yml"', gate)
+        self.assertIn('.status == "completed" and .conclusion == "success"', gate)
+        self.assertNotIn("continue-on-error", gate)
 
     def test_network_trust_is_limited_to_exact_bob_host(self):
         import xml.etree.ElementTree as ET

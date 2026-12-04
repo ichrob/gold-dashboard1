@@ -28,7 +28,8 @@ def utc_time(value):
         return None
 
 
-def classify(main_sha, ci_runs, scanner, push, now, grace_seconds=GRACE_SECONDS):
+def classify(main_sha, ci_runs, scanner, push, now, grace_seconds=GRACE_SECONDS,
+             main_created_at=None):
     """verified, pending or failed; no success for a stale or unknown SHA."""
     if not isinstance(main_sha, str) or SHA.fullmatch(main_sha) is None:
         return {"state": "failed", "reason": "invalid-main-sha"}
@@ -36,7 +37,14 @@ def classify(main_sha, ci_runs, scanner, push, now, grace_seconds=GRACE_SECONDS)
                 if isinstance(r, dict) and r.get("head_sha") == main_sha
                 and r.get("event") == "push" and r.get("name") == "Bob CI"]
     if not matching:
-        return {"state": "failed", "reason": "no-ci-evidence"}
+        stamped = utc_time(main_created_at)
+        if stamped is None or not isinstance(now, datetime) or now.tzinfo is None:
+            return {"state": "failed", "reason": "no-ci-evidence"}
+        seconds = (now.astimezone(timezone.utc) - stamped).total_seconds()
+        if seconds < -60:
+            return {"state": "failed", "reason": "ci-time-in-future"}
+        return {"state": "pending" if seconds <= grace_seconds else "failed",
+                "reason": "no-ci-evidence"}
     matching.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
     ci = matching[0]
     success = ci.get("status") == "completed" and ci.get("conclusion") == "success"
@@ -84,17 +92,25 @@ def read_ci_evidence():
     cover the current head and a small amount of deploy/CI overlap.
     """
     main_sha = github_json("/git/ref/heads/main")["object"]["sha"]
+    commits = github_json("/commits?sha=" + main_sha + "&per_page=1")
+    main_created_at = None
+    if (isinstance(commits, list) and commits
+            and isinstance(commits[0], dict) and commits[0].get("sha") == main_sha):
+        commit = commits[0].get("commit")
+        committer = commit.get("committer") if isinstance(commit, dict) else None
+        if isinstance(committer, dict):
+            main_created_at = committer.get("date")
     ci_runs = github_json(
         "/actions/workflows/ci.yml/runs?branch=main&event=push&per_page="
         + str(CI_RUNS_PER_PAGE)
     )["workflow_runs"]
-    return main_sha, ci_runs
+    return main_sha, main_created_at, ci_runs
 
 
 def run(github_actions=False):
     checked = datetime.now(timezone.utc)
     try:
-        main_sha, ci_runs = read_ci_evidence()
+        main_sha, main_created_at, ci_runs = read_ci_evidence()
     except Exception as exc:
         result = {"state": "failed", "reason": "github-read-unavailable",
                   "errorType": type(exc).__name__}
@@ -105,7 +121,8 @@ def run(github_actions=False):
                 health[name] = read_health(url)
             except Exception:
                 health[name] = None
-        result = classify(main_sha, ci_runs, health["scanner"], health["push"], checked)
+        result = classify(main_sha, ci_runs, health["scanner"], health["push"], checked,
+                          main_created_at=main_created_at)
         result["commit"] = main_sha[:12] if isinstance(main_sha, str) else "unknown"
     result["checkedAt"] = checked.isoformat()
     print(json.dumps(result, sort_keys=True))

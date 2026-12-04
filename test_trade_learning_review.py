@@ -66,3 +66,49 @@ class ReceiptEnrichmentTests(unittest.TestCase):
   self.assertFalse(receipt_enrichment(new,new))
   for bad in (dict(new,feeEvidence=dict(fee,transactionChf=.9)),dict(new,quantity=2),dict(new,feeEvidence=dict(fee,tariffConfirmed=True))):
    self.assertFalse(receipt_enrichment(old,bad))
+
+
+class TerminalLateReceiptTests(unittest.TestCase):
+ def fixture(self):
+  isin='DE000FG309G0'
+  buy=dict(status='pending-review',side='BUY',isin=isin,quantity=1,priceEur=10,
+    orderIdDigest='a'*64,executedLocal='01.12.2026 10:00:00',costsChf=.5,totalChf=10)
+  sale=dict(status='pending-review',side='SELL',isin=isin,quantity=1,priceEur=1,
+    orderIdDigest='b'*64,executedLocal='01.12.2026 11:00:00',costsChf=.5,totalChf=.4)
+  snap=dict(tradeId='terminal',active=False,closureSource='issuer-terminal',
+    closedAt='2026-12-01T11:00:00+00:00',product=dict(isin=isin,currency='EUR',entry=10,quantity=1),
+    purchase=dict(executedLocal=buy['executedLocal']),
+    terminalEvidence=dict(kind='issuer-terminal',isin=isin,currency='EUR',observedAt='2026-12-01T11:00:00+00:00'))
+  return snap,buy,sale
+ def test_late_pair_requires_unique_complete_preterminal_sale(self):
+  snap,buy,sale=self.fixture()
+  matched=j.terminal_late_sale(snap,[buy,sale,dict(sale)])
+  self.assertEqual(matched[1]['netCHF'],-9.6)
+  for receipts in ([buy],[buy,dict(sale,quantity=.5)],
+    [buy,dict(sale,priceEur=0,totalChf=0)],
+    [buy,dict(sale,executedLocal='01.12.2026 13:00:00')],
+    [buy,sale,dict(sale,totalChf=.6)],
+    [buy,sale,dict(sale,orderIdDigest='c'*64)],
+    [buy,sale,dict(buy,executedLocal='01.12.2026 10:30:00',orderIdDigest='c'*64)]):
+   self.assertIsNone(j.terminal_late_sale(snap,receipts))
+  self.assertIsNone(j.terminal_late_sale(dict(snap,active=True),[buy,sale]))
+ def test_recovery_preserves_terminal_reason_and_does_not_write_on_conflict(self):
+  snap,buy,sale=self.fixture()
+  for conflict in (None,('another-trade',)):
+   c=Mock()
+   c.execute.return_value.fetchall.side_effect=[[('terminal',snap)],[(dict(result=buy),),(dict(result=sale),)]]
+   c.execute.return_value.fetchone.return_value=conflict
+   with patch.object(j,'event') as event:
+    self.assertEqual(j.recover_closed_settlements(c),0 if conflict else 1)
+    updates=[call for call in c.execute.call_args_list if call.args[0].startswith('UPDATE')]
+    if conflict:
+     self.assertEqual(updates,[]);event.assert_not_called()
+    else:
+     saved=json.loads(updates[0].args[1][0])
+     self.assertFalse(saved['active'])
+     self.assertEqual(saved['closureSource'],'issuer-terminal')
+     self.assertEqual(saved['terminalEvidence'],snap['terminalEvidence'])
+     self.assertEqual(saved['closedAt'],snap['closedAt'])
+     self.assertEqual(saved['settlement']['netCHF'],-9.6)
+     self.assertIn('keine direkte Brokerabrechnung',saved['exitReceipt']['source'])
+     self.assertNotIn('actualExecution',saved)

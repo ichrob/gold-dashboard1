@@ -2,7 +2,7 @@ import os
 import time
 import unittest
 from datetime import datetime,timezone,timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import bob_market_store as store
 import future_estimate as future
 import future_analysis as analysis
@@ -10,6 +10,13 @@ from urllib.error import HTTPError
 
 class MarketStoreTests(unittest.TestCase):
  def point(self,at,price=4100):return dict(symbol='XAU',currency='USD',at=at.isoformat(),price=price)
+ def test_new_spot_write_needs_only_the_insert(self):
+  conn=Mock()
+  conn.execute.return_value.fetchone.return_value=(4100.0,)
+  self.assertEqual(store.handle(conn,'write',self.point(datetime.now(timezone.utc))),{'ok':True})
+  conn.execute.assert_called_once()
+  self.assertIn('RETURNING price',conn.execute.call_args.args[0])
+
  def test_restart_restore_keeps_source_time_and_stale_quotes_blocked(self):
   now=datetime.now(timezone.utc);old=now-timedelta(minutes=20)
   with patch.object(future,'_spot_ticks',[]):

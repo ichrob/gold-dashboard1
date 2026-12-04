@@ -28,4 +28,4 @@ command -v termux-job-scheduler >/dev/null || {
   exit 1
 }
 termux-job-scheduler --job-id 2251 --script "$entry" --period-ms 900000 \
-  --network unmetered --charging true --persisted true
+  --network unmetered --charging false --persisted true

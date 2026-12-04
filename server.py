@@ -2,6 +2,7 @@ import sys
 if __name__ == '__main__':
     sys.modules.setdefault('server', sys.modules[__name__])
 import candle_reliability
+import external_candle_observation
 import bob_passkey
 import bob_handy_landing
 import bob_app_links
@@ -12,6 +13,7 @@ import degiro_sync
 import degiro_sandbox
 import degiro_sandbox_panel
 import snaptrade_bridge
+import repair_supervision
 import snaptrade_panel
 import vollautomatisch_panel
 import vollautomatisch_engine
@@ -370,7 +372,7 @@ def service_health(*, record_repair=None):
         reasons.append('market-feed-not-current')
     if FIB_MONITOR_HEALTH['configured'] and background['status'] != 'ok':
         reasons.append('background-not-current')
-    import repair_supervision, product_source_recovery
+    import product_source_recovery
     supervision = repair_supervision.health(_HEALING_WATCH_THREAD is not None and _HEALING_WATCH_THREAD.is_alive())
     if supervision['state'] in ('stopped', 'stalled'):
         reasons.append('repair-watch-stalled')
@@ -379,7 +381,7 @@ def service_health(*, record_repair=None):
             'runtime': {'processId': PROCESS_ID, 'startedAt': datetime.fromtimestamp(PROCESS_STARTED_AT, timezone.utc).isoformat(),
                         'uptimeSeconds': max(0, int(time.monotonic()-PROCESS_STARTED_MONOTONIC))},
             'ready': not reasons, 'reasons': reasons,
-            'fibonacciMonitor': dict(FIB_MONITOR_HEALTH), 'automaticCollection': collection,
+            'fibonacciMonitor': dict(FIB_MONITOR_HEALTH, threadRunning=bool(_FIB_THREAD and _FIB_THREAD.is_alive())), 'automaticCollection': collection,
             'auxiliaryWorkers': auxiliary, 'repairSupervision': supervision,
             'sourceRecovery': product_source_recovery.health(),
             'marketRecovery': __import__('market_recovery').health(),
@@ -388,6 +390,8 @@ def service_health(*, record_repair=None):
         record_repair = repair_supervision.render_analysis_enabled()
     if record_repair:
         bob_self_healing.observe(result)
+    import external_source_cycle
+    result['externalSourceCycle'] = external_source_cycle.status()
     result["repairPendingCodes"] = bob_self_healing.pending_codes()
     return result
 
@@ -410,7 +414,9 @@ def maintain_known_workers():
     research_state = strategy_lab_background.status()
     bob_self_healing.restart_worker(
         "research-worker-stopped",
-        bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN and not research_state.get("running")),
+        bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN
+             and os.environ.get("BOB_SIMULATION_PAUSED") != "1"
+             and not research_state.get("running")),
         lambda: strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state))
     bob_self_healing.restart_worker(
         "background-worker-stopped",
@@ -428,7 +434,6 @@ def _healing_watch_cycle():
     self-healing event persistence.  Passive /health reads remain available for
     unavoidable live detection and acceptance.
     """
-    import repair_supervision
     if repair_supervision.render_analysis_enabled():
         maintain_known_workers()
         import market_recovery
@@ -452,6 +457,8 @@ def _healing_watch_loop():
 
 def start_healing_watch():
     global _HEALING_WATCH_THREAD
+    if not repair_supervision.render_analysis_enabled():
+        return
     with _HEALING_WATCH_LOCK:
         if _HEALING_WATCH_THREAD is None or not _HEALING_WATCH_THREAD.is_alive():
             _HEALING_WATCH_THREAD = threading.Thread(
@@ -880,6 +887,16 @@ def _ema_history_sufficient(rows, minutes, now=None, minimum=EMA200_WARMUP_BARS)
                for a, b in zip(closed[-3:], closed[-2:]))
 
 
+def fetch_xaus_observation(interval, chart_range, now, retries, timeout=None):
+    if external_candle_observation.enabled('xaus', interval):
+        return external_candle_observation.fetch('xaus', interval, chart_range,
+            technical_candles.MINUTES[interval], retries, timeout or UPSTREAM_TIMEOUT)
+    base = '1h' if interval == '4h' else interval
+    url = (f"https://xaus.com/api/v1/chart?symbol=xau&range={chart_range}"
+           f"&interval={base}&fresh={int(now // 60) * 60000}")
+    return fetch_json(url, retries=retries, user_agent="Bob/1.4", timeout=timeout)
+
+
 def _ema200_history_backfill(interval, range_value, observed, standby=False, *, dmi_only=False):
     """Research-only history warmup; no spot substitution or new order gate.
 
@@ -904,11 +921,8 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False, *, 
     if retry:
         try:
             # Ask for enough real source history for every displayed timeframe.
-            fetch_interval = '1h' if interval == '4h' else interval
             history_range = {'1m':'5d','5m':'1mo','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'}[interval]
-            payload = fetch_json(
-                f"https://xaus.com/api/v1/chart?symbol=xau&range={history_range}&interval={fetch_interval}&fresh={int(now // 60) * 60000}",
-                retries=0, user_agent="Bob/1.4", timeout=8)
+            payload = fetch_xaus_observation(interval, history_range, now, retries=0, timeout=8)
             points = payload.get('points') if isinstance(payload, dict) else None
             if isinstance(points, list):
                 rows = normalize_chart_points(points, 60 if interval == '4h' else minutes)
@@ -1045,11 +1059,7 @@ def fetch_technical_history(interval, range_value):
     # does not depend on direct Yahoo connectivity (which currently returns 404).
     xaus_interval = {"5m":"5m", "1h":"1h"}.get(interval, interval)
     try:
-        payload = fetch_json(
-            f"https://xaus.com/api/v1/chart?symbol=xau&range={range_value}&interval={xaus_interval}&fresh={int(time.time()//60)*60000}",
-            retries=1,
-            user_agent="Bob/1.4",
-        )
+        payload = fetch_xaus_observation(xaus_interval, range_value, time.time(), retries=1)
         points = payload.get("points") if isinstance(payload, dict) else None
         if isinstance(points, list) and points:
             out = normalize_chart_points(points, minutes)
@@ -1146,9 +1156,7 @@ def fetch_research_hourly_history(interval, range_value):
     # The research worker already retries insufficient reports at 30-minute
     # intervals. One existing-provider request, no extra live-loop fetches.
     try:
-        payload = fetch_json(
-            f"https://xaus.com/api/v1/chart?symbol=xau&range=3mo&interval=1h&fresh={int(time.time() // 60) * 60000}",
-            retries=0, user_agent="Bob/1.4", timeout=8)
+        payload = fetch_xaus_observation('1h', '3mo', time.time(), retries=0, timeout=8)
         points = payload.get('points') if isinstance(payload, dict) else None
         if not isinstance(points, list):
             return direct
@@ -2057,8 +2065,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             # Idempotent worker checks; the independent 30-second local watcher
             # provides the same checks while the browser is closed.
-            start_healing_watch()
-            maintain_known_workers()
+            if repair_supervision.render_analysis_enabled():
+                start_healing_watch()
+                maintain_known_workers()
             body = json.dumps(service_health(),separators=(",",":")).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2526,6 +2535,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if urlparse(self.path).path == "/internal/source-cycle":
+            import external_source_cycle
+            external_source_cycle.handle(self)
+            return
+        if urlparse(self.path).path == "/internal/repair-worker":
+            import external_worker_repair
+            external_worker_repair.handle(self)
+            return
         if __import__('android_telemetry_http').route(self,'POST',urlparse(self.path).path,android_diagnostic_rpc):return
         if archive_connect_web.route(self, USER, PASSWORD):
             return
@@ -3193,6 +3210,10 @@ if __name__ == "__main__":
     degiro_catalog.start()
     strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state)
     gold_research.start()
+    if not repair_supervision.render_analysis_enabled():
+        import auxiliary_workers
+        auxiliary_workers.start_initial(auto_collection.enabled())
+        snaptrade_bridge.start()
     start_healing_watch()
     start_agentmail_recovery()
     if os.environ.get("BOB_OPENSEARCH_PILOT_ENABLED") == "1":

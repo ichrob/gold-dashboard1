@@ -20,3 +20,35 @@ test('polls health separately and requires successful CI and two matching builds
   assert.equal(value.release.state,'unconfirmed');
   assert.equal(value.health.scanner,false);
 });
+
+test('preserves only a confirmed owner pause in the watchdog input', async () => {
+  for (const [state, pauseReason, expected] of [
+    ['paused', 'owner-storage-pause', {state:'paused', pauseReason:'owner-storage-pause'}],
+    ['paused', 'untrusted', {state:'degraded'}],
+    ['degraded', 'owner-storage-pause', {state:'degraded'}],
+  ]) {
+    let snapshot;
+    const store = {async get(){}, async put(_, raw){snapshot = JSON.parse(raw)}};
+    await observe(1800000, store, async () => Response.json({ok:true, paperObservation:{state, pauseReason}}));
+    assert.deepEqual(snapshot.inputs.push.paperObservation, expected);
+  }
+});
+
+test('preserves only bounded scanner repair executor evidence without inventing missing proof', async () => {
+  const confirmed={state:'external',executor:'external',configurationValid:true,renderAnalysisEnabled:false,running:false};
+  const unknown={state:null,executor:null,configurationValid:null,renderAnalysisEnabled:null,running:null};
+  for (const [input, expected] of [
+    [{...confirmed, requestedExecutor:'private-value', lastCompletedAgeSeconds:42}, confirmed],
+    [undefined, unknown],
+    [{state:'unknown',executor:'unknown',configurationValid:'true',renderAnalysisEnabled:0,running:'false'}, unknown],
+    [{state:'stalled',executor:'local',configurationValid:true,renderAnalysisEnabled:true,running:false},
+     {state:'stalled',executor:'local',configurationValid:true,renderAnalysisEnabled:true,running:false}],
+    [{state:'external',executor:'external',configurationValid:false,renderAnalysisEnabled:true,running:true},
+     {state:'external',executor:'external',configurationValid:false,renderAnalysisEnabled:true,running:true}],
+  ]) {
+    let snapshot;
+    const store={async get(){},async put(_,raw){snapshot=JSON.parse(raw)}};
+    await observe(1800000,store,async()=>Response.json({status:'ok',repairSupervision:input}));
+    assert.deepEqual(snapshot.inputs.scanner.repairSupervision,expected);
+  }
+});

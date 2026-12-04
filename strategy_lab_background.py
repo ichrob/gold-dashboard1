@@ -165,6 +165,10 @@ def status():
 
 def start(fetcher, marker):
     global _thread
+    if os.environ.get('BOB_SIMULATION_PAUSED') == '1':
+        with _lock:
+            _state.update(enabled=False, phase='owner-storage-pause')
+        return False
     if not os.environ.get("PUSH_SERVICE_URL") or not os.environ.get("PUSH_SERVICE_TOKEN"):
         with _lock:
             _state.update(enabled=False, phase="unconfigured")

@@ -62,6 +62,22 @@ class StorageBriefTests(unittest.TestCase):
             "hugeHistory": ["PRIVATE-HISTORY"*6000]
         }
 
+    def test_storage_manager_reuses_bound_volume_without_promoting_other_inputs(self):
+        from render_disk_metrics import RESOURCE
+        from storage_capacity import ALLOCATION_BYTES
+        source = self.source()
+        source.update(observedAt=1793673110, configuredAllocationBytes=ALLOCATION_BYTES)
+        source['renderVolume'].update(resource=RESOURCE, source='render-metrics-api',
+                                      scope='volume-usage', diskUsage=1_900_000_000)
+        view = storage_brief.project(source)['storageManager']
+        self.assertEqual(view['observedResources'], 1)
+        self.assertEqual(view['renderDiskUsedPct'], 38.0)
+        self.assertEqual(view['renderDiskObservedAt'], 1793673100.0)
+        self.assertFalse(view['mutationAuthorized'])
+        self.assertFalse(view['deletionAuthorized'])
+        source['renderVolume']['resource'] = 'wrong-database'
+        self.assertEqual(storage_brief.project(source)['storageManager']['observedResources'], 0)
+
     def test_allowlisted_storage_outcome_and_source_clock(self):
         view = storage_brief.project(self.source())
         self.assertEqual(view["status"], "observed")

@@ -60,3 +60,25 @@ vm.runInNewContext(fs.readFileSync('push_manager.js','utf8'),{window,localStorag
  await dispatch('push',{data:{kind:'trade',tradeId:'new-trade'}});assert.equal(displayed,4);
  console.log('Service worker blocks queued products after switch-off and expired recommendations');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+ const handlers={},data=new Map(),shown=[],old={data:{kind:'trade',tradeId:'closed-trade'},close(){this.closed=true;}};
+ const other={data:{kind:'trade',tradeId:'other'},close(){this.closed=true;}};
+ const cache={match:async k=>data.get(k)?.clone(),put:async(k,v)=>data.set(k,v)};
+ const self={addEventListener:(k,f)=>handlers[k]=f,registration:{
+  showNotification:async(title,options)=>shown.push({title,options}),
+  getNotifications:async()=>[old,other]}};
+ vm.runInNewContext(fs.readFileSync('sw.js','utf8'),{self,caches:{open:async()=>cache},Response,Date});
+ async function dispatch(type,payload){let done;handlers[type]({data:type==='push'?{json:()=>payload}:payload,waitUntil:p=>done=p});await done;}
+ const msg={title:'Fixture Abschluss',tag:'bob-trade-closed-'+'a'.repeat(32),data:{kind:'trade-closure',eventKind:'trade-closed',tradeId:'closed-trade',expiresAt:Date.now()+20000}};
+ await cache.put('/__bob_push_preferences__',new Response(JSON.stringify({trade:false,activeTrade:false})));
+ await dispatch('push',msg);assert.equal(shown.length,0);
+ await cache.put('/__bob_push_preferences__',new Response(JSON.stringify({trade:true,activeTrade:false})));
+ await dispatch('push',{...msg,data:{...msg.data,expiresAt:Date.now()-1}});assert.equal(shown.length,0);
+ await dispatch('push',msg);assert.equal(shown.length,1);
+ assert(old.closed);assert(!other.closed);
+ await dispatch('push',msg);assert.equal(shown.length,1);
+ await dispatch('push',{data:{kind:'trade',tradeId:'closed-trade',journalManaged:true}});assert.equal(shown.length,1);
+ assert.equal(shown[0].options.data.kind,'trade-closure');
+ console.log('Terminal closure notice survives inactive-trade state and respects opt-out, expiry and duplicate guards');
+})().catch(e=>{console.error(e);process.exitCode=1;});

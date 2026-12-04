@@ -21,6 +21,20 @@ class DetailBatchReceiptPolicyTest {
         assertEquals(DetailBatchReceiptPolicy.Decision.RETRY_LATER,
             DetailBatchReceiptPolicy.decide("not-a-batch",batch,"synced"))
     }
+    @Test fun unfinishedArchiveDoesNotBlockOtherDeliveryCandidates() {
+        for(stage in listOf("fetching","waiting-memory","reading")) {
+            assertEquals(DetailBatchReceiptPolicy.Decision.DEFER_UNAVAILABLE,
+                DetailBatchReceiptPolicy.decide(batch,batch,stage,archived=true))
+            assertEquals(DetailBatchReceiptPolicy.Decision.RETRY_LATER,
+                DetailBatchReceiptPolicy.decide(batch,batch,stage))
+        }
+        assertEquals(DetailBatchReceiptPolicy.Decision.RETRY_LATER,
+            DetailBatchReceiptPolicy.decide(batch,"b".repeat(32),"reading",archived=true))
+        assertEquals(DetailBatchReceiptPolicy.Decision.RETRY_LATER,
+            DetailBatchReceiptPolicy.decide(batch,batch,"invalid",archived=true))
+        assertEquals(DetailBatchReceiptPolicy.Decision.UPLOAD,
+            DetailBatchReceiptPolicy.decide(batch,batch,"synced",archived=true))
+    }
     @Test fun absentBatchNeverBecomesNewListEvidence() {
         assertEquals(DetailBatchReceiptPolicy.Decision.DEFER_UNAVAILABLE,check(stage=null))
         // A remote batch from a different key cannot be substituted for the

@@ -199,6 +199,8 @@ def validate_workflow(value, now):
         allowed.update({'FOCUSED_ANCHOR_LEFT_MISSING', 'FOCUSED_ANCHOR_RIGHT_MISSING', 'FOCUSED_ANCHOR_LEFT_AMBIGUOUS', 'FOCUSED_ANCHOR_RIGHT_AMBIGUOUS', 'FOCUSED_ANCHOR_NESTED'})
         allowed.update({'FOCUSED_BLOCK_KIND_LAYOUT', 'FOCUSED_BLOCK_KIND_WEB', 'FOCUSED_BLOCK_KIND_WIDGET', 'FOCUSED_BLOCK_KIND_OTHER', 'FOCUSED_BLOCK_HAS_CLICK', 'FOCUSED_BLOCK_NO_CLICK', 'FOCUSED_BLOCK_PARENT_UNKNOWN', 'FOCUSED_BLOCK_UNNAMED', 'FOCUSED_BLOCK_NAMED', 'FOCUSED_BLOCK_COVERS_TARGET', 'FOCUSED_BLOCK_PARTIAL_TARGET', 'FOCUSED_MULTIPLE_BLOCKERS'})
         allowed.update({'ACTION_TARGET_MISSING', 'ACTION_ROOT_MISSING', 'ACTION_APP_CHANGED', 'ACTION_WINDOW_CHANGED', 'FOCUSED_PARTIAL_CLICK_NEIGHBOR', 'FOCUSED_PARTIAL_CLICK_LAUNCHER', 'FOCUSED_PARTIAL_CLICK_OTHER_NAMED', 'FOCUSED_PARTIAL_CLICK_UNNAMED'})
+        # Android 11507 reports only these fixed post-click observations.
+        allowed.update({'POST_CLICK_ROOT_MISSING', 'POST_CLICK_APP_CHANGED', 'POST_CLICK_WINDOW_CHANGED', 'POST_CLICK_WINDOW_SAME', 'POST_CLICK_TARGET_SELECTED', 'POST_CLICK_TARGET_UNSELECTED', 'POST_CLICK_DESTINATION_VISIBLE', 'POST_CLICK_DESTINATION_MISSING'})
         if not isinstance(counts, dict) or not counts.keys() <= allowed or any(
                 type(n) is not int or not 1 <= n <= 65535 for n in counts.values()):
             raise ValueError('Invalid favorites observations')
@@ -258,10 +260,46 @@ def validate_degiro_ram(value, now):
         raise ValueError('Inconsistent sampled RAM')
     return dict(value)
 
+def validate_native_research(value, observed):
+    """Only bounded timestamps and scheduler state; no report or execution claim."""
+    from zoneinfo import ZoneInfo
+    fields = {'enabled', 'scheduled', 'lastStartMs', 'lastWindowMs'}
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {'pairingPublicKey'}):
+        raise ValueError('Invalid native research receipt fields')
+    if 'pairingPublicKey' in value:
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        public = value['pairingPublicKey']
+        if value.get('enabled') is not True or not isinstance(public, str) or len(public) != 392:
+            raise ValueError('Invalid research public key')
+        raw = base64.b64decode(public, validate=True)
+        key = serialization.load_der_public_key(raw)
+        if (not isinstance(key, rsa.RSAPublicKey) or key.key_size != 2048 or key.public_numbers().e != 65537
+                or key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != raw):
+            raise ValueError('Invalid research public key')
+    if any(type(value[k]) is not bool for k in ('enabled', 'scheduled')):
+        raise ValueError('Invalid native research scheduler flags')
+    if value['scheduled'] and not value['enabled']:
+        raise ValueError('Inconsistent native research scheduler flags')
+    start, window = value['lastStartMs'], value['lastWindowMs']
+    for at in (start, window):
+        if at is not None and (type(at) is not int or
+                not 1577836800000 <= at <= int(observed.timestamp()*1000)+60000):
+            raise ValueError('Invalid native research receipt time')
+    if window is not None:
+        if start is None or window > start:
+            raise ValueError('Inconsistent native research receipt time')
+        local = datetime.fromtimestamp(window/1000, ZoneInfo('Europe/Zurich'))
+        if local.weekday() >= 5 or local.hour != 20:
+            raise ValueError('Invalid native research window')
+    return dict(value)
+
+
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest'}
+    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest','nativeResearch'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -337,6 +375,8 @@ def validate_report(value, now=None):
         validate_detail_transfer(value['detailTransfer'],now)
     if 'degiroRam' in value:
         validate_degiro_ram(value['degiroRam'],now)
+    if 'nativeResearch' in value:
+        validate_native_research(value['nativeResearch'],at)
     return dict(value)
 
 WORKFLOW_REPORT_FIELDS = {'schemaVersion','reportId','appVersionCode','finishedAtMs','outcome','failureCode',
@@ -392,7 +432,7 @@ def _cloud_status(conn, rows):
     result = []
     now = datetime.now(timezone.utc)
     for digest, revoked, expires, received, report, flows, created in rows:
-        if not revoked and expires > now:
+        if not revoked and (expires is None or expires > now):
             data = handset_cloud.exchange('status',scope=handset_cloud.scope(digest,created))
             snap = data['snapshot']
             if snap:
@@ -431,19 +471,22 @@ def handle(conn, payload):
     action=payload.get('action')
     if action=='register':
         digest=payload.get('tokenHash')
-        if set(payload)!={'action','tokenHash'} or not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):raise ValueError('Invalid pairing')
+        permanent = payload.get('untilRevoked', False)
+        if type(permanent) is not bool or set(payload)-{'action','tokenHash','untilRevoked'} or not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):raise ValueError('Invalid pairing')
         # Bounded registrations; explicit re-registration never un-revokes a key.
         conn.execute('LOCK TABLE bob_android_diagnostic_devices IN EXCLUSIVE MODE')
+        if conn.execute('SELECT revoked FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone() == (True,):
+            raise PermissionError('Revoked pairing')
         if handset_cloud.enabled():
             _retire_cloud(conn, 'revoked OR expires_at<now()')
         conn.execute("DELETE FROM bob_android_diagnostic_devices WHERE revoked OR expires_at<now()")
-        prior=conn.execute('SELECT revoked FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()
-        if prior:
-            if prior[0]:raise PermissionError('Revoked pairing')
-        else:
+        prior=conn.execute('SELECT isfinite(expires_at) FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()
+        if prior is None:
             if conn.execute('SELECT count(*) FROM bob_android_diagnostic_devices').fetchone()[0]>=20:raise ValueError('Pairing limit')
             conn.execute('INSERT INTO bob_android_diagnostic_devices(token_hash) VALUES(%s)',(digest,))
-        return {'ok':True,'paired':True,'expiresDays':90}
+        if permanent:
+            conn.execute("UPDATE bob_android_diagnostic_devices SET expires_at='infinity' WHERE token_hash=%s AND NOT revoked",(digest,))
+        return {'ok':True,'paired':True,'expiresDays':None if permanent or prior == (False,) else 90}
     if action=='revokeAll':
         if set(payload)!={'action'}:raise ValueError('Invalid revoke')
         if handset_cloud.enabled():
@@ -513,16 +556,16 @@ def handle(conn, payload):
 
 def status(conn):
     if handset_cloud.enabled():
-        rows = conn.execute("SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports,created_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20").fetchall()
+        rows = conn.execute("SELECT token_hash,revoked,CASE WHEN isfinite(expires_at) THEN expires_at END,received_at,payload,workflow_reports,created_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20").fetchall()
         rows = _cloud_status(conn,rows)
     else:
-        rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports
+        rows=conn.execute('''SELECT token_hash,revoked,CASE WHEN isfinite(expires_at) THEN expires_at END,received_at,payload,workflow_reports
         FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20''').fetchall()
     now=datetime.now(timezone.utc)
     return {'status':'observed' if rows else 'not-paired','readOnly':True,'remoteControl':False,
         'listImports':__import__('android_list').status(conn),
-        'devices':[{'deviceId':r[0][:12],'revoked':r[1],'expiresAt':r[2].isoformat(),
+        'devices':[{'deviceId':r[0][:12],'revoked':r[1],'expiresAt':r[2].isoformat() if r[2] else None,
           'receivedAt':r[3].isoformat() if r[3] else None,
-          'fresh':bool(not r[1] and r[2]>now and r[3] and (now-r[3]).total_seconds()<1800 and r[4] and -60<=(now-timestamp(r[4]['observedAt'])).total_seconds()<1800),
-          'report':r[4], 'technicalWorkflowReportCount':len(r[5]) if not r[1] and r[2]>now else 0,
-          'technicalWorkflowReport':r[5][-1] if not r[1] and r[2]>now and r[5] else None} for r in rows]}
+          'fresh':bool(not r[1] and (r[2] is None or r[2]>now) and r[3] and (now-r[3]).total_seconds()<1800 and r[4] and -60<=(now-timestamp(r[4]['observedAt'])).total_seconds()<1800),
+          'report':r[4], 'technicalWorkflowReportCount':len(r[5]) if not r[1] and (r[2] is None or r[2]>now) else 0,
+          'technicalWorkflowReport':r[5][-1] if not r[1] and (r[2] is None or r[2]>now) and r[5] else None} for r in rows]}

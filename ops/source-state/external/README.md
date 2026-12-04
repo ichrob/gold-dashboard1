@@ -37,3 +37,50 @@ Rückrollziel für **neue** Schreibvorgänge: Worker-Version b01b225f-c753-49dc-
 Lokales Replay aus verifiziertem B2-Archiv: 2.911 echte Health-Ereignisse, 54 Ergebnisvergleiche über neun Codes und sechs Zeitgrenzen exakt gleich, einschließlich first/last. Früher 16.470 Codezeilen, jetzt 2.904 Nachweiszeilen und 79 Musterzuordnungen. Dies sind logische Datenmengen, keine hochgerechneten Cloudflare-Abrechnungswerte.
 
 Der Live-Sortierindex für Statusansichten erfasst nur key!='default'. Direkte Statusabfragen nutzen den Primärschlüssel. Der ursprüngliche Index lässt sich per CREATE INDEX bob_status_views_recent ON bob_status_views_v1(name,at DESC) wiederherstellen. Der erste reguläre Messpunkt nach der Änderung (17:46 UTC) ergab zwei geschriebene Zeilen für zwei Status-UPSERTs.
+
+## Nativer Abschnittsimport und Archivcursor
+
+`native-import.mjs` verarbeitet einen abgeschlossenen JSON-Abschnitt mit genau
+den sechs Journaltabellen. Je Tabelle enthält das Objekt Positionszeilen in der
+Spaltenreihenfolge des jeweiligen CREATE TABLE. Für Samples lautet die Reihenfolge
+flags, observed, event_id. Leere Tabellen müssen als leere Arrays erscheinen.
+Höchstens 256 Zeilen und 4 MiB je Abschnitt. Ein Ereignis, seine gesamte Evidenz
+und das verwendete Flags-Dictionary gehören in denselben Abschnitt. Eine
+Dictionary-Zeile darf in mehreren Abschnitten identisch vorkommen. Den SHA-256
+der exakten UTF-8-Bytes aus einem unabhängig aufbewahrten, vertrauenswürdigen
+Quellmanifest entnehmen. Der Aufruf mit dem Journal-Ziel in TURSO_DATABASE_URL
+und dem zugehörigen TURSO_AUTH_TOKEN lautet
+`node native-import.mjs abgeschlossener-abschnitt.json SHA256`.
+Eine Abweichung bei einem bestehenden Schlüssel (auch bei Statusansichten)
+verwirft die Transaktion. Einen neuen Quellschnitt für veränderliche Zeilen
+gesondert abstimmen. Das Programm bestätigt die importierten Abschnitte. Die
+Abdeckung sämtlicher Quellzeilen und zwischenzeitlicher Änderungen muss über
+das übergeordnete Quellmanifest belegt werden.
+
+Für optionale Archivierung im isolierten Worker ein eigenes OPS_ARCHIVE binden.
+Zusätzlich operations-archive-cursor.sql anwenden. Bei Migration den
+abgenommenen Quellcursor und seine Generation separat übernehmen. Der
+Worker hält den Client nach dem Schreib-ACK bis zum Archivabschluss offen.
+Die Nutzerfreigabe für die produktive Umschaltung setzt die dokumentierten
+Kapazitäts-, Remote-Restore-, ACK-, Leser- und Inflight-Nachweise voraus.
+
+Ein unabhängiger B2-Readback erfolgt mit
+`python verify_archive.py --bucket BUCKET --restore-sha256 SHA256 --source-bytes BYTES`.
+Beide Werte stammen aus dem abgeschlossenen Quellmanifest. Der Aufruf benötigt
+ausschließlich das vorhandene B2-Objekt und Leserechte. Er prüft AES256,
+Originalgröße, SHA-256 und die Wiederherstellung aller sechs Tabellen in einer
+frischen lokalen Datenbank.
+
+Das vorhandene Ziel in bob-operations-staging trägt das Präfix bob_next_.
+Die ersten fünf Tabellen und ihre Fremdschlüssel wurden am 03.12. direkt am
+Ziel geprüft. Die sechste isolierte Tabelle wird additiv mit
+native-journal-staging.sql angelegt. Vor jedem Import werden Spalten,
+Typen, Primärschlüssel und die Referenzen der Evidenz geprüft. Der Import
+schreibt ausschließlich in diese sechs isolierten Tabellen. Der bestehende
+Produktivpfad für Statusansichten verwendet bob_current_status_v2.
+
+Für die Abnahme des nativen Bestands im Staging-Adapter
+`JOURNAL_TABLE_SET=next` setzen. Er greift dann für Operations, Ledger,
+Status-v1 und Archivcursor auf die isolierten Tabellen zu. SQL-Werte werden
+unverändert als Parameter übergeben. Die additive Migration legt den getrennten Archivcursor zunächst leer an.
+Erst den belegten Quellcursor übernehmen und danach das Archiv-Binding aktivieren.

@@ -7,11 +7,29 @@ from unittest.mock import patch
 import snaptrade_bridge as bridge
 
 
+class _CurrentTestThreadLock:
+    """Keep a process-wide background fixture out of this test's probe."""
+
+    def __init__(self):
+        self.owner = threading.get_ident()
+        self.lock = threading.Lock()
+
+    def acquire(self, blocking=True):
+        if threading.get_ident() != self.owner:
+            return False
+        return self.lock.acquire(blocking=blocking)
+
+    def release(self):
+        if threading.get_ident() != self.owner:
+            raise RuntimeError('catalog test lock released by non-owner')
+        self.lock.release()
+
+
 class BrokerCatalogueProbeTests(unittest.TestCase):
     def setUp(self):
-        # A prior server fixture may still own the process-wide probe lock.
-        # Each unit test controls its own synchronization and provider mock.
-        lock_patch = patch.object(bridge, '_CATALOG_LOCK', threading.Lock())
+        # Earlier HTTP tests can leave the real server maintenance thread alive.
+        # It must not consume this fixture's provider mock or mutate its globals.
+        lock_patch = patch.object(bridge, '_CATALOG_LOCK', _CurrentTestThreadLock())
         lock_patch.start()
         self.addCleanup(lock_patch.stop)
         self.config = bridge._CONFIG

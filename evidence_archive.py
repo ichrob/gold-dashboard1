@@ -41,6 +41,19 @@ bob_degiro_product_audit bob_storage_samples bob_metric_checks
 bob_history_eval_segments bob_history_eval_cursor
 bob_diagnostic_history bob_real_trades bob_real_trade_events bob_research_enhancements
 bob_research_transcripts bob_research_priorities bob_youtube_feed_archive bob_video_ocr'''.split())
+STUDY_TABLES = frozenset('''bob_model_paper_trial
+bob_confirmed_scenario_shadow
+bob_short_regime_state
+bob_ko_distance_state
+bob_independent_intraday_paper
+bob_intraday_timing_state
+bob_intraday_timing_cases
+bob_intraday_ko_leverage
+bob_entry_opportunity_state
+bob_rapid_leverage_state
+bob_rapid_leverage_cases
+bob_early_warning_spot_cases'''.split())
+TABLES = TABLES | STUDY_TABLES
 TYPE = re.compile(r'^(?:text|boolean|smallint|integer|bigint|real|double precision|bytea|json|jsonb|date|uuid|numeric(?:\(\d+(?:,\d+)?\))?|character varying(?:\(\d+\))?|character(?:\(\d+\))?|timestamp(?:\(\d+\))? (?:with|without) time zone|time(?:\(\d+\))? (?:with|without) time zone|interval)(?:\[\])?$')
 MAX_BYTES = 512 * 1024 * 1024  # compressed archive / remote download
 MAX_RAW_BYTES = 4 * 1024 * 1024 * 1024  # streamed, never held together
@@ -165,6 +178,26 @@ def copy_out(conn, query, output, limit):
         return canonical_copy(copy, output, limit)
 
 
+def source_copy_blocks(conn, schema, table, columns):
+    """Keep individual history COPY statements short within the export snapshot."""
+    from psycopg import sql
+    if table != 'bob_diagnostic_history':
+        with conn.cursor() as cur, cur.copy(copy_query(schema, table, columns)) as copy:
+            yield from copy
+        return
+
+    relation = sql.Identifier(schema, table)
+    # Stream only the primary keys from the same REPEATABLE READ transaction.
+    # The text cursor and COPY both use the original values, including empty IDs.
+    with conn.cursor(name='bob_archive_history_ids') as keys, conn.cursor() as cur:
+        keys.execute(sql.SQL('SELECT id FROM {} ORDER BY id').format(relation))
+        while page := keys.fetchmany(128):
+            query = sql.SQL('COPY (SELECT {} FROM {} WHERE id = ANY(%s::text[])) TO STDOUT').format(
+                sql.SQL(',').join(map(sql.Identifier, columns)), relation)
+            with cur.copy(query, ([row[0] for row in page],)) as copy:
+                yield from copy
+
+
 def copy_segments(blocks, limit):
     """Yield one bounded on-disk segment at a time; never split a COPY row."""
     total = size = 0
@@ -234,18 +267,17 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
                     ORDER BY a.attnum''', (schema, table)).fetchall()
                 if not columns or any(not TYPE.fullmatch(t) for _,t in columns):
                     raise ValueError('Unsupported column type; export stopped without deleting data')
-                query = copy_query(schema, table, [c[0] for c in columns])
-                with conn.cursor().copy(query) as copy:
-                    for segment, part in enumerate(copy_segments(copy, remaining)):
-                        filename = str(len(manifest['tables'])) + '.copy'
-                        with z.open(filename, 'w') as out:
-                            proof = canonical_copy(iter(lambda: part.read(1024*1024), b''), out, SEGMENT_BYTES)
-                        remaining -= proof['bytes']
-                        manifest['tables'].append(dict(name=table, segment=segment, columns=columns, file=filename, **proof))
-                        if stage.stat().st_size > MAX_BYTES:
-                            raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
-                        if progress:
-                            progress('export-' + str((MAX_RAW_BYTES-remaining)//(1024*1024)) + '-MiB')
+                blocks = source_copy_blocks(conn, schema, table, [c[0] for c in columns])
+                for segment, part in enumerate(copy_segments(blocks, remaining)):
+                    filename = str(len(manifest['tables'])) + '.copy'
+                    with z.open(filename, 'w') as out:
+                        proof = canonical_copy(iter(lambda: part.read(1024*1024), b''), out, SEGMENT_BYTES)
+                    remaining -= proof['bytes']
+                    manifest['tables'].append(dict(name=table, segment=segment, columns=columns, file=filename, **proof))
+                    if stage.stat().st_size > MAX_BYTES:
+                        raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
+                    if progress:
+                        progress('export-' + str((MAX_RAW_BYTES-remaining)//(1024*1024)) + '-MiB')
             z.writestr('manifest.json', json.dumps(manifest, sort_keys=True))
         if stage.stat().st_size > MAX_BYTES:
             raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
@@ -253,6 +285,16 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
         os.chmod(stage, 0o600)
         os.link(stage, destination)
     return dict(sha256=digest(destination), **manifest)
+
+
+def restored_study_rows(items):
+    """Counts from verified segments only; missing table is not zero rows."""
+    result = {}
+    for item in items:
+        name = item['name']
+        if name in STUDY_TABLES:
+            result[name] = result.get(name, 0) + item['rows']
+    return result
 
 
 def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=False):
@@ -318,6 +360,8 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
             research_rows[name] = research_rows.get(name, 0) + item['rows']
     return dict(version=VERSION, archiveSha256=expected_sha256, restoreVerified=True,
                 restoredResearchRows=research_rows,
+                restoredStudyRows=restored_study_rows(manifest['tables']),
+                studyArchiveSnapshotAt=manifest['createdAt'],
                 verifiedAt=datetime.now(timezone.utc).isoformat(), tables=len({t['name'] for t in manifest['tables']}), segments=len(manifest['tables']),
                 restoreIsolation='session-temporary-tables' if temporary_session else 'separate-database',
                 rows=sum(t['rows'] for t in manifest['tables']),

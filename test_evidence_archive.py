@@ -75,6 +75,32 @@ class ArchiveSafety(unittest.TestCase):
         for profile in POLICIES:
             self.assertTrue(set(names(profile).values()) <= tables)
 
+    def test_all_reviewed_independent_study_tables_are_archived(self):
+        required = {
+            'bob_model_paper_trial',
+            'bob_confirmed_scenario_shadow',
+            'bob_short_regime_state',
+            'bob_ko_distance_state',
+            'bob_independent_intraday_paper',
+            'bob_intraday_timing_state',
+            'bob_intraday_timing_cases',
+            'bob_intraday_ko_leverage',
+            'bob_entry_opportunity_state',
+            'bob_rapid_leverage_state',
+            'bob_rapid_leverage_cases',
+            'bob_early_warning_spot_cases',
+        }
+        self.assertTrue(required <= archive.selected_tables())
+
+    def test_study_restore_counts_distinguish_missing_from_empty_and_sum_segments(self):
+        items = [dict(name='bob_model_paper_trial', rows=2),
+                 dict(name='bob_model_paper_trial', rows=3),
+                 dict(name='bob_independent_intraday_paper', rows=0),
+                 dict(name='bob_oauth', rows=99)]
+        self.assertEqual(archive.restored_study_rows(items),
+                         {'bob_model_paper_trial': 5, 'bob_independent_intraday_paper': 0})
+        self.assertEqual(archive.restored_study_rows([]), {})
+
     def test_decision_product_pointers_have_restorable_backup_ledgers(self):
         # A backup of bob_decision_audit alone would preserve the pointer
         # but lose its content address. Restore must include the immutable
@@ -112,6 +138,23 @@ class ArchiveSafety(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'), 'requires isolated PostgreSQL')
 class ArchivePostgres(unittest.TestCase):
+    def test_paged_history_copy_matches_original_bytes(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            conn.execute("CREATE TEMP TABLE bob_diagnostic_history(id text PRIMARY KEY, payload text)")
+            relation = "bob_diagnostic_history"
+            cols = ["id", "payload"]
+            def compare():
+                blocks = archive.source_copy_blocks(conn, "pg_temp", relation, cols)
+                actual = sorted(b"".join(map(bytes, blocks)).splitlines(keepends=True))
+                with conn.cursor() as cur, cur.copy(archive.copy_query("pg_temp", relation, cols)) as cp:
+                    original = sorted(b"".join(map(bytes, cp)).splitlines(keepends=True))
+                self.assertEqual(actual, original)
+            compare()
+            conn.execute("INSERT INTO bob_diagnostic_history SELECT i::text, repeat('x', 15) FROM generate_series(1, 259) i")
+            conn.execute("INSERT INTO bob_diagnostic_history VALUES (%s,%s),(%s,NULL)", ("", "a\nb", "a'b"))
+            compare()
+
     def test_daily_research_and_candles_share_the_default_snapshot(self):
         import psycopg
         from psycopg import sql

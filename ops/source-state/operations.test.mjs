@@ -7,7 +7,8 @@ import worker from './worker.mjs';
 test('original times, immutable retries, repair evidence, verified archive', async () => {
   const sql = new DatabaseSync(':memory:');
   sql.exec(readFileSync(new URL('./operations-schema.sql',import.meta.url),'utf8'));
-  const session = {prepare:query=>({bind:(...args)=>({
+  sql.exec(readFileSync(new URL('./operations-archive-cursor.sql',import.meta.url),'utf8'));
+  const session = {prepare:query=>({first:()=>sql.prepare(query).get(),bind:(...args)=>({
     all:()=>({results:sql.prepare(query).all(...args)}),run:()=>sql.prepare(query).run(...args)
   })}),batch:stmts=>stmts.map(s=>s.all())};
   const kv = new Map();
@@ -29,13 +30,88 @@ test('original times, immutable retries, repair evidence, verified archive', asy
   assert.equal(report.events.length,1);
   assert.deepEqual(report.totals,[{good:1,bad:0,first:at,last:at}]);
   assert.equal((await call({op:'put',event:{...e,stage:'input'}})).status,400);
+  // Include both actual FK-dependent evidence representations.
+  env.HEALTH_CODE_STORAGE='compact';
+  const compact={...e,id:'c'.repeat(32),payload:{evidenceVersion:2,goodCodes:['compact-job'],badCodes:[]}};
+  assert.equal(await (await call({op:'put',event:compact})).json(),true);
   sql.exec('UPDATE bob_operations_v1 SET received=1');
-  await call({op:'put',event:{...e,id:'0'.repeat(32),stage:'transport',payload:{outcome:'ok'}}});
+  const oldOriginals=()=>sql.prepare('SELECT * FROM bob_operations_v1 WHERE received=1 ORDER BY id').all();
+  const evidence=()=>[
+    sql.prepare('SELECT * FROM bob_operation_codes_v1 ORDER BY code,observed,event_id').all(),
+    sql.prepare('SELECT * FROM bob_health_samples_v2 ORDER BY flags,observed,event_id').all(),
+    sql.prepare('SELECT * FROM bob_health_flags_v2 ORDER BY code,flags').all()
+  ];
+  const originalsBefore=oldOriginals(), evidenceBefore=evidence();
+  assert.equal(originalsBefore.length,2);
+  assert.deepEqual(evidenceBefore.map(rows=>rows.length),[1,1,1]);
+  const repairs=[{code:'job',after:at-1},{code:'compact-job',after:at-1}];
+  const totalsBefore=(await (await call({op:'report',repairs})).json()).totals;
+  assert.deepEqual(totalsBefore,[{good:1,bad:0,first:at,last:at},{good:1,bad:0,first:at,last:at}]);
+  const trigger={...e,id:'0'.repeat(32),stage:'transport',payload:{outcome:'ok'}};
+  assert.equal(await (await call({op:'put',event:trigger})).json(),true);
   await Promise.all(pending);
+  assert.equal(kv.size,1);
   const packed=await new Response(new Blob([[...kv.values()][0]]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
-  assert.equal(JSON.parse(packed[0].event).at,at);
-  assert.equal(sql.prepare('SELECT count(*) n FROM bob_operation_codes_v1').get().n,0);
-  assert.equal(sql.prepare('SELECT count(*) n FROM bob_operations_v1').get().n,1);
+  assert.deepEqual(packed,originalsBefore.map(({id,received,event})=>({id,received,event})));
+  // A successful gzip readback lacks independent restore and reference
+  // parity: neither original nor either dependent evidence may disappear.
+  assert.deepEqual(oldOriginals(),originalsBefore);
+  assert.deepEqual(evidence(),evidenceBefore);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bob_operations_v1').get().n,3);
+  assert.deepEqual((await (await call({op:'report',repairs})).json()).totals,totalsBefore);
+  // A retry reuses the same archive and does not retire the source.
+  assert.equal(await (await call({op:'put',event:trigger})).json(),true);
+  await Promise.all(pending);
+  assert.equal(kv.size,1);
+  assert.deepEqual(oldOriginals(),originalsBefore);
+  assert.deepEqual(evidence(),evidenceBefore);
+  // An invalid archive readback also preserves all evidence and the ACK.
+  const beforeFailure=sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get();
+  sql.prepare('INSERT INTO bob_operations_v1 VALUES(?,?,?,?,?)').run('e'.repeat(32),'transport',at,2,'{}');
+  const beforeRetry=sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get();
+  archive.get=()=>new Blob(['invalid gzip']).stream();
+  assert.equal(await (await call({op:'put',event:trigger})).json(),true);
+  await assert.rejects(pending.at(-1));
+  assert.deepEqual(sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get(),beforeRetry);
+  assert.equal(beforeRetry.received,beforeFailure.received);
+  assert.deepEqual(oldOriginals(),originalsBefore);
+  assert.deepEqual(evidence(),evidenceBefore);
+  assert.deepEqual((await (await call({op:'report',repairs})).json()).totals,totalsBefore);
+  // Several pages share one receipt time. A concurrent historical import
+  // during readback invalidates the pending acknowledgement.
+  const cursor=()=>sql.prepare('SELECT * FROM bob_operations_archive_cursor_v1').get();
+  const insert=sql.prepare('INSERT INTO bob_operations_v1 VALUES(?,?,?,?,?)');
+  for(let i=1;i<=260;i++) insert.run('1'+i.toString(16).padStart(31,'0'),'transport',at,3,'{}');
+  const readArchive=key=>kv.has(key)?new Blob([kv.get(key)]).stream():null;
+  let interrupted=false;
+  archive.get=key=>{
+    if(kv.has(key) && !interrupted) {
+      interrupted=true;
+      insert.run('1'.repeat(31)+'0','transport',at,0.5,'{}');
+    }
+    return readArchive(key);
+  };
+  async function advance() {
+    assert.equal(await (await call({op:'put',event:trigger})).json(),true);
+    await pending.at(-1);
+  }
+  await advance();
+  assert.equal(interrupted,true);
+  assert.equal(cursor().received,0.5);
+  assert.equal(cursor().event_id,'');
+  archive.get=readArchive;
+  for(let i=0;i<3;i++) await advance();
+  const completed=cursor();
+  assert.equal(completed.received,3);
+  const archivedIds=new Set();
+  for(const value of kv.values()) {
+    const stream=new Blob([value]).stream().pipeThrough(new DecompressionStream('gzip'));
+    for(const row of await new Response(stream).json()) archivedIds.add(row.id);
+  }
+  assert.deepEqual(archivedIds,new Set(sql.prepare('SELECT id FROM bob_operations_v1 WHERE received<=3').all().map(r=>r.id)));
+  archive.get=()=>assert.fail('fully archived page read again');
+  await advance();
+  assert.deepEqual(cursor(),completed);
   sql.close();
 });
 
@@ -72,7 +148,9 @@ test('repair summaries, episode ordering, signed-receipt lookup and paged delive
 });
 
 
-test('compact evidence matches legacy across retries, mode changes and strict clock boundaries', async () => {
+test('compact evidence matches legacy across retries, mode changes and strict clock boundaries', async (t) => {
+  let receiptMs = Date.now();
+  t.mock.method(Date, 'now', () => receiptMs);
   function harness() {
     const sql = new DatabaseSync(':memory:');
     sql.exec(readFileSync(new URL('./operations-schema.sql',import.meta.url),'utf8'));
@@ -100,6 +178,7 @@ test('compact evidence matches legacy across retries, mode changes and strict cl
       evidenceVersion:i%5?2:1}
   }));
   for (const [i,event] of events.entries()) {
+    receiptMs += 1000;
     mixed.env.HEALTH_CODE_STORAGE=i>=8 && i<40?'compact':'legacy';
     for (const h of [reference,mixed]) await h.call({op:'put',event});
   }

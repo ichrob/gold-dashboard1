@@ -122,8 +122,8 @@ class SGDiscoveryTests(unittest.TestCase):
                 self.assertNotIn('leverageAt', got)
                 self.assertIsNone(got['conditions']['ko']['at'])
 
-    def test_two_current_degiro_eur_isins_are_issuer_verified_without_guessing(self):
-        for isin in ('DE000SX7PE82', 'DE000FA94U71'):
+    def test_eur_routing_hints_require_verified_issuer_identity(self):
+        for isin in ('DE000SX7PE82', 'DE000FA94U71', 'DE000SJ12344'):
             with self.subTest(isin=isin):
                 sg_direct._CACHE.clear()
                 sg_direct._TERMS.clear()

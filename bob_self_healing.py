@@ -64,7 +64,7 @@ def _append(kind, code, detail):
         pass
 
 
-def restart_worker(code, stopped, starter, *, now=None):
+def restart_worker(code, stopped, starter, *, now=None, external=False):
     """Attempt only an allowlisted idempotent worker restart, not a code change.
 
     Restarting a thread is NOT considered a successful repair. The background
@@ -79,21 +79,24 @@ def restart_worker(code, stopped, starter, *, now=None):
         attempts = [at for at in _RESTART_HISTORY.get(code, []) if 0 <= timestamp-at < _RESTART_WINDOW]
         _RESTART_HISTORY[code] = attempts
         if len(attempts) >= _MAX_RESTARTS:
-            if code not in _PAUSE_LOGGED:
+            if not external and code not in _PAUSE_LOGGED:
                 _append("repair-failed", code, "Drei Wiederanläufe ohne bestätigte Erholung; Neustarts vorübergehend pausiert, KI-Prüfung erforderlich")
                 _PAUSE_LOGGED.add(code)
             return False
         _PAUSE_LOGGED.discard(code)
         attempts.append(timestamp)
         _LAST_ATTEMPTS[code] = timestamp
-        if code not in _UNRESOLVED:
+        if not external and code not in _UNRESOLVED:
             _UNRESOLVED.add(code)
             _append("detected", code, MESSAGES[code])
     try:
         starter()
     except Exception as exc:
-        _append("repair-failed", code, "Neustart fehlgeschlagen (" + type(exc).__name__ + ")")
+        if not external:
+            _append("repair-failed", code, "Neustart fehlgeschlagen (" + type(exc).__name__ + ")")
         return False
+    if external:
+        return True  # Cloudflare owns the receipt and independent confirmation.
     with _LOCK:
         _PENDING[code] = dict(at=timestamp, startedWall=time.time(), healthySince=None, goodChecks=0)
         _HEALTHY.pop(code, None)

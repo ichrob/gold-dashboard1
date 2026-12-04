@@ -60,7 +60,7 @@ class ImmediateEntryNavigation(unittest.TestCase):
             "private fun chooseQuoteRefresh()", 1
         )[0]
         self.assertIn("MorningReadRun.refreshSourceSnapshot(this)", chooser)
-        self.assertIn("14*60*60*1000L", chooser)
+        self.assertNotIn("14*60*60*1000L", chooser)
         self.assertIn("freshListNeeded = true", chooser)
         self.assertIn("showEntryNavigationStartProblem(", chooser)
         self.assertIn("it.message ?: \"Navigationstest nicht verfügbar.\"", chooser)
@@ -128,7 +128,7 @@ class ImmediateEntryNavigation(unittest.TestCase):
         self.assertIn(".maxByOrNull { it.first }?.second", choice)
         activity = source("ProductReadActivity.kt")
         self.assertIn('MorningReadRun.refreshSourceSnapshot(this)', activity)
-        self.assertIn('14*60*60*1000L', activity)
+        self.assertIn("it in 1..System.currentTimeMillis()", run)
         self.assertIn('PhoneDiagnostics.listStatus(app,org.json.JSONObject()', activity)
 
     def test_completed_last_product_sends_guarded_back_and_retains_result(self):
@@ -221,7 +221,7 @@ class ImmediateEntryNavigation(unittest.TestCase):
         server = Path(__file__).parent.joinpath("android_list.py").read_text()
         self.assertIn("refresh_plan(row[1] or [],products,selected,terminal_isins)", server)
         self.assertIn('row[0].get(\'stage\')==\'synced\'', server)
-        self.assertIn("Owned list expired for targeted refresh", server)
+        self.assertIn("Saved list revision no longer current for targeted refresh", server)
         read_run = source("MorningReadRun.kt")
         self.assertIn("if(requested!=null) check(requested.keys==values.toSet()", read_run)
         self.assertIn("ProductDetailDelivery.streamCurrent(c)", read_run)

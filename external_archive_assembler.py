@@ -79,6 +79,22 @@ def _copy_checked(src, out, item):
         raise ValueError('Segment proof mismatch')
 
 
+def _publish(candidate, destination):
+    if hasattr(os, 'link'):
+        os.link(candidate, destination)
+    else:
+        # Android: atomic rename, never replace an existing target.
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        rename = libc.renameat2
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                           ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        if rename(-100, os.fsencode(candidate), -100, os.fsencode(destination), 1):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(destination))
+
+
 def assemble(staging, destination, expected_manifest_sha256):
     """Compress in bounded blocks; verify ZIP; publish without overwrite."""
     staging, destination = Path(staging), Path(destination)
@@ -114,21 +130,77 @@ def assemble(staging, destination, expected_manifest_sha256):
         size = candidate.stat().st_size
         with candidate.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        if hasattr(os, 'link'):
-            os.link(candidate, destination)
-        else:
-            # Android: atomic rename, never replace an existing target.
-            import ctypes
-            libc = ctypes.CDLL(None, use_errno=True)
-            rename = libc.renameat2
-            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
-                               ctypes.c_char_p, ctypes.c_uint]
-            rename.restype = ctypes.c_int
-            if rename(-100, os.fsencode(candidate), -100, os.fsencode(destination), 1):
-                error = ctypes.get_errno()
-                raise OSError(error, os.strerror(error), str(destination))
+        _publish(candidate, destination)
     return dict(sha256=digest, archiveBytes=size,
                 sourceBytes=sum(x['bytes'] for x in m['tables']),
                 segments=len(m['tables']), byteVerification=True,
                 restoreVerified=False, evidenceDeleted=False,
                 deletionPermitted=False)
+
+
+def recompress(source, destination, expected_archive_sha256):
+    """Offline candidate only: reuse a trusted ZIP, never export or replace it.
+
+    Preserve exact manifest and logical COPY bytes; a new container hash is
+    NOT a database restore proof or authority to retire the original.
+    """
+    source, destination = Path(source), Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    if not _hex(expected_archive_sha256):
+        raise ValueError('Invalid archive digest')
+    with _open_regular(source) as original:
+        source_size = os.fstat(original.fileno()).st_size
+        if not 0 < source_size <= MAX_BYTES:
+            raise ValueError('Source archive size limit')
+        if hashlib.file_digest(original, 'sha256').hexdigest() != expected_archive_sha256:
+            raise ValueError('Source archive digest mismatch')
+        original.seek(0)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+            candidate = Path(tmp) / 'candidate.zip'
+            with zipfile.ZipFile(original) as src:
+                names = src.namelist()
+                if len(names) != len(set(names)):
+                    raise ValueError('Duplicate archive members')
+                if src.getinfo('manifest.json').file_size > MAX_MANIFEST:
+                    raise ValueError('Manifest too large')
+                raw = src.read('manifest.json')
+                m = _manifest(raw, hashlib.sha256(raw).hexdigest())
+                expected = [x['file'] for x in m['tables']] + ['manifest.json']
+                if names != expected:
+                    raise ValueError('Unexpected archive members')
+                with zipfile.ZipFile(candidate, 'w', zipfile.ZIP_DEFLATED,
+                                     compresslevel=6) as out:
+                    for item in m['tables']:
+                        if src.getinfo(item['file']).file_size != item['bytes']:
+                            raise ValueError('Segment size mismatch')
+                        with src.open(item['file']) as inp, out.open(item['file'], 'w') as dest:
+                            _copy_checked(inp, dest, item)
+                        if candidate.stat().st_size > MAX_BYTES:
+                            raise ValueError('Compressed byte limit')
+                    out.writestr('manifest.json', raw)
+            original.seek(0)
+            if hashlib.file_digest(original, 'sha256').hexdigest() != expected_archive_sha256:
+                raise ValueError('Source changed during recompression')
+            size = candidate.stat().st_size
+            if size > MAX_BYTES:
+                raise ValueError('Compressed byte limit')
+            with zipfile.ZipFile(candidate) as out:
+                if out.namelist() != expected or out.read('manifest.json') != raw:
+                    raise ValueError('Candidate inventory mismatch')
+                for item in m['tables']:
+                    with out.open(item['file']) as inp:
+                        _copy_checked(inp, None, item)
+            receipt = dict(originalArchiveBytes=source_size, archiveBytes=size,
+                           sourceBytes=sum(x['bytes'] for x in m['tables']),
+                           segments=len(m['tables']), byteVerification=True,
+                           restoreVerified=False, evidenceDeleted=False,
+                           deletionPermitted=False, originalSha256=expected_archive_sha256)
+            if size >= source_size:
+                return dict(receipt, status='not-smaller', candidatePublished=False)
+            os.chmod(candidate, 0o600)
+            with candidate.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            _publish(candidate, destination)
+            return dict(receipt, status='candidate', candidatePublished=True,
+                        sha256=digest, savedBytes=source_size-size)

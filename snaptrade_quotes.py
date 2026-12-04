@@ -237,3 +237,39 @@ def get_observation(position, get=read_json):
     except Exception:
         q['code'] = 'SOURCE_UNAVAILABLE'
     return secondary(position,q)
+
+
+def terminal_observation(product, get=None, now=None):
+    """Read only an exact issuer's original lifecycle record, without chart I/O.
+
+    Called by the existing active-trade worker only when the normal quote
+    cannot establish a reliable lifecycle. No orders or implied settlement.
+    """
+    get=get or read_json
+    now=now or datetime.now(timezone.utc)
+    isin,currency=product.get('isin'),product.get('currency')
+    source=str(product.get('source') or '')
+    if not valid_isin(isin) or currency not in ('EUR','CHF'):return None
+    try:
+        if source.startswith('Société Générale ·') and currency=='EUR':
+            raw=get(SG+'EmcWebApi/api/Products/'+isin)
+            observation=parse_sg(raw,[],isin,currency,now)
+            status=raw['Status']
+            # Generic inactive or missing active bit is not terminal proof.
+            if not status & (2|8|16|32):return None
+            proof={'issuerRawStatus':status}
+        elif source.startswith('BNP Paribas ·'):
+            raw=get(BNP+'apiv2/api/v1/product/header/'+isin+'?_='+str(int(time.time()//30)*30000),
+                    {'clientid':'0','languageid':'de'})
+            observation=parse_bnp(raw,isin,currency,now)
+            flags=raw['result']['config']
+            # Require an explicit KO or lifecycle-ended flag, not a suspension.
+            if not (flags['isKnockedOut'] or flags['isLifeCycleEnded']):return None
+            proof={'issuerKnockedOut':flags['isKnockedOut'],'issuerLifeCycleEnded':flags['isLifeCycleEnded']}
+        else:return None
+        if observation.get('identityVerified') is not True or observation.get('ended') is not True:return None
+        return dict(isin=isin,currency=currency,source=observation['source'],
+                    observedAt=observation['observedAt'],kind='issuer-terminal',
+                    settlementConfirmed=False,brokerOrder=False,**proof)
+    except Exception:
+        return None
