@@ -1,6 +1,8 @@
 // Offline V22 attribution. No network, DB connection, polling or production action.
 // Input: source, definition, samples=[high,low,rebound]; bytes, epoch-second timestamps.
 // coTimed=true is an attestation by the data collector, not inferred here.
+// episodeEvidence is a collector attestation: id, source, instance, epoch, start,
+// end, maxGapSeconds and coverageComplete. The CLI cannot authenticate its source.
 // Usage: node ops/ram-v22-attribution.mjs --self-test OR JSON on stdin.
 import {readFileSync} from 'node:fs';
 function attribute(payload) {
@@ -32,12 +34,24 @@ function attribute(payload) {
     limitBytes:x.limit,usagePct:100*x.usage/x.limit,componentsBytes:parts[i],
     residualBytes:x.usage-sum(parts[i]),
     shareOfUsagePct:Object.fromEntries(Object.entries(parts[i]).map(([k,v])=>[k,x.usage?100*v/x.usage:null]))}));
+  const gapsSeconds = [s[1].timestamp - s[0].timestamp, s[2].timestamp - s[1].timestamp];
+  const evidence = payload.episodeEvidence;
+  const known = value => typeof value === "string" && value.trim().length > 0
+    && !/^(unknown|unavailable)$/i.test(value.trim());
+  const covered = evidence?.coverageComplete === true && known(evidence.id)
+    && evidence.source === payload.source && evidence.instance === s[0].instance
+    && evidence.epoch === s[0].epoch && valid(evidence.start) && valid(evidence.end)
+    && evidence.start <= s[0].timestamp && evidence.end >= s[2].timestamp
+    && valid(evidence.maxGapSeconds) && evidence.maxGapSeconds > 0
+    && gapsSeconds.every(gap => gap <= evidence.maxGapSeconds);
+  if (!covered) return {...unknown("episode-coverage-unverified"), status:"event-unverified",
+    snapshots, gapsSeconds};
   const winner=drop.dominantCoMovement && drop.dominantCoMovement===rebound.dominantCoMovement ? drop.dominantCoMovement:null;
-  return {status:winner?"component-co-movement":"mixed-or-inconclusive",component:winner,baseline:snapshots[0],low:snapshots[1],reboundSnapshot:snapshots[2],drop,rebound,source:payload.source,instance:s[0].instance,epoch:s[0].epoch,causalProof:false,productionChanges:false,notes:["File cache excludes shmem; no overlapping counters added.","Anonymous memory is not proof of PostgreSQL private memory.","No inference about reclaimability or workload causality."]};
+  return {status:winner?"component-co-movement":"mixed-or-inconclusive",component:winner,gapsSeconds,episodeEvidenceId:evidence.id,baseline:snapshots[0],low:snapshots[1],reboundSnapshot:snapshots[2],drop,rebound,source:payload.source,instance:s[0].instance,epoch:s[0].epoch,causalProof:false,productionChanges:false,notes:["File cache excludes shmem; no overlapping counters added.","Anonymous memory is not proof of PostgreSQL private memory.","No inference about reclaimability or workload causality."]};
 }
 function selftest(){
   const M=1048576, snap=(t,a,f,sh,k)=>({timestamp:t,anon:a*M,file:f*M,shmem:sh*M,kernel:k*M,usage:(a+f+k)*M,limit:256*M,instance:"db",epoch:"boot1",coTimed:true});
-  const p={source:"isolated-cgroup",definition:"cgroup-v2-memory.current",samples:[snap(1,90,100,20,10),snap(2,90,40,20,10),snap(3,90,100,20,10)]};
+  const p={episodeEvidence:{id:"fixture",coverageComplete:true,source:"isolated-cgroup",instance:"db",epoch:"boot1",start:1,end:3,maxGapSeconds:1},source:"isolated-cgroup",definition:"cgroup-v2-memory.current",samples:[snap(1,90,100,20,10),snap(2,90,40,20,10),snap(3,90,100,20,10)]};
   const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
   assert(attribute(p).component==="fileCache","file");
   assert(attribute({...p,samples:[snap(1,150,40,20,10),snap(2,90,40,20,10),snap(3,150,40,20,10)]}).component==="anon","anon");

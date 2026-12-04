@@ -48,15 +48,32 @@ class RamV22AttributionTests(unittest.TestCase):
                         coTimed=True, limit=256*M, anon=110*M,
                         file=file_mib*M, shmem=20*M, kernel=10*M,
                         usage=(120+file_mib)*M)
-        report = json.loads(self.run_cli(dict(
-            source="isolated-cgroup", definition="cgroup-v2-memory.current",
-            samples=[snap(1, 100), snap(2, 40), snap(3, 100)])))
+        evidence = dict(id="fixture", coverageComplete=True, source="isolated-cgroup",
+                        instance="test-db", epoch="test-boot", start=1, end=3,
+                        maxGapSeconds=1)
+        payload = dict(source="isolated-cgroup", definition="cgroup-v2-memory.current",
+                       episodeEvidence=evidence,
+                       samples=[snap(1, 100), snap(2, 40), snap(3, 100)])
+        report = json.loads(self.run_cli(payload))
         self.assertEqual(report["component"], "fileCache")
         self.assertEqual(report["baseline"]["componentsBytes"]["anon"], 110*M)
         self.assertEqual(report["baseline"]["componentsBytes"]["fileCache"], 80*M)
         self.assertEqual(report["baseline"]["residualBytes"], 0)
         self.assertEqual(report["rebound"]["totalBytes"], 60*M)
         self.assertFalse(report["causalProof"])
+
+        payload["samples"] = [snap(1, 100), snap(86401, 40), snap(604801, 100)]
+        for attestation in [None, evidence, dict(evidence, end=604801)]:
+            with self.subTest(attestation=attestation):
+                unverified = json.loads(self.run_cli(dict(payload, episodeEvidence=attestation)))
+                self.assertEqual(unverified["status"], "event-unverified")
+                self.assertEqual(unverified["gapsSeconds"], [86400, 518400])
+                self.assertEqual(len(unverified["snapshots"]), 3)
+                self.assertNotIn("component", unverified)
+        evidence.update(end=604801, maxGapSeconds=518400)
+        verified = json.loads(self.run_cli(payload))
+        self.assertEqual(verified["component"], "fileCache")
+        self.assertEqual(verified["episodeEvidenceId"], evidence["id"])
 
     def test_render_total_only_is_not_physical_evidence(self):
         report = json.loads(self.run_cli(dict(
