@@ -1,21 +1,22 @@
 // Immutable independent operations, repair and status receipt chains in staging.
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {importSlice} from './native-import.mjs';
+import {importSlice,validateTables} from './native-import.mjs';
+import {ensureProjection,historyPacket,dictionaryPacket,repairMembers} from './journal-source-projection.mjs';
 import {prepare} from './journal-delta.mjs';
 
 const root='c7df9479d74515ece22627afff50414238fde88d15922002fd475ba763e0bf25';
-const initial={operations:7152,repairs:1,status:1};
+const initial={operations:7152,repairs:1,status:1,history:1,dictionary:1};
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const hex=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const check=(value,msg)=>{if(!value) throw new Error(msg);};
-const templates={operations:'journal-operations-window.sql',repairs:'journal-repairs-window.sql',status:'journal-status-snapshot.sql'};
+const templates={operations:'journal-operations-window.sql',history:'journal-operations-window.sql',dictionary:'journal-dictionary-snapshot.sql',repairs:'journal-repairs-window.sql',status:'journal-status-snapshot.sql'};
 const receipts='bob_next_journal_slices_v1';
 const revisions='bob_next_journal_status_snapshots_v1';
 
 export async function sourceQuery(stream,first,last) {
   check(Object.hasOwn(initial,stream) && Number.isSafeInteger(first) && Number.isSafeInteger(last) &&
-    first>=initial[stream] && last>=first && last-first<452 && (stream!=='status'||first===last) &&
+    first>=initial[stream] && last>=first && last-first<452 && (!['status','dictionary'].includes(stream)||first===last) && (stream!=='history'||last<=7151) &&
     (stream!=='repairs'||last-first<256),'Invalid stream interval');
   const sql=await readFile(new URL('./'+templates[stream],import.meta.url),'utf8');
   return sql.replaceAll('{first}',String(first)).replaceAll('{last}',String(last));
@@ -31,26 +32,38 @@ export async function prepareWindow(desc,raw) {
     'Independent source or version receipt mismatch');
   const rows=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
   check(Array.isArray(rows),'Source shape mismatch');
-  const allowed={operations:[0,1,2,3],repairs:[4],status:[5]}[stream];
+  const allowed={operations:[0,1,2,3],history:[0,1,2,3],repairs:[4],status:[5],dictionary:[2]}[stream];
   check(rows.every(r=>r && allowed.includes(r.t)),'Mixed journal streams');
-  const primary=stream==='operations'?rows.filter(r=>r.t===0):rows;
-  if (stream==='status') {
+  const eventStream=stream==='operations'||stream==='history';
+  const primary=eventStream?rows.filter(r=>r.t===0):rows;
+  if (stream==='status'||stream==='dictionary') {
     check(rows.length<=256 && rows.every(r=>r.n===null),'Incomplete status snapshot');
+  } else if(stream==='history') {
+    check(primary.every((r,i)=>Number.isSafeInteger(r.n) && r.n>=first && r.n<=last && (!i||r.n>primary[i-1].n)),'Invalid source ordinals');
   } else {
     check(primary.length===last-first+1 && primary.every((r,i)=>r.n===first+i),'Missing source ordinals');
   }
-  const result=stream==='operations'?prepare(rows,first,last):prepare(rows,1,0);
+  let result;
+  if(stream==='dictionary') {
+    result=prepare([],1,0);
+    const tables=Object.fromEntries(Object.keys(result.receipt.counts).map(k=>[k,[]]));
+    tables.bob_health_flags_v2=rows.map(r=>[r.a,r.b,r.c,r.d]);
+    validateTables(tables);
+    const bytes=Buffer.from(JSON.stringify(tables));
+    result.packages=[{bytes,sha256:digest(bytes)}];
+    result.receipt.counts.bob_health_flags_v2=rows.length;
+  } else result=eventStream?prepare(rows,first,last,stream==='history'):prepare(rows,1,0);
   const ordinals=new Map(primary.map(r=>[r.a,r.n]));
   const packets=result.packages.map(({bytes,sha256})=>{
     const tables=JSON.parse(bytes);
-    const targetRows=stream==='operations'?tables.bob_operations_v1:tables.bob_repairs_v1;
+    const targetRows=eventStream?tables.bob_operations_v1:tables.bob_repairs_v1;
     const ordinalIds=targetRows.map(row=>[ordinals.get(row[0]),row[0]]);
     return {sha256,ordinalCount:ordinalIds.length,ordinalIdSha256:digest(JSON.stringify(ordinalIds))};
   });
   const manifest={version:2,account:result.receipt.account,database:result.receipt.database,
     stream,first,last,previous,sqlSha256,sourceSha256,sourceBytes,sourceVersion,
     counts:result.receipt.counts,packets};
-  return {manifest,sha256:digest(JSON.stringify(manifest)),packages:result.packages};
+  return {manifest,sha256:digest(JSON.stringify(manifest)),packages:result.packages,ordinals};
 }
 
 async function claim(client,window) {
@@ -95,11 +108,18 @@ async function archiveStatus(client,sha,rows) {
 
 export async function applyWindow(client,window) {
   await claim(client,window);
+  if (['history','dictionary','repairs'].includes(window.manifest.stream)) await ensureProjection(client);
   const results=[];
   for (const [i,p] of window.packages.entries()) {
-    const write=window.manifest.stream==='status' ?
-      ()=>archiveStatus(client,window.sha256,JSON.parse(p.bytes).bob_status_views_v1) :
-      async()=>(await importSlice(client,p.bytes,p.sha256)).inserted;
+    const stream=window.manifest.stream;
+    async function write() {
+      if(stream==='status')return archiveStatus(client,window.sha256,JSON.parse(p.bytes).bob_status_views_v1);
+      if(stream==='history')return historyPacket(client,window,p);
+      if(stream==='dictionary')return dictionaryPacket(client,window.sha256,JSON.parse(p.bytes).bob_health_flags_v2);
+      const {inserted}=await importSlice(client,p.bytes,p.sha256);
+      if(stream==='repairs')await repairMembers(client,window,JSON.parse(p.bytes).bob_repairs_v1);
+      return inserted;
+    }
     const inserted=await write();
     check(await write()===0,'Nonidentical target retry');
     results.push({package:i+1,sha256:p.sha256,inserted,retryInserted:0});
