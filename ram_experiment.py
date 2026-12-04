@@ -570,6 +570,60 @@ def matched_evidence(payload):
 
 
 
+
+def stability_report(rows):
+    """V23: quantify observed stability and excess, not host pressure.
+
+    Each original row is [UTC seconds, bytes used, limit, instance, epoch,
+    revision]. Context identifiers must be independently verified by caller.
+    Reject incomplete/mixed windows; no interpolation or production action.
+    """
+    unknown = dict(status="unknown", scope="observed-minute-samples",
+                   automaticProductionChange=False)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 10080:
+        return dict(unknown, reason="invalid-window")
+    values = []
+    previous = None
+    context = None
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 6:
+            return dict(unknown, reason="invalid-row")
+        t, used, limit, instance, epoch, revision = row
+        if (type(t) is not int or t % 60 or
+                any(type(x) not in (int, float) or not math.isfinite(x)
+                    for x in (used, limit)) or used < 0 or limit <= 0):
+            return dict(unknown, reason="invalid-measurement")
+        if any(not isinstance(x, str) or x.strip().lower() in
+               ("", "unknown", "unavailable", "none", "unverified")
+               for x in (instance, epoch, revision)):
+            return dict(unknown, reason="unverified-context")
+        current = (limit, instance, epoch, revision)
+        if context is not None and current != context:
+            return dict(unknown, reason="context-changed")
+        if previous is not None and t != previous + 60:
+            return dict(unknown, reason="gap-duplicate-or-order")
+        pct = used / limit * 100
+        if not math.isfinite(pct):
+            return dict(unknown, reason="invalid-percentage")
+        values.append(pct)
+        previous, context = t, current
+    under = target = longest_under = longest_target = 0
+    for pct in values:
+        under = under + 1 if pct < 80 else 0
+        target = target + 1 if 40 <= pct <= 60 else 0
+        longest_under = max(longest_under, under)
+        longest_target = max(longest_target, target)
+    return dict(status="observed", scope="observed-minute-samples",
+                count=len(values), above80=sum(p > 80 for p in values),
+                inTarget=sum(40 <= p <= 60 for p in values),
+                excessPpMinutes=math.fsum(max(0, p-80) for p in values),
+                longestUnder80=longest_under, currentUnder80=under,
+                longestInTarget=longest_target, currentInTarget=target,
+                under80ObservedMinutes={str(n): under >= n for n in (15, 30, 60)},
+                targetObservedMinutes={str(n): target >= n for n in (15, 30, 60)},
+                automaticProductionChange=False)
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
@@ -577,13 +631,16 @@ if __name__ == "__main__":
     modes.add_argument("--render-window", nargs=2, metavar=("START", "END"), type=int)
     modes.add_argument("--forecast", type=int, metavar="NOW")
     modes.add_argument("--backtest", action="store_true")
+    modes.add_argument("--stability-report", action="store_true")
     modes.add_argument("--episode-backtest", action="store_true")
     modes.add_argument("--matched-evidence", action="store_true")
     modes.add_argument("--cache-episode", action="store_true")
     modes.add_argument("--cache-policy", type=int, metavar="NOW")
     args = parser.parse_args()
     payload = json.load(sys.stdin)
-    if args.episode_backtest:
+    if args.stability_report:
+        report = stability_report(payload)
+    elif args.episode_backtest:
         report = episode_backtest(payload)
     elif args.matched_evidence:
         report = matched_evidence(payload)

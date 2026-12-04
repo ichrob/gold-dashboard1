@@ -378,3 +378,39 @@ class PressureEvidenceV21Tests(CacheEpisodeTests):
         self.assertEqual(r["drop"]["status"], "no-increase-in-observed-pressure-counters")
         self.assertEqual(r["drop"]["counterDelta"]["pgscan"], 10)
         self.assertFalse(r["causalProof"])
+
+
+class StabilityReportTests(unittest.TestCase):
+    @staticmethod
+    def rows(values):
+        return [[i*60, p, 100, "instance-a", "epoch-a", "revision-a"]
+                for i, p in enumerate(values)]
+
+    def test_thresholds_and_excess(self):
+        from ram_experiment import stability_report
+        r = stability_report(self.rows([40, 60, 80, 81, 110, 30, 55]))
+        self.assertEqual(r["above80"], 2)
+        self.assertEqual(r["inTarget"], 3)
+        self.assertEqual(r["longestUnder80"], 2)
+        self.assertEqual(r["longestInTarget"], 2)
+        self.assertEqual(r["currentInTarget"], 1)
+        self.assertAlmostEqual(r["excessPpMinutes"], 31)
+        self.assertFalse(r["automaticProductionChange"])
+
+    def test_sustained_and_rebound(self):
+        from ram_experiment import stability_report
+        r = stability_report(self.rows([55]*60))
+        self.assertTrue(r["targetObservedMinutes"]["60"])
+        r = stability_report(self.rows([55]*30 + [85]))
+        self.assertEqual(r["longestInTarget"], 30)
+        self.assertFalse(r["under80ObservedMinutes"]["15"])
+
+    def test_invalid_context_and_samples_fail_closed(self):
+        from ram_experiment import stability_report
+        for index, value in ((0, 0), (0, 120), (1, float("nan")),
+                             (1, True), (2, 200), (2, 0),
+                             (3, "other"), (4, "unknown"), (5, "other")):
+            rows = self.rows([50, 55])
+            rows[1][index] = value
+            self.assertEqual(stability_report(rows)["status"], "unknown")
+        self.assertEqual(stability_report([])["status"], "unknown")
