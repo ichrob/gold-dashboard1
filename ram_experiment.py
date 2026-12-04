@@ -624,6 +624,98 @@ def stability_report(rows):
                 automaticProductionChange=False)
 
 
+
+def host_memory_evidence(payload):
+    """Evaluate externally supplied, authorized DB-host receipts, never collect them.
+
+    Separate cgroup accounting from process USS (private clean + private dirty).
+    Collector provenance/coverage are attestations, not authenticated by this CLI.
+    No SQL, /proc access, network, polling, or inferred private bytes.
+    """
+    base = dict(scope="provider-db-host-receipts", causalProof=False,
+                automaticProductionChange=False)
+    def unknown(reason):
+        return dict(base, status="unknown", reason=reason)
+    def known(v):
+        return isinstance(v, str) and v.strip().lower() not in (
+            "", "unknown", "unavailable", "unverified", "none")
+    def count(v):
+        return type(v) is int and 0 <= v <= 2**53-1
+    if (not isinstance(payload, dict) or
+            payload.get("source") != "render-provider" or
+            payload.get("resource") != "dpg-datjno1srm7s738vv500-a" or
+            payload.get("definition") != "cgroup-v2-memory.current" or
+            payload.get("authorized") is not True or
+            not known(payload.get("receipt"))):
+        return unknown("provider-provenance-required")
+    samples = payload.get("samples")
+    if not isinstance(samples, list) or len(samples) != 3:
+        return unknown("need-high-low-rebound")
+    rows = []
+    context = None
+    previous = None
+    for s in samples:
+        if not isinstance(s, dict) or s.get("coTimed") is not True:
+            return unknown("sample-alignment-unverified")
+        keys = ("timestamp", "usage_bytes", "limit_bytes", "anon", "file", "shmem", "kernel")
+        if not all(count(s.get(k)) for k in keys):
+            return unknown("missing-or-invalid-host-component")
+        if s["limit_bytes"] == 0 or s["shmem"] > s["file"]:
+            return unknown("invalid-host-accounting")
+        if not all(known(s.get(k)) for k in ("instance", "epoch")):
+            return unknown("instance-or-epoch-unverified")
+        ctx = (s["instance"], s["epoch"], s["limit_bytes"])
+        if context is not None and ctx != context:
+            return unknown("instance-epoch-or-limit-changed")
+        if previous is not None and s["timestamp"] <= previous:
+            return unknown("unordered-or-duplicate-timestamp")
+        parts = dict(fileExcludingShmem=s["file"]-s["shmem"], shmem=s["shmem"],
+                     anon=s["anon"], kernel=s["kernel"])
+        residual = s["usage_bytes"]-sum(parts.values())
+        if abs(residual) > max(1048576, s["usage_bytes"]*0.1):
+            return unknown("host-accounting-gap")
+        # A separately attested complete PostgreSQL process census, in bytes.
+        # Never add private/PSS to the cgroup totals: these can overlap.
+        pg = s.get("postgres")
+        private = pss = None
+        process_status = "missing-or-incomplete-process-receipt"
+        if (isinstance(pg, dict) and pg.get("definition") == "smaps_rollup"
+                and pg.get("complete") is True and pg.get("coTimed") is True
+                and known(pg.get("receipt"))
+                and pg.get("timestamp") == s["timestamp"]
+                and pg.get("resource") == payload["resource"]
+                and pg.get("instance") == s["instance"] and pg.get("epoch") == s["epoch"]
+                and all(count(pg.get(k)) for k in ("expectedProcesses", "observedProcesses",
+                                                   "privateCleanBytes", "privateDirtyBytes", "pssBytes"))
+                and pg["expectedProcesses"] == pg["observedProcesses"] > 0):
+            candidate = pg["privateCleanBytes"] + pg["privateDirtyBytes"]
+            if candidate <= pg["pssBytes"]:
+                private, pss = candidate, pg["pssBytes"]
+                process_status = "complete-attested-process-receipt"
+        rows.append(dict(timestamp=s["timestamp"], usageBytes=s["usage_bytes"],
+                         hostComponentsBytes=parts, hostResidualBytes=residual,
+                         postgresPrivateBytes=private, postgresPssBytes=pss,
+                         processStatus=process_status))
+        context, previous = ctx, s["timestamp"]
+    if not rows[1]["usageBytes"] < min(rows[0]["usageBytes"], rows[2]["usageBytes"]):
+        return unknown("not-drop-and-rebound")
+    def delta(i, j):
+        a, b = rows[i], rows[j]
+        return dict(totalBytes=b["usageBytes"]-a["usageBytes"],
+                    hostDeltaBytes={k:b["hostComponentsBytes"][k]-v
+                                    for k,v in a["hostComponentsBytes"].items()},
+                    postgresPrivateDeltaBytes=(b["postgresPrivateBytes"]-a["postgresPrivateBytes"]
+                        if a["postgresPrivateBytes"] is not None and b["postgresPrivateBytes"] is not None
+                        else None))
+    complete = all(r["postgresPrivateBytes"] is not None for r in rows)
+    return dict(base, status="host-and-private-observed" if complete else "host-only",
+                snapshots=rows, drop=delta(0,1), rebound=delta(1,2),
+                notes=["file excluding shmem is not automatically reclaimable disk cache",
+                       "anon is not PostgreSQL private memory",
+                       "process USS/PSS and cgroup totals must not be added",
+                       "receipt provenance requires independent verification"])
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
@@ -632,13 +724,16 @@ if __name__ == "__main__":
     modes.add_argument("--forecast", type=int, metavar="NOW")
     modes.add_argument("--backtest", action="store_true")
     modes.add_argument("--stability-report", action="store_true")
+    modes.add_argument("--host-memory-evidence", action="store_true")
     modes.add_argument("--episode-backtest", action="store_true")
     modes.add_argument("--matched-evidence", action="store_true")
     modes.add_argument("--cache-episode", action="store_true")
     modes.add_argument("--cache-policy", type=int, metavar="NOW")
     args = parser.parse_args()
     payload = json.load(sys.stdin)
-    if args.stability_report:
+    if args.host_memory_evidence:
+        report = host_memory_evidence(payload)
+    elif args.stability_report:
         report = stability_report(payload)
     elif args.episode_backtest:
         report = episode_backtest(payload)

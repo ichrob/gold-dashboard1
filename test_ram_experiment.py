@@ -414,3 +414,55 @@ class StabilityReportTests(unittest.TestCase):
             rows[1][index] = value
             self.assertEqual(stability_report(rows)["status"], "unknown")
         self.assertEqual(stability_report([])["status"], "unknown")
+
+
+class HostMemoryEvidenceTests(unittest.TestCase):
+    @staticmethod
+    def payload():
+        resource = "dpg-datjno1srm7s738vv500-a"
+        def sample(t, file, private):
+            return dict(timestamp=t, usage_bytes=100+file+10, limit_bytes=256,
+                        anon=100, file=file, shmem=10, kernel=10, instance="db",
+                        epoch="boot1", coTimed=True,
+                        postgres=dict(definition="smaps_rollup", complete=True, coTimed=True,
+                            receipt="process-fixture", timestamp=t, resource=resource,
+                            instance="db", epoch="boot1", expectedProcesses=4,
+                            observedProcesses=4, privateCleanBytes=10,
+                            privateDirtyBytes=private-10, pssBytes=private+5))
+        return dict(source="render-provider", resource=resource, authorized=True,
+                    receipt="synthetic-fixture", definition="cgroup-v2-memory.current",
+                    samples=[sample(1,100,60),sample(2,40,50),sample(3,100,70)])
+
+    def test_independent_host_and_private_deltas(self):
+        from ram_experiment import host_memory_evidence
+        r = host_memory_evidence(self.payload())
+        self.assertEqual(r["status"], "host-and-private-observed")
+        self.assertEqual(r["drop"]["hostDeltaBytes"]["fileExcludingShmem"], -60)
+        self.assertEqual(r["drop"]["postgresPrivateDeltaBytes"], -10)
+        self.assertEqual(r["rebound"]["postgresPrivateDeltaBytes"], 20)
+        self.assertFalse(r["causalProof"])
+        self.assertFalse(r["automaticProductionChange"])
+
+    def test_missing_process_data_is_not_zero(self):
+        from ram_experiment import host_memory_evidence
+        p = self.payload()
+        for k, v in (("observedProcesses",3),("timestamp",99),("epoch","boot2"),
+                     ("resource","scanner"),("coTimed",False),("pssBytes",1)):
+            p = self.payload()
+            p["samples"][1]["postgres"][k] = v
+            r = host_memory_evidence(p)
+            self.assertEqual(r["status"], "host-only")
+            self.assertIsNone(r["drop"]["postgresPrivateDeltaBytes"])
+
+    def test_reject_unverified_host_receipt(self):
+        from ram_experiment import host_memory_evidence
+        for k, v in (("source","isolated-cgroup"),("authorized",False),
+                     ("resource","scanner"),("definition","provider-total-unspecified")):
+            p = self.payload()
+            p[k] = v
+            self.assertEqual(host_memory_evidence(p)["status"],"unknown")
+        for k, v in (("shmem",999),("epoch","boot2"),("coTimed",False),
+                     ("anon",None),("timestamp",1),("limit_bytes",512)):
+            p = self.payload()
+            p["samples"][1][k] = v
+            self.assertEqual(host_memory_evidence(p)["status"],"unknown")
