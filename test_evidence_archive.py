@@ -138,6 +138,23 @@ class ArchiveSafety(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'), 'requires isolated PostgreSQL')
 class ArchivePostgres(unittest.TestCase):
+    def test_paged_history_copy_matches_original_bytes(self):
+        import psycopg
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
+            conn.execute("CREATE TEMP TABLE bob_diagnostic_history(id text PRIMARY KEY, payload text)")
+            relation = "bob_diagnostic_history"
+            cols = ["id", "payload"]
+            def compare():
+                blocks = archive.source_copy_blocks(conn, "pg_temp", relation, cols)
+                actual = sorted(b"".join(map(bytes, blocks)).splitlines(keepends=True))
+                with conn.cursor() as cur, cur.copy(archive.copy_query("pg_temp", relation, cols)) as cp:
+                    original = sorted(b"".join(map(bytes, cp)).splitlines(keepends=True))
+                self.assertEqual(actual, original)
+            compare()
+            conn.execute("INSERT INTO bob_diagnostic_history SELECT i::text, repeat('x', 15) FROM generate_series(1, 259) i")
+            conn.execute("INSERT INTO bob_diagnostic_history VALUES (%s,%s),(%s,NULL)", ("", "a\nb", "a'b"))
+            compare()
+
     def test_daily_research_and_candles_share_the_default_snapshot(self):
         import psycopg
         from psycopg import sql
