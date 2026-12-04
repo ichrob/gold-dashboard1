@@ -1141,6 +1141,21 @@ class ProductReadActivity : Activity() {
             result.text=startFeedback.text
             GoldSearchRun.event(failureCode,java.time.Instant.now().toString())
             PhoneDiagnostics.queue(this)
+            if (failureCode == "START_SERVICE_NOT_READY" && !serviceEnabled()) {
+                val serviceName = getString(R.string.product_reader_label)
+                AlertDialog.Builder(this)
+                    .setTitle("Produktlesedienst einschalten")
+                    .setMessage("Öffne in der Eingabehilfe „Installierte Apps“ und wähle „$serviceName“. Schalte den Dienst ein. Kehre dann zu Bob zurück und tippe auf „Bob starten“.")
+                    .setNegativeButton("Später", null)
+                    .setPositiveButton("Eingabehilfe öffnen") { _, _ ->
+                        readerSettingsOpened = true
+                        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                            .onFailure {
+                                readerSettingsOpened = false
+                                startFeedback.text = "Öffne auf dem Handy Einstellungen → Eingabehilfe → Installierte Apps → $serviceName."
+                            }
+                    }.show()
+            }
         }.also { localPin?.fill(0) }
     }
     private fun primaryAction() {
