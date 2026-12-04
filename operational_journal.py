@@ -50,7 +50,7 @@ def merge(events, repairs):
         combined[event['id']] = event
     counts = {}
     sample = []
-    for event in sorted(combined.values(), key=lambda e: e['_received'], reverse=True):
+    for event in sorted(combined.values(), key=lambda e: (e['_received'], e['id']), reverse=True):
         stage = event['stage']
         counts[stage] = counts.get(stage, 0) + 1
         if counts[stage] <= 20:

@@ -320,6 +320,21 @@ class ProductReadActivity : Activity() {
                 }.show()
         }
         button("Bisherige Morgenliste prüfen / übertragen") { primaryAction() }
+        button("Ältere Übertragungsprotokolle löschen") {
+            val (count,generation)=MorningReadRun.archiveCleanupPreview(this)
+            if(count==0) {
+                result.text="Keine älteren Übertragungsprotokolle vorhanden."
+            } else {
+                AlertDialog.Builder(this).setTitle("$count ältere Protokolle löschen?")
+                    .setMessage("Nur die älteren lokalen Übertragungsprotokolle werden endgültig entfernt, auch wenn sie noch nicht bestätigt sind. Aktueller Lauf, Fortsetzungspunkt, Goldliste, Serverdaten und Bildarchive bleiben unverändert.")
+                    .setNegativeButton("Abbrechen",null)
+                    .setPositiveButton("Ältere Protokolle löschen") { _,_ ->
+                        runCatching { MorningReadRun.discardOldProtocols(this,generation) }
+                            .onSuccess { deleted -> refresh(); result.text="$deleted ältere Protokolle gelöscht. Aktuelle Goldliste bleibt erhalten." }
+                            .onFailure { result.text=it.message ?: "Löschen nicht bestätigt." }
+                    }.show()
+            }
+        }
         button("Leseprüfung einschalten / Android-Einstellungen") {
             AlertDialog.Builder(this).setTitle("Sichtbare Produktfelder lesen")
                 .setMessage("Bob erhält über die Android-Bedienungshilfe Zugriff auf sichtbare DEGIRO-Texte. Nach „Prüfung starten“ prüft er höchstens eine Minute die geöffnete Produktseite und scrollt dafür automatisch nach unten und zur ISIN zurück; alternativ liest er nach deinem Tastendruck. Während der gestarteten Prüfung hält Bob den Bildschirm bis zu 60 Sekunden eingeschaltet; Abschluss oder Abbruch beendet dies. Die Sperrtaste bleibt wirksam. Er übernimmt nur strukturierte Produktfelder. Bei aktivierter automatischer Rückgabe öffnet er danach Bob und ordnet den Entwurf lokal anhand der ISIN deiner Produktliste zu. Beim Morgenlisten-Lauf wird die ISIN in die Produktsuche eingetragen; beim getrennten Goldsuchlauf zunächst nur das Wort Gold. Login- und Orderansichten stoppen den Lauf. DEGIRO beschränkt automatisierte Werkzeuge; dieser Gerätetest ist keine Zustimmung von DEGIRO. Ohne Freigabe bleibt manuelles Screenshot-Teilen die Alternative.")

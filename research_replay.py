@@ -8,6 +8,7 @@ import platform
 import zlib
 import strategy_lab
 import research_learning
+import candle_revision_selection as candle_selection
 
 VERSION = 'bob-research-replay-v1'
 FILES = ('strategy_lab.py','research_learning.py','research_self_review.py')
@@ -28,6 +29,9 @@ def make(rows, previous, day, checkpoint, report):
         day=day,checkpoint=checkpoint,rows=rows,previous=previous,expected={k:v for k,v in report.items() if k!='replay'},
         sources=sources(),python=platform.python_version(),build=os.environ.get('RENDER_GIT_COMMIT','unknown'),
         costBpsPerSide=report.get('costBpsPerSide',strategy_lab.COST_BPS_PER_SIDE))
+    # The selector is small enough to regenerate from an old immutable envelope.
+    # Capture its identity before publishing so future corrections cannot change it.
+    package['candleSelectionSha256'] = candle_selection.digest(candle_selection.capture(rows))
     raw=canonical(package);compressed=zlib.compress(raw,9)
     if len(raw)>MAX_RAW or len(compressed)>MAX_COMPRESSED:raise ValueError('Replay package too large')
     return dict(id=hashlib.sha256(raw).hexdigest(),data=base64.b64encode(compressed).decode(),encoding='zlib-base64')
@@ -47,15 +51,40 @@ def unpack(envelope):
     return package,compressed
 
 
-def replay(envelope):
+def replay(envelope, *, external_rows=None):
     package,_=unpack(envelope)
     # Never execute code delivered by a request or loaded from the database.
     # For an older engine, use the matching reviewed Git revision offline.
     if package['sources']!=sources():raise ValueError('Matching reviewed engine required')
-    report=strategy_lab.run(package['rows'],cost_bps=package['costBpsPerSide'])
-    report=research_learning.enrich(report,package['rows'],package['previous'],day=package['day'])
+    rows = package['rows'] if external_rows is None else external_rows
+    if external_rows is not None and not isinstance(rows, list):
+        raise ValueError('External replay rows must be an ordered list')
+    if external_rows is not None and canonical(rows) != canonical(package['rows']):
+        return dict(matches=False, inputsMatch=False, resultCompared=False,
+                    expectedRows=len(package['rows']), externalRows=len(rows))
+    report=strategy_lab.run(rows,cost_bps=package['costBpsPerSide'])
+    report=research_learning.enrich(report,rows,package['previous'],day=package['day'])
     report['learningCycle']['checkpoint']=package['checkpoint']
-    return dict(matches=canonical(report)==canonical(package['expected']),report=report)
+    result = dict(matches=canonical(report)==canonical(package['expected']), report=report)
+    if external_rows is not None:
+        result.update(inputsMatch=True, resultCompared=True, externalRows=len(rows))
+    return result
+
+
+def external_selection(envelope, *, publish=False):
+    from cloudflare_candle_history_r2 import exchange
+    package, _ = unpack(envelope)
+    selector_id = package.get('candleSelectionSha256')
+    if publish or selector_id is None:
+        selection = candle_selection.capture(package['rows'])
+        derived = candle_selection.digest(selection)
+        if selector_id is not None and selector_id != derived:
+            raise ValueError('Captured candle selection differs')
+        selector_id = derived
+        if publish:
+            exchange('snapshots', selector_id, candle_selection.encode(selection))
+    # exchange checks the object hash on every read.
+    return selector_id, json.loads(exchange('snapshots', selector_id))
 
 
 def init(conn):
@@ -72,6 +101,14 @@ def save(conn,envelope,day,report):
     if package['day']!=str(day) or canonical(package['expected'])!=canonical(expected):raise ValueError('Replay/report mismatch')
     if package['sources']!=sources():raise ValueError('Replay engine mismatch')
     if replay(envelope)['matches'] is not True:raise ValueError('Replay result mismatch')
+    if os.environ.get('BOB_SOURCE_D1_TOKEN'):
+        # Preserve the original research package if the external mirror is temporarily offline.
+        # The same immutable selector can be republished from the stored replay on retry.
+        from urllib.error import URLError
+        try:
+            external_selection(envelope, publish=True)
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            print('BOB_CANDLE_SELECTION_MIRROR_PENDING', envelope['id'], type(exc).__name__, flush=True)
     conn.execute("""INSERT INTO bob_research_replays(id,day,package,row_count,engine_version,scope)
         VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
         (envelope['id'],day,compressed,len(package['rows']),report['version'],package['scope']))
@@ -96,8 +133,49 @@ def diagnostics(conn):
 
 
 if __name__ == '__main__':
-    import sys
-    envelope=json.loads(Path(sys.argv[1]).read_text())
-    result=replay(envelope.get('replay',envelope))
-    print(json.dumps(dict(matches=result['matches'],version=result['report']['version'])))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('envelope', type=Path)
+    parser.add_argument('--external-rows', type=Path,
+                        help='Ordered JSON input array from the independent archive reader')
+    parser.add_argument('--expected-id', help='Independently pinned replay ID')
+    parser.add_argument('--archive-series', choices=('xaus/1h', 'biquote/1h'))
+    parser.add_argument('--archive-manifest')
+    parser.add_argument('--as-of')
+    parser.add_argument('--publish-selection', action='store_true')
+    args = parser.parse_args()
+    archive_mode = any((args.archive_series, args.archive_manifest, args.as_of, args.publish_selection))
+    if archive_mode and (not all((args.archive_series, args.archive_manifest, args.as_of, args.expected_id)) or args.external_rows):
+        parser.error('Archive selection requires series, manifest, as-of and expected ID')
+    envelope = json.loads(args.envelope.read_bytes())
+    envelope = envelope.get('replay', envelope)
+    if args.expected_id is not None and args.expected_id != envelope.get('id'):
+        parser.error('Unexpected replay ID')
+    if archive_mode:
+        from datetime import datetime
+        from urllib.request import build_opener
+        from bob_auth import NoRedirect
+        selection_id, selection = external_selection(envelope, publish=args.publish_selection)
+        rows = candle_selection.read_external(selection, args.archive_series, args.archive_manifest,
+            datetime.fromisoformat(args.as_of), build_opener(NoRedirect()), os.environ['BOB_SOURCE_D1_TOKEN'])
+        result = replay(envelope, external_rows=rows)
+        summary = {key: value for key, value in result.items() if key != 'report'}
+        summary.update(replayId=args.expected_id, selectionId=selection_id)
+    elif args.external_rows is None:
+        result = replay(envelope)
+        summary = dict(matches=result['matches'], version=result['report']['version'])
+    else:
+        if not args.expected_id:
+            parser.error('--external-rows requires --expected-id')
+        with args.external_rows.open('rb') as stream:
+            raw = stream.read(MAX_RAW + 1)
+        if len(raw) > MAX_RAW:
+            parser.error('External input exceeds replay size limit')
+        rows = json.loads(raw)
+        if not isinstance(rows, list):
+            parser.error('External replay rows must be an ordered list')
+        result = replay(envelope, external_rows=rows)
+        summary = {key: value for key, value in result.items() if key != 'report'}
+        summary['replayId'] = args.expected_id
+    print(json.dumps(summary))
     raise SystemExit(0 if result['matches'] else 1)

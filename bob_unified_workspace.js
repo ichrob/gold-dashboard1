@@ -393,11 +393,16 @@ function mountSimpleHome(doc,workspace){
  let lastTradeMode=null;
  function refreshTradeMode(active,expired){
   const panel=doc.getElementById('bob-view-trade'),preparation=doc.getElementById('bobTradePreparation');if(!panel||!preparation)return;
+  // Other independently mounted trade panels may insert after H2 during startup.
+  // Restore the existing alarm row to first position only when displaced.
+  const heading=panel.querySelector('h2'), alarmRow=doc.getElementById('bobTradePushControls');
+  if(heading&&alarmRow&&heading.nextElementSibling!==alarmRow)heading.after(alarmRow);
   let banner=doc.getElementById('bobTradeMode');
   if(!banner){
    banner=doc.createElement('section');banner.id='bobTradeMode';banner.className='card';
    banner.innerHTML='<h3 id="bobTradeModeTitle"></h3><p id="bobTradeModeText" role="status"></p><button type="button" id="bobTradeModeAction"></button>';
-   panel.querySelector('h2').after(banner);
+   const alarms=doc.getElementById('bobTradePushControls');
+   (alarms?.parentElement===panel?alarms:panel.querySelector('h2')).after(banner);
   }
   const server=root.BobRealTrades?.monitorStatus?.(),pending=server?.fresh&&server.pending>0;
   const mode=expired?'expired':active?'active':pending?'pending':'prepare';
@@ -447,7 +452,7 @@ function mountSimpleHome(doc,workspace){
  const tradePanel=doc.getElementById('bob-view-trade'),push=doc.getElementById('bobTradePushControls');
  if(tradePanel&&push){
   const button=doc.createElement('button');button.type='button';button.id='bobOpenMonitoring';button.textContent='Überwachung einstellen';
-  tradePanel.querySelector('h2')?.after(button);
+  (push.parentElement===tradePanel?push:tradePanel.querySelector('h2'))?.after(button);
   button.addEventListener('click',()=>{for(let p=push.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;push.scrollIntoView({block:'start'});push.querySelector('button')?.focus({preventScroll:true});});
  }
  refresh();root.setInterval(refresh,1000);

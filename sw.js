@@ -115,6 +115,25 @@ self.addEventListener("push", event => {
       const cache=await caches.open('bob-push-settings'),response=await cache.match('/__bob_push_preferences__');
       if(!(response&&(await response.json()).general===true))return;
     }
+    if(details.kind==='trade-closure'){
+      const id=details.tradeId;
+      if(details.eventKind!=='trade-closed'||typeof id!=='string'||!id||id.length>100||
+          !Number.isFinite(details.expiresAt)||!/^bob-trade-closed-[0-9a-f]{32}$/.test(options.tag))return;
+      const cache=await caches.open('bob-push-settings');
+      const response=await cache.match('/__bob_push_preferences__');
+      if(!response||(await response.json()).trade!==true)return;
+      const noticeKey='/__bob_trade_completion_seen__/'+encodeURIComponent(id);
+      if(await cache.match(noticeKey))return;
+      // A terminal notice is not an active-trade warning. Suppress old
+      // alerts for this identity without changing any other trade or opt-in.
+      await cache.put('/__bob_closed_trade__/'+encodeURIComponent(id),new Response('closed'));
+      const notices=await self.registration.getNotifications();
+      notices.filter(n=>n.data?.kind==='trade'&&n.data.tradeId===id).forEach(n=>n.close());
+      await self.registration.showNotification(title,options);
+      await cache.put(noticeKey,new Response('shown'));
+      await reportPushReceipt(details,'show-resolved');
+      return;
+    }
     if(details.kind==='trade'){
       const cache=await caches.open('bob-push-settings');
       const response=await cache.match('/__bob_push_preferences__');
@@ -183,6 +202,7 @@ self.addEventListener("message", event => {
     await cache.put('/__bob_push_preferences__',new Response(JSON.stringify({general,trade,activeTrade,risk:event.data.risk===true,riskMarket:(event.data.riskMarket??event.data.risk)===true,tradeId:event.data.tradeId||null})));
     {const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.riskOnly===true&&(n.data.kind==='general'?(event.data.riskMarket??event.data.risk)!==true:event.data.risk!==true)).forEach(n=>n.close());}
     if(!trade||!activeTrade){const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.kind==='trade').forEach(n=>n.close());}
+    if(!trade){const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.kind==='trade-closure').forEach(n=>n.close());}
     if(!general){const notifications=await self.registration.getNotifications({tag:'bob-product-selection'});notifications.forEach(n=>n.close());}
     await flushQueuedReceipts();
   })());

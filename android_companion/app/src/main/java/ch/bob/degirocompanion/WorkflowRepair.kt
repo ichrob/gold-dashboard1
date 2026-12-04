@@ -26,6 +26,12 @@ internal object WorkflowRepair {
 
     private fun prefs(c: Context) = c.getSharedPreferences("workflow_repair_v1", Context.MODE_PRIVATE)
     fun report(c: Context): JSONObject? = prefs(c).getString("case", null)?.let { JSONObject(it) }
+    internal fun openId(state: String?, id: String?): String? = id?.takeIf {
+        state == "OPEN" && runCatching { UUID.fromString(it) }.isSuccess
+    }
+    fun openId(c: Context): String? = report(c)?.let {
+        openId(it.optString("state", null), it.optString("id", null))
+    }
     private fun version(c: Context) = c.packageManager.getPackageInfo(c.packageName, 0).versionCode
 
     fun failed(c: Context, reason: String, previousVersion: Int = version(c)) {

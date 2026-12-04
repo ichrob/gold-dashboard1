@@ -40,7 +40,7 @@ jobs:
         with:
           gradle-version: "8.10.2"
       - name: Assemble app and UI test APKs
-        run: gradle -p android_companion :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :zentrale:testDebugUnitTest :zentrale:assembleDebug --no-daemon --stacktrace
+        run: bash ops/ci/retry-maven-central.sh gradle -p android_companion :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :zentrale:testDebugUnitTest :zentrale:assembleDebug --no-daemon --stacktrace
       - name: Verify parallel test identity and final merged APK permissions
         shell: bash
         run: |
@@ -134,7 +134,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Build isolated fixture and device tests
-        run: gradle -p android_companion :workflowfixture:assembleDebug :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+        run: bash ops/ci/retry-maven-central.sh gradle -p android_companion :workflowfixture:assembleDebug :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
       - name: Run real service against offline fixture
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -147,7 +147,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             adb install android_companion/workflowfixture/build/outputs/apk/debug/workflowfixture-debug.apk
-            gradle -p android_companion :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ch.bob.degirocompanion.WorkflowDeviceTest,ch.bob.degirocompanion.GeminiChatDeviceTest,ch.bob.degirocompanion.DegiroReadOnlyDeviceTest,ch.bob.degirocompanion.BobScreenDemoUiTest,ch.bob.degirocompanion.StopLossMockOrderDeviceTest --no-daemon --stacktrace
+            bash ops/ci/retry-maven-central.sh gradle -p android_companion :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ch.bob.degirocompanion.WorkflowDeviceTest,ch.bob.degirocompanion.GeminiChatDeviceTest,ch.bob.degirocompanion.DegiroReadOnlyDeviceTest,ch.bob.degirocompanion.BobScreenDemoUiTest,ch.bob.degirocompanion.StopLossMockOrderDeviceTest,ch.bob.degirocompanion.NativeResearchScheduleTest --no-daemon --stacktrace
       - name: Retain device test reports
         if: always()
         uses: actions/upload-artifact@v4

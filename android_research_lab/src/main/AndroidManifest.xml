@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Isolated compute-only test application, deliberately no network or other permissions. -->
+    <application android:label="Bob Offline Research Lab" android:allowBackup="false"
+        android:usesCleartextTraffic="false" />
+</manifest>

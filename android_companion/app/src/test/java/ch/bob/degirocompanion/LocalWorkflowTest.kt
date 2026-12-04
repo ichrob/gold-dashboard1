@@ -6,6 +6,23 @@ import org.junit.Test
 class LocalWorkflowTest {
     private fun frame(vararg nodes: WorkflowNode) = WorkflowFrame("org.example.notes", 1, nodes.toList())
     private fun node(label: String, id: String = "", edit: Boolean = false, click: Boolean = false) = WorkflowNode(label, id, edit, click, inputValue = if (edit) label else null)
+    @Test fun acceptedTabClickNeedsPostClickSelectionOrDestination() {
+        val step=WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
+        val before=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,listOf(WorkflowNode("Favoriten","tab",false,true)))
+        val run=WorkflowRun(WorkflowAppRoute.DEGIRO,listOf(step),0,requireTabClick=true)
+        run.tick(before,1,true) { _,_->true }
+        assertFalse(run.confirmedTabClick)
+        assertEquals(setOf("POST_CLICK_WINDOW_SAME","POST_CLICK_TARGET_UNSELECTED","POST_CLICK_DESTINATION_MISSING"),
+            run.observePostClick(before))
+        assertTrue(run.observePostClick(before).isEmpty())
+        run.tick(before,2,true) { _,_->fail();false }
+        assertFalse(run.confirmedTabClick)
+        val selected=before.copy(nodes=listOf(WorkflowNode("Favoriten","tab",false,true,selected=true)))
+        assertEquals(setOf("POST_CLICK_TARGET_SELECTED"),run.observePostClick(selected))
+        run.tick(selected,3,true) { _,_->fail();false }
+        assertTrue(run.confirmedTabClick)
+        assertTrue(run.finished)
+    }
     @Test fun parsesWholeUserPlanAndRejectsMixedUnsafePlan() {
         assertEquals(3, LocalWorkflow.parse("Tippe auf \"Suche\" -> \"Suchbegriff\"\nSchreibe \"Gold\" in \"Suchbegriff\"\nWarte auf \"Gold\"")!!.size)
         assertNull(LocalWorkflow.parse("Warte auf \"Gold\"\nKaufe Gold"))

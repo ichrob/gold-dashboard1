@@ -2,6 +2,7 @@ import sys
 if __name__ == '__main__':
     sys.modules.setdefault('server', sys.modules[__name__])
 import candle_reliability
+import external_candle_observation
 import bob_passkey
 import bob_handy_landing
 import bob_app_links
@@ -410,7 +411,9 @@ def maintain_known_workers():
     research_state = strategy_lab_background.status()
     bob_self_healing.restart_worker(
         "research-worker-stopped",
-        bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN and not research_state.get("running")),
+        bool(PUSH_SERVICE_URL and PUSH_SERVICE_TOKEN
+             and os.environ.get("BOB_SIMULATION_PAUSED") != "1"
+             and not research_state.get("running")),
         lambda: strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state))
     bob_self_healing.restart_worker(
         "background-worker-stopped",
@@ -880,6 +883,16 @@ def _ema_history_sufficient(rows, minutes, now=None, minimum=EMA200_WARMUP_BARS)
                for a, b in zip(closed[-3:], closed[-2:]))
 
 
+def fetch_xaus_observation(interval, chart_range, now, retries, timeout=None):
+    if external_candle_observation.enabled('xaus', interval):
+        return external_candle_observation.fetch('xaus', interval, chart_range,
+            technical_candles.MINUTES[interval], retries, timeout or UPSTREAM_TIMEOUT)
+    base = '1h' if interval == '4h' else interval
+    url = (f"https://xaus.com/api/v1/chart?symbol=xau&range={chart_range}"
+           f"&interval={base}&fresh={int(now // 60) * 60000}")
+    return fetch_json(url, retries=retries, user_agent="Bob/1.4", timeout=timeout)
+
+
 def _ema200_history_backfill(interval, range_value, observed, standby=False, *, dmi_only=False):
     """Research-only history warmup; no spot substitution or new order gate.
 
@@ -904,11 +917,8 @@ def _ema200_history_backfill(interval, range_value, observed, standby=False, *, 
     if retry:
         try:
             # Ask for enough real source history for every displayed timeframe.
-            fetch_interval = '1h' if interval == '4h' else interval
             history_range = {'1m':'5d','5m':'1mo','15m':'1mo','30m':'1mo','1h':'3mo','4h':'3mo'}[interval]
-            payload = fetch_json(
-                f"https://xaus.com/api/v1/chart?symbol=xau&range={history_range}&interval={fetch_interval}&fresh={int(now // 60) * 60000}",
-                retries=0, user_agent="Bob/1.4", timeout=8)
+            payload = fetch_xaus_observation(interval, history_range, now, retries=0, timeout=8)
             points = payload.get('points') if isinstance(payload, dict) else None
             if isinstance(points, list):
                 rows = normalize_chart_points(points, 60 if interval == '4h' else minutes)
@@ -1045,11 +1055,7 @@ def fetch_technical_history(interval, range_value):
     # does not depend on direct Yahoo connectivity (which currently returns 404).
     xaus_interval = {"5m":"5m", "1h":"1h"}.get(interval, interval)
     try:
-        payload = fetch_json(
-            f"https://xaus.com/api/v1/chart?symbol=xau&range={range_value}&interval={xaus_interval}&fresh={int(time.time()//60)*60000}",
-            retries=1,
-            user_agent="Bob/1.4",
-        )
+        payload = fetch_xaus_observation(xaus_interval, range_value, time.time(), retries=1)
         points = payload.get("points") if isinstance(payload, dict) else None
         if isinstance(points, list) and points:
             out = normalize_chart_points(points, minutes)
@@ -1146,9 +1152,7 @@ def fetch_research_hourly_history(interval, range_value):
     # The research worker already retries insufficient reports at 30-minute
     # intervals. One existing-provider request, no extra live-loop fetches.
     try:
-        payload = fetch_json(
-            f"https://xaus.com/api/v1/chart?symbol=xau&range=3mo&interval=1h&fresh={int(time.time() // 60) * 60000}",
-            retries=0, user_agent="Bob/1.4", timeout=8)
+        payload = fetch_xaus_observation('1h', '3mo', time.time(), retries=0, timeout=8)
         points = payload.get('points') if isinstance(payload, dict) else None
         if not isinstance(points, list):
             return direct

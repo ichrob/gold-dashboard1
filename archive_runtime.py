@@ -17,7 +17,7 @@ def load(conn):
 
 
 def save(conn, state):
-    conn.execute('INSERT INTO bob_settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+    conn.execute('INSERT INTO bob_settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE bob_settings.value IS DISTINCT FROM excluded.value',
                  (KEY, json.dumps(state)))
 
 
@@ -40,7 +40,7 @@ def drive_client(db):
         info = credentials(conn)
         state = load(conn)
     return GoogleDrive(info=info, folder_id=state.get('folderId', ''),
-                       parent_id=os.environ.get('BOB_ARCHIVE_PARENT_FOLDER_ID', ''))
+                       parent_id=os.environ.get('BOB_ARCHIVE_PARENT_FOLDER_ID', ''), configured_archive=True)
 
 
 def prepare(db):

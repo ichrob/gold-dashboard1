@@ -51,6 +51,7 @@ _INTERACTIVE_UNTIL = 0.0
 _STATE = {'code': 'SETUP_REQUIRED', 'snapshot': None}
 _LEDGER = {}
 _LEDGER_OWNER = None
+_LAST_LEDGER_SEAL = None
 _QUOTE_THREAD = None
 _QUOTE_CURSOR = 0
 _CATALOG_LOCK = threading.Lock()
@@ -199,6 +200,7 @@ def configure(payload):
 
 
 def disconnect():
+    global _LAST_LEDGER_SEAL
     global _CONFIG, _LOADED, _GENERATION, _NEXT, _LAST_ATTEMPT, _LEDGER_OWNER, _CATALOG_LAST_ATTEMPT, _SYMBOL_PROBED, _SYMBOL_ACCOUNT_ID
     with _LOCK:
         if storage('delete').get('deleted') is not True:
@@ -210,6 +212,7 @@ def disconnect():
         _STATE.clear()
         _STATE.update(code='SETUP_REQUIRED', snapshot=None)
         _LEDGER.clear()
+        _LAST_LEDGER_SEAL = None
         _LEDGER_OWNER = None
         _CATALOG_LAST_ATTEMPT = 0.0
         _CATALOG_STATE.clear(); _CATALOG_STATE.update(code='NOT_TESTED')
@@ -531,15 +534,28 @@ def load_ledger(config):
 
 
 def save_ledger():
+    global _LAST_LEDGER_SEAL
     try:
         raw = json.dumps(history_codec.encode_ledger(_LEDGER), separators=(',', ':'), allow_nan=False).encode()
     except (ValueError, TypeError):
         raise ReadError('HISTORY_FULL') from None
     if len(raw) > HISTORY_MAX_BYTES:
         raise ReadError('HISTORY_FULL')
-    sealed = cipher().encrypt(zlib.compress(raw)).decode()
+    # Fernet randomizes every encryption. Reuse only the last acknowledged
+    # ciphertext for the same key and exact plaintext so the SQL equality
+    # guard works across duplicate refreshes. Still persist/check every save.
+    secret = os.environ.get('PUSH_SERVICE_TOKEN', '')
+    if not secret:
+        raise ReadError('STORE_UNAVAILABLE')
+    tag = hmac.digest(secret.encode(), raw, 'sha256')
+    previous = _LAST_LEDGER_SEAL
+    if previous is not None and hmac.compare_digest(previous[0], tag):
+        sealed = previous[1]
+    else:
+        sealed = cipher().encrypt(zlib.compress(raw)).decode()
     if len(sealed) > 900_000 or storage('state-save', {'sealed': sealed}).get('saved') is not True:
         raise ReadError('HISTORY_STORE_UNAVAILABLE')
+    _LAST_LEDGER_SEAL = (tag, sealed)
 
 
 def read_journal(aid, config, previous=None, get=api_get, max_bytes=HISTORY_JOURNAL_BYTES):

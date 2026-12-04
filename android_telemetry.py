@@ -199,6 +199,8 @@ def validate_workflow(value, now):
         allowed.update({'FOCUSED_ANCHOR_LEFT_MISSING', 'FOCUSED_ANCHOR_RIGHT_MISSING', 'FOCUSED_ANCHOR_LEFT_AMBIGUOUS', 'FOCUSED_ANCHOR_RIGHT_AMBIGUOUS', 'FOCUSED_ANCHOR_NESTED'})
         allowed.update({'FOCUSED_BLOCK_KIND_LAYOUT', 'FOCUSED_BLOCK_KIND_WEB', 'FOCUSED_BLOCK_KIND_WIDGET', 'FOCUSED_BLOCK_KIND_OTHER', 'FOCUSED_BLOCK_HAS_CLICK', 'FOCUSED_BLOCK_NO_CLICK', 'FOCUSED_BLOCK_PARENT_UNKNOWN', 'FOCUSED_BLOCK_UNNAMED', 'FOCUSED_BLOCK_NAMED', 'FOCUSED_BLOCK_COVERS_TARGET', 'FOCUSED_BLOCK_PARTIAL_TARGET', 'FOCUSED_MULTIPLE_BLOCKERS'})
         allowed.update({'ACTION_TARGET_MISSING', 'ACTION_ROOT_MISSING', 'ACTION_APP_CHANGED', 'ACTION_WINDOW_CHANGED', 'FOCUSED_PARTIAL_CLICK_NEIGHBOR', 'FOCUSED_PARTIAL_CLICK_LAUNCHER', 'FOCUSED_PARTIAL_CLICK_OTHER_NAMED', 'FOCUSED_PARTIAL_CLICK_UNNAMED'})
+        # Android 11507 reports only these fixed post-click observations.
+        allowed.update({'POST_CLICK_ROOT_MISSING', 'POST_CLICK_APP_CHANGED', 'POST_CLICK_WINDOW_CHANGED', 'POST_CLICK_WINDOW_SAME', 'POST_CLICK_TARGET_SELECTED', 'POST_CLICK_TARGET_UNSELECTED', 'POST_CLICK_DESTINATION_VISIBLE', 'POST_CLICK_DESTINATION_MISSING'})
         if not isinstance(counts, dict) or not counts.keys() <= allowed or any(
                 type(n) is not int or not 1 <= n <= 65535 for n in counts.values()):
             raise ValueError('Invalid favorites observations')
@@ -258,10 +260,46 @@ def validate_degiro_ram(value, now):
         raise ValueError('Inconsistent sampled RAM')
     return dict(value)
 
+def validate_native_research(value, observed):
+    """Only bounded timestamps and scheduler state; no report or execution claim."""
+    from zoneinfo import ZoneInfo
+    fields = {'enabled', 'scheduled', 'lastStartMs', 'lastWindowMs'}
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {'pairingPublicKey'}):
+        raise ValueError('Invalid native research receipt fields')
+    if 'pairingPublicKey' in value:
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        public = value['pairingPublicKey']
+        if value.get('enabled') is not True or not isinstance(public, str) or len(public) != 392:
+            raise ValueError('Invalid research public key')
+        raw = base64.b64decode(public, validate=True)
+        key = serialization.load_der_public_key(raw)
+        if (not isinstance(key, rsa.RSAPublicKey) or key.key_size != 2048 or key.public_numbers().e != 65537
+                or key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != raw):
+            raise ValueError('Invalid research public key')
+    if any(type(value[k]) is not bool for k in ('enabled', 'scheduled')):
+        raise ValueError('Invalid native research scheduler flags')
+    if value['scheduled'] and not value['enabled']:
+        raise ValueError('Inconsistent native research scheduler flags')
+    start, window = value['lastStartMs'], value['lastWindowMs']
+    for at in (start, window):
+        if at is not None and (type(at) is not int or
+                not 1577836800000 <= at <= int(observed.timestamp()*1000)+60000):
+            raise ValueError('Invalid native research receipt time')
+    if window is not None:
+        if start is None or window > start:
+            raise ValueError('Inconsistent native research receipt time')
+        local = datetime.fromtimestamp(window/1000, ZoneInfo('Europe/Zurich'))
+        if local.weekday() >= 5 or local.hour != 20:
+            raise ValueError('Invalid native research window')
+    return dict(value)
+
+
 def validate_report(value, now=None):
     now=now or datetime.now(timezone.utc)
     expected={'reportId','observedAt','appVersionCode','lastCode','lastEventAt',*BOOLS}
-    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest'}
+    optional={'pinProbe','detailTransfer','workflow','workflowRepair','degiroRam','runDelivery','formTest','nativeResearch'}
     if not isinstance(value,dict) or not expected <= set(value) or not set(value) <= expected | optional:
         raise ValueError('Invalid diagnostic fields')
     if not isinstance(value['reportId'],str) or not re.fullmatch('[a-f0-9]{32}',value['reportId']):raise ValueError('Invalid report ID')
@@ -337,6 +375,8 @@ def validate_report(value, now=None):
         validate_detail_transfer(value['detailTransfer'],now)
     if 'degiroRam' in value:
         validate_degiro_ram(value['degiroRam'],now)
+    if 'nativeResearch' in value:
+        validate_native_research(value['nativeResearch'],at)
     return dict(value)
 
 WORKFLOW_REPORT_FIELDS = {'schemaVersion','reportId','appVersionCode','finishedAtMs','outcome','failureCode',

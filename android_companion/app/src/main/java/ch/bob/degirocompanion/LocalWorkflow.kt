@@ -128,6 +128,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
     private var baseline: WorkflowFrame? = null
+    private val postClickEvidence = mutableSetOf<String>()
     private var lastProgress = started
     private var seenTarget = false
     private var expectedId = ""
@@ -137,6 +138,12 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     fun resumeAfterCapture(paused: Long) {
         lastProgress += paused
         marketSeenAt = null
+    }
+    fun observePostClick(frame:WorkflowFrame?):Set<String> {
+        val step=steps.getOrNull(index) ?: return emptySet()
+        val before=baseline ?: return emptySet()
+        if (finished || issuedAt==null || step.action!=WorkflowAction.CLICK || !step.selectsTab) return emptySet()
+        return WorkflowNavigation.postClickEvidence(step,before,frame).filterTo(linkedSetOf()) { postClickEvidence.add(it) }
     }
     fun tick(frame: WorkflowFrame?, now: Long, unlocked: Boolean, act: (WorkflowStep, Int) -> Boolean) {
         if (finished) return
@@ -211,6 +218,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
                         repeatedTab = true
                         baseline = frame
                         issuedAt = now
+                        postClickEvidence.clear()
                         correction = "Markt weiterhin ausgewählt · Favoriten erneut öffnen"
                         status = correction
                         val node = LocalWorkflow.target(step,frame) ?: return
@@ -237,6 +245,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
             return stop("Ergebnis schon sichtbar: Bitte ein eindeutiges neues Klick-Ergebnis angeben")
         baseline = frame; expectedId = frame.nodes[node].id; expectedIndex = node
         issuedAt = now
+        postClickEvidence.clear()
         status = "Schritt ${index + 1}: Aktion angefordert; prüfe Ergebnis"
         if (!act(step, node)) stop("Aktion abgelehnt; kein automatischer Wiederholungsklick")
     }

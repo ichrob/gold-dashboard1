@@ -37,9 +37,11 @@ def handle(conn, action, payload):
     if action=='write':
         at,price=point(payload)
         # Research evidence has no automatic age-based expiry.
-        conn.execute('''INSERT INTO bob_spot_observations(stream,quote_at,price)
-            VALUES(%s,%s,%s) ON CONFLICT(stream,quote_at) DO NOTHING''',(STREAM,at,price))
-        row=conn.execute('SELECT price FROM bob_spot_observations WHERE stream=%s AND quote_at=%s',(STREAM,at)).fetchone()
+        row=conn.execute('''INSERT INTO bob_spot_observations(stream,quote_at,price)
+            VALUES(%s,%s,%s) ON CONFLICT(stream,quote_at) DO NOTHING RETURNING price''',(STREAM,at,price)).fetchone()
+        if row is None:
+            # A concurrent writer may have committed while our insert waited.
+            row=conn.execute('SELECT price FROM bob_spot_observations WHERE stream=%s AND quote_at=%s',(STREAM,at)).fetchone()
         if not row or row[0]!=price:
             raise ValueError('Widersprüchlicher Spot-Quellenzeitstempel')
         return {'ok':True}

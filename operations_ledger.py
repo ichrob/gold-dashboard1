@@ -57,7 +57,7 @@ def legacy_health(conn):
     return conn.execute("""SELECT e.code,e.kind,to_timestamp(e.at),
         count(*) FILTER (WHERE h.payload->>'evidenceVersion'='2' AND h.payload->'goodCodes' ? e.code),
         count(*) FILTER (WHERE h.payload->'badCodes' ? e.code),max(h.observed_at),min(h.observed_at),e.recurrences
-        FROM jsonb_to_recordset(%s::jsonb) AS e(code text,kind text,at double precision,recurrences bigint)
+        FROM jsonb_to_recordset(%s::jsonb) AS e(id text,code text,kind text,at double precision,recurrences bigint)
         LEFT JOIN bob_diagnostic_history h ON h.stage='health' AND h.observed_at>e.at
         AND (h.payload->'goodCodes' ? e.code OR h.payload->'badCodes' ? e.code)
-        GROUP BY e.code,e.kind,e.at,e.recurrences ORDER BY e.at DESC""", (__import__('json').dumps(recoveries),)).fetchall()
+        GROUP BY e.id,e.code,e.kind,e.at,e.recurrences ORDER BY e.at DESC,e.id DESC,e.code,e.kind""", (__import__('json').dumps(recoveries),)).fetchall()

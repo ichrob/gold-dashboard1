@@ -20,6 +20,7 @@ _ROWS = {}
 _CHECKS = {}
 _STATS = {}
 _SAVED = {}
+_CONFIRMED_ROWS = {}
 _EVIDENCE_SCAN = {}
 _STORAGE = {'state':'starting','lastSavedAt':None,'restoredSeries':0}
 _STARTED = time.time()
@@ -134,6 +135,8 @@ def transition(old,state,now,source_at=None):
 
 
 def init(conn):
+    import candle_original_delivery
+    candle_original_delivery.init(conn)
     conn.execute("""CREATE TABLE IF NOT EXISTS bob_candle_evidence (
         source_key TEXT NOT NULL, open_time BIGINT NOT NULL,
         fingerprint TEXT NOT NULL, payload JSONB NOT NULL,
@@ -339,20 +342,28 @@ def handle(conn,action,payload):
             # ON CONFLICT remains necessary for concurrent first-time writers.
             batch_started = time.perf_counter()
             try:
-                conn.execute("""WITH incoming AS MATERIALIZED (
+                incoming_sql = """WITH incoming AS MATERIALIZED (
                     SELECT %s::text AS source_key,
                         (value->>'openTime')::numeric::bigint AS open_time,
                         encode(sha256(convert_to(value::text,'UTF8')),'hex') AS fingerprint,
                         value AS payload
                     FROM jsonb_array_elements(%s::jsonb)
-                )
-                INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                )"""
+                insert_sql = """INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
                 SELECT i.source_key,i.open_time,i.fingerprint,i.payload FROM incoming i
                 WHERE NOT EXISTS (
                     SELECT 1 FROM bob_candle_evidence e
                     WHERE e.source_key=i.source_key AND e.open_time=i.open_time
                         AND e.fingerprint=i.fingerprint)
-                ON CONFLICT DO NOTHING""",(key,json.dumps(
+                ON CONFLICT DO NOTHING"""
+                if key == 'xaus/1h' and os.environ.get('BOB_SOURCE_D1_TOKEN'):
+                    statement = incoming_sql + ', added AS (' + insert_sql + """
+                        RETURNING open_time,fingerprint)
+                        INSERT INTO bob_xaus_h1_pending_originals(open_time,fingerprint)
+                        SELECT open_time,fingerprint FROM added ON CONFLICT DO NOTHING"""
+                else:
+                    statement = incoming_sql + ' ' + insert_sql
+                conn.execute(statement,(key,json.dumps(
                     evidence_rows[start:start+evidence_batch_size],allow_nan=False)))
             except Exception as exc:
                 # Keep the established marker for existing watchers; add a
@@ -379,6 +390,9 @@ def handle(conn,action,payload):
 
 
 def request(action,payload):
+    if payload.get('key') == 'statistics' and os.environ.get('SCANNER_STATISTICS_TOKEN'):
+        import cloudflare_source_state
+        return cloudflare_source_state.handle(action, payload, None, token=os.environ['SCANNER_STATISTICS_TOKEN'])
     base=os.environ.get('PUSH_SERVICE_URL','').rstrip('/')
     token=os.environ.get('PUSH_SERVICE_TOKEN','')
     if not base or not token:raise OSError('Checkpoint storage unavailable')
@@ -409,7 +423,16 @@ def restore(server):
     with _LOCK:
         if isinstance(statistics,dict):_STATS.update(statistics)
     for key in sorted(KEYS):
-        rows=validated(key,request('read',{'key':key}).get('rows',[]))
+        if os.environ.get('BOB_DIRECT_CANDLE_RESTORE') == '1':
+            from cloudflare_candle_publish import exchange, verified_rows
+            token = os.environ.get('CANDLE_OBSERVATION_TOKEN')
+            if not token:
+                raise ValueError('Direct candle restore requires an observation token')
+            rows = verified_rows(key, exchange(key, token, 'GET'))
+            if os.environ.get('BOB_CANDLE_WRITER') in ('verify', 'external'):
+                _CONFIRMED_ROWS[key] = {bar['openTime']: bar for bar in rows}
+        else:
+            rows = validated(key, request('read', {'key':key}).get('rows', []))
         if not rows:continue
         source,tf=key.split('/')
         with _LOCK:
@@ -480,9 +503,18 @@ def cycle(server, now=None, paused=False):
         if _SAVED.get(key)==digest:continue
         request_started = time.perf_counter()
         try:
-            result = request('write',{'key':key,'rows':rows})
-            if result.get('ok') is not True:
-                raise ValueError('Checkpoint write not acknowledged')
+            mode = os.environ.get('BOB_CANDLE_WRITER', 'render')
+            if mode != 'external':
+                result = request('write', {'key':key, 'rows':rows})
+                if result.get('ok') is not True:
+                    raise ValueError('Checkpoint write not acknowledged')
+            if mode in ('verify', 'external'):
+                from external_candle_observation import confirm_revisions
+                previous = _CONFIRMED_ROWS.get(key, {})
+                changed = [bar for bar in rows if bar != previous.get(bar['openTime'])]
+                confirm_revisions(key, changed)
+                _CONFIRMED_ROWS[key] = {bar['openTime']: bar for bar in rows}
+                print(f'BOB_CANDLE_RECEIPT mode={mode} key={key} changes={len(changed)}', flush=True)
         except (OSError, ValueError, TypeError) as exc:
             # The key is an allowlisted original candle series and never a URL.
             # One error may not starve later series or reliability heartbeat.
@@ -615,6 +647,7 @@ def refresh_dmi_archive(server, *, now=None):
         _DMI_ARCHIVE_STATUS = dict(status='checking', researchOnly=True, tradeApproved=False,
                                    sourceKey=key, attemptedAt=int(now*1000),
                                    requestedClocks=list(clocks), requested=len(clocks))
+    request_context = ' source=' + key + ' requestedOpenMs=' + ','.join(map(str, clocks))
     try:
         result = request('read', {'key':key, 'purpose':'hourly-gap-research',
                                   'missingClocks':clocks})
@@ -643,12 +676,12 @@ def refresh_dmi_archive(server, *, now=None):
                                        completedAt=int(time.time()*1000))
         print('BOB_DMI_ARCHIVE_READ recovered=' + str(len(recovered))
               + ' missing=' + str(len(categories[1])) + ' ambiguous=' + str(len(categories[2]))
-              + ' invalid=' + str(len(categories[3])), flush=True)
+              + ' invalid=' + str(len(categories[3])) + request_context, flush=True)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         with _LOCK:
             _DMI_ARCHIVE_STATUS.update(status='unavailable', error=type(exc).__name__,
                                        completedAt=int(time.time()*1000))
-        print('BOB_DMI_ARCHIVE_READ unavailable', flush=True)
+        print('BOB_DMI_ARCHIVE_READ unavailable' + request_context, flush=True)
 
 
 def dmi_archive_candidate(native, *, now=None):

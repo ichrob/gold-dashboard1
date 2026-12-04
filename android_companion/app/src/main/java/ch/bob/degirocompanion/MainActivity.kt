@@ -294,6 +294,36 @@ class MainActivity : Activity() {
             NativeArchiveMaintenance.stop(this)
             nativeArchiveStatus.text = NativeArchiveMaintenance.status(this)
         }
+        val researchScheduleStatus = label(NativeResearchSchedule.status(this))
+        button("Forschung · nativen Hintergrundtest starten") {
+            AlertDialog.Builder(this).setTitle("Nativer Forschungsplaner: Test aktivieren?")
+                .setMessage("Android prüft ungefähr alle 15 Minuten bei ungetaktetem Netz und ausreichendem Akku, auch ohne Ladekabel. Es wird nur der lokale Start dokumentiert. Keine Berechnung, keine Fernwartung und keine Änderung des bestehenden Termux-Auftrags.")
+                .setNegativeButton("Abbrechen", null)
+                .setPositiveButton("Test aktivieren") { _, _ ->
+                    researchScheduleStatus.text = if (NativeResearchSchedule.enable(this))
+                        NativeResearchSchedule.status(this) else "Nativer Forschungsplaner konnte nicht registriert werden."
+                }.show()
+        }
+        button("Forschung ohne Termux aktivieren") {
+            runCatching {
+                val publicKey = ResearchIdentity.publicKey()
+                AlertDialog.Builder(this).setTitle("Forschung auf diesem Gerät")
+                    .setMessage("Bob berechnet freigegebene Tagesberichte werktags im 20-Uhr-Fenster. Die Forschungspause gilt auch hier. Bei aktiver Handy-Diagnose meldet Bob den öffentlichen Geräteschlüssel automatisch zur Kopplung.")
+                    .setNeutralButton("Öffentlichen Schlüssel kopieren") { _, _ ->
+                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Bob Forschungsgerät", publicKey))
+                    }.setPositiveButton("Aktivieren") { _, _ ->
+                        NativeResearchSchedule.enableExecution(this)
+                        researchScheduleStatus.text = NativeResearchSchedule.status(this)
+                    }.setNegativeButton("Abbrechen", null).show()
+            }.onFailure { researchScheduleStatus.text = "Geräteschlüssel nicht verfügbar." }
+        }
+        button("Forschung · Gerätestatus anzeigen") {
+            researchScheduleStatus.text = NativeResearchSchedule.status(this)
+        }
+        button("Forschung · Geräteforschung stoppen") {
+            NativeResearchSchedule.stop(this)
+            researchScheduleStatus.text = NativeResearchSchedule.status(this)
+        }
         val termuxStatus = label(TermuxBridge.displayStatus(this))
         termuxCheckLabel = termuxStatus
         val maintenanceStatus=label(TermuxMaintenance.message)
@@ -1246,20 +1276,15 @@ class MainActivity : Activity() {
                 .addOnSuccessListener {
                     if (serial == imageReadSequence) {
                         texts.add(it.text)
-                        val coordinates = it.textBlocks.flatMap { block ->
-                            block.lines.flatMap { line ->
-                                // ML Kit may group several visual columns into one line.
-                                // Element geometry keeps left/right quotes separate.
-                                (listOf(line.text to line.boundingBox) +
-                                    line.elements.map { element -> element.text to element.boundingBox })
-                                    .mapNotNull { (word, bounds) ->
-                                        if (bounds == null) null else QuoteLayout.Line(
-                                            word, bounds.left, bounds.top, bounds.right, bounds.bottom
-                                        )
-                                    }
-                            }
+                        val lines = it.textBlocks.flatMap { block -> block.lines }
+                        fun box(text: String, bounds: android.graphics.Rect?) = bounds?.let {
+                            QuoteLayout.Line(text, it.left, it.top, it.right, it.bottom)
                         }
-                        observations.add(QuoteLayout.extract(coordinates))
+                        val lineBoxes = lines.mapNotNull { line -> box(line.text, line.boundingBox) }
+                        val wordBoxes = lines.flatMap { line ->
+                            line.elements.mapNotNull { word -> box(word.text, word.boundingBox) }
+                        }
+                        observations.add(QuoteLayout.extract(lineBoxes + wordBoxes, lineBoxes))
                         scan(index + 1)
                     }
                 }

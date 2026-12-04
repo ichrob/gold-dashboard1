@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 from aiven_readonly_probe import _safe_connection_failure_status, _valid_aiven_uri, probe
 
@@ -130,6 +131,28 @@ class AivenProbeTests(unittest.TestCase):
         self.assertEqual(probe({'BOB_AIVEN_TEST_DATABASE_URL': URI,
                                 'BOB_AIVEN_TEST_CA_PEM': 'BAD CERTIFICATE'})['status'],
                          'invalid-configuration')
+
+    def test_failure_phase_distinguishes_setup_connect_and_execute(self):
+        env = {'BOB_AIVEN_TEST_DATABASE_URL': URI,
+               'BOB_AIVEN_TEST_CA_PEM': '-----BEGIN CERTIFICATE-----\nQUJDRA==\n-----END CERTIFICATE-----'}
+        with patch('aiven_readonly_probe._temporary_ca_certificate',
+                   side_effect=OSError('private')):
+            result = probe(env, Mock(), include_failure_phase=True)
+            self.assertEqual(result, {'status': 'connection-not-confirmed',
+                                      'readOnly': True, 'failurePhase': 'local-setup'})
+
+        cursor = FakeCursor()
+        cursor.execute = Mock(side_effect=TimeoutError('private'))
+        cases = [(Mock(side_effect=TimeoutError('private')), 'connect-tls'),
+                 (Mock(return_value=FakeConnection(cursor)), 'read-only-sql')]
+        for connect, phase in cases:
+            expected = {'status': 'connection-timeout', 'readOnly': True}
+            self.assertEqual(probe(env, connect), expected)
+            self.assertEqual(probe(env, connect, include_failure_phase=True),
+                             {**expected, 'failurePhase': phase})
+        successful = probe(env, Mock(return_value=FakeConnection(FakeCursor())),
+                           include_failure_phase=True)
+        self.assertEqual(successful, {'status': 'connected-read-only', 'readOnly': True})
 
     def test_read_only_must_be_confirmed(self):
         with tempfile.TemporaryDirectory() as directory:
