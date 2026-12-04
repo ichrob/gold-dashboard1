@@ -178,6 +178,26 @@ def copy_out(conn, query, output, limit):
         return canonical_copy(copy, output, limit)
 
 
+def source_copy_blocks(conn, schema, table, columns):
+    """Keep individual history COPY statements short within the export snapshot."""
+    from psycopg import sql
+    if table != 'bob_diagnostic_history':
+        with conn.cursor() as cur, cur.copy(copy_query(schema, table, columns)) as copy:
+            yield from copy
+        return
+
+    relation = sql.Identifier(schema, table)
+    # Stream only the primary keys from the same REPEATABLE READ transaction.
+    # The text cursor and COPY both use the original values, including empty IDs.
+    with conn.cursor(name='bob_archive_history_ids') as keys, conn.cursor() as cur:
+        keys.execute(sql.SQL('SELECT id FROM {} ORDER BY id').format(relation))
+        while page := keys.fetchmany(128):
+            query = sql.SQL('COPY (SELECT {} FROM {} WHERE id = ANY(%s::text[])) TO STDOUT').format(
+                sql.SQL(',').join(map(sql.Identifier, columns)), relation)
+            with cur.copy(query, ([row[0] for row in page],)) as copy:
+                yield from copy
+
+
 def copy_segments(blocks, limit):
     """Yield one bounded on-disk segment at a time; never split a COPY row."""
     total = size = 0
@@ -247,18 +267,17 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
                     ORDER BY a.attnum''', (schema, table)).fetchall()
                 if not columns or any(not TYPE.fullmatch(t) for _,t in columns):
                     raise ValueError('Unsupported column type; export stopped without deleting data')
-                query = copy_query(schema, table, [c[0] for c in columns])
-                with conn.cursor().copy(query) as copy:
-                    for segment, part in enumerate(copy_segments(copy, remaining)):
-                        filename = str(len(manifest['tables'])) + '.copy'
-                        with z.open(filename, 'w') as out:
-                            proof = canonical_copy(iter(lambda: part.read(1024*1024), b''), out, SEGMENT_BYTES)
-                        remaining -= proof['bytes']
-                        manifest['tables'].append(dict(name=table, segment=segment, columns=columns, file=filename, **proof))
-                        if stage.stat().st_size > MAX_BYTES:
-                            raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
-                        if progress:
-                            progress('export-' + str((MAX_RAW_BYTES-remaining)//(1024*1024)) + '-MiB')
+                blocks = source_copy_blocks(conn, schema, table, [c[0] for c in columns])
+                for segment, part in enumerate(copy_segments(blocks, remaining)):
+                    filename = str(len(manifest['tables'])) + '.copy'
+                    with z.open(filename, 'w') as out:
+                        proof = canonical_copy(iter(lambda: part.read(1024*1024), b''), out, SEGMENT_BYTES)
+                    remaining -= proof['bytes']
+                    manifest['tables'].append(dict(name=table, segment=segment, columns=columns, file=filename, **proof))
+                    if stage.stat().st_size > MAX_BYTES:
+                        raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
+                    if progress:
+                        progress('export-' + str((MAX_RAW_BYTES-remaining)//(1024*1024)) + '-MiB')
             z.writestr('manifest.json', json.dumps(manifest, sort_keys=True))
         if stage.stat().st_size > MAX_BYTES:
             raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
