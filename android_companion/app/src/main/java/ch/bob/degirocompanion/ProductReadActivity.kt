@@ -56,6 +56,7 @@ class ProductReadActivity : Activity() {
     }
     private lateinit var result: TextView
     /** Never overwritten by the once-per-second read-status refresh. */
+    private lateinit var readerSetup: Button
     private lateinit var startFeedback: TextView
     private lateinit var diagnostics: TextView
     private lateinit var primary: Button
@@ -108,6 +109,27 @@ class ProductReadActivity : Activity() {
             setPadding(0,12,0,12)
         }
         container.addView(startFeedback)
+        readerSetup = Button(this).apply {
+            val serviceName = getString(R.string.product_reader_label)
+            text = "Eingabehilfe öffnen für „$serviceName“"
+            isAllCaps = false
+            visibility = android.view.View.GONE
+            setOnClickListener {
+                if (serviceEnabled()) {
+                    visibility = android.view.View.GONE
+                    startFeedback.text = "Produktlesedienst eingeschaltet. Tippe auf „Bob starten“."
+                } else {
+                    startFeedback.text = "Wähle „Installierte Apps“ und dann „$serviceName“. Schalte den Dienst ein und kehre zu Bob zurück."
+                    readerSettingsOpened = true
+                    runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        .onFailure {
+                            readerSettingsOpened = false
+                            startFeedback.text = "Öffne Einstellungen → Eingabehilfe → Installierte Apps → $serviceName."
+                        }
+                }
+            }
+        }
+        container.addView(readerSetup)
         capabilityActions["Bob starten"] = { startAutomaticTest() }
         capabilityActions["Silber-Hebelprodukte suchen"] = { startPreparedGoal("Silber") }
         capabilityActions["Gold-Hebelprodukte suchen"] = { startPreparedGoal("Gold") }
@@ -502,6 +524,7 @@ class ProductReadActivity : Activity() {
         refresh()
         if(readerSettingsOpened) {
             readerSettingsOpened = false
+            if (serviceEnabled()) readerSetup.visibility = android.view.View.GONE
             readerScroll.post { readerScroll.scrollTo(0, 0) }
             startFeedback.text = if(serviceEnabled())
                 "✅ Bob – Handy: Produkte lesen ist aktiviert. " +
@@ -1037,6 +1060,7 @@ class ProductReadActivity : Activity() {
      * Never bypass a PIN/keyguard check or start an unapproved remote session.
      */
     private fun startAutomaticTest() {
+        readerSetup.visibility = android.view.View.GONE
         startFeedback.text = "Startknopf erkannt · DEGIRO-Lesestart wird geprüft."
         if (PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running || PinReadinessProbe.running) {
             startFeedback.text = "Bereits ein Bob-Leselauf aktiv · DEGIRO wird erneut geöffnet. Nicht mehrfach starten."
@@ -1141,6 +1165,9 @@ class ProductReadActivity : Activity() {
             result.text=startFeedback.text
             GoldSearchRun.event(failureCode,java.time.Instant.now().toString())
             PhoneDiagnostics.queue(this)
+            if (failureCode == "START_SERVICE_NOT_READY" && !serviceEnabled()) {
+                readerSetup.visibility = android.view.View.VISIBLE
+            }
         }.also { localPin?.fill(0) }
     }
     private fun primaryAction() {

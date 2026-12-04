@@ -99,7 +99,7 @@ def already_requested(comments, marker, day):
 def verified_diff_or_explanation(reply, path):
     """Reject empty or placeholder AI output before posting a proposal."""
     if not isinstance(reply, str):
-        raise ValueError("model-no-valid-diff")
+        raise ValueError("model-no-valid-diff-non-text")
     # A substantive, explicitly reasoned refusal remains permissible.
     if "nicht sicher änderbar" in reply.lower() and len(reply.strip()) >= 100:
         return reply
@@ -110,12 +110,12 @@ def verified_diff_or_explanation(reply, path):
             or not any(re.match(r"^@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@", line) for line in lines)
             or not any(len(line) > 1 and line[0] in "+-" and not line.startswith(("+++", "---"))
                        for line in lines)):
-        raise ValueError("model-no-valid-diff")
+        raise ValueError("model-no-valid-diff-missing-structure")
     # Git's parser checks real hunk counts without applying the patch or
     # executing model code. A header-shaped string is not a valid unified diff.
     fenced = re.findall(r"```diff\n(.*?)\n```", reply, re.DOTALL)
     if len(fenced) > 1:
-        raise ValueError("model-no-valid-diff")
+        raise ValueError("model-no-valid-diff-multiple-blocks")
     candidate = fenced[0] if fenced else reply
     try:
         parsed = subprocess.run(
@@ -123,11 +123,12 @@ def verified_diff_or_explanation(reply, path):
             input=candidate.rstrip() + "\n", text=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        raise ValueError("model-no-valid-diff") from None
+        raise ValueError("model-no-valid-diff-parser-unavailable") from None
     stats = parsed.stdout.strip().splitlines()
-    if (parsed.returncode != 0 or len(stats) != 1
-            or not re.fullmatch(r"[0-9]+\t[0-9]+\t" + re.escape(path), stats[0])):
-        raise ValueError("model-no-valid-diff")
+    if parsed.returncode != 0:
+        raise ValueError("model-no-valid-diff-malformed-patch")
+    if len(stats) != 1 or not re.fullmatch(r"[0-9]+\t[0-9]+\t" + re.escape(path), stats[0]):
+        raise ValueError("model-no-valid-diff-target")
     return reply
 
 
@@ -251,7 +252,9 @@ if __name__ == "__main__":
             "public-file-too-large-or-sensitive", "comment-history-incomplete",
             "daily-issue-budget-exhausted", "no-google-key",
             "model-response-too-large", "model-empty", "model-invalid-or-sensitive",
-            "model-no-valid-diff",
+            "model-no-valid-diff-non-text", "model-no-valid-diff-missing-structure",
+            "model-no-valid-diff-multiple-blocks", "model-no-valid-diff-parser-unavailable",
+            "model-no-valid-diff-malformed-patch", "model-no-valid-diff-target",
         }:
             code = str(exc)
         else:

@@ -432,7 +432,7 @@ def _cloud_status(conn, rows):
     result = []
     now = datetime.now(timezone.utc)
     for digest, revoked, expires, received, report, flows, created in rows:
-        if not revoked and expires > now:
+        if not revoked and (expires is None or expires > now):
             data = handset_cloud.exchange('status',scope=handset_cloud.scope(digest,created))
             snap = data['snapshot']
             if snap:
@@ -471,19 +471,22 @@ def handle(conn, payload):
     action=payload.get('action')
     if action=='register':
         digest=payload.get('tokenHash')
-        if set(payload)!={'action','tokenHash'} or not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):raise ValueError('Invalid pairing')
+        permanent = payload.get('untilRevoked', False)
+        if type(permanent) is not bool or set(payload)-{'action','tokenHash','untilRevoked'} or not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):raise ValueError('Invalid pairing')
         # Bounded registrations; explicit re-registration never un-revokes a key.
         conn.execute('LOCK TABLE bob_android_diagnostic_devices IN EXCLUSIVE MODE')
+        if conn.execute('SELECT revoked FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone() == (True,):
+            raise PermissionError('Revoked pairing')
         if handset_cloud.enabled():
             _retire_cloud(conn, 'revoked OR expires_at<now()')
         conn.execute("DELETE FROM bob_android_diagnostic_devices WHERE revoked OR expires_at<now()")
-        prior=conn.execute('SELECT revoked FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()
-        if prior:
-            if prior[0]:raise PermissionError('Revoked pairing')
-        else:
+        prior=conn.execute('SELECT isfinite(expires_at) FROM bob_android_diagnostic_devices WHERE token_hash=%s',(digest,)).fetchone()
+        if prior is None:
             if conn.execute('SELECT count(*) FROM bob_android_diagnostic_devices').fetchone()[0]>=20:raise ValueError('Pairing limit')
             conn.execute('INSERT INTO bob_android_diagnostic_devices(token_hash) VALUES(%s)',(digest,))
-        return {'ok':True,'paired':True,'expiresDays':90}
+        if permanent:
+            conn.execute("UPDATE bob_android_diagnostic_devices SET expires_at='infinity' WHERE token_hash=%s AND NOT revoked",(digest,))
+        return {'ok':True,'paired':True,'expiresDays':None if permanent or prior == (False,) else 90}
     if action=='revokeAll':
         if set(payload)!={'action'}:raise ValueError('Invalid revoke')
         if handset_cloud.enabled():
@@ -553,16 +556,16 @@ def handle(conn, payload):
 
 def status(conn):
     if handset_cloud.enabled():
-        rows = conn.execute("SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports,created_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20").fetchall()
+        rows = conn.execute("SELECT token_hash,revoked,CASE WHEN isfinite(expires_at) THEN expires_at END,received_at,payload,workflow_reports,created_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20").fetchall()
         rows = _cloud_status(conn,rows)
     else:
-        rows=conn.execute('''SELECT token_hash,revoked,expires_at,received_at,payload,workflow_reports
+        rows=conn.execute('''SELECT token_hash,revoked,CASE WHEN isfinite(expires_at) THEN expires_at END,received_at,payload,workflow_reports
         FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20''').fetchall()
     now=datetime.now(timezone.utc)
     return {'status':'observed' if rows else 'not-paired','readOnly':True,'remoteControl':False,
         'listImports':__import__('android_list').status(conn),
-        'devices':[{'deviceId':r[0][:12],'revoked':r[1],'expiresAt':r[2].isoformat(),
+        'devices':[{'deviceId':r[0][:12],'revoked':r[1],'expiresAt':r[2].isoformat() if r[2] else None,
           'receivedAt':r[3].isoformat() if r[3] else None,
-          'fresh':bool(not r[1] and r[2]>now and r[3] and (now-r[3]).total_seconds()<1800 and r[4] and -60<=(now-timestamp(r[4]['observedAt'])).total_seconds()<1800),
-          'report':r[4], 'technicalWorkflowReportCount':len(r[5]) if not r[1] and r[2]>now else 0,
-          'technicalWorkflowReport':r[5][-1] if not r[1] and r[2]>now and r[5] else None} for r in rows]}
+          'fresh':bool(not r[1] and (r[2] is None or r[2]>now) and r[3] and (now-r[3]).total_seconds()<1800 and r[4] and -60<=(now-timestamp(r[4]['observedAt'])).total_seconds()<1800),
+          'report':r[4], 'technicalWorkflowReportCount':len(r[5]) if not r[1] and (r[2] is None or r[2]>now) else 0,
+          'technicalWorkflowReport':r[5][-1] if not r[1] and (r[2] is None or r[2]>now) and r[5] else None} for r in rows]}
