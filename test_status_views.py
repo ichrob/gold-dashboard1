@@ -22,3 +22,30 @@ class StatusViewsTest(unittest.TestCase):
     def test_rejected_pairing_forces_new_read(self):
         with patch.object(views,'lookup',return_value={'android-diagnostic-status':{'old':True}}), patch.object(views,'load',return_value={'devices':[]}), patch.object(views,'rpc'):
             self.assertEqual(views.single('android-diagnostic-status',None,123,'test',lambda *_:False),{'devices':[]})
+
+    def test_origin_timeout_is_identifiable_and_next_call_can_recover(self):
+        from urllib.error import URLError
+        for error in (TimeoutError(), URLError(TimeoutError())):
+            with self.subTest(error=type(error).__name__), patch.object(views,'lookup',return_value={}), patch.object(views,'load',side_effect=[error,{'ok':True}]), patch.object(views,'rpc'):
+                with self.assertRaises(views.StatusOriginTimeout):
+                    views.single('risk-paper',None,123,'test',lambda *_:True)
+                self.assertEqual(views.single('risk-paper',None,123,'test',lambda *_:True),{'ok':True})
+
+    def test_queue_full_never_opens_another_origin(self):
+        with patch.dict(views._pending,{i:None for i in range(32)}), patch.object(views,'lookup',return_value={}), patch.object(views,'load') as origin:
+            with self.assertRaises(views.StatusQueueFull):
+                views.single('risk-paper',None,123,'test',lambda *_:True)
+            origin.assert_not_called()
+
+    def test_join_timeout_is_distinct_from_completed_origin_failure(self):
+        from unittest.mock import Mock
+        key = ('risk-paper','default')
+        for done, error, expected in ((False, TimeoutError(), views.StatusWaitTimeout),
+                                      (True, views.StatusOriginTimeout(), views.StatusOriginTimeout)):
+            future = Mock()
+            future.result.side_effect = error
+            future.done.return_value = done
+            with patch.dict(views._pending,{key:future}), patch.object(views,'lookup',return_value={}), patch.object(views,'load') as origin:
+                with self.assertRaises(expected):
+                    views.single('risk-paper',None,123,'test',lambda *_:True)
+                origin.assert_not_called()
