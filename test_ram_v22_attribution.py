@@ -19,6 +19,13 @@ class RamV22AttributionTests(unittest.TestCase):
     def test_embedded_synthetic_cases(self):
         self.assertIn("13 synthetic checks passed", self.run_cli(None, "--self-test"))
 
+    def test_matched_window_selector(self):
+        module = MODULE.with_name("ram-v22-match-windows.mjs")
+        result = subprocess.run(
+            ["node", str(module), "--self-test"], text=True,
+            capture_output=True, timeout=10, check=True)
+        self.assertIn("8 matched-window checks passed", result.stdout)
+
     def test_baseline_is_not_the_rebound(self):
         def snap(t, file_mib):
             return dict(timestamp=t, instance="test-db", epoch="test-boot",
