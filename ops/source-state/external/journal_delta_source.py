@@ -34,7 +34,7 @@ def fetch_source(client, digest, size, version, reserve):
 def download_inputs(client, digest, size, version, reserve, folder):
     raw = fetch_source(client, digest, size, version, reserve)
     source = json.loads(raw)
-    if isinstance(source, dict) and source.get("format") != "bob-journal-members-v1":
+    if isinstance(source, dict) and source.get("format") not in {"bob-journal-members-v1", "bob-journal-kv-only-v1"}:
         if source.get("format") != "bob-journal-chain-v2":
             raise ValueError("Unknown manifest format")
         slices = source.get("slices")
