@@ -2,9 +2,12 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
 import unittest
+import json
+import tempfile
+from pathlib import Path
 from unittest.mock import Mock
 
-from journal_delta_source import fetch_source
+from journal_delta_source import fetch_source, download_inputs
 
 
 class DeltaSourceTest(unittest.TestCase):
@@ -37,3 +40,29 @@ class DeltaSourceTest(unittest.TestCase):
                 VersionId="revision", ServerSideEncryption="AES256") | changes
             with self.assertRaises(ValueError):
                 self.read()
+
+    def test_manifest_reads_each_pinned_version_once_and_refuses_insufficient_total(self):
+        payload = b'[]'
+        child_sha = sha256(payload).hexdigest()
+        manifest = json.dumps({"format": "bob-journal-chain-v2", "slices": [{
+            "sourceSha256": child_sha, "sourceBytes": 2, "sourceVersion":"child"
+        }]}).encode()
+        dig = sha256(manifest).hexdigest()
+        def result(_, **kw):
+            value = manifest if kw["VersionId"] == "bundle" else payload
+            return {"Body": BytesIO(value), "VersionId":kw["VersionId"],
+                    "ContentLength":len(value), "ServerSideEncryption":"AES256"}
+        self.client.get_object.side_effect = lambda **kw: result(None, **kw)
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp)
+            stamp = datetime.now(timezone.utc).isoformat()
+            with self.assertRaises(ValueError):
+                download_inputs(self.client, dig, len(manifest), "bundle",
+                                stamp+",0,"+str(len(manifest)), dest)
+            self.assertEqual(self.client.get_object.call_count, 1)
+            self.client.reset_mock()
+            download_inputs(self.client, dig, len(manifest), "bundle",
+                            stamp+",0,"+str(len(manifest)+2), dest)
+            self.assertEqual(self.client.get_object.call_count, 2)
+            self.assertEqual((dest/"journal-source.json.0").read_bytes(), payload)
+            self.assertEqual((dest/"journal-source.json").read_bytes(), manifest)
