@@ -1,3 +1,4 @@
+import {requestRepairs, confirmRepairs} from './repair.mjs';
 const services = {
   scanner: 'https://bob-private-scanner.onrender.com/health',
   push: 'https://bob-push-service.onrender.com/health',
@@ -58,7 +59,7 @@ function projection(scanner, push, background) {
   return {scanner:app,push:sender,background:object(background)?{status:status(background)}:null};
 }
 
-export async function observe(time, store, get = fetch) {
+export async function observe(time, store, get = fetch, repairToken) {
   const [scanner, push, background] = await Promise.all(Object.values(services).map(url => read(url, get)));
   const health = {scanner: scanner?.status === 'ok', push: push?.ok === true};
   const prior = await store.get('snapshot', 'json');
@@ -75,12 +76,15 @@ export async function observe(time, store, get = fetch) {
       && health.scanner && health.push && scanner.build === head && push.build === head;
     release = {at: time, state: verified ? 'verified' : 'unconfirmed', head: sha.test(head ?? '') ? head : null};
   }
-  await store.put('snapshot', JSON.stringify({at: time, health, release, inputs:projection(scanner,push,background)}));
+  const checkedAt = Date.now();
+  const repairAttempts = await requestRepairs(scanner, repairToken, get);
+  const repairReceipts = confirmRepairs(prior?.repairReceipts, scanner, repairAttempts, checkedAt, Date.now());
+  await store.put('snapshot', JSON.stringify({at: time, health, release, repairReceipts, repairAttempts, inputs:projection(scanner,push,background)}));
 }
 
 export default {
   scheduled(event, env, ctx) {
-    ctx.waitUntil(observe(event.scheduledTime, env.RECEIPTS));
+    ctx.waitUntil(observe(event.scheduledTime, env.RECEIPTS, fetch, env.BOB_WORKER_REPAIR_TOKEN));
   },
   async fetch(request, env) {
     if (request.method !== 'GET' || new URL(request.url).pathname !== '/health') return new Response(null, {status: 404});

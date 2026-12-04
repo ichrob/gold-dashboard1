@@ -381,7 +381,7 @@ def service_health(*, record_repair=None):
             'runtime': {'processId': PROCESS_ID, 'startedAt': datetime.fromtimestamp(PROCESS_STARTED_AT, timezone.utc).isoformat(),
                         'uptimeSeconds': max(0, int(time.monotonic()-PROCESS_STARTED_MONOTONIC))},
             'ready': not reasons, 'reasons': reasons,
-            'fibonacciMonitor': dict(FIB_MONITOR_HEALTH), 'automaticCollection': collection,
+            'fibonacciMonitor': dict(FIB_MONITOR_HEALTH, threadRunning=bool(_FIB_THREAD and _FIB_THREAD.is_alive())), 'automaticCollection': collection,
             'auxiliaryWorkers': auxiliary, 'repairSupervision': supervision,
             'sourceRecovery': product_source_recovery.health(),
             'marketRecovery': __import__('market_recovery').health(),
@@ -2533,6 +2533,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if urlparse(self.path).path == "/internal/repair-worker":
+            import external_worker_repair
+            external_worker_repair.handle(self)
+            return
         if __import__('android_telemetry_http').route(self,'POST',urlparse(self.path).path,android_diagnostic_rpc):return
         if archive_connect_web.route(self, USER, PASSWORD):
             return
