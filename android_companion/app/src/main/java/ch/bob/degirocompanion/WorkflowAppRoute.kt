@@ -9,7 +9,7 @@ internal object WorkflowAppRoute {
         Capability("Gespeicherte PIN einmal eingeben", "DEGIRO entsperren"),
         Capability("Silber-Hebelprodukte suchen", "Suche nach Silber Hebelprodukte"),
         Capability("Gold-Hebelprodukte suchen", "Suche nach Gold Hebelprodukte"),
-        Capability("Bob starten", "DEGIRO anmelden und Goldprodukte einlesen", setOf("starte den vollständigen degiro-ablauf", "degiro komplett starten")),
+        Capability("Bob starten", "DEGIRO anmelden und Goldprodukte einlesen", setOf("starte den vollständigen degiro-ablauf", "degiro komplett starten", "jetzt einlesen", "morgenliste jetzt einlesen", "degiro jetzt einlesen")),
         Capability("Gold-Produkte suchen und auslesen", "Gold suchen"),
         Capability("Seite prüfen · DEGIRO öffnen, automatisch scrollen und lesen", "Aktuelles DEGIRO-Produkt einlesen", setOf("produktseite lesen", "degiro produkt lesen")),
         Capability("Zehn Goldprodukte prüfen", "Prüfe meine zehn Goldprodukte",
