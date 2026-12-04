@@ -11,10 +11,11 @@ function mount(hash,storage){
 (async()=>{
  const storage={};let page=mount('#'+'a'.repeat(64),storage);
  assert.equal(page.nodes.approve.disabled,false);await page.nodes.approve.onclick();
- assert.deepEqual(page.calls[0].body,{action:'register',tokenHash:'a'.repeat(64)});
+ assert.deepEqual(page.calls[0].body,{action:'register',tokenHash:'a'.repeat(64),untilRevoked:true});
  page=mount('',storage);assert.equal(page.nodes.approve.disabled,false);
  await page.nodes.approve.onclick();assert.equal(page.calls[0].body.tokenHash,'a'.repeat(64));
  page=mount('#<script>',{});assert.equal(page.nodes.approve.disabled,true);
  page=mount('',{bobDiagnosticPairV1:JSON.stringify({digest:'b'.repeat(64),at:Date.now()-700000})});assert.equal(page.nodes.approve.disabled,true);
+ assert.equal(page.nodes.recover.hidden,false);assert.match(page.nodes.fingerprint.textContent,/Vergleichscode fehlt/);
  console.log('Pairing page: hash-only consent, login reload recovery and expiry passed');
 })().catch(e=>{console.error(e);process.exit(1)});

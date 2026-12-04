@@ -1,0 +1,22 @@
+name: Bob product proof checkpoint
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ops/product-proof/turso_checkpoint.py
+      - .github/workflows/bob-product-proof-checkpoint.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install monotonic checkpoint and independently restore latest proof
+        env:
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python ops/product-proof/turso_checkpoint.py

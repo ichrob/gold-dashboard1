@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createClient} from '@libsql/client';
+import {verifyArchivePacks,acceptArchive} from './journal-kv-originals.mjs';
+const hash=b=>createHash('sha256').update(b).digest('hex');
+test('only verified original pack members are added, separately from D1; target conflict rolls back',async t=>{
+ const path=await mkdtemp(join(tmpdir(),'bob-kv-')),db=createClient({url:'file:'+join(path,'stage.db')});
+ t.after(async()=>{db.close();await rm(path,{recursive:true,force:true});});
+ for(const n of ['operations','ledger','status'])await db.executeMultiple((await readFile(new URL('../'+n+'-schema.sql',import.meta.url),'utf8')).replaceAll('bob_','bob_next_'));
+ const IDs=['a','b','c'].map(x=>x.repeat(32));
+ const entries=IDs.map(id=>({id,received:900.25,event:JSON.stringify({id,stage:'push-delivery',at:899.5,payload:{k:'v'}})}));
+ const raw=Buffer.from(JSON.stringify(entries)),z=gzipSync(raw),k=hash(raw);
+ const selected=Buffer.from(JSON.stringify(entries.slice(1).map(r=>({...r,pack:k}))));
+ const source={format:'bob-journal-kv-only-v1',packs:[{keySha256:k,gzipSha256:hash(z),gzipBytes:z.length,sourceBytes:raw.length,gzipBase64:z.toString('base64')}],
+ selectionSha256:hash(selected),selectionBase64:selected.toString('base64')};
+ const expected={events:3,packs:1,only:2,existing:1,selection:hash(selected)};
+ const arc=verifyArchivePacks(source,expected);
+ assert.throws(()=>verifyArchivePacks({...source,packs:[{...source.packs[0],keySha256:'0'.repeat(64)}]},expected),/KV key/);
+ await db.executeMultiple("CREATE TABLE retained_d1(id TEXT PRIMARY KEY); CREATE VIEW bob_d1_operations_v1 AS SELECT o.* FROM bob_next_operations_v1 o JOIN retained_d1 USING (id)");
+ await db.execute({sql:'INSERT INTO retained_d1 VALUES(?)',args:[IDs[0]]});
+ for(const r of entries.slice(0,2))await db.execute({sql:"INSERT INTO bob_next_operations_v1 VALUES(?,'push-delivery',899.5,900.25,?)",args:[r.id,r.event]});
+ const pinned={sha:hash(JSON.stringify(source)),version:'pinned',bytes:Buffer.byteLength(JSON.stringify(source))};
+ await db.execute({sql:"UPDATE bob_next_operations_v1 SET received=0 WHERE id=?",args:[IDs[1]]});
+ await assert.rejects(acceptArchive(db,arc,pinned),/native original conflict/);
+ assert.equal((await db.execute('SELECT count(*) n FROM bob_next_operations_v1')).rows[0].n,2);
+ await db.execute({sql:"UPDATE bob_next_operations_v1 SET received=900.25 WHERE id=?",args:[IDs[1]]});
+ const result=await acceptArchive(db,arc,pinned);
+ assert.equal(result.inserted,1);assert.equal(result.retryInserted,0);
+ assert.equal((await acceptArchive(db,arc,pinned)).inserted,0);
+ assert.equal((await db.execute('SELECT count(*) n FROM bob_all_operations_v1')).rows[0].n,3);
+ assert.equal((await db.execute('SELECT count(*) n FROM bob_d1_operations_v1')).rows[0].n,1);
+ assert.equal((await db.execute('SELECT count(*) n FROM bob_kv_only_operations_v1')).rows[0].n,2);
+});

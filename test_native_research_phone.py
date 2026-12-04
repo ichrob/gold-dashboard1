@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import unittest
@@ -40,6 +41,21 @@ class NativeResearchTest(unittest.TestCase):
         self.assertFalse(report['automaticOrder'])
         self.bridge.page.assert_called_once_with(self.before)
 
+    def live_revision(self, raw):
+        return dict(open_time=self.first, payload=raw,
+                    d1_first_seen_ms=self.cutoff * 1000,
+                    digest=hashlib.sha256(raw.encode()).hexdigest())
+
+    def test_live_revision_identity_and_cutoff(self):
+        revision = self.live_revision(json.dumps(self.rows[0]['payload']))
+        self.page['d1Revisions'] = [revision]
+        self.assertEqual(self.calculate()['evidence']['bars'], 100)
+        for changes in [dict(digest='0' * 64), dict(d1_first_seen_ms=self.cutoff * 1000 + 1)]:
+            with self.subTest(changes=changes):
+                self.page['d1Revisions'] = [dict(revision, **changes)]
+                with self.assertRaisesRegex(ValueError, 'invalid live revision'):
+                    self.calculate()
+
     def test_live_revision_without_archived_original(self):
-        self.page['d1Revisions']=[dict(open_time=self.first,payload='{}')]
+        self.page['d1Revisions']=[self.live_revision('{}')]
         with self.assertRaisesRegex(ValueError,'coverage incomplete'): self.calculate()

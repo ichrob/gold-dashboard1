@@ -206,6 +206,36 @@ function complementImage(phonePasses,nativePasses) {
  if(agreed.length!==union.size || agreed.some(row=>!union.has(row.isin)))return null;
  return result;
 }
+// Keep the original phone title and the separate origin of the missing field.
+function recoverRatio(product, images, proof) {
+ if(product.unverifiedFields?.length!==1 || product.unverifiedFields[0]!=='ratio' ||
+    !Number.isFinite(proof.value) || proof.value<=0 || proof.value>1)return null;
+ let result=null, signature=null;
+ for(const n of product.images){
+  const image=images[n-1], local=image.localOcr;
+  const passes=local?.passes || [image.appText?.before,image.appText?.after];
+  for(const pass of passes){
+   const rows=pass.map(raw=>b.parseDegiroListRow(local?normalizeLayout(normalizeLocalOcrLabels(raw)):raw))
+                  .filter(row=>row?.isin===product.isin);
+   if(rows.length!==1)return null;
+   const row=rows[0], f=row.listRow;
+   if(!row.direction || !(f.ko>0 && f.strike>0) || f.issuer!=='SG' ||
+      !/^Soci[eé]t[eé] G[eé]n[eé]rale OTC$/i.test(f.venue||'') ||
+      !['EUR','CHF'].includes(f.currency) || /Faktor|Factor/i.test(row.name) ||
+      (f.ratio!==null && f.ratio!==proof.value))return null;
+   const key=JSON.stringify([row.direction,f.ko,f.strike,f.currency,f.venue,f.maturity]);
+   if(signature!==null && signature!==key)return null;
+   signature=key;
+   if(!result){
+    result=row;
+    Object.assign(f,{ratio:proof.value,ratioDivisor:1/proof.value,ratioProof:proof,
+     complete:true,crossChecked:false,source:'DEGIRO-Liste mit externem Bezugsverhältnis',
+     imageReference:'DEGIRO-TOP10-'+n+'.png'});
+   }
+  }
+ }
+ return result;
+}
 function parse(images,at,appSources=[],localSources=[],phoneRows=[],issuerExclusions={},remoteSources=[]){
  const items=new Map();
  for(const [index,passes] of images.entries()){
@@ -244,6 +274,11 @@ function parse(images,at,appSources=[],localSources=[],phoneRows=[],issuerExclus
    for(const product of observed){
     if(items.has(product.isin))continue;
     const proof=issuerExclusions[product.isin];
+    if(proof?.reason==='verified-ratio'){
+     const row=recoverRatio(product,phoneRows,proof);
+     if(row)items.set(product.isin,row);
+     continue;
+    }
     if(!proof||!['factor','knocked_out'].includes(proof.reason))continue;
     const name=proof.reason==='factor'?'Faktorprodukt ausgeschlossen':'ausgenockt';
     items.set(product.isin,{isin:product.isin,name,direction:null,listRow:{

@@ -13,6 +13,16 @@ for(const slope of [.1,-.1,0]){
  for(const timeframe of ['5m','15m','1h']){
   const input={bundle,timeframe,learningPolicy:{campaign:'entry-filter-v1-20261009',base:'intraday-trend-follow-v7',variant:'baseline',version:'baseline',issuedAt:now,expiresAt:now+120000},trade:{active:true,dir:slope<0?'SHORT':'LONG'}};
   const checked=evaluate(input);
+  assert.equal(checked.analysisSnapshot.closedInputBars,240);
+  assert.equal(checked.analysisSnapshot.firstInputOpenTime,bars[timeframe][0].openTime);
+  assert.equal(checked.analysisSnapshot.lastInputOpenTime,bars[timeframe].at(-1).openTime);
+  if(timeframe==='15m'){
+   const mixed=[...bars[timeframe].slice(1),{...bars[timeframe].at(-1),isOpen:true}];
+   const observed=evaluate({...input,bundle:{...bundle,history:{bars_by_tf:{...bars,[timeframe]:mixed}}}}).analysisSnapshot;
+   assert.equal(observed.closedInputBars,239);
+   assert.equal(observed.firstInputOpenTime,mixed[0].openTime);
+   assert.equal(observed.lastInputOpenTime,mixed.at(-2).openTime);
+  }
   assert.equal(checked.relaxedPaper.paperOnly,true);
   assert.equal(checked.relaxedPaper.gate.maxDeviationAtr,2.5);
   assert.equal(checked.relaxedPaper.plan,null,'active monitor never becomes paper entry');

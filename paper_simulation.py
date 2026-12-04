@@ -1765,6 +1765,10 @@ def _worker(db):
                                 saved=conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
                             # All audit writers hold the same transaction advisory lock.
                             previous_audit = {'previous': saved[0] if saved else None}
+                            # The row predates this transaction's audit write.
+                            if saved:
+                                from product_audit_external import submit_committed
+                                submit_committed(saved[0])
                             product_repair_learning.install(saved[0] if saved else {},now)
                         except Exception:
                             product_repair_learning.install({})

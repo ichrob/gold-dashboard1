@@ -361,7 +361,7 @@ async function operations(request, db, env, ctx) {
   if (body.op !== 'report' || !Array.isArray(body.repairs) || body.repairs.length > 20 ||
       body.repairs.some(r=>typeof r.code!=='string' || !Number.isFinite(r.after))) return reply(400);
   const statements = ['health','transport','push-delivery'].map(stage=>db.prepare(
-    'SELECT event,received FROM bob_operations_v1 WHERE stage=? AND received>=? ORDER BY received DESC LIMIT 20').bind(stage,now-604800));
+    'SELECT event,received FROM bob_operations_v1 WHERE stage=? AND received>=? ORDER BY received DESC,id DESC LIMIT 20').bind(stage,now-604800));
   for (const r of body.repairs) statements.push(db.prepare(
     `SELECT coalesce(sum(good),0) good,coalesce(sum(bad),0) bad,min(first) first,max(last) last FROM (
         SELECT sum(good) good,sum(bad) bad,min(observed) first,max(observed) last
@@ -444,24 +444,24 @@ async function ledger(request,db) {
   if (b.op==='verify' && Array.isArray(b.ids) && b.ids.length<=32 && b.ids.every(id)) {
     const ids=JSON.stringify(b.ids);
     const [rep,del]=await db.batch([
-      db.prepare("SELECT 'repair' type,id,kind,code,at,received FROM bob_repairs_v1 WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
-      db.prepare("SELECT 'delivery' type,id,observed at,received,event FROM bob_operations_v1 WHERE stage='push-delivery' AND id IN (SELECT value FROM json_each(?))").bind(ids)]);
+      db.prepare("SELECT 'repair' type,id,kind,code,at,received FROM bob_repairs_v1 WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id").bind(ids),
+      db.prepare("SELECT 'delivery' type,id,observed at,received,event FROM bob_operations_v1 WHERE stage='push-delivery' AND id IN (SELECT value FROM json_each(?)) ORDER BY id").bind(ids)]);
     return output([...rep.results,...del.results.map(r=>({...r,event:JSON.parse(r.event)}))]);
   }
   if (b.op==='diagnosis-sample') {
-    const rows=await db.prepare("SELECT id,stage,received,json_extract(event,'$.payload.outcome') outcome FROM bob_operations_v1 ORDER BY received DESC LIMIT 64").all();
+    const rows=await db.prepare("SELECT id,stage,received,json_extract(event,'$.payload.outcome') outcome FROM bob_operations_v1 ORDER BY received DESC,id DESC LIMIT 64").all();
     return output(rows.results);
   }
   if (b.op==='repair-summary') {
     const [totals,last]=await db.batch([
-      db.prepare('SELECT kind,count(*) n FROM bob_repairs_v1 GROUP BY kind'),
+      db.prepare('SELECT kind,count(*) n FROM bob_repairs_v1 GROUP BY kind ORDER BY kind'),
       db.prepare('SELECT kind,code,at,received FROM bob_repairs_v1 ORDER BY received DESC,id DESC LIMIT 20')]);
     return output({totals:totals.results,last:last.results});
   }
   if (b.op==='recoveries') {
-    const rows=await db.prepare(`SELECT r.code,r.kind,r.at,(SELECT count(*) FROM bob_repairs_v1 d
+    const rows=await db.prepare(`SELECT r.id,r.code,r.kind,r.at,(SELECT count(*) FROM bob_repairs_v1 d
       WHERE d.code=r.code AND d.kind='detected' AND d.at>r.at) recurrences FROM bob_repairs_v1 r
-      WHERE kind IN ('repair-verified','recovered') AND at>? ORDER BY at DESC LIMIT 20`).bind(now-604800).all();
+      WHERE kind IN ('repair-verified','recovered') AND at>? ORDER BY at DESC,id DESC LIMIT 20`).bind(now-604800).all();
     return output(rows.results);
   }
   if (b.op==='episodes' && Number.isFinite(b.now)) {
@@ -495,14 +495,14 @@ async function ledger(request,db) {
   if(b.op==='receipt-keys' && Array.isArray(b.ids) && b.ids.length<=200 && b.ids.every(id)) {
     const rows=await db.prepare(`SELECT id,received,json_extract(event,'$.payload.receiptId') rid,json_extract(event,'$.payload.receiptState') state
       FROM bob_operations_v1 WHERE id IN (SELECT value FROM json_each(?)) AND stage='push-delivery'
-      AND json_extract(event,'$.payload.outcome')='browser-receipt' AND received>=?`).bind(JSON.stringify(b.ids),now-604800).all();
+      AND json_extract(event,'$.payload.outcome')='browser-receipt' AND received>=? ORDER BY id`).bind(JSON.stringify(b.ids),now-604800).all();
     return output(rows.results);
   }
   if(b.op==='test-receipts' && id(b.trace)) {
     const rows=await db.prepare(`SELECT DISTINCT json_extract(r.event,'$.payload.receiptState') state FROM bob_operations_v1 a
       JOIN bob_operations_v1 r ON json_extract(r.event,'$.traceId')=json_extract(a.event,'$.payload.receiptId')
       WHERE a.stage='push-delivery' AND r.stage='push-delivery' AND json_extract(a.event,'$.traceId')=?
-      AND json_extract(r.event,'$.payload.outcome')='browser-receipt'`).bind(b.trace).all();
+      AND json_extract(r.event,'$.payload.outcome')='browser-receipt' ORDER BY state`).bind(b.trace).all();
     return output(rows.results.map(r=>r.state));
   }
   return reply(400);
@@ -663,7 +663,7 @@ async function statusViews(request, db, env) {
       return Response.json(true,{headers});
     }
     await db.batch([db.prepare('INSERT INTO bob_status_views_v1 VALUES(?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>bob_status_views_v1.at').bind(name,key,at,JSON.stringify(report)),
-      db.prepare("DELETE FROM bob_status_views_v1 WHERE name=? AND key!='default' AND key NOT IN (SELECT key FROM bob_status_views_v1 WHERE name=? AND key!='default' ORDER BY at DESC LIMIT 32)").bind(name,name)]);
+      db.prepare("DELETE FROM bob_status_views_v1 WHERE name=? AND key!='default' AND key NOT IN (SELECT key FROM bob_status_views_v1 WHERE name=? AND key!='default' ORDER BY at DESC,key LIMIT 32)").bind(name,name)]);
     return Response.json(true,{headers});
   }
   if (value.op!=='read' || !Array.isArray(value.views) || value.views.length<1 ||

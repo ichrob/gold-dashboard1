@@ -47,6 +47,19 @@ class ReaderSettingsReturn(unittest.TestCase):
         self.assertIn('Keine Orders und keine Umgehung der Samsung-Sperre.', start)
         self.assertNotIn('Settings.ACTION_ACCESSIBILITY_SETTINGS', start)
 
+    def test_blocked_start_offers_inline_setup_only_for_disabled_product_reader(self):
+        start = self.code.split('private fun startAutomaticTest() {', 1)[1].split('private fun primaryAction()', 1)[0]
+        before, prompt = start.split('if (failureCode == "START_SERVICE_NOT_READY" && !serviceEnabled())', 1)
+        self.assertIn('PhoneDiagnostics.queue(this)', before)
+        self.assertIn('readerSetup.visibility = android.view.View.VISIBLE', prompt)
+        self.assertNotIn('AlertDialog', prompt)
+        setup = self.code.split('readerSetup = Button(this).apply {', 1)[1].split('container.addView(readerSetup)', 1)[0]
+        self.assertIn('getString(R.string.product_reader_label)', setup)
+        self.assertIn('visibility = android.view.View.GONE', setup)
+        self.assertIn('setOnClickListener', setup)
+        self.assertIn('startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))', setup)
+        self.assertNotIn('startAutomaticTest()', setup)
+
     def test_saved_morning_list_button_also_stays_out_of_samsung_when_enabled(self):
         code = self.code
         action = code.split('private fun primaryAction() {', 1)[1].split(
