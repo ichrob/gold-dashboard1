@@ -166,6 +166,6 @@ def pairing_matches(db, report):
     if not isinstance(devices,list):
         return False
     with db() as conn:
-        rows = conn.execute('SELECT left(token_hash,12),revoked,expires_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20').fetchall()
-    return ([(d['deviceId'],d['revoked'],datetime.fromisoformat(d['expiresAt'])) for d in devices]
-            == rows and all(expiry.timestamp()>time.time() for _,_,expiry in rows))
+        rows = conn.execute('SELECT left(token_hash,12),revoked,CASE WHEN isfinite(expires_at) THEN expires_at END FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20').fetchall()
+    return ([(d['deviceId'],d['revoked'],datetime.fromisoformat(d['expiresAt']) if d['expiresAt'] is not None else None) for d in devices]
+            == rows and all(expiry is None or expiry.timestamp()>time.time() for _,_,expiry in rows))
