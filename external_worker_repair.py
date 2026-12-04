@@ -39,10 +39,14 @@ def attempt(code):
     return bob_self_healing.restart_worker(code, stopped, starter, external=True)
 
 
-def handle(handler):
+def authenticated(handler):
     secret = os.getenv('BOB_WORKER_REPAIR_TOKEN', '')
     supplied = handler.headers.get('Authorization', '').encode()
-    if len(secret) < 32 or not hmac.compare_digest(supplied, ('Bearer ' + secret).encode()):
+    return len(secret) >= 32 and hmac.compare_digest(supplied, ('Bearer ' + secret).encode())
+
+
+def handle(handler):
+    if not authenticated(handler):
         handler.send_error(403)
         return
     if repair_supervision.render_analysis_enabled():

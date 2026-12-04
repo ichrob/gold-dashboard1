@@ -375,6 +375,9 @@ def _sender(operational=False):
             with _LOCK:
                 if queue and queue[0]['id']==event['id']:queue.popleft()
                 _STATS['stored']+=1;_STATS['lastStoredAt']=time.time()
+                if event.get('stage') == 'health':
+                    _STATS['lastHealthAcknowledgedAt'] = _STATS['lastStoredAt']
+                    _STATS['lastHealthObservedAt'] = event['at']
         except Exception:
             with _LOCK:_STATS['failures']+=1
             time.sleep(10)

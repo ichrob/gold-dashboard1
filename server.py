@@ -390,6 +390,8 @@ def service_health(*, record_repair=None):
         record_repair = repair_supervision.render_analysis_enabled()
     if record_repair:
         bob_self_healing.observe(result)
+    import external_source_cycle
+    result['externalSourceCycle'] = external_source_cycle.status()
     result["repairPendingCodes"] = bob_self_healing.pending_codes()
     return result
 
@@ -2533,6 +2535,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if urlparse(self.path).path == "/internal/source-cycle":
+            import external_source_cycle
+            external_source_cycle.handle(self)
+            return
         if urlparse(self.path).path == "/internal/repair-worker":
             import external_worker_repair
             external_worker_repair.handle(self)
