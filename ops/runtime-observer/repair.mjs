@@ -88,7 +88,10 @@ export function confirmRepairs(prior, scanner, attempts, checkedAt, requestedAt)
       } else {
         row.firstAt = prev.firstAt || checkedAt;
       }
-      row.sourceAt = sourceAt;
+      // Keep the highest observed original clock: an older revision must not
+      // make a previously seen timestamp count as fresh progress on a later poll.
+      row.sourceAt = prev.firstAt && Number.isFinite(prev.sourceAt)
+        ? Math.max(prev.sourceAt, sourceAt) : sourceAt;
     }
     receipts[code] = row;
   }
