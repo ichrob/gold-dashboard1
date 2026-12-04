@@ -6,6 +6,7 @@ import threading
 import time
 from concurrent.futures import Future
 from datetime import datetime, timezone
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, build_opener
 
@@ -94,6 +95,18 @@ def load(name, args, port, token):
     return json.loads(raw)
 
 
+class StatusQueueFull(TimeoutError):
+    """All distinct report slots are occupied."""
+
+
+class StatusWaitTimeout(TimeoutError):
+    """A caller timed out waiting for the existing report."""
+
+
+class StatusOriginTimeout(TimeoutError):
+    """The internal HTTP report request timed out."""
+
+
 def single(name, args, port, token, eligible):
     d = describe(name,args)
     try:
@@ -108,16 +121,28 @@ def single(name, args, port, token, eligible):
         owner = future is None
         if owner:
             if len(_pending)>=32:
-                raise TimeoutError('Status capacity')
+                raise StatusQueueFull('Status capacity')
             _pending[key] = future = Future()
     if not owner:
-        result = future.result(timeout=32)
+        try:
+            result = future.result(timeout=32)
+        except TimeoutError as exc:
+            if future.done():
+                raise
+            raise StatusWaitTimeout('Status lookup wait expired') from exc
         if not eligible(name,result):
             raise OSError('Pairing changed')
         return result
     try:
         at = time.time()
-        report = load(name,args,port,token)
+        try:
+            report = load(name,args,port,token)
+        except TimeoutError as exc:
+            raise StatusOriginTimeout('Status origin timed out') from exc
+        except URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise StatusOriginTimeout('Status origin timed out') from exc
+            raise
         if not isinstance(report,dict):
             raise OSError('Invalid source report')
         if (not report.get('statusSource',{}).get('snapshot') and
@@ -141,6 +166,6 @@ def pairing_matches(db, report):
     if not isinstance(devices,list):
         return False
     with db() as conn:
-        rows = conn.execute('SELECT left(token_hash,12),revoked,expires_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20').fetchall()
-    return ([(d['deviceId'],d['revoked'],datetime.fromisoformat(d['expiresAt'])) for d in devices]
-            == rows and all(expiry.timestamp()>time.time() for _,_,expiry in rows))
+        rows = conn.execute('SELECT left(token_hash,12),revoked,CASE WHEN isfinite(expires_at) THEN expires_at END FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20').fetchall()
+    return ([(d['deviceId'],d['revoked'],datetime.fromisoformat(d['expiresAt']) if d['expiresAt'] is not None else None) for d in devices]
+            == rows and all(expiry is None or expiry.timestamp()>time.time() for _,_,expiry in rows))

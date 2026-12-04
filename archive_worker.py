@@ -53,6 +53,15 @@ def init(conn):
         day DATE NOT NULL, attempt TEXT NOT NULL, status TEXT NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), receipt JSONB NOT NULL DEFAULT '{}'::jsonb,
         PRIMARY KEY(day,attempt))''')
+    # Maintain the reporting order as attempts change. In particular the
+    # rotation lookup must not unpack every historical receipt on each poll.
+    conn.execute("""CREATE INDEX IF NOT EXISTS bob_archive_attempts_updated
+        ON bob_archive_attempts (updated_at DESC)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS bob_archive_verified_updated
+        ON bob_archive_attempts (updated_at DESC) WHERE status='verified'""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS bob_archive_rotation_checked
+        ON bob_archive_attempts ((receipt#>>'{rotation,checkedAt}') DESC)
+        WHERE receipt#>>'{rotation,checkedAt}' IS NOT NULL""")
     # Preserve existing daily claims, including interrupted runs. A new explicit
     # operator attempt ID is required to retry today; never reset old evidence.
     conn.execute('''INSERT INTO bob_archive_attempts(day,attempt,status,updated_at,receipt)

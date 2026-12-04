@@ -88,7 +88,19 @@ export function validateTables(tables) {
   }
 }
 
-export async function importSlice(client, bytes, expectedSha256) {
+const clocks = new Set(['observed','received','at']);
+const parameter = col => clocks.has(col) ? 'CAST(? AS REAL)' : '?';
+const bindValue = (col, value) => clocks.has(col) ? value.toPrecision(17) : value;
+const readExpression = col => clocks.has(col) ?
+  "CASE WHEN typeof("+col+")='real' THEN printf('%!.26g',"+col+") END" : col;
+
+function matchesReadback(col, actual, expected) {
+  return clocks.has(col) ?
+    typeof actual === 'string' && actual.trim() !== '' && Object.is(Number(actual),expected) :
+    isDeepStrictEqual(actual,expected);
+}
+
+export async function importSlice(client, bytes, expectedSha256, {beforeInsert,afterReadback}={}) {
   requireMatch(bytes.byteLength <= maxSliceBytes && /^[a-f0-9]{64}$/.test(expectedSha256) &&
     createHash('sha256').update(bytes).digest('hex') === expectedSha256, 'Source manifest digest mismatch');
   const tables = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
@@ -125,28 +137,38 @@ export async function importSlice(client, bytes, expectedSha256) {
     }
     // One network batch for inserts and one for keyed readbacks. A write
     // transaction can otherwise expire before a modest slice reaches Turso.
+    if (beforeInsert) await beforeInsert(tx);
     const inserts = [], readbacks = [], originals = [];
     for (const [name,cols,keys] of specs) {
       const target = name.replace('bob_', 'bob_next_');
-      const lookup = ' FROM '+target+' WHERE '+keys.map(k=>k+'=?').join(' AND ');
-      const insert = 'INSERT INTO '+target+'('+cols.join(',')+') SELECT '+cols.map(()=>'?').join(',')+
+      const lookup = ' FROM '+target+' WHERE '+keys.map(k=>k+'='+parameter(k)).join(' AND ');
+      const insert = 'INSERT INTO '+target+'('+cols.join(',')+') SELECT '+cols.map(parameter).join(',')+
         ' WHERE NOT EXISTS (SELECT 1'+lookup+')';
       for (const row of tables[name]) {
-        const args = keys.map(k=>row[cols.indexOf(k)]);
-        inserts.push({sql:insert,args:[...row,...args]});
-        readbacks.push({sql:'SELECT '+cols.join(',')+lookup,args});
-        originals.push({name,row,key:args});
+        const key = keys.map(k=>row[cols.indexOf(k)]);
+        const args = keys.map((k,i)=>bindValue(k,key[i]));
+        inserts.push({sql:insert,args:[...cols.map((c,i)=>bindValue(c,row[i])),...args]});
+        readbacks.push({sql:'SELECT '+cols.map(readExpression).join(',')+lookup,args});
+        originals.push({name,cols,keys,row,key});
       }
     }
     if (inserts.length) {
       const changed = await tx.batch(inserts);
       inserted = changed.reduce((total,result)=>total+result.rowsAffected,0);
       const restored = await tx.batch(readbacks);
-      for (const [index,{name,row,key}] of originals.entries()) {
+      for (const [index,{name,cols,keys,row,key}] of originals.entries()) {
         const rows = restored[index].rows;
-        if (rows.length!==1 || !isDeepStrictEqual(Array.from(rows[0]),row)) {
+        const fields = rows.length===1 ? cols.filter((col,i)=>!matchesReadback(col,rows[0][i],row[i])) : ['row'];
+        if (fields.length) {
+          const target=name.replace('bob_', 'bob_next_');
+          const comparisons=cols.map(col=>col+' IS '+parameter(col)).join(',');
+          const sql='SELECT '+comparisons+' FROM '+target+' WHERE '+
+            keys.map(col=>col+'='+parameter(col)).join(' AND ');
+          const compared=await tx.execute({sql,args:[...cols.map((c,i)=>bindValue(c,row[i])),
+            ...keys.map((c,i)=>bindValue(c,key[i]))]});
+          const sqlFields=compared.rows.length===1 ? cols.filter((col,i)=>compared.rows[0][i]!==1) : ['row'];
           const keyDigest=createHash('sha256').update(JSON.stringify(key)).digest('hex');
-          throw new Error('Target conflict in '+name+' key-sha256='+keyDigest);
+          throw new Error('Target conflict in '+name+' key-sha256='+keyDigest+' fields='+fields.join(',')+' sqlite-fields='+(sqlFields.join(',')||'none'));
         }
       }
     }
@@ -162,6 +184,7 @@ export async function importSlice(client, bytes, expectedSha256) {
         ' IN (SELECT value FROM json_each(?))',args:[JSON.stringify(referenced)]});
       requireMatch(rows[0].n === tables[name].length, 'Unexpected dependent rows in '+name);
     }
+    if (afterReadback) await afterReadback(tx,inserted);
     await tx.commit();
     return {inserted};
   } catch (error) {

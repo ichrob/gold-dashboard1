@@ -172,8 +172,9 @@ jobs:
         env:
           JOURNAL_MODE: ${{ inputs.purpose }}
           SOURCE_DIGEST: ${{ inputs.digest }}
+          SOURCE_VERSION: ${{ inputs.journal_source_version }}
           SOURCE_FILE: ${{ runner.temp }}/journal-source.json
           TURSO_AUTH_TOKEN: ${{ inputs.purpose == 'journal-import' && secrets.TURSO_AUTH_TOKEN || '' }}
         run: node journal-delta.mjs
       - if: always()
-        run: rm -f -- "$RUNNER_TEMP/journal-source.json"
+        run: rm -f -- "$RUNNER_TEMP/journal-source.json" "$RUNNER_TEMP"/journal-source.json.[0-7]
