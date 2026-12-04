@@ -37,7 +37,7 @@ internal object MorningReadRun {
             check(ids.length() in 1..12)
             val values=(0 until ids.length()).map { ids.getString(it) }
             check(values.distinct().size==values.size && values.all { SeriesEvidence.validIsin(it) })
-            Instant.parse(data.getString("listUploadedAt")).toEpochMilli()
+            Instant.parse(data.getString("listUploadedAt")).toEpochMilli().takeIf { it in 1..System.currentTimeMillis() }
         }.getOrNull()
     }
     fun rememberRefreshSource(c: Context, raw: String) { check(prefs(c).edit().putString("refreshSource",raw).commit()) }
@@ -220,7 +220,7 @@ internal object MorningReadRun {
         if(requested!=null) check(requested.keys==values.toSet() &&
             requested.values.all { v -> v.isNotEmpty() && v.size<=SelectiveDetailPlan.fields.size &&
                 v.distinct()==v && v.all { it in SelectiveDetailPlan.fields } })
-        if(originalListAt!=null) check(System.currentTimeMillis()-Instant.parse(originalListAt).toEpochMilli() in 0..14*60*60*1000L)
+        if(originalListAt!=null) check(Instant.parse(originalListAt).toEpochMilli() in 1..System.currentTimeMillis())
         data=JSONObject().put("batchId",requestBatchId ?: UUID.randomUUID().toString().replace("-",""))
             .put("listUploadedAt",originalListAt ?: Instant.now().toString())
             .put("listSource",if(researchOnly) "unverified-local-gold-preview" else "degiro-gold-search")

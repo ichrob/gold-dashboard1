@@ -512,7 +512,6 @@ class ProductReadActivity : Activity() {
                 val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Bestätigte Goldliste fehlt."))
                 val ids=saved.getJSONArray("isins")
                 check((0 until ids.length()).any { ids.getString(it)==draft.isin }) { "ISIN fehlt in der Handy-Liste." }
-                check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Goldliste abgelaufen." }
                 requestQuoteRefresh(saved,listOf(draft.isin),testOnly=true,formDraft=draft)
             }.onFailure { result.text=it.message }
         }
@@ -760,14 +759,6 @@ class ProductReadActivity : Activity() {
                 error("Keine bestätigte Goldliste auf dem Handy. Bitte zuerst Gold neu einlesen.")
             }
             val saved = org.json.JSONObject(raw)
-            val listAgeMs = runCatching {
-                System.currentTimeMillis() -
-                    java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli()
-            }.getOrNull()
-            if (listAgeMs == null || listAgeMs !in 0L..14*60*60*1000L) {
-                freshListNeeded = true
-                error("Goldliste ist älter als 14 Stunden oder hat keine gültige Zeit. Für den Lesetest bitte Gold neu einlesen.")
-            }
             if (!saved.optString("listBatchId").matches(Regex("[a-f0-9]{32}"))) {
                 freshListNeeded = true
                 error("Aktuelle bestätigte Goldliste fehlt. Bitte Gold neu einlesen.")
@@ -802,7 +793,6 @@ class ProductReadActivity : Activity() {
         runCatching {
             check(!refreshPreparing && !MorningReadRun.running && !GoldSearchRun.running && !PinReadinessProbe.running) { "Lauf zuerst abschließen oder stoppen." }
             val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Zuerst eine Goldliste einlesen."))
-            check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Gespeicherte Liste älter als 14 Stunden. Goldliste neu einlesen." }
             val ids=saved.getJSONArray("isins")
             val names=(0 until ids.length()).map { ids.getString(it) }.toTypedArray()
             val checked=BooleanArray(names.size)
