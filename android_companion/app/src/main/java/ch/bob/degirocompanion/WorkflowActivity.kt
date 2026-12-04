@@ -2303,7 +2303,8 @@ class WorkflowActivity : Activity() {
         if (WorkflowNamedActions.portfolioRequest(text) || LocalWorkflow.normalize(text).trimEnd('?', '.') in setOf("was hat sich seit meiner letzten prüfung geändert", "was hat sich in meinem depot geändert")) { openPortfolio(); return }
         if (handleIntegrationRequest(text) || planLocalRoutine(text) || handleLibraryRequest(text)) return
         val productCheck = WorkflowAppRoute.capability(text)
-        if (productCheck?.title == "Zehn Goldprodukte prüfen") {
+        if (productCheck != null && (productCheck.title == "Zehn Goldprodukte prüfen" ||
+                (productCheck.title == "Bob starten" && selectedApp.isBlank()))) {
             startActivity(Intent(this, ProductReadActivity::class.java).putExtra(ProductReadActivity.EXTRA_CAPABILITY, productCheck.title))
             return
         }

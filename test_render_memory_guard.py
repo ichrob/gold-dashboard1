@@ -35,6 +35,17 @@ class RenderMemoryGuardTests(unittest.TestCase):
         self.assertFalse(result['maintenanceAuthorized'])
         self.assertIsNone(result['physicalBytesFreed'])
 
+    def test_pressure_does_not_hide_latest_paired_observation(self):
+        usage, limits = self.samples(earlier=260_000_000, recent=123_000_000)
+        result = guard.assess(usage, limits, self.NOW)
+        self.assertEqual(result['status'], 'memory-pressure')
+        with patch.object(guard, '_cache', result):
+            sample = guard.cached_memory()
+            self.assertEqual(sample, dict(verified=True, unit='bytes', used=123_000_000,
+                                          limit=268_435_456, observedAt=self.NOW-40))
+            sample.clear()
+            self.assertIsNotNone(guard.cached_memory().get('used'))
+
     def test_sparse_timeline_cannot_hide_an_intervening_spike(self):
         usage,limits=self.samples()
         # Two good measurements 11 minutes apart are never sufficient.

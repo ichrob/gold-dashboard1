@@ -308,10 +308,19 @@ class ProductReadService : AccessibilityService() {
     }
     private fun localLoginEventScope(active: Boolean) {
         // System event metadata is needed only for cancellation/user-interruption in the explicit local run.
-        val info = serviceInfo
-        info.packageNames = if (active) arrayOf(ProductScreenEvidence.PACKAGE,
+        val packages = if (active) arrayOf(ProductScreenEvidence.PACKAGE,
             "com.android.systemui", "com.samsung.android.biometrics.app.setting")
             else arrayOf(ProductScreenEvidence.PACKAGE)
+        val current = serviceInfo
+        if (current?.packageNames?.contentEquals(packages) == true) return
+        // A freshly rebound service can lack its per-connection info. Use only
+        // this exact installed and enabled component to supply its settings.
+        val info = current ?: getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            ?.singleOrNull { android.content.ComponentName.unflattenFromString(it.id) ==
+                android.content.ComponentName(this, ProductReadService::class.java) }
+            ?: error("Produktlesedienst noch nicht bereit.")
+        info.packageNames = packages
         serviceInfo = info
     }
     /** Continue only the one locally authorized, verified PIN handoff.
@@ -431,7 +440,11 @@ class ProductReadService : AccessibilityService() {
             handler.removeCallbacks(pinProbeTick)
             if (runCatching { localLoginEventScope(PinReadinessProbe.localLoginActive) }.isSuccess)
                 handler.postDelayed(pinProbeTick, 700)
-            else PinReadinessProbe.stop("Dialogfreigabe nicht verfügbar. Lokale Anmeldung beendet.")
+            else {
+                val reason = "Android hat die Dialogfreigabe des Lesedienstes nicht bestätigt."
+                PinReadinessProbe.stop(reason)
+                throw IllegalStateException(reason)
+            }
         }
         PhoneRemote.reader={command -> remoteRead(command)}
         MorningListDelivery.onConfirmed={ plan, batch ->

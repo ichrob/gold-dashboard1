@@ -1759,9 +1759,16 @@ def _worker(db):
                                         active_isins.append(shadow_positions[0]["position"]["isin"])
                         except Exception as exc:print('BOB_RANKING_EXITS lookup_error='+type(exc).__name__,flush=True)
                         import product_repair_learning
+                        previous_audit = {}
                         try:
                             with conn.transaction():
                                 saved=conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
+                            # All audit writers hold the same transaction advisory lock.
+                            previous_audit = {'previous': saved[0] if saved else None}
+                            # The row predates this transaction's audit write.
+                            if saved:
+                                from product_audit_external import submit_committed
+                                submit_committed(saved[0])
                             product_repair_learning.install(saved[0] if saved else {},now)
                         except Exception:
                             product_repair_learning.install({})
@@ -1800,7 +1807,7 @@ def _worker(db):
                         conn.execute('SAVEPOINT bob_degiro_audit')
                         try:
                             import degiro_product_audit
-                            degiro_product_audit.store(conn,evidence,quotes,now)
+                            degiro_product_audit.store(conn,evidence,quotes,now,**previous_audit)
                             conn.execute('RELEASE SAVEPOINT bob_degiro_audit')
                         except Exception as audit_exc:
                             conn.execute('ROLLBACK TO SAVEPOINT bob_degiro_audit')

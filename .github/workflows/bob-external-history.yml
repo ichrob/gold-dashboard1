@@ -5,8 +5,24 @@ on:
   workflow_dispatch:
     inputs:
       digest:
-        description: SHA-256 of the verified private three-table B2 archive
+        description: SHA-256 from the independently verified archive receipt
         required: true
+        type: string
+      purpose:
+        type: choice
+        default: history
+        options: [history, journal-access, journal-checkpoint, journal-source, journal-import]
+      journal_source_version:
+        description: Immutable B2 version for the independently hashed D1 JSON export
+        required: false
+        type: string
+      journal_source_bytes:
+        description: UTF-8 byte count recorded at the D1 source
+        required: false
+        type: string
+      journal_free_reserve:
+        description: "Journal only: current B2 provider UTC timestamp, remaining free storage bytes, remaining free download bytes (CSV)"
+        required: false
         type: string
   push:
     branches: [main]
@@ -19,7 +35,7 @@ permissions:
   contents: read
 jobs:
   evaluate:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !startsWith(inputs.purpose, 'journal-'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -35,9 +51,13 @@ jobs:
       BOB_AIVEN_METRICS_ONCE: '1'
     steps:
       - name: Check runtime bindings
+        env:
+          JOURNAL_B2_BOUND: ${{ secrets.B2_JOURNAL_KEY_ID != '' && secrets.B2_JOURNAL_APPLICATION_KEY != '' }}
         run: |
           python - <<'PY'
           import os
+          if os.environ['GITHUB_EVENT_NAME'] == 'push':
+              print('Journal B2 bindings present: ' + os.environ['JOURNAL_B2_BOUND'])
           needed = ('B2_KEY_ID','B2_APPLICATION_KEY','TURSO_AUTH_TOKEN','BOB_AIVEN_HISTORY_URL',
                     'BOB_AIVEN_HISTORY_CA_PEM','BOB_AIVEN_METRICS_TOKEN')
           missing = [key for key in needed if not os.environ.get(key)]
@@ -76,9 +96,10 @@ jobs:
           result = probe({
               "BOB_AIVEN_TEST_DATABASE_URL": os.environ["BOB_AIVEN_HISTORY_URL"],
               "BOB_AIVEN_TEST_CA_FILE": os.environ["BOB_AIVEN_HISTORY_CA_FILE"],
-          })
+          }, include_failure_phase=True)
           if result != {"status": "connected-read-only", "readOnly": True}:
-              raise SystemExit(result["status"])
+              phase = result.get("failurePhase", "local-setup")
+              raise SystemExit(f'{phase}: {result["status"]}')
           print("Aiven SQL TLS readback: connected-read-only")
           PYTHON
       - name: Evaluate verified B2 archive
@@ -89,3 +110,71 @@ jobs:
           printf '%s\n' "$BOB_AIVEN_HISTORY_CA_PEM" > "$BOB_AIVEN_HISTORY_CA_FILE"
           python -m pip install --quiet 'psycopg[binary]>=3.2,<4' 'boto3>=1.35,<2'
           python -m external_history_batch evaluate "$DIGEST"
+
+  journal-checkpoint:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'journal-access' || inputs.purpose == 'journal-checkpoint')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: bob-b2-journal-checkpoint
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - if: inputs.purpose == 'journal-checkpoint'
+        run: python -m pip install --quiet 'boto3>=1.38,<2'
+      - name: Read back or store the independently verified staging checkpoint
+        env:
+          B2_KEY_ID: ${{ secrets.B2_JOURNAL_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_JOURNAL_APPLICATION_KEY }}
+          TURSO_AUTH_TOKEN: ${{ inputs.purpose == 'journal-checkpoint' && secrets.TURSO_AUTH_TOKEN || '' }}
+          DIGEST: ${{ inputs.digest }}
+          JOURNAL_MODE: ${{ inputs.purpose }}
+          JOURNAL_FREE_RESERVE: ${{ inputs.journal_free_reserve }}
+        run: |
+          if [[ -z "$B2_KEY_ID" || -z "$B2_APPLICATION_KEY" ]]; then
+            echo 'Journal checkpoint blocked: configure B2_JOURNAL_KEY_ID and B2_JOURNAL_APPLICATION_KEY.'
+            exit 1
+          fi
+          python ops/source-state/external/journal_checkpoint.py
+
+  journal-delta:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'journal-source' || inputs.purpose == 'journal-import')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: bob-b2-journal-checkpoint
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - working-directory: ops/source-state/external
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet 'boto3>=1.38,<2'
+      - name: Read fixed encrypted D1 export version and verify independent source receipt
+        working-directory: ops/source-state/external
+        env:
+          B2_KEY_ID: ${{ secrets.B2_JOURNAL_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_JOURNAL_APPLICATION_KEY }}
+          SOURCE_DIGEST: ${{ inputs.digest }}
+          SOURCE_BYTES: ${{ inputs.journal_source_bytes }}
+          SOURCE_VERSION: ${{ inputs.journal_source_version }}
+          JOURNAL_FREE_RESERVE: ${{ inputs.journal_free_reserve }}
+        run: python journal_delta_source.py
+      - working-directory: ops/source-state/external
+        env:
+          JOURNAL_MODE: ${{ inputs.purpose }}
+          SOURCE_DIGEST: ${{ inputs.digest }}
+          SOURCE_VERSION: ${{ inputs.journal_source_version }}
+          SOURCE_FILE: ${{ runner.temp }}/journal-source.json
+          TURSO_AUTH_TOKEN: ${{ inputs.purpose == 'journal-import' && secrets.TURSO_AUTH_TOKEN || '' }}
+        run: node journal-delta.mjs
+      - if: always()
+        run: rm -f -- "$RUNNER_TEMP/journal-source.json" "$RUNNER_TEMP"/journal-source.json.[0-7]

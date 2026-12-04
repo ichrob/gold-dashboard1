@@ -179,6 +179,17 @@ jobs:
           echo "CI browser: browser_degiro_candidate_image.cjs"
           NODE_PATH=/tmp/bob-video-browser/node_modules timeout --signal=TERM --kill-after=10s 120s node browser_degiro_candidate_image.cjs
 
+      - name: Use Node 24 for isolated journal tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify native journal import, reader and archive lifecycle
+        working-directory: ops/source-state/external
+        run: |
+          npm ci --no-audit --no-fund
+          node --test ../operations.test.mjs *.test.mjs
+          python -m unittest -q test_restore test_journal_checkpoint test_delta_source
+
   # A fail-closed status for Render's native checksPass auto-deploy mode.
   release-gate:
     name: Bob release gate

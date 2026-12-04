@@ -140,6 +140,41 @@ class ExternalHandoffTests(ExternalArchiveAssemblyTests):
         self.assertFalse(receipt['restoreVerified'])
         self.assertFalse(receipt['deletionPermitted'])
 
+    def test_changed_and_reordered_segments_only_fetch_changed_bytes(self):
+        import external_archive_handoff as handoff
+        previous = self.root / 'prior.zip'
+        assembly.assemble(self.src, previous, self.seal())
+        changed = b'new row with correction\n'
+        self.manifest['tables'] = [
+            dict(file='0.copy', bytes=len(changed), rows=1,
+                 sha256=hashlib.sha256(changed).hexdigest()),
+            dict(self.item, file='1.copy')]
+        digest = self.seal()
+        parts = self._parts()
+        from unittest.mock import Mock
+        parts.part = Mock(return_value=changed)
+        receipt = handoff.receive(parts, digest, self.dest, previous_archive=previous)
+        parts.part.assert_called_once_with(0, 0, len(changed))
+        self.assertEqual((receipt['reusedSegments'], receipt['fetchedSegmentBytes']),
+                         (1, len(changed)))
+        with zipfile.ZipFile(self.dest) as output:
+            self.assertEqual(output.read('1.copy'), self.data)
+            self.assertEqual(output.read('0.copy'), changed)
+        retry = self._parts()
+        receipt = handoff.receive(retry, digest, self.root / 'retry.zip', previous_archive=self.dest)
+        self.assertEqual((retry.calls, receipt['fetchedSegmentBytes']), (0, 0))
+
+    def test_corrupt_previous_segment_cannot_be_published(self):
+        import external_archive_handoff as handoff
+        digest = self.seal()
+        previous = self.root / 'bad.zip'
+        with zipfile.ZipFile(previous, 'w') as z:
+            z.writestr('0.copy', b'x' * len(self.data))
+            z.writestr('manifest.json', (self.src / 'manifest.json').read_bytes())
+        with self.assertRaises(ValueError):
+            handoff.receive(self._parts(), digest, self.dest, previous_archive=previous)
+        self.assertFalse(self.dest.exists())
+
     def test_receive_corrupt_or_short(self):
         import external_archive_handoff as handoff
         digest = self.seal()

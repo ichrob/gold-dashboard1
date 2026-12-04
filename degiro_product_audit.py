@@ -860,11 +860,16 @@ def init(conn):
         checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
 
 
-def store(conn, feed, quotes, now_ms):
+_PREVIOUS_NOT_READ = object()
+
+
+def store(conn, feed, quotes, now_ms, *, previous=_PREVIOUS_NOT_READ):
     import broker_venue_evidence
     feed = broker_venue_evidence.attach(conn, feed, datetime.fromtimestamp(now_ms/1000, timezone.utc))
-    row = conn.execute("SELECT payload FROM bob_degiro_product_audit WHERE id=1").fetchone()
-    report = build(feed, quotes, now_ms, row[0] if row else None)
+    if previous is _PREVIOUS_NOT_READ:
+        row = conn.execute("SELECT payload FROM bob_degiro_product_audit WHERE id=1").fetchone()
+        previous = row[0] if row else None
+    report = build(feed, quotes, now_ms, previous)
     conn.execute("""INSERT INTO bob_degiro_product_audit(id,payload,checked_at)
         VALUES(1,%s::jsonb,NOW()) ON CONFLICT(id)
         DO UPDATE SET payload=EXCLUDED.payload, checked_at=EXCLUDED.checked_at""",

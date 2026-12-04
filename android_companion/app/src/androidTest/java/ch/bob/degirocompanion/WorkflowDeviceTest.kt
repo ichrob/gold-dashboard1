@@ -900,6 +900,9 @@ class WorkflowDeviceTest {
             assertEquals("Bob starten",button.text.toString())
             assertTrue(button.performClick())
             val startFeedback=field("startFeedback") as android.widget.TextView
+            val setup = field("readerSetup") as android.widget.Button
+            assertTrue("Disabled reader must expose an inline settings action", setup.isShown)
+            assertTrue(setup.text.contains(context.getString(R.string.product_reader_label)))
             assertTrue("Bob-start button did not retain its actual preflight failure",
                 startFeedback.text.toString().startsWith(
                     "Bob konnte nicht starten: Lesedienst nicht vollständig bereit."))

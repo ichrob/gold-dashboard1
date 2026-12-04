@@ -109,7 +109,7 @@ internal object QuoteLayout {
         return rows.distinct().singleOrNull()
     }
 
-    fun extract(lines: List<Line>): Map<String, String> {
+    fun extract(lines: List<Line>, ocrTitleLines: List<Line>? = null): Map<String, String> {
         if (lines.isEmpty()) return emptyMap()
         val results = linkedMapOf<String, String>()
         fun addIfUnique(field: String, candidates: Collection<String>) {
@@ -267,7 +267,9 @@ internal object QuoteLayout {
         val explicitLeverage=observedLeverage.distinct().singleOrNull()?.takeIf {
             (it.replace(',', '.').toDoubleOrNull() ?: 0.0)>0
         }
-        val compact=productParameters(sorted)
+        // ML Kit also supplies every word of each line. Reading both layers in
+        // sequence duplicates labels between a wrapped LV and its value.
+        val compact = productParameters(ocrTitleLines ?: sorted)
         results.putAll(compact)
         // Contradicting two labelled observations are not one valid value.
         if(observedLeverage.distinct().size>1 || (explicitLeverage!=null &&

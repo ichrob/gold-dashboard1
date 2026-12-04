@@ -1276,20 +1276,15 @@ class MainActivity : Activity() {
                 .addOnSuccessListener {
                     if (serial == imageReadSequence) {
                         texts.add(it.text)
-                        val coordinates = it.textBlocks.flatMap { block ->
-                            block.lines.flatMap { line ->
-                                // ML Kit may group several visual columns into one line.
-                                // Element geometry keeps left/right quotes separate.
-                                (listOf(line.text to line.boundingBox) +
-                                    line.elements.map { element -> element.text to element.boundingBox })
-                                    .mapNotNull { (word, bounds) ->
-                                        if (bounds == null) null else QuoteLayout.Line(
-                                            word, bounds.left, bounds.top, bounds.right, bounds.bottom
-                                        )
-                                    }
-                            }
+                        val lines = it.textBlocks.flatMap { block -> block.lines }
+                        fun box(text: String, bounds: android.graphics.Rect?) = bounds?.let {
+                            QuoteLayout.Line(text, it.left, it.top, it.right, it.bottom)
                         }
-                        observations.add(QuoteLayout.extract(coordinates))
+                        val lineBoxes = lines.mapNotNull { line -> box(line.text, line.boundingBox) }
+                        val wordBoxes = lines.flatMap { line ->
+                            line.elements.mapNotNull { word -> box(word.text, word.boundingBox) }
+                        }
+                        observations.add(QuoteLayout.extract(lineBoxes + wordBoxes, lineBoxes))
                         scan(index + 1)
                     }
                 }

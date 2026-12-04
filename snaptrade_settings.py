@@ -16,7 +16,7 @@ def handle(conn, action, payload):
         value = payload['sealed']
         if not isinstance(value, str) or not 100 <= len(value) <= (900000 if action == 'state-save' else 8192) or not re.fullmatch(r'[A-Za-z0-9_=-]+', value):
             raise ValueError('Invalid sealed settings')
-        conn.execute('INSERT INTO bob_settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, value))
+        conn.execute('INSERT INTO bob_settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE bob_settings.value IS DISTINCT FROM excluded.value', (key, value))
         return {'saved': True}
     if action == 'delete' and not payload:
         conn.execute('DELETE FROM bob_settings WHERE key IN (%s,%s)', (KEY, STATE_KEY))

@@ -245,8 +245,10 @@ def archive_status(conn):
         with conn.transaction() if hasattr(conn, 'transaction') else nullcontext():
             latest = conn.execute('''SELECT status,updated_at,receipt FROM bob_archive_attempts
                 ORDER BY updated_at DESC LIMIT 1''').fetchone()
-            verified = conn.execute('''SELECT status,updated_at,receipt FROM bob_archive_attempts
-                WHERE status='verified' ORDER BY updated_at DESC LIMIT 1''').fetchone()
+            verified = latest
+            if latest and latest[0] != 'verified':
+                verified = conn.execute('''SELECT status,updated_at,receipt FROM bob_archive_attempts
+                    WHERE status='verified' ORDER BY updated_at DESC LIMIT 1''').fetchone()
     except Exception:
         return process
     if not latest:
@@ -371,6 +373,8 @@ def report(conn,now=None):
         qualityEvaluations=__import__('storage_quality_evaluation').report(conn),
         improvementEvaluations=__import__('storage_improvement_evaluation').report(conn),
         renderVolume=__import__('render_disk_metrics').report(),
+        renderMemorySample=__import__('render_memory_guard').cached_memory(),
+        archiveDriveQuotaSample=__import__('drive_evidence_archive').cached_archive_quota(),
         coldAnalysis=__import__('cold_analysis').status(conn),
         coldTests=__import__('cold_test_evidence').status(conn),
         coldObservations=__import__('cold_observations').status(conn),
