@@ -4,12 +4,15 @@ Not connected to a production endpoint. A dedicated, short-lived archive
 grant and manifest hash must be provisioned via an authenticated control
 channel. No database credentials, source deletion, or automatic retries.
 """
+from contextlib import ExitStack
+import hashlib
 import http.client
 import re
 import shutil
 import ssl
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 import external_archive_assembler as assembly
@@ -87,7 +90,26 @@ class HTTPSParts:
         return self._request(f'/segment/{index}/{offset}/{length}', length, exact=True)
 
 
-def receive(parts, expected_manifest_sha256, destination):
+def _previous_segments(stack, previous):
+    """Load the directory of a previous local pilot. The new manifest pins every reused byte."""
+    if previous is None:
+        return None, {}
+    stream = stack.enter_context(assembly._open_regular(previous))
+    stream.seek(0, 2)
+    if stream.tell() > MAX_PILOT + assembly.MAX_MANIFEST + 1024 * 1024:
+        raise ValueError('Previous pilot exceeds size limit')
+    stream.seek(0)
+    archive = stack.enter_context(zipfile.ZipFile(stream))
+    names = archive.namelist()
+    if (len(names) > MAX_SEGMENTS + 1 or len(names) != len(set(names))
+            or archive.getinfo('manifest.json').file_size > assembly.MAX_MANIFEST):
+        raise ValueError('Invalid previous pilot directory')
+    raw = archive.read('manifest.json')
+    manifest = assembly._manifest(raw, hashlib.sha256(raw).hexdigest())
+    return archive, {item['sha256']: item['file'] for item in manifest['tables']}
+
+
+def receive(parts, expected_manifest_sha256, destination, *, previous_archive=None):
     """Receive one explicitly granted pilot into a private temporary directory."""
     destination = Path(destination)
     if destination.exists() or destination.is_symlink():
@@ -101,10 +123,21 @@ def receive(parts, expected_manifest_sha256, destination):
         raise ValueError('Pilot limit exceeded')
     if shutil.disk_usage(destination.parent).free < 2 * total + 16 * 1024 * 1024:
         raise ValueError('Insufficient local staging space')
-    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+    with ExitStack() as stack, tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        previous, members = _previous_segments(stack, previous_archive)
+        reused = 0
+        fetched_bytes = 0
         stage = Path(tmp)
         (stage / 'manifest.json').write_bytes(raw)
         for i, item in enumerate(m['tables']):
+            member = members.get(item['sha256'])
+            if member is not None:
+                if previous.getinfo(member).file_size != item['bytes']:
+                    raise ValueError('Previous segment length mismatch')
+                with previous.open(member) as source, (stage / item['file']).open('xb') as out:
+                    assembly._copy_checked(source, out, item)
+                reused += 1
+                continue
             with (stage / item['file']).open('xb') as out:
                 for offset in range(0, item['bytes'], BLOCK):
                     n = min(BLOCK, item['bytes'] - offset)
@@ -112,6 +145,8 @@ def receive(parts, expected_manifest_sha256, destination):
                     if not isinstance(block, bytes) or len(block) != n:
                         raise ValueError('Incomplete archive block')
                     out.write(block)
+                    fetched_bytes += n
             with (stage / item['file']).open('rb') as src:
                 assembly._copy_checked(src, None, item)
-        return assembly.assemble(stage, destination, expected_manifest_sha256)
+        receipt = assembly.assemble(stage, destination, expected_manifest_sha256)
+        return dict(receipt, reusedSegments=reused, fetchedSegmentBytes=fetched_bytes)

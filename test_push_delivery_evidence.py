@@ -63,6 +63,21 @@ class PushDeliveryEvidenceTests(unittest.TestCase):
         self.assertIsNone(payload["direction"])
         self.assertIsNone(payload["httpStatus"])
 
+    def test_expired_subscription_and_invalid_provider_credentials_are_rejected(self):
+        for code in (401, 403, 410):
+            error = push_server.WebPushException('provider rejected', response=SimpleNamespace(status_code=code))
+            with self.subTest(status=code), patch.object(push_server, '_webpush', side_effect=error), patch.object(push_server.diagnostic_history, 'emit') as emit:
+                with self.assertRaises(push_server.WebPushException):
+                    push_server.webpush(data='{}')
+                event = emit.call_args.args[2]
+                self.assertEqual((event['outcome'], event['httpStatus']), ('provider-rejected', code))
+
+    def test_transport_outage_does_not_create_an_acceptance(self):
+        with patch.object(push_server, '_webpush', side_effect=push_server.RequestException()), patch.object(push_server.diagnostic_history, 'emit') as emit:
+            with self.assertRaises(push_server.WebPushException):
+                push_server.webpush(data='{}')
+            self.assertEqual(emit.call_args.args[2]['outcome'], 'network-failed')
+
 
 if __name__ == "__main__":
     unittest.main()

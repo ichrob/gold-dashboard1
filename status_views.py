@@ -6,6 +6,7 @@ import threading
 import time
 from concurrent.futures import Future
 from datetime import datetime, timezone
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, build_opener
 
@@ -25,6 +26,7 @@ WRITES = {
 HISTORY = ('signal-history','push-delivery-history')
 _changed = {}
 _pending = {}
+_cache_reads = {}
 _lock = threading.Lock()
 
 
@@ -74,8 +76,35 @@ def invalidate(*names):
         _changed.update(dict.fromkeys(names,now))
 
 
+def _read_packets(descriptions):
+    request = {'op':'read','views':descriptions}
+    if len(descriptions) != 1:
+        return rpc(request)
+    view = descriptions[0]
+    key = (view['name'], view['key'])
+    with _lock:
+        future = _cache_reads.get(key)
+        owner = future is None
+        if owner and len(_cache_reads) < 32:
+            future = _cache_reads[key] = Future()
+    if future is None:
+        return rpc(request)
+    if not owner:
+        return future.result(timeout=6)
+    try:
+        packets = rpc(request)
+        future.set_result(packets)
+        return packets
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _lock:
+            del _cache_reads[key]
+
+
 def lookup(descriptions):
-    packets = rpc({'op':'read','views':descriptions})
+    packets = _read_packets(descriptions)
     return {d['name']:tagged(packets[d['name']],d['name']) for d in descriptions
             if d['name'] in packets and max(d['since'],_changed.get(d['name'],0),time.time()-TTL[d['name']]) <= packets[d['name']]['at'] <= time.time()+1}
 
@@ -94,6 +123,18 @@ def load(name, args, port, token):
     return json.loads(raw)
 
 
+class StatusQueueFull(TimeoutError):
+    """All distinct report slots are occupied."""
+
+
+class StatusWaitTimeout(TimeoutError):
+    """A caller timed out waiting for the existing report."""
+
+
+class StatusOriginTimeout(TimeoutError):
+    """The internal HTTP report request timed out."""
+
+
 def single(name, args, port, token, eligible):
     d = describe(name,args)
     try:
@@ -108,16 +149,28 @@ def single(name, args, port, token, eligible):
         owner = future is None
         if owner:
             if len(_pending)>=32:
-                raise TimeoutError('Status capacity')
+                raise StatusQueueFull('Status capacity')
             _pending[key] = future = Future()
     if not owner:
-        result = future.result(timeout=32)
+        try:
+            result = future.result(timeout=32)
+        except TimeoutError as exc:
+            if future.done():
+                raise
+            raise StatusWaitTimeout('Status lookup wait expired') from exc
         if not eligible(name,result):
             raise OSError('Pairing changed')
         return result
     try:
         at = time.time()
-        report = load(name,args,port,token)
+        try:
+            report = load(name,args,port,token)
+        except TimeoutError as exc:
+            raise StatusOriginTimeout('Status origin timed out') from exc
+        except URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise StatusOriginTimeout('Status origin timed out') from exc
+            raise
         if not isinstance(report,dict):
             raise OSError('Invalid source report')
         if (not report.get('statusSource',{}).get('snapshot') and
@@ -141,6 +194,7 @@ def pairing_matches(db, report):
     if not isinstance(devices,list):
         return False
     with db() as conn:
-        rows = conn.execute('SELECT left(token_hash,12),revoked,expires_at FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20').fetchall()
-    return ([(d['deviceId'],d['revoked'],datetime.fromisoformat(d['expiresAt'])) for d in devices]
-            == rows and all(expiry.timestamp()>time.time() for _,_,expiry in rows))
+        rows = conn.execute('SELECT left(token_hash,12),revoked,CASE WHEN isfinite(expires_at) THEN expires_at END FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20').fetchall()
+    return ([(d['deviceId'],d['revoked'],datetime.fromisoformat(d['expiresAt']) if d['expiresAt'] is not None else None) for d in devices]
+            == rows and all(expiry is None or expiry.timestamp()>time.time() for _,_,expiry in rows))
+

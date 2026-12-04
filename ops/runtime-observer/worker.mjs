@@ -1,3 +1,4 @@
+import {requestRepairs, confirmRepairs} from './repair.mjs';
 const services = {
   scanner: 'https://bob-private-scanner.onrender.com/health',
   push: 'https://bob-push-service.onrender.com/health',
@@ -19,13 +20,24 @@ async function read(url, get) {
 
 const codes = new Set(["background-not-current", "cfd-worker-stopped", "ci-main-failed", "cloudflare-observability-coverage", "cloudflare-worker-error", "collection-main-failed", "comparison-worker-stopped", "market-worker-stopped", "paper-unhealthy", "push-unhealthy", "push-unreachable", "repair-watch-stalled", "research-worker-stopped", "scanner-degraded", "scanner-unreachable", "screenshot-import-failed", "smoke-main-failed", "spot-change-worker-stopped", "study-original-input-degraded", "study-outcome-coverage-degraded", "study-worker-stale", "trade-setup-stalled", "watchdog-main-failed"]);
 const flags = list => Array.isArray(list) ? [...new Set(list.filter(v => codes.has(v)))] : [];
+function repairProjection(doc) {
+  const known = (value, allowed) => allowed.includes(value) ? value : null;
+  const bool = value => typeof value === 'boolean' ? value : null;
+  return {
+    state: known(doc?.state, ['starting','stopped','stalled','ok','external']),
+    executor: known(doc?.executor, ['local','external']),
+    configurationValid: bool(doc?.configurationValid),
+    renderAnalysisEnabled: bool(doc?.renderAnalysisEnabled),
+    running: bool(doc?.running),
+  };
+}
 function projection(scanner, push, background) {
   const build = doc => sha.test(doc?.build ?? '') ? doc.build : null;
   const status = doc => doc?.status === 'ok' ? 'ok' : 'degraded';
   const object = v => v && typeof v === 'object' && !Array.isArray(v);
   const app = object(scanner) ? {status:status(scanner),build:build(scanner),
     assistanceCodes:flags(scanner.assistanceCodes),repairPendingCodes:flags(scanner.repairPendingCodes),
-    repairSupervision:{state:['stopped','stalled'].includes(scanner.repairSupervision?.state) ? scanner.repairSupervision.state : null},
+    repairSupervision:repairProjection(scanner.repairSupervision),
     auxiliaryWorkers:{}} : null;
   for (const k of ['automaticCollection','strategyResearch'])
     if (app && object(scanner[k])) app[k]={enabled:scanner[k].enabled===true,running:scanner[k].running===true};
@@ -47,7 +59,7 @@ function projection(scanner, push, background) {
   return {scanner:app,push:sender,background:object(background)?{status:status(background)}:null};
 }
 
-export async function observe(time, store, get = fetch) {
+export async function observe(time, store, get = fetch, repairToken, sourceClock = null) {
   const [scanner, push, background] = await Promise.all(Object.values(services).map(url => read(url, get)));
   const health = {scanner: scanner?.status === 'ok', push: push?.ok === true};
   const prior = await store.get('snapshot', 'json');
@@ -64,12 +76,15 @@ export async function observe(time, store, get = fetch) {
       && health.scanner && health.push && scanner.build === head && push.build === head;
     release = {at: time, state: verified ? 'verified' : 'unconfirmed', head: sha.test(head ?? '') ? head : null};
   }
-  await store.put('snapshot', JSON.stringify({at: time, health, release, inputs:projection(scanner,push,background)}));
+  const checkedAt = Date.now();
+  const repairAttempts = await requestRepairs(scanner, repairToken, get);
+  const repairReceipts = confirmRepairs(prior?.repairReceipts, scanner, repairAttempts, checkedAt, Date.now());
+  await store.put('snapshot', JSON.stringify({at: time, health, release, sourceClock, repairReceipts, repairAttempts, inputs:projection(scanner,push,background)}));
 }
 
 export default {
   scheduled(event, env, ctx) {
-    ctx.waitUntil(observe(event.scheduledTime, env.RECEIPTS));
+    ctx.waitUntil(observe(event.scheduledTime, env.RECEIPTS, fetch, env.BOB_WORKER_REPAIR_TOKEN));
   },
   async fetch(request, env) {
     if (request.method !== 'GET' || new URL(request.url).pathname !== '/health') return new Response(null, {status: 404});

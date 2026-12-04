@@ -33,3 +33,22 @@ test('preserves only a confirmed owner pause in the watchdog input', async () =>
     assert.deepEqual(snapshot.inputs.push.paperObservation, expected);
   }
 });
+
+test('preserves only bounded scanner repair executor evidence without inventing missing proof', async () => {
+  const confirmed={state:'external',executor:'external',configurationValid:true,renderAnalysisEnabled:false,running:false};
+  const unknown={state:null,executor:null,configurationValid:null,renderAnalysisEnabled:null,running:null};
+  for (const [input, expected] of [
+    [{...confirmed, requestedExecutor:'private-value', lastCompletedAgeSeconds:42}, confirmed],
+    [undefined, unknown],
+    [{state:'unknown',executor:'unknown',configurationValid:'true',renderAnalysisEnabled:0,running:'false'}, unknown],
+    [{state:'stalled',executor:'local',configurationValid:true,renderAnalysisEnabled:true,running:false},
+     {state:'stalled',executor:'local',configurationValid:true,renderAnalysisEnabled:true,running:false}],
+    [{state:'external',executor:'external',configurationValid:false,renderAnalysisEnabled:true,running:true},
+     {state:'external',executor:'external',configurationValid:false,renderAnalysisEnabled:true,running:true}],
+  ]) {
+    let snapshot;
+    const store={async get(){},async put(_,raw){snapshot=JSON.parse(raw)}};
+    await observe(1800000,store,async()=>Response.json({status:'ok',repairSupervision:input}));
+    assert.deepEqual(snapshot.inputs.scanner.repairSupervision,expected);
+  }
+});
