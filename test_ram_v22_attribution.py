@@ -26,6 +26,22 @@ class RamV22AttributionTests(unittest.TestCase):
             capture_output=True, timeout=10, check=True)
         self.assertIn("8 matched-window checks passed", result.stdout)
 
+    def test_control_overlapping_an_observed_job_is_rejected(self):
+        def window(start, status):
+            return dict(instance="db", revision="r1", market_band="open",
+                        time_band="day", cpu_band="low", connection_band="low",
+                        concurrent_jobs="none", metric_definition="provider-total",
+                        source="fixture", coverageComplete=True, eventStatus=status,
+                        before=[[start + 60*i, 55, 100] for i in range(3)],
+                        after=[[start + 60*i, 65, 100] for i in range(3, 6)])
+
+        payload = dict(hypothesis="job", direction="increase", windows=[
+            window(0, "observed"), window(600, "absent"), window(600, "observed")])
+        module = MODULE.with_name("ram-v22-match-windows.mjs")
+        result = subprocess.run(["node", str(module)], input=json.dumps(payload),
+                                text=True, capture_output=True, check=True, timeout=10)
+        self.assertEqual(json.loads(result.stdout)["pairs"], [])
+
     def test_baseline_is_not_the_rebound(self):
         def snap(t, file_mib):
             return dict(timestamp=t, instance="test-db", epoch="test-boot",

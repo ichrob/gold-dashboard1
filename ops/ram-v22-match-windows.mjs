@@ -22,9 +22,12 @@ function matchWindows(p){
   const overlap=(a,b)=>a.start<=b.end&&b.start<=a.end;
   const unused=a=>!occupied.some(b=>overlap(a,b));
   const events=windows.filter(x=>x.w.eventStatus==="observed").sort((a,b)=>a.start-b.start||a.i-b.i);
+  // A control needs uncontested absence on its own instance throughout the window.
+  const controls = windows.filter(control => control.w.eventStatus === "absent"
+    && !events.some(event => event.w.instance === control.w.instance && overlap(event, control)));
   for(const e of events){
     if(!unused(e))continue;
-    const candidates=windows.filter(c=>c.w.eventStatus==="absent" && unused(c) && !overlap(e,c) && c.limit===e.limit && c.w.before.length===e.w.before.length && keys.every(k=>c.w[k]===e.w[k]) && Math.abs(c.pre-e.pre)<=5 && Math.abs(c.trend-e.trend)<=3);
+    const candidates=controls.filter(c=>unused(c) && !overlap(e,c) && c.limit===e.limit && c.w.before.length===e.w.before.length && keys.every(k=>c.w[k]===e.w[k]) && Math.abs(c.pre-e.pre)<=5 && Math.abs(c.trend-e.trend)<=3);
     candidates.sort((a,b)=>Math.abs(a.pre-e.pre)-Math.abs(b.pre-e.pre)||Math.abs(a.trend-e.trend)-Math.abs(b.trend-e.trend)||Math.abs(a.start-e.start)-Math.abs(b.start-e.start)||a.i-b.i);
     if(!candidates.length)continue;
     const c=candidates[0];occupied.push(e,c);
