@@ -26,6 +26,7 @@ WRITES = {
 HISTORY = ('signal-history','push-delivery-history')
 _changed = {}
 _pending = {}
+_cache_reads = {}
 _lock = threading.Lock()
 
 
@@ -75,8 +76,35 @@ def invalidate(*names):
         _changed.update(dict.fromkeys(names,now))
 
 
+def _read_packets(descriptions):
+    request = {'op':'read','views':descriptions}
+    if len(descriptions) != 1:
+        return rpc(request)
+    view = descriptions[0]
+    key = (view['name'], view['key'])
+    with _lock:
+        future = _cache_reads.get(key)
+        owner = future is None
+        if owner and len(_cache_reads) < 32:
+            future = _cache_reads[key] = Future()
+    if future is None:
+        return rpc(request)
+    if not owner:
+        return future.result(timeout=6)
+    try:
+        packets = rpc(request)
+        future.set_result(packets)
+        return packets
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _lock:
+            del _cache_reads[key]
+
+
 def lookup(descriptions):
-    packets = rpc({'op':'read','views':descriptions})
+    packets = _read_packets(descriptions)
     return {d['name']:tagged(packets[d['name']],d['name']) for d in descriptions
             if d['name'] in packets and max(d['since'],_changed.get(d['name'],0),time.time()-TTL[d['name']]) <= packets[d['name']]['at'] <= time.time()+1}
 
@@ -169,3 +197,4 @@ def pairing_matches(db, report):
         rows = conn.execute('SELECT left(token_hash,12),revoked,CASE WHEN isfinite(expires_at) THEN expires_at END FROM bob_android_diagnostic_devices ORDER BY created_at DESC LIMIT 20').fetchall()
     return ([(d['deviceId'],d['revoked'],datetime.fromisoformat(d['expiresAt']) if d['expiresAt'] is not None else None) for d in devices]
             == rows and all(expiry is None or expiry.timestamp()>time.time() for _,_,expiry in rows))
+

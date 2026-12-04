@@ -56,6 +56,7 @@ class ProductReadActivity : Activity() {
     }
     private lateinit var result: TextView
     /** Never overwritten by the once-per-second read-status refresh. */
+    private lateinit var readerSetup: Button
     private lateinit var startFeedback: TextView
     private lateinit var diagnostics: TextView
     private lateinit var primary: Button
@@ -108,6 +109,27 @@ class ProductReadActivity : Activity() {
             setPadding(0,12,0,12)
         }
         container.addView(startFeedback)
+        readerSetup = Button(this).apply {
+            val serviceName = getString(R.string.product_reader_label)
+            text = "Eingabehilfe öffnen für „$serviceName“"
+            isAllCaps = false
+            visibility = android.view.View.GONE
+            setOnClickListener {
+                if (serviceEnabled()) {
+                    visibility = android.view.View.GONE
+                    startFeedback.text = "Produktlesedienst eingeschaltet. Tippe auf „Bob starten“."
+                } else {
+                    startFeedback.text = "Wähle „Installierte Apps“ und dann „$serviceName“. Schalte den Dienst ein und kehre zu Bob zurück."
+                    readerSettingsOpened = true
+                    runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        .onFailure {
+                            readerSettingsOpened = false
+                            startFeedback.text = "Öffne Einstellungen → Eingabehilfe → Installierte Apps → $serviceName."
+                        }
+                }
+            }
+        }
+        container.addView(readerSetup)
         capabilityActions["Bob starten"] = { startAutomaticTest() }
         capabilityActions["Silber-Hebelprodukte suchen"] = { startPreparedGoal("Silber") }
         capabilityActions["Gold-Hebelprodukte suchen"] = { startPreparedGoal("Gold") }
@@ -490,7 +512,6 @@ class ProductReadActivity : Activity() {
                 val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Bestätigte Goldliste fehlt."))
                 val ids=saved.getJSONArray("isins")
                 check((0 until ids.length()).any { ids.getString(it)==draft.isin }) { "ISIN fehlt in der Handy-Liste." }
-                check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Goldliste abgelaufen." }
                 requestQuoteRefresh(saved,listOf(draft.isin),testOnly=true,formDraft=draft)
             }.onFailure { result.text=it.message }
         }
@@ -502,6 +523,7 @@ class ProductReadActivity : Activity() {
         refresh()
         if(readerSettingsOpened) {
             readerSettingsOpened = false
+            if (serviceEnabled()) readerSetup.visibility = android.view.View.GONE
             readerScroll.post { readerScroll.scrollTo(0, 0) }
             startFeedback.text = if(serviceEnabled())
                 "✅ Bob – Handy: Produkte lesen ist aktiviert. " +
@@ -737,14 +759,6 @@ class ProductReadActivity : Activity() {
                 error("Keine bestätigte Goldliste auf dem Handy. Bitte zuerst Gold neu einlesen.")
             }
             val saved = org.json.JSONObject(raw)
-            val listAgeMs = runCatching {
-                System.currentTimeMillis() -
-                    java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli()
-            }.getOrNull()
-            if (listAgeMs == null || listAgeMs !in 0L..14*60*60*1000L) {
-                freshListNeeded = true
-                error("Goldliste ist älter als 14 Stunden oder hat keine gültige Zeit. Für den Lesetest bitte Gold neu einlesen.")
-            }
             if (!saved.optString("listBatchId").matches(Regex("[a-f0-9]{32}"))) {
                 freshListNeeded = true
                 error("Aktuelle bestätigte Goldliste fehlt. Bitte Gold neu einlesen.")
@@ -779,7 +793,6 @@ class ProductReadActivity : Activity() {
         runCatching {
             check(!refreshPreparing && !MorningReadRun.running && !GoldSearchRun.running && !PinReadinessProbe.running) { "Lauf zuerst abschließen oder stoppen." }
             val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Zuerst eine Goldliste einlesen."))
-            check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Gespeicherte Liste älter als 14 Stunden. Goldliste neu einlesen." }
             val ids=saved.getJSONArray("isins")
             val names=(0 until ids.length()).map { ids.getString(it) }.toTypedArray()
             val checked=BooleanArray(names.size)
@@ -1037,6 +1050,7 @@ class ProductReadActivity : Activity() {
      * Never bypass a PIN/keyguard check or start an unapproved remote session.
      */
     private fun startAutomaticTest() {
+        readerSetup.visibility = android.view.View.GONE
         startFeedback.text = "Startknopf erkannt · DEGIRO-Lesestart wird geprüft."
         if (PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running || PinReadinessProbe.running) {
             startFeedback.text = "Bereits ein Bob-Leselauf aktiv · DEGIRO wird erneut geöffnet. Nicht mehrfach starten."
@@ -1141,6 +1155,9 @@ class ProductReadActivity : Activity() {
             result.text=startFeedback.text
             GoldSearchRun.event(failureCode,java.time.Instant.now().toString())
             PhoneDiagnostics.queue(this)
+            if (failureCode == "START_SERVICE_NOT_READY" && !serviceEnabled()) {
+                readerSetup.visibility = android.view.View.VISIBLE
+            }
         }.also { localPin?.fill(0) }
     }
     private fun primaryAction() {
