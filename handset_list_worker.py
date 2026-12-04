@@ -716,6 +716,15 @@ def issuer_list_exclusions(conn, captured_at):
         isin=item.get('isin')
         proof=item.get('sourceStatusEvidence') or {}
         if not isinstance(isin,str):continue
+        # Same-day, explicitly verified ratio for a separately identified row.
+        recovery=item.get('fieldRecovery') or {}
+        ratio=(recovery.get('observations') or {}).get('ratio') or {}
+        if (ratio.get('conditionVerified') is True and 'ratio' not in (recovery.get('conflicts') or [])
+                and str(ratio.get('reviewedAt',''))[:10]==day
+                and ratio.get('source')=='https://www.comdirect.de/inf/zertifikate/'+isin
+                and type(ratio.get('value')) in (int,float) and 0<ratio['value']<=1):
+            exclusions[isin]={'reason':'verified-ratio','value':ratio['value'],
+                              'source':ratio['source'],'reviewedAt':ratio['reviewedAt']}
         url='https://derivate.bnpparibas.com/product-details/'+isin+'/'
         if (item.get('excluded') is True and item.get('state')=='excluded-factor'
                 and proof.get('issuerProductType')=='FACTOR' and proof.get('officialReference')==url):
@@ -752,7 +761,7 @@ def tick(connect,runner=process):
                 OR (%s AND i.processing_attempts<=2 AND i.created_at>now()-interval '3 hours'
                     AND i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
-                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'4'
+                    AND COALESCE(i.import_receipt->>'phoneParserRevision','')<>'5'
                     AND NOT EXISTS (SELECT 1 FROM bob_android_list_images newer
                         WHERE newer.token_hash=i.token_hash AND newer.created_at>i.created_at)))
             AND NOT (COALESCE(i.import_receipt->>'error','')='ListVerificationError'
@@ -866,7 +875,7 @@ def tick(connect,runner=process):
                      'complementRecovery':'phone-native-v1'}
             if os.environ.get('RENDER') == 'true' and isinstance(exc, ListVerificationError):
                 receipt['reason'] = 'PHONE_LIST_RECAPTURE_REQUIRED'
-                receipt['phoneParserRevision'] = '4'
+                receipt['phoneParserRevision'] = '5'
             if details is not None:
                 receipt['verificationCounts']=details
             conn.execute("UPDATE bob_android_list_images SET import_receipt=%s::jsonb"+clear_progress+" WHERE batch_id=%s AND COALESCE(import_receipt->>'stage','') NOT IN ('synced','superseded')",
