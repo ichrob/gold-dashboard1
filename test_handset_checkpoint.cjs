@@ -19,3 +19,18 @@ assert.throws(()=>parse(conflicting,'2026-11-04T08:00:00Z'),/Conflicting/);
 const privateOutside='Portfolio secret\n'+row(1)+'\nKontostand secret';
 assert.deepEqual(nativeImage([privateOutside,privateOutside]),[row(1),row(1)]);
 console.log('Bounded OCR checkpoint grammar, privacy, original fields and conflict regression passed.');
+
+const phoneRows=[[1,2,3,4],[4,5,6,7],[7,8,9,10]].map(ns=>{
+ const before=ns.map(n=>n===1?row(n).replace(' Bv 10',''):row(n));
+ return {appText:{before,after:[...before]}};
+});
+const mainRows=phoneRows.map(({appText})=>[appText.before.join('\n'),appText.after.join('\n')]);
+const proof={reason:'verified-ratio',value:0.1};
+const recover=()=>parse(mainRows,'2026-11-04T08:00:00Z',[],[],phoneRows,{[id(1)]:proof});
+const recovered=recover();
+assert.equal(recovered.items.length,10);
+assert.equal(recovered.items[0].listRow.ratio,0.1);
+assert.equal(recovered.items[0].listRow.ratioProof,proof);
+assert.equal(recovered.evidence.products[0].listVenueEvidence,null);
+phoneRows[0].appText.after[0]=row(1,4100).replace(' Bv 10','');
+assert.throws(recover);
