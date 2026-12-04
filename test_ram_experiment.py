@@ -322,3 +322,59 @@ class EpisodeBacktestTests(unittest.TestCase):
         self.assertIsNone(r["earlier"]["rules"]["trend"]["breachRecall"])
         with self.assertRaises(ValueError):
             episode_backtest(dict(minutes=rows, split=1))
+
+
+class PressureEvidenceV21Tests(CacheEpisodeTests):
+    def with_pressure(self):
+        p = self.episode()
+        for i, phase in enumerate(("high", "low", "rebound")):
+            p[phase].update(pressure_epoch="verified-epoch", psi_some_total_us=i*300000,
+                            psi_full_total_us=i*30000, events_high=i, events_max=0,
+                            events_oom=0, events_oom_kill=0, pgscan=i*10, pgsteal=i*4,
+                            workingset_refault_file=i*3, file_dirty=20-i, file_writeback=i,
+                            kernel=10+i)
+        return p
+
+    def test_pressure_and_reclaim_are_separate_observations(self):
+        from ram_experiment import cache_episode
+        r = cache_episode(self.with_pressure())["pressureEvidence"]
+        self.assertEqual(r["drop"]["status"], "observed-stall-or-memory-event")
+        self.assertEqual(r["drop"]["psiStallPct"]["psi_some_total_us"], 1.0)
+        self.assertEqual(r["rebound"]["counterDelta"]["pgsteal"], 4)
+        self.assertEqual(r["rebound"]["gaugeDeltaBytes"]["file_dirty"], -1)
+        self.assertFalse(r["causalProof"])
+        self.assertFalse(r["automaticProductionChange"])
+
+    def test_missing_epoch_and_reset_never_become_zero(self):
+        from ram_experiment import cache_episode
+        p = self.with_pressure()
+        p["low"]["pressure_epoch"] = "different"
+        r = cache_episode(p)["pressureEvidence"]
+        self.assertTrue(all(v is None for v in r["drop"]["counterDelta"].values()))
+        self.assertEqual(r["rebound"]["status"], "unknown")
+        p = self.with_pressure()
+        p["low"]["pgscan"] = 100
+        self.assertIsNone(cache_episode(p)["pressureEvidence"]["rebound"]["counterDelta"]["pgscan"])
+
+    def test_unknown_and_invalid_psi(self):
+        from ram_experiment import cache_episode
+        self.assertEqual(cache_episode(self.episode())["pressureEvidence"]["status"], "unknown")
+        p = self.with_pressure()
+        p["low"]["psi_full_total_us"] = 900000
+        r = cache_episode(p)["pressureEvidence"]["drop"]
+        self.assertIsNone(r["counterDelta"]["psi_some_total_us"])
+        self.assertIsNone(r["counterDelta"]["psi_full_total_us"])
+        p["definition"] = "provider-total-unspecified"
+        self.assertEqual(cache_episode(p)["pressureEvidence"]["status"], "unknown")
+
+    def test_zero_pressure_counters_do_not_prove_no_pressure(self):
+        from ram_experiment import cache_episode
+        p = self.with_pressure()
+        for phase in ("high", "low", "rebound"):
+            for key in ("psi_some_total_us", "psi_full_total_us", "events_high",
+                        "events_max", "events_oom", "events_oom_kill"):
+                p[phase][key] = 0
+        r = cache_episode(p)["pressureEvidence"]
+        self.assertEqual(r["drop"]["status"], "no-increase-in-observed-pressure-counters")
+        self.assertEqual(r["drop"]["counterDelta"]["pgscan"], 10)
+        self.assertFalse(r["causalProof"])

@@ -319,6 +319,50 @@ def episode_backtest(payload):
                 automaticProductionChange=False)
 
 
+def pressure_evidence(samples, definition):
+    """Use only co-timed, same-epoch cgroup counters; never infer pressure from RAM usage."""
+    counters = ("psi_some_total_us", "psi_full_total_us", "events_high",
+                "events_max", "events_oom", "events_oom_kill", "pgscan",
+                "pgsteal", "workingset_refault_file")
+    gauges = ("file_dirty", "file_writeback", "kernel")
+    common = dict(scope="observed-cgroup-pressure-not-causal", causalProof=False,
+                  automaticProductionChange=False)
+    if definition != "cgroup-v2-memory.current":
+        return dict(common, status="unknown", reason="metric-definition-unverified")
+    def valid(value):
+        return type(value) is int and value >= 0
+    def interval(a, b):
+        elapsed = b["timestamp"] - a["timestamp"]
+        epoch = a.get("pressure_epoch")
+        same_epoch = (isinstance(epoch, str) and
+                      epoch.strip().lower() not in ("", "unknown", "unavailable") and
+                      epoch == b.get("pressure_epoch"))
+        deltas = {}
+        for k in counters:
+            x, y = a.get(k), b.get(k)
+            deltas[k] = y-x if same_epoch and valid(x) and valid(y) and y >= x else None
+        some, full = deltas["psi_some_total_us"], deltas["psi_full_total_us"]
+        if ((some is not None and some > elapsed*1000000) or
+                (full is not None and full > elapsed*1000000) or
+                (some is not None and full is not None and full > some)):
+            deltas["psi_some_total_us"] = deltas["psi_full_total_us"] = None
+        pressure = [deltas[k] for k in counters[:6]]
+        status = ("observed-stall-or-memory-event" if any(x is not None and x > 0 for x in pressure)
+                  else "no-increase-in-observed-pressure-counters" if all(x == 0 for x in pressure)
+                  else "unknown")
+        return dict(status=status, elapsedSeconds=elapsed, sameCounterEpoch=same_epoch,
+                    counterDelta=deltas,
+                    psiStallPct={k: deltas[k]/(elapsed*10000) if deltas[k] is not None else None
+                                 for k in counters[:2]},
+                    gaugeDeltaBytes={k: b[k]-a[k] if valid(a.get(k)) and valid(b.get(k)) else None
+                                     for k in gauges})
+    drop, rebound = interval(samples[0], samples[1]), interval(samples[1], samples[2])
+    return dict(common, status="partial-or-observed" if any(
+        x["status"] != "unknown" or any(v is not None for v in x["counterDelta"].values())
+        or any(v is not None for v in x["gaugeDeltaBytes"].values())
+        for x in (drop, rebound)) else "unknown", drop=drop, rebound=rebound)
+
+
 def cache_episode(payload):
     """Compare existing exact host observations; no physical attribution from totals.
     Input: source, definition, instance and high/low/rebound snapshots. Each
@@ -373,6 +417,7 @@ def cache_episode(payload):
                 components=dict(zip(phases, values)), dropDeltaBytes=drop,
                 reboundDeltaBytes=recovery, limitBytes=high["limit_bytes"],
                 fullPhysicalPartitionProven=False, reclaimableBytes=None,
+                pressureEvidence=pressure_evidence(samples, definition),
                 automaticProductionChange=False)
 
 
