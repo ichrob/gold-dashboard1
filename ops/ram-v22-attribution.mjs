@@ -28,8 +28,12 @@ function attribute(payload) {
     return {totalBytes:total,deltaBytes:delta,residualBytes:residual,dominantCoMovement:winner};
   };
   const drop=compare(0,1),rebound=compare(1,2);
+  const snapshots=s.map((x,i)=>({timestamp:x.timestamp,usageBytes:x.usage,
+    limitBytes:x.limit,usagePct:100*x.usage/x.limit,componentsBytes:parts[i],
+    residualBytes:x.usage-sum(parts[i]),
+    shareOfUsagePct:Object.fromEntries(Object.entries(parts[i]).map(([k,v])=>[k,x.usage?100*v/x.usage:null]))}));
   const winner=drop.dominantCoMovement && drop.dominantCoMovement===rebound.dominantCoMovement ? drop.dominantCoMovement:null;
-  return {status:winner?"component-co-movement":"mixed-or-inconclusive",component:winner,drop,rebound,source:payload.source,instance:s[0].instance,epoch:s[0].epoch,causalProof:false,productionChanges:false,notes:["File cache excludes shmem; no overlapping counters added.","Anonymous memory is not proof of PostgreSQL private memory.","No inference about reclaimability or workload causality."]};
+  return {status:winner?"component-co-movement":"mixed-or-inconclusive",component:winner,baseline:snapshots[0],low:snapshots[1],reboundSnapshot:snapshots[2],drop,rebound,source:payload.source,instance:s[0].instance,epoch:s[0].epoch,causalProof:false,productionChanges:false,notes:["File cache excludes shmem; no overlapping counters added.","Anonymous memory is not proof of PostgreSQL private memory.","No inference about reclaimability or workload causality."]};
 }
 function selftest(){
   const M=1048576, snap=(t,a,f,sh,k)=>({timestamp:t,anon:a*M,file:f*M,shmem:sh*M,kernel:k*M,usage:(a+f+k)*M,limit:256*M,instance:"db",epoch:"boot1",coTimed:true});
@@ -45,7 +49,10 @@ function selftest(){
   assert(attribute({...p,samples:[p.samples[0],{...p.samples[1],usage:50*M},p.samples[2]]}).status==="unknown","accounting");
   assert(attribute({...p,samples:[p.samples[0],{...p.samples[1],shmem:100*M},p.samples[2]]}).status==="unknown","shmem overlap");
   assert(attribute(p).causalProof===false && attribute(p).productionChanges===false,"no causal claim");
-  return "10 synthetic checks passed";
+  assert(attribute(p).baseline.componentsBytes.fileCache===80*M,"baseline cache");
+  assert(attribute(p).baseline.residualBytes===0 && attribute(p).low.usageBytes===140*M,"accounting totals");
+  assert(attribute(p).baseline.shareOfUsagePct.fileCache===40,"baseline share");
+  return "13 synthetic checks passed";
 }
 if (process.argv.includes('--self-test')) console.log(selftest());
 else { try { console.log(JSON.stringify(attribute(JSON.parse(readFileSync(0,'utf8'))),null,2)); } catch { console.log(JSON.stringify({status:'unknown',reason:'invalid-input',causalProof:false,productionChanges:false})); process.exitCode=1; } }
