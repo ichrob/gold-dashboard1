@@ -123,6 +123,33 @@ async function main() {
   const raw=await readFile(path);
   if (raw.length>8*1024*1024 || digest(raw)!==anchor) throw new Error('Source differs from independent receipt');
   const rows=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+  if (rows?.format==='bob-journal-chain-v2') {
+    const {prepareWindow,applyWindow}=await import('./journal-continuation.mjs');
+    if (!Array.isArray(rows.slices)||rows.slices.length<1||rows.slices.length>8)
+      throw new Error('Invalid bundle');
+    const windows=[],heads=new Map();
+    for (const [i,desc] of rows.slices.entries()) {
+      const window=await prepareWindow(desc,await readFile(path+'.'+i));
+      const prev=heads.get(desc.stream);
+      if (prev && (desc.previous!==prev.sha256 || desc.first!==prev.manifest.last+1))
+        throw new Error('Discontinuous bundled source');
+      windows.push(window);heads.set(desc.stream,window);
+    }
+    console.log(JSON.stringify({bundle:anchor,bytes:raw.length,b2Version:process.env.SOURCE_VERSION,
+      receipts:windows.map(w=>({digest:w.sha256,...w.manifest}))}));
+    if (mode==='journal-source') return;
+    const client=createClient({url:target,authToken});
+    try {
+      for (const w of windows) {
+        const results=await applyWindow(client,w);
+        console.log(JSON.stringify({verifiedReceipt:w.sha256,stream:w.manifest.stream,
+          first:w.manifest.first,last:w.manifest.last,results}));
+      }
+    } finally {client.close();}
+    return;
+  }
+  if (anchor!=='6d71641fd8c56cc2b11dccd38aae081b4b70feefc0e5e20087ae8dedab41a39d')
+    throw new Error('Continuation requires an anchored source manifest');
   const {receipt,packages,sha256}=prepare(rows);
   console.log(JSON.stringify({sourceSha256:anchor,sourceBytes:raw.length,receipt,sha256}));
   if (mode==='journal-source') return;
