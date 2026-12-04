@@ -19,13 +19,24 @@ async function read(url, get) {
 
 const codes = new Set(["background-not-current", "cfd-worker-stopped", "ci-main-failed", "cloudflare-observability-coverage", "cloudflare-worker-error", "collection-main-failed", "comparison-worker-stopped", "market-worker-stopped", "paper-unhealthy", "push-unhealthy", "push-unreachable", "repair-watch-stalled", "research-worker-stopped", "scanner-degraded", "scanner-unreachable", "screenshot-import-failed", "smoke-main-failed", "spot-change-worker-stopped", "study-original-input-degraded", "study-outcome-coverage-degraded", "study-worker-stale", "trade-setup-stalled", "watchdog-main-failed"]);
 const flags = list => Array.isArray(list) ? [...new Set(list.filter(v => codes.has(v)))] : [];
+function repairProjection(doc) {
+  const known = (value, allowed) => allowed.includes(value) ? value : null;
+  const bool = value => typeof value === 'boolean' ? value : null;
+  return {
+    state: known(doc?.state, ['starting','stopped','stalled','ok','external']),
+    executor: known(doc?.executor, ['local','external']),
+    configurationValid: bool(doc?.configurationValid),
+    renderAnalysisEnabled: bool(doc?.renderAnalysisEnabled),
+    running: bool(doc?.running),
+  };
+}
 function projection(scanner, push, background) {
   const build = doc => sha.test(doc?.build ?? '') ? doc.build : null;
   const status = doc => doc?.status === 'ok' ? 'ok' : 'degraded';
   const object = v => v && typeof v === 'object' && !Array.isArray(v);
   const app = object(scanner) ? {status:status(scanner),build:build(scanner),
     assistanceCodes:flags(scanner.assistanceCodes),repairPendingCodes:flags(scanner.repairPendingCodes),
-    repairSupervision:{state:['stopped','stalled'].includes(scanner.repairSupervision?.state) ? scanner.repairSupervision.state : null},
+    repairSupervision:repairProjection(scanner.repairSupervision),
     auxiliaryWorkers:{}} : null;
   for (const k of ['automaticCollection','strategyResearch'])
     if (app && object(scanner[k])) app[k]={enabled:scanner[k].enabled===true,running:scanner[k].running===true};
