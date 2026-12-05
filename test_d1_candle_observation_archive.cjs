@@ -153,20 +153,18 @@ test('UTF-8 byte limit splits the largest complete prefix and resumes the remain
   assert.equal(f.puts.filter(k=>k.endsWith('.gz')).length,2);
 });
 
-test('existing scheduled tick reports verified archive, caught-up and failed runs',async t=>{
+test('independent archive tick reports verified archive, caught-up and failed runs',async t=>{
   const {default:handler} = await worker;
   const f = fixture();
   f.insert('biquote','1m',start,2);
-  f.env.CANDLE_EXTERNAL_FRAMES = '1';
+  f.env.CANDLE_EXTERNAL_FRAMES = '0';
   f.env.CANDLE_D1_R2_TAIL = '1';
   const log = t.mock.method(console,'log',()=>{});
   const error = t.mock.method(console,'error',()=>{});
-  // On this local Saturday the synthetic event reaches the archive branch,
-  // while the acquisition branch exits before any provider request.
   const scheduledTime = Date.UTC(2026,0,3,12);
-  async function run(time) {
+  async function run(time,cron='*/10 * * * *') {
     const pending = [];
-    await handler.scheduled({cron:'* * * * 1-5',scheduledTime:time},f.env,
+    await handler.scheduled({cron,scheduledTime:time},f.env,
       {waitUntil:promise=>pending.push(promise)});
     return Promise.allSettled(pending);
   }
@@ -175,7 +173,7 @@ test('existing scheduled tick reports verified archive, caught-up and failed run
   assert.equal(marker,'BOB_D1_R2_ARCHIVE');
   assert.deepEqual(archived,{scheduledTime,status:'archived',tip:JSON.parse(f.objects.get(prefix+'head.json')).tip,
     count:1,cursorSeenMs:start});
-  await run(scheduledTime+60000);
+  await run(scheduledTime+60000,'* * * * 1-5');
   assert.equal(log.mock.calls.length,1);
   await run(scheduledTime+600000);
   assert.deepEqual(log.mock.calls[1].arguments[1],{scheduledTime:scheduledTime+600000,status:'caught-up',
