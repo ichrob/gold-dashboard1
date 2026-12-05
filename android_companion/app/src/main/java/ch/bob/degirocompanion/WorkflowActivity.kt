@@ -97,6 +97,32 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Arbeitsabläufe") { showLibrary() })
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
+        if (intent.getBooleanExtra("bobDeveloperFavoritesTest", false)) {
+            label(root, "Entwicklertest · Favoriten: Melde dich bei DEGIRO selbst an und öffne Märkte. Kehre dann zu Bob zurück. Der Test verwendet die vorhandene Sitzung und startet keine Produktlesung.")
+            button(root, "Favoriten-Test starten · nur Navigation") {
+                if (developerTestBusy()) {
+                    status.text = "Test wartet · laufenden Auftrag zuerst regulär beenden"
+                } else if (WorkflowService.instance == null) {
+                    status.text = "Test nicht gestartet · Auftrags-Bedienungshilfe nicht verbunden"
+                } else {
+                    selectedApp = WorkflowAppRoute.DEGIRO
+                    updateAppLabel(); updateCloud()
+                    clearAttachment(); revisionBase = null
+                    val plan = listOf(WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab = true))
+                    val target = packageManager.getLaunchIntentForPackage(WorkflowAppRoute.DEGIRO)
+                    val service = WorkflowService.instance
+                    if (target == null || service == null) {
+                        status.text = "Test nicht gestartet · DEGIRO oder Bedienungshilfe nicht verfügbar"
+                    } else {
+                        // Reuse the existing bounded replay and independent destination check.
+                        // Do not invoke the generic launcher: it stops the product reader.
+                        beginOnCurrentPage(target) {
+                            service.beginReplay(WorkflowAppRoute.DEGIRO, plan, "Entwicklertest: Favoriten", "Favoriten")
+                        }
+                    }
+                }
+            }
+        }
         button(root, "Favoriten-Testberichte") { FavoritesTestReport.show(this) }
         button(root, "Stop-Loss") { showStopLossPortfolioTest() }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
