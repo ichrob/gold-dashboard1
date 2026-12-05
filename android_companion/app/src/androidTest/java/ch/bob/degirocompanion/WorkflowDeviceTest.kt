@@ -229,6 +229,36 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun favoritesLoginTestWithDisabledReaderDoesNotArmAnyRun() {
+        // Disposable emulator: no broker session, no saved PIN or login attempt.
+        val prefs = context.getSharedPreferences("product_reader",0)
+        val previous = prefs.getBoolean("enabled",false)
+        prefs.edit().putBoolean("enabled",false).commit()
+        val activity = instrumentation.startActivitySync(Intent(context, ProductReadActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(ProductReadActivity.EXTRA_FAVORITES_TEST_LOGIN,true)) as ProductReadActivity
+        try {
+            await("Missing reader must block the explicit Favorites login test") {
+                val status = ProductReadActivity::class.java.getDeclaredField("startFeedback")
+                    .apply { isAccessible = true }.get(activity) as android.widget.TextView
+                status.text.toString().contains("Favoritentest nicht gestartet") &&
+                    status.text.toString().contains("Lesedienst zuerst einschalten")
+            }
+            main {
+                assertFalse(activity.intent.hasExtra(ProductReadActivity.EXTRA_FAVORITES_TEST_LOGIN))
+                assertFalse(PinReadinessProbe.running)
+                assertFalse(WorkflowLoginHandoff.pending(SystemClock.elapsedRealtime()))
+                assertFalse(LoginToReadHandoff.pending(SystemClock.elapsedRealtime()))
+                assertFalse(GoldSearchRun.running)
+                assertFalse(MorningReadRun.running)
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+            }
+        } finally {
+            main { activity.finish() }
+            prefs.edit().putBoolean("enabled",previous).commit()
+        }
+    }
+
     @Test fun directFavoritesCommandInheritsOpenRepairLikeReplay() {
         val prefs = context.getSharedPreferences("workflow_repair_v1",0)
         val previous = prefs.getString("case", null)
