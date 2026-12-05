@@ -30,6 +30,17 @@ class Default(WorkerEntrypoint):
     async def fetch(self, request):
         if request.method != "POST" or str(request.url) != "https://model.internal/transition":
             return Response("Not found", status=404)
+        # Diagnostic callers pin a provider-assigned version UUID, not an
+        # arbitrary configured revision string. Legacy calls have no header.
+        expected_version = request.headers.get("X-Bob-Model-Version")
+        actual_version = None
+        if expected_version is not None:
+            try:
+                actual_version = str(self.env.CF_VERSION_METADATA.id)
+            except (AttributeError, TypeError):
+                return Response("version-metadata-unavailable", status=409)
+            if actual_version != expected_version:
+                return Response("model-version-mismatch", status=409)
         try:
             raw = await request.text()
             if len(raw) > 6 * MAX_BYTES:
@@ -38,7 +49,10 @@ class Default(WorkerEntrypoint):
             if not isinstance(packet, dict) or not {"snapshot"} <= packet.keys() <= {"snapshot", "saved"}:
                 return Response("envelope", status=400)
             result = self.transition(packet["snapshot"], packet.get("saved"))
-            return Response(result, headers={"Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            if actual_version is not None:
+                headers["X-Bob-Model-Version"] = actual_version
+            return Response(result, headers=headers)
         except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
             known = {"checkpoint digest mismatch": "predecessor-digest",
                      "simulation did not accept observation": "clock",

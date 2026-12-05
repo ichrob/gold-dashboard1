@@ -26,7 +26,8 @@ def invoke(packet, method="POST"):
         spec.loader.exec_module(module)
     async def text():
         return json.dumps(packet)
-    request = SimpleNamespace(method=method, url="https://model.internal/transition", text=text)
+    request = SimpleNamespace(method=method, url="https://model.internal/transition",
+                              headers={}, text=text)
     return asyncio.run(module.Default().fetch(request))
 
 

@@ -22,7 +22,8 @@ _thread = None
 
 def enabled():
     try:
-        return (int(os.environ.get("BOB_PAPER_SHADOW_COMPARE_UNTIL", "0")) > time.time()
+        return (os.environ.get("BOB_SIMULATION_PAUSED") != "1"
+                and int(os.environ.get("BOB_PAPER_SHADOW_COMPARE_UNTIL", "0")) > time.time()
                 and bool(os.environ.get("BOB_PAPER_COMPARE_TOKEN")))
     except ValueError:
         return False
@@ -60,6 +61,10 @@ def packet(family, comparison, bundle, market):
 
 
 def deliver(item):
+    # A queued item can outlive the bounded measurement window or a pause.
+    # Process-local acceptance counts are not a durable global request quota.
+    if not enabled():
+        return "skipped-disabled"
     from bob_auth import NoRedirect
     family, now, raw, expected = item
     req = Request(URL, data=raw, method="POST", headers={
@@ -67,7 +72,10 @@ def deliver(item):
         "Content-Type": "application/json", "User-Agent": "Bob-Paper-Comparison/1.0",
         "X-Bob-Paper-Family": family,
         "X-Bob-Next-Digest": expected})
-    with build_opener(NoRedirect()).open(req, timeout=5) as response:
+    opener = build_opener(NoRedirect())
+    if not enabled():
+        return "skipped-disabled"
+    with opener.open(req, timeout=5) as response:
         result = json.loads(response.read(1025))
     if result.get("status") == "replayed":
         return "replayed"
