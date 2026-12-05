@@ -65,7 +65,12 @@ export async function observe(time, store, get = fetch, repairToken, sourceClock
   const prior = await store.get('snapshot', 'json');
   if (prior && prior.at >= time) return;
   let release = prior?.release ?? null;
-  if (!release || !release.head || time - release.at >= 1800000) {
+  const verifiedReleaseMatchesHealth = release?.state !== 'verified' || (
+    health.scanner && health.push
+    && scanner?.build === release.head
+    && push?.build === release.head
+  );
+  if (!release || !release.head || time - release.at >= 1800000 || !verifiedReleaseMatchesHealth) {
     const [main, runs] = await Promise.all([
       read(repo + '/git/ref/heads/main', get),
       read(repo + '/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5', get),
@@ -93,3 +98,4 @@ export default {
     return Response.json({fresh: age >= 0 && age <= 420000, latest}, {headers:{'Cache-Control':'no-store'}});
   },
 };
+
