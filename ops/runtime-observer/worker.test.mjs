@@ -21,6 +21,51 @@ test('polls health separately and requires successful CI and two matching builds
   assert.equal(value.health.scanner,false);
 });
 
+test('invalidates a cached verified release when a current service build diverges', async () => {
+  const head='a'.repeat(40);
+  let scannerBuild=head, value, ciReads=0;
+  const store={async get(){return value},async put(_,raw){value=JSON.parse(raw)}};
+  const get=async url=>{
+    if(url.includes('actions/workflows')) {
+      ciReads++;
+      return Response.json({workflow_runs:[{name:'Bob CI',event:'push',head_sha:head,status:'completed',conclusion:'success'}]});
+    }
+    if(url.includes('api.github')) return Response.json({object:{sha:head}});
+    if(url.includes('private-scanner')) return Response.json({status:'ok',build:scannerBuild});
+    return Response.json({ok:true,build:head});
+  };
+  await observe(1800000,store,get);
+  assert.equal(value.release.state,'verified');
+  assert.equal(ciReads,1);
+  scannerBuild='b'.repeat(40);
+  await observe(2100000,store,get);
+  assert.equal(value.release.state,'unconfirmed');
+  assert.equal(ciReads,2);
+});
+
+test('invalidates a cached verified release when current health fails', async () => {
+  const head='a'.repeat(40);
+  let pushHealthy=true, value, ciReads=0;
+  const store={async get(){return value},async put(_,raw){value=JSON.parse(raw)}};
+  const get=async url=>{
+    if(url.includes('actions/workflows')) {
+      ciReads++;
+      return Response.json({workflow_runs:[{name:'Bob CI',event:'push',head_sha:head,status:'completed',conclusion:'success'}]});
+    }
+    if(url.includes('api.github')) return Response.json({object:{sha:head}});
+    if(url.includes('private-scanner')) return Response.json({status:'ok',build:head});
+    return pushHealthy ? Response.json({ok:true,build:head}) : new Response(null,{status:503});
+  };
+  await observe(1800000,store,get);
+  assert.equal(value.release.state,'verified');
+  assert.equal(ciReads,1);
+  pushHealthy=false;
+  await observe(2100000,store,get);
+  assert.equal(value.release.state,'unconfirmed');
+  assert.equal(value.health.push,false);
+  assert.equal(ciReads,2);
+});
+
 test('preserves only a confirmed owner pause in the watchdog input', async () => {
   for (const [state, pauseReason, expected] of [
     ['paused', 'owner-storage-pause', {state:'paused', pauseReason:'owner-storage-pause'}],
@@ -52,3 +97,4 @@ test('preserves only bounded scanner repair executor evidence without inventing 
     assert.deepEqual(snapshot.inputs.scanner.repairSupervision,expected);
   }
 });
+
