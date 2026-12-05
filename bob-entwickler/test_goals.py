@@ -77,3 +77,30 @@ class GoalTests(unittest.TestCase):
             report = goals.resume_pending(app)[0]
             self.assertEqual(drafts.listing()[0]["id"], report["draft_id"])
             model.assert_called_once()
+
+    def test_specialists_reuse_existing_issues_and_limit(self):
+        from unittest.mock import Mock
+        git = Mock(return_value={"state": "open", "title": "Befund"})
+        names, notes = goals.evidence_for("Prüfe #2139 Werkzeugbibliothek, RAM, Gemini, D1 und CI", git)
+        ids = [c.args[0] for c in git.call_args_list]
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(ids.count("/issues/2139"), 1)
+        self.assertIn("Werkzeugbibliothek", names)
+        self.assertEqual(len(notes), 4)
+
+    def test_coordination_reports_pending_not_success(self):
+        initial = goals.coordination_summary()
+        self.assertEqual(initial["pending"], 0)
+        self.assertEqual(initial["reports"], 0)
+        with patch.object(app, "plan", side_effect=ValueError("Modell fehlt")):
+            with self.assertRaises(ValueError):
+                goals.handle("Untersuche den RAM", "", "", app)
+        summary = goals.coordination_summary()
+        self.assertEqual(summary["pending"], 1)
+        self.assertEqual(summary["reports"], 0)
+        with patch.object(app, "plan", return_value={"plan": "RAM-Messung"}):
+            goals.resume_pending(app)
+        summary = goals.coordination_summary()
+        self.assertEqual(summary["pending"], 0)
+        self.assertEqual(summary["reports"], 1)
+        self.assertIn("Nicht", summary["production_acceptance"])
