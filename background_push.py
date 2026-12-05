@@ -337,6 +337,12 @@ def _analyze(bundle, settings, *, priority=None):
         raise RuntimeError('Hintergrundanalyse fehlgeschlagen')
     result = json.loads(p.stdout)
     result.update(analysisRequestedAt=started_at,analysisCompletedAt=time.time()*1000)
+    if priority == 2 and set(settings) == {'timeframe', 'learningPolicy'}:
+        try:
+            import candle_signal_receipt
+            candle_signal_receipt.observe(payload, result)
+        except Exception as exc:
+            print('BOB_CANDLE_SIGNAL_CAPTURE error='+type(exc).__name__, flush=True)
     # Diagnostics must never alter or block an existing analysis result.
     try:
         import bob_diagnostics
