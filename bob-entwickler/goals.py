@@ -16,6 +16,13 @@ import drafts
 SPECIALISTS = (
     (r"\bram\b|arbeitsspeicher|grundlast|postgres", "RAM-Detektiv", 1001),
     (r"favoriten|einlesefehler", "Samsung-Reader", 2076),
+    (r"werkzeugbibliothek|lernfähigkeit|fehlergedächtnis", "Werkzeugbibliothek", 2139),
+    (r"\bci\b|hauptprüfung|smoke.main", "CI-Abnahme", 2514),
+    (r"zeitplanlauf|github.zeitplan", "GitHub-Zeitplanung", 940),
+    (r"cloudflare|\bd1\b", "Cloudflare-Sparprüfung", 2314),
+    (r"gesamtspeicher|kaltarchiv", "Speicherplanung", 1329),
+    (r"forschungsplaner|nativer aufgabenplaner", "Android-Forschungsplaner", 2399),
+    (r"gemini|zweitentwickler", "Unabhängige Zweitprüfung", 1562),
 )
 LOCK = threading.Lock()
 
@@ -78,7 +85,7 @@ def evidence_for(goal, github):
                     notes.append("Letzter Bericht: " + (comments[-1].get("body") or "")[:950])
         except (URLError, KeyError, ValueError):
             notes.append(f"#{number}: Abruf fehlgeschlagen.")
-    return [name for name, _ in specialist], notes
+    return [name for name, number in specialist if number in ids], notes
 
 
 def handle(task, image, path, api):
@@ -196,3 +203,16 @@ def recent_reports():
             return []
         rows = db.execute("SELECT goal,report FROM goal_reports ORDER BY created DESC,rowid DESC LIMIT 20")
         return [{"goal": row["goal"], **json.loads(row["report"])} for row in rows]
+
+
+def coordination_summary():
+    """Local counters only. A saved report or draft is not live acceptance."""
+    with drafts.connection() as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        pending = db.execute("SELECT COUNT(*) FROM pending_goals").fetchone()[0] if "pending_goals" in tables else 0
+        reports = db.execute("SELECT COUNT(*) FROM goal_reports").fetchone()[0] if "goal_reports" in tables else 0
+        active, archived = db.execute("SELECT COALESCE(SUM(archived=0),0), COALESCE(SUM(archived=1),0) FROM drafts").fetchone()
+        return {"pending": pending, "reports": reports, "active_drafts": active,
+                "archived_drafts": archived, "draft_capacity": drafts.MAX_DRAFTS,
+                "production_acceptance": "Nicht durch lokale Berichte nachgewiesen",
+                "specialists": [{"name": name, "issue": number} for _, name, number in SPECIALISTS]}
