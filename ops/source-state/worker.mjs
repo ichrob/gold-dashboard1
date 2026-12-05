@@ -22,18 +22,19 @@ const headers = {'Cache-Control': 'no-store'};
 
 export default {
   async scheduled(event, env, ctx) {
+    if (event.cron === '*/10 * * * *') {
+      if (env.CANDLE_D1_R2_TAIL !== '1') return;
+      const scheduledTime = event.scheduledTime;
+      ctx.waitUntil(archiveD1ObservationPage(env, scheduledTime).then(result => {
+        console.log('BOB_D1_R2_ARCHIVE', {scheduledTime,...result});
+      }, error => {
+        console.error('BOB_D1_R2_ARCHIVE', {scheduledTime,status:'error'});
+        throw error;
+      }));
+      return;
+    }
     if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
       ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
-      // Reuse the collector's weekday trigger and keep archiving independent of acquisition.
-      if (env.CANDLE_D1_R2_TAIL === '1' && Math.floor(event.scheduledTime / 60000) % 10 === 0) {
-        const scheduledTime = event.scheduledTime;
-        ctx.waitUntil(archiveD1ObservationPage(env, scheduledTime).then(result => {
-          console.log('BOB_D1_R2_ARCHIVE', {scheduledTime,...result});
-        }, error => {
-          console.error('BOB_D1_R2_ARCHIVE', {scheduledTime,status:'error'});
-          throw error;
-        }));
-      }
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
     }
