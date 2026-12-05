@@ -317,14 +317,15 @@ $('coordination').onclick=()=>run($('coordination'),async()=>{
  status.textContent='Lokaler Arbeitsstand wird gelesen …';list.replaceChildren();
  try{
  const r=await api('/api/coordination');
- status.textContent='Wiederaufnahme: '+r.pending+' · Berichte: '+r.reports+' · Aktive Entwürfe: '+r.active_drafts+' · Archiv: '+r.archived_drafts+' · Kapazität: '+r.draft_capacity+' · Produktive Abnahme: '+r.production_acceptance;
+ status.textContent='Wiederaufnahme: '+r.pending+' (bereit: '+r.ready+', pausiert: '+r.paused+') · Berichte: '+r.reports+' · Aktive Entwürfe: '+r.active_drafts+' · Archiv: '+r.archived_drafts+' · Kapazität: '+r.draft_capacity+' · Produktive Abnahme: '+r.production_acceptance;
+ for(const [code,count] of Object.entries(r.failures)){const li=document.createElement('li');li.textContent='Offene Fehlergruppe: '+code+' ('+count+')';list.append(li)}
  for(const s of r.specialists){const li=document.createElement('li'),a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/issues/'+s.issue;a.textContent=s.name+' · #'+s.issue;a.target='_blank';a.rel='noopener';li.append(a);list.append(li)}
  }catch(e){status.textContent='Arbeitsstand nicht verfügbar: '+e.message}
 });
 $('goalHistory').onclick=()=>run($('goalHistory'),async()=>{
  const rows=await api('/api/goal-reports');
  const items=rows.map(r=>{const li=document.createElement('li'),details=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('pre');
- title.textContent=r.status+' · '+r.goal;body.textContent=[r.kind,...r.specialists,r.message,...r.sources].join('\\n');
+ title.textContent=r.status+' · '+r.goal;body.textContent=[r.kind,...r.specialists,r.message,...r.sources,...(r.recovery?['Lokale Versuche: '+r.recovery.attempts+(r.recovery.previous_failure?' · Vorherige Fehlergruppe: '+r.recovery.previous_failure:'')]:[])].join('\\n');
  details.append(title,body);li.append(details);return li});
  $('goalReports').replaceChildren(...items);
 });
