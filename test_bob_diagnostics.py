@@ -1228,9 +1228,12 @@ class FastSimulationStatusTests(unittest.TestCase):
                  if call.args and call.args[0].startswith('SELECT')]
         self.assertEqual(selects,[
             'SELECT payload FROM bob_paper_balanced_cases ORDER BY started_at DESC LIMIT 5',
-            """SELECT observed_at, payload FROM bob_diagnostic_history
-WHERE stage='paper-input' AND recorded_at >= now() - interval '7 days'
-ORDER BY recorded_at DESC LIMIT 1"""])
+            """SELECT observed_at, payload FROM (
+    SELECT stage, recorded_at, observed_at, payload FROM bob_diagnostic_history
+    WHERE stage >= 'paper-input'
+    ORDER BY stage, recorded_at DESC LIMIT 1
+) AS candidate
+WHERE stage = 'paper-input' AND recorded_at >= now() - interval '7 days'"""])
         self.assertIn('paperInputLatest',result['gapEvidence'])
 
 

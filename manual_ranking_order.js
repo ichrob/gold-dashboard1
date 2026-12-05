@@ -840,8 +840,12 @@ function budgetDraft(snapshot,now){
  }
  return {message:reason};
 }
+function savedListPresent(report,now){
+ const uploaded=stamp(report?.listUploadedAt);
+ return Number.isFinite(uploaded)&&uploaded>0&&uploaded<=now;
+}
 function lowestPreviewQuote(snapshot,now,report){
- if(!fresh(report?.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)||!fresh(report?.lastCheckedAt,now,120000))return null;
+ if(!savedListPresent(report,now)||!fresh(report?.lastCheckedAt,now,120000))return null;
  let best=null;
  for(const item of report.items||[]){
   if(!validSide(item.direction)||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
@@ -990,7 +994,7 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
  button.textContent=quote?'Ordervorschau mit 1 Stück testen':'Briefkurs für Ordervorschau aktualisieren';
  status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+'). '+cost.note:
   !report?'Produktbericht noch nicht geladen.':
-  !fresh(report.listUploadedAt,now,MAX_HANDSET_EVIDENCE_AGE)?'DEGIRO-Liste fehlt oder ist älter als 14 Stunden.':
+  !savedListPresent(report,now)?'Bestätigte DEGIRO-Liste mit gültigem Listenstand fehlt.':
   !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
   'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.';
  button.onclick=async ()=>{

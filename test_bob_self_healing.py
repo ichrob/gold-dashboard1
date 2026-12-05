@@ -98,6 +98,29 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(watchdog.classify(None, None, None, market_open=False),
                          ["push-unreachable", "scanner-unreachable"])
 
+    def test_worker_recovery_requires_explicit_enabled_and_running(self):
+        app = healthy()
+        app["auxiliaryWorkers"] = {
+            "cfd-worker-stopped": {"enabled": True, "running": True},
+            "spot-change-worker-stopped": {"enabled": True},
+            "comparison-worker-stopped": {"running": True},
+        }
+        evidence = watchdog.worker_recovery_evidence(app, market_open=True)
+        self.assertIn("cfd-worker-stopped", evidence)
+        self.assertIn("market-worker-stopped", evidence)
+        self.assertIn("research-worker-stopped", evidence)
+        self.assertNotIn("spot-change-worker-stopped", evidence)
+        self.assertNotIn("comparison-worker-stopped", evidence)
+        self.assertEqual(
+            watchdog.worker_recovery_evidence({}, market_open=True),
+            frozenset(),
+        )
+        app["strategyResearch"] = {"enabled": False, "running": False}
+        self.assertNotIn(
+            "research-worker-stopped",
+            watchdog.worker_recovery_evidence(app, market_open=True),
+        )
+
     def test_premarket_suppresses_only_live_quote_incident(self):
         app = healthy()
         push = {"ok": True, "paperObservation": {"state": "ok"},

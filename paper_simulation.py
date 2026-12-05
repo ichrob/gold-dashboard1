@@ -1741,9 +1741,16 @@ def _worker(db):
                         import handset_planning
                         try:
                             with conn.transaction():
-                                planning_state=handset_planning.read(conn)
-                            settings['handsetPlanSettings']=planning_state.get('config') or {}
-                            settings['handsetPlanRevision']=planning_state['revision']
+                                # This evaluator consumes only the stored config and revision.
+                                # The handset report separately resolves account proof and result freshness.
+                                table = conn.execute("SELECT to_regclass('bob_handset_planning')").fetchone()
+                                plan = None
+                                if table and table[0]:
+                                    plan = conn.execute(
+                                        'SELECT config,revision FROM bob_handset_planning WHERE id=1'
+                                    ).fetchone()
+                            settings['handsetPlanSettings'] = (plan[0] or {}) if plan else {}
+                            settings['handsetPlanRevision'] = plan[1] if plan else 0
                         except Exception as exc:
                             print('BOB_HANDSET_CONFIG error='+type(exc).__name__,flush=True)
                         active_isins=[c['product']['isin'] for c in active_cases.values() if c.get('product',{}).get('isin')]

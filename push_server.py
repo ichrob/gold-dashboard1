@@ -2418,8 +2418,6 @@ if __name__ == "__main__":
     memory_watch.start(reclaim=True)
     # Time-bounded SQL diagnostics; disabled unless explicitly scheduled.
     __import__('ram_detective').start()
-    import runtime_watchdog
-    runtime_watchdog.start()
     paper_simulation.start_preflight(db)
     __import__('gold_api_research_service').start(db)
     threading.Thread(target=background_test_loop, name="bob-test-delivery", daemon=True).start()

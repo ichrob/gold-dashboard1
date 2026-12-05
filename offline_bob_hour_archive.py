@@ -70,10 +70,6 @@ def recover_external_original_hours(opener, token, source_key, missing_clocks, *
     This reader makes one bounded HTTPS request and never accesses PostgreSQL.
     It is deliberately not a live cutover authorization.
     """
-    import json
-    from datetime import datetime, timezone
-    from urllib.parse import urlencode
-    from urllib.request import Request
     from cloudflare_candle_history_receipt import HEX64, normalized_page, receipt
     if (source_key not in ("biquote/1h", "xaus/1h")
             or type(now_ms) is not int or not isinstance(missing_clocks, (list, tuple))
@@ -109,26 +105,8 @@ def recover_external_original_hours(opener, token, source_key, missing_clocks, *
                 or not HEX64.fullmatch(proof["sha256"])
                 or (proof["count"] == 1 and type(proof.get("fingerprintValid")) is not bool)):
             raise ValueError("invalid original clock receipt")
-    before=max(missing_clocks)+HOUR
-    first=min(missing_clocks)
-    if before-first>128*HOUR:
-        raise ValueError("hour request exceeds one archive page")
-    at=datetime.fromtimestamp(coverage["asOfMs"]/1000,timezone.utc)
-    stamp=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    query=urlencode({"manifest":coverage["manifest"],"asOf":stamp,
-                     "beforeOpenTime":before,"firstOpenTime":first,"delta":deltas},doseq=True)
-    url="https://bob-source-state.robsimon.workers.dev/v1/candle-history/"+source_key+"/page?"+query
-    with opener.open(Request(url,headers={"Authorization":"Bearer "+token,
-                    "User-Agent":"Bob-External-Hour-Archive/1"}),timeout=3) as response:
-        raw=response.read(1500001)
-    if len(raw)>1500000:
-        raise ValueError("external hour page exceeds budget")
-    page=json.loads(raw)
-    if (page.get("key")!=source_key or page.get("manifest")!=coverage["manifest"]
-            or page.get("asOf")!=stamp or page.get("firstOpenTime")!=first
-            or page.get("lastOpenTime")!=before-HOUR
-            or page.get("nextBeforeOpenTime")!=(first if first>HOUR else None)):
-        raise ValueError("external hour page boundary mismatch")
+    page, at, stamp, first, before = _hour_page(opener, token, source_key, missing_clocks,
+        coverage["manifest"], coverage["asOfMs"], deltas)
     rows=normalized_page(page.get("archiveRevisions"),now=at.timestamp())
     grouped={clock:[] for clock in missing_clocks}
     for row in rows:
@@ -162,6 +140,83 @@ def recover_external_original_hours(opener, token, source_key, missing_clocks, *
             "complete":len(recovered)==len(missing_clocks)}
 
 
+def _hour_page(opener, token, source_key, missing_clocks, manifest, as_of_ms, deltas):
+    import json
+    from datetime import datetime, timezone
+    from urllib.parse import urlencode
+    from urllib.request import Request
+    before=max(missing_clocks)+HOUR
+    first=min(missing_clocks)
+    if before-first>128*HOUR:
+        raise ValueError("hour request exceeds one archive page")
+    at=datetime.fromtimestamp(as_of_ms/1000,timezone.utc)
+    stamp=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    query=urlencode({"manifest":manifest,"asOf":stamp,
+                     "beforeOpenTime":before,"firstOpenTime":first,"delta":deltas},doseq=True)
+    url="https://bob-source-state.robsimon.workers.dev/v1/candle-history/"+source_key+"/page?"+query
+    with opener.open(Request(url,headers={"Authorization":"Bearer "+token,
+                    "User-Agent":"Bob-External-Hour-Archive/1"}),timeout=3) as response:
+        raw=response.read(1500001)
+    if len(raw)>1500000:
+        raise ValueError("external hour page exceeds budget")
+    page=json.loads(raw)
+    if (page.get("key")!=source_key or page.get("manifest")!=manifest
+            or page.get("asOf")!=stamp or page.get("firstOpenTime")!=first
+            or page.get("lastOpenTime")!=before-HOUR
+            or page.get("nextBeforeOpenTime")!=(first if first>HOUR else None)):
+        raise ValueError("external hour page boundary mismatch")
+    return page, at, stamp, first, before
+
+
+def _native_hours(opener, token, key, clocks, now_ms, manifest):
+    """Read only closed hours opened after the confirmed PostgreSQL writer drain."""
+    import hashlib
+    import json
+    from cloudflare_candle_history_receipt import HEX64
+    if not token or not isinstance(manifest, str) or not HEX64.fullmatch(manifest):
+        raise ValueError("missing native hour reader configuration")
+    page, _, _, first, before = _hour_page(opener, token, key, clocks, manifest, now_ms, [])
+    if not isinstance(page.get("archiveRevisions"), list) or page["archiveRevisions"]:
+        raise ValueError("unexpected legacy original in native hour window")
+    revisions = page.get("d1Revisions")
+    if not isinstance(revisions, list) or len(revisions) > 512:
+        raise ValueError("incomplete native hour response")
+    grouped = {clock: [] for clock in clocks}
+    for row in revisions:
+        clock, seen, raw = row["open_time"], row["d1_first_seen_ms"], row["payload"]
+        if (type(clock) is not int or clock % HOUR or not first <= clock < before
+                or type(seen) is not int or not clock + HOUR <= seen <= now_ms
+                or not isinstance(raw, str)
+                or hashlib.sha256(raw.encode()).hexdigest() != row["digest"]):
+            raise ValueError("invalid native hour receipt")
+        if clock in grouped:
+            grouped[clock].append((raw, row["digest"]))
+    recovered, missing, ambiguous, invalid = [], [], [], []
+    for clock in sorted(clocks):
+        values = grouped[clock]
+        if not values:
+            missing.append(clock)
+        elif len(values) > 1:
+            ambiguous.append(clock)
+        else:
+            raw, digest = values[0]
+            try:
+                payload = json.loads(raw)
+                bar = archive.validated(key, [payload], now=now_ms/1000)[0]
+                if bar["openTime"] != clock or bar != payload:
+                    raise ValueError("native hour identity mismatch")
+            except (ValueError, TypeError, KeyError, IndexError):
+                invalid.append(clock)
+                continue
+            recovered.append(dict(bar=bar, fingerprint=digest, originalOpenAt=clock,
+                                  kind="d1-native-original"))
+    return dict(version="bounded-original-hour-lookup-v1", sourceKey=key,
+                calculatedAt=now_ms, archiveAsOfMs=now_ms, storage="cloudflare-d1",
+                researchOnly=True, tradeApproved=False, recovered=recovered,
+                missingClocks=missing, ambiguousClocks=ambiguous, invalidClocks=invalid,
+                complete=len(recovered)==len(clocks))
+
+
 def configured_external_hours(source_key, missing_clocks, *, now_ms):
     """Operator-configured, research-only routing. Never falls back to SQL.
 
@@ -183,6 +238,21 @@ def configured_external_hours(source_key, missing_clocks, *, now_ms):
     if not isinstance(config,dict) or config.get("legacyWriterDrainVerified") is not True:
         raise ValueError("original writer drain not verified")
     coverage=config.get("series",{}).get(source_key)
+    native_clocks = []
+    drain = config.get("nativeHoursAfterDrainMs")
+    if drain is not None:
+        if (type(drain) is not int or type(now_ms) is not int or not 0 < drain <= now_ms
+                or source_key not in ("biquote/1h", "xaus/1h") or not isinstance(coverage, dict)
+                or not isinstance(missing_clocks, (list, tuple))
+                or not 0 < len(missing_clocks) <= MAX_MISSING
+                or any(type(t) is not int or t <= 0 or t % HOUR or t + HOUR > now_ms
+                       for t in missing_clocks) or len(set(missing_clocks)) != len(missing_clocks)):
+            raise ValueError("invalid native hour boundary or request")
+        if min(missing_clocks) >= drain:
+            return _native_hours(build_opener(NoRedirect()), os.environ.get("BOB_SOURCE_D1_TOKEN"),
+                                 source_key, missing_clocks, now_ms, coverage.get("manifest"))
+        native_clocks = [t for t in missing_clocks if t >= drain]
+        missing_clocks = [t for t in missing_clocks if t < drain]
     if (not isinstance(coverage,dict) or type(coverage.get("asOfMs")) is not int
             or not 0<=now_ms-coverage["asOfMs"]<=30000):
         raise ValueError("original hour coverage expired")
@@ -194,9 +264,17 @@ def configured_external_hours(source_key, missing_clocks, *, now_ms):
     if not requested.issubset(entries):
         raise ValueError("original hour coverage incomplete")
     selected=dict(coverage,clocks={k:entries[k] for k in requested})
-    return recover_external_original_hours(build_opener(NoRedirect()),
-        os.environ.get("BOB_SOURCE_D1_TOKEN"),source_key,missing_clocks,
-        now_ms=now_ms,coverage=selected)
+    opener = build_opener(NoRedirect())
+    token = os.environ.get("BOB_SOURCE_D1_TOKEN")
+    result = recover_external_original_hours(opener, token, source_key, missing_clocks,
+                                             now_ms=now_ms, coverage=selected)
+    if native_clocks:
+        native = _native_hours(opener, token, source_key, native_clocks, now_ms, coverage["manifest"])
+        for field in ("recovered", "missingClocks", "ambiguousClocks", "invalidClocks"):
+            result[field].extend(native[field])
+        result.update(storage="cloudflare-r2-and-d1", nativeHoursAfterDrainMs=drain,
+                      nativeAsOfMs=now_ms, complete=result["complete"] and native["complete"])
+    return result
 
 
 def gap_plan(native, *, now_ms):
@@ -260,7 +338,17 @@ def candidate_from_readback(native, response, *, now_ms):
         return []
     extra = []
     for entry in recovered:
-        if not isinstance(entry,dict) or entry.get("kind")!="archive-original":
+        if not isinstance(entry, dict):
+            return []
+        storage = response.get("storage")
+        native = storage == "cloudflare-d1"
+        if storage == "cloudflare-r2-and-d1":
+            boundary = response.get("nativeHoursAfterDrainMs")
+            clock = entry.get("originalOpenAt")
+            if type(boundary) is not int or type(clock) is not int:
+                return []
+            native = clock >= boundary
+        if entry.get("kind") != ("d1-native-original" if native else "archive-original"):
             return []
         b = entry.get("bar")
         if not isinstance(b,dict) or entry.get("originalOpenAt")!=b.get("openTime"):
