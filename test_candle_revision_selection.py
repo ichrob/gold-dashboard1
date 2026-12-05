@@ -48,3 +48,35 @@ class CandleSelectionTests(unittest.TestCase):
         native.update(d1_first_seen_ms=7200000, digest='0' * 64)
         with self.assertRaisesRegex(ValueError, 'Invalid external candle revision'):
             replay()
+
+
+    def test_intraday_cutover_requires_native_revision_by_decision(self):
+        import hashlib
+        import io
+        import json
+        from datetime import datetime, timezone
+        from unittest.mock import Mock
+        from candle_revision_selection import read_external
+
+        clock = 1796366700000
+        cutoff = datetime.fromisoformat('2026-12-04T07:00:21.260+00:00')
+        row = dict(openTime=clock, close=3669.5)
+        raw = json.dumps(row)
+        native = dict(open_time=clock, payload=raw, digest=hashlib.sha256(raw.encode()).hexdigest(),
+                      d1_first_seen_ms=1796367649176)
+        stamp = cutoff.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+        page = dict(key='xaus/15m', manifest='b'*64, asOf=stamp, firstOpenTime=clock,
+                    lastOpenTime=clock, archiveRevisions=[dict(source_key='xaus/15m', open_time=clock,
+                    recorded_at=stamp, payload=row)], d1Revisions=[])
+        def replay():
+            opener = Mock()
+            opener.open.return_value = io.BytesIO(json.dumps(page).encode())
+            return read_external(capture([row]), page['key'], page['manifest'], cutoff,
+                                 opener, 'test', require_d1_at_decision=True)
+        with self.assertRaisesRegex(ValueError, 'Missing pinned'):
+            replay()
+        page['d1Revisions'] = [native]
+        with self.assertRaisesRegex(ValueError, 'Invalid external'):
+            replay()
+        native['d1_first_seen_ms'] = int(cutoff.timestamp()*1000)
+        self.assertEqual(replay(), [row])
