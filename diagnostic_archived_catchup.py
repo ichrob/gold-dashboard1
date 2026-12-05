@@ -44,10 +44,14 @@ def backup_cutoff(conn, now=None):
     now = datetime.now(timezone.utc) if now is None else now
     if now.tzinfo is None:
         raise ValueError("Timezone-aware clock required")
-    row = conn.execute("""SELECT day,status,updated_at,receipt
-        FROM bob_archive_attempts
+    # Check the latest proof's timestamp before returning its JSON payload.
+    # A future-dated proof must still block fallback to an older valid one.
+    earliest = now - timedelta(seconds=_MAX_PROOF_AGE_SECONDS)
+    row = conn.execute("""SELECT day,status,updated_at,receipt FROM (
+        SELECT day,status,updated_at,receipt FROM bob_archive_attempts
         WHERE status='verified'
-        ORDER BY updated_at DESC LIMIT 1""").fetchone()
+        ORDER BY updated_at DESC LIMIT 1
+    ) AS latest WHERE updated_at BETWEEN %s AND %s""", (earliest, now)).fetchone()
     if not row or len(row)!=4:
         return None
     day, state, updated, outer = row
