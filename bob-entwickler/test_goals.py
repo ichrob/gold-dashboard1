@@ -22,6 +22,10 @@ class GoalTests(unittest.TestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
 
+    def make_due(self):
+        with drafts.connection() as db:
+            db.execute("UPDATE pending_goals SET retry_after=0")
+
     def test_spoken_intents(self):
         for goal, kind in (("Warum ist der RAM hoch?", "Untersuchung"),
                            ("Prüf mal die Favoriten", "Kontrolle"),
@@ -43,6 +47,7 @@ class GoalTests(unittest.TestCase):
         with patch.object(app, "plan", side_effect=ValueError("Modell fehlt")):
             with self.assertRaises(ValueError):
                 goals.handle("Untersuche den RAM", "", "", app)
+        self.make_due()
         with patch.object(app, "plan", return_value={"plan": "RAM-Messung"}):
             self.assertEqual(goals.resume_pending(app)[0]["status"], "Quellenanalyse erstellt")
             self.assertEqual(goals.resume_pending(app), [])
@@ -74,6 +79,7 @@ class GoalTests(unittest.TestCase):
                 app, "request_json", return_value={"message": {"content": json.dumps({"replacement": "x = 2"})}}) as model:
             with patch.object(drafts, "save", side_effect=interrupted), self.assertRaises(OSError):
                 goals.handle("Repariere den Wert", "", "example.py", app)
+            self.make_due()
             report = goals.resume_pending(app)[0]
             self.assertEqual(drafts.listing()[0]["id"], report["draft_id"])
             model.assert_called_once()
@@ -98,9 +104,60 @@ class GoalTests(unittest.TestCase):
         summary = goals.coordination_summary()
         self.assertEqual(summary["pending"], 1)
         self.assertEqual(summary["reports"], 0)
+        self.make_due()
         with patch.object(app, "plan", return_value={"plan": "RAM-Messung"}):
             goals.resume_pending(app)
         summary = goals.coordination_summary()
         self.assertEqual(summary["pending"], 0)
         self.assertEqual(summary["reports"], 1)
         self.assertIn("Nicht", summary["production_acceptance"])
+
+
+    def test_retry_cooldown_persists_and_pauses_after_limit(self):
+        with patch.object(app, "plan", side_effect=ValueError("private error")) as plan:
+            with self.assertRaises(ValueError):
+                goals.handle("Untersuche den RAM", "", "", app)
+            self.assertEqual(goals.resume_pending(app), [])
+            plan.assert_called_once()
+            for _ in range(goals.MAX_AUTOMATIC_ATTEMPTS - 1):
+                self.make_due()
+                self.assertEqual(goals.resume_pending(app)[0]["status"], "Wiederaufnahme ausstehend")
+            self.make_due()
+            self.assertEqual(goals.resume_pending(app), [])
+            self.assertEqual(plan.call_count, goals.MAX_AUTOMATIC_ATTEMPTS)
+        summary = goals.coordination_summary()
+        self.assertEqual(summary["paused"], 1)
+        self.assertEqual(summary["ready"], 0)
+        self.assertEqual(summary["failures"], {"INPUT_OR_PREREQUISITE": 1})
+        self.assertNotIn("private error", str(summary))
+        with patch.object(app, "plan", return_value={"plan": "Jetzt verfügbar"}):
+            report = goals.handle("Untersuche den RAM", "", "", app)
+        self.assertEqual(report["status"], "Quellenanalyse erstellt")
+        self.assertEqual(report["recovery"]["previous_failure"], "INPUT_OR_PREREQUISITE")
+        self.assertEqual(goals.recent_reports()[0]["recovery"], report["recovery"])
+        self.assertEqual(goals.coordination_summary()["pending"], 0)
+
+    def test_legacy_queue_is_retained(self):
+        with drafts.connection() as db:
+            db.execute("""CREATE TABLE pending_goals(id TEXT PRIMARY KEY, goal TEXT,
+                evidence TEXT, path TEXT, draft_id TEXT, last_attempt INTEGER)""")
+            db.execute("INSERT INTO pending_goals VALUES ('old','Auftrag','','','d',0)")
+        summary = goals.coordination_summary()
+        self.assertEqual(summary["pending"], 1)
+        self.assertEqual(summary["ready"], 1)
+        with drafts.connection() as db:
+            self.assertEqual(db.execute("SELECT goal FROM pending_goals WHERE id='old'").fetchone()[0], "Auftrag")
+
+
+    def test_cooling_task_does_not_block_due_task(self):
+        with patch.object(app, "plan", side_effect=ValueError("not ready")):
+            for word in ("RAM", "Favoriten"):
+                with self.assertRaises(ValueError):
+                    goals.handle("Untersuche " + word, "", "", app)
+        with drafts.connection() as db:
+            db.execute("UPDATE pending_goals SET retry_after=0 WHERE goal='Untersuche Favoriten'")
+        with patch.object(app, "plan", return_value={"plan": "Quellenanalyse"}) as plan:
+            self.assertEqual(len(goals.resume_pending(app)), 1)
+            plan.assert_called_once()
+            self.assertIn("Favoriten", plan.call_args.args[0])
+        self.assertEqual(goals.coordination_summary()["pending"], 1)
