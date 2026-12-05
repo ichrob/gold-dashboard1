@@ -6,6 +6,7 @@ import re
 import struct
 import subprocess
 import threading
+import time
 import uuid
 import unicodedata
 from urllib.error import URLError
@@ -25,6 +26,32 @@ SPECIALISTS = (
     (r"gemini|zweitentwickler", "Unabhängige Zweitprüfung", 1562),
 )
 LOCK = threading.Lock()
+MAX_AUTOMATIC_ATTEMPTS = 6
+RETRY_DELAYS = (60, 120, 240, 480, 900, 1800)
+
+
+def retry_schema(db):
+    """Upgrade old local queues without replacing existing records."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(pending_goals)")}
+    for name, definition in (
+        ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("retry_after", "INTEGER NOT NULL DEFAULT 0"),
+        ("failure_code", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if name not in columns:
+            db.execute(f"ALTER TABLE pending_goals ADD COLUMN {name} {definition}")
+
+
+def failure_code(exc):
+    # Persist categories, never raw exception text, secrets or model output.
+    if isinstance(exc, URLError):
+        return "SOURCE_UNAVAILABLE"
+    if isinstance(exc, (ValueError, KeyError, TypeError)):
+        return "INPUT_OR_PREREQUISITE"
+    if isinstance(exc, OSError):
+        return "LOCAL_IO"
+    return "UNCLASSIFIED"
+
 
 
 def classify(goal, api=None):
@@ -98,10 +125,22 @@ def handle(task, image, path, api):
     # Serialize local starts, including simultaneous submissions from separate tabs.
     evidence = screenshot_text(image) if image else ""
     with LOCK:
-        return run_goal(key, task, evidence, path, api)
+        return attempt_goal(key, task, evidence, path, api, manual=True)
 
 
-def run_goal(key, task, evidence, path, api):
+def attempt_goal(key, task, evidence, path, api, *, manual=False):
+    try:
+        return run_goal(key, task, evidence, path, api, manual=manual)
+    except Exception as exc:
+        with drafts.connection() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='pending_goals'").fetchone():
+                retry_schema(db)
+                db.execute("UPDATE pending_goals SET failure_code=? WHERE id=?",
+                           (failure_code(exc), key))
+        raise
+
+
+def run_goal(key, task, evidence, path, api, *, manual=False):
     with drafts.connection() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS goal_reports
                    (id TEXT PRIMARY KEY, goal TEXT NOT NULL, kind TEXT NOT NULL, report TEXT NOT NULL,
@@ -109,13 +148,23 @@ def run_goal(key, task, evidence, path, api):
         db.execute("""CREATE TABLE IF NOT EXISTS pending_goals
                    (id TEXT PRIMARY KEY, goal TEXT NOT NULL, evidence TEXT NOT NULL, path TEXT NOT NULL, draft_id TEXT NOT NULL,
                     last_attempt INTEGER NOT NULL DEFAULT 0)""")
+        retry_schema(db)
         receipt = db.execute("""SELECT report FROM goal_reports WHERE id=?
                              AND created > datetime('now', '-10 minutes')""", (key,)).fetchone()
         if receipt:
             return json.loads(receipt[0])
         db.execute("INSERT OR IGNORE INTO pending_goals(id,goal,evidence,path,draft_id) VALUES (?,?,?,?,?)",
                    (key, task, evidence, path, uuid.uuid4().hex))
-        db.execute("UPDATE pending_goals SET last_attempt=strftime('%s','now') WHERE id=?", (key,))
+        if manual:
+            # An explicitly submitted new attempt can reopen a paused task.
+            db.execute("UPDATE pending_goals SET attempts=0 WHERE id=? AND attempts>=?",
+                       (key, MAX_AUTOMATIC_ATTEMPTS))
+        attempt_state = db.execute("SELECT attempts, failure_code FROM pending_goals WHERE id=?", (key,)).fetchone()
+        attempts = min(attempt_state["attempts"] + 1, MAX_AUTOMATIC_ATTEMPTS)
+        previous_failure = attempt_state["failure_code"]
+        now = int(time.time())
+        db.execute("UPDATE pending_goals SET last_attempt=?, attempts=?, retry_after=? WHERE id=?",
+                   (now, attempts, now + RETRY_DELAYS[attempts - 1], key))
         draft_id = db.execute("SELECT draft_id FROM pending_goals WHERE id=?", (key,)).fetchone()[0]
         saved = db.execute("SELECT payload FROM drafts WHERE id=?", (draft_id,)).fetchone()
     kind = classify(task, api)
@@ -157,7 +206,8 @@ def run_goal(key, task, evidence, path, api):
         status = "Entwurf gespeichert"
         message = proposal["path"] + "\n" + proposal["summary"] + "\n" + proposal["syntax_check"]
     report = {"status": status, "kind": kind, "specialists": names, "sources": notes,
-              "message": message, "screenshot_read": bool(evidence)}
+              "message": message, "screenshot_read": bool(evidence),
+              "recovery": {"attempts": attempts, "previous_failure": previous_failure}}
     if kind in ("Entwicklung", "Reparatur"):
         report["draft_id"] = proposal["draft_id"]
     with drafts.connection() as db:
@@ -168,30 +218,35 @@ def run_goal(key, task, evidence, path, api):
 
 
 def resume_pending(api):
-    """One bounded pass after local prerequisites recover."""
-    with LOCK, drafts.connection() as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='pending_goals'").fetchone():
-            return []
-        rows = db.execute("SELECT * FROM pending_goals ORDER BY last_attempt, rowid LIMIT 3").fetchall()
+    """One bounded pass, oldest eligible work first, without a held DB handle."""
+    with LOCK:
+        with drafts.connection() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='pending_goals'").fetchone():
+                return []
+            retry_schema(db)
+            now = int(time.time())
+            rows = db.execute("""SELECT * FROM pending_goals
+                    WHERE attempts < ? AND retry_after <= ?
+                    ORDER BY retry_after, last_attempt, rowid LIMIT 3""",
+                    (MAX_AUTOMATIC_ATTEMPTS, now)).fetchall()
         reports = []
         for row in rows:
             try:
-                reports.append(run_goal(row["id"], row["goal"], row["evidence"], row["path"], api))
-            except (ValueError, OSError, KeyError):
+                reports.append(attempt_goal(row["id"], row["goal"], row["evidence"], row["path"], api))
+            except Exception:
                 reports.append({"status": "Wiederaufnahme ausstehend"})
         return reports
 
 
 def start_recovery(api):
     def monitor():
-        import time
         delay = 60
         while True:
             time.sleep(delay)
             try:
-                outcomes = resume_pending(api)
-                delay = min(delay * 2, 1800) if any(
-                    r["status"] == "Wiederaufnahme ausstehend" for r in outcomes) else 60
+                resume_pending(api)
+                # Individual persisted cooldowns avoid penalizing unrelated work.
+                delay = 60
             except Exception:
                 delay = min(delay * 2, 1800)
     threading.Thread(target=monitor, name="goal-recovery", daemon=True).start()
@@ -210,9 +265,23 @@ def coordination_summary():
     with drafts.connection() as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         pending = db.execute("SELECT COUNT(*) FROM pending_goals").fetchone()[0] if "pending_goals" in tables else 0
+        paused = ready = 0
+        failures = {}
+        columns = {row[1] for row in db.execute("PRAGMA table_info(pending_goals)")}
+        if {"attempts", "retry_after", "failure_code"} <= columns:
+            paused = db.execute("SELECT COUNT(*) FROM pending_goals WHERE attempts>=?",
+                                (MAX_AUTOMATIC_ATTEMPTS,)).fetchone()[0]
+            ready = db.execute("SELECT COUNT(*) FROM pending_goals WHERE attempts<? AND retry_after<=?",
+                               (MAX_AUTOMATIC_ATTEMPTS, int(time.time()))).fetchone()[0]
+            failures = {row[0]: row[1] for row in db.execute(
+                "SELECT failure_code, COUNT(*) FROM pending_goals WHERE failure_code<>'' GROUP BY failure_code")}
+        elif pending:
+            # Read-only display of a legacy queue; migration occurs under the worker lock.
+            ready = pending
         reports = db.execute("SELECT COUNT(*) FROM goal_reports").fetchone()[0] if "goal_reports" in tables else 0
         active, archived = db.execute("SELECT COALESCE(SUM(archived=0),0), COALESCE(SUM(archived=1),0) FROM drafts").fetchone()
-        return {"pending": pending, "reports": reports, "active_drafts": active,
+        return {"pending": pending, "paused": paused, "ready": ready, "failures": failures,
+                "reports": reports, "active_drafts": active,
                 "archived_drafts": archived, "draft_capacity": drafts.MAX_DRAFTS,
                 "production_acceptance": "Nicht durch lokale Berichte nachgewiesen",
                 "specialists": [{"name": name, "issue": number} for _, name, number in SPECIALISTS]}
