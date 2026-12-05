@@ -521,6 +521,12 @@ async function capacity(request,db,env,ctx) {
     const r=await db.prepare('SELECT slot FROM bob_capacity_v1 ORDER BY slot DESC LIMIT 336').all();
     return Response.json(r.results.map(row=>row.slot),{headers});
   }
+  if(b.op==='contains' && slot(b.slot)) {
+    const r=await db.prepare('SELECT EXISTS(SELECT 1 FROM bob_capacity_v1 WHERE slot=? AND NOT EXISTS(SELECT 1 FROM bob_capacity_v1 WHERE slot>? LIMIT 1 OFFSET 335)) AS stored')
+      .bind(b.slot,b.slot).first();
+    if(r?.stored!==0 && r?.stored!==1) return reply(503);
+    return Response.json(r.stored===1,{headers});
+  }
   if(b.op==='get' && Array.isArray(b.slots) && b.slots.length<=6 && b.slots.every(slot)) {
     const r=await db.prepare('SELECT slot,packed FROM bob_capacity_v1 WHERE slot IN (SELECT value FROM json_each(?)) ORDER BY slot DESC')
       .bind(JSON.stringify(b.slots)).all();

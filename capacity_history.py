@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from urllib.request import Request, build_opener
+from urllib.error import HTTPError
 import os
 from bob_auth import NoRedirect
 
@@ -52,6 +53,21 @@ def rows(slots):
     return values
 
 
+def stored_slot(slot):
+    """Match the most recent 336 slots; tolerate the previous worker on rollout."""
+    try:
+        stored = query('contains', slot=slot)
+    except HTTPError as exc:
+        if exc.code != 400:
+            raise
+        # The old worker returns 400 for the unknown operation. Keep its
+        # exact list semantics during a staggered rollout, not on outages.
+        return slot in query('slots')
+    if type(stored) is not bool:
+        raise ValueError('Invalid capacity membership response')
+    return stored
+
+
 def start(database):
     import storage_budget
     def loop():
@@ -60,11 +76,11 @@ def start(database):
             slot=int(now//1800)*1800
             delay=60
             try:
-                stored = slot in query('slots')
+                stored = stored_slot(slot)
                 if not stored:
                     with database() as conn:
                         storage_budget.maybe_observe(conn,now)
-                    stored = slot in query('slots')
+                    stored = stored_slot(slot)
                 if stored:
                     delay=max(1,slot+1800-time.time())
             except Exception as exc:
