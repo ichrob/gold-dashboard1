@@ -162,13 +162,15 @@ test('independent archive tick reports verified archive, caught-up and failed ru
   const log = t.mock.method(console,'log',()=>{});
   const error = t.mock.method(console,'error',()=>{});
   const scheduledTime = Date.UTC(2026,0,3,12);
-  async function run(time,cron='*/10 * * * *') {
+  async function run(time,cron='* * * * *') {
     const pending = [];
     await handler.scheduled({cron,scheduledTime:time},f.env,
       {waitUntil:promise=>pending.push(promise)});
     return Promise.allSettled(pending);
   }
   assert.ok((await run(scheduledTime)).every(job=>job.status==='fulfilled'));
+  f.env.CANDLE_EXTERNAL_FRAMES = '1';
+  assert.equal((await run(scheduledTime+60000)).length,0);
   const [marker,archived] = log.mock.calls[0].arguments;
   assert.equal(marker,'BOB_D1_R2_ARCHIVE');
   assert.deepEqual(archived,{scheduledTime,status:'archived',tip:JSON.parse(f.objects.get(prefix+'head.json')).tip,
