@@ -255,6 +255,26 @@ class MainActivity : Activity() {
             startActivity(Intent(this, ProductReadActivity::class.java)
                 .putExtra(ProductReadActivity.EXTRA_START_COMPLETE_FLOW, true))
         }
+        button("🧪 Bob Entwickler testen") {
+            AlertDialog.Builder(this).setTitle("Bob Entwickler · Funktionstest")
+                .setMessage("Getrennt vom normalen Produktlesen. Der Favoritentest prüft nur den Wechsel vom bereits angemeldeten DEGIRO-Startmenü zu Favoriten. Der lokale Selbsttest verwendet ausschließlich Übungsdaten. Keine Orders, keine neue Goldliste.")
+                .setPositiveButton("Favoriten prüfen") { _, _ ->
+                    if (developerTestBusy()) {
+                        AlertDialog.Builder(this).setTitle("Test wartet")
+                            .setMessage("Ein Auftrag oder Lesemodus läuft bereits. Bitte erst regulär beenden; der Test unterbricht ihn nicht.")
+                            .setPositiveButton("OK", null).show()
+                    } else startActivity(Intent(this, WorkflowActivity::class.java)
+                        .putExtra("bobDeveloperFavoritesTest", true))
+                }
+                .setNeutralButton("Lokaler Selbsttest") { _, _ ->
+                    if (developerTestBusy()) {
+                        AlertDialog.Builder(this).setTitle("Test wartet")
+                            .setMessage("Ein Auftrag oder Lesemodus läuft bereits. Bitte erst regulär beenden; der Test unterbricht ihn nicht.")
+                            .setPositiveButton("OK", null).show()
+                    } else startActivity(Intent(this, WorkflowSelfTestActivity::class.java))
+                }
+                .setNegativeButton("Schließen", null).show()
+        }
         button("Mit Gemini an Bob arbeiten") {
             startActivity(Intent(this, GeminiChatActivity::class.java))
         }
@@ -1340,4 +1360,14 @@ class MainActivity : Activity() {
         }
         return total % 10 == 0
     }
+}
+
+// Read-only conflict check: the developer test must never cancel the product reader.
+internal fun developerTestBusy(): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    return MorningReadRun.running || GoldSearchRun.running || PhoneRemote.active() ||
+        ProductReadRequest.active(now) || PinReadinessProbe.running ||
+        LoginToReadHandoff.pending(now) || WorkflowLoginHandoff.pending(now) ||
+        MorningListDelivery.waiting || BobTradeDimMode.running ||
+        WorkflowSelfTestActivity.active || WorkflowService.instance?.hasActiveSession() == true
 }
