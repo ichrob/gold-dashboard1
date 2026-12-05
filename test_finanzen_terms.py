@@ -72,6 +72,16 @@ class TermsTests(unittest.TestCase):
         self.assertEqual(set(f._CACHE), {ISIN,'fresh'})
         self.assertEqual(f._CACHE[ISIN][0], 200)
 
+    def test_selected_cache_entry_at_exact_expiry_is_refreshed(self):
+        f._CACHE.update({ISIN: (100, self.backup), 'fresh': (101, {'state': 'available'})})
+        with patch.object(f.time, 'monotonic', return_value=100), \
+                patch.object(f, 'urlopen', side_effect=OSError('offline')) as network:
+            self.assertEqual(f.fetch(ISIN)['code'], 'SOURCE_UNAVAILABLE')
+            self.assertEqual(f.fetch(ISIN)['code'], 'SOURCE_UNAVAILABLE')
+            network.assert_called_once()
+        self.assertEqual(f._CACHE[ISIN][0], 1000)
+        self.assertEqual(f._CACHE['fresh'][0], 101)
+
     def test_network_failure_cached_and_retains_existing(self):
         with patch.object(f, 'urlopen', side_effect=OSError('offline')) as network:
             one = f.apply(self.primary, ISIN)

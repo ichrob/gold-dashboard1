@@ -146,6 +146,89 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun simplifiedHomeKeepsCriticalActionsAndTechnicalGroupsHidden() {
+        fun findButton(view: android.view.View, text: String): android.widget.Button? {
+            if (view is android.widget.Button && view.text.toString() == text) return view
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                findButton(view.getChildAt(i), text)?.let { return it }
+            }
+            return null
+        }
+        val prefs = context.getSharedPreferences("bob_handy_navigation_v1",0)
+        val oldExpert = prefs.getBoolean("expert",false)
+        prefs.edit().putBoolean("expert",false).commit()
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+        try {
+            main {
+                val root = activity.window.decorView
+                fun control(text: String) = findButton(root,text)!!
+                val stop = control("🛑 NOT-STOPP – alle Handy- und Fernaufträge sperren")
+                val start = control("▶ Bob starten · DEGIRO, Gold und fehlende Werte")
+                val test = control("🧪 Bob Entwickler testen")
+                val technical = control("Lokalen Archivtest jetzt einplanen")
+                assertTrue(stop.isShown)
+                assertTrue(start.isShown)
+                assertTrue(test.isShown)
+                assertFalse(technical.isShown)
+                control("Mehr").performClick()
+                assertFalse(start.isShown)
+                assertTrue(stop.isShown)
+                assertFalse(technical.isShown)
+                control("▸ Speicherwartung").performClick()
+                assertTrue(technical.isShown)
+                control("Einfacher Modus · Experten anzeigen").performClick()
+                assertTrue(control("Termux-Wartungsstatus anzeigen").isShown)
+                control("Expertenmodus aktiv · vereinfachen").performClick()
+                assertFalse(technical.isShown)
+                control("Start").performClick()
+                assertTrue(start.isShown)
+                assertTrue(test.isShown)
+                assertFalse(technical.isShown)
+                assertFalse(MorningReadRun.running)
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+            }
+        } finally {
+            main { activity.finish() }
+            prefs.edit().putBoolean("expert",oldExpert).commit()
+        }
+    }
+
+    @Test fun developerTestButtonIsSeparateAndOpeningItDoesNotStartAReader() {
+        fun findButton(view: android.view.View, text: String): android.widget.Button? {
+            if (view is android.widget.Button && view.text.toString() == text) return view
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                findButton(view.getChildAt(i), text)?.let { return it }
+            }
+            return null
+        }
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            main {
+                val root = activity.window.decorView
+                assertNotNull(findButton(root, "▶ Bob starten · DEGIRO, Gold und fehlende Werte"))
+                val test = findButton(root, "🧪 Bob Entwickler testen")
+                assertNotNull(test)
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+                assertTrue(test!!.performClick())
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+                assertFalse(MorningReadRun.running)
+            }
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun developerTestDetectsActiveWorkflowWithoutStoppingIt() {
+        main {
+            val service = WorkflowService.instance!!
+            assertTrue(service.beginAutomatic(app, goal, false))
+            assertTrue(developerTestBusy())
+            assertTrue(service.hasActiveSession())
+            WorkflowService.stop()
+            assertFalse(service.hasActiveSession())
+        }
+    }
+
     @Test fun directFavoritesCommandInheritsOpenRepairLikeReplay() {
         val prefs = context.getSharedPreferences("workflow_repair_v1",0)
         val previous = prefs.getString("case", null)
