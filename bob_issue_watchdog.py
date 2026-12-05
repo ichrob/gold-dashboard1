@@ -63,8 +63,26 @@ EXTERNAL_CODES = frozenset((
     "ci-main-failed", "smoke-main-failed",
     "collection-main-failed", "watchdog-main-failed",
 ))
+# Worker incidents may recover only when both independent polls contain an
+# explicit positive state for that same worker.  A missing projection is
+# UNKNOWN, not evidence that a previously open incident has healed.
+WORKER_CODES = frozenset((
+    "cfd-worker-stopped", "spot-change-worker-stopped",
+    "comparison-worker-stopped", "market-worker-stopped",
+    "research-worker-stopped",
+))
 STUDY_SCOPE = "bob-original-study-watchdog-v1"
 PRODUCT_CONFIRMATION_SECONDS = 120
+
+
+class ProbeResult(list):
+    """Diagnostic codes plus non-publishable positive recovery evidence."""
+
+    def __init__(self, codes, *, worker_recovery=()):
+        super().__init__(codes)
+        self.worker_recovery = frozenset(
+            code for code in worker_recovery if code in WORKER_CODES
+        )
 
 
 def utc_now():
@@ -172,6 +190,40 @@ def classify(app, background, push, *, market_open=True):
     return sorted(set(errors))
 
 
+def worker_recovery_evidence(app, *, market_open=True):
+    """Return workers explicitly enabled *and* running in this observation.
+
+    This evidence is kept inside the workflow and is never published.  An
+    absent worker object, an intentional pause, or a partial object must not
+    close an existing incident.
+    """
+    if not market_open or not isinstance(app, dict):
+        return frozenset()
+    recovered = set()
+    auxiliary = app.get("auxiliaryWorkers")
+    if isinstance(auxiliary, dict):
+        for code in (
+            "cfd-worker-stopped", "spot-change-worker-stopped",
+            "comparison-worker-stopped",
+        ):
+            state = auxiliary.get(code)
+            if (isinstance(state, dict)
+                    and state.get("enabled") is True
+                    and state.get("running") is True):
+                recovered.add(code)
+    collection = app.get("automaticCollection")
+    if (isinstance(collection, dict)
+            and collection.get("enabled") is True
+            and collection.get("running") is True):
+        recovered.add("market-worker-stopped")
+    research = app.get("strategyResearch")
+    if (isinstance(research, dict)
+            and research.get("enabled") is True
+            and research.get("running") is True):
+        recovered.add("research-worker-stopped")
+    return frozenset(recovered)
+
+
 def probe(*, opener=urlopen, now=None):
     if not active_session(now):
         # A real outage remains relevant on weekends; avoid stale market-data
@@ -185,7 +237,12 @@ def probe(*, opener=urlopen, now=None):
             results.append(decode(url, opener=opener))
         except (HTTPError, URLError, OSError, TimeoutError, ValueError, json.JSONDecodeError):
             results.append(None)
-    return classify(*results, market_open=market_open)
+    return ProbeResult(
+        classify(*results, market_open=market_open),
+        worker_recovery=worker_recovery_evidence(
+            results[0], market_open=market_open
+        ),
+    )
 
 
 def issue_body(codes, at):
@@ -196,9 +253,11 @@ def issue_body(codes, at):
         "## KI-Hilfe für Bob angefordert\n\n"
         "**Erkannt (UTC):** " + at + "\n\n"
         "**Unbestätigte / ungelöste Fehler:**\n" + lines + "\n\n"
-        "**Was Bob bereits versucht hat:** Die öffentlichen Gesundheitsprüfungen "
-        "stoßen bei gestoppten bekannten Workern kontrollierte, gedrosselte Neustarts an. "
-        "Die unabhängige Prüfung wurde nach einer Wartefrist wiederholt und meldet weiter einen Fehler.\n\n"
+        "**Was Bob bereits versucht hat:** Die externen Gesundheitsprüfungen "
+        "beobachten bekannte Worker und melden nur wiederholt bestätigte Abweichungen. "
+        "Wiederherstellungen laufen ausschließlich über vorhandene, separat autorisierte "
+        "Reparaturpfade und benötigen eine unabhängige Quittung. Die Prüfung wurde nach "
+        "einer Wartefrist wiederholt und meldet weiter einen Fehler.\n\n"
         "**Arbeitsauftrag an die KI:** Den betroffenen Dienst sowie GitHub-Actions- und "
         "Render-Logs auf Ursachen prüfen. Fix mit Regressionstests implementieren und "
         "prüfen, bevor der produktive Code geändert wird. Keine Trades ausführen, keine "
@@ -473,7 +532,22 @@ def main():
         detected_set |= persistent_product_codes & third
 
     detected = sorted(detected_set)
-    healthy_twice = frozenset(CODES) - set().union(*confirmed_polls)
+    non_worker_recovery = (
+        frozenset(CODES) - WORKER_CODES - set().union(*confirmed_polls)
+    )
+    worker_evidence = [
+        getattr(first, "worker_recovery", frozenset()),
+        getattr(second, "worker_recovery", frozenset()),
+    ]
+    # A positive enabled/running projection is not sufficient when any poll
+    # still carries the same worker's pending fault code.  Fail closed across
+    # every observation made by this run, including the optional third product
+    # confirmation poll, so contradictory telemetry cannot close an incident.
+    observed_worker_faults = set().union(*confirmed_polls) & WORKER_CODES
+    healthy_workers = set.intersection(
+        *(set(evidence) for evidence in worker_evidence)
+    ) - observed_worker_faults
+    healthy_twice = non_worker_recovery | healthy_workers
     at = utc_now()
     print("BOB_WATCHDOG at=" + at + " codes=" + ",".join(detected or ["healthy"]), flush=True)
     token = os.environ.get("GITHUB_TOKEN", "")

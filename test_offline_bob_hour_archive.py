@@ -251,6 +251,49 @@ class ExactArchiveTests(unittest.TestCase):
             recover_external_original_hours(op,"token",key,clocks,now_ms=NOW,coverage=None)
         self.assertEqual(op.calls,0)
 
+    def test_post_drain_hours_use_only_dated_native_evidence(self):
+        import hashlib
+        import json
+        import os
+        from unittest.mock import patch
+        import offline_bob_hour_archive as hours
+        clocks = [START+i*HOUR for i in range(4)]
+        def native(clock, **fields):
+            raw = json.dumps(bar(clock, **fields))
+            return dict(open_time=clock, payload=raw, digest=hashlib.sha256(raw.encode()).hexdigest(),
+                        d1_first_seen_ms=clock+HOUR)
+        rows = [native(clocks[0]), native(clocks[2]), native(clocks[2], close=2010),
+                native(clocks[3], providerIsOpen=True)]
+        page = dict(archiveRevisions=[], d1Revisions=rows)
+        key = 'biquote/1h'
+        cfg = dict(legacyWriterDrainVerified=True, nativeHoursAfterDrainMs=START,
+                   series={key:dict(manifest=HASH, asOfMs=START)})
+        raw = json.dumps(cfg)
+        env = dict(BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE=raw, BOB_SOURCE_D1_TOKEN='test',
+                   BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256=hashlib.sha256(raw.encode()).hexdigest())
+        with patch.dict(os.environ, env), patch.object(hours, '_hour_page',
+                return_value=(page, None, None, clocks[0], clocks[-1]+HOUR)) as query:
+            value = hours.configured_external_hours(key, clocks, now_ms=NOW)
+            self.assertEqual(query.call_count, 1)
+            self.assertEqual(value['storage'], 'cloudflare-d1')
+            self.assertEqual(value['recovered'][0]['kind'], 'd1-native-original')
+            self.assertEqual(value['missingClocks'], [clocks[1]])
+            self.assertEqual(value['ambiguousClocks'], [clocks[2]])
+            self.assertEqual(value['invalidClocks'], [clocks[3]])
+            self.assertFalse(value['tradeApproved'])
+            self.assertFalse(value['complete'])
+            with self.assertRaisesRegex(ValueError, 'expired'):
+                hours.configured_external_hours(key, [START-HOUR], now_ms=NOW)
+            with self.assertRaisesRegex(ValueError, 'expired'):
+                hours.configured_external_hours(key, [START-HOUR, START], now_ms=NOW)
+            page['archiveRevisions'] = [{}]
+            with self.assertRaisesRegex(ValueError, 'legacy'):
+                hours.configured_external_hours(key, clocks, now_ms=NOW)
+            page['archiveRevisions'] = []
+            rows[0]['digest'] = OTHER_HASH
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                hours.configured_external_hours(key, clocks, now_ms=NOW)
+
     def test_configured_external_hour_route_fails_closed_without_sql(self):
         import hashlib
         import json

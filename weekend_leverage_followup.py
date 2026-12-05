@@ -29,6 +29,13 @@ def timestamp(value):
         return None
 
 
+def recent_run_time(run, now_ms):
+    if not isinstance(run, dict) or run.get('listSource') != 'degiro-gold-search':
+        return None
+    received = timestamp(run.get('receivedAt'))
+    return received if received is not None and 0 <= now_ms - received <= MAX_RUN_AGE_MS else None
+
+
 def targets(feed, run, now_ms):
     """Select issuer research, never bind legacy device values to a list.
 
@@ -38,15 +45,14 @@ def targets(feed, run, now_ms):
     """
     if not isinstance(feed, dict) or not isinstance(run, dict):
         return []
-    if feed.get('listOrigin') != 'degiro-screenshot' or run.get('listSource') != 'degiro-gold-search':
+    if feed.get('listOrigin') != 'degiro-screenshot':
         return []
     list_at, run_list_at, run_at = (timestamp(feed.get('listUploadedAt')),
                                   timestamp(run.get('listUploadedAt')),
-                                  timestamp(run.get('receivedAt')))
+                                  recent_run_time(run, now_ms))
     if (list_at is None or run_list_at is None or run_at is None
             or not list_at <= run_list_at <= run_at
-            or run_list_at-list_at > MAX_RUN_AGE_MS
-            or not 0 <= now_ms - run_at <= MAX_RUN_AGE_MS):
+            or run_list_at-list_at > MAX_RUN_AGE_MS):
         return []
     binding = run.get('originalList')
     if binding is not None and (not isinstance(binding, dict)
@@ -78,11 +84,15 @@ def plan(feed, run, audit, now_ms):
     """Produce an idempotent, rate-limited list of exact ISINs for issuer research."""
     if datetime.fromtimestamp(now_ms / 1000, ZURICH).weekday() < 5:
         return []
-    if not isinstance(audit, dict) or audit.get('listUploadedAt') != feed.get('listUploadedAt'):
+    return due_targets(feed, audit, targets(feed, run, now_ms), now_ms)
+
+
+def due_targets(feed, audit, candidates, now_ms):
+    if not candidates or not isinstance(audit, dict) or audit.get('listUploadedAt') != feed.get('listUploadedAt'):
         return []
     by_isin = {i.get('isin'): i for i in audit.get('items', []) if isinstance(i, dict)}
     selected = []
-    for isin in targets(feed, run, now_ms):
+    for isin in candidates:
         item = by_isin.get(isin, {})
         previous = item.get('weekendLeverageFollowup') or {}
         if (item.get('state') in ('terminated', 'excluded-factor') or
@@ -171,14 +181,19 @@ def once(database, now_ms=None, collect=None):
     with database() as conn:
         # Do not hold a DB lock during issuer network lookup; source cache is
         # asynchronous. The second transaction rechecks current list generation.
-        row = conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
-        feed = row[0] if row else {}
-        audit_row = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
-        audit = audit_row[0] if audit_row else {}
         run_row = conn.execute('SELECT payload FROM bob_android_read_runs ORDER BY received_at DESC LIMIT 1').fetchone()
         import handset_cloud
         reader = handset_cloud.resolve([run_row])[0][0] if run_row else {}
-    selected = plan(feed, reader, audit, now_ms)
+        if recent_run_time(reader, now_ms) is None:
+            return dict(state='no-missing-targets', checked=0, ordersEnabled=False)
+        row = conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
+        feed = row[0] if row else {}
+        candidates = targets(feed, reader, now_ms)
+        if not candidates:
+            return dict(state='no-missing-targets', checked=0, ordersEnabled=False)
+        audit_row = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
+        audit = audit_row[0] if audit_row else {}
+    selected = due_targets(feed, audit, candidates, now_ms)
     if not selected:
         return dict(state='no-missing-targets', checked=0, ordersEnabled=False)
     products = [p for p in feed.get('products', []) if p.get('isin') in selected]
@@ -194,10 +209,10 @@ def once(database, now_ms=None, collect=None):
                 return dict(state='busy', checked=0, ordersEnabled=False)
             row = conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
             fresh_feed = row[0] if row else {}
-            audit_row = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
-            fresh_audit = audit_row[0] if audit_row else {}
             if fresh_feed.get('listUploadedAt') != feed.get('listUploadedAt'):
                 return dict(state='list-changed', checked=0, ordersEnabled=False)
+            audit_row = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
+            fresh_audit = audit_row[0] if audit_row else {}
             due = set(plan(fresh_feed, reader, fresh_audit, now_ms))
             chosen = [isin for isin in selected if isin in due]
             if not chosen:
