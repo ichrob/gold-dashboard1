@@ -72,6 +72,7 @@ class WorkflowService : AccessibilityService() {
         progressView = null
     }
     private var selected = ""
+    internal fun hasActiveSession(): Boolean = selected.isNotEmpty()
     private data class StopLossPortfolioRun(val started: Long, val startedElapsed: Long = SystemClock.elapsedRealtime(),
         var attempts: Int = 0, var accepted: Int = 0, var code: String = "PORTFOLIO_NOT_CONFIRMED",
         var detailAttempted: Boolean = false, var evidence: String = "", var savedProgress: String = "",
