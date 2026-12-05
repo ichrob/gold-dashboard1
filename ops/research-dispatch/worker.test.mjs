@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import worker, {dueDay} from './worker.mjs';
+import worker, {dueDay, researchAdmissionEnabled} from './worker.mjs';
 
 test('Zurich session including summer time and weekends', () => {
   for (const [t, day] of [['2026-11-27T19:00Z','2026-11-27'], ['2026-11-29T19:00Z',null],
@@ -16,7 +16,7 @@ test('duplicate dispatch, lease expiration, stale acknowledgement and completion
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-  const env = {DEVICE_TOKEN:'test', DB:{prepare(sql) {
+  const env = {DEVICE_TOKEN:'test', RESEARCH_PAUSED:'0', DB:{prepare(sql) {
     const stmt = db.prepare(sql);
     return {bind:(...args) => ({first:() => stmt.get(...args), run:() => stmt.run(...args)})};
   }}};
@@ -78,4 +78,11 @@ test('paired native phone reads only leased historical pages and completes once'
   env.RESEARCH_PAUSED='0';
   assert.equal((await post('/native/complete',claim.day,claim.lease)).status,204);
   assert.equal((await post('/native/complete',claim.day,claim.lease)).status,409);
+});
+
+test('owner research admission is explicit and fail-closed', () => {
+  assert.equal(researchAdmissionEnabled({RESEARCH_PAUSED:'0'}), true);
+  for (const value of ['1', undefined, '', 'unexpected']) {
+    assert.equal(researchAdmissionEnabled({RESEARCH_PAUSED:value}), false);
+  }
 });
