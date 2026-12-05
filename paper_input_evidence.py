@@ -62,11 +62,14 @@ WHERE stage='paper-input' AND observed_at BETWEEN %s AND %s
 ORDER BY ABS(observed_at-%s), id LIMIT 1"""
 
 
-# The indexed last-observation query does not scan private portfolios, trade
-# history, quotes, credentials, subscriptions or full diagnostic history.
-_LATEST_SQL = """SELECT observed_at, payload FROM bob_diagnostic_history
-WHERE stage='paper-input' AND recorded_at >= now() - interval '7 days'
-ORDER BY recorded_at DESC LIMIT 1"""
+# Seek the (stage, recorded_at DESC) index even when captures are paused.
+# If that stage is absent the first later stage is discarded by the outer filter.
+_LATEST_SQL = """SELECT observed_at, payload FROM (
+    SELECT stage, recorded_at, observed_at, payload FROM bob_diagnostic_history
+    WHERE stage >= 'paper-input'
+    ORDER BY stage, recorded_at DESC LIMIT 1
+) AS candidate
+WHERE stage = 'paper-input' AND recorded_at >= now() - interval '7 days'"""
 
 
 # A rolling Render deploy can briefly leave the draining process in possession
