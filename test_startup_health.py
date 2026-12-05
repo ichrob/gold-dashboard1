@@ -39,6 +39,14 @@ class StartupHealthTests(unittest.TestCase):
        patch.object(server,'service_health') as health:
    server._healing_watch_cycle()
   completed.assert_called_once_with();maintain.assert_not_called();health.assert_not_called()
+ def test_external_executor_has_no_local_watch_thread(self):
+  with patch.dict(server.os.environ, BOB_REPAIR_SUPERVISION_EXECUTOR="external"), patch.object(server.threading,"Thread") as thread:
+   server.start_healing_watch()
+   thread.assert_not_called()
+   state = __import__("repair_supervision").health(False)
+   self.assertEqual(state["state"], "external")
+   self.assertFalse(state["running"])
+
  def test_external_health_read_does_not_persist_repair_analysis(self):
   with patch.dict(server.os.environ,{'BOB_REPAIR_SUPERVISION_EXECUTOR':'external'}), \
        patch.object(server.bob_self_healing,'observe') as observe:

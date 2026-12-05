@@ -336,20 +336,14 @@ class ReliabilityTests(unittest.TestCase):
             if 'SELECT payload FROM bob_candle_checkpoints' in sql:
                 return checkpoint
             if 'JOIN LATERAL' in sql:
-                self.assertLessEqual(len(params[0]),32)
+                batch=json.loads(params[0])
+                self.assertLessEqual(len(batch),32)
                 self.assertEqual(params[1],'biquote/1m')
-                clock_queries.append(list(params[0]))
-                recorded = MagicMock()
-                stored_clocks={row['openTime'] for row in stored}
-                recorded.fetchall.return_value=[(clock,) for clock in params[0]
-                                                  if clock in stored_clocks]
-                return recorded
-            if 'open_time=ANY' in sql:
-                revisions = MagicMock()
-                revisions.fetchall.return_value = [
-                    (row['openTime'], row) for row in stored
-                    if row['openTime'] in params[1]]
-                return revisions
+                clock_queries.append([row['openTime'] for row in batch])
+                matched = MagicMock()
+                matched.fetchall.return_value = [(i,) for i,row in enumerate(batch,1)
+                                                   if row in stored]
+                return matched
             if 'INSERT INTO bob_candle_evidence' in sql:
                 inserted.extend(json.loads(params[1]))
             return MagicMock()
@@ -357,7 +351,8 @@ class ReliabilityTests(unittest.TestCase):
         c.handle(conn, 'write', {'key': 'biquote/1m', 'rows': rows})
         self.assertEqual(inserted, [rows[-2], rows[-1]])
         self.assertLessEqual(len(clock_queries), 2)
-        self.assertEqual(sum(map(len,clock_queries)), 34)
+        self.assertEqual(sum(map(len,clock_queries)), 35)
+        self.assertEqual(len(set(clock for batch in clock_queries for clock in batch)),34)
         self.assertEqual(sum('INSERT INTO bob_candle_evidence' in call.args[0]
                              for call in conn.execute.call_args_list), 1)
         checkpoint = [call for call in conn.execute.call_args_list
@@ -376,15 +371,10 @@ class ReliabilityTests(unittest.TestCase):
                 return checkpoint
             if 'JOIN LATERAL' in sql:
                 clock_queries.append((sql, params))
-                recorded = MagicMock()
-                recorded.fetchall.return_value = [(open_time,) for open_time in params[0]]
-                return recorded
-            if 'open_time=ANY' in sql:
-                revisions = MagicMock()
-                revisions.fetchall.return_value = [
-                    (row['openTime'], row) for row in rows
-                    if row['openTime'] in params[1]]
-                return revisions
+                matched = MagicMock()
+                matched.fetchall.return_value = [(i,) for i,row in
+                    enumerate(json.loads(params[0]),1) if row in rows]
+                return matched
             if 'BETWEEN' in sql or 'GROUP BY open_time' in sql:
                 raise TimeoutError('production range aggregation regression')
             return MagicMock()
@@ -393,15 +383,18 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(len(clock_queries), 1)
         probed=[]
         for sql, params in clock_queries:
-            self.assertIn('unnest(%s::bigint[])', sql)
+            self.assertIn('WITH ORDINALITY', sql)
+            self.assertIn('SELECT candidate.ordinality', sql)
             self.assertIn('evidence.source_key=%s', sql)
-            self.assertIn('evidence.open_time=candidate.open_time', sql)
+            self.assertIn("evidence.open_time=(candidate.payload->>'openTime')::numeric::bigint", sql)
+            self.assertIn('evidence.payload=candidate.payload', sql)
             self.assertIn('LIMIT 1', sql)
             self.assertNotIn('BETWEEN', sql)
             self.assertNotIn('GROUP BY', sql)
-            self.assertLessEqual(len(params[0]),32)
+            batch=json.loads(params[0])
+            self.assertLessEqual(len(batch),32)
             self.assertEqual(params[1], 'biquote/1m')
-            probed.extend(params[0])
+            probed.extend(row['openTime'] for row in batch)
         self.assertEqual(probed,[row['openTime'] for row in rows[:32]])
         self.assertFalse(any('INSERT INTO bob_candle_evidence' in call.args[0]
                              for call in conn.execute.call_args_list))
@@ -644,6 +637,149 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(c.handle(conn,'read',{'key':'biquote/1m'})['rows'],
                              c.validated('biquote/1m',rows))
             conn.execute('DROP SCHEMA '+schema+' CASCADE')
+
+    def test_integral_float_clock_reuses_existing_revision(self):
+        import psycopg
+        schema = 'candle_float_clock_' + str(time.time_ns())
+        key = 'biquote/1m'
+        row = candle_series(1, step=60000)[0]
+        row['source'] = c.SOURCES['biquote']
+        row['openTime'] = int(row['openTime'])
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn, patch.object(c, '_EVIDENCE_SCAN', {}):
+            conn.execute('CREATE SCHEMA ' + schema)
+            conn.execute('SET search_path TO ' + schema)
+            c.init(conn)
+            c.handle(conn, 'write', {'key': key, 'rows': [row]})
+            scaled = dict(row, openTime=float(row['openTime']))
+            c.handle(conn, 'write', {'key': key, 'rows': [scaled]})
+            for invalid in (row['openTime'] + 0.5, str(row['openTime'])):
+                with self.assertRaises(ValueError):
+                    c.handle(conn, 'write', {'key': key, 'rows': [dict(row, openTime=invalid)]})
+            stored = conn.execute('SELECT open_time FROM bob_candle_evidence WHERE source_key=%s', (key,)).fetchall()
+            self.assertEqual(stored, [(row['openTime'],)])
+            conn.execute('DROP SCHEMA ' + schema + ' CASCADE')
+
+    def test_bounded_evidence_match_with_many_revisions_and_numeric_scale(self):
+        import psycopg
+        schema = 'candle_many_revisions_' + str(time.time_ns())
+        key = 'biquote/1m'
+        rows = candle_series(64, step=60000)
+        for row in rows:
+            row['source'] = c.SOURCES['biquote']
+        # An integer in the candidate and a scaled JSONB number in legacy
+        # evidence must compare equal without relying on fingerprint text.
+        rows[0]['high'] = 1000000000
+        clock = rows[0]['openTime']
+        with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn, patch.object(c, '_EVIDENCE_SCAN', {}):
+            conn.execute('CREATE SCHEMA ' + schema)
+            conn.execute('SET search_path TO ' + schema)
+            c.init(conn)
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            conn.execute("""UPDATE bob_candle_evidence SET fingerprint='legacy-exact',
+                payload=jsonb_set(payload,'{high}','1000000000.000'::jsonb)
+                WHERE source_key=%s AND open_time=%s""", (key, clock))
+            conn.execute("""INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                SELECT e.source_key,e.open_time,'legacy-other-' || n,
+                    jsonb_set(e.payload,'{high}',to_jsonb(1000000000::bigint+n))
+                FROM bob_candle_evidence e CROSS JOIN generate_series(1,128) n
+                WHERE e.source_key=%s AND e.open_time=%s AND e.fingerprint='legacy-exact'""",
+                (key, clock))
+            def count():
+                return conn.execute('SELECT count(*) FROM bob_candle_evidence WHERE source_key=%s AND open_time=%s',
+                                    (key, clock)).fetchone()[0]
+            self.assertEqual(count(),129)
+            # Only run execution-plan measurements on the already isolated CI
+            # PostgreSQL test database, never against the production report path.
+            if os.environ.get('GITHUB_ACTIONS') == 'true' and conn.info.dbname == 'bob_auth_test':
+                self.assertEqual(conn.execute('SELECT current_schema()').fetchone()[0], schema)
+                batch = c.validated(key, rows)[:32]
+                clocks = [row['openTime'] for row in batch]
+                clock_sql = """SELECT candidate.open_time
+                    FROM unnest(%s::bigint[]) AS candidate(open_time)
+                    JOIN LATERAL (SELECT 1 FROM bob_candle_evidence evidence
+                        WHERE evidence.source_key=%s
+                            AND evidence.open_time=candidate.open_time
+                        LIMIT 1) found ON TRUE"""
+                old_sql = """SELECT open_time,payload FROM bob_candle_evidence
+                    WHERE source_key=%s AND open_time=ANY(%s)"""
+                new_sql = """SELECT candidate.ordinality
+                    FROM jsonb_array_elements(%s::jsonb) WITH ORDINALITY
+                        AS candidate(payload,ordinality)
+                    JOIN LATERAL (SELECT 1 FROM bob_candle_evidence evidence
+                        WHERE evidence.source_key=%s
+                            AND evidence.open_time=(candidate.payload->>'openTime')::numeric::bigint
+                            AND evidence.payload=candidate.payload
+                        LIMIT 1) found ON TRUE"""
+                encoded = json.dumps(batch, allow_nan=False)
+                def old_lookup():
+                    recorded = [r[0] for r in conn.execute(clock_sql, (clocks,key)).fetchall()]
+                    stored = conn.execute(old_sql, (key,recorded)).fetchall()
+                    known = {}
+                    for at, payload in stored:
+                        known.setdefault(at, []).append(payload)
+                    return {i for i,row in enumerate(batch,1)
+                            if any(saved == row for saved in known.get(row['openTime'], []))}, stored
+                def new_lookup():
+                    matched = conn.execute(new_sql, (encoded,key)).fetchall()
+                    return {r[0] for r in matched}, matched
+                # Alternate execution order, use medians, and never assert a
+                # noisy absolute time threshold. Response size is reserialized
+                # decoded JSON, NOT wire bytes or resident memory.
+                times = {'old': [], 'new': []}
+                sizes = {}
+                counts = {}
+                for order in (('old','new'), ('new','old'), ('old','new')):
+                    for label in order:
+                        began = time.perf_counter()
+                        matched, transferred = (old_lookup if label == 'old' else new_lookup)()
+                        times[label].append((time.perf_counter()-began)*1000)
+                        self.assertEqual(matched, set(range(1,len(batch)+1)))
+                        sizes[label] = len(json.dumps(transferred,allow_nan=False).encode())
+                        counts[label] = len(transferred)
+                self.assertEqual(counts['new'],32)
+                self.assertEqual(counts['old'],160)
+                self.assertLess(sizes['new'],sizes['old'])
+                def plan(sql, params):
+                    data = conn.execute('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+sql,params).fetchone()[0][0]
+                    node = data['Plan']
+                    return {'executionMs': data['Execution Time'],
+                            'planningMs': data.get('Planning Time'),
+                            'actualRows': node['Actual Rows'],
+                            'sharedHitBlocks': node.get('Shared Hit Blocks',0),
+                            'sharedReadBlocks': node.get('Shared Read Blocks',0),
+                            'localHitBlocks': node.get('Local Hit Blocks',0),
+                            'localReadBlocks': node.get('Local Read Blocks',0),
+                            'tempReadBlocks': node.get('Temp Read Blocks',0),
+                            'tempWrittenBlocks': node.get('Temp Written Blocks',0)}
+                plans = {'oldClock':plan(clock_sql,(clocks,key)),
+                         'oldRevision':plan(old_sql,(key,clocks)),
+                         'new':plan(new_sql,(encoded,key))}
+                print('BOB_CANDLE_EVIDENCE_LOOKUP_PLAN '+json.dumps({
+                    'status':'observed','scope':'isolated-ci-synthetic-warm',
+                    'candidates':len(batch),'extraRevisions':128,
+                    'decodedRows':counts,'reserializedBytes':sizes,
+                    'medianClientMs':{k:sorted(v)[1] for k,v in times.items()},
+                    'plans':plans},sort_keys=True,allow_nan=False),flush=True)
+            else:
+                print('BOB_CANDLE_EVIDENCE_LOOKUP_PLAN status=not-run-isolated-ci-required',flush=True)
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            self.assertEqual(count(),129)
+            # Keep a matching payload in another source, but remove the exact
+            # match here. None of the 128 other revisions may mask the gap.
+            conn.execute("""INSERT INTO bob_candle_evidence(source_key,open_time,fingerprint,payload)
+                SELECT 'xaus/1m',open_time,fingerprint,payload FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time=%s AND fingerprint='legacy-exact'""", (key, clock))
+            conn.execute("""DELETE FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time=%s AND fingerprint='legacy-exact'""", (key, clock))
+            self.assertEqual(count(),128)
+            c._EVIDENCE_SCAN.clear()
+            c.handle(conn, 'write', {'key': key, 'rows': rows})
+            self.assertEqual(count(),129)
+            self.assertEqual(conn.execute("""SELECT count(*) FROM bob_candle_evidence
+                WHERE source_key=%s AND open_time=%s AND payload=%s::jsonb""",
+                (key, clock, json.dumps(c.validated(key, rows)[0]))).fetchone()[0],1)
+            self.assertEqual(c.handle(conn, 'read', {'key': key})['rows'], c.validated(key, rows))
+            conn.execute('DROP SCHEMA ' + schema + ' CASCADE')
 
     def test_restart_archive_and_monitor_fence(self):
         import psycopg

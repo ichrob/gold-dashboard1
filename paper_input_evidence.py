@@ -5,6 +5,8 @@ Source clocks stay original. An observed worker input cannot prove an exit
 or the availability of an executable issuer/broker bid.
 """
 import math
+import os
+import threading
 import time
 from decimal import Decimal
 from paper_gap_archive import _times, WINDOW_MS, RETENTION_MS, MAX_EVENTS
@@ -60,11 +62,14 @@ WHERE stage='paper-input' AND observed_at BETWEEN %s AND %s
 ORDER BY ABS(observed_at-%s), id LIMIT 1"""
 
 
-# The indexed last-observation query does not scan private portfolios, trade
-# history, quotes, credentials, subscriptions or full diagnostic history.
-_LATEST_SQL = """SELECT observed_at, payload FROM bob_diagnostic_history
-WHERE stage='paper-input' AND recorded_at >= now() - interval '7 days'
-ORDER BY recorded_at DESC LIMIT 1"""
+# Seek the (stage, recorded_at DESC) index even when captures are paused.
+# If that stage is absent the first later stage is discarded by the outer filter.
+_LATEST_SQL = """SELECT observed_at, payload FROM (
+    SELECT stage, recorded_at, observed_at, payload FROM bob_diagnostic_history
+    WHERE stage >= 'paper-input'
+    ORDER BY stage, recorded_at DESC LIMIT 1
+) AS candidate
+WHERE stage = 'paper-input' AND recorded_at >= now() - interval '7 days'"""
 
 
 # A rolling Render deploy can briefly leave the draining process in possession
@@ -126,6 +131,13 @@ def newer_verified_analysis(conn, market, now_ms):
     return best
 
 
+# During an explicit owner pause there are no new paper evaluations to monitor.
+# Keep historical reads available, but space retries of this one timed-out SQL.
+_PAUSED_RETRY_SECONDS = 900
+_paused_latest_lock = threading.Lock()
+_paused_retry_at = 0.0
+
+
 def latest(conn, now_ms=None, session_mode=None):
     """Observe Monday readiness without starting paper trades or market fetches.
 
@@ -142,13 +154,25 @@ def latest(conn, now_ms=None, session_mode=None):
         session_mode = background_push.degiro_session(now_ms)
     if session_mode not in ("preparation", "trading", "night", "weekend"):
         return {"status":"unavailable", "readOnly":True, "reason":"unknown-session"}
+    global _paused_retry_at
+    paused = os.environ.get("BOB_SIMULATION_PAUSED") == "1"
+    unavailable = {"status":"unavailable", "readOnly":True, "sessionMode":session_mode}
+    if paused and not _paused_latest_lock.acquire(blocking=False):
+        return dict(unavailable, reason="paused-paper-input-read-in-progress")
     try:
+        if paused and time.monotonic() < _paused_retry_at:
+            return dict(unavailable, reason="paused-paper-input-timeout-backoff")
         with conn.transaction():
             row = conn.execute(_LATEST_SQL).fetchone()
-    except Exception:
-        return {"status":"unavailable", "readOnly":True,
-                "reason":"paper-input-query-unavailable",
-                "sessionMode":session_mode}
+    except Exception as exc:
+        if (paused and getattr(exc, "sqlstate", None) == "57014" and
+                getattr(getattr(exc, "diag", None), "message_primary", None)
+                == "canceling statement due to statement timeout"):
+            _paused_retry_at = time.monotonic() + _PAUSED_RETRY_SECONDS
+        return dict(unavailable, reason="paper-input-query-unavailable")
+    finally:
+        if paused:
+            _paused_latest_lock.release()
     observed_at = float(row[0]) * 1000 if (row and type(row[0]) in (int,float,Decimal)
                    and math.isfinite(float(row[0]))) else None
     payload = row[1] if row and isinstance(row[1],dict) else {}
