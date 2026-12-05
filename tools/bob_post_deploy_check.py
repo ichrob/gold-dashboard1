@@ -16,6 +16,9 @@ REPO = "ichrob/gold-dashboard1"
 API = "https://api.github.com/repos/" + REPO
 GRACE_SECONDS = 30 * 60
 CI_RUNS_PER_PAGE = 5
+COMPARE_MAX_COMMITS = 50
+COMPARE_FILE_LIMIT = 300
+RENDER_EXTERNAL_ONLY_PREFIXES = ("ops/runtime-observer/",)
 
 
 def utc_time(value):
@@ -70,7 +73,10 @@ def classify(main_sha, ci_runs, scanner, push, now, grace_seconds=GRACE_SECONDS,
 
 def github_json(path):
     # Restrict requests to the fixed GitHub repository API. Never print tokens.
-    if not path.startswith("/") or "//" in path or ".." in path:
+    compare = re.fullmatch(
+        r"/compare/([a-f0-9]{40})\.\.\.([a-f0-9]{40})", path or "")
+    if (not isinstance(path, str) or not path.startswith("/") or "//" in path
+            or (".." in path and compare is None)):
         raise ValueError("Invalid API path")
     headers = {"Accept": "application/vnd.github+json",
                "User-Agent": "bob-post-deploy-check", "Cache-Control": "no-store"}
@@ -82,6 +88,53 @@ def github_json(path):
         if len(raw) > 262144:
             raise ValueError("Oversized GitHub response")
         return json.loads(raw)
+
+
+def render_neutral_evidence(main_sha, scanner, push):
+    """Return bounded proof that main differs only in external Worker files.
+
+    Unknown, incomplete or oversized comparisons remain fail-closed.
+    """
+    if not isinstance(main_sha, str) or SHA.fullmatch(main_sha) is None:
+        return None
+    live_sha = scanner.get("build") if isinstance(scanner, dict) else None
+    if (scanner.get("status") != "ok" if isinstance(scanner, dict) else True):
+        return None
+    if not isinstance(push, dict) or push.get("ok") is not True:
+        return None
+    if SHA.fullmatch(live_sha or "") is None or push.get("build") != live_sha:
+        return None
+    if live_sha == main_sha:
+        return None
+    try:
+        comparison = github_json("/compare/" + live_sha + "..." + main_sha)
+    except Exception:
+        return None
+    if not isinstance(comparison, dict) or comparison.get("status") != "ahead":
+        return None
+    ahead = comparison.get("ahead_by")
+    commits = comparison.get("commits")
+    files = comparison.get("files")
+    if (not isinstance(ahead, int) or not 1 <= ahead <= COMPARE_MAX_COMMITS
+            or not isinstance(commits, list) or len(commits) != ahead
+            or not isinstance(files, list) or not 1 <= len(files) < COMPARE_FILE_LIMIT):
+        return None
+    base = comparison.get("base_commit")
+    merge_base = comparison.get("merge_base_commit")
+    if (not isinstance(base, dict) or base.get("sha") != live_sha
+            or not isinstance(merge_base, dict) or merge_base.get("sha") != live_sha):
+        return None
+    for item in files:
+        if not isinstance(item, dict):
+            return None
+        paths = [item.get("filename")]
+        if item.get("previous_filename") is not None:
+            paths.append(item.get("previous_filename"))
+        if any(not isinstance(path, str)
+               or not path.startswith(RENDER_EXTERNAL_ONLY_PREFIXES)
+               for path in paths):
+            return None
+    return {"liveBuild": live_sha, "commits": ahead, "changedFiles": len(files)}
 
 
 def read_ci_evidence():
@@ -123,6 +176,13 @@ def run(github_actions=False):
                 health[name] = None
         result = classify(main_sha, ci_runs, health["scanner"], health["push"], checked,
                           main_created_at=main_created_at)
+        if (result.get("reason") == "build-or-health-unconfirmed"
+                and result.get("state") in {"pending", "failed"}):
+            neutral = render_neutral_evidence(main_sha, health["scanner"], health["push"])
+            if neutral is not None:
+                result = {"state": "not-required",
+                          "reason": "render-deploy-not-required-external-only",
+                          "renderScope": neutral}
         result["commit"] = main_sha[:12] if isinstance(main_sha, str) else "unknown"
     result["checkedAt"] = checked.isoformat()
     print(json.dumps(result, sort_keys=True))
@@ -141,8 +201,10 @@ def run(github_actions=False):
     if output_path:
         with open(output_path, "a", encoding="utf-8") as output:
             output.write("state=" + result["state"] + "\n")
-    return {"verified": 0, "pending": 0 if github_actions else 2, "failed": 1}[result["state"]]
+    return {"verified": 0, "not-required": 0,
+            "pending": 0 if github_actions else 2, "failed": 1}[result["state"]]
 
 
 if __name__ == "__main__":
     sys.exit(run(github_actions="--github-actions" in sys.argv[1:]))
+

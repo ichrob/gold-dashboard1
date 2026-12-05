@@ -8,7 +8,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.bob_post_deploy_check import classify, read_ci_evidence
+from tools.bob_post_deploy_check import (
+    classify,
+    read_ci_evidence,
+    render_neutral_evidence,
+)
 
 SHA = "a" * 40
 OLD = "b" * 40
@@ -88,13 +92,64 @@ class DeployClassificationTests(unittest.TestCase):
             "/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5",
         ])
 
+    def test_external_worker_only_diff_is_bounded_render_neutral_evidence(self):
+        live = OLD
+        scanner = {"status": "ok", "build": live}
+        push = {"ok": True, "build": live}
+        comparison = {
+            "status": "ahead",
+            "ahead_by": 2,
+            "base_commit": {"sha": live},
+            "merge_base_commit": {"sha": live},
+            "commits": [{"sha": "1"}, {"sha": "2"}],
+            "files": [
+                {"filename": "ops/runtime-observer/worker.mjs", "status": "modified"},
+                {"filename": "ops/runtime-observer/worker.test.mjs", "status": "modified"},
+            ],
+        }
+        with patch("tools.bob_post_deploy_check.github_json", return_value=comparison):
+            self.assertEqual(
+                render_neutral_evidence(SHA, scanner, push),
+                {"liveBuild": live, "commits": 2, "changedFiles": 2},
+            )
+
+    def test_render_neutral_evidence_fails_closed_for_incomplete_or_server_diff(self):
+        live = OLD
+        scanner = {"status": "ok", "build": live}
+        push = {"ok": True, "build": live}
+        base = {
+            "status": "ahead",
+            "ahead_by": 1,
+            "base_commit": {"sha": live},
+            "merge_base_commit": {"sha": live},
+            "commits": [{"sha": "1"}],
+            "files": [{"filename": "server.py", "status": "modified"}],
+        }
+        for value in [
+            base,
+            {**base, "files": [{"filename": "ops/runtime-observer/new.mjs",
+                                "previous_filename": "server.py", "status": "renamed"}]},
+            {**base, "files": [{"filename": "ops/runtime-observer/x"}] * 300},
+            {**base, "commits": []},
+            {**base, "merge_base_commit": {"sha": "c" * 40}},
+        ]:
+            with self.subTest(value=value), \
+                 patch("tools.bob_post_deploy_check.github_json", return_value=value):
+                self.assertIsNone(render_neutral_evidence(SHA, scanner, push))
+        with patch("tools.bob_post_deploy_check.github_json",
+                   side_effect=RuntimeError("unavailable")):
+            self.assertIsNone(render_neutral_evidence(SHA, scanner, push))
+        self.assertIsNone(render_neutral_evidence(
+            SHA, scanner, {"ok": True, "build": "c" * 40}))
+
     def test_finished_failed_ci_never_becomes_pending_in_grace_period(self):
         a, b = self.healthy()
         self.assertEqual(classify(SHA, run(conclusion="failure", elapsed=1), a, b, NOW)["state"], "failed")
 
     def test_actions_pending_is_explicit_and_never_runs_deployed_regressions(self):
         import tools.bob_post_deploy_check as check
-        for state, cli_exit, action_exit in (("verified",0,0),("pending",2,0),("failed",1,1)):
+        for state, cli_exit, action_exit in (
+                ("verified",0,0),("not-required",0,0),("pending",2,0),("failed",1,1)):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory)/"output"
                 summary = Path(directory)/"summary"
@@ -125,3 +180,4 @@ class DeployClassificationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
