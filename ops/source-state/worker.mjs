@@ -1024,6 +1024,17 @@ export function xausCollectionFrame(now, heads) {
   return frames[slot % frames.length];
 }
 
+// The memo is derived, not an original candle revision. Preserve the existing
+// ordering and same-revision repair semantics; only exact replay is a no-op.
+export async function saveCandleMemo(db,key,revision,rows) {
+  return db.prepare(`INSERT INTO bob_candle_window_memo_v1(source_key,revision,payload)
+    VALUES(?,?,?) ON CONFLICT(source_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload
+    WHERE excluded.revision>bob_candle_window_memo_v1.revision
+      OR (excluded.revision=bob_candle_window_memo_v1.revision
+          AND excluded.payload IS NOT bob_candle_window_memo_v1.payload)`)
+    .bind(key,revision,JSON.stringify(rows)).run();
+}
+
 async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null) {
   const packet=captured ?? (source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000'));
   const key=source+'/'+frame, db=env.DB.withSession('first-primary');
@@ -1071,9 +1082,7 @@ async function collectFrame(env,frame,memoized,source='biquote',captured=null,ob
     }
   }
   if (memoized && (cold || target.changed.length)) {
-    await db.prepare(`INSERT INTO bob_candle_window_memo_v1(source_key,revision,payload)
-      VALUES(?,?,?) ON CONFLICT(source_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload
-      WHERE excluded.revision>=bob_candle_window_memo_v1.revision`).bind(key,revision,JSON.stringify(target.rows)).run();
+    await saveCandleMemo(db,key,revision,target.rows);
   }
   console.log('BOB_EXTERNAL_CANDLE',key,revision,target.changed.length);
   return {sourceKey:key,revision,changed:target.changed.length,latest:target.final.latest};
