@@ -25,8 +25,16 @@ class PhoneTaskUiTest {
         val pkg = context.packageName
         val launch = context.packageManager.getLaunchIntentForPackage(pkg)
         assertNotNull(launch)
-        context.startActivity(launch!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(launch!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
 
+        val more = device.wait(Until.findObject(By.text("Mehr")), 5_000)
+        assertNotNull(more)
+        more.click()
+        if (device.findObject(By.textContains("Sprache und Handy-Aufträge")) == null)
+            androidx.test.uiautomator.UiScrollable(androidx.test.uiautomator.UiSelector().scrollable(true)).scrollIntoView(androidx.test.uiautomator.UiSelector().textContains("Sprache und Handy-Aufträge"))
+        val group = device.wait(Until.findObject(By.textContains("Sprache und Handy-Aufträge")), 5_000)
+        assertNotNull(group)
+        if (group.text.startsWith("▸")) group.click()
         val field = device.wait(Until.findObject(By.desc("Bob Handy-Auftrag")), 5_000)
         assertNotNull(field)
         assertEquals("Bob öffnen", field.text)

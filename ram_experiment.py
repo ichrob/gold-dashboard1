@@ -630,6 +630,8 @@ def host_memory_evidence(payload):
 
     Separate cgroup accounting from process USS (private clean + private dirty).
     Collector provenance/coverage are attestations, not authenticated by this CLI.
+    All receipt timestamps must explicitly use Unix seconds; normalize other
+    units offline against the provider original before submitting a receipt.
     No SQL, /proc access, network, polling, or inferred private bytes.
     """
     base = dict(scope="provider-db-host-receipts", causalProof=False,
@@ -648,6 +650,8 @@ def host_memory_evidence(payload):
             payload.get("authorized") is not True or
             not known(payload.get("receipt"))):
         return unknown("provider-provenance-required")
+    if payload.get("timestampUnit") != "unix-seconds":
+        return unknown("timestamp-unit-unverified")
     samples = payload.get("samples")
     if not isinstance(samples, list) or len(samples) != 3:
         return unknown("need-high-low-rebound")
@@ -660,6 +664,8 @@ def host_memory_evidence(payload):
         keys = ("timestamp", "usage_bytes", "limit_bytes", "anon", "file", "shmem", "kernel")
         if not all(count(s.get(k)) for k in keys):
             return unknown("missing-or-invalid-host-component")
+        if s["timestamp"] > 253402300799:
+            return unknown("timestamp-outside-unix-seconds-range")
         if s["limit_bytes"] == 0 or s["shmem"] > s["file"]:
             return unknown("invalid-host-accounting")
         if not all(known(s.get(k)) for k in ("instance", "epoch")):
@@ -682,7 +688,8 @@ def host_memory_evidence(payload):
         if (isinstance(pg, dict) and pg.get("definition") == "smaps_rollup"
                 and pg.get("complete") is True and pg.get("coTimed") is True
                 and known(pg.get("receipt"))
-                and pg.get("timestamp") == s["timestamp"]
+                and pg.get("timestampUnit") == payload["timestampUnit"]
+                and count(pg.get("timestamp")) and pg.get("timestamp") == s["timestamp"]
                 and pg.get("resource") == payload["resource"]
                 and pg.get("instance") == s["instance"] and pg.get("epoch") == s["epoch"]
                 and all(count(pg.get(k)) for k in ("expectedProcesses", "observedProcesses",
@@ -709,6 +716,7 @@ def host_memory_evidence(payload):
                         else None))
     complete = all(r["postgresPrivateBytes"] is not None for r in rows)
     return dict(base, status="host-and-private-observed" if complete else "host-only",
+                timestampUnit=payload["timestampUnit"],
                 snapshots=rows, drop=delta(0,1), rebound=delta(1,2),
                 notes=["file excluding shmem is not automatically reclaimable disk cache",
                        "anon is not PostgreSQL private memory",

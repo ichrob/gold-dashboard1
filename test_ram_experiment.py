@@ -425,18 +425,20 @@ class HostMemoryEvidenceTests(unittest.TestCase):
                         anon=100, file=file, shmem=10, kernel=10, instance="db",
                         epoch="boot1", coTimed=True,
                         postgres=dict(definition="smaps_rollup", complete=True, coTimed=True,
-                            receipt="process-fixture", timestamp=t, resource=resource,
+                            receipt="process-fixture", timestamp=t, timestampUnit="unix-seconds", resource=resource,
                             instance="db", epoch="boot1", expectedProcesses=4,
                             observedProcesses=4, privateCleanBytes=10,
                             privateDirtyBytes=private-10, pssBytes=private+5))
         return dict(source="render-provider", resource=resource, authorized=True,
                     receipt="synthetic-fixture", definition="cgroup-v2-memory.current",
+                    timestampUnit="unix-seconds",
                     samples=[sample(1,100,60),sample(2,40,50),sample(3,100,70)])
 
     def test_independent_host_and_private_deltas(self):
         from ram_experiment import host_memory_evidence
         r = host_memory_evidence(self.payload())
         self.assertEqual(r["status"], "host-and-private-observed")
+        self.assertEqual(r["timestampUnit"], "unix-seconds")
         self.assertEqual(r["drop"]["hostDeltaBytes"]["fileExcludingShmem"], -60)
         self.assertEqual(r["drop"]["postgresPrivateDeltaBytes"], -10)
         self.assertEqual(r["rebound"]["postgresPrivateDeltaBytes"], 20)
@@ -466,3 +468,24 @@ class HostMemoryEvidenceTests(unittest.TestCase):
             p = self.payload()
             p["samples"][1][k] = v
             self.assertEqual(host_memory_evidence(p)["status"],"unknown")
+
+    def test_timestamp_units_required_and_match_independently(self):
+        from ram_experiment import host_memory_evidence
+        for unit in (None, "unix-milliseconds", ""):
+            p = self.payload()
+            p["timestampUnit"] = unit
+            self.assertEqual(host_memory_evidence(p)["status"], "unknown")
+        for unit in (None, "unix-milliseconds", ""):
+            p = self.payload()
+            p["samples"][1]["postgres"]["timestampUnit"] = unit
+            r = host_memory_evidence(p)
+            self.assertEqual(r["status"], "host-only")
+            self.assertIsNone(r["snapshots"][1]["postgresPrivateBytes"])
+        p = self.payload()
+        for s in p["samples"]:
+            s["timestamp"] += 1796210000000
+            s["postgres"]["timestamp"] = s["timestamp"]
+        self.assertEqual(host_memory_evidence(p)["status"], "unknown")
+        p = self.payload()
+        p["samples"][0]["postgres"]["timestamp"] = True
+        self.assertEqual(host_memory_evidence(p)["status"], "host-only")
