@@ -98,7 +98,17 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
         if (intent.getBooleanExtra("bobDeveloperFavoritesTest", false)) {
-            label(root, "Entwicklertest · Favoriten: Melde dich bei DEGIRO selbst an und öffne Märkte. Kehre dann zu Bob zurück. Der Test verwendet die vorhandene Sitzung und startet keine Produktlesung.")
+            label(root, "Entwicklertest · Favoriten. Wahlweise einmal mit der bereits eingerichteten lokalen Anmeldung oder nur Navigation aus der geöffneten Marktseite. Keine Produktlesung.")
+            button(root, "Favoriten-Test · einmal mit lokaler Anmeldung") {
+                if (developerTestBusy()) {
+                    status.text = "Test wartet · laufenden Auftrag zuerst regulär beenden"
+                } else if (WorkflowService.instance == null) {
+                    status.text = "Test nicht gestartet · Auftrags-Bedienungshilfe nicht verbunden"
+                } else {
+                    startActivity(Intent(this, ProductReadActivity::class.java)
+                        .putExtra(ProductReadActivity.EXTRA_FAVORITES_TEST_LOGIN, true))
+                }
+            }
             button(root, "Favoriten-Test starten · nur Navigation") {
                 if (developerTestBusy()) {
                     status.text = "Test wartet · laufenden Auftrag zuerst regulär beenden"

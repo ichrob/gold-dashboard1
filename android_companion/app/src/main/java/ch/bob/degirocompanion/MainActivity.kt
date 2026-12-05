@@ -320,7 +320,7 @@ class MainActivity : Activity() {
         }
         button("🧪 Bob Entwickler testen") {
             AlertDialog.Builder(this).setTitle("Bob Entwickler · Funktionstest")
-                .setMessage("Getrennt vom normalen Produktlesen. Der Favoritentest prüft nur den Wechsel vom bereits angemeldeten DEGIRO-Startmenü zu Favoriten. Der lokale Selbsttest verwendet ausschließlich Übungsdaten. Keine Orders, keine neue Goldliste.")
+                .setMessage("Getrennt vom normalen Produktlesen. Der Favoritentest prüft den Wechsel zu Favoriten nach bestätigter Marktseite, optional mit einmaliger bereits eingerichteter lokaler Anmeldung. Der lokale Selbsttest verwendet ausschließlich Übungsdaten. Keine Orders, keine neue Goldliste.")
                 .setPositiveButton("Favoriten prüfen") { _, _ ->
                     if (developerTestBusy()) {
                         AlertDialog.Builder(this).setTitle("Test wartet")
