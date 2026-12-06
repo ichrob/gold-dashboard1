@@ -163,7 +163,7 @@ internal object WorkflowNavigation {
         return if (words.size in 2..3 && words.all { it.isNotBlank() } && isTab(words.joinToString(""))) 1 else 0
     }
 
-    enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR }
+    enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR, STAR }
     data class TapPoint(val method:TapMethod,val x:Int,val y:Int)
     /** New OCR proof per attempt. Candidate points stay entirely inside the
      * already isolated tab, with no fixed device coordinates or star guess.
