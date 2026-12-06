@@ -271,6 +271,18 @@ class WorkflowNavigationTest {
             val extra=raw.copy(nodes=raw.nodes+WorkflowNode(label,"overlap",false,true))
             val correlated=check(f=extra,bounds=boxes+box(300,1450,340,1550),
                 links=structure+WorkflowNavigation.NodeStructure(-1,false,clickAction=true))
+            if (label=="Andere Aktion") {
+                assertEquals(box(170,1450,296,1550),correlated.plan?.target)
+                assertTrue("FOCUSED_CLEAR_CROP" in correlated.evidence)
+                val covered=check(f=extra,bounds=boxes+boxes[6],
+                    links=structure+WorkflowNavigation.NodeStructure(-1,false,clickAction=true))
+                assertNull(covered.plan)
+                val twice=extra.copy(nodes=extra.nodes+WorkflowNode("Weitere Aktion","",false,true))
+                val both=check(f=twice,bounds=boxes+listOf(box(300,1450,340,1550),box(150,1450,180,1550)),
+                    links=structure+List(2) { WorkflowNavigation.NodeStructure(-1,false,clickAction=true) })
+                assertEquals(box(184,1450,296,1550),both.plan?.target)
+                continue
+            }
             assertNull(correlated.plan)
             assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",correlated.code)
             assertEquals(setOf(expected),correlated.evidence.filter { it.startsWith("FOCUSED_PARTIAL_CLICK_") }.toSet())
