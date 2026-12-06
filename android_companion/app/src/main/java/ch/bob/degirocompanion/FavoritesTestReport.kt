@@ -24,7 +24,10 @@ internal class FavoritesTestReport private constructor(private val file: File) {
 
     fun close(value: String) {
         try {
-            firstCrop?.let { if (!it.save(file)) event("Diagnosebild konnte nicht gespeichert werden") }
+            event(when (val crop = firstCrop) {
+                null -> "Diagnosebild fehlt · keine Bildprüfung aufgezeichnet"
+                else -> if (crop.save(file)) "Diagnosebild lokal gespeichert" else "Diagnosebild konnte nicht gespeichert werden"
+            })
             event(value)
         } finally {
             firstCrop = null
@@ -205,17 +208,15 @@ internal class FavoritesTestReport private constructor(private val file: File) {
             val dialog = AlertDialog.Builder(a).setTitle("Favoriten-Testberichte")
             if (titles.isEmpty()) dialog.setMessage("Noch kein Favoriten-Testbericht auf diesem Gerät vorhanden.")
             else dialog.setItems(titles.toTypedArray()) { _, index ->
-                val body = reports.getOrNull(index)?.readText() ?: WorkflowResultStore.detail(older[index - reports.size])
-                val detail = AlertDialog.Builder(a).setTitle("Favoriten-Testverlauf").setMessage(body)
-                    .setNeutralButton("Kopieren") { _, _ ->
-                        val clipboard = a.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Favoriten-Testverlauf",body))
-                    }.setPositiveButton("Schließen", null)
                 val log = reports.getOrNull(index)
-                if (log != null && FavoritesCropPreview.path(log).isFile) {
-                    detail.setNegativeButton("Diagnosebild") { _, _ -> FavoritesCropPreview.show(a, log) }
+                FavoritesCropPreview.show(a, log) {
+                    val body = log?.readText() ?: WorkflowResultStore.detail(older[index - reports.size])
+                    AlertDialog.Builder(a).setTitle("Favoriten-Testverlauf").setMessage(body)
+                        .setNeutralButton("Kopieren") { _, _ ->
+                            val clipboard = a.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Favoriten-Testverlauf",body))
+                        }.setPositiveButton("Schließen", null).show()
                 }
-                detail.show()
             }
             dialog.setNegativeButton("Schließen",null).show()
         }
