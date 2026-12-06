@@ -1291,6 +1291,12 @@ async function receiveXausOriginals(request, bucket) {
   return Response.json(rows.map(r=>[r.open_time,r.fingerprint,r.recorded_at]),{headers});
 }
 
+function preserveArchivePrice(key, value, context) {
+  if (typeof value === 'number' && (key === 'open' || key === 'high' || key === 'low' || key === 'close') &&
+      context.source !== JSON.stringify(value)) return JSON.rawJSON(context.source);
+  return value;
+}
+
 async function historicalSeries(request, env, key, frame, paged) {
   if (request.method !== 'GET') return new Response(null,{status:405,headers});
   const params=new URL(request.url).searchParams;
@@ -1371,7 +1377,12 @@ async function historicalSeries(request, env, key, frame, paged) {
     const text=await new Response(obj.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text();
     if (text.length!==p.uncompressedBytes || await candleHash(text)!==p.sourceReceipt.sha256)
       return new Response(null,{status:503,headers});
-    for(const row of JSON.parse(text)) {
+    // The handset hashes Python JSON, where an archived price of 4123.0
+    // differs from 4123. Preserve the original number token on this route.
+    const rows = paged && key === 'biquote/1m'
+      ? JSON.parse(text, preserveArchivePrice)
+      : JSON.parse(text);
+    for(const row of rows) {
       if(row.source_key===key && row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf)
         revisions.push(row);
     }
