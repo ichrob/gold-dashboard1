@@ -156,6 +156,13 @@ internal object WorkflowNavigation {
             ((ancestorOf(index,target,structure) && boxes[index].contains(boxes[target])) ||
              (ancestorOf(target,index,structure) && boxes[target].contains(boxes[index])))
     }
+    // Join only fragments on one OCR line when the entire line spells a tab name.
+    fun ocrTabFragmentCount(words: List<String>): Int {
+        val exact = words.count(::isTab)
+        if (exact > 0) return exact
+        return if (words.size in 2..3 && words.all { it.isNotBlank() } && isTab(words.joinToString(""))) 1 else 0
+    }
+
     enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR }
     data class TapPoint(val method:TapMethod,val x:Int,val y:Int)
     /** New OCR proof per attempt. Candidate points stay entirely inside the

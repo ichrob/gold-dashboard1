@@ -732,8 +732,11 @@ class WorkflowService : AccessibilityService() {
                             if (needsCycle && step.selectsTab && (retryMethod != FavoritesRetryCycle.Method.CLICK || n != tabNode))
                                 return@dispatchClick false
                             if (step.selectsTab) {
-                                if (active.favoritesClickAttempts == 1) testReport?.event(
-                                    "Erste Reiteraktion · Auswahl angeboten: $supportsSelect · geprüfter Marktkontext: $safeSemantic")
+                                if (active.favoritesClickAttempts == 1) {
+                                    noteFavorites(if (supportsSelect) "FIRST_SELECT_OFFERED" else "FIRST_SELECT_ABSENT")
+                                    noteFavorites(if (safeSemantic) "FIRST_SELECT_CONTEXT_READY" else "FIRST_SELECT_CONTEXT_MISSING")
+                                    testReport?.event("Erste Reiteraktion · Auswahl angeboten: $supportsSelect · geprüfter Marktkontext: $safeSemantic")
+                                }
                                 noteFavorites("SEMANTIC_CLICK_ATTEMPT")
                                 beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
                                 if (needsCycle) noteFavorites("RETRY_SEMANTIC")
@@ -1343,7 +1346,9 @@ class WorkflowService : AccessibilityService() {
                 }
                 val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                 val top = h - crop.height
-                reader.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { resultText ->
+                val scale = if (focused != null && crop.width <= 512 && crop.height <= 192) 2 else 1
+                val input = if (scale == 2) Bitmap.createScaledBitmap(crop, crop.width * 2, crop.height * 2, true) else crop
+                reader.process(InputImage.fromBitmap(input, 0)).addOnSuccessListener { resultText ->
                     if (generation != token) return@addOnSuccessListener
                     val current = rootInActiveWindow
                     if (current?.windowId != window || current.packageName?.toString() != selected ||
@@ -1354,11 +1359,25 @@ class WorkflowService : AccessibilityService() {
                     if (focused!=null) {
                         // OCR has to independently recognize the exact target INSIDE
                         // its own crop. No text from surrounding controls is interpreted.
-                        val hit=resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }
-                            .filter { WorkflowNavigation.isTab(it.text) }.singleOrNull()?.boundingBox
-                        if (hit!=null && hit.left>=0 && hit.top>=0 && hit.right<=crop.width &&
-                            hit.bottom<=crop.height && hit.width()>0 && hit.height()>0 &&
-                            visualCaptureStillSafe(expected,bounds,focused)) {
+                        val lines = resultText.textBlocks.flatMap { it.lines }
+                        val hits = lines.flatMap { line ->
+                            val exact = line.elements.filter { WorkflowNavigation.isTab(it.text) }
+                            when {
+                                exact.isNotEmpty() -> exact.map { it.boundingBox }
+                                WorkflowNavigation.ocrTabFragmentCount(line.elements.map { it.text }) == 1 ->
+                                    listOf(line.boundingBox)
+                                else -> emptyList()
+                            }
+                        }
+                        val box = hits.singleOrNull()
+                        val hit = box?.takeIf { it.left >= 0 && it.top >= 0 && it.right <= input.width &&
+                            it.bottom <= input.height && it.width() > 0 && it.height() > 0 }?.let {
+                            android.graphics.Rect(it.left / scale, it.top / scale,
+                                (it.right + scale - 1) / scale, (it.bottom + scale - 1) / scale)
+                        }
+                        if (!visualCaptureStillSafe(expected,bounds,focused)) {
+                            noteFavorites("VISUAL_FRAME_CHANGED")
+                        } else if (hit != null) {
                             val word=WorkflowNavigation.NavigationBox(focused.target.left+hit.left,
                                 focused.target.top+hit.top,focused.target.left+hit.right,focused.target.top+hit.bottom)
                             val point=WorkflowNavigation.focusedTapPoints(focused,word)
@@ -1374,7 +1393,15 @@ class WorkflowService : AccessibilityService() {
                                 visualTab=VisualTab(token,window,bounds,point.x,point.y,capturedAt,focused,point.method)
                                 noteFavorites("FOCUSED_METHOD_READY")
                             }
-                        } else noteFavorites("OCR_TAB_MISSING")
+                        } else {
+                            noteFavorites(when {
+                                lines.isEmpty() -> "OCR_CROP_EMPTY"
+                                hits.isEmpty() -> "OCR_CROP_NO_TAB"
+                                hits.size > 1 -> "OCR_CROP_AMBIGUOUS"
+                                else -> "OCR_CROP_INVALID_BOX"
+                            })
+                            noteFavorites("OCR_TAB_MISSING")
+                        }
                     } else {
                         val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
                             word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
@@ -1386,7 +1413,8 @@ class WorkflowService : AccessibilityService() {
                         } else noteFavorites("OCR_TAB_MISSING")
                     }
                 }.addOnFailureListener { if (generation == token) noteFavorites("OCR_UNAVAILABLE") }
-                    .addOnCompleteListener { reader.close(); crop.recycle(); if (generation == token) visualPending = false }
+                    .addOnCompleteListener { reader.close(); if (input !== crop) input.recycle(); crop.recycle()
+                        if (generation == token) visualPending = false }
             }
         })
     }

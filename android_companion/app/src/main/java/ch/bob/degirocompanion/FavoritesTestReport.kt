@@ -155,6 +155,25 @@ internal class FavoritesTestReport private constructor(private val file: File) {
                 old.optJSONObject("favoritesObservations")?.let { counts -> counts.keys().asSequence().joinToString("\n") { key -> "${label(key)} · ${counts.optInt(key)}" } }.orEmpty() +
                 "\nDiese App-Version hat keinen zeitlichen Einzelverlauf gespeichert.")
         }
+        // Older receipts kept these two booleans only in the private chronological log.
+        // Enrich only the matching finished event, never a later test or a recovered summary.
+        fun selectionEvidence(c: Context, event: org.json.JSONObject) {
+            val counts = event.optJSONObject("favoritesObservations") ?: return
+            if (event.optInt("favoritesClickAttempts") != 1 || counts.optInt("FAVORITES_TAP_SEMANTIC") != 1 ||
+                counts.has("FIRST_SELECT_OFFERED") || counts.has("FIRST_SELECT_ABSENT")) return
+            val end = runCatching { Instant.parse(event.getString("at")).toEpochMilli() }.getOrNull() ?: return
+            val log = files(c).singleOrNull { file ->
+                val start = file.nameWithoutExtension.toLongOrNull()
+                start != null && start <= end && kotlin.math.abs(file.lastModified() - end) < 1000
+            } ?: return
+            val pattern = Regex("""^\d{2}:\d{2}:\d{2}\.\d{3}  Erste Reiteraktion · Auswahl angeboten: (true|false) · geprüfter Marktkontext: (true|false)$""")
+            val result = runCatching { log.useLines { lines ->
+                lines.take(2048).mapNotNull(pattern::matchEntire).take(2).toList().singleOrNull()
+            } }.getOrNull() ?: return
+            counts.put(if (result.groupValues[1] == "true") "FIRST_SELECT_OFFERED" else "FIRST_SELECT_ABSENT", 1)
+            counts.put(if (result.groupValues[2] == "true") "FIRST_SELECT_CONTEXT_READY" else "FIRST_SELECT_CONTEXT_MISSING", 1)
+        }
+
         fun start(c: Context): FavoritesTestReport {
             recover(c)
             files(c).drop(19).forEach { it.delete() }

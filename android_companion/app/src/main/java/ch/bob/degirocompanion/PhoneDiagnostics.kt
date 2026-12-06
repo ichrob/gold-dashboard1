@@ -327,7 +327,10 @@ internal object PhoneDiagnostics {
                         if (item.has(key)) summary.put(key, item.get(key))
                     report.put("workflowRepair", summary)
                 }
-                WorkflowHealth.diagnostic(c)?.let { report.put("workflow", it) }
+                WorkflowHealth.diagnostic(c)?.let { event ->
+                    FavoritesTestReport.selectionEvidence(c, event)
+                    report.put("workflow", event)
+                }
                 ProductDetailDelivery.diagnostic(c)?.let { report.put("detailTransfer",it) }
                 DegiroRamTelemetry.forDiagnostics(c)?.let { report.put("degiroRam", it) }
                 p.getString("pinProbe", null)?.let { raw ->
