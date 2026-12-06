@@ -215,3 +215,122 @@ class ExternalHandoffTests(ExternalArchiveAssemblyTests):
             parts.part(0, 0, handoff.BLOCK + 1)
         with self.assertRaises(ValueError):
             parts.part(-1, 0, 1)
+
+
+class FullArchiveDeltaTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.old = self.root / 'old'
+        self.delta = self.root / 'delta'
+        self.old.mkdir()
+        self.delta.mkdir()
+        self.base = self.root / 'base.zip'
+        self.dest = self.root / 'next.zip'
+        self.unchanged = b'id1\\told\\n'.replace(b'\\t', b'\t').replace(b'\\n', b'\n')
+        self.changed = b'id2\tcorrected\n'
+        self.deleted = b'id3\tdeleted\n'
+        self.previous_manifest = self.manifest('2026-12-05T00:00:00+00:00', [
+            self.segment('a', 0, 0, self.unchanged),
+            self.segment('b', 0, 1, b'id2\toriginal\n'),
+            self.segment('c', 0, 2, self.deleted)])
+        for i, content in enumerate((self.unchanged, b'id2\toriginal\n', self.deleted)):
+            (self.old / f'{i}.copy').write_bytes(content)
+        digest = self.write_manifest(self.old, self.previous_manifest)
+        self.base_hash = assembly.assemble(self.old, self.base, digest)['sha256']
+        # New authoritative snapshot: correction, unchanged segment moved to
+        # another member number, removed table. No assumption about timestamps.
+        self.current = self.manifest('2026-12-06T00:00:00+00:00', [
+            self.segment('b', 0, 0, self.changed),
+            self.segment('a', 0, 1, self.unchanged)])
+        (self.delta / '0.copy').write_bytes(self.changed)
+
+    @staticmethod
+    def segment(name, segment, i, data, columns=None):
+        return dict(name=name, segment=segment, file=f'{i}.copy',
+                    columns=columns or [['id', 'text'], ['payload', 'text']],
+                    bytes=len(data), rows=data.count(b'\n'),
+                    sha256=hashlib.sha256(data).hexdigest())
+
+    @staticmethod
+    def manifest(stamp, tables):
+        return dict(version=assembly.VERSION, scope=assembly.SCOPE,
+                    evidenceDeleted=False, deletionPermitted=False,
+                    restoreVerified=False, sourceDatabase='db',
+                    sourceSchema='public', postgresVersion=180001,
+                    createdAt=stamp, tables=tables)
+
+    @staticmethod
+    def write_manifest(path, manifest):
+        raw = json.dumps(manifest).encode()
+        (path / 'manifest.json').write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    def build(self, **kw):
+        return assembly.assemble_delta(
+            self.delta, self.dest, self.write_manifest(self.delta, self.current),
+            previous_archive=self.base,
+            expected_previous_sha256=kw.get('base_hash', self.base_hash))
+
+    def test_corrected_removed_and_reordered_segments(self):
+        result = self.build()
+        self.assertEqual(result['reusedSegments'], 1)
+        self.assertEqual(result['deltaSegmentBytes'], len(self.changed))
+        self.assertIsNone(result['sourceCopyAvoidedBytes'])
+        self.assertFalse(result['completeSourceProof'])
+        self.assertFalse(result['restoreVerified'])
+        self.assertFalse(result['deletionPermitted'])
+        with zipfile.ZipFile(self.dest) as z:
+            self.assertEqual(z.namelist(), ['0.copy', '1.copy', 'manifest.json'])
+            self.assertEqual(z.read('0.copy'), self.changed)
+            self.assertEqual(z.read('1.copy'), self.unchanged)
+        self.assertEqual(hashlib.sha256(self.base.read_bytes()).hexdigest(), self.base_hash)
+        with self.assertRaises(FileExistsError):
+            self.build()
+
+    def test_missing_changed_segment_fails_closed(self):
+        (self.delta / '0.copy').unlink()
+        with self.assertRaises(ValueError):
+            self.build()
+        self.assertFalse(self.dest.exists())
+
+    def test_same_bytes_different_table_or_schema_cannot_reuse(self):
+        item = self.current['tables'][1]
+        for change in ({'name': 'other'}, {'columns': [['id', 'text'], ['payload', 'jsonb']]}):
+            old = dict(item)
+            item.update(change)
+            with self.assertRaises(ValueError):
+                self.build()
+            self.assertFalse(self.dest.exists())
+            item.clear()
+            item.update(old)
+
+    def test_incompatible_source_or_time_and_wrong_base_hash(self):
+        for key, value in (('sourceDatabase', 'different'), ('postgresVersion', 170000),
+                           ('createdAt', '2026-12-04T00:00:00+00:00'),
+                           ('createdAt', '2026-12-06T00:00:00')):
+            old = self.current[key]
+            self.current[key] = value
+            with self.assertRaises(ValueError):
+                self.build()
+            self.current[key] = old
+        with self.assertRaises(ValueError):
+            self.build(base_hash='0'*64)
+        self.assertFalse(self.dest.exists())
+
+    def test_corrupt_delta_and_unexpected_member(self):
+        (self.delta / '0.copy').write_bytes(b'x' + self.changed[1:])
+        with self.assertRaises(ValueError):
+            self.build()
+        (self.delta / '0.copy').write_bytes(self.changed)
+        (self.delta / '2.copy').write_bytes(self.deleted)
+        with self.assertRaises(ValueError):
+            self.build()
+        self.assertFalse(self.dest.exists())
+
+    def test_bad_segment_inventory(self):
+        self.current['tables'][1]['segment'] = 7
+        with self.assertRaises(ValueError):
+            self.build()
+        self.assertFalse(self.dest.exists())
