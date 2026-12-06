@@ -24,6 +24,24 @@ class WorkflowNavigationTest {
         assertEquals(setOf("POST_CLICK_APP_CHANGED","POST_CLICK_WINDOW_CHANGED"),
             WorkflowNavigation.postClickEvidence(step,baseline,WorkflowFrame("org.other",2,emptyList())))
     }
+    @Test fun developerTestRequiresSelectedTabAndDestinationTogetherAfterClick() {
+        val baseline = frame.copy(app = WorkflowAppRoute.DEGIRO)
+        val selected = baseline.nodes.single().copy(selected = true)
+        val body = listOf("Favoriten", "Märkte", "Portfolio", "Produkt suchen").map {
+            WorkflowNode(it, "", false, false)
+        }
+        val run = WorkflowRun(baseline.app, listOf(step), 0, requireTabClick = true, verifyFavoritesView = true)
+        var taps = 0
+        run.tick(baseline, 1, true) { _, _ -> taps++; true }
+        run.tick(baseline.copy(nodes = listOf(selected)), 2, true) { _, _ -> error("Unexpected retry") }
+        assertFalse(run.confirmedTabClick)
+        run.tick(baseline.copy(nodes = baseline.nodes + body), 3, true) { _, _ -> error("Unexpected retry") }
+        assertFalse(run.confirmedTabClick)
+        run.tick(baseline.copy(nodes = listOf(selected) + body), 4, true) { _, _ -> error("Unexpected retry") }
+        assertTrue(run.confirmedTabClick)
+        assertEquals(1, taps)
+    }
+
     @Test fun actionContextEvidenceSeparatesMissingRootTargetAndChangedContext() {
         val app=WorkflowAppRoute.DEGIRO
         assertEquals(emptySet<String>(),WorkflowNavigation.actionContextEvidence(true,true,app,1,app,1))

@@ -45,7 +45,7 @@ class WorkflowService : AccessibilityService() {
     private var suppressProgress = false
     private var progressView: android.widget.TextView? = null
     private fun showProgress(text: String) {
-        if (suppressProgress) return
+        if (suppressProgress || resolveFavoritesTab) return
         progressView?.let { if (it.text != text) it.text = text; return }
         val view = android.widget.TextView(this).apply {
             setTextColor(android.graphics.Color.WHITE)
@@ -137,6 +137,8 @@ class WorkflowService : AccessibilityService() {
     private var visualPending = false
     private var visualRetryAttempts = 0
     private val focusedMethodsTried=mutableSetOf<WorkflowNavigation.TapMethod>()
+    private var firstTapWindowObserved = false
+    private var firstForeignWindow: String? = null
     private var lastFavoritesMethod:String?=null
     private fun beginFavoritesMethod(method:String) {
         if (lastFavoritesMethod!=null) noteFavorites("FAVORITES_PREVIOUS_UNCONFIRMED")
@@ -174,6 +176,13 @@ class WorkflowService : AccessibilityService() {
             val unlocked = !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
+            if (resolveFavoritesTab && !firstTapWindowObserved && run?.favoritesClickAttempts == 1) {
+                val observed = root?.packageName?.toString().orEmpty()
+                val window = if (observed == selected) "DEGIRO"
+                    else foregroundWait.favoritesWindow(observed, packageName).removePrefix("FAVORITES_WINDOW_")
+                noteFavorites("FIRST_TAP_WINDOW_" + window)
+                firstTapWindowObserved = true
+            }
             if (root == null) {
                 run?.observePostClick(null)?.forEach(::noteFavorites)
                 stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "NO_WINDOW"; saveStopLossProgress(it) } }
@@ -201,6 +210,10 @@ class WorkflowService : AccessibilityService() {
                     val postTap = resolveFavoritesTab && (run?.favoritesClickAttempts ?: 0) > 0
                     val kind = foregroundWait.favoritesWindow(observed, packageName)
                     if (postTap) {
+                        if (firstForeignWindow == null && run?.favoritesClickAttempts == 1) {
+                            firstForeignWindow = kind
+                            testReport?.event("Erste Fensterabweichung nach Tipp · ${FavoritesTestReport.label(kind)}")
+                        }
                         noteFavorites(kind)
                         visualTab = null
                     }
@@ -874,7 +887,7 @@ class WorkflowService : AccessibilityService() {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = mustPressTab || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = mustPressTab || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }, verifyFavoritesView = resolveFavoritesTab); healthSource = "LOCAL"
             message = if (approached.size > steps.size) "Bob prüft den Navigationsweg und anschließend die Zielansicht" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
@@ -980,9 +993,9 @@ class WorkflowService : AccessibilityService() {
         if (WorkflowRepair.applies(selected, replaySteps)) {
             val completed = run
             if (completed != null && WorkflowAiPolicy.verified(completed)) {
-                WorkflowRepair.confirmed(this, repairId, completed.confirmedTabClick)
+                WorkflowRepair.confirmed(this, repairId, completed.confirmedTabClick, lastFavoritesMethod)
             } else if (reason != "Ziel bereits erreicht · keine weitere Aktion nötig") {
-                WorkflowRepair.failed(this, reason)
+                WorkflowRepair.failed(this, reason, firstWindow = firstForeignWindow)
                 if (completed == null) {
                     val stopped = WorkflowRun(selected, replaySteps!!, SystemClock.elapsedRealtime(), ownerLimits)
                     stopped.stop(reason)
@@ -992,6 +1005,8 @@ class WorkflowService : AccessibilityService() {
                 }
             }
         }
+        firstForeignWindow = null
+        firstTapWindowObserved = false
         favoritesObservations.clear()
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
         val explicitReplay = replaySteps
