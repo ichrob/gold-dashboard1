@@ -7,16 +7,28 @@ class WorkflowNavigationTest {
     @Test fun emptyLargestCropCanBeFollowedByASecondSafeViewOfTheSameTab() {
         val tab = WorkflowNavigation.NavigationBox(0, 0, 160, 120)
         val excluded = WorkflowNavigation.NavigationBox(0, 0, 100, 46)
-        val a = WorkflowNavigation.clearFavoritesCrop(tab, excluded, 0)!!
-        val b = WorkflowNavigation.clearFavoritesCrop(tab, excluded, 1)!!
+        val crops = WorkflowNavigation.clearFavoritesCrops(listOf(tab), excluded)
+        val a = crops[0]
+        val b = crops[1]
         assertFalse(a == b)
         assertTrue(tab.contains(a) && tab.contains(b))
         assertFalse(a.intersects(excluded) || b.intersects(excluded))
         val star = WorkflowNavigation.NavigationBox(114, 8, 146, 40)
         assertFalse(a.contains(star))
         assertTrue(b.contains(star))
-        assertEquals(a, WorkflowNavigation.clearFavoritesCrop(tab, excluded, 2))
-        assertNull(WorkflowNavigation.clearFavoritesCrop(tab, tab, 1))
+        assertEquals(2, crops.size)
+        assertTrue(WorkflowNavigation.clearFavoritesCrops(listOf(tab), tab).isEmpty())
+    }
+
+    @Test fun twoOverlapsPreserveAFreeStripAcrossBothCroppingDecisions() {
+        val tab = WorkflowNavigation.NavigationBox(0, 0, 142, 108)
+        val left = WorkflowNavigation.NavigationBox(0, 0, 35, 25)
+        val right = WorkflowNavigation.NavigationBox(92, 23, 142, 108)
+        val star = WorkflowNavigation.NavigationBox(55, 18, 88, 51)
+        val first = WorkflowNavigation.clearFavoritesCrops(listOf(tab), left)
+        val result = WorkflowNavigation.clearFavoritesCrops(first, right)
+        assertTrue(result.any { it.contains(star) })
+        assertTrue(result.all { tab.contains(it) && !it.intersects(left) && !it.intersects(right) })
     }
 
     @Test fun outlinedStarRequiresExactlyOneCompleteSymbol() {
@@ -28,11 +40,11 @@ class WorkflowNavigationTest {
                 if ((rows[y / 2] and (0x8000 ushr (x / 2))) != 0)
                     pixels[(8 + y) * 96 + offset + x] = 0xffdddddd.toInt()
         }
-        assertEquals(-1, FavoritesStar.locate(pixels, 96, 48))
+        assertEquals(FavoritesStar.NO_LIGHT_PIXELS, FavoritesStar.locate(pixels, 96, 48))
         draw(8)
         assertTrue(FavoritesStar.locate(pixels, 96, 48) >= 0)
         draw(56)
-        assertEquals(-1, FavoritesStar.locate(pixels, 96, 48))
+        assertEquals(FavoritesStar.MULTIPLE_MATCHES, FavoritesStar.locate(pixels, 96, 48))
     }
 
     @Test fun ocrFragmentsMustSpellOneExactTabWithinOneLine() {
