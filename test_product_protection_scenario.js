@@ -45,3 +45,41 @@ assert.equal(advance(null,{...t,source:'model'}),null);
 assert.equal(advance(null,{...t,sourceId:null}),null);
 assert.equal(advance(s1,{...next(7),now:t.now+200000}).status,'inconclusive');
 console.log('Virtual protection: monotonic levels, real observation timestamps, no automatic reset after hit');
+
+const guideSource=html.match(/  function updateTradeGuide\(\)\{[\s\S]*?\n  \}/);
+assert.ok(guideSource);
+const controls=new Map();
+const panel={querySelector(selector){
+ if(!controls.has(selector))controls.set(selector,{value:'',textContent:''});
+ return controls.get(selector);
+}};
+const position={active:true,tradeId:'fixture',product:{isin:'test',entry:5,quantity:1,currency:'EUR'}};
+let currentPosition=position, overview={protectionInputs:t};
+const guide={...sandbox,byId:()=>null,tradeProgress:panel,tradeSummary:panel,curveRoot:{},
+ protectionScenario:panel,steps:{children:Array.from({length:3},()=>({classList:{toggle(){}}}))},
+ window:{BobTradeSync:{current:()=>currentPosition,overview:()=>overview}}};
+vm.runInNewContext('let protectionTradeKey=null, protectionTracking=null, protectionTrackingEnabled=false;\n'+guideSource[0],guide);
+const costField=panel.querySelector('[data-protect-cost]'), retainField=panel.querySelector('[data-protect-retain]');
+guide.updateTradeGuide();
+costField.value='0.2';retainField.value='50';
+guide.updateTradeGuide();
+assert.match(panel.querySelector('[data-protect-result]').textContent,/Rechenmarke/);
+vm.runInNewContext('protectionTrackingEnabled=true',guide);
+guide.updateTradeGuide();
+assert.match(panel.querySelector('[data-protect-track]').textContent,/Virtueller Trailing-Wert/);
+overview=null;
+guide.updateTradeGuide();
+assert.equal(guide.tradeSummary.hidden,true,'Previous position figures must disappear without a current overview');
+overview={protectionInputs:t};
+guide.updateTradeGuide();
+assert.equal(guide.tradeSummary.hidden,false);
+assert.equal(costField.value,'0.2','Same open position keeps its explicit costs');
+assert.match(panel.querySelector('[data-protect-track]').textContent,/beendet/);
+currentPosition={active:false};
+guide.updateTradeGuide();
+currentPosition=position;
+guide.updateTradeGuide();
+assert.equal(costField.value,'','A closed observation cannot carry costs into a reopened position');
+assert.equal(retainField.value,'');
+assert.equal(panel.querySelector('[data-protect-track]').textContent,'Virtueller Verlauf aus.');
+console.log('Position transitions: hidden stale summary, terminated observation gap, cleared fields after closure');
