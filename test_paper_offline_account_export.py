@@ -1,16 +1,34 @@
 import hashlib
 import json
+import ctypes
+import os
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from paper_offline_account_export import export
+from paper_offline_account_export import export, publish_export
 from paper_portfolios import names
 
 
 class HandoffTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(ctypes.CDLL(None), "renameat2"), "requires renameat2")
+    def test_without_hardlinks_publishes_once_and_preserves_existing_files(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(os, "link", None, create=True):
+            staged = Path(folder) / "staged.zip"
+            destination = Path(folder) / "export.zip"
+            staged.write_bytes(b"first")
+            staged.chmod(0o600)
+            publish_export(staged, destination)
+            self.assertFalse(staged.exists())
+            self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+            staged.write_bytes(b"second")
+            with self.assertRaises(FileExistsError):
+                publish_export(staged, destination)
+            self.assertEqual(destination.read_bytes(), b"first")
+            self.assertEqual(staged.read_bytes(), b"second")
+
     def test_exact_private_subset_and_no_partial_publish(self):
         with tempfile.TemporaryDirectory() as fd:
             root = Path(fd)
