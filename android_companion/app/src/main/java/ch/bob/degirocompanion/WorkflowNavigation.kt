@@ -376,7 +376,16 @@ internal object WorkflowNavigation {
             return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
         }
         if (hasClippedOverlap) evidence.add("FOCUSED_CLEAR_CROP")
-        val crop = crops[cropAttempt.coerceAtLeast(0) % crops.size]
+        // The user-visible icon is above the passive label. Prioritize safe crops
+        // that can contain it. The gesture still needs an actual unique outline.
+        val label = captions.filter { it != i && !raw.nodes[it].clickable }
+            .map { boxes[it] }.distinct().singleOrNull()
+        val ranked = if (label == null) crops else crops.sortedByDescending { area ->
+            val overlap = (minOf(area.right, label.right) - maxOf(area.left, label.left)).coerceAtLeast(0)
+            val above = (minOf(area.bottom, label.top) - area.top).coerceAtLeast(0)
+            overlap.toLong() * above
+        }
+        val crop = ranked[cropAttempt.coerceAtLeast(0) % ranked.size]
         return FocusedCheck(FocusedPlan(raw.window,i,crop,launcher,markets,portfolio,layoutProof),
             "FOCUSED_VISUAL_READY",evidence.toSet())
     }
