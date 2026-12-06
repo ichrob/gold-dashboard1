@@ -27,6 +27,11 @@ const selector = require('../../paper_selection.js');
       now-market.analysisBarAt>1200000 || market.analysisBarAt>now) throw Error('unverified market');
   const selection = selector.evaluate({market,bundle:input.bundle,products:input.products,quotes:input.quotes},now);
   const monitoring = {};
-  for (const [profile, trade] of Object.entries(input.trades)) monitoring[profile] = evaluate({...config,trade});
+  const byTrade = new Map();
+  for (const [profile,trade] of Object.entries(input.trades)) {
+    const key = JSON.stringify(trade);
+    if (!byTrade.has(key)) byTrade.set(key,evaluate({...config,trade}));
+    monitoring[profile] = byTrade.get(key);
+  }
   process.stdout.write(JSON.stringify({market,selection,monitoring,learningPolicy}));
 })().catch(e => {console.error(e.message);process.exitCode=1;});
