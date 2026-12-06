@@ -597,6 +597,8 @@ class WorkflowService : AccessibilityService() {
                 val retryMethod = when {
                     !needsCycle -> favoritesRetryCycle.firstMethod(safeSemantic, supportsSelect,
                         active?.favoritesClickAttempts == 0)
+                    safeSemantic && missedClicks > 0 && "FAVORITES_TAP_SELECT" in favoritesObservations &&
+                        "FAVORITES_TAP_SEMANTIC" !in favoritesObservations -> FavoritesRetryCycle.Method.CLICK
                     safeSemantic && missedClicks > 0 && supportsSelect &&
                         "FAVORITES_TAP_SELECT" !in favoritesObservations -> FavoritesRetryCycle.Method.SELECT
                     else -> FavoritesRetryCycle.Method.OBSERVE
@@ -727,7 +729,8 @@ class WorkflowService : AccessibilityService() {
                             active.requireTabDestination = true
                             n.performAction(AccessibilityNodeInfo.ACTION_SELECT)
                         } else {
-                            if (needsCycle && step.selectsTab) return@dispatchClick false
+                            if (needsCycle && step.selectsTab && (retryMethod != FavoritesRetryCycle.Method.CLICK || n != tabNode))
+                                return@dispatchClick false
                             if (step.selectsTab) {
                                 if (active.favoritesClickAttempts == 1) testReport?.event(
                                     "Erste Reiteraktion · Auswahl angeboten: $supportsSelect · geprüfter Marktkontext: $safeSemantic")
