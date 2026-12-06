@@ -44,9 +44,14 @@ internal class FavoritesCropPreview(
     companion object {
         fun path(log: File) = File(log.parentFile, log.nameWithoutExtension + ".crop")
 
-        fun show(activity: Activity, log: File) {
-            val dialog = AlertDialog.Builder(activity).setTitle("Erste Bildprüfung")
+        fun show(activity: Activity, log: File?, showTrace: () -> Unit) {
+            val dialog = AlertDialog.Builder(activity).setTitle("Diagnosebild · Erste Bildprüfung")
+                .setNeutralButton("Testverlauf") { _, _ -> showTrace() }
                 .setPositiveButton("Schließen", null)
+            if (log == null || !path(log).isFile) {
+                dialog.setMessage("Zu diesem Bericht ist kein lokales Diagnosebild verfügbar. Die Einzelheiten stehen im Testverlauf.").show()
+                return
+            }
             val view = runCatching {
                 DataInputStream(AtomicFile(path(log)).openRead()).use { data ->
                     val star = data.readInt()
@@ -90,7 +95,7 @@ internal class FavoritesCropPreview(
                 }
             }.getOrNull()
             if (view == null) dialog.setMessage("Das Diagnosebild konnte nicht gelesen werden.")
-            else dialog.setView(view)
+            else dialog.setView(android.widget.ScrollView(activity).apply { addView(view) })
             dialog.show()
         }
     }

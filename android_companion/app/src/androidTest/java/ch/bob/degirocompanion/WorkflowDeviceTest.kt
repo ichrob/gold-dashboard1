@@ -84,6 +84,34 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun selectingStoredReportOpensItsPictureBeforeTheTrace() {
+        val report = FavoritesTestReport.start(context)
+        report.rememberCrop(IntArray(24 * 24) { android.graphics.Color.WHITE }, 24, 24, -1, false)
+        report.close("Abschluss")
+        val log = java.io.File(context.noBackupFilesDir, "favorites-tests").listFiles()!!
+            .filter { it.extension == "log" }.maxBy { it.name }
+        try {
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { FavoritesTestReport.show(it) }
+                val title = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss")
+                    .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(log.nameWithoutExtension.toLong()))
+                await("Report list did not show the saved run") {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)?.firstOrNull()?.let { row ->
+                        var target: android.view.accessibility.AccessibilityNodeInfo? = row
+                        while (target != null && !target.isClickable) target = target.parent
+                        target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+                    } == true
+                }
+                await("Picture did not open directly") {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Diagnosebild · Erste Bildprüfung")?.isNotEmpty() == true
+                }
+            }
+        } finally {
+            FavoritesCropPreview.path(log).delete()
+            log.delete()
+        }
+    }
+
     private fun launch(mode: String) {
         shell("am force-stop " + app)
         main { assertTrue(WorkflowService.instance!!.beginAutomatic(app,goal,false)) }
