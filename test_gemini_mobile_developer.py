@@ -97,6 +97,18 @@ class GeminiMobileDeveloperTests(unittest.TestCase):
         self.assertIn("NUR", prompt)
         self.assertIn("keine Einleitung", prompt)
 
+    def test_final_blank_context_survives_from_model_to_draft(self):
+        from gemini_independent_draft import strict_patch
+        diff = "--- a/GEMINI.md\n+++ b/GEMINI.md\n@@ -1,2 +1,2 @@\n-old\n+new\n \n"
+        for reply in (diff, "```diff\n" + diff + "```"):
+            with self.subTest(fenced=reply.startswith("```")):
+                response = {"candidates": [{"content": {"parts": [{"text": reply}]}}]}
+                fake = MagicMock()
+                fake.open.return_value.__enter__.return_value.read.return_value = json.dumps(response).encode()
+                with patch.object(g.urllib.request, "build_opener", return_value=fake):
+                    proposal = g.model_proposal("Public task", "GEMINI.md", "old\n\n", "a" * 40)
+                self.assertEqual(strict_patch(proposal, "GEMINI.md"), diff)
+
     def test_dedup_and_budget(self):
         marker = g.MARKER + "issue=1497;fingerprint=abc;day=2026-11-09 -->"
         comments = [{"user": {"login": "github-actions[bot]"}, "body": marker + "\nA"}]
