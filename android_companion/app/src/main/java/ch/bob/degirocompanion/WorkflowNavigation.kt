@@ -252,6 +252,8 @@ internal object WorkflowNavigation {
         }
         val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
+        var crop=target
+        var hasClippedOverlap=false
         var blocked=0
         fun recordBlock(index:Int) {
             blocked++
@@ -313,6 +315,30 @@ internal object WorkflowNavigation {
                 layoutProof.add(index to box)
                 continue
             }
+            // Keep a clear rectangle inside the verified tab. A named unrelated
+            // control may clip its edge, but neither OCR nor a gesture may use
+            // that control's pixels. The service recomputes this proof before tapping.
+            if (structure.size==raw.nodes.size && structure[index].clickAction==true &&
+                structure[index].parent!=WorkflowTree.UNKNOWN_PARENT && !ancestorOf(index,i,structure) &&
+                !ancestorOf(i,index,structure) && index !in focused && node.label.isNotBlank() &&
+                !node.editable && !node.password && !LocalWorkflow.privateCaptureLabel(node.label) &&
+                label !in setOf("märkte","markte","markets","portfolio") && !isTab(node.label) &&
+                !box.contains(target)) {
+                val excluded=NavigationBox(box.left-4,box.top-4,box.right+4,box.bottom+4)
+                if (crop.intersects(excluded)) {
+                    val clear=listOf(crop.copy(right=minOf(crop.right,excluded.left)),
+                        crop.copy(left=maxOf(crop.left,excluded.right)),
+                        crop.copy(bottom=minOf(crop.bottom,excluded.top)),
+                        crop.copy(top=maxOf(crop.top,excluded.bottom)))
+                        .filter { it.width>=16 && it.height>=16 }
+                        .maxByOrNull { it.width.toLong()*it.height }
+                    if (clear!=null) {
+                        crop=clear
+                        hasClippedOverlap=true
+                        continue
+                    }
+                } else continue
+            }
             if (!box.intersects(target)) evidence.add("FOCUSED_BLOCK_MARGIN")
             else evidence.add(when {
                 ancestorOf(index,i,structure) -> "FOCUSED_BLOCK_ANCESTOR"
@@ -327,7 +353,8 @@ internal object WorkflowNavigation {
             if(blocked>1) evidence.add("FOCUSED_MULTIPLE_BLOCKERS")
             return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
         }
-        return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio,layoutProof),
+        if (hasClippedOverlap) evidence.add("FOCUSED_CLEAR_CROP")
+        return FocusedCheck(FocusedPlan(raw.window,i,crop,launcher,markets,portfolio,layoutProof),
             "FOCUSED_VISUAL_READY",evidence.toSet())
     }
 
