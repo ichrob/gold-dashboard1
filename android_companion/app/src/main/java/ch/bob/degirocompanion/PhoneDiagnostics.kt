@@ -321,7 +321,12 @@ internal object PhoneDiagnostics {
                 runCatching { NativeResearchSchedule.diagnostic(c) }.getOrNull()?.let {
                     report.put("nativeResearch", it)
                 }
-                WorkflowRepair.report(c)?.let { report.put("workflowRepair", it) }
+                WorkflowRepair.report(c)?.let { item ->
+                    val summary = JSONObject()
+                    for (key in listOf("id", "state", "firstVersion", "firstReason", "lastVersion", "lastReason"))
+                        if (item.has(key)) summary.put(key, item.get(key))
+                    report.put("workflowRepair", summary)
+                }
                 WorkflowHealth.diagnostic(c)?.let { report.put("workflow", it) }
                 ProductDetailDelivery.diagnostic(c)?.let { report.put("detailTransfer",it) }
                 DegiroRamTelemetry.forDiagnostics(c)?.let { report.put("degiroRam", it) }
