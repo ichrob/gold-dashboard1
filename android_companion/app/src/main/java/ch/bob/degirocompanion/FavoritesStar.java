@@ -7,15 +7,21 @@ final class FavoritesStar {
         0x381c, 0x0c30, 0x0c30, 0x19b0, 0x1fd8, 0x1e78, 0x3c38, 0x1018
     };
 
-    // Returns the center pixel index or -1 for an absent or ambiguous symbol.
+    static final int NO_LIGHT_PIXELS = -2;
+    static final int MULTIPLE_MATCHES = -3;
+
+    // Returns the center pixel index, or a negative diagnostic outcome.
     static int locate(int[] pixels, int width, int height) {
         if (width < 12 || height < 12 || width > 512 || height > 320 || pixels.length != width * height) return -1;
         boolean[] light = new boolean[pixels.length];
+        boolean hasLight = false;
         for (int i = 0; i < pixels.length; i++) {
             int rgb = pixels[i], red = rgb >> 16 & 255, green = rgb >> 8 & 255, blue = rgb & 255;
             int low = Math.min(red, Math.min(green, blue));
             light[i] = low > 135 && Math.max(red, Math.max(green, blue)) - low < 70;
+            hasLight |= light[i];
         }
+        if (!hasLight) return NO_LIGHT_PIXELS;
         int[] queue = new int[pixels.length];
         int result = -1;
         for (int i = 0; i < light.length; i++) {
@@ -64,7 +70,7 @@ final class FavoritesStar {
                 if (actual || expected) union++;
             }
             if (intersection * 100 < union * 75) continue;
-            if (result >= 0) return -1;
+            if (result >= 0) return MULTIPLE_MATCHES;
             result = ((top + bottom) / 2) * width + (left + right) / 2;
         }
         return result;
