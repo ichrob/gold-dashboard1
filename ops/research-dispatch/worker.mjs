@@ -26,6 +26,18 @@ async function deviceAuthorized(request, env, native) {
 
 const pilotHash = /^[0-9a-f]{64}$/;
 const reportLimit = 65536;
+let cachedSeed;
+
+async function readPilotSeed(env, prefix) {
+  if (cachedSeed?.digest === env.PILOT_REFERENCE_SHA) return cachedSeed.value;
+  const ref = await env.PILOT_REPORTS.get(prefix + 'reference.json');
+  if (!ref || ref.size > reportLimit) return null;
+  const bytes = await ref.arrayBuffer();
+  if (await sha256(bytes) !== env.PILOT_REFERENCE_SHA) return null;
+  const value = JSON.parse(new TextDecoder().decode(bytes));
+  cachedSeed = {digest:env.PILOT_REFERENCE_SHA, value};
+  return value;
+}
 
 async function sha256(bytes) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -43,11 +55,8 @@ async function pilotRequest(request, env, path, now) {
   }
   if (!available) return new Response(null, {status:409});
   const prefix = 'research/samsung-pilot/' + day + '/';
-  const ref = await env.PILOT_REPORTS.get(prefix + 'reference.json');
-  if (!ref || ref.size > reportLimit) return new Response(null, {status:409});
-  const bytes = await ref.arrayBuffer();
-  if (await sha256(bytes) !== env.PILOT_REFERENCE_SHA) return new Response(null, {status:409});
-  const seed = JSON.parse(new TextDecoder().decode(bytes));
+  const seed = await readPilotSeed(env, prefix);
+  if (!seed) return new Response(null, {status:409});
   const manifest = env.NATIVE_ARCHIVE_MANIFEST;
   if (seed.day !== day || seed.manifest !== manifest || !Number.isSafeInteger(seed.cutoff) ||
       seed.cutoff <= 0 || seed.cutoff > now / 1000 || !Object.hasOwn(seed, 'previous') ||
@@ -57,6 +66,7 @@ async function pilotRequest(request, env, path, now) {
     return new Response(null, {status:409});
 
   if (path === '/pilot/claim') {
+    if (dueDay(now + 600000) !== day) return new Response(null, {status:204});
     const lease = crypto.randomUUID();
     // Even an interrupted or expired pilot must never start a second calculation.
     const row = await env.DB.prepare('UPDATE bob_intraday_dispatch_v1 SET lease=?, lease_until=? WHERE report_day=? AND completed=0 AND lease_until=0 RETURNING report_day')
@@ -81,7 +91,9 @@ async function pilotRequest(request, env, path, now) {
     return new Response(null, {status:400});
   const report = JSON.parse(new TextDecoder().decode(reportBytes));
   if (report.operatingSample?.executor !== 'samsung' || report.operatingSample?.runtime !== 'bob-handy' ||
-      Date.parse(report.archiveEvidence?.archiveAsOf) !== seed.cutoff * 1000 || report.automaticOrder !== false)
+      Date.parse(report.archiveEvidence?.archiveAsOf) !== seed.cutoff * 1000 || report.automaticOrder !== false ||
+      !pilotHash.test(report.evidence?.sha256 || '') || typeof report.version !== 'string' ||
+      !['descriptive_only','insufficient_data'].includes(report.status))
     return new Response(null, {status:400});
   const key = prefix + 'report.json.gz';
   const compressed = new Blob([reportBytes]).stream().pipeThrough(new CompressionStream('gzip'));

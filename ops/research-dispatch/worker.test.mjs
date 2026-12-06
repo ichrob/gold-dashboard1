@@ -132,7 +132,7 @@ test('paused single-day pilot uses the pinned cutoff, one device lease and one c
     return Response.json({});
   });
   assert.equal((await send('/native/pilot/page?before='+cutoff*1000,job.lease)).status,200);
-  const bytes=Buffer.from(JSON.stringify({automaticOrder:false,archiveEvidence:{archiveAsOf:new Date(cutoff*1000).toISOString()},
+  const bytes=Buffer.from(JSON.stringify({automaticOrder:false,version:'test',status:'descriptive_only',evidence:{sha256:'e'.repeat(64)},archiveEvidence:{archiveAsOf:new Date(cutoff*1000).toISOString()},
     operatingSample:{executor:'samsung',runtime:'bob-handy'}}));
   const path='/native/pilot/report?sha='+await digest(bytes);
   assert.equal((await send(path,job.lease,Buffer.from('{}'))).status,400);
