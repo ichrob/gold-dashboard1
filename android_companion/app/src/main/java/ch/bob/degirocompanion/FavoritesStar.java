@@ -7,6 +7,13 @@ final class FavoritesStar {
         0x381c, 0x0c30, 0x0c30, 0x19b0, 0x1fd8, 0x1e78, 0x3c38, 0x1018
     };
 
+    // Same measured icon with a thinner stroke; retain a separate strict match
+    // instead of lowering the overlap threshold for every possible shape.
+    private static final int[] THIN_OUTLINE = {
+        0x0180, 0x0180, 0x0180, 0x02c0, 0x0240, 0x0240, 0xfc3f, 0x4006,
+        0x3008, 0x0830, 0x0830, 0x1110, 0x13d0, 0x1e50, 0x1c38, 0x3018
+    };
+
     static final int NO_LIGHT_PIXELS = -2;
     static final int MULTIPLE_MATCHES = -3;
     static final int EDGE_COMPONENT = -4;
@@ -63,7 +70,7 @@ final class FavoritesStar {
                 int y = queue[k] / width - top;
                 component[y * w + x] = true;
             }
-            int intersection = 0, union = 0;
+            int intersection = 0, union = 0, thinIntersection = 0, thinUnion = 0;
             for (int k = 0; k < 256; k++) {
                 int samples = 0;
                 for (int dy = 0; dy < 4; dy++) {
@@ -77,8 +84,11 @@ final class FavoritesStar {
                 boolean expected = (OUTLINE[k / 16] & (0x8000 >>> (k % 16))) != 0;
                 if (actual && expected) intersection++;
                 if (actual || expected) union++;
+                boolean thin = (THIN_OUTLINE[k / 16] & (0x8000 >>> (k % 16))) != 0;
+                if (actual && thin) thinIntersection++;
+                if (actual || thin) thinUnion++;
             }
-            if (intersection * 100 < union * 75) continue;
+            if (intersection * 100 < union * 75 && thinIntersection * 100 < thinUnion * 83) continue;
             if (result >= 0) return MULTIPLE_MATCHES;
             result = center;
         }
