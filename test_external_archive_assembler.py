@@ -334,3 +334,84 @@ class FullArchiveDeltaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build()
         self.assertFalse(self.dest.exists())
+
+
+    def _large_pair(self):
+        stable = b''.join(str(i).encode() + b'\t' +
+                          hashlib.sha256(str(i).encode()).hexdigest().encode() + b'\n'
+                          for i in range(2000))
+        before = self.root / 'before'
+        after = self.root / 'after'
+        before.mkdir()
+        after.mkdir()
+        paths = []
+        for i, (directory, row) in enumerate(((before, b'x\told\n'), (after, b'x\tnew\n'))):
+            items = [self.segment('stable', 0, 0, stable), self.segment('mutable', 0, 1, row)]
+            for j, value in enumerate((stable, row)):
+                (directory / f'{j}.copy').write_bytes(value)
+            digest = self.write_manifest(directory, self.manifest(
+                f'2026-12-0{5+i}T00:00:00+00:00', items))
+            path = self.root / f'large-{i}.zip'
+            result = assembly.assemble(directory, path, digest)
+            paths.append((path, result['sha256']))
+        return paths
+
+    def test_delta_package_saves_bytes_and_reconstructs_exact_current_manifest(self):
+        (base, base_hash), (current, current_hash) = self._large_pair()
+        package = self.root / 'delta-package.zip'
+        result = assembly.prepare_delta_package(base, current, package,
+            expected_previous_sha256=base_hash, expected_current_sha256=current_hash)
+        self.assertTrue(result['candidatePublished'])
+        self.assertGreater(result['savedBytes'], 0)
+        self.assertEqual(result['changedSegments'], 1)
+        self.assertEqual(result['changedSegmentBytes'], len(b'x\tnew\n'))
+        self.assertFalse(result['restoreVerified'])
+        with zipfile.ZipFile(package) as z:
+            self.assertEqual(z.namelist(), ['1.copy', 'manifest.json', 'delta.json'])
+        restored = assembly.restore_delta_package(package, self.dest,
+            expected_package_sha256=result['sha256'],
+            expected_manifest_sha256=result['manifestSha256'],
+            previous_archive=base, expected_previous_sha256=base_hash)
+        with zipfile.ZipFile(current) as source, zipfile.ZipFile(self.dest) as rebuilt:
+            self.assertEqual(source.namelist(), rebuilt.namelist())
+            for name in source.namelist():
+                self.assertEqual(source.read(name), rebuilt.read(name))
+        self.assertFalse(restored['deletionPermitted'])
+        self.assertIsNone(restored['sourceCopyAvoidedBytes'])
+        self.assertEqual(hashlib.sha256(base.read_bytes()).hexdigest(), base_hash)
+        self.assertEqual(hashlib.sha256(current.read_bytes()).hexdigest(), current_hash)
+
+    def test_delta_package_requires_pinned_base_current_and_package(self):
+        (base, base_hash), (current, current_hash) = self._large_pair()
+        package = self.root / 'delta-package.zip'
+        for a, b in (('0'*64, current_hash), (base_hash, '0'*64)):
+            with self.assertRaises(ValueError):
+                assembly.prepare_delta_package(base, current, package,
+                    expected_previous_sha256=a, expected_current_sha256=b)
+            self.assertFalse(package.exists())
+        result = assembly.prepare_delta_package(base, current, package,
+            expected_previous_sha256=base_hash, expected_current_sha256=current_hash)
+        for a, b, c in (('0'*64, result['manifestSha256'], base_hash),
+                        (result['sha256'], '0'*64, base_hash),
+                        (result['sha256'], result['manifestSha256'], '0'*64)):
+            with self.assertRaises(ValueError):
+                assembly.restore_delta_package(package, self.dest,
+                    expected_package_sha256=a, expected_manifest_sha256=b,
+                    previous_archive=base, expected_previous_sha256=c)
+            self.assertFalse(self.dest.exists())
+
+    def test_delta_package_rejects_missing_correction_even_if_bundle_is_rehashed(self):
+        (base, base_hash), (current, current_hash) = self._large_pair()
+        package = self.root / 'delta-package.zip'
+        result = assembly.prepare_delta_package(base, current, package,
+            expected_previous_sha256=base_hash, expected_current_sha256=current_hash)
+        bad = self.root / 'bad-package.zip'
+        with zipfile.ZipFile(package) as src, zipfile.ZipFile(bad, 'w') as out:
+            for name in ('manifest.json', 'delta.json'):
+                out.writestr(name, src.read(name))
+        with self.assertRaises(ValueError):
+            assembly.restore_delta_package(bad, self.dest,
+                expected_package_sha256=hashlib.sha256(bad.read_bytes()).hexdigest(),
+                expected_manifest_sha256=result['manifestSha256'],
+                previous_archive=base, expected_previous_sha256=base_hash)
+        self.assertFalse(self.dest.exists())
