@@ -64,7 +64,7 @@ export async function paperInput(db, evaluate) {
     if (digest !== row.digest) throw Error('series-digest');
     const tail = raw.slice(-240);
     bars[frame] = tail.map(JSON.parse);
-    if (['1m','5m','15m'].includes(frame)) originals[frame] = tail;
+    originals[frame] = tail;
     revisions[frame] = {revision:row.revision,digest};
   }
   if (frames.some(frame=>!bars[frame]?.length)) throw Error('series-missing');
@@ -91,9 +91,11 @@ export async function paperInput(db, evaluate) {
       result.price !== spots.xaus || !['LONG','SHORT','NEUTRAL'].includes(result.direction) ||
       !Number.isSafeInteger(result.analysisBarAt) || result.analysisBarAt > now ||
       now-result.analysisBarAt > 20*60000) throw Error('signal-unavailable');
+  // Classic profiles need the evaluator's original plans, gates, trend and score.
+  // Keep the existing compact projection alongside the original evaluator result.
   const market = {ready:result.ready===true,priceFresh:true,direction:result.direction,
     price:result.price,dataAt:result.dataAt,analysisBarAt:result.analysisBarAt};
   // Raw JSON strings retain provider price precision for the Python models.
-  return {scope:'external-paper-comparison-v1',now,spots,market,revisions,
+  return {scope:'external-paper-comparison-v1',now,spots,market,classicMarket:result,revisions,
     source,barRows:originals};
 }
