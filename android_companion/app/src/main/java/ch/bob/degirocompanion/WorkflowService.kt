@@ -45,7 +45,7 @@ class WorkflowService : AccessibilityService() {
     private var suppressProgress = false
     private var progressView: android.widget.TextView? = null
     private fun showProgress(text: String) {
-        if (suppressProgress || resolveFavoritesTab) return
+        if (suppressProgress) return
         progressView?.let { if (it.text != text) it.text = text; return }
         val view = android.widget.TextView(this).apply {
             setTextColor(android.graphics.Color.WHITE)
@@ -182,6 +182,16 @@ class WorkflowService : AccessibilityService() {
                     else foregroundWait.favoritesWindow(observed, packageName).removePrefix("FAVORITES_WINDOW_")
                 noteFavorites("FIRST_TAP_WINDOW_" + window)
                 firstTapWindowObserved = true
+            }
+            if (resolveFavoritesTab && firstTapWindowObserved) {
+                if (root?.packageName?.toString() == selected) {
+                    val attempts = run?.favoritesClickAttempts ?: 0
+                    val accepted = favoritesObservations["CLICK_ACCEPTED"] ?: 0
+                    showProgress("Favoriten · Tippversuche: $attempts · angenommen: $accepted\nBob prüft, ob sich die Favoriten geöffnet haben.")
+                } else {
+                    if (root?.packageName?.toString() == packageName && progressView != null) suppressProgress = true
+                    clearProgress()
+                }
             }
             if (root == null) {
                 run?.observePostClick(null)?.forEach(::noteFavorites)
@@ -749,7 +759,7 @@ class WorkflowService : AccessibilityService() {
                     if (it.correction.isNotBlank()) {
                         message += " · " + it.correction
                     }
-                    if (frame.app == WorkflowAppRoute.DEGIRO) showProgress(message)
+                    if (frame.app == WorkflowAppRoute.DEGIRO && !resolveFavoritesTab) showProgress(message)
 
                 }
                 if (frame.app == selected && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Lesen und Bedienung gestoppt"); return }
