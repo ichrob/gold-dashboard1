@@ -31,6 +31,25 @@ class WorkflowNavigationTest {
         assertTrue(result.all { tab.contains(it) && !it.intersects(left) && !it.intersects(right) })
     }
 
+    @Test fun fullCaptionMustBeUniqueAndUnclipped() {
+        val rows = listOf(0xf80000020000L,0xf8000002c000L,0xc0000000c000L,0xc1ecde7af71fL,
+            0xc3ecde7af79fL,0xf82cb362ccd3L,0xf9ffb362cfd1L,0xc3f7b362cfd1L,
+            0xc337b362cc11L,0xc3371362cc91L,0xc3f31e627791L,0xc1f30c627311L)
+        val width = 128
+        val pixels = IntArray(width * 80) { 0xff202e35.toInt() }
+        fun draw(top: Int) {
+            // Stretch to the measured word aspect ratio from the normalized mask.
+            for (y in 0 until 12) for (x in 0 until 72) {
+                if ((rows[y] and (1L shl (47 - x * 48 / 72))) != 0L)
+                    pixels[(top + y) * width + 20 + x] = 0xffdddddd.toInt()
+            }
+        }
+        draw(10)
+        assertTrue(FavoritesCaption.locate(pixels, width, 80) >= 0)
+        draw(50)
+        assertEquals(-1, FavoritesCaption.locate(pixels, width, 80))
+    }
+
     @Test fun footerCaptionRejectsBlankAndAndroidNavigationRing() {
         val width = 128
         val pixels = IntArray(width * 64) { 0xff202e35.toInt() }
