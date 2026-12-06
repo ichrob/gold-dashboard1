@@ -64,3 +64,51 @@ test('one CPU proof per family, with exact bytes, separate from account checkpoi
   assert.equal(calls,1);
   assert.equal(JSON.parse([...stored.values()][1]).status,'matched');
 });
+
+test('a dated troy-ounce quote stays bound to its price and original clock',()=>{
+  const stamp='2026-12-02T07:45:15Z', now=Date.parse(stamp)+21973;
+  const raw={xau:{price:4000,currency:'USD',unit:'troy_oz'},spot_usd_oz:4000,
+    data_state:{status:'fresh',source:'upstream',as_of:stamp},price_as_of:stamp,updated_at:stamp};
+  assert.equal(parsePaperSpot(raw,now).spot_price_as_of,stamp);
+  for(const changed of [{stale:true},{price_as_of:'2026-12-02T07:43:14Z'},
+    {xau:{...raw.xau,unit:'gram'}},{data_state:{...raw.data_state,source:'cache'}}])
+    assert.throws(()=>parsePaperSpot({...raw,...changed},now));
+  assert.throws(()=>parsePaperSpot(raw,Date.parse(stamp)+60001));
+});
+
+test('expired primary snapshot uses one direct fallback, re-evaluates price, and rejects stale or wrong assets',async t=>{
+  const base=Date.parse('2026-12-02T07:45:36Z');
+  let clock=base;
+  t.mock.method(Date,'now',()=>clock);
+  const iso=v=>new Date(v).toISOString();
+  const primary={xau:{price:4000,currency:'USD',unit:'troy_oz'},spot_usd_oz:4000,
+    data_state:{status:'fresh',source:'upstream',as_of:iso(base-59999)},updated_at:iso(base)};
+  const backup={symbol:'XAU',name:'Gold',currency:'USD',price:4001,updatedAt:iso(base-21000)};
+  let reply=backup, reads=0, urls=[];
+  t.mock.method(globalThis,'fetch',async url=>{
+    urls.push(new URL(url).hostname);
+    return Response.json(urls.at(-1)==='xaus.com'?primary:reply);
+  });
+  const raw='{"close":4000}',digest=createHash('sha256').update('['+raw+']').digest('hex');
+  const results=['1m','5m','15m','30m','1h','4h'].map(tf=>({revision:1,
+    source_key:'biquote/'+tf,digest,payload:JSON.stringify([raw])}));
+  const db={prepare:()=>({all:()=>{reads++;return {results};}})};
+  const seen=[];
+  const evaluate=({bundle:{spots}})=>{
+    seen.push(spots.xaus);clock+=5;
+    return {ready:true,direction:'NEUTRAL',priceFresh:true,price:spots.xaus,
+      dataAt:Date.parse(spots.spot_price_as_of),analysisBarAt:base-900000};
+  };
+  const sample=await paperInput(db,evaluate);
+  assert.deepEqual(seen,[4000,4001]); assert.equal(sample.market.price,4001);
+  assert.equal(sample.source,'https://api.gold-api.com/price/XAU');
+  assert.equal(sample.market.dataAt,Date.parse(backup.updatedAt));
+  assert.deepEqual(urls,['xaus.com','api.gold-api.com']);assert.equal(reads,1);
+  primary.data_state.as_of='2026-12-02T07:43:14Z';
+  for(const changed of [{updatedAt:iso(base-100000)},{updatedAt:iso(base+100000)},
+    {symbol:'XAG'},{currency:'CHF'},{updatedAt:undefined}]){
+    reply={...backup,...changed};
+    await assert.rejects(paperInput(db,evaluate),/backup-spot-unavailable/);
+  }
+  assert.deepEqual(seen,[4000,4001]);
+});
