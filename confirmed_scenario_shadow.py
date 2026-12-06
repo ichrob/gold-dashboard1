@@ -94,7 +94,11 @@ def finish(state, case, status, reason, price=None, at=None):
 
 
 def advance(old, bundle, market, now, profiles):
-    s = copy.deepcopy(old)
+    return advance_owned(copy.deepcopy(old), bundle, market, now, profiles)
+
+
+def advance_owned(s, bundle, market, now, profiles):
+    """Advance a private, freshly decoded checkpoint in place."""
     if not number(now) or (s["checkedAt"] is not None and now <= s["checkedAt"]):
         return s
     s["checkedAt"] = now

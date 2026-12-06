@@ -20,10 +20,44 @@ async function readExternalStatus(env,name,key,since){
 
 const headers = {'Cache-Control': 'no-store'};
 
+// Two read-only external input samples. The pilot never advances a paper account.
+export async function capturePaperInput(env, scheduledTime) {
+  // The morning Zurich window always falls on the same UTC calendar date.
+  const utc = new Date(scheduledTime);
+  if (utc.toISOString().slice(0,10) !== env.PAPER_INPUT_PILOT_DAY ||
+      ![20,21].includes(utc.getUTCMinutes())) return;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit',
+    weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+  }).formatToParts(scheduledTime).map(p=>[p.type,p.value]));
+  const day = [parts.year,parts.month,parts.day].join('-');
+  if (day !== env.PAPER_INPUT_PILOT_DAY || ['Sat','Sun'].includes(parts.weekday) ||
+      parts.hour !== '08' || !['20','21'].includes(parts.minute) ||
+      Math.abs(Date.now()-scheduledTime) >= 60000) return;
+  const key = 'simulation-shadow/input-pilot/'+day+'/08'+parts.minute+'.json.gz';
+  if (await env.CANDLE_ARCHIVE.head(key)) return;
+  const response = await env.CANDLE_ANALYSIS.fetch('https://analysis.internal/paper-input');
+  if (!response.ok) throw Error('External paper input unavailable');
+  const raw = await response.arrayBuffer();
+  if (raw.byteLength > 1024*1024) throw Error('Oversized paper input');
+  const sample = JSON.parse(new TextDecoder().decode(raw));
+  if (sample.scope !== 'external-paper-comparison-v1' || !Number.isSafeInteger(sample.now) ||
+      sample.now < scheduledTime || sample.now >= scheduledTime+60000)
+    throw Error('Paper input outside scheduled minute');
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),
+    b=>b.toString(16).padStart(2,'0')).join('');
+  const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+  await env.CANDLE_ARCHIVE.put(key,await new Response(stream).arrayBuffer(),{
+    onlyIf:new Headers({'If-None-Match':'*'}),customMetadata:{sha256:digest}
+  });
+}
+
 export default {
   async scheduled(event, env, ctx) {
     const scheduledTime = event.scheduledTime;
     const sharedTick = event.cron === '* * * * *';
+    if (sharedTick && env.PAPER_INPUT_PILOT_DAY)
+      ctx.waitUntil(capturePaperInput(env,scheduledTime));
     const marketTick = event.cron === '* * * * 1-5' ||
       (sharedTick && [1,2,3,4,5].includes(new Date(scheduledTime).getUTCDay()));
     if ((sharedTick || event.cron === '* * * * 1-5') && env.CANDLE_D1_R2_TAIL === '1' &&
