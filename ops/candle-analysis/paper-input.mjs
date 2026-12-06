@@ -18,7 +18,7 @@ export function parsePaperSpot(payload, now) {
     is_genuine_xauusd_spot:true, estimated:false};
 }
 
-function parseBackupSpot(payload, now) {
+export function parseBackupSpot(payload, now) {
   const at = Date.parse(payload?.updatedAt);
   if (payload?.symbol !== 'XAU' || payload.name !== 'Gold' ||
       (payload.currency !== undefined && payload.currency !== 'USD') ||
@@ -45,7 +45,28 @@ async function readSpot(url) {
   return JSON.parse(text + decoder.decode());
 }
 
-export async function paperInput(db, evaluate) {
+// The digest pins a projection of the owner's verified export, outside the code repository.
+// In the original protocol a collection cycle cannot adopt ADX until a subsequent
+// 42-day validation succeeds. Rejection, missed monitoring and rollback select baseline.
+export const proofDigest = '2337776158b70c355fe7093c750988eb34f7f8d0c0a80a92b980254993fc341b';
+export async function classicIssuer(raw) {
+  const bytes = new TextEncoder().encode(raw.trim());
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+    b => b.toString(16).padStart(2,'0')).join('');
+  if (digest !== proofDigest) throw Error('classic-policy-source');
+  const proof = JSON.parse(raw);
+  const {state} = proof;
+  if (state.phase !== 'collection' || state.active !== 'baseline' ||
+      state.validationEnds !== state.selectionEnds + 42*86400000) throw Error('classic-policy-protocol');
+  return now => {
+    if (!Number.isSafeInteger(now) || now < proof.snapshotAt || now >= state.validationEnds) return null;
+    return {campaign:'entry-filter-v2-guarded',base:'intraday-trend-follow-v7',variant:'baseline',
+      version:'entry-filter-v2-guarded:baseline',issuedAt:now,expiresAt:Math.min(now+120000,state.validationEnds),
+      cohort:proof.cohort,sourceDigest:digest,sourceAt:proof.snapshotAt};
+  };
+}
+
+export async function paperInput(db, evaluate, {classic = false} = {}) {
   // Read the six existing provider windows in one D1 statement for every model.
   // The evaluator and the returned original bars share these exact revisions.
   const {results} = await db.prepare(`SELECT h.source_key,h.digest,h.revision,m.payload,
@@ -56,12 +77,14 @@ export async function paperInput(db, evaluate) {
     WHERE h.source_key IN ('biquote/1m','biquote/5m','biquote/15m',
       'biquote/30m','biquote/1h','biquote/4h')`).all();
   const bars = {}, originals = {}, revisions = {};
-  let learningPolicy;
+  let learningPolicy, issueFromProof;
   for (const row of results) {
     const frame = row.source_key.slice('biquote/'.length);
     if (!frames.includes(frame) || Object.hasOwn(revisions,frame)) throw Error('series-mismatch');
     if (frame === '1m' && row.policy_payload) {
       const policy = JSON.parse(row.policy_payload);
+      if (classic && policy?.kind === 'classic-verified-collection-v1')
+        issueFromProof = await classicIssuer(row.policy_payload);
       if (policy?.campaign === 'entry-filter-v2-guarded' && policy.base === 'intraday-trend-follow-v7' &&
           ['baseline','adx25','adx30'].includes(policy.variant) &&
           policy.version === policy.campaign+':'+policy.variant &&
@@ -93,6 +116,7 @@ export async function paperInput(db, evaluate) {
       continue;
     }
     const evaluatedAt = Date.now();
+    if (issueFromProof) learningPolicy = issueFromProof(evaluatedAt);
     const currentPolicy = learningPolicy && learningPolicy.issuedAt <= evaluatedAt && evaluatedAt < learningPolicy.expiresAt
       ? learningPolicy : undefined;
     result = evaluate({learningPolicy:currentPolicy,timeframe:'15m',trailAtr:1.5,bundle:{spots,history:{bars_by_tf:bars}}});
