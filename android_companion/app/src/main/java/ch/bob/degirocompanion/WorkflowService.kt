@@ -1414,7 +1414,11 @@ class WorkflowService : AccessibilityService() {
                                         capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
                                     noteFavorites("FOCUSED_METHOD_READY")
                                 } else {
-                                    noteFavorites("STAR_NO_UNIQUE_MATCH")
+                                    noteFavorites(when (center) {
+                                        FavoritesStar.NO_LIGHT_PIXELS -> "STAR_NO_LIGHT_PIXELS"
+                                        FavoritesStar.MULTIPLE_MATCHES -> "STAR_MULTIPLE_MATCHES"
+                                        else -> "STAR_OUTLINE_MISSING"
+                                    })
                                     favoritesCropAttempt++
                                 }
                             } else if (hits.isEmpty() && WorkflowNavigation.TapMethod.STAR !in focusedMethodsTried) {
