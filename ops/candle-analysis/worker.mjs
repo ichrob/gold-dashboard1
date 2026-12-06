@@ -4,9 +4,9 @@ import {evaluate} from './evaluator.mjs';
 export default {
   async fetch(request, env) {
     const url=new URL(request.url), frame=url.searchParams.get('frame')||'15m';
-    if (request.method === 'GET' && url.origin === 'https://analysis.internal' && url.pathname === '/paper-input') {
+    if (request.method === 'GET' && url.origin === 'https://analysis.internal' && ['/paper-input','/classic-input'].includes(url.pathname)) {
       try {
-        return Response.json(await paperInput(env.DB.withSession('first-primary'),evaluate),
+        return Response.json(await paperInput(env.DB.withSession('first-primary'),evaluate,{classic:url.pathname === '/classic-input'}),
           {headers:{'Cache-Control':'private, no-store'}});
       } catch {
         return new Response(null,{status:503});
