@@ -86,3 +86,23 @@ test('owner research admission is explicit and fail-closed', () => {
     assert.equal(researchAdmissionEnabled({RESEARCH_PAUSED:value}), false);
   }
 });
+
+test('paused legacy executor never checks out a weekday assignment', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-07T19:05:00Z'));
+  let assignments = 0;
+  const env = {DEVICE_TOKEN: 'fixture', DB: {prepare() {
+    assignments++;
+    return {bind: () => ({first: () => ({report_day: '2026-12-07'})})};
+  }}};
+  const claim = () => worker.fetch(new Request('https://example.test/claim', {
+    method: 'POST', headers: {Authorization: 'Bearer fixture'}
+  }), env);
+  for (const paused of ['1', undefined, '', 'unexpected']) {
+    env.RESEARCH_PAUSED = paused;
+    assert.equal((await claim()).status, 204);
+  }
+  assert.equal(assignments, 0);
+  env.RESEARCH_PAUSED = '0';
+  assert.equal((await claim()).status, 200);
+  assert.equal(assignments, 1);
+});
