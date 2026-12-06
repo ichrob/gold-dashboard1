@@ -31,6 +31,17 @@ class WorkflowNavigationTest {
         assertTrue(result.all { tab.contains(it) && !it.intersects(left) && !it.intersects(right) })
     }
 
+    @Test fun footerCaptionRejectsBlankAndAndroidNavigationRing() {
+        val width = 128
+        val pixels = IntArray(width * 64) { 0xff202e35.toInt() }
+        assertEquals(-1, FavoritesCaption.locate(pixels, width, 64))
+        for (y in 0 until 64) for (x in 0 until width) {
+            val radiusSquared = (x - 64) * (x - 64) + (y - 32) * (y - 32)
+            if (radiusSquared in 180..240) pixels[y * width + x] = 0xffdddddd.toInt()
+        }
+        assertEquals(-1, FavoritesCaption.locate(pixels, width, 64))
+    }
+
     @Test fun outlinedStarRequiresExactlyOneCompleteSymbol() {
         val rows = listOf(0x0180,0x0380,0x03c0,0x03c0,0x07c0,0xfe7e,0xfe7f,0x700e,
             0x381c,0x0c30,0x0c30,0x19b0,0x1fd8,0x1e78,0x3c38,0x1018)
