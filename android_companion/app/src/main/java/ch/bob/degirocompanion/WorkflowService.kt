@@ -554,7 +554,15 @@ class WorkflowService : AccessibilityService() {
                     handler.postDelayed(this,500)
                     return
                 }
-                val pauseMethod = needsCycle && cycle!=FavoritesRetryCycle.Decision.RETRY
+                val tabNode = semanticTab?.let { refs.getOrNull(it.index) }
+                val supportsSelect = tabNode?.actionList?.any { it.id == AccessibilityNodeInfo.ACTION_SELECT } == true
+                val missedClicks = minOf(semanticAttempts, favoritesObservations["POST_CLICK_TARGET_UNSELECTED"] ?: 0,
+                    favoritesObservations["POST_CLICK_DESTINATION_MISSING"] ?: 0)
+                val retryMethod = favoritesRetryCycle.method(
+                    safeSemantic && needsCycle && focusedCheck?.code == "FOCUSED_VISUAL_COMPETING_CONTROL",
+                    missedClicks, supportsSelect, "FAVORITES_TAP_SELECT" in favoritesObservations)
+                val pauseMethod = needsCycle && (cycle!=FavoritesRetryCycle.Decision.RETRY ||
+                    retryMethod == FavoritesRetryCycle.Method.OBSERVE)
                 active?.deferTabRetry = preparingVisual || pauseMethod
                 if (preparingVisual) noteFavorites("VISUAL_WAITING")
                 if (pauseMethod) noteFavorites("VISUAL_METHOD_PAUSED")
@@ -673,12 +681,18 @@ class WorkflowService : AccessibilityService() {
                         false
                     }
                     else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
-                        if (step.selectsTab) {
-                            noteFavorites("SEMANTIC_CLICK_ATTEMPT")
-                            beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
-                            if (needsCycle) noteFavorites("RETRY_SEMANTIC")
+                        if (step.selectsTab && retryMethod == FavoritesRetryCycle.Method.SELECT && n == tabNode) {
+                            beginFavoritesMethod("FAVORITES_TAP_SELECT")
+                            active.requireTabDestination = true
+                            n.performAction(AccessibilityNodeInfo.ACTION_SELECT)
+                        } else {
+                            if (step.selectsTab) {
+                                noteFavorites("SEMANTIC_CLICK_ATTEMPT")
+                                beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
+                                if (needsCycle) noteFavorites("RETRY_SEMANTIC")
+                            }
+                            n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                         }
-                        n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     }.also { success ->
                         if (step.selectsTab) noteFavorites(if (success) "CLICK_ACCEPTED" else "CLICK_REJECTED")
                         if (success && step.target.startsWith("Symbol: ")) { symbolIssuedStep = run?.index ?: -1; symbolMatch = null }
@@ -692,7 +706,7 @@ class WorkflowService : AccessibilityService() {
                     if (it.finished) {
                         if (it.confirmedTabClick) {
                             lastFavoritesMethod?.let { method -> noteFavorites("FAVORITES_CONFIRMED_"+method.removePrefix("FAVORITES_TAP_")) }
-                            if (lastFavoritesMethod!=null && lastFavoritesMethod!="FAVORITES_TAP_SEMANTIC")
+                            if (lastFavoritesMethod!=null && lastFavoritesMethod !in setOf("FAVORITES_TAP_SEMANTIC", "FAVORITES_TAP_SELECT"))
                                 noteFavorites("VISUAL_DESTINATION_CONFIRMED")
                         }
                         finish(it.status); return

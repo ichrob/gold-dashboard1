@@ -1742,7 +1742,16 @@ class WorkflowActivity : Activity() {
             val result = if (it.optString("state") == "DEVICE_CONFIRMED") "Bobs Klick am Gerät bestätigt" else "Geräteprüfung offen"
             "\nFavoriten: ${it.optString("firstReason")} (Version $first) → $result · ${it.optString("lastReason")} (Version ${it.optInt("lastVersion")})"
         }.orEmpty()
-        val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
+        val evidence = event?.takeIf { it.has("favoritesClickAttempts") }?.let {
+            val counts = it.optJSONObject("favoritesObservations")
+            fun count(key: String) = counts?.optInt(key) ?: 0
+            "\nFavoritenversuche: ${it.optInt("favoritesClickAttempts")} · angenommen: ${count("CLICK_ACCEPTED")}" +
+                " · Schritte bestätigt: ${it.optInt("confirmed")}/${it.optInt("total")}" +
+                " · Reiter unausgewählt: ${count("POST_CLICK_TARGET_UNSELECTED")}" +
+                " · Zielinhalt fehlte: ${count("POST_CLICK_DESTINATION_MISSING")}" +
+                " · überlappendes Bedienelement beobachtet: ${count("FOCUSED_VISUAL_COMPETING_CONTROL") > 0}"
+        }.orEmpty()
+        val overview = "$headline$evidence$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
         val shortReport = "BOB · TECHNISCHER KURZBERICHT\nApp-Version beim Abruf: ${runCatching { packageManager.getPackageInfo(packageName, 0).versionCode.toString() }.getOrDefault("unbekannt")}\n$overview"
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)
