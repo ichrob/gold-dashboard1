@@ -20,20 +20,55 @@ async function readExternalStatus(env,name,key,since){
 
 const headers = {'Cache-Control': 'no-store'};
 
-// Two read-only external input samples. The pilot never advances a paper account.
+// The CPU benchmark uses authenticated synthetic fixtures in a separate prefix.
+async function measurePaperCpu(env, day, family) {
+  const ref = JSON.parse(env.PAPER_CPU_FIXTURES || '{}')[family];
+  if (!/^[a-f0-9]{64}$/.test(ref?.fixture || '') || !/^[a-f0-9]{64}$/.test(ref.expected) ||
+      !env.PAPER_CPU_MODEL) throw Error('CPU fixture not configured');
+  const prefix = 'simulation-shadow/cpu-pilot/'+day+'/';
+  const object = await env.CANDLE_ARCHIVE.get(prefix+ref.fixture+'.json.gz');
+  if (!object || object.size > 65536) throw Error('CPU fixture missing');
+  const compressed = await object.arrayBuffer();
+  if (await candleHash(compressed) !== ref.fixture) throw Error('CPU fixture digest');
+  const body = await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  if (body.length > 524288) throw Error('CPU fixture size');
+  const onlyIf = new Headers({'If-None-Match':'*'});
+  // A lost reply cannot cause a second model invocation.
+  if (!await env.CANDLE_ARCHIVE.put(prefix+family+'.claim',ref.fixture,{onlyIf})) return;
+  let status = 'model-unavailable';
+  try {
+    const res = await env.PAPER_CPU_MODEL.fetch('https://model.internal/transition',
+      {method:'POST',body,headers:{'Content-Type':'application/json'}});
+    if (res.ok) {
+      const result = await res.json();
+      status = result.realOrders === false && result.nextStateDigest === ref.expected &&
+        typeof result.stateJson === 'string' && await candleHash(result.stateJson) === ref.expected
+        ? 'matched' : 'different';
+    }
+  } finally {
+    await env.CANDLE_ARCHIVE.put(prefix+family+'.result.json',
+      JSON.stringify({synthetic:true,family,status,expected:ref.expected,at:Date.now()}),{onlyIf});
+  }
+}
+
+// Two original input samples and one separate fixed-fixture CPU call per model.
 export async function capturePaperInput(env, scheduledTime) {
   // The morning Zurich window always falls on the same UTC calendar date.
   const utc = new Date(scheduledTime);
   if (utc.toISOString().slice(0,10) !== env.PAPER_INPUT_PILOT_DAY ||
-      ![20,21].includes(utc.getUTCMinutes())) return;
+      ![20,21,22,23].includes(utc.getUTCMinutes())) return;
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
     timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit',
     weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
   }).formatToParts(scheduledTime).map(p=>[p.type,p.value]));
   const day = [parts.year,parts.month,parts.day].join('-');
   if (day !== env.PAPER_INPUT_PILOT_DAY || ['Sat','Sun'].includes(parts.weekday) ||
-      parts.hour !== '08' || !['20','21'].includes(parts.minute) ||
+      parts.hour !== '08' ||
       Math.abs(Date.now()-scheduledTime) >= 60000) return;
+  if (parts.minute === '22' || parts.minute === '23') {
+    const family = parts.minute === '22' ? 'independent-intraday' : 'confirmed-scenario';
+    return measurePaperCpu(env, day, family);
+  }
   const key = 'simulation-shadow/input-pilot/'+day+'/08'+parts.minute+'.json.gz';
   if (await env.CANDLE_ARCHIVE.head(key)) return;
   const response = await env.CANDLE_ANALYSIS.fetch('https://analysis.internal/paper-input');

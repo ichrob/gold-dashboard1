@@ -41,3 +41,26 @@ test('one provider quote and D1 snapshot for both models, preserving original nu
   await capturePaperInput(env,clock-1000);
   await capturePaperInput(env,clock-60000);
 });
+
+test('one CPU proof per family, with exact bytes, separate from account checkpoints',async t=>{
+  const clock=Date.parse('2026-12-07T07:22:00Z');
+  t.mock.method(Date,'now',()=>clock);
+  const {gzipSync}=await import('node:zlib');
+  const hash=v=>createHash('sha256').update(v).digest('hex');
+  const data=gzipSync('{"snapshot":"test"}'), fixture=hash(data), expected=hash('{}');
+  const stored=new Map();
+  let calls=0;
+  const env={PAPER_INPUT_PILOT_DAY:'2026-12-07',
+    PAPER_CPU_FIXTURES:JSON.stringify({'independent-intraday':{fixture,expected}}),
+    CANDLE_ARCHIVE:{
+      get:async k=>{assert.ok(k.endsWith(fixture+'.json.gz'));return new Blob([data]);},
+      put:async(k,v,o)=>{assert.ok(k.startsWith('simulation-shadow/cpu-pilot/'));
+        assert.equal(o.onlyIf.get('If-None-Match'),'*');
+        if(stored.has(k))return null; stored.set(k,v);return {};}},
+    PAPER_CPU_MODEL:{fetch:async(url,req)=>{calls++;assert.equal(url,'https://model.internal/transition');
+      assert.equal(req.body,'{"snapshot":"test"}');
+      return Response.json({stateJson:'{}',nextStateDigest:expected,realOrders:false});}}};
+  await capturePaperInput(env,clock); await capturePaperInput(env,clock);
+  assert.equal(calls,1);
+  assert.equal(JSON.parse([...stored.values()][1]).status,'matched');
+});
