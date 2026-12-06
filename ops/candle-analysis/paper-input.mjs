@@ -1,13 +1,16 @@
 // XAUS spot and the versioned BiQuote windows are independent observations.
 const quoteUrl = 'https://xaus.com/api/v1/spot?compact=1&currency=USD&unit=oz';
+const backupUrl = 'https://api.gold-api.com/price/XAU';
 const frames = ['1m', '5m', '15m', '30m', '1h', '4h'];
 const timeWithZone = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 
 export function parsePaperSpot(payload, now) {
   const quote = payload?.xau, meta = payload?.data_state;
   const at = Date.parse(meta?.as_of), published = Date.parse(payload?.updated_at);
-  if (quote?.currency !== 'USD' || quote.unit !== 'oz' ||
+  if (quote?.currency !== 'USD' || !['troy_oz', 'oz'].includes(quote.unit) ||
       !Number.isFinite(quote.price) || quote.price <= 0 || quote.price !== payload.spot_usd_oz ||
+      payload.stale === true ||
+      (payload.price_as_of !== undefined && (!timeWithZone.test(payload.price_as_of) || Date.parse(payload.price_as_of) !== at)) ||
       meta?.status !== 'fresh' || meta.source !== 'upstream' ||
       !timeWithZone.test(meta.as_of) || !timeWithZone.test(payload.updated_at) ||
       !(at <= published && published <= now && now - at <= 60000)) throw Error('spot-unavailable');
@@ -15,8 +18,19 @@ export function parsePaperSpot(payload, now) {
     is_genuine_xauusd_spot:true, estimated:false};
 }
 
-async function readSpot() {
-  const res = await fetch(quoteUrl, {redirect:'error', signal:AbortSignal.timeout(3000),
+function parseBackupSpot(payload, now) {
+  const at = Date.parse(payload?.updatedAt);
+  if (payload?.symbol !== 'XAU' || payload.name !== 'Gold' ||
+      (payload.currency !== undefined && payload.currency !== 'USD') ||
+      !Number.isFinite(payload.price) || payload.price <= 0 ||
+      !timeWithZone.test(payload.updatedAt) || !(at <= now && now-at <= 60000))
+    throw Error('backup-spot-unavailable');
+  return {xaus:payload.price, spot_price_as_of:payload.updatedAt, xaus_is_spot:true,
+    is_genuine_xauusd_spot:true, estimated:false};
+}
+
+async function readSpot(url) {
+  const res = await fetch(url, {redirect:'error', cache:'no-store', signal:AbortSignal.timeout(3000),
     headers:{Accept:'application/json'}});
   if (!res.ok || !res.body) throw Error('spot-unavailable');
   const reader = res.body.getReader(), decoder = new TextDecoder();
@@ -34,8 +48,6 @@ async function readSpot() {
 export async function paperInput(db, evaluate) {
   // Read the six existing provider windows in one D1 statement for every model.
   // The evaluator and the returned original bars share these exact revisions.
-  const quote = await readSpot();
-  parsePaperSpot(quote, Date.now());
   const {results} = await db.prepare(`SELECT h.source_key,h.digest,h.revision,m.payload
     FROM bob_candle_d1_head_v1 h JOIN bob_candle_window_memo_v1 m
     ON m.source_key=h.source_key AND m.revision=h.revision
@@ -56,10 +68,25 @@ export async function paperInput(db, evaluate) {
     revisions[frame] = {revision:row.revision,digest};
   }
   if (frames.some(frame=>!bars[frame]?.length)) throw Error('series-missing');
-  const spots = parsePaperSpot(quote,Date.now());
-  const result = evaluate({timeframe:'15m',trailAtr:1.5,bundle:{spots,history:{bars_by_tf:bars}}});
-  const now = Date.now();
-  parsePaperSpot(quote,now);
+  // Finish preparing the immutable candle snapshot before acquiring the spot.
+  // If the primary expires during evaluation, evaluate again on the fallback's own price.
+  let spots, result, now, source;
+  for (const [url, parse] of [[quoteUrl, parsePaperSpot], [backupUrl, parseBackupSpot]]) {
+    let quote;
+    try {
+      quote = await readSpot(url);
+      spots = parse(quote,Date.now());
+    } catch (error) {
+      if (url === backupUrl) throw error;
+      continue;
+    }
+    result = evaluate({timeframe:'15m',trailAtr:1.5,bundle:{spots,history:{bars_by_tf:bars}}});
+    now = Date.now();
+    if (now-Date.parse(spots.spot_price_as_of) > 60000 && url === quoteUrl) continue;
+    parse(quote,now);
+    source = url;
+    break;
+  }
   if (result.priceFresh !== true || result.dataAt !== Date.parse(spots.spot_price_as_of) ||
       result.price !== spots.xaus || !['LONG','SHORT','NEUTRAL'].includes(result.direction) ||
       !Number.isSafeInteger(result.analysisBarAt) || result.analysisBarAt > now ||
@@ -68,5 +95,5 @@ export async function paperInput(db, evaluate) {
     price:result.price,dataAt:result.dataAt,analysisBarAt:result.analysisBarAt};
   // Raw JSON strings retain provider price precision for the Python models.
   return {scope:'external-paper-comparison-v1',now,spots,market,revisions,
-    source:quoteUrl,barRows:originals};
+    source,barRows:originals};
 }
