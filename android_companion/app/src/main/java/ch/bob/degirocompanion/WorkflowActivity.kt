@@ -97,6 +97,42 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Arbeitsabläufe") { showLibrary() })
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
+        if (intent.getBooleanExtra("bobDeveloperFavoritesTest", false)) {
+            label(root, "Entwicklertest · Favoriten. Wahlweise einmal mit der bereits eingerichteten lokalen Anmeldung oder nur Navigation aus der geöffneten Marktseite. Keine Produktlesung.")
+            button(root, "Favoriten-Test · einmal mit lokaler Anmeldung") {
+                if (developerTestBusy()) {
+                    status.text = "Test wartet · laufenden Auftrag zuerst regulär beenden"
+                } else if (WorkflowService.instance == null) {
+                    status.text = "Test nicht gestartet · Auftrags-Bedienungshilfe nicht verbunden"
+                } else {
+                    startActivity(Intent(this, ProductReadActivity::class.java)
+                        .putExtra(ProductReadActivity.EXTRA_FAVORITES_TEST_LOGIN, true))
+                }
+            }
+            button(root, "Favoriten-Test starten · nur Navigation") {
+                if (developerTestBusy()) {
+                    status.text = "Test wartet · laufenden Auftrag zuerst regulär beenden"
+                } else if (WorkflowService.instance == null) {
+                    status.text = "Test nicht gestartet · Auftrags-Bedienungshilfe nicht verbunden"
+                } else {
+                    selectedApp = WorkflowAppRoute.DEGIRO
+                    updateAppLabel(); updateCloud()
+                    clearAttachment(); revisionBase = null
+                    val plan = listOf(WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab = true))
+                    val target = packageManager.getLaunchIntentForPackage(WorkflowAppRoute.DEGIRO)
+                    val service = WorkflowService.instance
+                    if (target == null || service == null) {
+                        status.text = "Test nicht gestartet · DEGIRO oder Bedienungshilfe nicht verfügbar"
+                    } else {
+                        // Reuse the existing bounded replay and independent destination check.
+                        // Do not invoke the generic launcher: it stops the product reader.
+                        beginOnCurrentPage(target) {
+                            service.beginReplay(WorkflowAppRoute.DEGIRO, plan, "Entwicklertest: Favoriten", "Favoriten")
+                        }
+                    }
+                }
+            }
+        }
         button(root, "Favoriten-Testberichte") { FavoritesTestReport.show(this) }
         button(root, "Stop-Loss") { showStopLossPortfolioTest() }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
@@ -1706,7 +1742,16 @@ class WorkflowActivity : Activity() {
             val result = if (it.optString("state") == "DEVICE_CONFIRMED") "Bobs Klick am Gerät bestätigt" else "Geräteprüfung offen"
             "\nFavoriten: ${it.optString("firstReason")} (Version $first) → $result · ${it.optString("lastReason")} (Version ${it.optInt("lastVersion")})"
         }.orEmpty()
-        val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
+        val evidence = event?.takeIf { it.has("favoritesClickAttempts") }?.let {
+            val counts = it.optJSONObject("favoritesObservations")
+            fun count(key: String) = counts?.optInt(key) ?: 0
+            "\nFavoritenversuche: ${it.optInt("favoritesClickAttempts")} · angenommen: ${count("CLICK_ACCEPTED")}" +
+                " · Schritte bestätigt: ${it.optInt("confirmed")}/${it.optInt("total")}" +
+                " · Reiter unausgewählt: ${count("POST_CLICK_TARGET_UNSELECTED")}" +
+                " · Zielinhalt fehlte: ${count("POST_CLICK_DESTINATION_MISSING")}" +
+                " · überlappendes Bedienelement beobachtet: ${count("FOCUSED_VISUAL_COMPETING_CONTROL") > 0}"
+        }.orEmpty()
+        val overview = "$headline$evidence$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
         val shortReport = "BOB · TECHNISCHER KURZBERICHT\nApp-Version beim Abruf: ${runCatching { packageManager.getPackageInfo(packageName, 0).versionCode.toString() }.getOrDefault("unbekannt")}\n$overview"
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)

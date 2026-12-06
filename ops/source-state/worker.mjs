@@ -20,10 +20,79 @@ async function readExternalStatus(env,name,key,since){
 
 const headers = {'Cache-Control': 'no-store'};
 
+// The CPU benchmark uses authenticated synthetic fixtures in a separate prefix.
+async function measurePaperCpu(env, day, family) {
+  const ref = JSON.parse(env.PAPER_CPU_FIXTURES || '{}')[family];
+  if (!/^[a-f0-9]{64}$/.test(ref?.fixture || '') || !/^[a-f0-9]{64}$/.test(ref.expected) ||
+      !env.PAPER_CPU_MODEL) throw Error('CPU fixture not configured');
+  const prefix = 'simulation-shadow/cpu-pilot/'+day+'/';
+  const object = await env.CANDLE_ARCHIVE.get(prefix+ref.fixture+'.json.gz');
+  if (!object || object.size > 65536) throw Error('CPU fixture missing');
+  const compressed = await object.arrayBuffer();
+  if (await candleHash(compressed) !== ref.fixture) throw Error('CPU fixture digest');
+  const body = await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  if (body.length > 524288) throw Error('CPU fixture size');
+  const onlyIf = new Headers({'If-None-Match':'*'});
+  // A lost reply cannot cause a second model invocation.
+  if (!await env.CANDLE_ARCHIVE.put(prefix+family+'.claim',ref.fixture,{onlyIf})) return;
+  let status = 'model-unavailable';
+  try {
+    const res = await env.PAPER_CPU_MODEL.fetch('https://model.internal/transition',
+      {method:'POST',body,headers:{'Content-Type':'application/json'}});
+    if (res.ok) {
+      const result = await res.json();
+      status = result.realOrders === false && result.nextStateDigest === ref.expected &&
+        typeof result.stateJson === 'string' && await candleHash(result.stateJson) === ref.expected
+        ? 'matched' : 'different';
+    }
+  } finally {
+    await env.CANDLE_ARCHIVE.put(prefix+family+'.result.json',
+      JSON.stringify({synthetic:true,family,status,expected:ref.expected,at:Date.now()}),{onlyIf});
+  }
+}
+
+// Two original input samples and one separate fixed-fixture CPU call per model.
+export async function capturePaperInput(env, scheduledTime) {
+  // The morning Zurich window always falls on the same UTC calendar date.
+  const utc = new Date(scheduledTime);
+  if (utc.toISOString().slice(0,10) !== env.PAPER_INPUT_PILOT_DAY ||
+      ![20,21,22,23].includes(utc.getUTCMinutes())) return;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit',
+    weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+  }).formatToParts(scheduledTime).map(p=>[p.type,p.value]));
+  const day = [parts.year,parts.month,parts.day].join('-');
+  if (day !== env.PAPER_INPUT_PILOT_DAY || ['Sat','Sun'].includes(parts.weekday) ||
+      parts.hour !== '08' ||
+      Math.abs(Date.now()-scheduledTime) >= 60000) return;
+  if (parts.minute === '22' || parts.minute === '23') {
+    const family = parts.minute === '22' ? 'independent-intraday' : 'confirmed-scenario';
+    return measurePaperCpu(env, day, family);
+  }
+  const key = 'simulation-shadow/input-pilot/'+day+'/08'+parts.minute+'.json.gz';
+  if (await env.CANDLE_ARCHIVE.head(key)) return;
+  const response = await env.CANDLE_ANALYSIS.fetch('https://analysis.internal/paper-input');
+  if (!response.ok) throw Error('External paper input unavailable');
+  const raw = await response.arrayBuffer();
+  if (raw.byteLength > 1024*1024) throw Error('Oversized paper input');
+  const sample = JSON.parse(new TextDecoder().decode(raw));
+  if (sample.scope !== 'external-paper-comparison-v1' || !Number.isSafeInteger(sample.now) ||
+      sample.now < scheduledTime || sample.now >= scheduledTime+60000)
+    throw Error('Paper input outside scheduled minute');
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),
+    b=>b.toString(16).padStart(2,'0')).join('');
+  const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+  await env.CANDLE_ARCHIVE.put(key,await new Response(stream).arrayBuffer(),{
+    onlyIf:new Headers({'If-None-Match':'*'}),customMetadata:{sha256:digest}
+  });
+}
+
 export default {
   async scheduled(event, env, ctx) {
     const scheduledTime = event.scheduledTime;
     const sharedTick = event.cron === '* * * * *';
+    if (sharedTick && env.PAPER_INPUT_PILOT_DAY)
+      ctx.waitUntil(capturePaperInput(env,scheduledTime));
     const marketTick = event.cron === '* * * * 1-5' ||
       (sharedTick && [1,2,3,4,5].includes(new Date(scheduledTime).getUTCDay()));
     if ((sharedTick || event.cron === '* * * * 1-5') && env.CANDLE_D1_R2_TAIL === '1' &&
@@ -1291,6 +1360,12 @@ async function receiveXausOriginals(request, bucket) {
   return Response.json(rows.map(r=>[r.open_time,r.fingerprint,r.recorded_at]),{headers});
 }
 
+function preserveArchivePrice(key, value, context) {
+  if (typeof value === 'number' && (key === 'open' || key === 'high' || key === 'low' || key === 'close') &&
+      context.source !== JSON.stringify(value)) return JSON.rawJSON(context.source);
+  return value;
+}
+
 async function historicalSeries(request, env, key, frame, paged) {
   if (request.method !== 'GET') return new Response(null,{status:405,headers});
   const params=new URL(request.url).searchParams;
@@ -1371,7 +1446,12 @@ async function historicalSeries(request, env, key, frame, paged) {
     const text=await new Response(obj.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text();
     if (text.length!==p.uncompressedBytes || await candleHash(text)!==p.sourceReceipt.sha256)
       return new Response(null,{status:503,headers});
-    for(const row of JSON.parse(text)) {
+    // The handset hashes Python JSON, where an archived price of 4123.0
+    // differs from 4123. Preserve the original number token on this route.
+    const rows = paged && key === 'biquote/1m'
+      ? JSON.parse(text, preserveArchivePrice)
+      : JSON.parse(text);
+    for(const row of rows) {
       if(row.source_key===key && row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf)
         revisions.push(row);
     }

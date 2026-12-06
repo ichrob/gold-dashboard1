@@ -1,0 +1,37 @@
+// Internal subprocess of the local booking service. Inputs are never broker orders.
+const fs = require('node:fs');
+// The evaluator consumes only supplied observations; all provider I/O is in the parent.
+const offline = () => { throw Error('network disabled in classic evaluator'); };
+require('node:net').Socket.prototype.connect = offline;
+globalThis.fetch = offline;
+const {evaluate} = require('../../background_analysis.js');
+const selector = require('../../paper_selection.js');
+(async () => {
+  const input = JSON.parse(fs.readFileSync(0,'utf8'));
+  const {classicIssuer} = await import('../candle-analysis/paper-input.mjs');
+  const issue = await classicIssuer(input.proof);
+  const now = input.now;
+  // The parent uses the observation clock and rejects delayed commits.
+  const NativeDate = Date;
+  global.Date = class extends NativeDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+  const learningPolicy = issue(now);
+  if (!learningPolicy) throw Error('learning-policy-unavailable');
+  const config = {timeframe:'15m',trailAtr:1.5,bundle:input.bundle,learningPolicy};
+  const market = evaluate(config);
+  if (market.learningPolicy !== learningPolicy.version || !market.priceFresh ||
+      market.dataAt !== Date.parse(input.bundle.spots.spot_price_as_of) ||
+      market.price !== input.bundle.spots.xaus || !Number.isSafeInteger(market.analysisBarAt) ||
+      now-market.analysisBarAt>1200000 || market.analysisBarAt>now) throw Error('unverified market');
+  const selection = selector.evaluate({market,bundle:input.bundle,products:input.products,quotes:input.quotes},now);
+  const monitoring = {};
+  const byTrade = new Map();
+  for (const [profile,trade] of Object.entries(input.trades)) {
+    const key = JSON.stringify(trade);
+    if (!byTrade.has(key)) byTrade.set(key,evaluate({...config,trade}));
+    monitoring[profile] = byTrade.get(key);
+  }
+  process.stdout.write(JSON.stringify({market,selection,monitoring,learningPolicy}));
+})().catch(e => {console.error(e.message);process.exitCode=1;});

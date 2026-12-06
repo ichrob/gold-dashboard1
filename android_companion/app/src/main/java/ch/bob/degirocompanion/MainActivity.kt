@@ -51,6 +51,21 @@ class MainActivity : Activity() {
     private var chatShareTask: PhoneTask? = null
     private lateinit var chatShareSection: LinearLayout
     private lateinit var mainScroll: ScrollView
+    private var navigateHandy: ((String, String?) -> Unit)? = null
+    private var handyPage = "Start"
+    private var homeLocalStatus: TextView? = null
+
+    private fun showHandyPage(page: String, group: String? = null) {
+        navigateHandy?.invoke(page, group)
+    }
+
+    private fun refreshHomeStatus() {
+        val reader = if (ProductReadDiagnostics.connected) "verbunden" else "nicht verbunden"
+        val workflow = if (WorkflowService.instance != null) "verbunden" else "nicht verbunden"
+        val activity = if (MorningReadRun.running || GoldSearchRun.running) "Produktlesen aktiv"
+            else if (WorkflowService.instance?.hasActiveSession() == true) "Auftrag aktiv" else "Kein aktiver Leselauf erkannt"
+        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader · Auftragsdienst: $workflow\nServerstatus nicht live geprüft."
+    }
     private lateinit var chatShareStatus: TextView
     private val remoteAudit by lazy { RemoteAuditStore(this) }
     private val remoteCoupling by lazy {
@@ -152,6 +167,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        refreshHomeStatus()
         if (!localEscrowOpening) termuxCheckLabel?.text = TermuxBridge.displayStatus(this)
         workModeStatus?.text = BobWorkMode.status(this)
         tradeDimStatus?.text = if (BobTradeDimMode.running) BobTradeDimMode.status
@@ -160,36 +176,78 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val stack = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(28, 32, 28, 32)
+        fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+        fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val shell = column().apply {
+            fitsSystemWindows = true
+            setPadding(dp(12), dp(8), dp(12), dp(4))
         }
-        fun label(text: String, parent: LinearLayout = stack): TextView = TextView(this).also {
+        val stack = column()
+        val header = column()
+        val nav = LinearLayout(this)
+        val panels = linkedMapOf<String, LinearLayout>()
+        for (title in listOf("Start", "Produkte", "Trade", "Entwickler", "Mehr")) {
+            panels[title] = column().also { stack.addView(it) }
+        }
+        val home = panels.getValue("Start")
+        val products = panels.getValue("Produkte")
+        val trade = panels.getValue("Trade")
+        val developer = panels.getValue("Entwickler")
+        val more = panels.getValue("Mehr")
+        var section = home
+        fun label(text: String, parent: LinearLayout = section): TextView = TextView(this).also {
             it.text = text
-            it.textSize = 17f
-            it.setPadding(0, 10, 0, 12)
+            it.textSize = 16f
+            it.setPadding(0, dp(6), 0, dp(6))
             parent.addView(it)
         }
-        fun button(title: String, parent: LinearLayout = stack, onClick: () -> Unit) = Button(this).also {
+        fun button(title: String, parent: LinearLayout = section, onClick: () -> Unit) = Button(this).also {
             it.text = title
             it.isAllCaps = false
+            it.minHeight = dp(48)
             it.setOnClickListener { onClick() }
             parent.addView(it)
         }
-
-        val appHeadline = if (packageName == "ch.bob.degirocompanion.stable") {
-            "BOB HANDY: Produktbild teilen, automatisch erkennen und in Bob prüfen. Keine Handelsorders."
-        } else {
-            "BOB ANDROID-LABOR: Produktbild teilen, automatisch erkennen und in Bob prüfen. Keine Handelsorders."
+        val prefs = getSharedPreferences("bob_handy_navigation_v1", MODE_PRIVATE)
+        var expert = prefs.getBoolean("expert", false)
+        val groups = linkedMapOf<String, Pair<Button, LinearLayout>>()
+        fun expanded(key: String, visible: Boolean) {
+            val (control, body) = groups.getValue(key)
+            body.visibility = if (visible) View.VISIBLE else View.GONE
+            control.text = (if (visible) "▾ " else "▸ ") + key
         }
-        label(appHeadline)
-        button("🛑 NOT-STOPP – alle Handy- und Fernaufträge sperren") { emergencyStop() }
+        fun group(title: String): LinearLayout {
+            val body = column()
+            val control = button(title, more) {
+                if (body.visibility == View.VISIBLE) expanded(title, false)
+                else showHandyPage("Mehr", title)
+            }
+            more.addView(body)
+            groups[title] = control to body
+            expanded(title, expert)
+            return body
+        }
+        val appHeadline = if (packageName == "ch.bob.degirocompanion.stable") "Bob Handy" else "Bob Android-Labor"
+        label(appHeadline, header).apply { textSize = 24f; setTypeface(null, android.graphics.Typeface.BOLD) }
+        button("🛑 NOT-STOPP – alle Handy- und Fernaufträge sperren", header) {
+            emergencyStop()
+            refreshHomeStatus()
+        }.apply { backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF9E2626.toInt()); setTextColor(android.graphics.Color.WHITE) }
+        homeLocalStatus = label("", home)
+        label("Deine wichtigsten Funktionen", home)
+        section = products
+        label("Produkte und DEGIRO-Leser")
+        button("Goldprodukte direkt öffnen") { quickOpen(PhoneTask.OPEN_PRODUCTS) }
+        
         // Reuse the ALREADY INSTALLED, signed Bob-Handy accessibility
         // service. This creates no separate sideloaded app or permissions.
         button("🔎 DEGIRO nur erkennen · 45 Sek. · keine Order") {
             startActivity(Intent(this,DegiroReadOnlyActivity::class.java)
                 .putExtra(DegiroReadOnlyActivity.EXTRA_START_ONCE,true))
         }
+        section = trade
+        label("Mein Trade und Betriebsmodus")
+        button("Mein Trade direkt öffnen") { quickOpen(PhoneTask.OPEN_TRADE) }
         label("BOB-ARBEITSMODUS · ohne Bluetooth")
         workModeStatus = label(BobWorkMode.status(this))
         label("4 oder 8 Stunden Bob-Arbeitsfenster: Der Server überwacht den Markt unabhängig vom Handy. " +
@@ -251,9 +309,45 @@ class MainActivity : Activity() {
         // Gold leveraged-product list -> authenticated missing-field detail plan.
         // ProductReadActivity is not exported; no deep link or remote command
         // can set this private start instruction.
+        section = home
         button("▶ Bob starten · DEGIRO, Gold und fehlende Werte") {
             startActivity(Intent(this, ProductReadActivity::class.java)
                 .putExtra(ProductReadActivity.EXTRA_START_COMPLETE_FLOW, true))
+        }.apply {
+            backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF245CB0.toInt())
+            setTextColor(android.graphics.Color.WHITE)
+            minHeight = dp(60)
+        }
+        button("🧪 Bob Entwickler testen") {
+            AlertDialog.Builder(this).setTitle("Bob Entwickler · Funktionstest")
+                .setMessage("Getrennt vom normalen Produktlesen. Der Favoritentest prüft den Wechsel zu Favoriten nach bestätigter Marktseite, optional mit einmaliger bereits eingerichteter lokaler Anmeldung. Der lokale Selbsttest verwendet ausschließlich Übungsdaten. Keine Orders, keine neue Goldliste.")
+                .setPositiveButton("Favoriten prüfen") { _, _ ->
+                    if (developerTestBusy()) {
+                        AlertDialog.Builder(this).setTitle("Test wartet")
+                            .setMessage("Ein Auftrag oder Lesemodus läuft bereits. Bitte erst regulär beenden; der Test unterbricht ihn nicht.")
+                            .setPositiveButton("OK", null).show()
+                    } else startActivity(Intent(this, WorkflowActivity::class.java)
+                        .putExtra("bobDeveloperFavoritesTest", true))
+                }
+                .setNeutralButton("Lokaler Selbsttest") { _, _ ->
+                    if (developerTestBusy()) {
+                        AlertDialog.Builder(this).setTitle("Test wartet")
+                            .setMessage("Ein Auftrag oder Lesemodus läuft bereits. Bitte erst regulär beenden; der Test unterbricht ihn nicht.")
+                            .setPositiveButton("OK", null).show()
+                    } else startActivity(Intent(this, WorkflowSelfTestActivity::class.java))
+                }
+                .setNegativeButton("Schließen", null).show()
+        }.apply {
+            backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF247245.toInt())
+            setTextColor(android.graphics.Color.WHITE)
+        }
+        button("Bob direkt öffnen") { quickOpen(PhoneTask.OPEN_BOB) }
+        button("🎤 Bob zuhören lassen – einmal tippen") { openSpeechRecognizer() }
+        section = developer
+        label("Aufträge, Entwicklung und Testberichte")
+        button("Bob Entwickler · Arbeitszentrale öffnen") {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://entwickler.robsimon.workers.dev/"))) }
+                .onFailure { AlertDialog.Builder(this).setMessage("Bob Entwickler konnte nicht geöffnet werden.").setPositiveButton("OK", null).show() }
         }
         button("Mit Gemini an Bob arbeiten") {
             startActivity(Intent(this, GeminiChatActivity::class.java))
@@ -262,12 +356,31 @@ class MainActivity : Activity() {
         button("Meine Aufträge · Screenshots, Sprache und Abläufe") {
             startActivity(Intent(this, WorkflowActivity::class.java))
         }
+        button("Fehlerdiagnose direkt öffnen") { quickOpen(PhoneTask.OPEN_PROBLEMS) }
+        section = products
         button("DEGIRO-Leser · Einrichtung und Einzelprüfungen") {
             startActivity(Intent(this, ProductReadActivity::class.java))
         }
         // Termux is NOT an unrestricted remote terminal. This bridge permits
         // only fixed local Python help / offline encrypted backup actions.
         // Passwords remain in Termux's foreground session, never in Bob Handy.
+        section = more
+        label("Weitere Funktionen und Einstellungen")
+        val expertButton = button(if (expert) "Expertenmodus aktiv · vereinfachen" else "Einfacher Modus · Experten anzeigen") {}
+        // Update the label without rebuilding or re-running any action.
+        expertButton.setOnClickListener {
+            expert = !expert
+            prefs.edit().putBoolean("expert", expert).apply()
+            groups.keys.forEach { expanded(it, expert) }
+            expertButton.text = if (expert) "Expertenmodus aktiv · vereinfachen" else "Einfacher Modus · Experten anzeigen"
+        }
+        val installedVersion = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "unbekannt"
+        label("Installierte Version: $installedVersion")
+        button("Geprüfte Bob-Handy-Updates öffnen") {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ichrob/gold-dashboard1/releases/latest"))) }
+                .onFailure { AlertDialog.Builder(this).setMessage("Die Release-Seite konnte nicht geöffnet werden.").setPositiveButton("OK", null).show() }
+        }
+        section = group("Speicherwartung")
         label("SPEICHERWARTUNG · ohne Termux")
         val nativeArchiveStatus = label(NativeArchiveMaintenance.status(this))
         button("Automatische Wochenendwartung aktivieren") {
@@ -294,6 +407,9 @@ class MainActivity : Activity() {
             NativeArchiveMaintenance.stop(this)
             nativeArchiveStatus.text = NativeArchiveMaintenance.status(this)
         }
+        section = group("Forschung und Simulationen")
+        button("Simulationen direkt öffnen") { quickOpen(PhoneTask.OPEN_SIMULATION) }
+        button("Forschung direkt öffnen") { quickOpen(PhoneTask.OPEN_RESEARCH) }
         val researchScheduleStatus = label(NativeResearchSchedule.status(this))
         button("Forschung · nativen Hintergrundtest starten") {
             AlertDialog.Builder(this).setTitle("Nativer Forschungsplaner: Test aktivieren?")
@@ -320,10 +436,23 @@ class MainActivity : Activity() {
         button("Forschung · Gerätestatus anzeigen") {
             researchScheduleStatus.text = NativeResearchSchedule.status(this)
         }
+        if (NativeResearchRun.savedPilot(this).isFile) {
+            button("Pilotbericht auf diesem Samsung anzeigen") {
+                runCatching {
+                    val file = android.util.AtomicFile(NativeResearchRun.savedPilot(this))
+                    val data = file.openRead().use { raw ->
+                        java.util.zip.GZIPInputStream(raw).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }
+                    AlertDialog.Builder(this).setTitle("Samsung-Forschungsbericht")
+                        .setMessage(org.json.JSONObject(data).toString(2)).setPositiveButton("Schließen", null).show()
+                }.onFailure { researchScheduleStatus.text = "Pilotbericht konnte nicht gelesen werden." }
+            }
+        }
         button("Forschung · Geräteforschung stoppen") {
             NativeResearchSchedule.stop(this)
             researchScheduleStatus.text = NativeResearchSchedule.status(this)
         }
+        section = group("Termux und Archiv")
         val termuxStatus = label(TermuxBridge.displayStatus(this))
         termuxCheckLabel = termuxStatus
         val maintenanceStatus=label(TermuxMaintenance.message)
@@ -378,6 +507,8 @@ class MainActivity : Activity() {
                     }
                 }.show()
         }
+        val commandGroup = group("Sprache und Handy-Aufträge")
+        section = commandGroup
         button("📋 Kopierten ChatGPT-Auftrag prüfen") {
             // Explicit tap only. Never monitor or persist the clipboard.
             // Read plain text only, not URIs, images, account files or links.
@@ -393,7 +524,8 @@ class MainActivity : Activity() {
         chatShareSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            stack.addView(this)
+            // Incoming confirmation stays close to the home actions, not behind a submenu.
+            home.addView(this, 0)
         }
         label("CHATGPT → BOB – freigegebenen Anzeigeauftrag übernehmen", chatShareSection)
         chatShareStatus = label("Noch kein gültiger geteilter Anzeigeauftrag.", chatShareSection)
@@ -417,6 +549,7 @@ class MainActivity : Activity() {
             }
         }
         label("Nur bewusst über Android-Teilen empfangene, harmlose Einzelaufträge. Keine automatische Ausführung, keine Fernkopplung und keine Echtgeldorders.", chatShareSection)
+        section = products
         button("Produktbilder auswählen (falls Teilen nicht klappt)") { openImagePicker() }
         status = label("Noch kein Bild ausgewählt. OCR-Werte sind niemals automatisch ein Handelsnachweis.")
         button("In Bob anzeigen – ohne Kopieren") {
@@ -431,7 +564,7 @@ class MainActivity : Activity() {
         button("Weitere Funktionen und Demo") {
             additional.visibility = if (additional.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
-        stack.addView(additional)
+        products.addView(additional)
         button("OCR-Entwurf kopieren (zum Einfügen in Bob)", additional) {
             if (evidenceDraft.isBlank()) {
                 status.text = "Zuerst genau ein Produkt auf einem Bild auswählen."
@@ -476,6 +609,8 @@ class MainActivity : Activity() {
             startActivity(Intent(this, SyntheticOrderSideActivity::class.java))
         }
 
+        val remoteGroup = group("Fernkopplung und Protokoll")
+        section = remoteGroup
         label("SAMSUNG-FERNKOPPLUNG – freiwillige, zeitlich begrenzte Übergabe. Keine dauerhafte Fernsteuerung.")
         remoteStatus = label("Nicht gekoppelt. Kein Fernauftrag ist zulässig. Alle vorgeschlagenen Aktionen brauchen einen eigenen Tastendruck.")
         button("🔗 Kopplung 30 Minuten freigeben und Einladung bewusst teilen") {
@@ -498,7 +633,7 @@ class MainActivity : Activity() {
             contentDescription = "Bob Fernauftrag"
             setSingleLine(true)
             maxLines = 1
-            stack.addView(this)
+            remoteGroup.addView(this)
         }
         button("Signierten Fernauftrag prüfen – niemals automatisch ausführen") {
             previewRemote(remoteInput.text.toString())
@@ -542,6 +677,7 @@ class MainActivity : Activity() {
         remoteAuditView = label("Protokoll lokal. Keine Schlüssel, Sprachtexte, Bilder oder Kontodaten.")
         label("Wichtig: Die Übergabe erfolgt derzeit nur bewusst per Android-Teilen oder Einfügen. Kein Netzempfang, keine Hintergrundsteuerung, keine Bedienung von DEGIRO und keine Echtgeldorders. Der Freigabeschlüssel bleibt nur bis zum App-Neustart oder maximal 30 Minuten im Speicher.")
 
+        section = commandGroup
         label("HANDYSTEUERUNG – Bob öffnen ist vorausgewählt. Nur auf Prüfen und danach auf Ausführen tippen. Keine Broker-Klicks.")
         commandInput = EditText(this).apply {
             hint = "Bob öffnen oder erlaubten Auftrag eingeben"
@@ -564,12 +700,11 @@ class MainActivity : Activity() {
                 }
                 override fun afterTextChanged(s: Editable?) {}
             })
-            stack.addView(this)
+            commandGroup.addView(this)
         }
         commandStatus = label("Noch kein Handy-Auftrag geprüft. Erst prüfen, dann jede Aktion einzeln bestätigen.")
         // User must deliberately select a recipient in Android's share sheet.
         button("🔎 Diagnose an ChatGPT teilen") { shareDeviceDiagnostics() }
-        button("🎤 Bob zuhören lassen – einmal tippen") { openSpeechRecognizer() }
         button("🎙️ Über Tastatur-Mikrofon sprechen (Alternative)") {
             taskApproval.clear()
             clearVoicePlan()
@@ -584,11 +719,6 @@ class MainActivity : Activity() {
         button("🔊 Bobs Rückmeldung vorlesen") { speakCurrentStatus() }
         // A deliberate tap on these view-only shortcuts is the approval.
         // No microphone, broker command, hidden automation or follow-up is involved.
-        button("Bob direkt öffnen") { quickOpen(PhoneTask.OPEN_BOB) }
-        button("Goldprodukte direkt öffnen") { quickOpen(PhoneTask.OPEN_PRODUCTS) }
-        button("Mein Trade direkt öffnen") { quickOpen(PhoneTask.OPEN_TRADE) }
-        button("Simulationen direkt öffnen") { quickOpen(PhoneTask.OPEN_SIMULATION) }
-        button("Fehlerdiagnose direkt öffnen") { quickOpen(PhoneTask.OPEN_PROBLEMS) }
         button("Produktbilder auswählen – Auftrag vorbereiten") {
             commandInput.setText("Produktbilder auswählen")
         }
@@ -597,7 +727,7 @@ class MainActivity : Activity() {
         }
         button("Goldmarkt – Auftrag vorbereiten") { commandInput.setText("Goldmarkt anzeigen") }
         label("Drücke das Mikrofon und sage z. B.: „Zeige meine Goldprodukte“, „Welches hat den höchsten Hebel?“ oder nach einer Produkterklärung „Warum?“. Einzelne bekannte Bob-Anzeigen öffnen direkt. Unklare Anfragen und mehrteilige Aufträge werden NICHT automatisch ausgeführt. Bei STOPP, Textaufträgen, Bildauswahl und Einstellungen gelten gesonderte Prüfungen. Keine Daueraufnahme; der Android-Sprachanbieter kann online arbeiten.")
-        button("Handy-Auftrag prüfen") {
+        val previewButton = button("Handy-Auftrag prüfen") {
             previewTask(commandInput.text.toString())
         }
         executeButton = button("Geprüften Handy-Auftrag einmalig ausführen") {
@@ -655,12 +785,62 @@ class MainActivity : Activity() {
         // Keep the ONE required action tap directly under the recognized
         // transcript/status, instead of far below all other navigation buttons.
         // Multi-step plans still need a fresh explicit check for each next step.
-        stack.removeView(executeButton)
-        stack.addView(executeButton, stack.indexOfChild(commandStatus) + 1)
+        commandGroup.removeView(previewButton)
+        commandGroup.addView(previewButton, commandGroup.indexOfChild(commandStatus))
+        commandGroup.removeView(executeButton)
+        commandGroup.addView(executeButton, commandGroup.indexOfChild(commandStatus) + 1)
         label("Freigaben gelten einmalig und höchstens 60 Sekunden. Bei Textänderung, App-Wechsel oder STOPP werden sie ungültig.")
-        mainScroll = ScrollView(this).apply { addView(stack) }
-        setContentView(mainScroll)
+        mainScroll = ScrollView(this).apply { isFillViewport = true; addView(stack) }
+        val navButtons = linkedMapOf<String, Button>()
+        val navDefaultColors = linkedMapOf<String, android.content.res.ColorStateList>()
+        val navDefaultTints = linkedMapOf<String, android.content.res.ColorStateList?>()
+        for (page in panels.keys) {
+            navButtons[page] = button(page, nav) { showHandyPage(page) }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                textSize = 12f
+                navDefaultColors[page] = textColors
+                navDefaultTints[page] = backgroundTintList
+            }
+        }
+        navigateHandy = { page, groupName ->
+            if (page in panels) {
+                handyPage = page
+                panels.forEach { (key, view) -> view.visibility = if (key == page) View.VISIBLE else View.GONE }
+                navButtons.forEach { (key, view) ->
+                    val selected = key == page
+                    view.isSelected = selected
+                    view.backgroundTintList = if (selected) android.content.res.ColorStateList.valueOf(0xFF245CB0.toInt()) else navDefaultTints[key]
+                    view.setTextColor(if (selected) android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE) else navDefaultColors.getValue(key))
+                    view.contentDescription = if (selected) "$key · ausgewählt" else key
+                    view.setTypeface(null, if (selected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                }
+                val groupControl = if (page == "Mehr" && groupName != null && groups.containsKey(groupName)) {
+                    expanded(groupName, true)
+                    groups[groupName]?.first
+                } else null
+                refreshHomeStatus()
+                mainScroll.post { mainScroll.scrollTo(0, groupControl?.let { more.top + it.top } ?: 0) }
+            }
+        }
+        shell.addView(header)
+        shell.addView(mainScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        shell.addView(nav)
+        setContentView(shell)
+        showHandyPage(savedInstanceState?.getString("handyPage")?.takeIf { it in panels } ?: "Start")
         processUserShare(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("handyPage", handyPage)
+        super.onSaveInstanceState(outState)
+    }
+
+    @Deprecated("Legacy back handling for the native tab layout")
+    override fun onBackPressed() {
+        if (handyPage != "Start") showHandyPage("Start") else super.onBackPressed()
     }
 
     override fun onPause() {
@@ -887,6 +1067,7 @@ class MainActivity : Activity() {
 
     /** Speech recognition is requested only after a user taps the mic button. */
     private fun openSpeechRecognizer() {
+        showHandyPage("Mehr", "Sprache und Handy-Aufträge")
         // A previous approval must never survive launching an external activity.
         taskApproval.clear()
         executeButton.text = "Geprüften Handy-Auftrag einmalig ausführen"
@@ -989,6 +1170,7 @@ class MainActivity : Activity() {
             true
         } catch (_: Exception) {
             commandStatus.text = "Bob konnte im Browser nicht geöffnet werden."
+            showHandyPage("Mehr", "Sprache und Handy-Aufträge")
             false
         }
     }
@@ -1079,6 +1261,7 @@ class MainActivity : Activity() {
         chatShareApproval.clear()
         chatShareTask = null
         chatShareSection.visibility = View.VISIBLE
+        showHandyPage("Start")
         // Bring user-proposed command and its explicit confirmation into view
         // on an already-scrolled Samsung; no click or activity is triggered.
         if (::mainScroll.isInitialized) mainScroll.post { mainScroll.smoothScrollTo(0, 0) }
@@ -1098,6 +1281,7 @@ class MainActivity : Activity() {
 
     private fun previewRemote(raw: String) {
         if (!::remoteStatus.isInitialized) return
+        showHandyPage("Mehr", "Fernkopplung und Protokoll")
         remotePendingTask = null
         val verified = remoteCoupling.receive(
             raw, SystemClock.elapsedRealtime(), System.currentTimeMillis())
@@ -1194,6 +1378,7 @@ class MainActivity : Activity() {
     }
 
     private fun readImages(uris: List<Uri>, openAfterRead: Boolean = false) {
+        showHandyPage("Produkte")
         val serial = ++imageReadSequence
         imageOutcome = DeviceDiagnosticShare.Outcome.NOT_TESTED
         lastDiagnosticImageCount = uris.size.takeIf { it in 1..4 } ?: 0
@@ -1340,4 +1525,14 @@ class MainActivity : Activity() {
         }
         return total % 10 == 0
     }
+}
+
+// Read-only conflict check: the developer test must never cancel the product reader.
+internal fun developerTestBusy(): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    return MorningReadRun.running || GoldSearchRun.running || PhoneRemote.active() ||
+        ProductReadRequest.active(now) || PinReadinessProbe.running ||
+        LoginToReadHandoff.pending(now) || WorkflowLoginHandoff.pending(now) ||
+        MorningListDelivery.waiting || BobTradeDimMode.running ||
+        WorkflowSelfTestActivity.active || WorkflowService.instance?.hasActiveSession() == true
 }

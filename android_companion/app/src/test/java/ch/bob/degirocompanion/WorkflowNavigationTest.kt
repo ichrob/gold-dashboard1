@@ -4,6 +4,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowNavigationTest {
+    @Test fun outlinedStarRequiresExactlyOneCompleteSymbol() {
+        val rows = listOf(0x0180,0x0380,0x03c0,0x03c0,0x07c0,0xfe7e,0xfe7f,0x700e,
+            0x381c,0x0c30,0x0c30,0x19b0,0x1fd8,0x1e78,0x3c38,0x1018)
+        val pixels = IntArray(96 * 48) { 0xff202e35.toInt() }
+        fun draw(offset: Int) {
+            for (y in 0 until 32) for (x in 0 until 32)
+                if ((rows[y / 2] and (0x8000 ushr (x / 2))) != 0)
+                    pixels[(8 + y) * 96 + offset + x] = 0xffdddddd.toInt()
+        }
+        assertEquals(-1, FavoritesStar.locate(pixels, 96, 48))
+        draw(8)
+        assertTrue(FavoritesStar.locate(pixels, 96, 48) >= 0)
+        draw(56)
+        assertEquals(-1, FavoritesStar.locate(pixels, 96, 48))
+    }
+
+    @Test fun ocrFragmentsMustSpellOneExactTabWithinOneLine() {
+        assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo", "riten")))
+        assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Watch", "list")))
+        assertEquals(0, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo", "riten", "kaufen")))
+        assertEquals(0, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo")))
+        assertEquals(2, WorkflowNavigation.ocrTabFragmentCount(listOf("Favoriten", "Favorites")))
+    }
+
+    @Test fun explicitSelectionRequiresEligibleFirstAttemptAndAndroidSupport() {
+        val cycle = FavoritesRetryCycle()
+        for (eligible in listOf(false, true)) for (supports in listOf(false, true)) {
+            assertEquals(if (eligible && supports) FavoritesRetryCycle.Method.SELECT else FavoritesRetryCycle.Method.OBSERVE,
+                cycle.firstMethod(eligible, supports, true))
+            assertEquals(FavoritesRetryCycle.Method.OBSERVE, cycle.firstMethod(eligible, supports, false))
+        }
+    }
+
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
     @Test fun postClickEvidenceSeparatesWindowSelectionAndDestination() {
@@ -24,6 +57,24 @@ class WorkflowNavigationTest {
         assertEquals(setOf("POST_CLICK_APP_CHANGED","POST_CLICK_WINDOW_CHANGED"),
             WorkflowNavigation.postClickEvidence(step,baseline,WorkflowFrame("org.other",2,emptyList())))
     }
+    @Test fun developerTestRequiresSelectedTabAndDestinationTogetherAfterClick() {
+        val baseline = frame.copy(app = WorkflowAppRoute.DEGIRO)
+        val selected = baseline.nodes.single().copy(selected = true)
+        val body = listOf("Favoriten", "Märkte", "Portfolio", "Produkt suchen").map {
+            WorkflowNode(it, "", false, false)
+        }
+        val run = WorkflowRun(baseline.app, listOf(step), 0, requireTabClick = true, verifyFavoritesView = true)
+        var taps = 0
+        run.tick(baseline, 1, true) { _, _ -> taps++; true }
+        run.tick(baseline.copy(nodes = listOf(selected)), 2, true) { _, _ -> error("Unexpected retry") }
+        assertFalse(run.confirmedTabClick)
+        run.tick(baseline.copy(nodes = baseline.nodes + body), 3, true) { _, _ -> error("Unexpected retry") }
+        assertFalse(run.confirmedTabClick)
+        run.tick(baseline.copy(nodes = listOf(selected) + body), 4, true) { _, _ -> error("Unexpected retry") }
+        assertTrue(run.confirmedTabClick)
+        assertEquals(1, taps)
+    }
+
     @Test fun actionContextEvidenceSeparatesMissingRootTargetAndChangedContext() {
         val app=WorkflowAppRoute.DEGIRO
         assertEquals(emptySet<String>(),WorkflowNavigation.actionContextEvidence(true,true,app,1,app,1))
@@ -48,7 +99,8 @@ class WorkflowNavigationTest {
         val market = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
                 "Portfolio","Orders","Favoriten").map { WorkflowNode(it,"",false,true) })
-        assertFalse(WorkflowNavigation.canRetryVisually(market,1,0))
+        assertFalse(WorkflowNavigation.canRetryVisually(market,0,0))
+        assertTrue(WorkflowNavigation.canRetryVisually(market,1,0))
         assertTrue(WorkflowNavigation.canRetryVisually(market,2,0))
         assertFalse(WorkflowNavigation.canRetryVisually(market,2,3))
         assertFalse(WorkflowNavigation.canRetryVisually(market.copy(app="org.example.app"),2,0))
@@ -78,7 +130,7 @@ class WorkflowNavigationTest {
         assertEquals(7, LocalWorkflow.target(step,resolved))
         assertEquals("VISUAL_TARGET_AMBIGUOUS", WorkflowNavigation.visualRetryBlock(raw,raw,2,0))
         assertNull(WorkflowNavigation.visualRetryBlock(raw,resolved,2,0))
-        assertEquals("VISUAL_TOO_EARLY", WorkflowNavigation.visualRetryBlock(raw,resolved,1,0))
+        assertEquals("VISUAL_TOO_EARLY", WorkflowNavigation.visualRetryBlock(raw,resolved,0,0))
         assertEquals("VISUAL_LIMIT", WorkflowNavigation.visualRetryBlock(raw,resolved,2,3))
         val withOrder = raw.copy(nodes=raw.nodes+WorkflowNode("Order bestätigen","order",false,true))
         assertEquals("VISUAL_FORM_BLOCK", WorkflowNavigation.visualRetryBlock(withOrder,resolve(withOrder),2,0))
@@ -270,6 +322,18 @@ class WorkflowNavigationTest {
             val extra=raw.copy(nodes=raw.nodes+WorkflowNode(label,"overlap",false,true))
             val correlated=check(f=extra,bounds=boxes+box(300,1450,340,1550),
                 links=structure+WorkflowNavigation.NodeStructure(-1,false,clickAction=true))
+            if (label=="Andere Aktion") {
+                assertEquals(box(170,1450,296,1550),correlated.plan?.target)
+                assertTrue("FOCUSED_CLEAR_CROP" in correlated.evidence)
+                val covered=check(f=extra,bounds=boxes+boxes[6],
+                    links=structure+WorkflowNavigation.NodeStructure(-1,false,clickAction=true))
+                assertNull(covered.plan)
+                val twice=extra.copy(nodes=extra.nodes+WorkflowNode("Weitere Aktion","",false,true))
+                val both=check(f=twice,bounds=boxes+listOf(box(300,1450,340,1550),box(150,1450,180,1550)),
+                    links=structure+List(2) { WorkflowNavigation.NodeStructure(-1,false,clickAction=true) })
+                assertEquals(box(184,1450,296,1550),both.plan?.target)
+                continue
+            }
             assertNull(correlated.plan)
             assertEquals("FOCUSED_VISUAL_COMPETING_CONTROL",correlated.code)
             assertEquals(setOf(expected),correlated.evidence.filter { it.startsWith("FOCUSED_PARTIAL_CLICK_") }.toSet())
@@ -329,6 +393,31 @@ class WorkflowNavigationTest {
         assertTrue(WorkflowNavigation.focusedTapPoints(plan.copy(launcher=box(220,1470,330,1540)),word).isEmpty())
         assertEquals(listOf(WorkflowNavigation.TapMethod.LABEL),
             WorkflowNavigation.focusedTapPoints(plan,box(190,1490,290,1510)).map { it.method })
+    }
+
+    @Test fun competingControlSwitchesMethodOnlyAfterObservedMisses() {
+        val cycle = FavoritesRetryCycle()
+        assertEquals(FavoritesRetryCycle.Method.CLICK, cycle.method(true, 1, true, false))
+        assertEquals(FavoritesRetryCycle.Method.SELECT, cycle.method(true, 2, true, false))
+        assertEquals(FavoritesRetryCycle.Method.OBSERVE, cycle.method(true, 2, true, true))
+        assertEquals(FavoritesRetryCycle.Method.CLICK, cycle.method(true, 2, false, false))
+        assertEquals(FavoritesRetryCycle.Method.OBSERVE, cycle.method(true, 18, false, false))
+        assertEquals(FavoritesRetryCycle.Method.CLICK, cycle.method(false, 18, false, false))
+    }
+
+    @Test fun nativeSelectionAloneDoesNotConfirmTheDestination() {
+        val tab = WorkflowNode("Favoriten","",false,true)
+        val page = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
+            listOf(tab, WorkflowNode("Märkte","",false,true), WorkflowNode("Portfolio","",false,true)))
+        val run = WorkflowRun(page.app, listOf(step), 0, requireTabClick=true)
+        run.requireTabDestination = true
+        run.tick(page, 0, true) { _, _ -> true }
+        val selected = page.copy(nodes=listOf(tab.copy(selected=true)) + page.nodes.drop(1))
+        run.tick(selected, 100, true) { _, _ -> error("unexpected retry") }
+        assertFalse(run.confirmedTabClick)
+        run.tick(selected.copy(nodes=selected.nodes + listOf(WorkflowNode("Favoriten","",false,false),
+            WorkflowNode("Produkt suchen","",false,false))), 200, true) { _, _ -> error("unexpected retry") }
+        assertTrue(run.confirmedTabClick)
     }
 
     @Test fun activeRetryRechecksContextAndKeepsVisualVeto() {

@@ -161,7 +161,8 @@ test('all twelve history routes honor their source, frame, original revision and
     const cutoff=new Date(130*step+1000).toISOString().replace(/\.\d{3}Z$/,'.000001Z');
     const rows=[{source_key:key,open_time:clock,recorded_at:new Date(3*step).toISOString().replace('.000Z','.000001Z'),
       fingerprint:'a'.repeat(64),payload:{close:1}}];
-    const data=JSON.stringify(rows), gzip=gzipSync(data), digest=hash(gzip);
+    const data=JSON.stringify(rows).replace('"close":1}', '"close":1.0}');
+    const gzip=gzipSync(data), digest=hash(gzip);
     const cursor=[key,clock,rows[0].fingerprint];
     const page={key:root+digest+'.json.gz',compressedSha256:digest,
       compressedBytes:gzip.length,uncompressedBytes:data.length,
@@ -194,7 +195,9 @@ test('all twelve history routes honor their source, frame, original revision and
     assert.equal((await get(key,{...params,openTime:String(130*step)})).status,400);
     const newer=await get(key+'/page',{manifest:id,asOf:cutoff});
     assert.equal(newer.status,200);
-    const result=await newer.json();
+    const raw=await newer.text();
+    if (key==='biquote/1m') assert.match(raw,/"close":1\.0\}/);
+    const result=JSON.parse(raw);
     assert.equal(result.key,key);
     assert.equal(result.firstOpenTime,2*step);
     assert.equal(result.lastOpenTime,129*step);

@@ -1,6 +1,7 @@
 package ch.bob.degirocompanion
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.KeyguardManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -39,6 +40,7 @@ class WorkflowService : AccessibilityService() {
     private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
     private var learnedRoutes: List<List<WorkflowStep>>? = null
+    private val windowListFlag = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
     private val foregroundWait = WorkflowForegroundWait()
     private var suppressProgress = false
     private var progressView: android.widget.TextView? = null
@@ -72,6 +74,7 @@ class WorkflowService : AccessibilityService() {
         progressView = null
     }
     private var selected = ""
+    internal fun hasActiveSession(): Boolean = selected.isNotEmpty()
     private data class StopLossPortfolioRun(val started: Long, val startedElapsed: Long = SystemClock.elapsedRealtime(),
         var attempts: Int = 0, var accepted: Int = 0, var code: String = "PORTFOLIO_NOT_CONFIRMED",
         var detailAttempted: Boolean = false, var evidence: String = "", var savedProgress: String = "",
@@ -134,6 +137,8 @@ class WorkflowService : AccessibilityService() {
     private var visualPending = false
     private var visualRetryAttempts = 0
     private val focusedMethodsTried=mutableSetOf<WorkflowNavigation.TapMethod>()
+    private var firstTapWindowObserved = false
+    private var firstForeignWindow: String? = null
     private var lastFavoritesMethod:String?=null
     private fun beginFavoritesMethod(method:String) {
         if (lastFavoritesMethod!=null) noteFavorites("FAVORITES_PREVIOUS_UNCONFIRMED")
@@ -171,6 +176,23 @@ class WorkflowService : AccessibilityService() {
             val unlocked = !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
             if (!unlocked) { finish("Gestoppt: Bildschirm gesperrt"); return }
             val root = rootInActiveWindow
+            if (resolveFavoritesTab && !firstTapWindowObserved && run?.favoritesClickAttempts == 1) {
+                val observed = root?.packageName?.toString().orEmpty()
+                val window = if (observed == selected) "DEGIRO"
+                    else foregroundWait.favoritesWindow(observed, packageName).removePrefix("FAVORITES_WINDOW_")
+                noteFavorites("FIRST_TAP_WINDOW_" + window)
+                firstTapWindowObserved = true
+            }
+            if (resolveFavoritesTab && firstTapWindowObserved) {
+                if (root?.packageName?.toString() == selected) {
+                    val attempts = run?.favoritesClickAttempts ?: 0
+                    val accepted = favoritesObservations["CLICK_ACCEPTED"] ?: 0
+                    showProgress("Favoriten · Tippversuche: $attempts · angenommen: $accepted\nBob prüft, ob sich die Favoriten geöffnet haben.")
+                } else {
+                    if (root?.packageName?.toString() == packageName && progressView != null) suppressProgress = true
+                    clearProgress()
+                }
+            }
             if (root == null) {
                 run?.observePostClick(null)?.forEach(::noteFavorites)
                 stopLossPortfolioRun?.let { if (it.evidence.isBlank()) { it.code = "NO_WINDOW"; saveStopLossProgress(it) } }
@@ -195,7 +217,18 @@ class WorkflowService : AccessibilityService() {
                     autoObservation?.interruptStability()
                     val favoritesCapture = resolveFavoritesTab && run != null &&
                         observed == "com.samsung.android.app.smartcapture"
-                    if (foregroundWait.expired(SystemClock.elapsedRealtime(), favoritesCapture)) {
+                    val postTap = resolveFavoritesTab && (run?.favoritesClickAttempts ?: 0) > 0
+                    val kind = foregroundWait.favoritesWindow(observed, packageName)
+                    if (postTap) {
+                        if (firstForeignWindow == null && run?.favoritesClickAttempts == 1) {
+                            firstForeignWindow = kind
+                            testReport?.event("Erste Fensterabweichung nach Tipp · ${FavoritesTestReport.label(kind)}")
+                        }
+                        noteFavorites(kind)
+                        visualTab = null
+                    }
+                    val transient = favoritesCapture || (postTap && kind != "FAVORITES_WINDOW_OTHER")
+                    if (foregroundWait.expired(SystemClock.elapsedRealtime(), transient)) {
                         val label = if (observed.isBlank()) null else runCatching {
                             packageManager.getApplicationLabel(packageManager.getApplicationInfo(observed, 0)).toString()
                         }.getOrNull()
@@ -210,7 +243,11 @@ class WorkflowService : AccessibilityService() {
                     return
                 }
                 val paused = foregroundWait.captureDuration(SystemClock.elapsedRealtime())
-                if (paused > 0) run?.resumeAfterCapture(paused)
+                if (paused > 0) {
+                    if (resolveFavoritesTab && (run?.favoritesClickAttempts ?: 0) > 0)
+                        noteFavorites("FAVORITES_WINDOW_RETURNED")
+                    run?.resumeAfterCapture(paused)
+                }
                 foregroundWait.reset()
             }
             val now = SystemClock.elapsedRealtime()
@@ -394,7 +431,7 @@ class WorkflowService : AccessibilityService() {
                 val regionSafe = resolveFavoritesTab && visualRegionSafe(rawFrame, refs, regionBounds)
                 val contextBlock = if (resolveFavoritesTab) WorkflowNavigation.marketVisualBlock(rawFrame,region) else "VISUAL_CONTEXT"
                 val focusedCheck = if (visualBlock=="VISUAL_ACTION_BLOCK" && regionSafe &&
-                    retryRun!=null && retryRun.favoritesClickAttempts>=2 && visualRetryAttempts<3)
+                    retryRun!=null && retryRun.favoritesClickAttempts>=1 && visualRetryAttempts<3)
                     focusedVisualCheck(rawFrame,frame,refs,regionBounds,tree,visibleIndices) else null
                 val focusedPlan=focusedCheck?.plan
                 focusedCheck?.let { check ->
@@ -403,7 +440,7 @@ class WorkflowService : AccessibilityService() {
                 }
                 val effectiveVisualBlock = if (focusedPlan!=null) null else visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
                 val retryVisual = effectiveVisualBlock == null
-                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
+                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 1) {
                     noteFavorites(effectiveVisualBlock ?: "VISUAL_READY")
                     if (effectiveVisualBlock == "VISUAL_ACTION_BLOCK" || retryVisual)
                         WorkflowNavigation.actionEvidence(rawFrame,includeAllowed=retryVisual,region=region).forEach(::noteFavorites)
@@ -535,7 +572,7 @@ class WorkflowService : AccessibilityService() {
                 val cycle = if (repairTab) favoritesRetryCycle.next(nowForRetry,active!!.favoritesClickAttempts,
                     safeSemantic && !preparingVisual && visualRetryIndex==null)
                     else FavoritesRetryCycle.Decision.WAIT
-                val needsCycle = repairTab && semanticAttempts>=2 && visualRetryIndex==null
+                val needsCycle = repairTab && semanticAttempts>=1 && visualRetryIndex==null
                 if (needsCycle && !preparingVisual && cycle==FavoritesRetryCycle.Decision.REFRESH &&
                     step!=null && !WorkflowNavigation.selected(step,frame)) {
                     visualTab=null
@@ -553,7 +590,21 @@ class WorkflowService : AccessibilityService() {
                     handler.postDelayed(this,500)
                     return
                 }
-                val pauseMethod = needsCycle && cycle!=FavoritesRetryCycle.Decision.RETRY
+                val tabNode = semanticTab?.let { refs.getOrNull(it.index) }
+                val supportsSelect = tabNode?.actionList?.any { it.id == AccessibilityNodeInfo.ACTION_SELECT } == true
+                val missedClicks = minOf(semanticAttempts, favoritesObservations["POST_CLICK_TARGET_UNSELECTED"] ?: 0,
+                    favoritesObservations["POST_CLICK_DESTINATION_MISSING"] ?: 0)
+                val retryMethod = when {
+                    !needsCycle -> favoritesRetryCycle.firstMethod(safeSemantic, supportsSelect,
+                        active?.favoritesClickAttempts == 0)
+                    safeSemantic && missedClicks > 0 && "FAVORITES_TAP_SELECT" in favoritesObservations &&
+                        "FAVORITES_TAP_SEMANTIC" !in favoritesObservations -> FavoritesRetryCycle.Method.CLICK
+                    safeSemantic && missedClicks > 0 && supportsSelect &&
+                        "FAVORITES_TAP_SELECT" !in favoritesObservations -> FavoritesRetryCycle.Method.SELECT
+                    else -> FavoritesRetryCycle.Method.OBSERVE
+                }
+                val pauseMethod = needsCycle && (cycle!=FavoritesRetryCycle.Decision.RETRY ||
+                    retryMethod == FavoritesRetryCycle.Method.OBSERVE)
                 active?.deferTabRetry = preparingVisual || pauseMethod
                 if (preparingVisual) noteFavorites("VISUAL_WAITING")
                 if (pauseMethod) noteFavorites("VISUAL_METHOD_PAUSED")
@@ -672,12 +723,26 @@ class WorkflowService : AccessibilityService() {
                         false
                     }
                     else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
-                        if (step.selectsTab) {
-                            noteFavorites("SEMANTIC_CLICK_ATTEMPT")
-                            beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
-                            if (needsCycle) noteFavorites("RETRY_SEMANTIC")
+                        if (step.selectsTab && retryMethod == FavoritesRetryCycle.Method.SELECT && n == tabNode) {
+                            if (!needsCycle) noteFavorites("SEMANTIC_CLICK_ATTEMPT")
+                            beginFavoritesMethod("FAVORITES_TAP_SELECT")
+                            active.requireTabDestination = true
+                            n.performAction(AccessibilityNodeInfo.ACTION_SELECT)
+                        } else {
+                            if (needsCycle && step.selectsTab && (retryMethod != FavoritesRetryCycle.Method.CLICK || n != tabNode))
+                                return@dispatchClick false
+                            if (step.selectsTab) {
+                                if (active.favoritesClickAttempts == 1) {
+                                    noteFavorites(if (supportsSelect) "FIRST_SELECT_OFFERED" else "FIRST_SELECT_ABSENT")
+                                    noteFavorites(if (safeSemantic) "FIRST_SELECT_CONTEXT_READY" else "FIRST_SELECT_CONTEXT_MISSING")
+                                    testReport?.event("Erste Reiteraktion · Auswahl angeboten: $supportsSelect · geprüfter Marktkontext: $safeSemantic")
+                                }
+                                noteFavorites("SEMANTIC_CLICK_ATTEMPT")
+                                beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
+                                if (needsCycle) noteFavorites("RETRY_SEMANTIC")
+                            }
+                            n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                         }
-                        n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     }.also { success ->
                         if (step.selectsTab) noteFavorites(if (success) "CLICK_ACCEPTED" else "CLICK_REJECTED")
                         if (success && step.target.startsWith("Symbol: ")) { symbolIssuedStep = run?.index ?: -1; symbolMatch = null }
@@ -691,7 +756,7 @@ class WorkflowService : AccessibilityService() {
                     if (it.finished) {
                         if (it.confirmedTabClick) {
                             lastFavoritesMethod?.let { method -> noteFavorites("FAVORITES_CONFIRMED_"+method.removePrefix("FAVORITES_TAP_")) }
-                            if (lastFavoritesMethod!=null && lastFavoritesMethod!="FAVORITES_TAP_SEMANTIC")
+                            if (lastFavoritesMethod!=null && lastFavoritesMethod !in setOf("FAVORITES_TAP_SEMANTIC", "FAVORITES_TAP_SELECT"))
                                 noteFavorites("VISUAL_DESTINATION_CONFIRMED")
                         }
                         finish(it.status); return
@@ -704,7 +769,7 @@ class WorkflowService : AccessibilityService() {
                     if (it.correction.isNotBlank()) {
                         message += " · " + it.correction
                     }
-                    if (frame.app == WorkflowAppRoute.DEGIRO) showProgress(message)
+                    if (frame.app == WorkflowAppRoute.DEGIRO && !resolveFavoritesTab) showProgress(message)
 
                 }
                 if (frame.app == selected && LocalWorkflow.protected(frame)) { finish("Geschützte Ansicht: Lesen und Bedienung gestoppt"); return }
@@ -786,6 +851,9 @@ class WorkflowService : AccessibilityService() {
         repairId = caseId ?: if (resolveFavoritesTab) WorkflowRepair.openId(this) else null
         val now = SystemClock.elapsedRealtime()
         val repairDuration = WorkflowNavigation.TEST_DURATION_MS.takeIf { resolveFavoritesTab && repairId != null }
+        if (repairDuration != null && Build.VERSION.SDK_INT >= 34) {
+            serviceInfo = serviceInfo.apply { flags = flags or windowListFlag }
+        }
         if (repairDuration != null) until = now + repairDuration
         WorkflowHealth.record(this,"STARTED","NONE",0,0)
         autoObservation = if (repairDuration != null)
@@ -839,7 +907,7 @@ class WorkflowService : AccessibilityService() {
                 finish("Ziel noch nicht sichtbar und kein eindeutiger gespeicherter Weg vorhanden. Den Weg einmal unter Bob etwas beibringen vormachen oder die nötigen Schritte angeben.")
                 return
             }
-            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = mustPressTab || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }); healthSource = "LOCAL"
+            run = WorkflowRun(selected,approached,SystemClock.elapsedRealtime(), ownerLimits, requireTabClick = mustPressTab || (resolveFavoritesTab && approached.size > steps.size), favoritesDeadline = until.takeIf { repairId != null && resolveFavoritesTab }, verifyFavoritesView = resolveFavoritesTab); healthSource = "LOCAL"
             message = if (approached.size > steps.size) "Bob prüft den Navigationsweg und anschließend die Zielansicht" else "Prüfe deinen Auftrag auf dem aktuellen Bildschirm"
             return
         }
@@ -945,9 +1013,9 @@ class WorkflowService : AccessibilityService() {
         if (WorkflowRepair.applies(selected, replaySteps)) {
             val completed = run
             if (completed != null && WorkflowAiPolicy.verified(completed)) {
-                WorkflowRepair.confirmed(this, repairId, completed.confirmedTabClick)
+                WorkflowRepair.confirmed(this, repairId, completed.confirmedTabClick, lastFavoritesMethod)
             } else if (reason != "Ziel bereits erreicht · keine weitere Aktion nötig") {
-                WorkflowRepair.failed(this, reason)
+                WorkflowRepair.failed(this, reason, firstWindow = firstForeignWindow)
                 if (completed == null) {
                     val stopped = WorkflowRun(selected, replaySteps!!, SystemClock.elapsedRealtime(), ownerLimits)
                     stopped.stop(reason)
@@ -957,6 +1025,8 @@ class WorkflowService : AccessibilityService() {
                 }
             }
         }
+        firstForeignWindow = null
+        firstTapWindowObserved = false
         favoritesObservations.clear()
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
         val explicitReplay = replaySteps
@@ -1013,7 +1083,13 @@ class WorkflowService : AccessibilityService() {
             message += "\nDiagnose: " + localReport
         }
         if (notify) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
-        serviceInfo?.let { serviceInfo = it.apply { packageNames = arrayOf(packageName); notificationTimeout = 150 } }
+        serviceInfo?.let {
+            serviceInfo = it.apply {
+                flags = flags and windowListFlag.inv()
+                packageNames = arrayOf(packageName)
+                notificationTimeout = 150
+            }
+        }
         if (chainSuccess && chain != null) {
             val next = chain.index + 1
             if (next == chain.stages.size) {
@@ -1270,7 +1346,9 @@ class WorkflowService : AccessibilityService() {
                 }
                 val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                 val top = h - crop.height
-                reader.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { resultText ->
+                val scale = if (focused != null && crop.width <= 512 && crop.height <= 192) 2 else 1
+                val input = if (scale == 2) Bitmap.createScaledBitmap(crop, crop.width * 2, crop.height * 2, true) else crop
+                reader.process(InputImage.fromBitmap(input, 0)).addOnSuccessListener { resultText ->
                     if (generation != token) return@addOnSuccessListener
                     val current = rootInActiveWindow
                     if (current?.windowId != window || current.packageName?.toString() != selected ||
@@ -1281,11 +1359,25 @@ class WorkflowService : AccessibilityService() {
                     if (focused!=null) {
                         // OCR has to independently recognize the exact target INSIDE
                         // its own crop. No text from surrounding controls is interpreted.
-                        val hit=resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }
-                            .filter { WorkflowNavigation.isTab(it.text) }.singleOrNull()?.boundingBox
-                        if (hit!=null && hit.left>=0 && hit.top>=0 && hit.right<=crop.width &&
-                            hit.bottom<=crop.height && hit.width()>0 && hit.height()>0 &&
-                            visualCaptureStillSafe(expected,bounds,focused)) {
+                        val lines = resultText.textBlocks.flatMap { it.lines }
+                        val hits = lines.flatMap { line ->
+                            val exact = line.elements.filter { WorkflowNavigation.isTab(it.text) }
+                            when {
+                                exact.isNotEmpty() -> exact.map { it.boundingBox }
+                                WorkflowNavigation.ocrTabFragmentCount(line.elements.map { it.text }) == 1 ->
+                                    listOf(line.boundingBox)
+                                else -> emptyList()
+                            }
+                        }
+                        val box = hits.singleOrNull()
+                        val hit = box?.takeIf { it.left >= 0 && it.top >= 0 && it.right <= input.width &&
+                            it.bottom <= input.height && it.width() > 0 && it.height() > 0 }?.let {
+                            android.graphics.Rect(it.left / scale, it.top / scale,
+                                (it.right + scale - 1) / scale, (it.bottom + scale - 1) / scale)
+                        }
+                        if (!visualCaptureStillSafe(expected,bounds,focused)) {
+                            noteFavorites("VISUAL_FRAME_CHANGED")
+                        } else if (hit != null) {
                             val word=WorkflowNavigation.NavigationBox(focused.target.left+hit.left,
                                 focused.target.top+hit.top,focused.target.left+hit.right,focused.target.top+hit.bottom)
                             val point=WorkflowNavigation.focusedTapPoints(focused,word)
@@ -1301,7 +1393,27 @@ class WorkflowService : AccessibilityService() {
                                 visualTab=VisualTab(token,window,bounds,point.x,point.y,capturedAt,focused,point.method)
                                 noteFavorites("FOCUSED_METHOD_READY")
                             }
-                        } else noteFavorites("OCR_TAB_MISSING")
+                        } else {
+                            noteFavorites(when {
+                                lines.isEmpty() -> "OCR_CROP_EMPTY"
+                                hits.isEmpty() -> "OCR_CROP_NO_TAB"
+                                hits.size > 1 -> "OCR_CROP_AMBIGUOUS"
+                                else -> "OCR_CROP_INVALID_BOX"
+                            })
+                            noteFavorites("OCR_TAB_MISSING")
+                            if (lines.isEmpty() && WorkflowNavigation.TapMethod.STAR !in focusedMethodsTried &&
+                                crop.width in 12..512 && crop.height in 12..320) {
+                                val pixels = IntArray(crop.width * crop.height)
+                                crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
+                                val center = FavoritesStar.locate(pixels, crop.width, crop.height)
+                                if (center >= 0) {
+                                    visualTab = VisualTab(token, window, bounds,
+                                        focused.target.left + center % crop.width, focused.target.top + center / crop.width,
+                                        capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
+                                    noteFavorites("FOCUSED_METHOD_READY")
+                                }
+                            }
+                        }
                     } else {
                         val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
                             word.boundingBox?.let { WorkflowNavigation.Caption(word.text,it.centerX(),top + it.centerY(),it.height()) }
@@ -1313,7 +1425,8 @@ class WorkflowService : AccessibilityService() {
                         } else noteFavorites("OCR_TAB_MISSING")
                     }
                 }.addOnFailureListener { if (generation == token) noteFavorites("OCR_UNAVAILABLE") }
-                    .addOnCompleteListener { reader.close(); crop.recycle(); if (generation == token) visualPending = false }
+                    .addOnCompleteListener { reader.close(); if (input !== crop) input.recycle(); crop.recycle()
+                        if (generation == token) visualPending = false }
             }
         })
     }
