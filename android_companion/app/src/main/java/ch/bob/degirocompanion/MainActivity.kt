@@ -436,6 +436,18 @@ class MainActivity : Activity() {
         button("Forschung · Gerätestatus anzeigen") {
             researchScheduleStatus.text = NativeResearchSchedule.status(this)
         }
+        if (NativeResearchRun.savedPilot(this).isFile) {
+            button("Pilotbericht auf diesem Samsung anzeigen") {
+                runCatching {
+                    val file = android.util.AtomicFile(NativeResearchRun.savedPilot(this))
+                    val data = file.openRead().use { raw ->
+                        java.util.zip.GZIPInputStream(raw).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }
+                    AlertDialog.Builder(this).setTitle("Samsung-Forschungsbericht")
+                        .setMessage(org.json.JSONObject(data).toString(2)).setPositiveButton("Schließen", null).show()
+                }.onFailure { researchScheduleStatus.text = "Pilotbericht konnte nicht gelesen werden." }
+            }
+        }
         button("Forschung · Geräteforschung stoppen") {
             NativeResearchSchedule.stop(this)
             researchScheduleStatus.text = NativeResearchSchedule.status(this)
