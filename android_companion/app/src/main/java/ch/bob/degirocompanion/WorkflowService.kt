@@ -137,6 +137,7 @@ class WorkflowService : AccessibilityService() {
     private var visualPending = false
     private var visualRetryAttempts = 0
     private val focusedMethodsTried=mutableSetOf<WorkflowNavigation.TapMethod>()
+    private var favoritesCropAttempt = 0
     private var firstTapWindowObserved = false
     private var firstForeignWindow: String? = null
     private var lastFavoritesMethod:String?=null
@@ -1026,6 +1027,7 @@ class WorkflowService : AccessibilityService() {
             }
         }
         firstForeignWindow = null
+        favoritesCropAttempt = 0
         firstTapWindowObserved = false
         favoritesObservations.clear()
         val retryPlan = if (resolveFavoritesTab) replaySteps ?: LocalWorkflow.parse(recipeGoal, ownerLimits.maxSteps) else null
@@ -1257,7 +1259,7 @@ class WorkflowService : AccessibilityService() {
             WorkflowNavigation.NodeStructure(parents[index],structural(n),kind,
                 n.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK })
         }
-        return WorkflowNavigation.focusedVisualCheck(raw,resolved,box(bounds),boxes,focused,structure)
+        return WorkflowNavigation.focusedVisualCheck(raw,resolved,box(bounds),boxes,focused,structure,favoritesCropAttempt)
     }
 
     private fun visualCaptureStillSafe(expected: WorkflowFrame, bounds: android.graphics.Rect,
@@ -1401,7 +1403,7 @@ class WorkflowService : AccessibilityService() {
                                 else -> "OCR_CROP_INVALID_BOX"
                             })
                             noteFavorites("OCR_TAB_MISSING")
-                            if (lines.isEmpty() && WorkflowNavigation.TapMethod.STAR !in focusedMethodsTried &&
+                            if (hits.isEmpty() && WorkflowNavigation.TapMethod.STAR !in focusedMethodsTried &&
                                 crop.width in 12..512 && crop.height in 12..320) {
                                 val pixels = IntArray(crop.width * crop.height)
                                 crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
@@ -1411,7 +1413,13 @@ class WorkflowService : AccessibilityService() {
                                         focused.target.left + center % crop.width, focused.target.top + center / crop.width,
                                         capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
                                     noteFavorites("FOCUSED_METHOD_READY")
+                                } else {
+                                    noteFavorites("STAR_NO_UNIQUE_MATCH")
+                                    favoritesCropAttempt++
                                 }
+                            } else if (hits.isEmpty() && WorkflowNavigation.TapMethod.STAR !in focusedMethodsTried) {
+                                noteFavorites("STAR_CROP_SIZE")
+                                favoritesCropAttempt++
                             }
                         }
                     } else {
