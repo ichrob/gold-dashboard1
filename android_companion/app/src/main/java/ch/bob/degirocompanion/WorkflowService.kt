@@ -433,7 +433,7 @@ class WorkflowService : AccessibilityService() {
                     noteFavorites(check.code)
                     check.evidence.forEach(::noteFavorites)
                 }
-                val effectiveVisualBlock = if (focusedPlan!=null) null else visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
+                val effectiveVisualBlock = if (focusedPlan != null) null else if (!regionSafe) "VISUAL_REGION_BLOCK" else visualBlock
                 val retryVisual = effectiveVisualBlock == null
                 if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 1) {
                     noteFavorites(effectiveVisualBlock ?: "VISUAL_READY")
@@ -693,7 +693,7 @@ class WorkflowService : AccessibilityService() {
                                 return@tick false
                             }
                             visualRetryAttempts++
-                            testReport?.event("Visueller Alternativtipp $visualRetryAttempts/3 nach semantischen Klicks")
+                            testReport?.event("Stern im Favoriten-Reiter bestätigt · Geste wird angefordert")
                         } else testReport?.event("Tipp auf visuell erkanntes Ziel angefordert")
                         noteFavorites("VISUAL_CLICK_ATTEMPT")
                         if (visualTarget.focused!=null) {
