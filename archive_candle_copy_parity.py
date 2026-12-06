@@ -7,6 +7,7 @@ No network, production reads, source change capture, deletion or cutover.
 import hashlib
 import json
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 import shutil
 import sqlite3
@@ -45,6 +46,15 @@ def copy_field(raw):
     return out.decode('utf-8')
 
 
+def receipt_float(literal):
+    """Only compare a COPY decimal if the receipt can express its exact value."""
+    value = float(literal)
+    original = Decimal(literal)
+    if not original.is_finite() or Decimal(str(value)) != original:
+        raise ValueError('Candle decimal loses precision in the archive receipt')
+    return value
+
+
 def copy_row(line, *, now):
     if not line.endswith(b'\n') or len(line) > evidence_archive.MAX_ROW_BYTES + 1:
         raise ValueError('Invalid candle COPY row')
@@ -56,7 +66,7 @@ def copy_row(line, *, now):
     if at.tzinfo is None:
         raise ValueError('Candle timestamp has no UTC offset')
     row = dict(source_key=key, open_time=int(clock), fingerprint=fingerprint,
-               payload=json.loads(payload),
+               payload=json.loads(payload, parse_float=receipt_float),
                recorded_at=at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'))
     return normalized_page([row], now=now)[0]
 

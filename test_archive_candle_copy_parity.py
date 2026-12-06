@@ -29,12 +29,12 @@ class SavedCandleCopyTests(unittest.TestCase):
         self.expected = receipt.result()
         self.pages = [pack(self.rows, now=NOW)]
 
-    def make_zip(self, rows, *, columns=None):
+    def make_zip(self, rows, *, columns=None, encode_payload=json.dumps):
         stage = self.root / 'stage'
         stage.mkdir(exist_ok=True)
         raw = b''.join(b'\t'.join(map(escaped, (
             row['source_key'], str(row['open_time']), row['fingerprint'],
-            json.dumps(row['payload'], ensure_ascii=True),
+            encode_payload(row['payload']),
             row['recorded_at'].replace('T', ' ').replace('Z', '+00')))) + b'\n'
             for row in rows)
         (stage / '0.copy').write_bytes(raw)
@@ -95,3 +95,19 @@ class SavedCandleCopyTests(unittest.TestCase):
         for invalid in (b'\\N', b'\\q', b'\\'):
             with self.assertRaises(ValueError):
                 parity.copy_field(invalid)
+
+    def test_distinct_decimal_copy_price_cannot_match_rounded_r2_price(self):
+        self.rows[0]['payload']['close'] = 2001.25
+        receipt = SnapshotReceipt('independent-source', now=NOW)
+        receipt.add(self.rows)
+        pages = [pack(self.rows, now=NOW)]
+
+        def verify(literal):
+            def encode(payload):
+                return json.dumps(payload).replace('2001.25', literal)
+            path, sha = self.make_zip(self.rows, encode_payload=encode)
+            return parity.verify_candle_copy(path, sha, receipt.result(), pages, now=NOW)
+
+        self.assertTrue(verify('2001.25000')['copyValuesMatch'])
+        with self.assertRaises(ValueError):
+            verify('2001.250000000000000001')
