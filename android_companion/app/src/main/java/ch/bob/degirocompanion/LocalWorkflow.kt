@@ -86,7 +86,8 @@ internal object LocalWorkflow {
 
 /** Exactly-once actions; only observation is retried. Failed/uncertain clicks are never replayed. */
 internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val started: Long,
-    private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits(), private val requireTabClick: Boolean = false, private val favoritesDeadline: Long? = null) {
+    private val limits: WorkflowOwnerLimits = WorkflowOwnerLimits(), private val requireTabClick: Boolean = false, private val favoritesDeadline: Long? = null,
+    private val verifyFavoritesView: Boolean = false) {
     var steps = steps.toList(); private set
     private var recoveredRoute = false
     private var extendedVerification = false
@@ -180,6 +181,10 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
         if (issuedAt != null) {
             val verified = when (step.action) {
                 WorkflowAction.CLICK -> (frame != baseline || (requireTabClick && step.selectsTab && now > issuedAt!!)) && when {
+                    step.selectsTab && verifyFavoritesView -> WorkflowNavigation.postClickState(step, frame).let {
+                        val before = baseline?.let { prior -> WorkflowNavigation.postClickState(step, prior) }
+                        it.targetSelected && it.destinationVisible && before != it
+                    }
                     step.selectsTab -> if (requireTabDestination) WorkflowNavigation.postClickState(step, frame).destinationVisible
                         else WorkflowNavigation.selected(step, frame)
                     step.opensSearch -> WorkflowSearch.fields(frame).size == 1
