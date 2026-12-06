@@ -96,7 +96,7 @@ def book(path, observation, proof, current_ms):
         raise ValueError('stale original spot')
     slot=now//30000
     digest=hashlib.sha256(encoded(observation).encode()).hexdigest()
-    db=sqlite3.connect(path,timeout=10,isolation_level=None)
+    db=sqlite3.connect(path,timeout=45,isolation_level=None)
     try:
         db.create_function('to_timestamp',1,lambda x:x)
         db.execute('BEGIN IMMEDIATE')
@@ -126,7 +126,7 @@ def book(path, observation, proof, current_ms):
             if active: trades[p]=active[0]['engine']['trade']
         args={**observation,'trades':trades,'proof':proof}
         analysis=json.loads(subprocess.run(['node',str(Path(__file__).parent/'ops/classic-repeat/analyze.cjs')],
-                input=encoded(args),text=True,capture_output=True,timeout=15,check=True).stdout)
+                input=encoded(args),text=True,capture_output=True,timeout=40,check=True).stdout)
         outcome={}
         for p,ledger in ledgers.items():
             market=analysis['monitoring'][p] if p in trades else account_market(p,analysis['market'])
