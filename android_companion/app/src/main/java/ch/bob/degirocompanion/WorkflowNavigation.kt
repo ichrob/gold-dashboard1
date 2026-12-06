@@ -203,7 +203,7 @@ internal object WorkflowNavigation {
                 tab.copy(left = maxOf(tab.left, excluded.right)),
                 tab.copy(bottom = minOf(tab.bottom, excluded.top)),
                 tab.copy(top = maxOf(tab.top, excluded.bottom)))
-                .filter { it.width >= 16 && it.height >= 16 && tab.contains(it) && !it.intersects(excluded) }
+                .filter { tab.contains(it) && !it.intersects(excluded) }
         }.distinct()
         val maximal = candidates.filter { box -> candidates.none { it != box && it.contains(box) } }
         return if (maximal.size > 48) emptyList() else maximal.sortedByDescending { it.width.toLong() * it.height }
@@ -381,7 +381,9 @@ internal object WorkflowNavigation {
         // that can contain it. The gesture still needs an actual unique outline.
         val label = captions.filter { it != i && !raw.nodes[it].clickable }
             .map { boxes[it] }.distinct().singleOrNull()
-        val ranked = if (label == null) crops else crops.sortedByDescending { area ->
+        val standalone = crops.filter { it.width >= 16 && it.height >= 16 }
+        if (standalone.isEmpty()) return fail("FOCUSED_VISUAL_GEOMETRY")
+        val ranked = if (label == null) standalone else standalone.sortedByDescending { area ->
             val overlap = (minOf(area.right, label.right) - maxOf(area.left, label.left)).coerceAtLeast(0)
             val above = (minOf(area.bottom, label.top) - area.top).coerceAtLeast(0)
             overlap.toLong() * above
