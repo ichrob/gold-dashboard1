@@ -78,9 +78,13 @@ def live():
     identifiers={p['isin'] for p in products if valid_isin(p.get('isin'))}
     # A changed product list must not remove the quote needed to close an open position.
     dbpath=root/'ledger.sqlite3'
+    if not dbpath.is_file():
+        raise RuntimeError('registered ledger absent; restore required')
     if dbpath.exists():
         import sqlite3
         with sqlite3.connect('file:'+str(dbpath)+'?mode=ro',uri=True) as db:
+            if db.execute('SELECT cohort,owner FROM writer_identity').fetchall()!=[(writer.COHORT,(root/'owner').read_text().strip())]:
+                raise RuntimeError('wrong registered ledger')
             for p in writer.CAPITAL:
                 table=writer.profiles.names(p)['bob_paper_cases']
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
