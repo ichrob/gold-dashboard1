@@ -315,6 +315,11 @@ class ProductReadActivity : Activity() {
             startActivity(Intent(this,StopLossSimulationActivity::class.java))
         }
         button("Fiktiver Eingabetest in DEGIRO") { startActivity(Intent(this,StopLossPrefillActivity::class.java)) }
+        button("Stop-Loss vorbereiten und nach separater Freigabe Order senden") {
+            // Separate local confirmations for form preparation and one real order.
+            // No remote submission commands or blanket authorizations.
+            startActivity(Intent(this,HeldStopLossReviewActivity::class.java))
+        }
         button("Einstiegskurs-Navigation sofort testen · ohne Signal") {
             chooseEntryNavigationTest()
         }

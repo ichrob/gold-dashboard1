@@ -675,7 +675,8 @@ class ProductReadService : AccessibilityService() {
             handler.postDelayed(degiroReadOnlyTick,delay)
         }
     }
-    // Only package/type metadata is used. Never read or retain event text.
+    // Dedicated local-only Stop Loss form preparer and separate, owner-
+    // approved, single-use order action. Ordinary product reader is read-only.
     private var stopLossPrefillQueued = false
     // After a single preview request observe the resulting screen without issuing any further action.
     private var previewAttempt: StopLossPrefillDraft? = null
@@ -731,6 +732,9 @@ class ProductReadService : AccessibilityService() {
             if(prefillWindowDraft!==draft) {
                 prefillWindowDraft=draft; prefillBrokerWindow=-1; prefillKeyboardHideUntil=0L
             }
+            // The owner needs to switch to Bob Handy and review the prepared
+            // DEGIRO form. Never inspect or click while waiting for consent.
+            if(StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.WAIT_OWNER) return
             if((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked ||
                 (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isDeviceLocked ||
                 !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) {
@@ -838,7 +842,9 @@ class ProductReadService : AccessibilityService() {
                     )
                 })
                 val stage=StopLossPrefillSession.stage
-                val preliminary=StopLossPrefillPolicy.decide(stage,frame,draft)
+                val submitting=stage==StopLossPrefillPolicy.Stage.SUBMIT_ORDER
+                val preliminary=if(submitting) StopLossOrderSubmitPolicy.decide(frame,draft)
+                    else StopLossPrefillPolicy.decide(stage,frame,draft)
                 val proof=buyColourProof
                 buyColourProof=null
                 val checkingBuyForm=draft.buyLimit && (stage==StopLossPrefillPolicy.Stage.VERIFY_FORM ||
@@ -919,7 +925,7 @@ class ProductReadService : AccessibilityService() {
                             }
                             previewAttempt=null
                             StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
-                        } else StopLossPrefillSession.finish("VORBEREITET")
+                        } else if(!StopLossPrefillSession.readyForOwner(now)) StopLossPrefillSession.finish("VORBEREITET")
                         Toast.makeText(this@ProductReadService,StopLossPrefillSession.status,Toast.LENGTH_LONG).show()
                     }
                     StopLossPrefillPolicy.Kind.ADVANCE -> {
@@ -936,6 +942,26 @@ class ProductReadService : AccessibilityService() {
                         }
                         // All UI actions are audited in a separate, exact allowlist.
                         // This reader retains its original, read-only action budget.
+                        if(submitting) {
+                            // Permission is consumed before the first click, even
+                            // if Android reports failure. Never click a second time.
+                            if(decision.kind!=StopLossPrefillPolicy.Kind.CLICK ||
+                                !StopLossPrefillSession.takeSubmissionAttempt(now)) {
+                                StopLossPrefillSession.finish("ORDER_FREIGABE_UNGUELTIG")
+                            } else {
+                                if(BuildConfig.DEBUG) {
+                                    // Disposable lab: verify exact real broker
+                                    // button detection but NEVER click it.
+                                    StopLossPrefillSession.finish("LAB_ORDER_READY_NOT_SENT")
+                                } else {
+                                    val clicked=StopLossOrderSubmitExecutor.executeOnce(
+                                        target,frame.nodes[decision.index].label)
+                                    StopLossPrefillSession.finish(if(clicked)
+                                        "ORDER_SENDUNG_UNBESTAETIGT" else "ORDER_BUTTON_ABGELEHNT")
+                                }
+                            }
+                            return
+                        }
                         val sideClick=StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.OPEN_FORM
                         if(sideClick) StopLossPrefillSession.sideClick("ATTEMPTED")
                         val buyDetail=sideClick && draft.buyLimit && frame.nodes.any { it.label.trim()=="Übersicht" } &&
@@ -1128,10 +1154,21 @@ class ProductReadService : AccessibilityService() {
             handler.postDelayed(stopLossPrefillTick,delay)
         }
     }
+    // Only package/type metadata is used. Never read or retain event text.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if(StopLossPrefillSession.active(SystemClock.elapsedRealtime())) {
+            if(StopLossPrefillSession.stage==StopLossPrefillPolicy.Stage.WAIT_OWNER)
+                return // Only local Bob Activity can approve the exact order.
             if(event?.eventType==AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
-                StopLossPrefillSession.finish("USER_STOP");return
+                // Explicit approval is entered in our own non-exported Activity.
+                // That touch must NOT cancel the prepared broker session.
+                // A touch in DEGIRO (or any other app) still aborts an active
+                // automation; WAIT_OWNER was returned above for manual review.
+                if(StopLossOwnerTouchPolicy.mustAbort(
+                        StopLossPrefillSession.stage,
+                        event.packageName?.toString(),applicationContext.packageName))
+                    StopLossPrefillSession.finish("USER_STOP")
+                return
             }
             if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
                 event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
