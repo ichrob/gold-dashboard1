@@ -12,7 +12,6 @@ from urllib.request import Request, urlopen
 
 import paper_classic_writer as writer
 from product_quotes import get_issuer_quote, valid_isin
-from technical_candles import MINUTES, normalize
 
 PROVIDERS={'biquote.io','xaus.com','api.gold-api.com','derivate.bnpparibas.com','www.sg-zertifikate.de'}
 PROOF='2337776158b70c355fe7093c750988eb34f7f8d0c0a80a92b980254993fc341b'
@@ -35,6 +34,7 @@ def get(url):
 
 
 def bars(tf):
+    from technical_candles import MINUTES, normalize
     now=time.time()
     slot=int(now//(60*MINUTES[tf]))
     cache=writer.ROOT/('closed-'+tf+'.json')
@@ -91,6 +91,7 @@ def live():
                     for (raw,) in db.execute(f'SELECT payload FROM {table} WHERE closed_at IS NULL'):
                         identifiers.add(json.loads(raw)['product']['isin'])
     if not identifiers: raise ValueError('no verified product list')
+    from technical_candles import MINUTES
     with ThreadPoolExecutor(max_workers=3) as pool:
         frames=dict(zip(MINUTES,pool.map(bars,MINUTES)))
         quotes=dict(zip(identifiers,pool.map(get_issuer_quote,identifiers)))
