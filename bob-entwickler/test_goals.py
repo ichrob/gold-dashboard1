@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import URLError
 
 import app
 import drafts
@@ -25,6 +26,29 @@ class GoalTests(unittest.TestCase):
     def make_due(self):
         with drafts.connection() as db:
             db.execute("UPDATE pending_goals SET retry_after=0")
+
+    def test_control_recovers_after_github_comment_read_fails(self):
+        issue = {"state": "open", "title": "Befund", "comments": 1}
+        with patch.object(app, "github", side_effect=[issue, URLError("private detail")]):
+            with self.assertRaises(goals.EvidenceUnavailable) as failure:
+                goals.handle("Prüfe #2139", "", "", app)
+        self.assertNotIn("private detail", str(failure.exception))
+        summary = goals.coordination_summary()
+        self.assertEqual(summary["failures"], {"SOURCE_UNAVAILABLE": 1})
+        self.assertEqual(summary["reports"], 0)
+        self.assertEqual(goals.resume_pending(app), [])
+        self.make_due()
+        with patch.object(app, "github", side_effect=[issue, [{"body": "Wieder erreichbar"}]]):
+            report, = goals.resume_pending(app)
+        self.assertEqual(report["status"], "Quellen geprüft")
+        self.assertEqual(report["recovery"], {"attempts": 2, "previous_failure": "SOURCE_UNAVAILABLE"})
+        self.assertIn("Letzter Bericht: Wieder erreichbar", report["sources"])
+        self.assertEqual(goals.coordination_summary()["pending"], 0)
+
+    def test_source_text_cannot_signal_a_failed_read(self):
+        with patch.object(app, "github", return_value={"state": "open", "title": "Abruf fehlgeschlagen."}):
+            report = goals.handle("Prüfe #2139", "", "", app)
+        self.assertEqual(report["status"], "Quellen geprüft")
 
     def test_spoken_intents(self):
         for goal, kind in (("Warum ist der RAM hoch?", "Untersuchung"),

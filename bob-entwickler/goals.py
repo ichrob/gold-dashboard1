@@ -42,9 +42,13 @@ def retry_schema(db):
             db.execute(f"ALTER TABLE pending_goals ADD COLUMN {name} {definition}")
 
 
+class EvidenceUnavailable(ValueError):
+    """A required GitHub read failed and the control task can be retried."""
+
+
 def failure_code(exc):
     # Persist categories, never raw exception text, secrets or model output.
-    if isinstance(exc, URLError):
+    if isinstance(exc, (URLError, EvidenceUnavailable)):
         return "SOURCE_UNAVAILABLE"
     if isinstance(exc, (ValueError, KeyError, TypeError)):
         return "INPUT_OR_PREREQUISITE"
@@ -97,7 +101,7 @@ def screenshot_text(encoded):
     return evidence
 
 
-def evidence_for(goal, github):
+def evidence_for(goal, github, *, required=False):
     specialist = [s for pattern, *s in SPECIALISTS if re.search(pattern, goal, re.I)]
     ids = list(dict.fromkeys([int(n) for n in re.findall(r"#(\d{1,8})\b", goal)]
                             + [n for _, n in specialist]))[:4]
@@ -110,7 +114,12 @@ def evidence_for(goal, github):
                 comments = github(f"/issues/{number}/comments?per_page=1&page={issue['comments']}", timeout=8)
                 if comments:
                     notes.append("Letzter Bericht: " + (comments[-1].get("body") or "")[:950])
-        except (URLError, KeyError, ValueError):
+        except (URLError, TimeoutError, KeyError, ValueError) as exc:
+            if required:
+                message = "Fachbericht noch nicht erreichbar. Wiederaufnahme vorgemerkt."
+                if isinstance(exc, (URLError, TimeoutError)):
+                    raise EvidenceUnavailable(message) from None
+                raise ValueError(message) from None
             notes.append(f"#{number}: Abruf fehlgeschlagen.")
     return [name for name, number in specialist if number in ids], notes
 
@@ -171,7 +180,7 @@ def run_goal(key, task, evidence, path, api, *, manual=False):
     with drafts.connection() as db:
         previous = db.execute("SELECT goal FROM goal_reports WHERE kind=? AND id<>? ORDER BY created DESC LIMIT 3",
                               (kind, key)).fetchall()
-    names, notes = evidence_for(task + " " + evidence, api.github)
+    names, notes = evidence_for(task + " " + evidence, api.github, required=kind == "Kontrolle")
     index = {"files": []} if kind == "Kontrolle" and notes else api.find_sources((task + " " + evidence)[:6000])
     context = {"Auftragsart": kind, "Screenshot-Text": evidence,
                "Fachberichte": notes, "Frühere Ziele": [r[0][:300] for r in previous],
@@ -180,8 +189,6 @@ def run_goal(key, task, evidence, path, api, *, manual=False):
     if kind == "Kontrolle" and notes:
         status = "Quellen geprüft"
         message = "Berichte abgerufen. Der Quellenstand steht unten. Eine aktuelle Gerätemessung liegt hier nicht vor."
-        if any("Abruf fehlgeschlagen." in note for note in notes):
-            raise ValueError("Fachbericht noch nicht erreichbar. Wiederaufnahme vorgemerkt.")
     elif kind in ("Untersuchung", "Kontrolle"):
         message = api.plan(prompt, path, investigate=True)["plan"]
         status = "Quellenanalyse erstellt"
