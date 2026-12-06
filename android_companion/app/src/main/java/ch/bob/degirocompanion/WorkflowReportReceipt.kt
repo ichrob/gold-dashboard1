@@ -11,7 +11,7 @@ internal object WorkflowReportReceipt {
     enum class Outcome { VERIFIED, STOPPED }
     enum class Failure { NONE, PROTECTED_VIEW, CONNECTION_ERROR, TIMEOUT,
         AMBIGUOUS_TARGET, ACTION_REJECTED, NO_LOCAL_PLAN, AI_UNCONFIRMED,
-        SCREEN_UNSTABLE, USER_STOP, OTHER }
+        SCREEN_UNSTABLE, USER_STOP, APP_CHANGED, OTHER }
     data class Measurement(
         val attempts: Int?, val accepted: Int?, val rejected: Int?,
         val confirmed: Int?, val total: Int?
