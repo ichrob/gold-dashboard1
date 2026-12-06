@@ -163,6 +163,11 @@ internal object WorkflowNavigation {
         return if (words.size in 2..3 && words.all { it.isNotBlank() } && isTab(words.joinToString(""))) 1 else 0
     }
 
+    /** A visible caption can validate the icon's location, but can never supply a tap point. */
+    fun starAboveCaption(star: Int, caption: Int, width: Int): Boolean =
+        width > 0 && star >= 0 && (caption < 0 ||
+            (star / width < caption / width && kotlin.math.abs(star % width - caption % width) <= maxOf(4, width / 5)))
+
     enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR, STAR }
     data class TapPoint(val method:TapMethod,val x:Int,val y:Int)
     /** New OCR proof per attempt. Candidate points stay entirely inside the
@@ -212,11 +217,12 @@ internal object WorkflowNavigation {
         if (!window.valid || boxes.size!=raw.nodes.size || raw.nodes.size!=resolved.nodes.size)
             return fail("FOCUSED_VISUAL_GEOMETRY")
         fun region(i:Int)=navigationRegion(window,boxes[i],i in focused)
-        if (marketVisualBlock(raw,::region)!="VISUAL_ACTION_BLOCK" ||
+        val marketBlock = marketVisualBlock(raw, ::region)
+        if ((marketBlock != null && marketBlock != "VISUAL_ACTION_BLOCK") ||
             !semanticRetryEligible(raw,resolved,::region)) return fail("FOCUSED_VISUAL_CONTEXT")
         val launcherIndex=raw.nodes.indices.filter { LocalWorkflow.normalize(raw.nodes[it].label) in
             setOf("order platzieren","place order") }.singleOrNull() ?: return fail("FOCUSED_VISUAL_CONTEXT")
-        if (region(launcherIndex)!=Region.OVERLAP) return fail("FOCUSED_VISUAL_CONTEXT")
+        if (marketBlock == "VISUAL_ACTION_BLOCK" && region(launcherIndex)!=Region.OVERLAP) return fail("FOCUSED_VISUAL_CONTEXT")
         val i=resolved.nodes.indices.filter { isTab(resolved.nodes[it].label) &&
             resolved.nodes[it].clickable }.singleOrNull() ?: return fail("FOCUSED_VISUAL_CONTEXT")
         val target=boxes[i]
@@ -370,7 +376,16 @@ internal object WorkflowNavigation {
             return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
         }
         if (hasClippedOverlap) evidence.add("FOCUSED_CLEAR_CROP")
-        val crop = crops[cropAttempt.coerceAtLeast(0) % crops.size]
+        // The user-visible icon is above the passive label. Prioritize safe crops
+        // that can contain it. The gesture still needs an actual unique outline.
+        val label = captions.filter { it != i && !raw.nodes[it].clickable }
+            .map { boxes[it] }.distinct().singleOrNull()
+        val ranked = if (label == null) crops else crops.sortedByDescending { area ->
+            val overlap = (minOf(area.right, label.right) - maxOf(area.left, label.left)).coerceAtLeast(0)
+            val above = (minOf(area.bottom, label.top) - area.top).coerceAtLeast(0)
+            overlap.toLong() * above
+        }
+        val crop = ranked[cropAttempt.coerceAtLeast(0) % ranked.size]
         return FocusedCheck(FocusedPlan(raw.window,i,crop,launcher,markets,portfolio,layoutProof),
             "FOCUSED_VISUAL_READY",evidence.toSet())
     }
