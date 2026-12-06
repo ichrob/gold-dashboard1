@@ -20,6 +20,16 @@ class WorkflowNavigationTest {
         assertTrue(WorkflowNavigation.clearFavoritesCrops(listOf(tab), tab).isEmpty())
     }
 
+    @Test fun combinedMaskRetainsAThinSafeStripWithoutReadingTheObstruction() {
+        val tab = WorkflowNavigation.NavigationBox(0, 0, 64, 64)
+        val excluded = WorkflowNavigation.NavigationBox(0, 12, 25, 64)
+        val parts = WorkflowNavigation.clearFavoritesCrops(listOf(tab), excluded)
+        for (y in 0 until tab.height) for (x in 0 until tab.width) {
+            val pixel = WorkflowNavigation.NavigationBox(x, y, x + 1, y + 1)
+            assertEquals(!excluded.contains(pixel), parts.any { it.contains(pixel) })
+        }
+    }
+
     @Test fun twoOverlapsPreserveAFreeStripAcrossBothCroppingDecisions() {
         val tab = WorkflowNavigation.NavigationBox(0, 0, 142, 108)
         val left = WorkflowNavigation.NavigationBox(0, 0, 35, 25)

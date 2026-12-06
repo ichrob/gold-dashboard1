@@ -1386,6 +1386,7 @@ class WorkflowService : AccessibilityService() {
                     if (focused.parts.size > 1) noteFavorites("STAR_COMBINED_CLEAR_AREAS")
                     val star = FavoritesStar.locate(pixels, area.width, area.height)
                     val caption = FavoritesCaption.locate(pixels, area.width, area.height)
+                    if (focused.parts.any { it.width < 16 || it.height < 16 }) noteFavorites("STAR_THIN_AREA_RETAINED")
                     val approved = WorkflowNavigation.starAboveCaption(star, caption, area.width)
                     if (approved) {
                         visualTab = VisualTab(token, window, bounds, area.left + star % area.width,
@@ -1396,7 +1397,7 @@ class WorkflowService : AccessibilityService() {
                             FavoritesStar.EDGE_COMPONENT -> "STAR_COMPONENT_AT_EDGE"
                             FavoritesStar.NO_LIGHT_PIXELS -> "STAR_NO_LIGHT_PIXELS"
                             FavoritesStar.MULTIPLE_MATCHES -> "STAR_MULTIPLE_MATCHES"
-                            else -> if (caption >= 0) "FAVORITES_CAPTION_ONLY" else "STAR_OUTLINE_MISSING"
+                            else -> if (star >= 0) "STAR_CAPTION_MISALIGNED" else if (caption >= 0) "FAVORITES_CAPTION_ONLY" else "STAR_OUTLINE_MISSING"
                         })
                         favoritesCropAttempt++
                     }
