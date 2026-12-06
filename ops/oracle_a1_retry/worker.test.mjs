@@ -219,7 +219,19 @@ try{
  planMock({freeHttp:403});assert.equal((await planQuotaReadOnly(quotaEnv,event)).status,'plan_only_free_slot_unavailable');assert.equal(submitted.length,0);
  planMock();assert.equal((await planQuotaReadOnly({...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},event)).status,'plan_quota_diagnostic_disabled');assert.equal(allCalls.length,0);
  planMock();await worker.scheduled(event,{...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},{waitUntil(p){completed=p;}});await completed;assert.equal(allCalls.length,0);
+ // Natural cron dispatch was 36 seconds late; only GET quota checks may tolerate it.
+ Date.now=()=>planSlot+39000;
+ planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:planSlot+36000})).status,'plan_quota_free_slot_verified');
+ assert.equal(allCalls.length,2);assert.ok(allCalls.every(x=>x[0]==='GET'));
+ planMock();await worker.scheduled({scheduledTime:planSlot+36000},quotaEnv,{waitUntil(p){completed=p;}});await completed;
+ assert.equal(allCalls.length,2);assert.ok(allCalls.every(x=>x[0]==='GET'));
+ for(const ts of [undefined,NaN,'invalid',planSlot-1,planSlot+40000,planSlot+1800000]){
+  planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:ts})).status,'plan_quota_diagnostic_not_due');
+  assert.equal(allCalls.length,0);
+ }
+ planMock();assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');assert.equal(allCalls.length,0);
  Date.now=()=>planSlot+600000;
+ planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:planSlot+36000})).status,'plan_quota_diagnostic_not_due');assert.equal(allCalls.length,0);
  planMock();assert.equal((await planOnly(planEnv,event)).status,'plan_only_not_due');assert.equal(allCalls.length,0);
 }finally{Date.now=originalNow;}
 console.log('oracle PLAN-only: exact slot, zero premium, free slot, no apply, duplicate and denial guards OK');
