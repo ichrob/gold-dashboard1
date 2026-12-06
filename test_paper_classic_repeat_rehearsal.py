@@ -50,3 +50,27 @@ class RepeatRehearsalTest(unittest.TestCase):
                     self.assertEqual(conn.execute('SELECT payload FROM bob_paper_control').fetchone()[0],state['control'])
                     self.assertEqual(conn.execute('SELECT payload FROM bob_paper_cases').fetchone()[0],state['cases'][0][-1])
                     self.assertEqual(conn.execute('SELECT payload FROM bob_paper_days').fetchone()[0],state['days'][0][-1])
+
+    def test_original_signal_and_ranked_product_enter_all_four(self):
+        import subprocess
+        from datetime import datetime, timezone
+        from test_paper_entry_pipeline import EntryPipelineTests
+        from test_paper_end_to_end import SCRIPT
+
+        q,_=EntryPipelineTests().fixture()
+        now=run.CLOCK
+        at=datetime.fromtimestamp(now/1000,timezone.utc).isoformat()
+        for key in ('bidAt','askAt','quoteAt','checkedAt'):
+            q[key]=at
+        for cond in q['conditions'].values():
+            cond.update(at=at,reviewedAt=at,dateText='07.12.2026')
+        q['leverageCalculation']['inputs'].update(basisAt=at,fxDataAt=at,fxEffectiveAt=at,basisPriceUsd=4072.)
+        q['bid']=9.90
+        result=json.loads(subprocess.run(['node','-e',SCRIPT],input=json.dumps(dict(now=now,price=4072.,quote=q)),
+            capture_output=True,text=True,check=True,timeout=30).stdout)
+        self.assertEqual(result['market']['direction'],'SHORT')
+        self.assertTrue(result['selection']['choices'][0]['koGuardRequired'])
+        scenario={'entry':dict(result,now=now,quotes={q['isin']:q})}
+        for profile in run.CAPITAL:
+            state=run.tick(profile,run.seed(profile),'entry',scenario)
+            run.reconcile(profile,state,'entry')
