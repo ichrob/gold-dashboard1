@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowNavigationTest {
+    @Test fun outlinedStarRequiresExactlyOneCompleteSymbol() {
+        val rows = listOf(0x0180,0x0380,0x03c0,0x03c0,0x07c0,0xfe7e,0xfe7f,0x700e,
+            0x381c,0x0c30,0x0c30,0x19b0,0x1fd8,0x1e78,0x3c38,0x1018)
+        val pixels = IntArray(96 * 48) { 0xff202e35.toInt() }
+        fun draw(offset: Int) {
+            for (y in 0 until 32) for (x in 0 until 32)
+                if ((rows[y / 2] and (0x8000 ushr (x / 2))) != 0)
+                    pixels[(8 + y) * 96 + offset + x] = 0xffdddddd.toInt()
+        }
+        assertEquals(-1, FavoritesStar.locate(pixels, 96, 48))
+        draw(8)
+        assertTrue(FavoritesStar.locate(pixels, 96, 48) >= 0)
+        draw(56)
+        assertEquals(-1, FavoritesStar.locate(pixels, 96, 48))
+    }
+
     @Test fun ocrFragmentsMustSpellOneExactTabWithinOneLine() {
         assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo", "riten")))
         assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Watch", "list")))
