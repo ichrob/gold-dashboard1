@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowNavigationTest {
+    @Test fun ocrFragmentsMustSpellOneExactTabWithinOneLine() {
+        assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo", "riten")))
+        assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Watch", "list")))
+        assertEquals(0, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo", "riten", "kaufen")))
+        assertEquals(0, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo")))
+        assertEquals(2, WorkflowNavigation.ocrTabFragmentCount(listOf("Favoriten", "Favorites")))
+    }
+
     @Test fun explicitSelectionRequiresEligibleFirstAttemptAndAndroidSupport() {
         val cycle = FavoritesRetryCycle()
         for (eligible in listOf(false, true)) for (supports in listOf(false, true)) {
