@@ -28,6 +28,14 @@ test('one provider quote and D1 snapshot for both models, preserving original nu
   });
   assert.deepEqual([queries,quotes,signals],[1,1,1]);
   assert.deepEqual(sample.barRows['1m'],[raw]);
+  const classicMarket={...sample.market,plan:{direction:'SHORT'},score:16,
+    session:{entryAllowed:true},trendContext:{direction:'SHORT'},paperCampaignEntries:{},
+    paperNoEmaEntry:{},relaxedPaper:{}};
+  const classic=await paperInput(db,()=>classicMarket);
+  assert.equal(classic.scope,'external-paper-comparison-v1');
+  assert.deepEqual(classic.classicMarket,classicMarket);
+  assert.deepEqual(Object.keys(classic.barRows).sort(),['15m','1h','1m','30m','4h','5m']);
+  assert.equal(sample.market.score,undefined);
   results[0].digest='bad';
   await assert.rejects(paperInput(db,()=>assert.fail()),/digest/);
   let stored;
