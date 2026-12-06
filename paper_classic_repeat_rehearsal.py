@@ -77,9 +77,12 @@ def observation(stage):
     return now,market,{'choices':[choice]},{ISIN:q}
 
 
-def inputs(profile,stage):
+def inputs(profile,stage,scenario=None):
     now,market,selection,quotes=observation(stage)
     bundle=dict(spots=dict(xaus=market['price'],spot_price_as_of=now,xaus_is_spot=True,is_genuine_xauusd_spot=True))
+    if scenario is not None:
+        original=scenario[stage]
+        now,market,selection,quotes,bundle=(original[k] for k in ('now','market','selection','quotes','bundle'))
     # Mirror the per-profile dispatch in run_all. Monitoring consumes an active-trade market.
     if stage!='exit':
         if profile in portfolios._PAPER_CAMPAIGN_GATES:
@@ -93,11 +96,11 @@ def inputs(profile,stage):
     return bundle,market,selection,quotes,now,policy
 
 
-def tick(profile,before,stage):
+def tick(profile,before,stage,scenario=None):
     ledger=LocalLedger(before)
     try:
         with ledger.db:
-            sim.run_once(ledger,*inputs(profile,stage))
+            sim.run_once(ledger,*inputs(profile,stage,scenario))
         return ledger.snapshot()
     finally:
         ledger.db.close()
@@ -132,7 +135,7 @@ def reconcile(profile,after,stage):
     return dict(profile=profile,quantity=qty,cash=str(cash),equity=str(equity),costs=str(fields['costsDebitedEur']))
 
 
-def packet(step, prior=None):
+def packet(step, prior=None, scenario=None):
     if step not in (0,1,2) or (step==0)!=(prior is None):
         raise ValueError('invalid rehearsal sequence')
     parent='0'*64
@@ -150,7 +153,7 @@ def packet(step, prior=None):
             states[profile]=seed(profile)
         else:
             stage=('entry','exit')[step-1]
-            states[profile]=tick(profile,previous['states'][profile],stage)
+            states[profile]=tick(profile,previous['states'][profile],stage,scenario)
             summary.append(reconcile(profile,states[profile],stage))
     raw=json.dumps(dict(version=VERSION,synthetic=True,step=step,states=states),
                    sort_keys=True,separators=(',',':'),allow_nan=False).encode()
@@ -160,4 +163,8 @@ def packet(step, prior=None):
 
 if __name__=='__main__':
     step=int(sys.argv[1])
-    print(json.dumps(packet(step,json.load(sys.stdin) if step else None)))
+    scenario=None
+    if len(sys.argv)>2:
+        with open(sys.argv[2]) as fixture:
+            scenario=json.load(fixture)
+    print(json.dumps(packet(step,json.load(sys.stdin) if step else None,scenario)))
