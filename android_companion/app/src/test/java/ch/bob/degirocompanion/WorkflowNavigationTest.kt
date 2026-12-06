@@ -31,6 +31,15 @@ class WorkflowNavigationTest {
         assertTrue(result.all { tab.contains(it) && !it.intersects(left) && !it.intersects(right) })
     }
 
+    @Test fun captionAloneNeverAuthorizesATapAndOnlyAStarAboveItCanMatch() {
+        assertFalse(WorkflowNavigation.starAboveCaption(-1, 6550, 100))
+        assertFalse(WorkflowNavigation.starAboveCaption(6550, 6550, 100))
+        assertFalse(WorkflowNavigation.starAboveCaption(7550, 6550, 100))
+        assertFalse(WorkflowNavigation.starAboveCaption(3002, 6550, 100))
+        assertTrue(WorkflowNavigation.starAboveCaption(3050, 6550, 100))
+        assertTrue(WorkflowNavigation.starAboveCaption(3050, -1, 100))
+    }
+
     @Test fun fullCaptionMustBeUniqueAndUnclipped() {
         val rows = listOf(0xf80000020000L,0xf8000002c000L,0xc0000000c000L,0xc1ecde7af71fL,
             0xc3ecde7af79fL,0xf82cb362ccd3L,0xf9ffb362cfd1L,0xc3f7b362cfd1L,
