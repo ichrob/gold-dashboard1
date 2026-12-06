@@ -339,7 +339,7 @@ internal object WorkflowNavigation {
         attempts: Int, visualAttempts: Int, region:(Int)->Region = { Region.UNKNOWN }): String? {
         if (raw.app != WorkflowAppRoute.DEGIRO || resolved.app != raw.app ||
             resolved.window != raw.window || resolved.nodes.size != raw.nodes.size) return "VISUAL_CONTEXT"
-        if (attempts < 2) return "VISUAL_TOO_EARLY"
+        if (attempts < 1) return "VISUAL_TOO_EARLY"
         if (visualAttempts >= 3) return "VISUAL_LIMIT"
         if (LocalWorkflow.protected(raw) || LocalWorkflow.protected(resolved)) return "VISUAL_PROTECTED"
         marketVisualBlock(raw,region)?.let { return it }
