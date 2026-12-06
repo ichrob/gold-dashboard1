@@ -366,6 +366,9 @@ class MainActivity : Activity() {
         // Passwords remain in Termux's foreground session, never in Bob Handy.
         section = more
         label("Weitere Funktionen und Einstellungen")
+        button("Sperrenverwaltung") {
+            startActivity(Intent(this, WorkflowActivity::class.java).setAction(WorkflowActivity.SHOW_RULES))
+        }
         val expertButton = button(if (expert) "Expertenmodus aktiv · vereinfachen" else "Einfacher Modus · Experten anzeigen") {}
         // Update the label without rebuilding or re-running any action.
         expertButton.setOnClickListener {
