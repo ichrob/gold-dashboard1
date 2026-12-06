@@ -395,7 +395,7 @@ class WorkflowService : AccessibilityService() {
                 val regionSafe = resolveFavoritesTab && visualRegionSafe(rawFrame, refs, regionBounds)
                 val contextBlock = if (resolveFavoritesTab) WorkflowNavigation.marketVisualBlock(rawFrame,region) else "VISUAL_CONTEXT"
                 val focusedCheck = if (visualBlock=="VISUAL_ACTION_BLOCK" && regionSafe &&
-                    retryRun!=null && retryRun.favoritesClickAttempts>=2 && visualRetryAttempts<3)
+                    retryRun!=null && retryRun.favoritesClickAttempts>=1 && visualRetryAttempts<3)
                     focusedVisualCheck(rawFrame,frame,refs,regionBounds,tree,visibleIndices) else null
                 val focusedPlan=focusedCheck?.plan
                 focusedCheck?.let { check ->
@@ -404,7 +404,7 @@ class WorkflowService : AccessibilityService() {
                 }
                 val effectiveVisualBlock = if (focusedPlan!=null) null else visualBlock ?: if (!regionSafe) "VISUAL_REGION_BLOCK" else null
                 val retryVisual = effectiveVisualBlock == null
-                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 2) {
+                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts >= 1) {
                     noteFavorites(effectiveVisualBlock ?: "VISUAL_READY")
                     if (effectiveVisualBlock == "VISUAL_ACTION_BLOCK" || retryVisual)
                         WorkflowNavigation.actionEvidence(rawFrame,includeAllowed=retryVisual,region=region).forEach(::noteFavorites)
@@ -536,7 +536,7 @@ class WorkflowService : AccessibilityService() {
                 val cycle = if (repairTab) favoritesRetryCycle.next(nowForRetry,active!!.favoritesClickAttempts,
                     safeSemantic && !preparingVisual && visualRetryIndex==null)
                     else FavoritesRetryCycle.Decision.WAIT
-                val needsCycle = repairTab && semanticAttempts>=2 && visualRetryIndex==null
+                val needsCycle = repairTab && semanticAttempts>=1 && visualRetryIndex==null
                 if (needsCycle && !preparingVisual && cycle==FavoritesRetryCycle.Decision.REFRESH &&
                     step!=null && !WorkflowNavigation.selected(step,frame)) {
                     visualTab=null
@@ -558,9 +558,12 @@ class WorkflowService : AccessibilityService() {
                 val supportsSelect = tabNode?.actionList?.any { it.id == AccessibilityNodeInfo.ACTION_SELECT } == true
                 val missedClicks = minOf(semanticAttempts, favoritesObservations["POST_CLICK_TARGET_UNSELECTED"] ?: 0,
                     favoritesObservations["POST_CLICK_DESTINATION_MISSING"] ?: 0)
-                val retryMethod = favoritesRetryCycle.method(
-                    safeSemantic && needsCycle && focusedCheck?.code == "FOCUSED_VISUAL_COMPETING_CONTROL",
-                    missedClicks, supportsSelect, "FAVORITES_TAP_SELECT" in favoritesObservations)
+                val retryMethod = when {
+                    !needsCycle -> FavoritesRetryCycle.Method.OBSERVE
+                    safeSemantic && missedClicks > 0 && supportsSelect &&
+                        "FAVORITES_TAP_SELECT" !in favoritesObservations -> FavoritesRetryCycle.Method.SELECT
+                    else -> FavoritesRetryCycle.Method.OBSERVE
+                }
                 val pauseMethod = needsCycle && (cycle!=FavoritesRetryCycle.Decision.RETRY ||
                     retryMethod == FavoritesRetryCycle.Method.OBSERVE)
                 active?.deferTabRetry = preparingVisual || pauseMethod
@@ -686,6 +689,7 @@ class WorkflowService : AccessibilityService() {
                             active.requireTabDestination = true
                             n.performAction(AccessibilityNodeInfo.ACTION_SELECT)
                         } else {
+                            if (needsCycle && step.selectsTab) return@dispatchClick false
                             if (step.selectsTab) {
                                 noteFavorites("SEMANTIC_CLICK_ATTEMPT")
                                 beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
