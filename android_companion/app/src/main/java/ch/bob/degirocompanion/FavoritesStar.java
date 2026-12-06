@@ -10,8 +10,8 @@ final class FavoritesStar {
     // Same measured icon with a thinner stroke; retain a separate strict match
     // instead of lowering the overlap threshold for every possible shape.
     private static final int[] THIN_OUTLINE = {
-        0x0180, 0x0180, 0x0180, 0x02c0, 0x0240, 0x0240, 0xfc3f, 0x4006,
-        0x3008, 0x0830, 0x0830, 0x1110, 0x13d0, 0x1e50, 0x1c38, 0x3018
+        0x0180, 0x0180, 0x0180, 0x0280, 0x0240, 0x0660, 0xfc3f, 0x6006,
+        0x1008, 0x0810, 0x0810, 0x0110, 0x03c0, 0x1e70, 0x1c38, 0x1018
     };
 
     static final int NO_LIGHT_PIXELS = -2;
@@ -95,3 +95,4 @@ final class FavoritesStar {
         return result < 0 && edgeCandidate ? EDGE_COMPONENT : result;
     }
 }
+
