@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkflowNavigationTest {
+    @Test fun explicitSelectionRequiresEligibleFirstAttemptAndAndroidSupport() {
+        val cycle = FavoritesRetryCycle()
+        for (eligible in listOf(false, true)) for (supports in listOf(false, true)) {
+            assertEquals(if (eligible && supports) FavoritesRetryCycle.Method.SELECT else FavoritesRetryCycle.Method.OBSERVE,
+                cycle.firstMethod(eligible, supports, true))
+            assertEquals(FavoritesRetryCycle.Method.OBSERVE, cycle.firstMethod(eligible, supports, false))
+        }
+    }
+
     private val step = WorkflowStep(WorkflowAction.CLICK,"Favoriten",selectsTab=true)
     private val frame = WorkflowFrame("org.bob.fixture",1,listOf(WorkflowNode("Favoriten","tab",false,true)))
     @Test fun postClickEvidenceSeparatesWindowSelectionAndDestination() {

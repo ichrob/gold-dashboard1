@@ -595,7 +595,10 @@ class WorkflowService : AccessibilityService() {
                 val missedClicks = minOf(semanticAttempts, favoritesObservations["POST_CLICK_TARGET_UNSELECTED"] ?: 0,
                     favoritesObservations["POST_CLICK_DESTINATION_MISSING"] ?: 0)
                 val retryMethod = when {
-                    !needsCycle -> FavoritesRetryCycle.Method.OBSERVE
+                    !needsCycle -> favoritesRetryCycle.firstMethod(safeSemantic, supportsSelect,
+                        active?.favoritesClickAttempts == 0)
+                    safeSemantic && missedClicks > 0 && "FAVORITES_TAP_SELECT" in favoritesObservations &&
+                        "FAVORITES_TAP_SEMANTIC" !in favoritesObservations -> FavoritesRetryCycle.Method.CLICK
                     safeSemantic && missedClicks > 0 && supportsSelect &&
                         "FAVORITES_TAP_SELECT" !in favoritesObservations -> FavoritesRetryCycle.Method.SELECT
                     else -> FavoritesRetryCycle.Method.OBSERVE
@@ -721,12 +724,16 @@ class WorkflowService : AccessibilityService() {
                     }
                     else if (step.action == WorkflowAction.CLICK) active.dispatchClick(step) {
                         if (step.selectsTab && retryMethod == FavoritesRetryCycle.Method.SELECT && n == tabNode) {
+                            if (!needsCycle) noteFavorites("SEMANTIC_CLICK_ATTEMPT")
                             beginFavoritesMethod("FAVORITES_TAP_SELECT")
                             active.requireTabDestination = true
                             n.performAction(AccessibilityNodeInfo.ACTION_SELECT)
                         } else {
-                            if (needsCycle && step.selectsTab) return@dispatchClick false
+                            if (needsCycle && step.selectsTab && (retryMethod != FavoritesRetryCycle.Method.CLICK || n != tabNode))
+                                return@dispatchClick false
                             if (step.selectsTab) {
+                                if (active.favoritesClickAttempts == 1) testReport?.event(
+                                    "Erste Reiteraktion · Auswahl angeboten: $supportsSelect · geprüfter Marktkontext: $safeSemantic")
                                 noteFavorites("SEMANTIC_CLICK_ATTEMPT")
                                 beginFavoritesMethod("FAVORITES_TAP_SEMANTIC")
                                 if (needsCycle) noteFavorites("RETRY_SEMANTIC")

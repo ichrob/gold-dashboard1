@@ -508,6 +508,9 @@ internal class FavoritesRetryCycle {
         else -> Method.CLICK
     }
 
+    fun firstMethod(eligible: Boolean, supportsSelect: Boolean, firstAttempt: Boolean): Method =
+        if (firstAttempt && eligible && supportsSelect) Method.SELECT else Method.OBSERVE
+
     fun reset() { count=-1; since=0L; refreshedAt=null }
     fun next(now:Long,attempts:Int,eligible:Boolean):Decision {
         if (attempts!=count) { count=attempts; since=now; refreshedAt=null }
