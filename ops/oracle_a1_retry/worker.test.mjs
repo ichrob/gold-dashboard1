@@ -175,10 +175,10 @@ try{
     return new Response(JSON.stringify(postHttp===200?{id:'ocid1.ormjob.oc1..mock'}:{code:'NotAuthorizedOrNotFound'}),
       {status:postHttp,headers:{'content-type':'application/json','opc-request-id':'mock'}});
    }
-   if(u.pathname==='/20190729/limitValues'&&u.searchParams.get('serviceName')==='resource-manager'&&u.searchParams.get('name')==='premium-job-submission-count'&&u.searchParams.get('scopeType')==='REGION')return new Response(JSON.stringify([{name:'premium-job-submission-count',scopeType:'REGION',value:premium}]),
-       {status:limitsHttp,headers:{'content-type':'application/json',...(next?{'opc-next-page':next}:{})}});
-   if(u.pathname==='/20190729/services/resource-manager/limits/concurrent-job-count/resourceAvailability'&&u.searchParams.get('compartmentId')===e.OCI_TENANCY_OCID&&!u.searchParams.has('limitName'))return new Response(JSON.stringify({available}),
-       {status:freeHttp,headers:{'content-type':'application/json'}});
+   if(u.pathname==='/20190729/limitValues'&&u.searchParams.get('serviceName')==='resource-manager'&&u.searchParams.get('name')==='premium-job-submission-count'&&u.searchParams.get('scopeType')==='REGION')return new Response(JSON.stringify(limitsHttp===200?[{name:'premium-job-submission-count',scopeType:'REGION',value:premium}]:{code:'NotAuthorizedOrNotFound',message:'private mock details'}),
+       {status:limitsHttp,headers:{'content-type':'application/json','opc-request-id':'mock-limit',...(next?{'opc-next-page':next}:{})}});
+   if(u.pathname==='/20190729/services/resource-manager/limits/concurrent-job-count/resourceAvailability'&&u.searchParams.get('compartmentId')===e.OCI_TENANCY_OCID&&!u.searchParams.has('limitName'))return new Response(JSON.stringify(freeHttp===200?{available}:{code:'NotAuthorized',message:'private mock details'}),
+       {status:freeHttp,headers:{'content-type':'application/json','opc-request-id':'mock-free'}});
    assert.equal(u.pathname,'/20180917/jobs');
    return new Response(JSON.stringify(jobs),{headers:{'content-type':'application/json'}});
   };
@@ -215,8 +215,8 @@ try{
  const quotaEnv={...diagnostic,PLAN_QUOTA_CHECK_AT:new Date(planSlot).toISOString()};
  planMock();assert.equal((await planQuotaReadOnly(quotaEnv,event)).status,'plan_quota_free_slot_verified');
  assert.equal(submitted.length,0);assert.equal(allCalls.length,2);assert.ok(allCalls.every(x=>x[0]==='GET'));
- planMock({limitsHttp:403});assert.equal((await planQuotaReadOnly(quotaEnv,event)).status,'plan_only_premium_limit_unavailable');assert.equal(submitted.length,0);
- planMock({freeHttp:403});assert.equal((await planQuotaReadOnly(quotaEnv,event)).status,'plan_only_free_slot_unavailable');assert.equal(submitted.length,0);
+ planMock({limitsHttp:404});assert.deepEqual(await planQuotaReadOnly(quotaEnv,event),{status:'plan_only_premium_limit_unavailable',http:404,oracleCode:'NotAuthorizedOrNotFound',requestId:'mock-limit'});assert.equal(submitted.length,0);assert.equal(allCalls.length,1);
+ planMock({freeHttp:403});assert.deepEqual(await planQuotaReadOnly(quotaEnv,event),{status:'plan_only_free_slot_unavailable',http:403,oracleCode:'NotAuthorized',requestId:'mock-free'});assert.equal(submitted.length,0);assert.equal(allCalls.length,2);
  planMock();assert.equal((await planQuotaReadOnly({...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},event)).status,'plan_quota_diagnostic_disabled');assert.equal(allCalls.length,0);
  planMock();await worker.scheduled(event,{...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},{waitUntil(p){completed=p;}});await completed;assert.equal(allCalls.length,0);
  // Natural cron dispatch was 36 seconds late; only GET quota checks may tolerate it.
