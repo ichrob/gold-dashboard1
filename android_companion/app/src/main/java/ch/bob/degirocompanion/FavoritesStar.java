@@ -42,15 +42,23 @@ final class FavoritesStar {
             int w = right - left + 1, h = bottom - top + 1;
             if (w < 12 || h < 12 || w > 128 || h > 128 || Math.abs(w - h) > Math.max(w, h) / 5 ||
                     left == 0 || top == 0 || right == width - 1 || bottom == height - 1) continue;
-            int[] bins = new int[256];
+            boolean[] component = new boolean[w * h];
             for (int k = 0; k < size; k++) {
-                int x = (queue[k] % width - left) * 16 / w;
-                int y = (queue[k] / width - top) * 16 / h;
-                bins[y * 16 + x]++;
+                int x = queue[k] % width - left;
+                int y = queue[k] / width - top;
+                component[y * w + x] = true;
             }
             int intersection = 0, union = 0;
             for (int k = 0; k < 256; k++) {
-                boolean actual = bins[k] * 256 >= w * h * 0.43;
+                int samples = 0;
+                for (int dy = 0; dy < 4; dy++) {
+                    int y = ((k / 16 * 8 + dy * 2 + 1) * h) / 128;
+                    for (int dx = 0; dx < 4; dx++) {
+                        int x = ((k % 16 * 8 + dx * 2 + 1) * w) / 128;
+                        if (component[y * w + x]) samples++;
+                    }
+                }
+                boolean actual = samples >= 7;
                 boolean expected = (OUTLINE[k / 16] & (0x8000 >>> (k % 16))) != 0;
                 if (actual && expected) intersection++;
                 if (actual || expected) union++;
