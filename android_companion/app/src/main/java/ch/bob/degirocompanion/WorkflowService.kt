@@ -1401,6 +1401,18 @@ class WorkflowService : AccessibilityService() {
                                 else -> "OCR_CROP_INVALID_BOX"
                             })
                             noteFavorites("OCR_TAB_MISSING")
+                            if (lines.isEmpty() && WorkflowNavigation.TapMethod.STAR !in focusedMethodsTried &&
+                                crop.width in 12..512 && crop.height in 12..320) {
+                                val pixels = IntArray(crop.width * crop.height)
+                                crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
+                                val center = FavoritesStar.locate(pixels, crop.width, crop.height)
+                                if (center >= 0) {
+                                    visualTab = VisualTab(token, window, bounds,
+                                        focused.target.left + center % crop.width, focused.target.top + center / crop.width,
+                                        capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
+                                    noteFavorites("FOCUSED_METHOD_READY")
+                                }
+                            }
                         }
                     } else {
                         val words = resultText.textBlocks.flatMap { it.lines }.flatMap { it.elements }.mapNotNull { word ->
