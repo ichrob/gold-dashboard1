@@ -203,10 +203,18 @@ class ArchivePostgres(unittest.TestCase):
                 proof = archive.export(dsn, path, {'original','absent'}, schema)
                 self.assertEqual(proof['tables'][0]['rows'], 6)
                 self.assertEqual(proof['absentTables'], ['absent'])
+                with zipfile.ZipFile(path) as saved:
+                    raw = saved.read('manifest.json')
+                source_view = json.loads(raw)['sourceMvccSnapshot']
+                self.assertRegex(source_view['sha256'], r'\A[0-9a-f]{64}\Z')
+                self.assertEqual(set(source_view), {'sha256', 'observedAt'})
+                self.assertTrue(source_view['observedAt'].endswith('+00:00'))
+                self.assertEqual(proof['manifestSha256'], hashlib.sha256(raw).hexdigest())
                 with self.assertRaisesRegex(ValueError,'isolated'):
                     archive.restore_check(path, proof['sha256'], dsn)
                 temporary_receipt = archive.restore_check(path, proof['sha256'], dsn, temporary_session=True)
                 self.assertTrue(temporary_receipt['restoreVerified'])
+                self.assertEqual(temporary_receipt['manifestSha256'], proof['manifestSha256'])
                 self.assertEqual(temporary_receipt['restoredResearchRows'], {})
                 self.assertEqual(temporary_receipt['restoredDiagnosticHistoryRows'], 0)
                 self.assertEqual(temporary_receipt['restoreIsolation'], 'session-temporary-tables')
@@ -218,10 +226,12 @@ class ArchivePostgres(unittest.TestCase):
                         data = src.read(name)
                         if name == 'manifest.json':
                             manifest = json.loads(data); manifest['sourceDatabase'] = 'production-source'
+                            manifest.pop('sourceMvccSnapshot')  # Older archives lack this optional field.
                             data = json.dumps(manifest).encode()
                         dst.writestr(name, data)
                 receipt = archive.restore_check(downloaded, archive.digest(downloaded), dsn)
                 self.assertTrue(receipt['restoreVerified'])
+                self.assertNotEqual(receipt['manifestSha256'], proof['manifestSha256'])
                 self.assertFalse(receipt['deletionPermitted'])
                 # Force the real COPY/restore path through several segments.
                 segmented = Path(d)/'segmented.zip'
