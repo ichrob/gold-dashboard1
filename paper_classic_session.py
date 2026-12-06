@@ -2,6 +2,7 @@
 import datetime as dt
 import fcntl
 import json
+import sqlite3
 import os
 import sys
 import time
@@ -32,6 +33,19 @@ def main():
             return
         while True:
             now=int(time.time()*1000)
+            proof=json.loads((writer.ROOT/'policy.json').read_text())
+            if now>=proof['state']['validationEnds']:
+                print('Neue Originalregel erforderlich.',flush=True)
+                return
+            with sqlite3.connect('file:'+str(writer.ROOT/'ledger.sqlite3')+'?mode=ro',uri=True) as db:
+                done=[]
+                for profile in writer.CAPITAL:
+                    table=writer.profiles.names(profile)['bob_paper_control']
+                    row=db.execute(f'SELECT payload FROM {table} WHERE id=1').fetchone()
+                    done.append(row and json.loads(row[0]).get('status')=='completed')
+                if all(done):
+                    print('Alle vier Studien sind abgeschlossen.',flush=True)
+                    return
             due=next_check(now)
             if due>now:
                 print('Nächster Handelstag',dt.datetime.fromtimestamp(due/1000,writer.ZONE).isoformat(),flush=True)
