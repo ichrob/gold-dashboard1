@@ -1339,7 +1339,7 @@ class WorkflowService : AccessibilityService() {
             noteFavorites("FOCUSED_VISUAL_GEOMETRY")
             return
         }
-        if (focused != null) noteFavorites(systemOverlapsCrop(window, focused.target))
+        if (focused != null) noteFavorites(systemOverlapsCrop(window, focused.captureArea))
         visualPending = true
         visualRequestAt = SystemClock.elapsedRealtime()
         takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
@@ -1350,48 +1350,50 @@ class WorkflowService : AccessibilityService() {
                 val buffer = result.hardwareBuffer
                 val wrapped = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                 val capturedAt = SystemClock.elapsedRealtime()
-                val crop = try {
-                    if (generation != token || wrapped == null || !visualCaptureStillSafe(expected,bounds,focused)) null else {
-                        // Only the verified target is copied for OCR on this alternative.
-                        // Respect Android's window capture refusal; never persist the bitmap.
-                        val left=focused?.let { it.target.left-dx } ?: 0
-                        val top=focused?.let { it.target.top-dy } ?: wrapped.height*3/4
-                        val width=focused?.target?.width ?: wrapped.width
-                        val height=focused?.target?.height ?: wrapped.height-top
-                        if (focused!=null && (captureBounds==null || captureBounds.width()!=wrapped.width ||
-                                captureBounds.height()!=wrapped.height)) null
-                        else if (left<0 || top<0 || width<=0 || height<=0 ||
-                            left+width>wrapped.width || top+height>wrapped.height) null
-                        else Bitmap.createBitmap(wrapped,left,top,width,height).let { strip ->
-                            try { strip.copy(Bitmap.Config.ARGB_8888, false) } finally { if (strip !== wrapped) strip.recycle() }
-                        }
-                    }
-                } finally { wrapped?.recycle(); buffer.close() }
-                if (crop == null) {
-                    if (generation == token) { visualPending = false; noteFavorites("VISUAL_FRAME_CHANGED") }
-                    return
-                }
                 try {
-                    if (focused == null || !visualCaptureStillSafe(expected, bounds, focused)) {
+                    if (generation != token) return
+                    if (focused == null || wrapped == null || captureBounds == null ||
+                        captureBounds.width() != wrapped.width || captureBounds.height() != wrapped.height ||
+                        !visualCaptureStillSafe(expected, bounds, focused)) {
                         noteFavorites("VISUAL_FRAME_CHANGED")
                         return
                     }
-                    if (crop.width !in 12..512 || crop.height !in 12..320) {
+                    val area = focused.captureArea
+                    if (area.width !in 12..512 || area.height !in 12..320) {
                         noteFavorites("STAR_CROP_SIZE")
                         favoritesCropAttempt++
                         return
                     }
-                    val pixels = IntArray(crop.width * crop.height)
-                    crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
-                    val star = FavoritesStar.locate(pixels, crop.width, crop.height)
-                    val caption = FavoritesCaption.locate(pixels, crop.width, crop.height)
-                    val approved = WorkflowNavigation.starAboveCaption(star, caption, crop.width)
+                    // All parts come from this window buffer. Transparent gaps stay unread.
+                    val pixels = IntArray(area.width * area.height)
+                    for (part in focused.parts) {
+                        val x = part.left - dx
+                        val y = part.top - dy
+                        if (!area.contains(part) || x < 0 || y < 0 || x + part.width > wrapped.width ||
+                            y + part.height > wrapped.height) {
+                            noteFavorites("VISUAL_FRAME_CHANGED")
+                            return
+                        }
+                        val strip = Bitmap.createBitmap(wrapped, x, y, part.width, part.height)
+                        try {
+                            val local = strip.copy(Bitmap.Config.ARGB_8888, false) ?: return
+                            try {
+                                val offset = (part.top - area.top) * area.width + part.left - area.left
+                                local.getPixels(pixels, offset, area.width, 0, 0, part.width, part.height)
+                            } finally { local.recycle() }
+                        } finally { if (strip !== wrapped) strip.recycle() }
+                    }
+                    if (focused.parts.size > 1) noteFavorites("STAR_COMBINED_CLEAR_AREAS")
+                    val star = FavoritesStar.locate(pixels, area.width, area.height)
+                    val caption = FavoritesCaption.locate(pixels, area.width, area.height)
+                    val approved = WorkflowNavigation.starAboveCaption(star, caption, area.width)
                     if (approved) {
-                        visualTab = VisualTab(token, window, bounds, focused.target.left + star % crop.width,
-                            focused.target.top + star / crop.width, capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
+                        visualTab = VisualTab(token, window, bounds, area.left + star % area.width,
+                            area.top + star / area.width, capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
                         noteFavorites("FOCUSED_METHOD_READY")
                     } else {
                         noteFavorites(when (star) {
+                            FavoritesStar.EDGE_COMPONENT -> "STAR_COMPONENT_AT_EDGE"
                             FavoritesStar.NO_LIGHT_PIXELS -> "STAR_NO_LIGHT_PIXELS"
                             FavoritesStar.MULTIPLE_MATCHES -> "STAR_MULTIPLE_MATCHES"
                             else -> if (caption >= 0) "FAVORITES_CAPTION_ONLY" else "STAR_OUTLINE_MISSING"
@@ -1399,7 +1401,8 @@ class WorkflowService : AccessibilityService() {
                         favoritesCropAttempt++
                     }
                 } finally {
-                    crop.recycle()
+                    wrapped?.recycle()
+                    buffer.close()
                     if (generation == token) visualPending = false
                 }
             }

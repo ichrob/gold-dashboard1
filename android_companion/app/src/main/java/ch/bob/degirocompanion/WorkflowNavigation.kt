@@ -129,7 +129,8 @@ internal object WorkflowNavigation {
     // All other competing clickables and sensitive elements stay outside the crop.
     data class FocusedPlan(val window:Int,val targetIndex:Int,val target:NavigationBox,
         val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox,
-        val layoutProof:List<Pair<Int,NavigationBox>> = emptyList())
+        val layoutProof:List<Pair<Int,NavigationBox>> = emptyList(),
+        val captureArea:NavigationBox = target, val parts:List<NavigationBox> = listOf(target))
     data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT",
         val evidence:Set<String> = emptySet())
     /** Actual Android parent links and capabilities; missing evidence never
@@ -386,7 +387,11 @@ internal object WorkflowNavigation {
             overlap.toLong() * above
         }
         val crop = ranked[cropAttempt.coerceAtLeast(0) % ranked.size]
-        return FocusedCheck(FocusedPlan(raw.window,i,crop,launcher,markets,portfolio,layoutProof),
+        val combine = crops.size > 1 && target.width <= 512 && target.height <= 320 &&
+            crops.sumOf { it.width.toLong() * it.height } <= 327680L
+        val captureArea = if (combine) target else crop
+        val parts = if (combine) crops else listOf(crop)
+        return FocusedCheck(FocusedPlan(raw.window,i,crop,launcher,markets,portfolio,layoutProof,captureArea,parts),
             "FOCUSED_VISUAL_READY",evidence.toSet())
     }
 
