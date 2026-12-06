@@ -1,10 +1,13 @@
 """Extract original paper ledgers from a verified Bob backup on its owner's device."""
 import argparse
+import ctypes
+import errno
 import getpass
 import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import zipfile
 
@@ -12,6 +15,25 @@ from bob_offline_key_escrow import unlock_escrow, verified_receipt_digest
 from drive_archive_encryption import unseal
 from evidence_archive import VERSION, MAX_BYTES, SEGMENT_BYTES, digest
 from paper_portfolios import names
+
+
+def publish_export(stage, destination):
+    """Publish the finished private ZIP atomically, without replacing an existing file."""
+    link = getattr(os, "link", None)
+    if link is not None and not hasattr(sys, "getandroidapilevel"):
+        link(stage, destination)
+        return
+    # Android's app sandbox can deny hard links even on a private filesystem.
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = getattr(libc, "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOTSUP, "No atomic no-replace operation for export")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_noreplace = -100, 1
+    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(destination), rename_noreplace) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fspath(destination))
 
 
 def export(archive, receipt, profiles, destination):
@@ -58,7 +80,7 @@ def export(archive, receipt, profiles, destination):
             dst.writestr("manifest.json", json.dumps(dict(version="bob-paper-handoff-v1",
                          sourceSha256=expected, sourceCreatedAt=manifest["createdAt"],
                          profiles=sorted(set(profiles)), tables=selected), sort_keys=True))
-        os.link(stage, destination)  # publish only complete output, never overwrite
+        publish_export(stage, destination)
     return len(selected)
 
 
