@@ -316,9 +316,16 @@ class WorkflowDeviceTest {
         WorkflowRepair.confirmed(context, id, false)
         WorkflowRepair.confirmed(context, "other", true)
         assertEquals("OPEN", WorkflowRepair.report(context)!!.getString("state"))
-        WorkflowRepair.confirmed(context, id, true)
+        WorkflowRepair.confirmed(context, id, true, "FAVORITES_TAP_SEMANTIC")
         assertEquals("DEVICE_CONFIRMED", WorkflowRepair.report(context)!!.getString("state"))
         assertEquals(id, WorkflowRepair.report(context)!!.getString("id"))
+        WorkflowRepair.failed(context, "Gestoppt: andere App im Vordergrund", firstWindow = "FAVORITES_WINDOW_BOB")
+        val reopened = WorkflowRepair.report(context)!!
+        assertEquals(id, reopened.getString("id"))
+        assertEquals("OPEN", reopened.getString("state"))
+        assertEquals(1, reopened.getInt("recurrences"))
+        assertEquals("FAVORITES_WINDOW_BOB", reopened.getString("firstForeignWindow"))
+        assertEquals("FAVORITES_TAP_SEMANTIC", reopened.getString("lastConfirmedMethod"))
     }
     @Test fun opensSearchWritesChecksAndAdaptsSavedWorkflowToAlreadyOpenField() {
         launch("closed")
