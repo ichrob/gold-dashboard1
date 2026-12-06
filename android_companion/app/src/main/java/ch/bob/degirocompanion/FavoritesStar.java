@@ -1,0 +1,72 @@
+package ch.bob.degirocompanion;
+
+/** Match the light, outlined Favorites star only within an independently verified tab crop. */
+final class FavoritesStar {
+    private static final int[] OUTLINE = {
+        0x0180, 0x0380, 0x03c0, 0x03c0, 0x07c0, 0xfe7e, 0xfe7f, 0x700e,
+        0x381c, 0x0c30, 0x0c30, 0x19b0, 0x1fd8, 0x1e78, 0x3c38, 0x1018
+    };
+
+    // Returns the center pixel index or -1 for an absent or ambiguous symbol.
+    static int locate(int[] pixels, int width, int height) {
+        if (width < 12 || height < 12 || width > 512 || height > 320 || pixels.length != width * height) return -1;
+        boolean[] light = new boolean[pixels.length];
+        for (int i = 0; i < pixels.length; i++) {
+            int rgb = pixels[i], red = rgb >> 16 & 255, green = rgb >> 8 & 255, blue = rgb & 255;
+            int low = Math.min(red, Math.min(green, blue));
+            light[i] = low > 135 && Math.max(red, Math.max(green, blue)) - low < 70;
+        }
+        int[] queue = new int[pixels.length];
+        int result = -1;
+        for (int i = 0; i < light.length; i++) {
+            if (!light[i]) continue;
+            int size = 1, left = i % width, right = left, top = i / width, bottom = top;
+            queue[0] = i;
+            light[i] = false;
+            for (int head = 0; head < size; head++) {
+                int x = queue[head] % width, y = queue[head] / width;
+                left = Math.min(left, x);
+                right = Math.max(right, x);
+                top = Math.min(top, y);
+                bottom = Math.max(bottom, y);
+                for (int row = Math.max(0, y - 1); row <= Math.min(height - 1, y + 1); row++) {
+                    for (int col = Math.max(0, x - 1); col <= Math.min(width - 1, x + 1); col++) {
+                        int next = row * width + col;
+                        if (light[next]) {
+                            light[next] = false;
+                            queue[size++] = next;
+                        }
+                    }
+                }
+            }
+            int w = right - left + 1, h = bottom - top + 1;
+            if (w < 12 || h < 12 || w > 128 || h > 128 || Math.abs(w - h) > Math.max(w, h) / 5 ||
+                    left == 0 || top == 0 || right == width - 1 || bottom == height - 1) continue;
+            boolean[] component = new boolean[w * h];
+            for (int k = 0; k < size; k++) {
+                int x = queue[k] % width - left;
+                int y = queue[k] / width - top;
+                component[y * w + x] = true;
+            }
+            int intersection = 0, union = 0;
+            for (int k = 0; k < 256; k++) {
+                int samples = 0;
+                for (int dy = 0; dy < 4; dy++) {
+                    int y = ((k / 16 * 8 + dy * 2 + 1) * h) / 128;
+                    for (int dx = 0; dx < 4; dx++) {
+                        int x = ((k % 16 * 8 + dx * 2 + 1) * w) / 128;
+                        if (component[y * w + x]) samples++;
+                    }
+                }
+                boolean actual = samples >= 7;
+                boolean expected = (OUTLINE[k / 16] & (0x8000 >>> (k % 16))) != 0;
+                if (actual && expected) intersection++;
+                if (actual || expected) union++;
+            }
+            if (intersection * 100 < union * 75) continue;
+            if (result >= 0) return -1;
+            result = ((top + bottom) / 2) * width + (left + right) / 2;
+        }
+        return result;
+    }
+}
