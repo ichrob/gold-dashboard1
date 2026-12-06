@@ -85,7 +85,7 @@ async function request(env,method,path,obj,extra={},host=HOST){
   const r=await fetch('https://'+host+path,{method,headers,body,redirect:'manual'});
   if(!r.ok){
     const failure={ok:false,status:r.status};
-    if(method==='POST'){
+    if(method==='POST'||(method==='GET'&&host===LIMITS_HOST)){
       const id=r.headers.get('opc-request-id')||'';
       if(/^[A-Za-z0-9_./:-]{1,256}$/.test(id))failure.requestId=id;
       const body=await r.json().catch(()=>null);
@@ -249,12 +249,12 @@ async function planQuotaStatus(env){
   const tenancy=encodeURIComponent(trim(env.OCI_TENANCY_OCID));
   const q='compartmentId='+tenancy+'&serviceName=resource-manager';
   const limits=await request(env,'GET','/20190729/limitValues?'+q+'&name=premium-job-submission-count&scopeType=REGION',undefined,{},LIMITS_HOST);
-  if(!limits.ok||limits.next||!Array.isArray(limits.data))return {status:'plan_only_premium_limit_unavailable',http:limits.status};
+  if(!limits.ok||limits.next||!Array.isArray(limits.data))return {status:'plan_only_premium_limit_unavailable',http:limits.status,...(!limits.ok?{oracleCode:limits.oracleCode||'unknown',...(limits.requestId?{requestId:limits.requestId}:{})}:{})};
   const premium=limits.data.filter(x=>x?.name==='premium-job-submission-count'&&x?.scopeType==='REGION');
   if(premium.length!==1||premium[0].value!==0)return {status:'plan_only_premium_not_zero'};
   const free=await request(env,'GET','/20190729/services/resource-manager/limits/concurrent-job-count/resourceAvailability?compartmentId='+tenancy,undefined,{},LIMITS_HOST);
   if(!free.ok||!Number.isFinite(free.data?.available)||free.data.available<1)
-    return {status:'plan_only_free_slot_unavailable',http:free.status};
+    return {status:'plan_only_free_slot_unavailable',http:free.status,...(!free.ok?{oracleCode:free.oracleCode||'unknown',...(free.requestId?{requestId:free.requestId}:{})}:{})};
   return {status:'plan_quota_free_slot_verified'};
 }
 // Cloudflare cron dispatch can be delayed; only the read-only quota probe tolerates it.
