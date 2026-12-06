@@ -1,6 +1,7 @@
 """Foreground, one-cycle Samsung entry point. All balances stay in private SQLite."""
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -33,21 +34,72 @@ def get(url):
         return json.loads(raw)
 
 
+def valid_history(rows, step):
+    if not isinstance(rows, list) or len(rows) > 240:
+        return False
+    previous = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        at = row.get('openTime')
+        prices = [row.get(k) for k in ('open', 'high', 'low', 'close')]
+        if (type(at) is not int or at <= previous or at % step
+                or row.get('source') != 'biquote · XAU/USD Broker/MT5'
+                or row.get('instrument') != 'XAU/USD' or row.get('isOpen') is not False
+                or row.get('providerIsOpen') is not False or row.get('estimated')
+                or any(type(v) not in (float, int) or not math.isfinite(v) or v <= 0 for v in prices)):
+            return False
+        o, h, low, c = prices
+        if low > min(o, c) or h < max(o, c):
+            return False
+        previous = at
+    return True
+
+
+def extend_history(current, previous):
+    # Only extend backwards. Corrections and gaps within the current window
+    # always come directly from the provider.
+    if not current or not previous:
+        return current
+    first = current[0]['openTime']
+    previous_by_time = {r['openTime']: r for r in previous}
+    if first not in previous_by_time:
+        return current
+    matching = sum(previous_by_time.get(row['openTime']) == row for row in current)
+    if matching < 2:
+        return current
+    return ([r for r in previous if r['openTime'] < first] + current)[-240:]
+
+
 def bars(tf):
     from technical_candles import MINUTES, normalize
-    now=time.time()
-    slot=int(now//(60*MINUTES[tf]))
-    cache=writer.ROOT/('closed-'+tf+'.json')
-    if cache.exists():
-        prior=json.loads(cache.read_text())
-        if prior['slot']==slot: return prior['rows']
-    rows=normalize(get('https://biquote.io/api/XAUUSD/ohlc?interval='+tf+'&limit=241'),tf)
-    rows=[row for row in rows if not row['isOpen']][-240:]
-    if len(rows)<200 or rows[-1]['openTime']!=(slot-1)*MINUTES[tf]*60000:
-        raise ValueError('incomplete '+tf+' candles')
-    tmp=cache.with_suffix('.'+str(os.getpid())+'.tmp')
-    tmp.write_text(json.dumps(dict(slot=slot,rows=rows),separators=(',',':')))
-    os.replace(tmp,cache)
+    now = time.time()
+    step = 60000 * MINUTES[tf]
+    slot = int(now * 1000) // step
+    expected = (slot - 1) * step
+    cache = writer.ROOT / ('closed-' + tf + '.json')
+    prior = json.loads(cache.read_text()) if cache.exists() else {}
+    previous = prior.get('rows', [])
+    if not valid_history(previous, step):
+        previous = []
+    if prior.get('slot') == slot and len(previous) >= 200 and previous[-1]['openTime'] == expected:
+        return previous
+    raw = get('https://biquote.io/api/XAUUSD/ohlc?interval=' + tf + '&limit=241')
+    current = [row for row in normalize(raw, tf, now) if not row['isOpen']][-240:]
+    if not current or current[-1]['openTime'] != expected:
+        raise ValueError('incomplete ' + tf + ' candles')
+    rows = extend_history(current, previous) if len(current) < 240 else current
+    if len(rows) < 200:
+        seed = writer.ROOT / ('history-' + tf + '.json')
+        if seed.is_file():
+            snapshot = json.loads(seed.read_text())
+            if snapshot.get('sourceKey') == 'biquote/' + tf and valid_history(snapshot.get('rows'), step):
+                rows = extend_history(rows, snapshot['rows'])
+    if len(rows) < 200:
+        raise ValueError('insufficient overlapping original ' + tf + ' history')
+    tmp = cache.with_suffix('.' + str(os.getpid()) + '.tmp')
+    tmp.write_text(json.dumps(dict(slot=slot, rows=rows), separators=(',', ':')))
+    os.replace(tmp, cache)
     return rows
 
 
