@@ -43,7 +43,7 @@ class Boundary(unittest.TestCase):
         self.assertEqual(a.validate_report(dict(p, nativeResearch=empty), now)['nativeResearch'], empty)
 
     def test_technical_report_validation_is_strict(self):
-        valid=technical_report()
+        valid=technical_report(failureCode='APP_CHANGED')
         self.assertEqual(a.validate_workflow_report(valid),valid)
         for change in (dict(task='private text'), dict(schemaVersion=True), dict(failureCode='private text'),
                        dict(clickAttempts=True), dict(clickAttempts=1,clicksAccepted=2),
@@ -126,7 +126,7 @@ class Boundary(unittest.TestCase):
             'FOCUSED_METHOD_READY': 3, 'FOCUSED_METHOD_EXHAUSTED': 1,
             'FAVORITES_PREVIOUS_UNCONFIRMED': 2, 'FAVORITES_CONFIRMED_UPPER_INTERIOR': 1,
             'FOCUSED_BLOCK_ANCESTOR': 1, 'FOCUSED_LAYOUT_ALLOWED': 1, 'FOCUSED_ADJACENT_ALLOWED': 1,
-            'FOCUSED_DISJOINT_CLIPPED': 1,
+            'FOCUSED_DISJOINT_CLIPPED': 1, 'FOCUSED_CLEAR_CROP': 1, 'FAVORITES_WINDOW_RETURNED': 1,
             'FOCUSED_ANCHOR_LEFT_MISSING': 1,
             'FOCUSED_ANCHOR_RIGHT_MISSING': 1,
             'FOCUSED_ANCHOR_LEFT_AMBIGUOUS': 1,
