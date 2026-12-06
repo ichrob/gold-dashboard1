@@ -8,7 +8,10 @@ encrypted archives impossible to restore.
 """
 import hashlib
 import os
+import tempfile
 from pathlib import Path
+
+from external_archive_assembler import _publish
 
 MAGIC = b"BOBAES01"
 NONCE_SIZE = 12
@@ -47,9 +50,10 @@ def seal(source, destination, expected_sha256):
     encryptor.authenticate_additional_data(MAGIC)
     original_hash, ciphertext_hash = hashlib.sha256(), hashlib.sha256()
     header = MAGIC + nonce
-    try:
-        with open(src, "rb") as stream, open(dst, "xb") as encrypted:
-            os.chmod(dst, 0o600)
+    with tempfile.TemporaryDirectory(dir=dst.parent) as work:
+        candidate = Path(work) / 'ciphertext'
+        with open(src, "rb") as stream, open(candidate, "xb") as encrypted:
+            os.chmod(candidate, 0o600)
             encrypted.write(header)
             ciphertext_hash.update(header)
             copied = 0
@@ -70,9 +74,7 @@ def seal(source, destination, expected_sha256):
             ciphertext_hash.update(tag)
         if copied != size or original_hash.hexdigest() != expected_sha256:
             raise ValueError("Source archive changed before encryption")
-    except Exception:
-        dst.unlink(missing_ok=True)
-        raise
+        _publish(candidate, dst)
     return {"format": FORMAT, "ciphertextSha256": ciphertext_hash.hexdigest(),
             "plaintextSha256": expected_sha256, "ciphertextBytes": dst.stat().st_size}
 
@@ -92,7 +94,8 @@ def unseal(source, destination, expected_sha256, *, recovery=False):
     if type(expected_sha256) is not str or len(expected_sha256) != 64:
         raise ValueError("Archive proof digest unavailable")
     plain_hash = hashlib.sha256()
-    try:
+    with tempfile.TemporaryDirectory(dir=dst.parent) as work:
+        candidate = Path(work) / 'plaintext'
         with open(src, "rb") as ciphertext:
             header = ciphertext.read(len(MAGIC) + NONCE_SIZE)
             if len(header) != len(MAGIC) + NONCE_SIZE or not header.startswith(MAGIC):
@@ -106,8 +109,8 @@ def unseal(source, destination, expected_sha256, *, recovery=False):
             ).decryptor()
             decryptor.authenticate_additional_data(MAGIC)
             remaining = size - OVERHEAD
-            with open(dst, "xb") as plain:
-                os.chmod(dst, 0o600)
+            with open(candidate, "xb") as plain:
+                os.chmod(candidate, 0o600)
                 while remaining:
                     block = ciphertext.read(min(CHUNK_SIZE, remaining))
                     if not block:
@@ -124,9 +127,7 @@ def unseal(source, destination, expected_sha256, *, recovery=False):
                 plain_hash.update(final)
         if plain_hash.hexdigest() != expected_sha256:
             raise ValueError("Decrypted original archive digest mismatch")
-    except Exception:
-        dst.unlink(missing_ok=True)
-        raise
+        _publish(candidate, dst)
     return {"format": FORMAT, "encryptionVerified": True,
             "plaintextSha256": expected_sha256}
 
