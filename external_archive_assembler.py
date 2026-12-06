@@ -183,7 +183,19 @@ def _snapshot_identity(m):
             raise ValueError('Invalid table segment inventory')
         numbers[name] = count + 1
         schemas[name] = columns
-    return source, stamp
+    # Missing from the selection is different from absent in the database.
+    # Older manifests without inventories can still reuse the same present tables.
+    absent = m.get('absentTables', [])
+    excluded = m.get('excludedTables', [])
+    for inventory in (absent, excluded):
+        if (not isinstance(inventory, list)
+                or any(not isinstance(name, str) or not name for name in inventory)
+                or len(set(inventory)) != len(inventory)):
+            raise ValueError('Invalid table coverage')
+    present = set(schemas)
+    if present.intersection(absent) or (present | set(absent)).intersection(excluded):
+        raise ValueError('Conflicting table coverage')
+    return (*source, frozenset(present.union(absent))), stamp
 
 
 def assemble_delta(staging, destination, expected_manifest_sha256, *,

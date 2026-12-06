@@ -244,6 +244,7 @@ class FullArchiveDeltaTests(unittest.TestCase):
         self.current = self.manifest('2026-12-06T00:00:00+00:00', [
             self.segment('b', 0, 0, self.changed),
             self.segment('a', 0, 1, self.unchanged)])
+        self.current['absentTables'] = ['c']
         (self.delta / '0.copy').write_bytes(self.changed)
 
     @staticmethod
@@ -288,6 +289,20 @@ class FullArchiveDeltaTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.base.read_bytes()).hexdigest(), self.base_hash)
         with self.assertRaises(FileExistsError):
             self.build()
+
+    def test_omitting_table_from_selection_is_not_a_source_deletion(self):
+        self.current['absentTables'] = []
+        with self.assertRaisesRegex(ValueError, 'Incompatible source snapshot'):
+            self.build()
+        self.assertFalse(self.dest.exists())
+
+    def test_conflicting_table_inventories_fail_closed(self):
+        for field, names in [('absentTables', ['a', 'c']), ('excludedTables', ['c']),
+                             ('absentTables', ['c', 'c'])]:
+            with self.subTest(field=field, names=names):
+                manifest = dict(self.current, **{field: names})
+                with self.assertRaisesRegex(ValueError, 'table coverage'):
+                    assembly._snapshot_identity(manifest)
 
     def test_missing_changed_segment_fails_closed(self):
         (self.delta / '0.copy').unlink()
