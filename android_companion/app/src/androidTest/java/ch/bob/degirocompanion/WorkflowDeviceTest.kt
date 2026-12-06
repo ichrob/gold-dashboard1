@@ -273,6 +273,7 @@ class WorkflowDeviceTest {
         }
         try {
             setCase("OPEN")
+            val windowFlag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             main {
                 // Start and stop on the same main-loop turn. No DEGIRO launch,
                 // gesture, broker account, or screenshot is needed for this regression.
@@ -280,7 +281,10 @@ class WorkflowDeviceTest {
                 for (direct in listOf(command, "Drücke den Favoriten-Knopf", "Klicke auf Favoriten")) {
                     assertTrue("Direct command rejected: $direct",service.beginAutomatic(WorkflowAppRoute.DEGIRO,direct,false))
                     assertEquals(id,service.repairId)
+                    if (android.os.Build.VERSION.SDK_INT >= 34)
+                        assertTrue(service.serviceInfo.flags and windowFlag != 0)
                     WorkflowService.stop()
+                    assertEquals(0,service.serviceInfo.flags and windowFlag)
                 }
                 assertTrue(service.beginReplay(WorkflowAppRoute.DEGIRO,steps,command))
                 assertEquals(id,service.repairId)
