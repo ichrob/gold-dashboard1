@@ -689,6 +689,10 @@ class WorkflowService : AccessibilityService() {
                                 noteFavorites(freshBlock ?: "VISUAL_FRAME_CHANGED")
                                 return@tick false
                             }
+                            if (Build.VERSION.SDK_INT < 34 || !appOwnsTap(currentRoot.windowId, visualTarget.x, visualTarget.y)) {
+                                noteFavorites("FAVORITES_POINT_OUTSIDE_APP")
+                                return@tick false
+                            }
                             visualRetryAttempts++
                             testReport?.event("Visueller Alternativtipp $visualRetryAttempts/3 nach semantischen Klicks")
                         } else testReport?.event("Tipp auf visuell erkanntes Ziel angefordert")
@@ -1292,6 +1296,28 @@ class WorkflowService : AccessibilityService() {
     }
 
     @android.annotation.TargetApi(34)
+    private fun systemOverlapsCrop(windowId: Int, crop: WorkflowNavigation.NavigationBox): String {
+        val snapshot = windows
+        val app = snapshot.singleOrNull { it.id == windowId } ?: return "FAVORITES_SYSTEM_UNKNOWN"
+        val rect = android.graphics.Rect(crop.left, crop.top, crop.right, crop.bottom)
+        val covered = snapshot.any { other ->
+            other.layer >= app.layer && other.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
+                android.graphics.Region().also { other.getRegionInScreen(it) }.op(rect, android.graphics.Region.Op.INTERSECT)
+        }
+        return if (covered) "FAVORITES_SYSTEM_CROP_OVERLAP" else "FAVORITES_SYSTEM_CROP_CLEAR"
+    }
+
+    @android.annotation.TargetApi(34)
+    private fun appOwnsTap(windowId: Int, x: Int, y: Int): Boolean {
+        val snapshot = windows
+        val app = snapshot.singleOrNull { it.id == windowId } ?: return false
+        fun contains(w: android.view.accessibility.AccessibilityWindowInfo) =
+            android.graphics.Region().also { w.getRegionInScreen(it) }.contains(x, y)
+        return app.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+            contains(app) && snapshot.none { it.id != windowId && it.layer >= app.layer && contains(it) }
+    }
+
+    @android.annotation.TargetApi(34)
     private fun readVisualTab(root: AccessibilityNodeInfo, bounds: android.graphics.Rect, expected: WorkflowFrame,
         focused:WorkflowNavigation.FocusedPlan?=null) {
         if (!visualCaptureStillSafe(expected,bounds,focused)) {
@@ -1314,6 +1340,7 @@ class WorkflowService : AccessibilityService() {
             noteFavorites("FOCUSED_VISUAL_GEOMETRY")
             return
         }
+        if (focused != null) noteFavorites(systemOverlapsCrop(window, focused.target))
         visualPending = true
         visualRequestAt = SystemClock.elapsedRealtime()
         takeScreenshotOfWindow(window, mainExecutor, object : TakeScreenshotCallback {
@@ -1408,10 +1435,14 @@ class WorkflowService : AccessibilityService() {
                                 val pixels = IntArray(crop.width * crop.height)
                                 crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
                                 val center = FavoritesStar.locate(pixels, crop.width, crop.height)
-                                if (center >= 0) {
+                                val caption = if (center == -1 && WorkflowNavigation.TapMethod.CAPTION !in focusedMethodsTried)
+                                    FavoritesCaption.locate(pixels, crop.width, crop.height) else -1
+                                val point = if (center >= 0) center else caption
+                                if (point >= 0) {
+                                    val method = if (center >= 0) WorkflowNavigation.TapMethod.STAR else WorkflowNavigation.TapMethod.CAPTION
                                     visualTab = VisualTab(token, window, bounds,
-                                        focused.target.left + center % crop.width, focused.target.top + center / crop.width,
-                                        capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
+                                        focused.target.left + point % crop.width, focused.target.top + point / crop.width,
+                                        capturedAt, focused, method)
                                     noteFavorites("FOCUSED_METHOD_READY")
                                 } else {
                                     noteFavorites(when (center) {
