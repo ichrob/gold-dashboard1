@@ -48,7 +48,8 @@ class WorkflowNavigationTest {
         val market = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
                 "Portfolio","Orders","Favoriten").map { WorkflowNode(it,"",false,true) })
-        assertFalse(WorkflowNavigation.canRetryVisually(market,1,0))
+        assertFalse(WorkflowNavigation.canRetryVisually(market,0,0))
+        assertTrue(WorkflowNavigation.canRetryVisually(market,1,0))
         assertTrue(WorkflowNavigation.canRetryVisually(market,2,0))
         assertFalse(WorkflowNavigation.canRetryVisually(market,2,3))
         assertFalse(WorkflowNavigation.canRetryVisually(market.copy(app="org.example.app"),2,0))
@@ -78,7 +79,7 @@ class WorkflowNavigationTest {
         assertEquals(7, LocalWorkflow.target(step,resolved))
         assertEquals("VISUAL_TARGET_AMBIGUOUS", WorkflowNavigation.visualRetryBlock(raw,raw,2,0))
         assertNull(WorkflowNavigation.visualRetryBlock(raw,resolved,2,0))
-        assertEquals("VISUAL_TOO_EARLY", WorkflowNavigation.visualRetryBlock(raw,resolved,1,0))
+        assertEquals("VISUAL_TOO_EARLY", WorkflowNavigation.visualRetryBlock(raw,resolved,0,0))
         assertEquals("VISUAL_LIMIT", WorkflowNavigation.visualRetryBlock(raw,resolved,2,3))
         val withOrder = raw.copy(nodes=raw.nodes+WorkflowNode("Order bestätigen","order",false,true))
         assertEquals("VISUAL_FORM_BLOCK", WorkflowNavigation.visualRetryBlock(withOrder,resolve(withOrder),2,0))
