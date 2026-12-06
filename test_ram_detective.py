@@ -140,6 +140,88 @@ class RamDetectiveTests(unittest.TestCase):
             t.assert_not_called()
 
 
+    def test_memory_once_one_connection_and_no_loop(self):
+        connection=MagicMock()
+        conn=connection.return_value.__enter__.return_value
+        records=[]
+        sleeper=MagicMock()
+        revision='a'*40
+        with patch.dict(os.environ,{'RENDER_GIT_COMMIT':revision}), patch.object(
+                r,'sample',return_value={'status':'observed','memoryDetails':{}}) as sample, patch.object(
+                r,'buffer_cache_once',return_value={'status':'observed'}) as buffer:
+            r.run(60,connect=connection,clock=lambda:0,sleep=sleeper,
+                  output=records.append,memory_once=True,monotonic=lambda:1)
+        connection.assert_called_once()
+        sample.assert_called_once_with(conn,detail=True)
+        buffer.assert_called_once_with(conn)
+        sleeper.assert_not_called()
+        self.assertEqual(len(records),2)
+        self.assertEqual(records[0]['scope'],'one-shot-sql-memory-not-resident-memory')
+        self.assertEqual(records[0]['revision'],revision)
+        self.assertIn('startedAtUtc',records[0])
+        self.assertIn('finishedAtUtc',records[0]['bufferCache'])
+        self.assertEqual(records[-1]['samples'],1)
+
+    def test_memory_once_deadline_expired_between_sections(self):
+        connection=MagicMock()
+        clock=[0]
+        records=[]
+        def activity(conn,detail):
+            clock[0]=60
+            return {'status':'observed'}
+        with patch.object(r,'sample',side_effect=activity) as sample, patch.object(
+                r,'buffer_cache_once') as buffer:
+            r.run(60,connect=connection,clock=lambda:clock[0],
+                  output=records.append,memory_once=True)
+        sample.assert_called_once()
+        buffer.assert_not_called()
+        self.assertEqual(records[0]['bufferCache']['reason'],'deadline-expired')
+        self.assertEqual(records[-1]['samples'],1)
+
+    def test_memory_once_conflict_never_connects(self):
+        connection=MagicMock()
+        records=[]
+        r.run(60,connect=connection,clock=lambda:0,output=records.append,
+              memory_once=True,buffer_cache_only=True)
+        connection.assert_not_called()
+        self.assertEqual(records[-1]['samples'],0)
+
+    def test_memory_once_start_fails_closed(self):
+        now=dt.datetime(2026,12,2,tzinfo=dt.timezone.utc).timestamp()
+        for memory,buffer,until in (
+                ('1','0',''),('1','1','2026-12-02T00:15:00Z'),
+                ('typo','0','2026-12-02T00:15:00Z')):
+            with patch.dict(os.environ,{'BOB_RAM_MEMORY_ONCE':memory,
+                                        'BOB_RAM_BUFFERCACHE_ONCE':buffer,
+                                        'BOB_RAM_DETECTIVE_UNTIL':until}), patch.object(
+                    r.time,'time',return_value=now), patch.object(r.threading,'Thread') as t:
+                self.assertFalse(r.start())
+                t.assert_not_called()
+
+    def test_memory_once_error_no_retry_no_private_error(self):
+        connection=MagicMock()
+        records=[]
+        with patch.object(r,'sample',side_effect=RuntimeError('private-secret')) as sample, patch.object(
+                r,'buffer_cache_once') as buffer:
+            r.run(60,connect=connection,clock=lambda:0,output=records.append,memory_once=True)
+        connection.assert_called_once()
+        sample.assert_called_once()
+        buffer.assert_not_called()
+        self.assertEqual(records[0]['status'],'unavailable')
+        self.assertEqual(records[-1]['samples'],0)
+        self.assertNotIn('private-secret',json.dumps(records))
+
+    def test_memory_once_expired_after_connect(self):
+        connection=MagicMock()
+        records=[]
+        with patch.object(r,'sample') as sample, patch.object(r,'buffer_cache_once') as buffer:
+            clock=MagicMock(side_effect=[0,60])
+            r.run(60,connect=connection,clock=clock,output=records.append,memory_once=True)
+        sample.assert_not_called()
+        buffer.assert_not_called()
+        self.assertEqual(records[-1]['samples'],0)
+
+
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),'PostgreSQL integration')
 class LiveProbeTests(unittest.TestCase):
