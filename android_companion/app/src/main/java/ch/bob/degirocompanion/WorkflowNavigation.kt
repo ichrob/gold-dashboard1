@@ -470,6 +470,17 @@ internal class FavoritesRetryCycle {
     private var count=-1
     private var since=0L
     private var refreshedAt:Long?=null
+    enum class Method { CLICK, SELECT, OBSERVE }
+
+    // An obscured tap area can still have a unique semantic tab. After a
+    // refreshed click has also failed, observe until the conflict changes.
+    fun method(competingControl: Boolean, missedClicks: Int, supportsSelect: Boolean, selectTried: Boolean): Method = when {
+        !competingControl || missedClicks < 2 -> Method.CLICK
+        supportsSelect && !selectTried -> Method.SELECT
+        selectTried || missedClicks >= 3 -> Method.OBSERVE
+        else -> Method.CLICK
+    }
+
     fun reset() { count=-1; since=0L; refreshedAt=null }
     fun next(now:Long,attempts:Int,eligible:Boolean):Decision {
         if (attempts!=count) { count=attempts; since=now; refreshedAt=null }

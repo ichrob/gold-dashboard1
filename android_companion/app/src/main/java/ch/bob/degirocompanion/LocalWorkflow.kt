@@ -124,6 +124,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     }
     // The device service can briefly defer a repeat while its independent visual
     // target is being verified. Destination checks and overall timeout still run.
+    var requireTabDestination = false
     var deferTabRetry = false
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
@@ -179,7 +180,8 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
         if (issuedAt != null) {
             val verified = when (step.action) {
                 WorkflowAction.CLICK -> (frame != baseline || (requireTabClick && step.selectsTab && now > issuedAt!!)) && when {
-                    step.selectsTab -> WorkflowNavigation.selected(step, frame)
+                    step.selectsTab -> if (requireTabDestination) WorkflowNavigation.postClickState(step, frame).destinationVisible
+                        else WorkflowNavigation.selected(step, frame)
                     step.opensSearch -> WorkflowSearch.fields(frame).size == 1
                     step.namedClick -> {
                         val previous = baseline

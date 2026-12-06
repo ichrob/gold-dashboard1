@@ -102,6 +102,8 @@ internal class FavoritesTestReport private constructor(private val file: File) {
             "FOCUSED_VISUAL_READY" -> "Favoriten-Fläche unabhängig vom Order-Start räumlich bestätigt"
             "FOCUSED_VISUAL_TEXT" -> "Favoriten im isolierten Bildausschnitt gelesen"
             "FOCUSED_VISUAL_CLICK" -> "Alternativer Tipp auf isoliert bestätigte Favoriten-Fläche"
+            "FAVORITES_TAP_SELECT" -> "Android-Auswahlaktion des Favoriten-Reiters angefordert"
+            "FAVORITES_CONFIRMED_SELECT" -> "Favoriten-Zielinhalt nach Android-Auswahlaktion bestätigt"
             "FAVORITES_TAP_SEMANTIC" -> "Methode: Android-Bedienelement"
             "FAVORITES_TAP_LABEL" -> "Methode: erkannte Favoriten-Schrift"
             "FAVORITES_TAP_CENTER" -> "Methode: Mitte der bestätigten Favoriten-Fläche"

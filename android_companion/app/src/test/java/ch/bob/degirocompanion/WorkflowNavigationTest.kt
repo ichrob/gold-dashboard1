@@ -331,6 +331,31 @@ class WorkflowNavigationTest {
             WorkflowNavigation.focusedTapPoints(plan,box(190,1490,290,1510)).map { it.method })
     }
 
+    @Test fun competingControlSwitchesMethodOnlyAfterObservedMisses() {
+        val cycle = FavoritesRetryCycle()
+        assertEquals(FavoritesRetryCycle.Method.CLICK, cycle.method(true, 1, true, false))
+        assertEquals(FavoritesRetryCycle.Method.SELECT, cycle.method(true, 2, true, false))
+        assertEquals(FavoritesRetryCycle.Method.OBSERVE, cycle.method(true, 2, true, true))
+        assertEquals(FavoritesRetryCycle.Method.CLICK, cycle.method(true, 2, false, false))
+        assertEquals(FavoritesRetryCycle.Method.OBSERVE, cycle.method(true, 18, false, false))
+        assertEquals(FavoritesRetryCycle.Method.CLICK, cycle.method(false, 18, false, false))
+    }
+
+    @Test fun nativeSelectionAloneDoesNotConfirmTheDestination() {
+        val tab = WorkflowNode("Favoriten","",false,true)
+        val page = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1,
+            listOf(tab, WorkflowNode("Märkte","",false,true), WorkflowNode("Portfolio","",false,true)))
+        val run = WorkflowRun(page.app, listOf(step), 0, requireTabClick=true)
+        run.requireTabDestination = true
+        run.tick(page, 0, true) { _, _ -> true }
+        val selected = page.copy(nodes=listOf(tab.copy(selected=true)) + page.nodes.drop(1))
+        run.tick(selected, 100, true) { _, _ -> error("unexpected retry") }
+        assertFalse(run.confirmedTabClick)
+        run.tick(selected.copy(nodes=selected.nodes + listOf(WorkflowNode("Favoriten","",false,false),
+            WorkflowNode("Produkt suchen","",false,false))), 200, true) { _, _ -> error("unexpected retry") }
+        assertTrue(run.confirmedTabClick)
+    }
+
     @Test fun activeRetryRechecksContextAndKeepsVisualVeto() {
         val raw=WorkflowFrame(WorkflowAppRoute.DEGIRO,1,
             listOf("Märkte","News","Terminkalender","Indizes","Mit Namen, ISIN oder Symbol suchen",
