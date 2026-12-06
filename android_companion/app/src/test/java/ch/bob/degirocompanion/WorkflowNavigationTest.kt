@@ -82,6 +82,14 @@ class WorkflowNavigationTest {
         assertEquals(FavoritesStar.NO_LIGHT_PIXELS, FavoritesStar.locate(pixels, 96, 48))
         draw(8)
         assertTrue(FavoritesStar.locate(pixels, 96, 48) >= 0)
+        val masked = pixels.copyOf()
+        // Exclude one blank corner of the outline's bounding box. The two
+        // surviving rectangles each cut a tip, their union retains the icon.
+        for (y in 0 until 14) for (x in 0 until 14) masked[y * 96 + x] = 0
+        assertTrue(FavoritesStar.locate(masked, 96, 48) >= 0)
+        val center = FavoritesStar.locate(masked, 96, 48)
+        masked[center] = 0
+        assertTrue(FavoritesStar.locate(masked, 96, 48) < 0)
         draw(56)
         assertEquals(FavoritesStar.MULTIPLE_MATCHES, FavoritesStar.locate(pixels, 96, 48))
     }
