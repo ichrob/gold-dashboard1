@@ -58,6 +58,32 @@ class WorkflowDeviceTest {
         shell("settings delete secure enabled_accessibility_services")
         await("Service did not disconnect") { WorkflowService.instance == null }
     }
+    @Test fun favoritesReportKeepsFirstMaskedFrameAndItsDecision() {
+        val dir = java.io.File(context.noBackupFilesDir, "favorites-tests")
+        val report = FavoritesTestReport.start(context)
+        val log = dir.listFiles()!!.filter { it.extension == "log" }.maxBy { it.name }
+        val pixels = IntArray(24 * 24) { android.graphics.Color.WHITE }
+        pixels[0] = android.graphics.Color.TRANSPARENT
+        report.rememberCrop(pixels, 24, 24, FavoritesStar.EDGE_COMPONENT, false)
+        report.rememberCrop(IntArray(12 * 12), 12, 12, 34, true)
+        report.close("Abschluss")
+        val image = FavoritesCropPreview.path(log)
+        try {
+            java.io.DataInputStream(image.inputStream()).use { data ->
+                assertEquals(FavoritesStar.EDGE_COMPONENT, data.readInt())
+                assertFalse(data.readBoolean())
+                val decoded = android.graphics.BitmapFactory.decodeStream(data)!!
+                assertEquals(24, decoded.width)
+                assertEquals(android.graphics.Color.TRANSPARENT, decoded.getPixel(0, 0))
+                assertEquals(android.graphics.Color.WHITE, decoded.getPixel(1, 0))
+                decoded.recycle()
+            }
+        } finally {
+            image.delete()
+            log.delete()
+        }
+    }
+
     private fun launch(mode: String) {
         shell("am force-stop " + app)
         main { assertTrue(WorkflowService.instance!!.beginAutomatic(app,goal,false)) }

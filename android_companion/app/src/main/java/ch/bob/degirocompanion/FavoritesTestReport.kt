@@ -15,8 +15,21 @@ internal class FavoritesTestReport private constructor(private val file: File) {
         writer.appendLine("${clock.format(Instant.now())}  $value")
         writer.flush()
     }
+    private var firstCrop: FavoritesCropPreview? = null
+
+    fun rememberCrop(pixels: IntArray, width: Int, height: Int, star: Int, approved: Boolean) {
+        // Each frame owns a fresh masked array that the service only reads.
+        if (firstCrop == null) firstCrop = FavoritesCropPreview(pixels, width, height, star, approved)
+    }
+
     fun close(value: String) {
-        try { event(value) } finally { writer.close() }
+        try {
+            firstCrop?.let { if (!it.save(file)) event("Diagnosebild konnte nicht gespeichert werden") }
+            event(value)
+        } finally {
+            firstCrop = null
+            writer.close()
+        }
     }
     companion object {
         fun label(code: String): String = when (code) {
@@ -176,7 +189,10 @@ internal class FavoritesTestReport private constructor(private val file: File) {
 
         fun start(c: Context): FavoritesTestReport {
             recover(c)
-            files(c).drop(19).forEach { it.delete() }
+            files(c).drop(19).forEach { old ->
+                FavoritesCropPreview.path(old).delete()
+                old.delete()
+            }
             val report = FavoritesTestReport(File(folder(c),"${System.currentTimeMillis()}.log"))
             report.event("Favoriten-Test gestartet")
             return report
@@ -190,11 +206,16 @@ internal class FavoritesTestReport private constructor(private val file: File) {
             if (titles.isEmpty()) dialog.setMessage("Noch kein Favoriten-Testbericht auf diesem Gerät vorhanden.")
             else dialog.setItems(titles.toTypedArray()) { _, index ->
                 val body = reports.getOrNull(index)?.readText() ?: WorkflowResultStore.detail(older[index - reports.size])
-                AlertDialog.Builder(a).setTitle("Favoriten-Testverlauf").setMessage(body)
+                val detail = AlertDialog.Builder(a).setTitle("Favoriten-Testverlauf").setMessage(body)
                     .setNeutralButton("Kopieren") { _, _ ->
                         val clipboard = a.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Favoriten-Testverlauf",body))
-                    }.setPositiveButton("Schließen", null).show()
+                    }.setPositiveButton("Schließen", null)
+                val log = reports.getOrNull(index)
+                if (log != null && FavoritesCropPreview.path(log).isFile) {
+                    detail.setNegativeButton("Diagnosebild") { _, _ -> FavoritesCropPreview.show(a, log) }
+                }
+                detail.show()
             }
             dialog.setNegativeButton("Schließen",null).show()
         }

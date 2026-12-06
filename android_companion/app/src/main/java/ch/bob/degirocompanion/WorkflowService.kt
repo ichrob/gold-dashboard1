@@ -1388,6 +1388,7 @@ class WorkflowService : AccessibilityService() {
                     val caption = FavoritesCaption.locate(pixels, area.width, area.height)
                     if (focused.parts.any { it.width < 16 || it.height < 16 }) noteFavorites("STAR_THIN_AREA_RETAINED")
                     val approved = WorkflowNavigation.starAboveCaption(star, caption, area.width)
+                    testReport?.rememberCrop(pixels, area.width, area.height, star, approved)
                     if (approved) {
                         visualTab = VisualTab(token, window, bounds, area.left + star % area.width,
                             area.top + star / area.width, capturedAt, focused, WorkflowNavigation.TapMethod.STAR)
