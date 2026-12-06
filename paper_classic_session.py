@@ -23,6 +23,16 @@ def next_check(now):
     return max(writer.EARLIEST,int(opening.timestamp()*1000))
 
 
+def wait_until_wall_time(due):
+    # Android may suspend CLOCK_MONOTONIC while the screen is off. Recheck
+    # UTC on resume instead of sleeping the entire weekend on that clock.
+    while True:
+        remaining=due/1000-time.time()
+        if remaining<=0:
+            return
+        time.sleep(min(30,remaining))
+
+
 def main():
     os.umask(0o077)
     sys.addaudithook(handset.guard)
@@ -49,7 +59,7 @@ def main():
             due=next_check(now)
             if due>now:
                 print('Nächster Handelstag',dt.datetime.fromtimestamp(due/1000,writer.ZONE).isoformat(),flush=True)
-                time.sleep(max(1,(due-now)/1000))
+                wait_until_wall_time(due)
                 continue
             with (writer.ROOT/'writer.lock').open('a') as lock:
                 try:
