@@ -19,6 +19,9 @@ CI_RUNS_PER_PAGE = 5
 COMPARE_MAX_COMMITS = 50
 COMPARE_FILE_LIMIT = 300
 RENDER_EXTERNAL_ONLY_PREFIXES = ("ops/runtime-observer/",)
+ANDROID_KOTLIN_SOURCE = re.compile(
+    r"android_companion/app/src/(?:main|test|androidTest)/java/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.kt"
+)
 
 
 def utc_time(value):
@@ -91,7 +94,7 @@ def github_json(path):
 
 
 def render_neutral_evidence(main_sha, scanner, push):
-    """Return bounded proof that main differs only in external Worker files.
+    """Return bounded evidence of an external Worker or marked Android-only change.
 
     Unknown, incomplete or oversized comparisons remain fail-closed.
     """
@@ -124,15 +127,26 @@ def render_neutral_evidence(main_sha, scanner, push):
     if (not isinstance(base, dict) or base.get("sha") != live_sha
             or not isinstance(merge_base, dict) or merge_base.get("sha") != live_sha):
         return None
+    paths = []
     for item in files:
         if not isinstance(item, dict):
             return None
-        paths = [item.get("filename")]
-        if item.get("previous_filename") is not None:
+        paths.append(item.get("filename"))
+        if item.get("status") == "renamed" or item.get("previous_filename") is not None:
             paths.append(item.get("previous_filename"))
-        if any(not isinstance(path, str)
-               or not path.startswith(RENDER_EXTERNAL_ONLY_PREFIXES)
-               for path in paths):
+    if not all(isinstance(path, str) for path in paths):
+        return None
+    if not all(path.startswith(RENDER_EXTERNAL_ONLY_PREFIXES) for path in paths):
+        # Only the final main commit can mark a pure Kotlin release as skipped.
+        # A marker on an earlier branch commit cannot explain a later mixed release.
+        tip = commits[-1]
+        if not isinstance(tip, dict) or tip.get("sha") != main_sha:
+            return None
+        commit = tip.get("commit")
+        message = commit.get("message") if isinstance(commit, dict) else None
+        if not isinstance(message, str) or "[skip render]" not in message.split("\n", 1)[0]:
+            return None
+        if not all(ANDROID_KOTLIN_SOURCE.fullmatch(path) for path in paths):
             return None
     return {"liveBuild": live_sha, "commits": ahead, "changedFiles": len(files)}
 

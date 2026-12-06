@@ -113,6 +113,29 @@ class DeployClassificationTests(unittest.TestCase):
                 {"liveBuild": live, "commits": 2, "changedFiles": 2},
             )
 
+    def test_android_only_skip_requires_marked_main_and_complete_kotlin_paths(self):
+        path = "android_companion/app/src/main/java/ch/bob/MainActivity.kt"
+        marked = {"sha": SHA, "commit": {"message": "Android menu [skip render]"}}
+        file = {"status": "modified", "filename": path}
+        cases = [
+            (marked, [file], True),
+            (marked, [file, {"filename": "android_telemetry.py"}], False),
+            (marked, [{"filename": path, "status": "renamed", "previous_filename": "server.py"}], False),
+            (marked, [{"filename": path, "status": "renamed"}], False),
+            (marked, [{"filename": "android_companion/app/build.gradle.kts"}], False),
+            ({"sha": OLD, "commit": marked["commit"]}, [file], False),
+            ({"sha": SHA, "commit": {"message": "Ordinary release"}}, [file], False),
+        ]
+        for tip, files, expected in cases:
+            compare = {"status": "ahead", "ahead_by": 1, "base_commit": {"sha": OLD},
+                       "merge_base_commit": {"sha": OLD}, "commits": [tip], "files": files}
+            with self.subTest(tip=tip, files=files), patch(
+                "tools.bob_post_deploy_check.github_json", return_value=compare
+            ):
+                evidence = render_neutral_evidence(SHA, {"build": OLD, "status": "ok"},
+                                                   {"build": OLD, "ok": True})
+                self.assertEqual(evidence is not None, expected)
+
     def test_render_neutral_evidence_fails_closed_for_incomplete_or_server_diff(self):
         live = OLD
         scanner = {"status": "ok", "build": live}
