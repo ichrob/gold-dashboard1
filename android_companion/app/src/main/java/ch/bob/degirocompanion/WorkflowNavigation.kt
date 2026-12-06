@@ -189,9 +189,20 @@ internal object WorkflowNavigation {
             add(TapMethod.UPPER_INTERIOR,target.centerX,target.top+(word.top-target.top)/2)
         return points
     }
+    /** A competing control can leave multiple disjoint-from-control views of the same tab. */
+    fun clearFavoritesCrop(tab: NavigationBox, excluded: NavigationBox, attempt: Int): NavigationBox? {
+        val candidates = listOf(tab.copy(right = minOf(tab.right, excluded.left)),
+            tab.copy(left = maxOf(tab.left, excluded.right)),
+            tab.copy(bottom = minOf(tab.bottom, excluded.top)),
+            tab.copy(top = maxOf(tab.top, excluded.bottom)))
+            .filter { it.width >= 16 && it.height >= 16 && tab.contains(it) && !it.intersects(excluded) }
+            .distinct().sortedByDescending { it.width.toLong() * it.height }
+        return if (candidates.isEmpty()) null else candidates[attempt.coerceAtLeast(0) % candidates.size]
+    }
+
     fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,window:NavigationBox,
         boxes:List<NavigationBox>,focused:Set<Int>,
-        structure:List<NodeStructure> = emptyList()):FocusedCheck {
+        structure:List<NodeStructure> = emptyList(), cropAttempt:Int = 0):FocusedCheck {
         val evidence=linkedSetOf<String>()
         val layoutProof=mutableListOf<Pair<Int,NavigationBox>>()
         fun fail(code:String)=FocusedCheck(code=code,evidence=evidence.toSet())
@@ -333,12 +344,7 @@ internal object WorkflowNavigation {
                 !box.contains(target)) {
                 val excluded=NavigationBox(box.left-4,box.top-4,box.right+4,box.bottom+4)
                 if (crop.intersects(excluded)) {
-                    val clear=listOf(crop.copy(right=minOf(crop.right,excluded.left)),
-                        crop.copy(left=maxOf(crop.left,excluded.right)),
-                        crop.copy(bottom=minOf(crop.bottom,excluded.top)),
-                        crop.copy(top=maxOf(crop.top,excluded.bottom)))
-                        .filter { it.width>=16 && it.height>=16 }
-                        .maxByOrNull { it.width.toLong()*it.height }
+                    val clear=clearFavoritesCrop(crop,excluded,cropAttempt)
                     if (clear!=null) {
                         crop=clear
                         hasClippedOverlap=true
