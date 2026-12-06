@@ -48,15 +48,27 @@ async function readSpot(url) {
 export async function paperInput(db, evaluate) {
   // Read the six existing provider windows in one D1 statement for every model.
   // The evaluator and the returned original bars share these exact revisions.
-  const {results} = await db.prepare(`SELECT h.source_key,h.digest,h.revision,m.payload
+  const {results} = await db.prepare(`SELECT h.source_key,h.digest,h.revision,m.payload,
+    CASE WHEN h.source_key='biquote/1m' THEN
+      (SELECT payload FROM bob_classic_policy_input_v1 WHERE id=1) END AS policy_payload
     FROM bob_candle_d1_head_v1 h JOIN bob_candle_window_memo_v1 m
     ON m.source_key=h.source_key AND m.revision=h.revision
     WHERE h.source_key IN ('biquote/1m','biquote/5m','biquote/15m',
       'biquote/30m','biquote/1h','biquote/4h')`).all();
   const bars = {}, originals = {}, revisions = {};
+  let learningPolicy;
   for (const row of results) {
     const frame = row.source_key.slice('biquote/'.length);
     if (!frames.includes(frame) || Object.hasOwn(revisions,frame)) throw Error('series-mismatch');
+    if (frame === '1m' && row.policy_payload) {
+      const policy = JSON.parse(row.policy_payload);
+      if (policy?.campaign === 'entry-filter-v2-guarded' && policy.base === 'intraday-trend-follow-v7' &&
+          ['baseline','adx25','adx30'].includes(policy.variant) &&
+          policy.version === policy.campaign+':'+policy.variant &&
+          Number.isSafeInteger(policy.issuedAt) && Number.isSafeInteger(policy.expiresAt) &&
+          policy.expiresAt > policy.issuedAt && policy.expiresAt-policy.issuedAt <= 120000)
+        learningPolicy = policy;
+    }
     const raw = JSON.parse(row.payload);
     const bytes = new TextEncoder().encode('['+raw.join(',')+']');
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
@@ -64,7 +76,7 @@ export async function paperInput(db, evaluate) {
     if (digest !== row.digest) throw Error('series-digest');
     const tail = raw.slice(-240);
     bars[frame] = tail.map(JSON.parse);
-    if (['1m','5m','15m'].includes(frame)) originals[frame] = tail;
+    originals[frame] = tail;
     revisions[frame] = {revision:row.revision,digest};
   }
   if (frames.some(frame=>!bars[frame]?.length)) throw Error('series-missing');
@@ -80,7 +92,10 @@ export async function paperInput(db, evaluate) {
       if (url === backupUrl) throw error;
       continue;
     }
-    result = evaluate({timeframe:'15m',trailAtr:1.5,bundle:{spots,history:{bars_by_tf:bars}}});
+    const evaluatedAt = Date.now();
+    const currentPolicy = learningPolicy && learningPolicy.issuedAt <= evaluatedAt && evaluatedAt < learningPolicy.expiresAt
+      ? learningPolicy : undefined;
+    result = evaluate({learningPolicy:currentPolicy,timeframe:'15m',trailAtr:1.5,bundle:{spots,history:{bars_by_tf:bars}}});
     now = Date.now();
     if (now-Date.parse(spots.spot_price_as_of) > 60000 && url === quoteUrl) continue;
     parse(quote,now);
@@ -91,9 +106,14 @@ export async function paperInput(db, evaluate) {
       result.price !== spots.xaus || !['LONG','SHORT','NEUTRAL'].includes(result.direction) ||
       !Number.isSafeInteger(result.analysisBarAt) || result.analysisBarAt > now ||
       now-result.analysisBarAt > 20*60000) throw Error('signal-unavailable');
+  // Classic profiles need the evaluator's original plans, gates, trend and score.
+  // Keep the existing compact projection alongside the original evaluator result.
   const market = {ready:result.ready===true,priceFresh:true,direction:result.direction,
     price:result.price,dataAt:result.dataAt,analysisBarAt:result.analysisBarAt};
   // Raw JSON strings retain provider price precision for the Python models.
-  return {scope:'external-paper-comparison-v1',now,spots,market,revisions,
+  const classicPolicy = learningPolicy && learningPolicy.issuedAt <= now && now < learningPolicy.expiresAt &&
+    result.learningPolicy === learningPolicy.version ? learningPolicy : null;
+  return {scope:'external-paper-comparison-v1',now,spots,market,classicMarket:result,
+    classicPolicy,classicInputStatus:classicPolicy ? 'policy-confirmed' : 'policy-unavailable',revisions,
     source,barRows:originals};
 }
