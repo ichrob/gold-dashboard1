@@ -1,6 +1,7 @@
 package ch.bob.degirocompanion
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.KeyguardManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -39,6 +40,7 @@ class WorkflowService : AccessibilityService() {
     private var observationChain: ObservationChain? = null
     private val handler = Handler(Looper.getMainLooper())
     private var learnedRoutes: List<List<WorkflowStep>>? = null
+    private val windowListFlag = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
     private val foregroundWait = WorkflowForegroundWait()
     private var suppressProgress = false
     private var progressView: android.widget.TextView? = null
@@ -816,6 +818,9 @@ class WorkflowService : AccessibilityService() {
         repairId = caseId ?: if (resolveFavoritesTab) WorkflowRepair.openId(this) else null
         val now = SystemClock.elapsedRealtime()
         val repairDuration = WorkflowNavigation.TEST_DURATION_MS.takeIf { resolveFavoritesTab && repairId != null }
+        if (repairDuration != null && Build.VERSION.SDK_INT >= 34) {
+            serviceInfo = serviceInfo.apply { flags = flags or windowListFlag }
+        }
         if (repairDuration != null) until = now + repairDuration
         WorkflowHealth.record(this,"STARTED","NONE",0,0)
         autoObservation = if (repairDuration != null)
@@ -1043,7 +1048,13 @@ class WorkflowService : AccessibilityService() {
             message += "\nDiagnose: " + localReport
         }
         if (notify) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
-        serviceInfo?.let { serviceInfo = it.apply { packageNames = arrayOf(packageName); notificationTimeout = 150 } }
+        serviceInfo?.let {
+            serviceInfo = it.apply {
+                flags = flags and windowListFlag.inv()
+                packageNames = arrayOf(packageName)
+                notificationTimeout = 150
+            }
+        }
         if (chainSuccess && chain != null) {
             val next = chain.index + 1
             if (next == chain.stages.size) {
