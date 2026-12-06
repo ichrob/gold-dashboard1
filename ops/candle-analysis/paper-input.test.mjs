@@ -36,6 +36,19 @@ test('one provider quote and D1 snapshot for both models, preserving original nu
   assert.deepEqual(classic.classicMarket,classicMarket);
   assert.deepEqual(Object.keys(classic.barRows).sort(),['15m','1h','1m','30m','4h','5m']);
   assert.equal(sample.market.score,undefined);
+  const policy={campaign:'entry-filter-v2-guarded',base:'intraday-trend-follow-v7',
+    variant:'baseline',version:'entry-filter-v2-guarded:baseline',issuedAt:clock-30000,expiresAt:clock+90000};
+  const row=results.find(r=>r.source_key==='biquote/1m');
+  for(const [value,accepted] of [[policy,true],[{...policy,issuedAt:clock-120000,expiresAt:clock},false],
+      [{...policy,issuedAt:clock+1},false],[{...policy,variant:'other'},false]]){
+    row.policy_payload=JSON.stringify(value);
+    const checked=await paperInput(db,({learningPolicy})=>{
+      assert.equal(Boolean(learningPolicy),accepted);
+      return {...classicMarket,learningPolicy:learningPolicy?.version??'unavailable'};
+    });
+    assert.deepEqual(checked.classicPolicy,accepted?policy:null);
+    assert.equal(checked.classicInputStatus,accepted?'policy-confirmed':'policy-unavailable');
+  }
   results[0].digest='bad';
   await assert.rejects(paperInput(db,()=>assert.fail()),/digest/);
   let stored;
