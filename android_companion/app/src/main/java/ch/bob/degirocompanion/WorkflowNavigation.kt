@@ -190,14 +190,17 @@ internal object WorkflowNavigation {
         return points
     }
     /** A competing control can leave multiple disjoint-from-control views of the same tab. */
-    fun clearFavoritesCrop(tab: NavigationBox, excluded: NavigationBox, attempt: Int): NavigationBox? {
-        val candidates = listOf(tab.copy(right = minOf(tab.right, excluded.left)),
-            tab.copy(left = maxOf(tab.left, excluded.right)),
-            tab.copy(bottom = minOf(tab.bottom, excluded.top)),
-            tab.copy(top = maxOf(tab.top, excluded.bottom)))
-            .filter { it.width >= 16 && it.height >= 16 && tab.contains(it) && !it.intersects(excluded) }
-            .distinct().sortedByDescending { it.width.toLong() * it.height }
-        return if (candidates.isEmpty()) null else candidates[attempt.coerceAtLeast(0) % candidates.size]
+    fun clearFavoritesCrops(current: List<NavigationBox>, excluded: NavigationBox): List<NavigationBox> {
+        val candidates = current.flatMap { tab ->
+            if (!tab.intersects(excluded)) listOf(tab) else listOf(
+                tab.copy(right = minOf(tab.right, excluded.left)),
+                tab.copy(left = maxOf(tab.left, excluded.right)),
+                tab.copy(bottom = minOf(tab.bottom, excluded.top)),
+                tab.copy(top = maxOf(tab.top, excluded.bottom)))
+                .filter { it.width >= 16 && it.height >= 16 && tab.contains(it) && !it.intersects(excluded) }
+        }.distinct()
+        val maximal = candidates.filter { box -> candidates.none { it != box && it.contains(box) } }
+        return if (maximal.size > 48) emptyList() else maximal.sortedByDescending { it.width.toLong() * it.height }
     }
 
     fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,window:NavigationBox,
@@ -270,7 +273,7 @@ internal object WorkflowNavigation {
         }
         val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
-        var crop=target
+        var crops=listOf(target)
         var hasClippedOverlap=false
         var blocked=0
         fun recordBlock(index:Int) {
@@ -343,10 +346,10 @@ internal object WorkflowNavigation {
                 label !in setOf("märkte","markte","markets","portfolio") && !isTab(node.label) &&
                 !box.contains(target)) {
                 val excluded=NavigationBox(box.left-4,box.top-4,box.right+4,box.bottom+4)
-                if (crop.intersects(excluded)) {
-                    val clear=clearFavoritesCrop(crop,excluded,cropAttempt)
-                    if (clear!=null) {
-                        crop=clear
+                if (crops.any { it.intersects(excluded) }) {
+                    val clear=clearFavoritesCrops(crops,excluded)
+                    if (clear.isNotEmpty()) {
+                        crops=clear
                         hasClippedOverlap=true
                         continue
                     }
@@ -367,6 +370,7 @@ internal object WorkflowNavigation {
             return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
         }
         if (hasClippedOverlap) evidence.add("FOCUSED_CLEAR_CROP")
+        val crop = crops[cropAttempt.coerceAtLeast(0) % crops.size]
         return FocusedCheck(FocusedPlan(raw.window,i,crop,launcher,markets,portfolio,layoutProof),
             "FOCUSED_VISUAL_READY",evidence.toSet())
     }
