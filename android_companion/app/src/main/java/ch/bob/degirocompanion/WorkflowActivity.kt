@@ -18,6 +18,9 @@ import java.util.Locale
 
 /** Private editor: an external intent cannot populate or execute a plan. */
 class WorkflowActivity : Activity() {
+    companion object {
+        internal const val SHOW_RULES = "ch.bob.degirocompanion.SHOW_OWNER_RULES"
+    }
     private data class RoutineRun(val name: String, val stages: List<WorkflowRoutines.Stage>, var index: Int = 0, var pending: String = "", var error: String = "")
     private var routineRun: RoutineRun? = null
     private lateinit var name: EditText
@@ -304,7 +307,7 @@ class WorkflowActivity : Activity() {
             }
         }
         renderHistory()
-        openNotifiedReport(intent)
+        openRequestedPanel(intent)
         if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
     }
 
@@ -316,7 +319,10 @@ class WorkflowActivity : Activity() {
             it.setOnClickListener { action() }; parent.addView(it)
         }
         val snapshot = OwnerRuleCatalog.load(this)
-        val report = OwnerRuleCatalog.report(snapshot)
+        val rules = OwnerRuleCatalog.rules(snapshot) + OwnerRuleCatalog.researchRule(
+            runCatching { NativeResearchSchedule.status(this) }.getOrNull()
+        )
+        val report = OwnerRuleCatalog.report(rules)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(12))
@@ -328,7 +334,7 @@ class WorkflowActivity : Activity() {
                 setPadding(0, dp(6), 0, dp(6))
             })
         }
-        entry("Arbeitszentrale · vorhandene Regeln. Weitere Bob-Module sind noch nicht erfasst.")
+        entry("Regeln der Arbeitszentrale und Status des lokalen Forschungsplaners")
         OwnerRuleCatalog.Kind.values().forEach { kind ->
             entry(when (kind) {
                 OwnerRuleCatalog.Kind.SWITCH -> "Optionale Einschränkungen"
@@ -336,7 +342,7 @@ class WorkflowActivity : Activity() {
                 OwnerRuleCatalog.Kind.PROTECTION -> "Verbindliche Schutzprüfungen"
                 OwnerRuleCatalog.Kind.TECHNICAL -> "Technische Voraussetzungen"
             })
-            OwnerRuleCatalog.rules(snapshot).filter { it.kind == kind }.forEach { rule ->
+            rules.filter { it.kind == kind }.forEach { rule ->
                 val value = when (kind) {
                     OwnerRuleCatalog.Kind.SWITCH -> if (rule.current == "true") "Ein" else "Aus"
                     else -> rule.current
@@ -2497,7 +2503,15 @@ class WorkflowActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        openNotifiedReport(intent)
+        openRequestedPanel(intent)
+    }
+    private fun openRequestedPanel(incoming: Intent) {
+        if (incoming.action == SHOW_RULES) {
+            incoming.action = null
+            showOwnerRuleCatalog()
+        } else {
+            openNotifiedReport(incoming)
+        }
     }
     private fun openNotifiedReport(incoming: Intent) {
         val id = incoming.getStringExtra(WorkflowReportNotice.EXTRA) ?: return
