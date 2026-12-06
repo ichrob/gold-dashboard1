@@ -196,7 +196,14 @@ class WorkflowService : AccessibilityService() {
                     autoObservation?.interruptStability()
                     val favoritesCapture = resolveFavoritesTab && run != null &&
                         observed == "com.samsung.android.app.smartcapture"
-                    if (foregroundWait.expired(SystemClock.elapsedRealtime(), favoritesCapture)) {
+                    val postTap = resolveFavoritesTab && (run?.favoritesClickAttempts ?: 0) > 0
+                    val kind = foregroundWait.favoritesWindow(observed, packageName)
+                    if (postTap) {
+                        noteFavorites(kind)
+                        visualTab = null
+                    }
+                    val transient = favoritesCapture || (postTap && kind != "FAVORITES_WINDOW_OTHER")
+                    if (foregroundWait.expired(SystemClock.elapsedRealtime(), transient)) {
                         val label = if (observed.isBlank()) null else runCatching {
                             packageManager.getApplicationLabel(packageManager.getApplicationInfo(observed, 0)).toString()
                         }.getOrNull()
@@ -211,7 +218,11 @@ class WorkflowService : AccessibilityService() {
                     return
                 }
                 val paused = foregroundWait.captureDuration(SystemClock.elapsedRealtime())
-                if (paused > 0) run?.resumeAfterCapture(paused)
+                if (paused > 0) {
+                    if (resolveFavoritesTab && (run?.favoritesClickAttempts ?: 0) > 0)
+                        noteFavorites("FAVORITES_WINDOW_RETURNED")
+                    run?.resumeAfterCapture(paused)
+                }
                 foregroundWait.reset()
             }
             val now = SystemClock.elapsedRealtime()
