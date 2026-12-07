@@ -14,11 +14,17 @@ final class FavoritesStar {
         0x1008, 0x0810, 0x0810, 0x0110, 0x03c0, 0x1e70, 0x1c38, 0x1018
     };
 
+    // Measured upper three tips when a full-width exclusion hides both lower tips.
+    private static final int[] UPPER_TIPS = {
+        0x0180, 0x0180, 0x0180, 0x03c0, 0x03c0, 0x0660,
+        0xfe7f, 0xfe7f, 0x300c, 0x1c38, 0x0c30, 0x0c30
+    };
+
     static final int NO_LIGHT_PIXELS = -2;
     static final int MULTIPLE_MATCHES = -3;
     static final int EDGE_COMPONENT = -4;
 
-    // Returns the center pixel index, or a negative diagnostic outcome.
+    // Returns an allowed tap pixel on the icon, or a negative diagnostic outcome.
     static int locate(int[] pixels, int width, int height) {
         if (width < 12 || height < 12 || width > 512 || height > 320 || pixels.length != width * height) return -1;
         boolean[] light = new boolean[pixels.length];
@@ -57,6 +63,15 @@ final class FavoritesStar {
                 }
             }
             int w = right - left + 1, h = bottom - top + 1;
+            if (touchesMask && w >= 20 && w <= 128 && h * 100 >= w * 65 && h * 100 <= w * 77 &&
+                    top > 0 && left > 0 && right + 1 < width && bottom + 2 < height) {
+                int point = upperTipsPoint(pixels, width, left, top, w, h, queue, size);
+                if (point >= 0) {
+                    if (result >= 0) return MULTIPLE_MATCHES;
+                    result = point;
+                    continue;
+                }
+            }
             if (w < 12 || h < 12 || w > 128 || h > 128 || Math.abs(w - h) > Math.max(w, h) / 5) continue;
             int center = ((top + bottom) / 2) * width + (left + right) / 2;
             if (touchesMask || (pixels[center] >>> 24) != 255 ||
@@ -94,5 +109,46 @@ final class FavoritesStar {
         }
         return result < 0 && edgeCandidate ? EDGE_COMPONENT : result;
     }
+    private static int upperTipsPoint(int[] pixels, int stride, int left, int top, int w, int h,
+                                      int[] queue, int size) {
+        // Only a horizontal excluded band below the candidate may truncate this outline.
+        for (int x = 0; x < stride; x++) {
+            int below = (top + h) * stride + x;
+            if ((pixels[below] >>> 24) != 0 || (pixels[below + stride] >>> 24) != 0) return -1;
+        }
+        for (int y = top - 1; y < top + h; y++) {
+            for (int x = left - 1; x <= left + w; x++) {
+                if ((pixels[y * stride + x] >>> 24) != 255) return -1;
+            }
+        }
+        boolean[] component = new boolean[w * h];
+        int point = -1, bestDistance = Integer.MAX_VALUE;
+        for (int i = 0; i < size; i++) {
+            int x = queue[i] % stride - left, y = queue[i] / stride - top;
+            component[y * w + x] = true;
+            int dx = x - w / 2, dy = y - h / 4;
+            int distance = dx * dx + dy * dy;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                point = queue[i];
+            }
+        }
+        int overlap = 0, union = 0;
+        for (int row = 0; row < UPPER_TIPS.length; row++) {
+            for (int col = 0; col < 16; col++) {
+                int votes = 0;
+                for (int dy = 0; dy < 4; dy++) {
+                    int y = (row * 8 + dy * 2 + 1) * h / (UPPER_TIPS.length * 8);
+                    for (int dx = 0; dx < 4; dx++) {
+                        int x = (col * 8 + dx * 2 + 1) * w / 128;
+                        if (component[y * w + x]) votes++;
+                    }
+                }
+                boolean actual = votes >= 7, expected = (UPPER_TIPS[row] & (0x8000 >>> col)) != 0;
+                if (actual && expected) overlap++;
+                if (actual || expected) union++;
+            }
+        }
+        return overlap * 100 >= union * 84 && bestDistance <= (w / 8) * (w / 8) ? point : -1;
+    }
 }
-

@@ -60,7 +60,7 @@ internal class FavoritesCropPreview(
                         BitmapFactory.Options().apply { inMutable = true }))
                     require(bitmap.width in 12..512 && bitmap.height in 12..320 && star < bitmap.width * bitmap.height)
                     val status = when {
-                        approved -> "Grüner Ring: erkannte Sternmitte und vorgesehenes Tippziel."
+                        approved -> "Grüner Ring: vorgesehener Tipppunkt auf dem erkannten Stern."
                         star >= 0 -> "Gelber Ring: Stern erkannt. Die Lage zur Beschriftung passt nicht."
                         star == FavoritesStar.MULTIPLE_MATCHES -> "Mehrere Sterne erkannt. Kein eindeutiges Tippziel."
                         star == FavoritesStar.EDGE_COMPONENT -> "Mögliche Kontur am Rand des geprüften Bereichs. Kein eindeutiges Tippziel."

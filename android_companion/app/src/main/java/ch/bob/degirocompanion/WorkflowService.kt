@@ -674,7 +674,9 @@ class WorkflowService : AccessibilityService() {
                                 focusedVisualCheck(freshFrame,freshResolved,freshRefs,freshBounds,freshTree,freshVisible).plan
                             }
                             val sameEvidence=if (visualTarget.focused!=null) freshFocused==visualTarget.focused &&
-                                freshFocused?.targetIndex==index else freshBlock==null && freshFrame==rawFrame
+                                freshFocused?.targetIndex==index && freshFocused.parts.any { part ->
+                                    visualTarget.x in part.left until part.right && visualTarget.y in part.top until part.bottom
+                                } else freshBlock==null && freshFrame==rawFrame
                             if (!sameEvidence ||
                                 !visualRegionSafe(freshFrame, freshRefs, freshBounds) ||
                                 !visualPointClear(freshFrame, freshRefs, visualTarget.x, visualTarget.y) ||
