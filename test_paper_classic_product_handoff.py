@@ -107,3 +107,40 @@ class ClassicProductHandoffTest(unittest.TestCase):
             prepare.prepare()
         self.assertEqual(self.dest.read_bytes(),old)
         self.assertEqual((self.root/'ledger.sqlite3').read_bytes(),self.ledger_before)
+
+    def test_same_identity_payload_refresh_requires_authenticated_clock_and_predecessor(self):
+        row=feed('2026-12-07T08:30:00+00:00',ISINS[1])
+        self.import_feed(row)
+        older_digest=prepare.digest_bytes(prepare.encoded(row['products']).encode())
+        new=dict(row,products=[dict(row['products'][0],quote={'quoteAt':'2026-12-07T08:40:00+00:00'})])
+        self.assertEqual(prepare.product_revision(row),prepare.product_revision(new))
+        unchanged=self.dest.read_bytes()
+        with self.assertRaises(ValueError):
+            self.import_feed(new,source_updated_at='2026-12-07T08:41:00+00:00',previous_products_sha=older_digest)
+        self.assertEqual(self.dest.read_bytes(),unchanged)
+        self.assertEqual(self.import_feed(row,source_updated_at='2026-12-07T08:31:00+00:00')['status'],'updated')
+        self.assertEqual(self.import_feed(new,source_updated_at='2026-12-07T08:41:00+00:00',previous_products_sha=older_digest)['status'],'updated')
+        stored=self.dest.read_bytes()
+        self.assertEqual(json.loads(stored)['products'],new['products'])
+        self.assertEqual(self.import_feed(new,source_updated_at='2026-12-07T08:41:00+00:00',previous_products_sha=older_digest)['status'],'duplicate')
+        new_digest=prepare.digest_bytes(prepare.encoded(new['products']).encode())
+        conflict=dict(row,products=[dict(row['products'][0],currency='CHF')])
+        for candidate,clock,pred in [(row,'2026-12-07T08:31:00+00:00',new_digest),
+            (conflict,'2026-12-07T08:41:00+00:00',new_digest),
+            (conflict,'2026-12-07T08:42:00+00:00',older_digest),
+            (conflict,'2026-12-07T08:42:00+00:00',None)]:
+            with self.assertRaises(ValueError):
+                self.import_feed(candidate,source_updated_at=clock,previous_products_sha=pred)
+            self.assertEqual(self.dest.read_bytes(),stored)
+        self.assertEqual((self.root/'ledger.sqlite3').read_bytes(),self.ledger_before)
+
+    def test_same_payload_clock_advance_prevents_delayed_conflict(self):
+        row=feed('2026-12-07T08:30:00+00:00',ISINS[1])
+        self.import_feed(row,source_updated_at='2026-12-07T08:31:00+00:00')
+        self.import_feed(row,source_updated_at='2026-12-07T08:45:00+00:00')
+        saved=self.dest.read_bytes()
+        changed=dict(row,products=[dict(row['products'][0],currency='CHF')])
+        digest=prepare.digest_bytes(prepare.encoded(row['products']).encode())
+        with self.assertRaises(ValueError):
+            self.import_feed(changed,source_updated_at='2026-12-07T08:40:00+00:00',previous_products_sha=digest)
+        self.assertEqual(self.dest.read_bytes(),saved)
