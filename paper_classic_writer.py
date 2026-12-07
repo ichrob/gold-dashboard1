@@ -128,6 +128,7 @@ def book(path, observation, proof, current_ms):
         analysis=json.loads(subprocess.run(['node',str(Path(__file__).parent/'ops/classic-repeat/analyze.cjs')],
                 input=encoded(args),text=True,capture_output=True,timeout=40,check=True).stdout)
         outcome={}
+        diagnostic_inputs={}
         for p,ledger in ledgers.items():
             market=analysis['monitoring'][p] if p in trades else account_market(p,analysis['market'])
             policy=dict(profiles.POLICIES[p],campaign_end=before[p]['endAt'],start_at=before[p]['startAt'],campaign_id=COHORT)
@@ -137,11 +138,21 @@ def book(path, observation, proof, current_ms):
                 case=ledger.execute('SELECT payload FROM bob_paper_cases WHERE id=%s',(ctl['activeCase'],)).fetchone()[0]
                 reconcile_entry(before[p]['cash'],ctl,case,observation['quotes'][case['product']['isin']])
             outcome[p]=dict(cash=ctl['cash'],equity=ctl['equity'],costs=ctl.get('costsDebitedEur',0),active=ctl.get('activeCase'))
+            diagnostic_inputs[p]=(market,ctl,p in trades)
         end=current_ms()
         if not now<=end<analysis['learningPolicy']['expiresAt'] or not 0<=end-stamp<=60000:
             raise ValueError('inputs expired before commit')
         db.execute('INSERT INTO receipts VALUES(?,?,?)',(slot,digest,encoded(outcome)))
         db.commit()
-        return {'status':'booked','accounts':outcome}
+        result={'status':'booked','accounts':outcome}
+        # Diagnostics are generated only after the unchanged ledger COMMIT.
+        # A diagnostic failure must not change a financial receipt or retry it.
+        try:
+            import paper_classic_diagnostics as diagnostics
+            rows=[diagnostics.profile_observation(p,now,stamp,*diagnostic_inputs[p]) for p in CAPITAL]
+            if all(row is not None for row in rows):result['profileEvidence']=rows
+        except Exception:
+            pass
+        return result
     finally:
         db.close()
