@@ -64,6 +64,7 @@ def main():
                 continue
             started_ms=int(time.time()*1000)
             code='writer-busy'
+            result=None
             with (writer.ROOT/'writer.lock').open('a') as lock:
                 try:
                     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -71,13 +72,23 @@ def main():
                     pass
                 else:
                     try:
-                        code=diagnostics.result_code(handset.live())
+                        result=handset.live()
+                        code=diagnostics.result_code(result)
                         print(dt.datetime.now(writer.ZONE).isoformat(),code,flush=True)
                     except Exception as exc:
                         code=diagnostics.error_code(exc)
                         print(dt.datetime.now(writer.ZONE).isoformat(),'Prüfung offen:',code,flush=True)
             try:
-                diagnostics.record(writer.ROOT,started_ms,int(time.time()*1000),code)
+                ended_ms=int(time.time()*1000)
+                rows=result.get('profileEvidence') if code=='observation-committed' and isinstance(result,dict) else None
+                try:
+                    diagnostics.record(writer.ROOT,started_ms,ended_ms,code,rows)
+                except ValueError:
+                    if rows is None: raise
+                    # Preserve the observed cycle even when optional profile
+                    # evidence is incomplete; never invent category/source time.
+                    diagnostics.record(writer.ROOT,started_ms,ended_ms,code)
+                    print('Lokaler Profilnachweis nicht gespeichert.',flush=True)
             except (sqlite3.Error,OSError,ValueError):
                 print('Lokale Diagnose nicht gespeichert.',flush=True)
             time.sleep(30-time.time()%30)
