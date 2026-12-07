@@ -253,7 +253,14 @@ def configured_external_hours(source_key, missing_clocks, *, now_ms):
                                  source_key, missing_clocks, now_ms, coverage.get("manifest"))
         native_clocks = [t for t in missing_clocks if t >= drain]
         missing_clocks = [t for t in missing_clocks if t < drain]
-    if (not isinstance(coverage,dict) or type(coverage.get("asOfMs")) is not int
+    final_pin = config.get("finalHourCatalogSha256")
+    if final_pin is not None:
+        from final_hour_inventory import final_coverage
+        if drain is None or not isinstance(final_pin, str) or not isinstance(coverage, dict):
+            raise ValueError("final inventory requires the original writer boundary")
+        coverage = final_coverage(final_pin, source_key, missing_clocks, drain, now_ms,
+                                  coverage.get("manifest"))
+    elif (not isinstance(coverage,dict) or type(coverage.get("asOfMs")) is not int
             or not 0<=now_ms-coverage["asOfMs"]<=30000):
         raise ValueError("original hour coverage expired")
     # Bind the exact requested clocks to the independently verified receipt.
