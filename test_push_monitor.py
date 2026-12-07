@@ -101,11 +101,13 @@ class PushMonitorTests(unittest.TestCase):
         return validate_monitor(payload,now),dict(barsByTf={'5m':[dict(openTime=end-step,close=4060,isOpen=False,instrument='XAU/USD')]})
     def test_head_readiness_checks_vapid_and_database_without_a_body(self):
         database,conn=self.connection()
-        with patch.object(push_server,'db',database),patch.object(push_server,'vapid',return_value='fixture') as key:
+        conn.execute.return_value.fetchone.return_value = ('fixture-key',)
+        with patch.object(push_server,'db',database),patch.object(push_server,'Vapid') as parser:
             status,body,length=self.head('/')
         self.assertEqual((status,body,length),(200,b'', '0'))
-        key.assert_called_once_with()
-        conn.execute.assert_called_once_with('SELECT 1')
+        database.assert_called_once_with()
+        conn.execute.assert_called_once_with("SELECT value FROM bob_settings WHERE key = 'vapid_private_pem'")
+        parser.from_pem.assert_called_once_with(b'fixture-key')
 
     def test_head_readiness_fails_closed_and_unknown_paths_stay_missing(self):
         with patch.object(push_server,'vapid',side_effect=RuntimeError('fixture')),patch.object(push_server,'db') as database:
@@ -113,6 +115,25 @@ class PushMonitorTests(unittest.TestCase):
         self.assertEqual((status,body,length),(503,b'', '0'))
         database.assert_not_called()
         self.assertEqual(self.head('/missing'),(404,b'', '0'))
+
+    def test_existing_pool_slot_reuses_current_key_without_lease(self):
+        database,conn=self.connection()
+        conn.execute.return_value.fetchone.side_effect=[('fixture-one',),('fixture-two',)]
+        with patch.object(push_server,'db',database),patch.object(push_server,'Vapid') as parser:
+            push_server.vapid(conn)
+            push_server.vapid(conn)
+        database.assert_not_called()
+        self.assertEqual(conn.execute.call_count,2)
+        self.assertEqual([c.args for c in parser.from_pem.call_args_list],[(b'fixture-one',),(b'fixture-two',)])
+
+    def test_existing_pool_slot_missing_key_fails_closed(self):
+        database,conn=self.connection()
+        conn.execute.return_value.fetchone.return_value=None
+        with patch.object(push_server,'db',database),patch.object(push_server,'Vapid') as parser:
+            with self.assertRaises(RuntimeError):
+                push_server.vapid(conn)
+        database.assert_not_called()
+        parser.from_pem.assert_not_called()
 
     def test_provider_timeout_is_bounded_and_preserves_retry(self):
         from requests.exceptions import Timeout
