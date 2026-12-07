@@ -17,6 +17,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Focused offline regression tests
-        run: python3 -m unittest -v test_bob_long_history_audit test_bob_long_history_segments test_bob_histdata_m1_import test_bob_long_history_strategies test_bob_sepaul_development_pilot test_bob_long_history_cost_study test_bob_long_history_mtf_study test_bob_long_history_research_gate
+        run: python3 -m unittest -v test_bob_long_history_audit test_bob_long_history_segments test_bob_histdata_m1_import test_bob_long_history_strategies test_bob_sepaul_development_pilot test_bob_long_history_cost_study test_bob_long_history_mtf_study test_bob_long_history_research_gate test_bob_long_history_evidence_verify
       - name: Reproduce research-only rejection receipt from persisted evidence
         run: python3 bob_long_history_research_gate.py research_evidence/2580/2026-12-07-exploratory-results.json
