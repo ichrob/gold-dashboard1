@@ -191,8 +191,8 @@ def once(database, now_ms=None, collect=None):
         candidates = targets(feed, reader, now_ms)
         if not candidates:
             return dict(state='no-missing-targets', checked=0, ordersEnabled=False)
-        audit_row = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
-        audit = audit_row[0] if audit_row else {}
+        from degiro_product_audit import load
+        audit = load(conn, now_ms) or {}
     selected = due_targets(feed, audit, candidates, now_ms)
     if not selected:
         return dict(state='no-missing-targets', checked=0, ordersEnabled=False)
@@ -211,14 +211,14 @@ def once(database, now_ms=None, collect=None):
             fresh_feed = row[0] if row else {}
             if fresh_feed.get('listUploadedAt') != feed.get('listUploadedAt'):
                 return dict(state='list-changed', checked=0, ordersEnabled=False)
-            audit_row = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
-            fresh_audit = audit_row[0] if audit_row else {}
+            from degiro_product_audit import load, storage_report
+            fresh_audit = load(conn, now_ms) or {}
             due = set(plan(fresh_feed, reader, fresh_audit, now_ms))
             chosen = [isin for isin in selected if isin in due]
             if not chosen:
                 return dict(state='already-checked', checked=0, ordersEnabled=False)
             revised = update(fresh_audit, fresh_feed, chosen, quotes, now_ms)
             conn.execute("UPDATE bob_degiro_product_audit SET payload=%s::jsonb, checked_at=NOW() WHERE id=1",
-                         (json.dumps(revised, ensure_ascii=False),))
+                         (json.dumps(storage_report(revised), ensure_ascii=False),))
         conn.commit()
     return dict(state='research-only', checked=len(chosen), ordersEnabled=False)
