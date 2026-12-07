@@ -252,7 +252,20 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
             settings(conn)
             manifest['sourceDatabase'] = conn.info.dbname
             manifest['postgresVersion'] = conn.info.server_version
-            manifest['databaseBytes'] = conn.execute('SELECT pg_database_size(current_database())').fetchone()[0]
+            # Record the visibility of this COPY transaction. A matching snapshot
+            # is meaningful only for the same source and does not prove writer drain.
+            if conn.info.server_version >= 130000:
+                size, snapshot, observed_at = conn.execute(
+                    'SELECT pg_database_size(current_database()), '
+                    'pg_current_snapshot()::text, statement_timestamp()'
+                ).fetchone()
+                manifest['databaseBytes'] = size
+                manifest['sourceMvccSnapshot'] = {
+                    'sha256': hashlib.sha256(snapshot.encode('ascii')).hexdigest(),
+                    'observedAt': observed_at.astimezone(timezone.utc).isoformat(),
+                }
+            else:
+                manifest['databaseBytes'] = conn.execute('SELECT pg_database_size(current_database())').fetchone()[0]
             existing = {r[0] for r in conn.execute('SELECT tablename FROM pg_tables WHERE schemaname=%s', (schema,))}
             manifest['absentTables'] = sorted(tables-existing)
             manifest['excludedTables'] = sorted(existing-tables)
@@ -278,13 +291,14 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
                         raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
                     if progress:
                         progress('export-' + str((MAX_RAW_BYTES-remaining)//(1024*1024)) + '-MiB')
-            z.writestr('manifest.json', json.dumps(manifest, sort_keys=True))
+            manifest_bytes = json.dumps(manifest, sort_keys=True).encode('utf-8')
+            z.writestr('manifest.json', manifest_bytes)
         if stage.stat().st_size > MAX_BYTES:
             raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
         # Hard link is atomic and fails if another process created destination.
         os.chmod(stage, 0o600)
         os.link(stage, destination)
-    return dict(sha256=digest(destination), **manifest)
+    return dict(sha256=digest(destination), manifestSha256=hashlib.sha256(manifest_bytes).hexdigest(), **manifest)
 
 
 def restored_study_rows(items):
@@ -311,7 +325,9 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
             raise ValueError('Archive expands beyond byte budget')
         if z.getinfo('manifest.json').file_size > 2*1024*1024:
             raise ValueError('Manifest too large')
-        manifest = json.loads(z.read('manifest.json'))
+        manifest_bytes = z.read('manifest.json')
+        manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+        manifest = json.loads(manifest_bytes)
         if manifest.get('version') != VERSION or not manifest.get('tables'):
             raise ValueError('Invalid archive manifest')
         with psycopg.connect(restore_dsn, connect_timeout=5,
@@ -358,7 +374,8 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
         name = item['name']
         if name in ('bob_candle_evidence', 'bob_intraday_research_daily'):
             research_rows[name] = research_rows.get(name, 0) + item['rows']
-    return dict(version=VERSION, archiveSha256=expected_sha256, restoreVerified=True,
+    return dict(version=VERSION, archiveSha256=expected_sha256, manifestSha256=manifest_sha256,
+                restoreVerified=True,
                 restoredResearchRows=research_rows,
                 restoredStudyRows=restored_study_rows(manifest['tables']),
                 studyArchiveSnapshotAt=manifest['createdAt'],

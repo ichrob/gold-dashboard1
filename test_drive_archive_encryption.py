@@ -11,6 +11,25 @@ import drive_archive_encryption as seal
 class StreamingEncryptionTests(unittest.TestCase):
     TOKEN = "private-test-root-not-real-" + "z"*48
 
+    def test_existing_outputs_survive_retries_and_invalid_inputs(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"PUSH_SERVICE_TOKEN": self.TOKEN}):
+            root = Path(folder)
+            original, encrypted, restored = (root / n for n in ('original', 'encrypted', 'restored'))
+            original.write_bytes(b'original bytes')
+            checksum = hashlib.sha256(original.read_bytes()).hexdigest()
+            seal.seal(original, encrypted, checksum)
+            ciphertext = encrypted.read_bytes()
+            restored.write_bytes(b'previous restore')
+            with self.assertRaises(FileExistsError):
+                seal.seal(original, encrypted, checksum)
+            with self.assertRaises(FileExistsError):
+                seal.unseal(encrypted, restored, checksum)
+            self.assertEqual(encrypted.read_bytes(), ciphertext)
+            with self.assertRaises(ValueError):
+                seal.unseal(encrypted, restored, '0' * 64)
+            self.assertEqual(restored.read_bytes(), b'previous restore')
+
     def test_bounded_roundtrip_binary_data_and_no_visible_plaintext(self):
         payload = b"PRIVATE-BINARY-ORIGINAL-DO-NOT-UPLOAD-" + os.urandom(
             3 * 1024 * 1024 + 57)
