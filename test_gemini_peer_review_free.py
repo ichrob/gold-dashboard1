@@ -38,9 +38,11 @@ class GeminiReviewSafetyTests(unittest.TestCase):
     def _owner_pr(self):
         return {"state": "open", "draft": False,
                 "user": {"login": "ichrob"},
-                "base": {"repo": {"full_name": "ichrob/gold-dashboard1"}},
+                "base": {"repo": {"full_name": "ichrob/gold-dashboard1"},
+                         "sha": "b" * 40},
                 "head": {"repo": {"full_name": "ichrob/gold-dashboard1"},
-                         "sha": "a" * 40}}
+                         "sha": "a" * 40},
+                "changed_files": 1}
 
     def test_default_review_for_owner_pr_without_repair_marker(self):
         pr = self._owner_pr()
@@ -169,7 +171,7 @@ class GeminiReviewSafetyTests(unittest.TestCase):
             safe.assert_called_once()
             files.assert_called_once()
             model.assert_called_once()
-            self.assertEqual(api.call_count, 1)
+            self.assertEqual(api.call_count, 3)
             self.assertFalse(any(call.args[0].endswith("/comments")
                                  for call in api.call_args_list))
 
@@ -332,12 +334,43 @@ class GeminiReviewSafetyTests(unittest.TestCase):
                           side_effect=[first, second]) as api:
             files = g.read_public_files(
                 "https://api.github.com/repos/ichrob/gold-dashboard1",
-                "2536", "token")
+                "2536", "token", g.FILE_PAGE_SIZE + 1)
         self.assertEqual(len(files), g.FILE_PAGE_SIZE + 1)
         self.assertEqual(api.call_count, 2)
         for call in api.call_args_list:
             self.assertEqual(call.kwargs["max_response_bytes"],
                              g.GITHUB_PAGE_BYTES)
+
+    def test_public_files_require_exact_unique_inventory(self):
+        row = {"filename": "same.py", "patch": "+x"}
+        with patch.object(g, "request_json", return_value=[row, row]), \
+             self.assertRaisesRegex(ValueError, "changed-files-incomplete"):
+            g.read_public_files(
+                "https://api.github.com/repos/ichrob/gold-dashboard1",
+                "2536", "token", 2)
+        with patch.object(g, "request_json", return_value=[row]), \
+             self.assertRaisesRegex(ValueError, "changed-files-incomplete"):
+            g.read_public_files(
+                "https://api.github.com/repos/ichrob/gold-dashboard1",
+                "2536", "token", 2)
+        with self.assertRaisesRegex(ValueError, "unbounded-changes"):
+            g.read_public_files(
+                "https://api.github.com/repos/ichrob/gold-dashboard1",
+                "2536", "token", 51)
+
+    def test_revision_binding_covers_base_head_and_inventory(self):
+        original = self._owner_pr()
+        g.assert_same_pr_revision(original, dict(original), "a" * 40,
+                                  "automatic")
+        for changed in (
+            {**original, "base": {**original["base"], "sha": "c" * 40}},
+            {**original, "head": {**original["head"], "sha": "d" * 40}},
+            {**original, "changed_files": 2},
+        ):
+            with self.subTest(changed=changed), \
+                 self.assertRaises(ValueError):
+                g.assert_same_pr_revision(original, changed, "a" * 40,
+                                          "automatic")
 
 
 if __name__ == "__main__":

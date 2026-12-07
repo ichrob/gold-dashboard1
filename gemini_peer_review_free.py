@@ -155,8 +155,11 @@ def read_comment_history(base, number, token):
     return projected
 
 
-def read_public_files(base, number, token):
+def read_public_files(base, number, token, expected_count):
     """Read every changed file for PRs within the existing 50-file bound."""
+    if (type(expected_count) is not int
+            or not 1 <= expected_count <= FILE_PAGE_SIZE * MAX_FILE_PAGES):
+        raise ValueError("unbounded-changes")
     files = []
     for page in range(1, MAX_FILE_PAGES + 2):
         rows = request_json(
@@ -174,7 +177,28 @@ def read_public_files(base, number, token):
             break
     else:
         raise ValueError("unbounded-changes")
+    names = [row.get("filename") if isinstance(row, dict) else None
+             for row in files]
+    if (len(files) != expected_count
+            or any(not isinstance(name, str) for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("changed-files-incomplete")
     return files
+
+
+def assert_same_pr_revision(original, current, sha, mode):
+    """Fail closed when base, head or file inventory changes mid-review."""
+    current_sha = reviewed_pr_sha(current, mode=mode, head_sha=sha)
+    original_base = (original.get("base") or {}).get("sha")
+    current_base = (current.get("base") or {}).get("sha")
+    original_count = original.get("changed_files")
+    current_count = current.get("changed_files")
+    if (current_sha != sha or not isinstance(original_base, str)
+            or not SHA.fullmatch(original_base)
+            or current_base != original_base
+            or type(original_count) is not int
+            or current_count != original_count):
+        raise ValueError("pr-revision-changed")
 
 
 def gemini_request(diff, key):
@@ -268,12 +292,16 @@ def run():
     # A Kotlin-only/oversized/sensitive PR can have no eligible public patch.
     # This is a safe skip, not an infrastructure or provider failure.
     try:
-        diff = safe_files(read_public_files(base, number, token))
+        diff = safe_files(read_public_files(
+            base, number, token, pr_data.get("changed_files")))
     except ValueError as exc:
         if str(exc) != "no-safe-reviewable-patches":
             raise
         print("Gemini review skipped: no bounded public-safe diff.")
         return
+    STAGE = "recheck-pr-revision"
+    assert_same_pr_revision(
+        pr_data, request_json(base + "/pulls/" + number, token), sha, mode)
     STAGE = "model-generate"
     reply = gemini_request(diff, key)
     comment = (MARKER + sha + ";utcday=" + day + " -->\n"
@@ -286,7 +314,9 @@ def run():
                "CI und unabhängige Live-Prüfung bleiben erforderlich.*")
     # Recheck immediately before public publication in case the owner revoked
     # review while the external model was processing the public diff.
-    STAGE = "recheck-owner-review-policy"
+    STAGE = "recheck-pr-and-owner-review-policy"
+    assert_same_pr_revision(
+        pr_data, request_json(base + "/pulls/" + number, token), sha, mode)
     latest = read_comment_history(base, number, token)
     if not owner_allows_review(latest) or review_budget(latest, sha) is None:
         print("Gemini review canceled by owner or already published; skipped.")
@@ -311,7 +341,8 @@ if __name__ == "__main__":
                 "review-history-incomplete", "unknown-pr-sha",
                 "review-not-authorized", "draft-or-stale-ci",
                 "review-mode-denied", "response-too-large",
-                "unbounded-changes",
+                "unbounded-changes", "changed-files-incomplete",
+                "pr-revision-changed",
                 "missing-api-key", "invalid-public-diff",
                 "model-response-too-large", "model-empty",
                 "model-invalid-response", "invalid-pr",
