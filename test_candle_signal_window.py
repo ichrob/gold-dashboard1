@@ -31,3 +31,47 @@ class DirectionalWindowTests(unittest.TestCase):
             read.return_value = {'head': {**identity, 'revision': 4}, 'rows': []}
             with self.assertRaises(ValueError):
                 window.decision_windows(before, 1500, 'test')
+
+
+class DispatchRevisionTests(unittest.TestCase):
+    def test_first_direction_uses_only_the_collector_revisions_received_before_it(self):
+        revisions = {key: 2 for key in window.SERIES}
+        heads = {key: {'revision': 2, 'digest': 'c' * 64} for key in revisions}
+        after = {'heads': heads, 'readCompletedAt': 1600}
+        with patch.object(window.time, 'time', return_value=1):
+            before = window.dispatch_observation(revisions)
+        revisions['xaus/1h'] = 3
+        with patch.object(window.time, 'time', return_value=2), \
+                patch.object(window, 'verified_windows', return_value={'proof': True}) as read:
+            self.assertEqual(window.collector_windows(before, 1500, after, 'test')['windows'], {'proof':True})
+            read.assert_called_once_with(after, 'test')
+            after['heads']['xaus/1h']['revision'] = 3
+            self.assertIsNone(window.collector_windows(before, 1500, after, 'test'))
+            self.assertEqual(read.call_count, 1)
+            for clock in (500, 1800, 3000):
+                with self.assertRaises(ValueError):
+                    window.collector_windows(before, clock, after, 'test')
+        for bad in (None, {}, {'xaus/1h':2}, {**revisions, 'xaus/1h':True}):
+            self.assertIsNone(window.dispatch_observation(bad))
+
+    def test_first_capture_survives_changed_revision_and_arms_next_decision(self):
+        import candle_signal_receipt as capture
+        import os
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for key, value in dict(_saved=False, _before=None, _retry_at=0, _shadow_attempts=0,
+                                   _shadow_saved=False).items():
+                stack.enter_context(patch.object(capture,key,value))
+            lock = stack.enter_context(patch.object(capture,'_lock'))
+            saved = stack.enter_context(patch.object(capture,'_store',return_value='digest'))
+            stack.enter_context(patch.dict(os.environ,{'BOB_SOURCE_D1_TOKEN':'test'}))
+            after = {'heads':{}, 'readCompletedAt':1600}
+            stack.enter_context(patch.object(window,'observe_heads',return_value=after))
+            stack.enter_context(patch.object(window,'collector_windows',return_value=None))
+            capture._publish('{}', {'analysisRequestedAt':1500}, {'receivedByPushAt':1000})
+            self.assertTrue(capture._saved)
+            self.assertIs(capture._before,after)
+            self.assertEqual(capture._shadow_attempts,1)
+            self.assertFalse(capture._shadow_saved)
+            self.assertEqual(saved.call_count,1)
+            lock.release.assert_called_once()
