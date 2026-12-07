@@ -863,17 +863,109 @@ def init(conn):
 _PREVIOUS_NOT_READ = object()
 
 
+def storage_report(report):
+    """Return the durable evidence, excluding values derived from read time.
+
+    ``checked_at`` is the authoritative successful-run clock.  Persisting the
+    same clock again inside the large JSONB value forced PostgreSQL to replace
+    its TOAST value every cycle.  Observation ages are likewise reconstructed
+    from their original bid/ask clocks when the report is read.
+    """
+    stored = deepcopy(report) if isinstance(report, dict) else {}
+    stored.pop("lastCheckedAt", None)
+    for item in stored.get("items", []):
+        if not isinstance(item, dict):
+            continue
+        venue = item.get("brokerVenueStatus")
+        if isinstance(venue, dict):
+            venue.pop("checkedAt", None)
+        for observation in item.get("sourceObservations", []):
+            if isinstance(observation, dict):
+                observation.pop("ageSeconds", None)
+    return stored
+
+
+def storage_identity(report):
+    """Compare only values that can change audit decisions or provenance."""
+    identity = storage_report(report)
+    for item in identity.get("items", []):
+        if not isinstance(item, dict):
+            continue
+        counts = item.get("missingChecks")
+        if isinstance(counts, dict):
+            item["missingChecks"] = {
+                code: min(3, value) if type(value) is int else value
+                for code, value in counts.items()
+            }
+        if type(item.get("consecutiveChecks")) is int:
+            item["consecutiveChecks"] = min(3, item["consecutiveChecks"])
+        if not item.get("missing"):
+            item.pop("firstSeenAt", None)
+    return identity
+
+
+def runtime_report(stored, checked_at=None, now_ms=None):
+    """Rehydrate read-time fields without changing original evidence clocks."""
+    report = deepcopy(stored) if isinstance(stored, dict) else {}
+    if isinstance(checked_at, datetime):
+        checked = checked_at.astimezone(timezone.utc).isoformat()
+    elif isinstance(checked_at, str):
+        checked = checked_at
+    else:
+        checked = report.get("lastCheckedAt")
+    if checked:
+        report["lastCheckedAt"] = checked
+    now_ms = (datetime.now(timezone.utc).timestamp()*1000
+              if now_ms is None else now_ms)
+    now_iso = datetime.fromtimestamp(now_ms/1000, timezone.utc).isoformat()
+    for item in report.get("items", []):
+        if not isinstance(item, dict):
+            continue
+        venue = item.get("brokerVenueStatus")
+        if isinstance(venue, dict):
+            venue["checkedAt"] = now_iso
+        for observation in item.get("sourceObservations", []):
+            if not isinstance(observation, dict):
+                continue
+            bid_at, ask_at = (_time_ms(observation.get(key))
+                              for key in ("bidAt", "askAt"))
+            if bid_at is None or ask_at is None:
+                continue
+            observation["ageSeconds"] = round(
+                max(now_ms-bid_at, now_ms-ask_at)/1000, 1)
+            observation["current"] = (
+                _recent(observation.get("bidAt"), now_ms, QUOTE_MAX_MS)
+                and _recent(observation.get("askAt"), now_ms, QUOTE_MAX_MS))
+    return report
+
+
+def load(conn, now_ms=None):
+    """Load one audit with the independent successful-run clock."""
+    row = conn.execute(
+        "SELECT payload,checked_at FROM bob_degiro_product_audit WHERE id=1"
+    ).fetchone()
+    if not row:
+        return None
+    checked_at = row[1] if len(row) > 1 else None
+    return runtime_report(row[0], checked_at, now_ms)
+
+
 def store(conn, feed, quotes, now_ms, *, previous=_PREVIOUS_NOT_READ):
     import broker_venue_evidence
     feed = broker_venue_evidence.attach(conn, feed, datetime.fromtimestamp(now_ms/1000, timezone.utc))
     if previous is _PREVIOUS_NOT_READ:
-        row = conn.execute("SELECT payload FROM bob_degiro_product_audit WHERE id=1").fetchone()
-        previous = row[0] if row else None
+        previous = load(conn, now_ms)
     report = build(feed, quotes, now_ms, previous)
-    conn.execute("""INSERT INTO bob_degiro_product_audit(id,payload,checked_at)
-        VALUES(1,%s::jsonb,NOW()) ON CONFLICT(id)
-        DO UPDATE SET payload=EXCLUDED.payload, checked_at=EXCLUDED.checked_at""",
-        (json.dumps(report, ensure_ascii=False),))
+    durable = storage_report(report)
+    if isinstance(previous, dict) and storage_identity(previous) == storage_identity(report):
+        # Preserve the existing external TOAST pointer.  The small heap row
+        # still records that this exact evidence completed successfully.
+        conn.execute("UPDATE bob_degiro_product_audit SET checked_at=NOW() WHERE id=1")
+    else:
+        conn.execute("""INSERT INTO bob_degiro_product_audit(id,payload,checked_at)
+            VALUES(1,%s::jsonb,NOW()) ON CONFLICT(id)
+            DO UPDATE SET payload=EXCLUDED.payload, checked_at=EXCLUDED.checked_at""",
+            (json.dumps(durable, ensure_ascii=False),))
     import product_repair_learning
     product_repair_learning.install(report)
     return report
@@ -1149,18 +1241,18 @@ def list_coverage(report):
 def read(conn, now_ms=None):
     now_ms = now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp()*1000
     # Check against current list generation, not an old audit after a fresh upload.
-    row = conn.execute("SELECT payload FROM bob_degiro_product_audit WHERE id=1").fetchone()
+    report = load(conn, now_ms)
     feed = conn.execute("SELECT payload FROM bob_paper_products WHERE id=1").fetchone()
     if not feed or feed[0].get("listOrigin") != "degiro-screenshot":
         return build({}, {}, now_ms)
     generation = feed[0].get("listUploadedAt")
-    if not row or row[0].get("listUploadedAt") != generation:
+    if not report or report.get("listUploadedAt") != generation:
         return {"status": "checking-new-list", "total":len(feed[0].get("products") or []),
                 "lastCheckedAt":None,"listUploadedAt":generation,
                 "incomplete":None,"needsHelp":None, "items":[],
                 "readOnly":True,"degiroConnected":False}
     report = research_compatibility_view(
-        dict(row[0]), now_ms, listed_products=feed[0].get("products") or [])
+        report, now_ms, listed_products=feed[0].get("products") or [])
     # Handset data is an independent, historical, non-trading display layer.
     # NEVER overwrite issuer quotes, audit missing-codes, or trade approval.
     try:
