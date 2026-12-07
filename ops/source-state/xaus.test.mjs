@@ -37,3 +37,30 @@ test('XAUS revisits closed candles on its existing single transfer slot', () => 
   }
   assert.deepEqual([...selected].sort(), ['15m','1h','30m','4h','5m']);
 });
+
+test('XAUS fair single-slot rotation covers every continuously overdue subset', () => {
+  const minutes = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+  const frames = Object.keys(minutes);
+  const firstMinute = Date.UTC(2026,11,7,8)/60000;
+  for (let mask=1; mask<(1<<frames.length); mask++) {
+    const overdue = frames.filter((_, index) => mask & (1<<index));
+    for (let block=0; block<12; block++) {
+      const selected = new Set();
+      for (let offset=0; offset<10; offset++) {
+        const at = (firstMinute+block*10+offset)*60000;
+        const heads = frames.map(frame => {
+          const step=minutes[frame]*60000;
+          return {source_key:'xaus/'+frame,
+            latest:Math.floor(at/step)*step-step-(overdue.includes(frame)?step:0)};
+        });
+        const frame=xausCollectionFrame(at,heads);
+        assert.ok(frames.includes(frame));
+        if (offset%2===0 && overdue.includes('1m')) assert.equal(frame,'1m');
+        selected.add(frame);
+      }
+      for (const frame of overdue) {
+        assert.ok(selected.has(frame), 'missing '+frame+' for '+overdue.join(',')+' block '+block);
+      }
+    }
+  }
+});
