@@ -7,6 +7,7 @@ import os
 import sys
 import time
 
+import paper_classic_diagnostics as diagnostics
 import paper_classic_handset as handset
 import paper_classic_writer as writer
 
@@ -61,14 +62,24 @@ def main():
                 print('Nächster Handelstag',dt.datetime.fromtimestamp(due/1000,writer.ZONE).isoformat(),flush=True)
                 wait_until_wall_time(due)
                 continue
+            started_ms=int(time.time()*1000)
+            code='writer-busy'
             with (writer.ROOT/'writer.lock').open('a') as lock:
                 try:
                     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                    result=handset.live()
-                    print(dt.datetime.now(writer.ZONE).isoformat(),result['status'],flush=True)
-                except BlockingIOError: pass
-                except Exception as e:
-                    print(dt.datetime.now(writer.ZONE).isoformat(),'Prüfung offen:',type(e).__name__,str(e)[:140],flush=True)
+                except BlockingIOError:
+                    pass
+                else:
+                    try:
+                        code=diagnostics.result_code(handset.live())
+                        print(dt.datetime.now(writer.ZONE).isoformat(),code,flush=True)
+                    except Exception as exc:
+                        code=diagnostics.error_code(exc)
+                        print(dt.datetime.now(writer.ZONE).isoformat(),'Prüfung offen:',code,flush=True)
+            try:
+                diagnostics.record(writer.ROOT,started_ms,int(time.time()*1000),code)
+            except (sqlite3.Error,OSError,ValueError):
+                print('Lokale Diagnose nicht gespeichert.',flush=True)
             time.sleep(30-time.time()%30)
 
 
