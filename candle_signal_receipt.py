@@ -59,15 +59,16 @@ def _publish(serialized_input, result, collector_observation=None):
             _saved = True
             print('BOB_CANDLE_SIGNAL_CAPTURE verified='+digest, flush=True)
         from candle_signal_window import collector_windows, decision_windows, observe_heads
-        if first and collector_observation:
-            # The scanner received these monotonic revisions before sending the
-            # bundle. A matching primary read after evaluation brackets the signal.
+        if collector_observation and _shadow_attempts < 4:
+            # Each dispatch carries its own pre-decision revisions. A new
+            # dispatch can match even when an earlier decision's window moved.
+            _shadow_attempts += 1
+            _before = None
             token = os.environ['BOB_SOURCE_D1_TOKEN']
             after = observe_heads(token)
             windows = collector_windows(collector_observation, result['analysisRequestedAt'], after, token)
             if windows is None:
                 # Reuse this real observation as the lower bound for the next decision.
-                _shadow_attempts += 1
                 _before = after
                 return
             evidence['externalD1'] = windows
