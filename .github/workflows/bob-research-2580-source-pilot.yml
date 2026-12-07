@@ -20,7 +20,22 @@ jobs:
         run: python3 -m unittest -v test_bob_long_history_audit test_bob_long_history_segments test_bob_histdata_m1_import test_bob_long_history_strategies test_bob_sepaul_development_pilot test_bob_long_history_cost_study test_bob_long_history_mtf_study test_bob_long_history_research_gate test_bob_long_history_evidence_verify test_bob_long_history_tick_anchor
       - name: Reproduce research-only rejection receipt from persisted evidence
         run: python3 bob_long_history_research_gate.py research_evidence/2580/2026-12-07-exploratory-results.json
-      - name: Immutable source, gap inventory and paired tick-anchor proxy
+      - name: Checkout frozen AURUM research code
+        uses: actions/checkout@v6
+        with:
+          ref: f1db9dc8979cdaaab700f96d835e3f190e1f0eb4
+          path: .aurum-frozen
+          persist-credentials: false
+      - name: AURUM bounded offline bridge regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .aurum-frozen rev-parse HEAD)" = 'f1db9dc8979cdaaab700f96d835e3f190e1f0eb4'
+          cd .aurum-frozen/research
+          node --version
+          node aurum_cfd_development.test.mjs
+          python3 -m unittest -v test_aurum_cfd_archive
+      - name: Shared immutable source and AURUM 2022 modeled-time CFD experiment
         shell: bash
         run: |
           set -euo pipefail
@@ -28,4 +43,4 @@ jobs:
           trap 'rm -f "$archive"' EXIT
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 50000000 --output "$archive" 'https://raw.githubusercontent.com/sepaulresearch/market-datasets/8a133f5bf704babc4633ed76afb4e9a85aa184ae/data/xauusd/xauusd_raw_spread_multitf.zip'
           echo "ef24df726a5bf132f2e481bbb2b68a0a2fc446399a4129607ada50f1252dc2c8  $archive" | sha256sum -c -
-          python3 bob_long_history_tick_anchor.py "$archive"
+          /usr/bin/time -v timeout --kill-after=10s 240s python3 .aurum-frozen/research/aurum_cfd_archive.py "$archive"
