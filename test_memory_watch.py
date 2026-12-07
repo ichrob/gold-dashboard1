@@ -53,6 +53,24 @@ class MemoryWatchTests(unittest.TestCase):
         self.assertNotIn("payload", json.dumps(sample).lower())
         self.assertNotIn("token", json.dumps(sample).lower())
 
+    def test_no_effect_backoff_keeps_critical_reclaim_available(self):
+        sample = dict(containerMiB=380, limitMiB=512, parentMiB=300)
+        self.assertFalse(m.reclaim_due(sample, 299, 0, last_effect=False))
+        self.assertTrue(m.reclaim_due(sample, 300, 0, last_effect=False))
+        self.assertTrue(m.reclaim_due({**sample, "containerMiB":460},
+                                      30, 0, last_effect=False))
+
+    def test_cache_breakdown_distinguishes_overlap_and_missing_values(self):
+        with patch.object(m, "_text", return_value=(
+                "anon 1048576\nfile 4194304\nshmem 1048576\n"
+                "inactive_file 2097152\nslab_reclaimable invalid\n")):
+            report = m.cache_breakdown()
+        self.assertEqual(report, {"scope":"local-service-cgroup-v2",
+            "anonMiB":1.0, "fileMiB":4.0, "shmemMiB":1.0,
+            "inactive_fileMiB":2.0, "slab_reclaimableMiB":None})
+        with patch.object(m, "_text", return_value=None):
+            self.assertIsNone(m.cache_breakdown()["fileMiB"])
+
     def test_native_reclaim_preserves_live_buffers(self):
         # Exercise the actual allocator interface while live data stays owned.
         import hashlib
