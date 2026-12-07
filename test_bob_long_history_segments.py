@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +23,11 @@ class SegmentTests(unittest.TestCase):
     def test_budget_fails_instead_of_reset(self):
         with self.assertRaisesRegex(ValueError,"safe budget"):
             list(s.sessions(candles(0,4),limit=3))
+
+    def test_render_refused_even_on_direct_score(self):
+        with patch.dict(os.environ, {"RENDER_SERVICE_ID":"test"}):
+            with self.assertRaisesRegex(ValueError,"external executor"):
+                s.score([], "development")
 
     def test_holdout_remains_locked(self):
         with self.assertRaisesRegex(ValueError,"holdout locked"):
