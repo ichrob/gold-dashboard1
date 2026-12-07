@@ -85,5 +85,23 @@ class BridgeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'external executor'):
                 a.guard()
 
+    def test_regularized_scope_excludes_holdout(self):
+        rows = ROWS[:3] + [
+            '2023-01-01 00:00:00,1810,1812,1809,1811,10,1,0',
+            '2024-12-31 23:59:00,2600,2602,2599,2601,10,1,0',
+            ROWS[-1],
+        ]
+        f,m=self.fixture(rows); out=[]
+        proof=a.stream_sample(f,out.append,m,regularized=True)
+        self.assertEqual(proof['sampleEndExclusive'],'2025-01-01 00:00:00')
+        self.assertEqual(proof['sampleRows'],4)
+        self.assertEqual(out[-1]['openTime'],1735689540000)
+        self.assertFalse(proof['holdoutScored'])
+        self.assertFalse(any('availableAt' in r or 'recordedAt' in r for r in out))
+
+    def test_research_modes_mutually_exclusive(self):
+        with self.assertRaisesRegex(ValueError,'mutually exclusive'):
+            a.run('never-opened.zip',diagnostics=True,regularized=True)
+
 if __name__=='__main__':
     unittest.main()
