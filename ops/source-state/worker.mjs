@@ -1292,12 +1292,31 @@ const originalDayMs = 86400000;
 const originalKey = day => 'gold-candle-originals/v1/xaus/1h/' + day + '.json';
 const originalId = row => row.open_time + '/' + row.fingerprint;
 
+function originalValue(value) {
+  return JSON.isRawJSON(value) ? Number(value.rawJSON) : value;
+}
+
+function sameOriginalField(a, b) {
+  if (a === b) return true;
+  if ((!JSON.isRawJSON(a) && !JSON.isRawJSON(b)) || originalValue(a) !== originalValue(b)) return false;
+  // A legacy daily copy can spell 5.0 as 5. Compare exact decimals after
+  // the cheap numeric check so distinct high-precision tokens cannot alias.
+  const decimal = value => {
+    const [mantissa, exp = '0'] = JSON.stringify(value).toLowerCase().split('e');
+    const [whole, fraction = ''] = mantissa.split('.');
+    const digits = whole + fraction;
+    const coefficient = digits.replace(/0+$/, '');
+    return coefficient.replace(/^0+/, '') + 'e' + (Number(exp) - fraction.length + digits.length - coefficient.length);
+  };
+  return decimal(a) === decimal(b);
+}
+
 function originalEqual(a, b) {
   const fields = ['openTime','open','high','low','close','source','instrument','isOpen','providerIsOpen'];
   return a.source_key === b.source_key && a.open_time === b.open_time &&
     a.fingerprint === b.fingerprint && a.recorded_at === b.recorded_at &&
     Object.keys(a.payload).length === fields.length && Object.keys(b.payload).length === fields.length &&
-    fields.every(k => a.payload[k] === b.payload[k]);
+    fields.every(k => sameOriginalField(a.payload[k], b.payload[k]));
 }
 
 function validOriginal(row) {
@@ -1306,18 +1325,19 @@ function validOriginal(row) {
       row.open_time <= 0 || row.open_time % 3600000 || !/^[a-f0-9]{64}$/.test(row.fingerprint) ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(row.recorded_at) || !p) return false;
   const at = Date.parse(row.recorded_at);
+  const [open, high, low, close] = [p.open,p.high,p.low,p.close].map(originalValue);
   return Number.isFinite(at) && at >= row.open_time + 3600000 && at <= Date.now()+60000 &&
     p.openTime === row.open_time && p.source === candleSource.xaus && p.instrument === 'XAU/USD' &&
     p.isOpen === false && p.providerIsOpen === false && Object.keys(p).length === 9 &&
-    [p.open,p.high,p.low,p.close].every(v => Number.isFinite(v) && v > 0) &&
-    p.low <= Math.min(p.open,p.close) && p.high >= Math.max(p.open,p.close);
+    [open,high,low,close].every(v => Number.isFinite(v) && v > 0) &&
+    low <= Math.min(open,close) && high >= Math.max(open,close);
 }
 
 async function readOriginalDay(bucket, day) {
   const object = await bucket.get(originalKey(day));
   if (!object) return {rows:[], etag:null};
   if (object.size > 1500000) throw Error('Original day exceeds read budget');
-  const rows = await object.json();
+  const rows = JSON.parse(await object.text(), preserveArchivePrice);
   if (!Array.isArray(rows) || rows.some(r => !validOriginal(r) ||
       Math.floor(r.open_time / originalDayMs) !== day)) throw Error('Invalid stored original day');
   return {rows, etag:object.etag};
@@ -1330,7 +1350,7 @@ async function appendOriginalDay(bucket, day, batch) {
     for (const row of batch) {
       const previous = map.get(originalId(row));
       if (previous && !originalEqual(previous,row)) throw Error('Conflicting original revision');
-      map.set(originalId(row),row);
+      if (!previous) map.set(originalId(row),row);
     }
     if (map.size === saved.rows.length) return;
     const data = JSON.stringify([...map.values()]);
@@ -1348,7 +1368,7 @@ async function receiveXausOriginals(request, bucket) {
   if (request.method !== 'POST' || !bucket) return reply(405);
   const size = Number(request.headers.get('Content-Length'));
   if (!Number.isSafeInteger(size) || size<1 || size>32768) return reply(413);
-  const rows = await request.json();
+  const rows = JSON.parse(await request.text(), preserveArchivePrice);
   if (!Array.isArray(rows) || !rows.length || rows.length>16 || !rows.every(validOriginal)) return reply(400);
   const days = new Map();
   for (const row of rows) {
@@ -1446,11 +1466,9 @@ async function historicalSeries(request, env, key, frame, paged) {
     const text=await new Response(obj.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text();
     if (text.length!==p.uncompressedBytes || await candleHash(text)!==p.sourceReceipt.sha256)
       return new Response(null,{status:503,headers});
-    // The handset hashes Python JSON, where an archived price of 4123.0
-    // differs from 4123. Preserve the original number token on this route.
-    const rows = paged && key === 'biquote/1m'
-      ? JSON.parse(text, preserveArchivePrice)
-      : JSON.parse(text);
+    // The source receipts hash Python JSON. Preserve each archived OHLC
+    // token on both exact-clock and paginated reads for every series.
+    const rows = JSON.parse(text, preserveArchivePrice);
     for(const row of rows) {
       if(row.source_key===key && row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf)
         revisions.push(row);
@@ -1472,7 +1490,9 @@ async function historicalSeries(request, env, key, frame, paged) {
       const prior=identities.get(id);
       if (prior && !(useOriginalDays ? originalEqual(prior,row) : JSON.stringify(prior)===JSON.stringify(row)))
         return new Response(null,{status:503,headers});
-      identities.set(id,row);
+      // The authenticated snapshot keeps its original spelling even when
+      // an older daily object contains a numerically equal, normalized copy.
+      if (!prior) identities.set(id,row);
     }
     revisions.length=0;
     revisions.push(...identities.values());
