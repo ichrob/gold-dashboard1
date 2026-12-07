@@ -75,3 +75,37 @@ class DispatchRevisionTests(unittest.TestCase):
             self.assertFalse(capture._shadow_saved)
             self.assertEqual(saved.call_count,1)
             lock.release.assert_called_once()
+
+    def test_later_direction_uses_its_own_dispatch_within_the_existing_budget(self):
+        import candle_signal_receipt as capture
+        import os
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for key, value in dict(_saved=True, _before={'readCompletedAt':1000}, _retry_at=0,
+                                   _shadow_attempts=1, _shadow_saved=False).items():
+                stack.enter_context(patch.object(capture, key, value))
+            stack.enter_context(patch.object(capture, '_lock'))
+            stack.enter_context(patch.dict(os.environ, {'BOB_SOURCE_D1_TOKEN':'test'}))
+            store = stack.enter_context(patch.object(capture, '_store', return_value='digest'))
+            after = {'heads':{}, 'readCompletedAt':1600}
+            stack.enter_context(patch.object(window, 'observe_heads', return_value=after))
+            windows = {'collectorBefore':{'receivedByPushAt':1400}, 'after':after, 'windows':{}}
+            fresh = stack.enter_context(patch.object(window, 'collector_windows', return_value=windows))
+            fallback = stack.enter_context(patch.object(window, 'decision_windows', return_value={}))
+            result = {'analysisRequestedAt':1500}
+            capture._publish('current input', result, windows['collectorBefore'])
+            fresh.assert_called_once_with(windows['collectorBefore'], 1500, after, 'test')
+            fallback.assert_not_called()
+            evidence = store.call_args.args[0]
+            self.assertEqual((evidence['version'], evidence['evaluatorInput']), (3, 'current input'))
+            self.assertIs(evidence['externalD1'], windows)
+            self.assertTrue(capture._shadow_saved)
+            self.assertEqual(capture._shadow_attempts, 2)
+
+            capture._shadow_saved = False
+            capture._shadow_attempts = 4
+            capture._before = {'readCompletedAt':1200}
+            capture._publish('last fallback', result, windows['collectorBefore'])
+            fallback.assert_called_once_with({'readCompletedAt':1200}, 1500, 'test')
+            self.assertEqual(fresh.call_count, 1)
+            self.assertEqual(store.call_args.args[0]['version'], 2)
