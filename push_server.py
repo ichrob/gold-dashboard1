@@ -2124,7 +2124,8 @@ class Handler(BaseHTTPRequestHandler):
                 process = partial(run_background, collector_observation=observation) if observation else run_background
                 accepted = background_handoff.worker.submit(bundle, process, deliver_background_inputs)
                 # Acknowledge input delivery, not notification completion.
-                send_json(self, 200, {'ok': True, 'accepted': accepted, 'queued': accepted, 'sent': None})
+                send_json(self, 200, {'ok': True, 'accepted': accepted, 'queued': accepted, 'sent': None,
+                                      'collectorRevisionCount': len(observation['revisions']) if observation else 0})
                 return
 
             if path == "/monitor":

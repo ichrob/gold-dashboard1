@@ -3084,6 +3084,7 @@ def fibonacci_monitor_loop():
                     print("BOB_BACKGROUND checked accepted="+
                           str(accepted)+
                           " trace="+source_trace+
+                          " d1Revisions="+str(background_result.get('collectorRevisionCount',0))+
                           " source_at="+str((background_bundle.get('spots') or {}).get('spot_price_as_of'))+
                           " sent="+str(background_result.get('sent',0)),flush=True)
                 except Exception as exc:
