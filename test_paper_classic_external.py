@@ -170,3 +170,39 @@ class ExternalClassicTest(unittest.TestCase):
                     reread=ledger.execute('SELECT payload FROM bob_paper_cases WHERE id=%s',(case['id'],)).fetchone()[0]
                     self.assertEqual(reread,settled)
                     self.assertEqual([event['kind'] for event in reread['events']].count('deferred-sale'),1)
+
+    def test_transient_issuer_failures_are_isolated_without_fabricated_quotes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from urllib.error import HTTPError, URLError
+        import paper_classic_handset as handset
+
+        good = dict(found=True, productVerified=True, bid=9.9, ask=10.0)
+        def provider(isin):
+            if isin == 'synthetic-a':
+                raise TimeoutError('synthetic')
+            return good
+        identifiers = ('synthetic-a', 'synthetic-b', 'synthetic-c')
+        with patch.object(handset, 'get_issuer_quote', side_effect=provider), ThreadPoolExecutor(3) as pool:
+            quotes = dict(zip(identifiers, pool.map(handset.collect_issuer_quote, identifiers)))
+        self.assertEqual(quotes['synthetic-b'], good)
+        self.assertEqual(quotes['synthetic-c'], good)
+        self.assertFalse(quotes['synthetic-a']['eligible'])
+        self.assertNotIn('bid', quotes['synthetic-a'])
+        for error in (TimeoutError(), URLError(TimeoutError()), HTTPError('https://example.invalid',503,'',{},None)):
+            with self.subTest(error=error), patch.object(handset, 'get_issuer_quote', side_effect=error), ThreadPoolExecutor(3) as pool:
+                missing = list(pool.map(handset.collect_issuer_quote, identifiers))
+                self.assertEqual(len(missing), len(identifiers))
+                for result in missing:
+                    self.assertFalse(result['productVerified'])
+                    self.assertFalse(result['fresh'])
+                    self.assertNotIn('bidAt', result)
+                    self.assertNotIn('ask', result)
+
+    def test_issuer_permission_and_integrity_errors_remain_fail_closed(self):
+        from urllib.error import HTTPError, URLError
+        import paper_classic_handset as handset
+
+        for error in (PermissionError(), ValueError(), URLError('invalid certificate'), HTTPError('https://example.invalid',403,'',{},None)):
+            with self.subTest(error=error), patch.object(handset, 'get_issuer_quote', side_effect=error):
+                with self.assertRaises(type(error)):
+                    handset.collect_issuer_quote('synthetic-a')
