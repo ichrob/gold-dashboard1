@@ -1881,6 +1881,20 @@ class Handler(BaseHTTPRequestHandler):
                         send_json(self,503,{'error':'Originalstundenarchiv nicht verifiziert',
                                             'retryable':True})
                         return
+                elif (path == '/market-candles/read' and key == 'biquote/1h'
+                        and payload.get('purpose') == 'hourly-research'
+                        and os.environ.get('BOB_EXTERNAL_HOUR_RESEARCH_ENABLE') == '1'):
+                    from cloudflare_candle_publish import exchange, verified_rows
+                    from final_hour_inventory import external_research_prefix
+                    from offline_bob_hour_archive import pinned_hour_config
+                    try:
+                        config = pinned_hour_config()
+                        current = verified_rows(key, exchange(key, read_token, 'GET'))
+                        rows = external_research_prefix(key, current, config, int(time.time()*1000))
+                    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                        send_json(self,503,{'error':'Forschungsstunden nicht verifiziert','retryable':True})
+                        return
+                    result = {'rows':rows, 'storage':'cloudflare-r2-and-d1'}
                 elif (path == '/market-candles/read' and isinstance(key, str) and key in candle_reliability.KEYS
                         and not payload.get('purpose') and read_token):
                     from cloudflare_candle_publish import exchange, verified_rows
