@@ -1379,11 +1379,11 @@ class ProductAuditTests(unittest.TestCase):
                 return self
             def fetchone(self): return self.row
 
-        loaded = audit.load(Db(), NOW+5000)
+        loaded = audit.load(Db(), NOW+120000)
         self.assertEqual(loaded['lastCheckedAt'], checked.isoformat())
         observation = loaded['items'][0]['sourceObservations'][0]
-        self.assertEqual(observation['ageSeconds'], 10.0)
-        self.assertTrue(observation['current'])
+        self.assertEqual(observation['ageSeconds'], 125.0)
+        self.assertFalse(observation['current'])
         self.assertEqual(
             loaded['items'][0]['brokerVenueStatus']['checkedAt'],
             checked.isoformat())
