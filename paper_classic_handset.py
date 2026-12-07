@@ -148,8 +148,10 @@ def live():
         frames=dict(zip(MINUTES,pool.map(bars,MINUTES)))
         quotes=dict(zip(identifiers,pool.map(get_issuer_quote,identifiers)))
     spot=fresh_spot()
-    if not any(q.get('found') and q.get('productVerified') and q.get('bid') and q.get('ask') for q in quotes.values()):
-        raise ValueError('no confirmed two-sided issuer quote')
+    # Product gaps must reach the original signal and per-profile gates. In
+    # particular a neutral observation, or the gold stop of an existing case,
+    # is still meaningful without a priceable product. run_once remains the
+    # sole authority for entry/KO/quote checks and deferred settlement.
     observation=dict(now=int(time.time()*1000),bundle={'spots':spot,'history':{'bars_by_tf':frames}},
                      products=products,quotes=quotes)
     return writer.book(dbpath,observation,proof,lambda:int(time.time()*1000))
