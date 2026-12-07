@@ -917,13 +917,12 @@ def runtime_report(stored, checked_at=None, now_ms=None):
         report["lastCheckedAt"] = checked
     now_ms = (datetime.now(timezone.utc).timestamp()*1000
               if now_ms is None else now_ms)
-    now_iso = datetime.fromtimestamp(now_ms/1000, timezone.utc).isoformat()
     for item in report.get("items", []):
         if not isinstance(item, dict):
             continue
         venue = item.get("brokerVenueStatus")
-        if isinstance(venue, dict):
-            venue["checkedAt"] = now_iso
+        if isinstance(venue, dict) and checked:
+            venue["checkedAt"] = checked
         for observation in item.get("sourceObservations", []):
             if not isinstance(observation, dict):
                 continue
