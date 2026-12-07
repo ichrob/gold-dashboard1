@@ -188,7 +188,9 @@ test('all twelve history routes honor their source, frame, original revision and
     assert.equal((await get(key,params,'wrong')).status,403);
     const exact=await get(key,params);
     assert.equal(exact.status,200,key);
-    assert.deepEqual((await exact.json()).revisions,rows);
+    const exactBody=await exact.text();
+    assert.match(exactBody,/"close":1\.0\}/);
+    assert.deepEqual(JSON.parse(exactBody).revisions,rows);
     assert.equal((await get(key,{...params,openTime:String(clock+1)})).status,400);
     const other=(source==='xaus'?'biquote':'xaus')+'/'+frame;
     assert.equal((await get(other,params)).status,400);
@@ -196,7 +198,7 @@ test('all twelve history routes honor their source, frame, original revision and
     const newer=await get(key+'/page',{manifest:id,asOf:cutoff});
     assert.equal(newer.status,200);
     const raw=await newer.text();
-    if (key==='biquote/1m') assert.match(raw,/"close":1\.0\}/);
+    assert.match(raw,/"close":1\.0\}/);
     const result=JSON.parse(raw);
     assert.equal(result.key,key);
     assert.equal(result.firstOpenTime,2*step);
