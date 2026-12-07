@@ -251,6 +251,15 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
         recoveryKeyVerified=recovery_verified,
         databaseBytes=result['databaseBytes'],
         storageState=__import__('storage_budget').state(result['databaseBytes']))
+    if encrypted and 'bob_candle_evidence' in receipt.get('restoredResearchRows', {}):
+        # Optional comparison metadata must never cost a completed backup.
+        try:
+            from candle_backup_witness import from_restored_backup
+            receipt['candleOriginals'] = from_restored_backup(downloaded, result, receipt)
+        except Exception as exc:
+            receipt['candleOriginals'] = {'version':1, 'status':'unavailable',
+                                          'errorType':type(exc).__name__}
+        print('BOB_ARCHIVE_CANDLE_RECEIPT status='+receipt['candleOriginals']['status'], flush=True)
     receipt_path = work / f'bob-evidence-{now}-verified.json'
     receipt_path.write_text(json.dumps(receipt, sort_keys=True, indent=2))
     os.chmod(receipt_path, 0o600)
