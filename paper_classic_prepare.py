@@ -138,10 +138,14 @@ def validate_installed(value, now):
     if corrected is not None and corrected<uploaded: raise ValueError('invalid installed correction time')
     if any(t is not None and t.timestamp()>now.timestamp()+120 for t in (uploaded,corrected)):
         raise ValueError('future installed list source time')
+    if evidence.get('sourceUpdatedAt') is not None:
+        changed_at=utc_stamp(evidence['sourceUpdatedAt'])
+        if changed_at<(corrected or uploaded) or changed_at.timestamp()>now.timestamp()+120:
+            raise ValueError('invalid installed update clock')
     return evidence
 
 
-def refresh_products(source, expected_sha, expected_revision, now=None):
+def refresh_products(source, expected_sha, expected_revision, now=None, *, source_updated_at=None, previous_products_sha=None):
     """Only a local, already authenticated Bob list handoff may be imported.
 
     The expected full SHA and original list revision must be obtained from
@@ -159,6 +163,15 @@ def refresh_products(source, expected_sha, expected_revision, now=None):
     candidate=validated_product_feed(feed,now)
     if candidate['revision']!=expected_revision:
         raise ValueError('wrong original list revision')
+    # Independently verified source row's update clock, not upload or quote time.
+    if previous_products_sha is not None and (source_updated_at is None or
+            not re.fullmatch(r'[0-9a-f]{64}',str(previous_products_sha))):
+        raise ValueError('invalid predecessor proof')
+    if source_updated_at is not None:
+        changed_at=utc_stamp(source_updated_at)
+        if changed_at<utc_stamp(candidate['correctionAt'] or candidate['sourceAt']) or changed_at.timestamp()>now.timestamp()+120:
+            raise ValueError('invalid source update clock')
+        candidate['sourceUpdatedAt']=source_updated_at
     dest=ROOT/'products.json'
     # Serialize with the existing normal cycle and any concurrent local update.
     # Do not create a second lock, initialize a ledger, or stop the session.
@@ -183,9 +196,17 @@ def refresh_products(source, expected_sha, expected_revision, now=None):
         old_at,new_at=utc_stamp(old['sourceAt']),utc_stamp(candidate['sourceAt'])
         if new_at<old_at:raise ValueError('older product list')
         if candidate['revision']==old['revision']:
-            if candidate['productsSha256']!=old['productsSha256']:
-                raise ValueError('conflicting unchanged list revision')
-            if 'provenance' in previous:
+            old_clock=utc_stamp(old['sourceUpdatedAt']) if old.get('sourceUpdatedAt') else None
+            new_clock=utc_stamp(source_updated_at) if source_updated_at is not None else None
+            identical=candidate['productsSha256']==old['productsSha256']
+            if not identical:
+                # Identity revision alone does not authorize different payloads.
+                # First establish the clock with the exact current payload;
+                # then require the authenticated predecessor and strictly newer row time.
+                if (old_clock is None or new_clock is None or new_clock<=old_clock or
+                        previous_products_sha!=old['productsSha256']):
+                    raise ValueError('conflicting unchanged list revision')
+            elif 'provenance' in previous and (new_clock is None or (old_clock is not None and new_clock<=old_clock)):
                 return dict(status='duplicate',revision=old['revision'])
         elif new_at==old_at:
             correction=feed.get('listCorrection') or {}
@@ -212,11 +233,14 @@ if __name__=='__main__':
     parser.add_argument('--product-handoff',type=Path)
     parser.add_argument('--expected-sha')
     parser.add_argument('--expected-revision')
+    parser.add_argument('--source-updated-at', help='independently verified original row update clock')
+    parser.add_argument('--previous-products-sha', help='independently verified predecessor product payload digest')
     args=parser.parse_args()
     if args.product_handoff is None:
-        if args.expected_sha or args.expected_revision:parser.error('product handoff required')
+        if args.expected_sha or args.expected_revision or args.source_updated_at or args.previous_products_sha:parser.error('product handoff required')
         prepare()
     else:
         if not args.expected_sha or not args.expected_revision:parser.error('verified handoff SHA and revision required')
-        print(json.dumps(refresh_products(args.product_handoff,args.expected_sha,args.expected_revision)))
+        print(json.dumps(refresh_products(args.product_handoff,args.expected_sha,args.expected_revision,
+            source_updated_at=args.source_updated_at,previous_products_sha=args.previous_products_sha)))
 
