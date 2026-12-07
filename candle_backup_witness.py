@@ -3,10 +3,11 @@ from contextlib import ExitStack
 from decimal import Decimal
 import hashlib
 import heapq
-import time
 import zipfile
 
-from cloudflare_candle_backup_stage import COLUMNS, MAX_LINE, TABLE, _decode
+from candle_reliability import KEYS
+from cloudflare_candle_backup_stage import COLUMNS, MAX_LINE, TABLE, decoded_copy_row
+from cloudflare_candle_history_receipt import HEX64
 from cloudflare_candle_delta import canonical
 
 
@@ -49,14 +50,15 @@ def from_restored_backup(downloaded, export, receipt):
     total = hashlib.sha256()
     hashes, counts = {}, {}
     previous = None
-    now = time.time()
     # The existing exporter already byte-sorts COPY lines in each segment.
     # Keep one bounded row per segment; no additional SQL or sorting files.
     with zipfile.ZipFile(downloaded) as archive, ExitStack() as opened:
         streams = [_verified_lines(opened.enter_context(archive.open(p['file'])), p) for p in parts]
         for line in heapq.merge(*streams):
-            row, _ = _decode(line, columns, now=now, parse_float=_exact_float)
+            row, _ = decoded_copy_row(line, columns, parse_float=_exact_float)
             key = row['source_key']
+            if key not in KEYS or row['open_time'] <= 0 or not HEX64.fullmatch(row['fingerprint']):
+                raise ValueError("Unknown candle identity")
             # PostgreSQL COPY sorts the decimal clock spelling lexically.
             # Use exactly this ordering for reproduction from an external archive.
             identity = key, str(row['open_time']), row['fingerprint']

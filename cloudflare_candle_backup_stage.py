@@ -53,7 +53,7 @@ def _copy_field(raw):
         i += 1
     return out.decode("utf-8", errors="strict")
 
-def _decode(line, columns, *, now, parse_float=float):
+def decoded_copy_row(line, columns, *, parse_float=float):
     if not line.endswith(b"\n") or len(line) > MAX_LINE:
         raise ValueError("invalid bounded candle COPY row")
     parts = line[:-1].split(b"\t")
@@ -72,6 +72,11 @@ def _decode(line, columns, *, now, parse_float=float):
     if stamp.tzinfo is None or stamp.utcoffset() != timezone.utc.utcoffset(stamp):
         raise ValueError("source recorded_at not UTC")
     row["recorded_at"] = stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return row, fingerprint_valid
+
+
+def _decode(line, columns, *, now):
+    row, fingerprint_valid = decoded_copy_row(line, columns)
     return normalized_page([row], now=now)[0], fingerprint_valid
 
 def stage(archive, expected_sha, scratch, *, now):
