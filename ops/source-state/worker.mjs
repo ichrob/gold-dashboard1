@@ -1086,11 +1086,13 @@ export function xausCollectionFrame(now, heads) {
   if (minute % 2 === 0 && due.includes('1m')) return '1m';
   // Rotate against the fixed full list, not a changing/truncated list. Every
   // continuously due slower frame gets an odd-minute slot in each aligned
-  // ten-minute block, even if every other frame remains overdue.
+  // ten-minute block, even if other frames remain overdue. Keep the due
+  // phase fixed across blocks; the shifted phase is only for corrections.
   const frames = ['5m', '15m', '30m', '1h', '4h'];
-  const slot = Math.floor(minute / 2) + Math.floor(minute / 10);
+  const dueSlot = Math.floor(minute / 2);
+  const slot = dueSlot + Math.floor(minute / 10);
   for (let offset=0; offset<frames.length; offset++) {
-    const frame = frames[(slot+offset)%frames.length];
+    const frame = frames[(dueSlot+offset)%frames.length];
     if (due.includes(frame)) return frame;
   }
   if (minute % 2 === 0) return '1m';
