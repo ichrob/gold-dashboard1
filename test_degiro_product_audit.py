@@ -1344,6 +1344,70 @@ class ProductAuditTests(unittest.TestCase):
         self.assertIn("ROLLBACK TO SAVEPOINT bob_degiro_audit",sim)
         self.assertNotIn('degiro_product_audit.read(conn)',scanner)
 
+    def test_unchanged_audit_refreshes_only_small_database_clock(self):
+        from unittest.mock import patch
+        previous = audit.build(feed(), {ISIN: provider()}, NOW)
+
+        class Db:
+            def __init__(self): self.statements = []
+            def execute(self, sql, params=()):
+                self.statements.append((sql, params))
+                return self
+
+        db = Db()
+        with patch('broker_venue_evidence.attach', return_value=feed()), \
+             patch('product_repair_learning.install'):
+            current = audit.store(
+                db, feed(), {ISIN: provider()}, NOW+1000, previous=previous)
+        self.assertTrue(any(sql.startswith(
+            'UPDATE bob_degiro_product_audit SET checked_at=NOW()')
+            for sql, _ in db.statements))
+        self.assertFalse(any('INSERT INTO bob_degiro_product_audit' in sql
+                             for sql, _ in db.statements))
+        self.assertEqual(current['lastCheckedAt'],
+                         datetime.fromtimestamp((NOW+1000)/1000,
+                                                ZoneInfo('UTC')).isoformat())
+
+    def test_database_clock_rehydrates_runtime_audit_fields(self):
+        from datetime import timezone
+        stored = audit.storage_report(audit.build(feed(), {ISIN: provider()}, NOW))
+        checked = datetime.fromtimestamp((NOW+5000)/1000, timezone.utc)
+
+        class Db:
+            def execute(self, sql):
+                self.row = (stored, checked)
+                return self
+            def fetchone(self): return self.row
+
+        loaded = audit.load(Db(), NOW+5000)
+        self.assertEqual(loaded['lastCheckedAt'], checked.isoformat())
+        observation = loaded['items'][0]['sourceObservations'][0]
+        self.assertEqual(observation['ageSeconds'], 10.0)
+        self.assertTrue(observation['current'])
+        self.assertEqual(
+            loaded['items'][0]['brokerVenueStatus']['checkedAt'],
+            checked.isoformat())
+
+    def test_changed_audit_still_replaces_durable_payload(self):
+        from unittest.mock import patch
+        previous = audit.build(feed(), {ISIN: provider()}, NOW)
+        changed = provider()
+        changed['found'] = False
+
+        class Db:
+            def __init__(self): self.statements = []
+            def execute(self, sql, params=()):
+                self.statements.append((sql, params))
+                return self
+
+        db = Db()
+        with patch('broker_venue_evidence.attach', return_value=feed()), \
+             patch('product_repair_learning.install'):
+            audit.store(db, feed(), {ISIN: changed}, NOW+1000,
+                        previous=previous)
+        self.assertTrue(any('INSERT INTO bob_degiro_product_audit' in sql
+                            for sql, _ in db.statements))
+
 
 if __name__=="__main__":
     unittest.main()
