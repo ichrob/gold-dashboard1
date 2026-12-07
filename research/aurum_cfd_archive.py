@@ -112,11 +112,15 @@ process.stdout.write(JSON.stringify(result));
 """
 
 
-def run(archive_path):
+def run(archive_path, diagnostics=False):
     guard()
+    if type(diagnostics) is not bool:
+        raise ValueError("explicit boolean diagnostics mode required")
+    node = NODE if not diagnostics else NODE.replace("import {runModeledPilot} from './aurum_cfd_development.mjs';", "import {diagnose as runModeledPilot} from './aurum_cfd_diagnostics.mjs';")
+    expected_status = "development_cfd_bid_diagnostics_only" if diagnostics else "development_cfd_bid_modeled_timing_only"
     # Keep the archive open for both checksum checks and streaming; no extracted archive copy.
     with open(archive_path, "rb") as stream, tempfile.TemporaryFile() as output:
-        p = subprocess.Popen(["node", "--max-old-space-size=128", "--input-type=module", "-e", NODE],
+        p = subprocess.Popen(["node", "--max-old-space-size=128", "--input-type=module", "-e", node],
                              cwd=Path(__file__).resolve().parent, stdin=subprocess.PIPE, stdout=output,
                              text=True, encoding="utf-8")
         try:
@@ -131,7 +135,7 @@ def run(archive_path):
             output.seek(0)
             result = json.load(output)
             if (result.get("sourceRowsRead") != proof["sampleRows"] or result.get("source") != SOURCE
-                    or result.get("status") != "development_cfd_bid_modeled_timing_only"
+                    or result.get("status") != expected_status
                     or result.get("productionEligible") is not False or result.get("holdoutScored") is not False
                     or result.get("action") != "WAIT"):
                 raise ValueError("pilot result provenance mismatch")
@@ -150,4 +154,6 @@ def run(archive_path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", help="existing pinned shared ZIP; no network requests")
-    print(json.dumps(run(parser.parse_args().archive), allow_nan=False, sort_keys=True))
+    parser.add_argument("--diagnostics", action="store_true", help="fixed 2022 exploratory cost and forecast diagnostics only")
+    args = parser.parse_args()
+    print(json.dumps(run(args.archive, diagnostics=args.diagnostics), allow_nan=False, sort_keys=True))
