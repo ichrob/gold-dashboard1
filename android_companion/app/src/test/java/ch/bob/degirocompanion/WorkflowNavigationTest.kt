@@ -104,6 +104,56 @@ class WorkflowNavigationTest {
         assertEquals(FavoritesStar.MULTIPLE_MATCHES, FavoritesStar.locate(pixels, 96, 48))
     }
 
+    @Test fun samsungUpperStarMustEndAtVerifiedBandAndTapVisibleInk() {
+        val rows = listOf(
+            "..............####..............",
+            "..............####..............",
+            "..............####..............",
+            ".............######.............",
+            ".............######.............",
+            ".............######.............",
+            ".............######.............",
+            "............########............",
+            "............###..###............",
+            "............###..###............",
+            "...........####..####...........",
+            "##############....##############",
+            "##############....##############",
+            "##############....##############",
+            ".######..................######.",
+            "..######................######..",
+            "....#####..............#####....",
+            ".....#####............#####.....",
+            "......######........######......",
+            "........####........####........",
+            "........###..........###........",
+            "........###..........###........",
+            "........###....##....###........"
+        )
+        val width = 100
+        val height = 60
+        val dark = 0xff202a30.toInt()
+        val pixels = IntArray(width * height) { dark }
+        val band = 5 + rows.size
+        for (y in band until band + 8) pixels.fill(0, y * width, (y + 1) * width)
+        fun draw(left: Int) {
+            rows.forEachIndexed { y, row -> row.forEachIndexed { x, c ->
+                if (c == '#') pixels[(5 + y) * width + left + x] = -1
+            } }
+        }
+        draw(10)
+        val point = FavoritesStar.locate(pixels, width, height)
+        assertTrue(point >= 0 && point / width < band)
+        assertEquals(-1, pixels[point])
+        val ordinaryClipping = pixels.map { if (it == 0) dark else it }.toIntArray()
+        assertTrue(FavoritesStar.locate(ordinaryClipping, width, height) < 0)
+        val cutSide = pixels.copyOf()
+        for (y in 0 until band) cutSide[y * width + 20] = 0
+        assertTrue(FavoritesStar.locate(cutSide, width, height) < 0)
+        draw(55)
+        assertEquals(FavoritesStar.MULTIPLE_MATCHES, FavoritesStar.locate(pixels, width, height))
+    }
+
     @Test fun ocrFragmentsMustSpellOneExactTabWithinOneLine() {
         assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Favo", "riten")))
         assertEquals(1, WorkflowNavigation.ocrTabFragmentCount(listOf("Watch", "list")))
