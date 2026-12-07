@@ -58,6 +58,9 @@ class NativeResearchRun(private val context: Context, private val active: () -> 
         fun savedPilot(context: Context) = java.io.File(context.noBackupFilesDir, "research-pilot.json.gz")
     }
 
+    // Closed set of technical phases; never report response bodies, URLs or secrets.
+    internal var phase: String = "window"
+        private set
     private val deadline = SystemClock.elapsedRealtime() + 540_000
     private var day = ""
     private var lease = ""
@@ -73,10 +76,21 @@ class NativeResearchRun(private val context: Context, private val active: () -> 
     }
 
     private fun post(path: String, body: JSONObject? = null, raw: ByteArray? = null): String? {
+        phase = "resources"
         checkResources()
+        val requestPhase = when {
+            path == "/native/mode" -> "mode-http"
+            path == "/native/pilot/claim" -> "claim-http"
+            path.startsWith("/native/pilot/page?") -> "page-http"
+            path.startsWith("/native/pilot/report?") -> "report-http"
+            else -> error("unsupported native research route")
+        }
         val payload = raw ?: body?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
         val stamp = Instant.now().epochSecond.toString()
         val message = listOf(stamp,"POST",path,day,lease)
+        phase = "sign"
+        val signature = ResearchIdentity.sign(message.joinToString("\n"))
+        phase = requestPhase
         val conn = URL(dispatch + path).openConnection() as HttpsURLConnection
         try {
             conn.requestMethod = "POST"
@@ -88,7 +102,7 @@ class NativeResearchRun(private val context: Context, private val active: () -> 
             conn.setRequestProperty("Content-Type","application/json")
             conn.setRequestProperty("X-Bob-Research-Executor","bob-handy")
             conn.setRequestProperty("X-Device-Time",stamp)
-            conn.setRequestProperty("X-Device-Signature",ResearchIdentity.sign(message.joinToString("\n")))
+            conn.setRequestProperty("X-Device-Signature",signature)
             if (lease.isNotEmpty()) {
                 conn.setRequestProperty("X-Report-Day",day)
                 conn.setRequestProperty("X-Report-Lease",lease)
@@ -114,9 +128,11 @@ class NativeResearchRun(private val context: Context, private val active: () -> 
 
     fun page(before: Long): String {
         val text = checkNotNull(post("/native/pilot/page?before=" + before))
+        phase = "page-schema"
         val page = JSONObject(text)
         check(page.getString("manifest") == manifest &&
             Instant.parse(page.getString("asOf")).epochSecond == cutoff)
+        phase = "compute"
         return text
     }
 
@@ -125,6 +141,7 @@ class NativeResearchRun(private val context: Context, private val active: () -> 
         if (now.hour != 20 || now.dayOfWeek.value > 5) return "Außerhalb des Forschungsfensters"
         cutoff = now.toEpochSecond()
         val response = post("/native/mode")
+        phase = "mode-schema"
         return when (nativeResearchMode(response)) {
             "pilot" -> runPilot(now)
             "paused" -> "Forschung pausiert"
@@ -145,7 +162,8 @@ class NativeResearchRun(private val context: Context, private val active: () -> 
     }
 
     private fun runPilot(now: java.time.ZonedDateTime): String {
-        val claim = post("/native/pilot/claim") ?: return "Kein neuer Pilotauftrag"
+        val claim = post("/native/pilot/claim") ?: return "Kein neuer Pilotauftrag · claim-empty"
+        phase = "claim-schema"
         val job = JSONObject(claim)
         day = job.getString("day")
         lease = UUID.fromString(job.getString("lease")).toString()
@@ -153,9 +171,11 @@ class NativeResearchRun(private val context: Context, private val active: () -> 
         manifest = job.getString("manifest")
         check(day == now.toLocalDate().toString() && cutoff in 1L..now.toEpochSecond() &&
             manifest.matches(Regex("[a-f0-9]{64}")) && job.has("previous"))
+        phase = "compute"
         val report = calculate(job.get("previous").toString()).toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-256").digest(report).joinToString("") { "%02x".format(it) }
         check(post("/native/pilot/report?sha=" + digest, raw = report) == null)
+        phase = "local-store"
         val saved = android.util.AtomicFile(savedPilot(context))
         val output = saved.startWrite()
         try {
