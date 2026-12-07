@@ -23,19 +23,20 @@ jobs:
       - name: Checkout frozen AURUM research code
         uses: actions/checkout@v6
         with:
-          ref: f1db9dc8979cdaaab700f96d835e3f190e1f0eb4
+          ref: 750e552262d475eaa82a85cc3820c33233e7dd9e
           path: .aurum-frozen
           persist-credentials: false
       - name: AURUM bounded offline bridge regressions
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C .aurum-frozen rev-parse HEAD)" = 'f1db9dc8979cdaaab700f96d835e3f190e1f0eb4'
+          test "$(git -C .aurum-frozen rev-parse HEAD)" = '750e552262d475eaa82a85cc3820c33233e7dd9e'
           cd .aurum-frozen/research
           node --version
           node aurum_cfd_development.test.mjs
+          node aurum_cfd_diagnostics.test.mjs
           python3 -m unittest -v test_aurum_cfd_archive
-      - name: Shared immutable source and AURUM 2022 modeled-time CFD experiment
+      - name: Shared immutable source and AURUM 2022 exploratory diagnostic experiment
         shell: bash
         run: |
           set -euo pipefail
@@ -43,4 +44,4 @@ jobs:
           trap 'rm -f "$archive"' EXIT
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 50000000 --output "$archive" 'https://raw.githubusercontent.com/sepaulresearch/market-datasets/8a133f5bf704babc4633ed76afb4e9a85aa184ae/data/xauusd/xauusd_raw_spread_multitf.zip'
           echo "ef24df726a5bf132f2e481bbb2b68a0a2fc446399a4129607ada50f1252dc2c8  $archive" | sha256sum -c -
-          /usr/bin/time -v timeout --kill-after=10s 240s python3 .aurum-frozen/research/aurum_cfd_archive.py "$archive"
+          /usr/bin/time -v timeout --kill-after=10s 240s python3 .aurum-frozen/research/aurum_cfd_archive.py --diagnostics "$archive"
