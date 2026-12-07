@@ -24,6 +24,17 @@ class NativeResearchScheduleTest {
         checkNotNull(result).getOrThrow()
     }
 
+    @Test fun nativeResearchModeRequiresExplicitExternalPilot() {
+        assertEquals("pilot", nativeResearchMode("""{"mode":"pilot"}"""))
+        assertEquals("paused", nativeResearchMode("""{"mode":"paused"}"""))
+        assertEquals("normal-blocked", nativeResearchMode("""{"mode":"normal"}"""))
+        for (invalid in listOf(null, "", "{}", """{"mode":null}""",
+                """{"mode":true}""", """{"mode":123}""", """{"mode":"other"}""",
+                """{"mode":"PILOT"}""", """{"mode":" pilot "}""", "not json")) {
+            assertEquals("invalid", nativeResearchMode(invalid))
+        }
+    }
+
     @Test fun appContainsResearchRuntimeAndZurichClock() {
         val c = ApplicationProvider.getApplicationContext<Context>()
         if (!com.chaquo.python.Python.isStarted()) {
