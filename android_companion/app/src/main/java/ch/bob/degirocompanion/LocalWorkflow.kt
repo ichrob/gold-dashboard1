@@ -6,7 +6,7 @@ import java.util.Locale
 internal enum class WorkflowAction { CLICK, WRITE, WAIT }
 internal data class WorkflowStep(val action: WorkflowAction, val target: String, val value: String = "", val expected: String = "", val opensSearch: Boolean = false, val selectsTab: Boolean = false, val namedClick: Boolean = false)
 internal data class WorkflowNode(val label: String, val id: String, val editable: Boolean, val clickable: Boolean, val password: Boolean = false, val inputValue: String? = null, val selected: Boolean = false)
-internal data class WorkflowFrame(val app: String, val window: Int, val nodes: List<WorkflowNode>) {
+internal data class WorkflowFrame(val app: String, val window: Int, val nodes: List<WorkflowNode>, val favoritesPageLayout: Boolean = false) {
     fun contains(text: String) = nodes.any { LocalWorkflow.normalize(it.label) == LocalWorkflow.normalize(text) }
 }
 internal object LocalWorkflow {
@@ -129,6 +129,7 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     var deferTabRetry = false
     var confirmedTabClick = false; private set
     private var issuedAt: Long? = null
+    private var lastFavoritesLayoutWindow: Int? = null
     private var baseline: WorkflowFrame? = null
     private val postClickEvidence = mutableSetOf<String>()
     private var lastProgress = started
@@ -138,10 +139,12 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
     init { if (steps.size !in 1..limits.maxSteps) stop("Auftrag über eingestellter Schrittgrenze") }
     fun stop(reason: String) { finished = true; status = reason }
     fun resumeAfterCapture(paused: Long) {
+        lastFavoritesLayoutWindow = null
         lastProgress += paused
         marketSeenAt = null
     }
     fun observePostClick(frame:WorkflowFrame?):Set<String> {
+        if (frame?.app != app) lastFavoritesLayoutWindow = null
         val step=steps.getOrNull(index) ?: return emptySet()
         val before=baseline ?: return emptySet()
         if (finished || issuedAt==null || step.action!=WorkflowAction.CLICK || !step.selectsTab) return emptySet()
@@ -183,7 +186,12 @@ internal class WorkflowRun(val app: String, steps: List<WorkflowStep>, val start
                 WorkflowAction.CLICK -> (frame != baseline || (requireTabClick && step.selectsTab && now > issuedAt!!)) && when {
                     step.selectsTab && verifyFavoritesView -> WorkflowNavigation.postClickState(step, frame).let {
                         val before = baseline?.let { prior -> WorkflowNavigation.postClickState(step, prior) }
-                        it.targetSelected && it.destinationVisible && before != it
+                        val changedToFavorites = frame.favoritesPageLayout && baseline?.let { previous ->
+                            !previous.favoritesPageLayout && WorkflowNavigation.marketPage(previous)
+                        } == true
+                        val stablePage = changedToFavorites && lastFavoritesLayoutWindow == frame.window
+                        lastFavoritesLayoutWindow = if (changedToFavorites) frame.window else null
+                        (it.targetSelected && it.destinationVisible && before != it) || stablePage
                     }
                     step.selectsTab -> if (requireTabDestination) WorkflowNavigation.postClickState(step, frame).destinationVisible
                         else WorkflowNavigation.selected(step, frame)
