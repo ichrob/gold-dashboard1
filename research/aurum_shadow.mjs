@@ -114,4 +114,4 @@ function evaluate(raw,records,{source,asOf,costBps}){
   const best=alternatives[0];
   return {version:VERSION,action:"WAIT",productionEligible:false,reason:"unvalidated_spot_shadow_only",shadowAction:best.scoreBps>0&&best.mode==="NOW"?best.side:"WAIT",decisionAt:decision,invalidAfter:decision+MIN,distinctDays:neighbors.length,paths,maturity:s.maturity,alternatives,bestAlternative:best,waitAdvantageBps:Math.max(0,...alternatives.filter(a=>a.mode!=="NOW").map(a=>a.scoreBps))-Math.max(0,...alternatives.filter(a=>a.mode==="NOW").map(a=>a.scoreBps))};
 }
-export {VERSION,MIN,DAY,HORIZONS,HOLDS,ACTIONS,sessionRecords,evaluate,simulate};
+export {VERSION,MIN,DAY,HORIZONS,HOLDS,ACTIONS,sessionRecords,evaluate,simulate,validateSession,validateRecord,state};
