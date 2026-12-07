@@ -12,8 +12,9 @@ from datetime import datetime, timezone
 
 import bob_long_history_audit as history
 import gold_intraday_research as lab
+import bob_long_history_strategies as extras
 
-VERSION = "bob-long-history-segments-v1"
+VERSION = "bob-long-history-segments-v2"
 def utc(day):
     return int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()*1000)
 
@@ -27,12 +28,13 @@ VARIANTS = (
     ("breakout", "breakout", 1),
     ("trend_filtered_breakout", "breakout", 2),
     ("range", "range", 1),
+    ("trend_pullback", "trend_pullback", 1),
+    ("volatility_breakout", "volatility_breakout", 1),
     ("adaptive", "adaptive", 1),
     ("random_control", "random", 1),
     ("no_trade_control", "no_trade", 1),
 )
-BLOCKED = ("exact_bob_reference", "trend_pullback", "volatility_breakout",
-           "vwap_trend", "news_events", "full_multitimeframe")
+BLOCKED = ("exact_bob_reference", "vwap_trend", "news_events", "full_multitimeframe")
 
 def sessions(raw, *, limit=None):
     """Preserve natural contiguous runs; never silently reset indicators."""
@@ -116,9 +118,12 @@ def score(raw, stage):
             for cost in (8,24):
                 key = f"{label}:{cost}"
                 total = totals.setdefault(key,Stats())
-                result = lab.evaluate(rows,f,left,len(rows),name,hold=60,
-                                      mode="fixed_time",cost=cost,confirm=confirm,
-                                      return_trades=True)
+                if name in extras.EXTRA:
+                    result = extras.evaluate(rows,f,left,len(rows),name,hold=60,cost=cost)
+                else:
+                    result = lab.evaluate(rows,f,left,len(rows),name,hold=60,
+                                          mode="fixed_time",cost=cost,confirm=confirm,
+                                          return_trades=True)
                 for trade in result["tradeEvidence"]:
                     if not start <= trade["signalAt"] <= rows[trade["end"]]["openTime"] < stop:
                         raise ValueError("trade crossed frozen cohort boundary")
