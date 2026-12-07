@@ -35,6 +35,9 @@ try{
  const actual=await collect(args);
  const original=sessions.flatMap(raw=>sessionRecords(raw,{source,asOf:cutoff,costBps}));
  check(JSON.stringify(actual)===JSON.stringify(original),'rolling windows exactly match original full runs');
+ const events=await collect({...args,includeWindow:true});
+ check(JSON.stringify(events.map(e=>e.record))===JSON.stringify(actual)&&events.every(e=>e.raw.length===61&&e.raw.at(-1).openTime+2*MIN===e.record.decisionAt&&e.raw.every(b=>b.availableAt<=e.record.decisionAt)), 'shared stream event contains only causal prefix and identical original record');
+ await reject(()=>collect({...args,includeWindow:'true'}),'window flag must be explicit boolean');
  const partialCutoff=2*DAY+400*MIN;
  const partial=await collect({...args,cutoff:partialCutoff});
  const prefix=sessions[1].filter(r=>r.availableAt<partialCutoff);
