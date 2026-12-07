@@ -5,9 +5,9 @@ production trading dependency. Only development/validation may be scored;
 holdout remains closed until the independent freeze protocol is implemented.
 """
 import argparse
-import hashlib
 import json
 import math
+import os
 from datetime import datetime, timezone
 
 import bob_long_history_audit as history
@@ -90,6 +90,8 @@ class Stats:
 
 def score(raw, stage):
     """Historical descriptions only; no selection from validation or holdout."""
+    if any(k in os.environ for k in ("RENDER", "RENDER_SERVICE_ID", "RENDER_EXTERNAL_URL")):
+        raise ValueError("external executor required; no Render fallback")
     if stage not in STAGES:
         raise ValueError("holdout locked; choose development or validation")
     start, stop = STAGES[stage]
