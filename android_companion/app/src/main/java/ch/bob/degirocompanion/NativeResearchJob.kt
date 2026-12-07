@@ -98,6 +98,7 @@ internal object NativeResearchSchedule {
         if (id != JOB_ID || !enabled(c)) return false
         val local = now.withZoneSameInstant(zone)
         val edit = prefs(c).edit().putString("lastStart", local.toString())
+            .putString("lastResult", "Planerstart · ausstehend")
         if (local.dayOfWeek.value <= 5 && local.hour == 20)
             edit.putString("lastWindow", local.toString())
         return edit.commit()
@@ -108,17 +109,26 @@ class NativeResearchJob : JobService() {
     private var current: java.util.concurrent.atomic.AtomicBoolean? = null
     override fun onStartJob(params: JobParameters): Boolean {
         val now = ZonedDateTime.now(ZoneId.of("Europe/Zurich"))
-        if (!NativeResearchSchedule.record(this, params.jobId, now) ||
-            !NativeResearchSchedule.executeEnabled(this) || now.hour != 20 || now.dayOfWeek.value > 5) return false
-        val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        if (!NativeResearchSchedule.record(this, params.jobId, now)) return false
         current?.set(false)
+        current = null
+        if (!NativeResearchSchedule.executeEnabled(this)) {
+            NativeResearchSchedule.outcome(this, "Planerstart · keine Ausführungsfreigabe")
+            return false
+        }
+        if (now.hour != 20 || now.dayOfWeek.value > 5) {
+            NativeResearchSchedule.outcome(this, "Planerstart · außerhalb des Forschungsfensters")
+            return false
+        }
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
         current = active
         Thread {
+            val runner = NativeResearchRun(applicationContext) {
+                active.get() && NativeResearchSchedule.executeEnabled(this)
+            }
             val result = try {
-                NativeResearchRun(applicationContext) {
-                    active.get() && NativeResearchSchedule.executeEnabled(this)
-                }.run()
-            } catch (e: Exception) { "Ausführung zurückgestellt · " + e.javaClass.simpleName }
+                runner.run()
+            } catch (e: Exception) { "Ausführung zurückgestellt · " + runner.phase }
             android.os.Handler(mainLooper).post {
                 if (current === active && active.get()) {
                     NativeResearchSchedule.outcome(this, result)
@@ -130,8 +140,11 @@ class NativeResearchJob : JobService() {
         return true
     }
     override fun onStopJob(params: JobParameters): Boolean {
-        current?.set(false)
-        current = null
+        if (current != null) {
+            current?.set(false)
+            current = null
+            NativeResearchSchedule.outcome(this, "Ausführung gestoppt · scheduler-stop")
+        }
         return false
     }
 }
