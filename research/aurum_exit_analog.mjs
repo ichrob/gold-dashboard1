@@ -121,4 +121,4 @@ async function evaluateExitAnalogs(current,rows,c){
       choices,shadowPolicy:choices[0].conservativeScoreBps>0?choices[0].policy:"EXIT_NOW",validated:false,calibrated:false};
   }catch(e){return stop("exit_analog_input_or_provenance_invalid");}
 }
-export {observePosition,historicalCase,evaluateExitAnalogs,digestObservation,digestLabel,VERSION};
+export {observePosition,historicalCase,evaluateExitAnalogs,digestObservation,digestLabel,validateObservation,validCase,VERSION};
