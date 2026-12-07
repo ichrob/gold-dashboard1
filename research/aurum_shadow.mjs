@@ -98,6 +98,12 @@ function evaluate(raw,records,{source,asOf,costBps}){
     if(!old||distance<old.distance||distance===old.distance&&r.decisionAt<old.r.decisionAt)byDay.set(r.day,{r,distance});
   }
   const neighbors=[...byDay.values()].sort((a,b)=>a.distance-b.distance||a.r.decisionAt-b.r.decisionAt).slice(0,MAX_NEIGHBORS).map(x=>x.r);
+  return summarizeNeighbors(s,neighbors,decision,costBps);
+}
+
+// Shared descriptive scoring for already causally selected, independently validated neighbors.
+function summarizeNeighbors(s,neighbors,decision,costBps){
+  const blocked=reason=>({version:VERSION,action:"WAIT",shadowAction:"WAIT",productionEligible:false,reason});
   if(neighbors.length<MIN_DAYS)return {...blocked("insufficient_distinct_similar_days"),distinctDays:neighbors.length};
   const paths=HORIZONS.map((minutes,h)=>{const values=neighbors.map(r=>r.changes[h]);return {minutes,upFraction:values.filter(v=>v>0).length/values.length,p10Bps:quantile(values,.1),medianBps:quantile(values,.5),p90Bps:quantile(values,.9)};});
   const alternatives=[];
@@ -114,4 +120,4 @@ function evaluate(raw,records,{source,asOf,costBps}){
   const best=alternatives[0];
   return {version:VERSION,action:"WAIT",productionEligible:false,reason:"unvalidated_spot_shadow_only",shadowAction:best.scoreBps>0&&best.mode==="NOW"?best.side:"WAIT",decisionAt:decision,invalidAfter:decision+MIN,distinctDays:neighbors.length,paths,maturity:s.maturity,alternatives,bestAlternative:best,waitAdvantageBps:Math.max(0,...alternatives.filter(a=>a.mode!=="NOW").map(a=>a.scoreBps))-Math.max(0,...alternatives.filter(a=>a.mode==="NOW").map(a=>a.scoreBps))};
 }
-export {VERSION,MIN,DAY,HORIZONS,HOLDS,ACTIONS,sessionRecords,evaluate,simulate,validateSession,validateRecord,state};
+export {VERSION,MIN,DAY,HORIZONS,HOLDS,ACTIONS,sessionRecords,evaluate,simulate,validateSession,validateRecord,state,summarizeNeighbors};
