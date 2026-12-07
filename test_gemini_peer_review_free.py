@@ -126,7 +126,7 @@ class GeminiReviewSafetyTests(unittest.TestCase):
                          "body": "/bob-peer-review-off"})
         self.assertFalse(g.owner_allows_review(list(reversed(comments))))
         with self.assertRaisesRegex(ValueError, "review-history-incomplete"):
-            g.owner_allows_review([{}] * 100)
+            g.owner_allows_review([{}] * 1001)
         with self.assertRaisesRegex(ValueError, "review-history-incomplete"):
             g.owner_allows_review([{"user": {"login": "ichrob"},
                                     "body": "/bob-peer-review-off"}])
@@ -142,11 +142,12 @@ class GeminiReviewSafetyTests(unittest.TestCase):
                "BOB_CI_HEAD_SHA": "a" * 40}
         with patch.dict(os.environ, env, clear=True), \
              patch.object(g, "enabled", return_value=True), \
-             patch.object(g, "request_json", side_effect=[pr, comments]) as api, \
+             patch.object(g, "request_json", return_value=pr) as api, \
+             patch.object(g, "read_comment_history", return_value=comments), \
              patch.object(g, "gemini_request") as model:
             g.run()
             model.assert_not_called()
-            self.assertEqual(api.call_count, 2)
+            self.assertEqual(api.call_count, 1)
 
     def test_revocation_during_model_call_blocks_publication(self):
         pr = self._owner_pr()
@@ -159,13 +160,16 @@ class GeminiReviewSafetyTests(unittest.TestCase):
                "BOB_CI_HEAD_SHA": "a" * 40}
         with patch.dict(os.environ, env, clear=True), \
              patch.object(g, "enabled", return_value=True), \
-             patch.object(g, "request_json", side_effect=[pr, [], [], off]) as api, \
+             patch.object(g, "request_json", return_value=pr) as api, \
+             patch.object(g, "read_comment_history", side_effect=[[], off]), \
+             patch.object(g, "read_public_files", return_value=[]) as files, \
              patch.object(g, "safe_files", return_value="FILE: example.py\n@@ -1 +1 @@") as safe, \
              patch.object(g, "gemini_request", return_value="Kein Fehler.") as model:
             g.run()
             safe.assert_called_once()
+            files.assert_called_once()
             model.assert_called_once()
-            self.assertEqual(api.call_count, 4)
+            self.assertEqual(api.call_count, 1)
             self.assertFalse(any(call.args[0].endswith("/comments")
                                  for call in api.call_args_list))
 
@@ -196,12 +200,14 @@ class GeminiReviewSafetyTests(unittest.TestCase):
                                    "patch": "@@ -0,0 +1 @@\n+image"}]
         with (patch.dict(os.environ, env, clear=True),
               patch.object(g, "enabled", return_value=True),
-              patch.object(g, "request_json",
-                           side_effect=[pr, [], private_or_unsupported]) as api,
+              patch.object(g, "request_json", return_value=pr) as api,
+              patch.object(g, "read_comment_history", return_value=[]),
+              patch.object(g, "read_public_files",
+                           return_value=private_or_unsupported),
               patch.object(g, "gemini_request") as provider,
               patch("builtins.print") as output):
             g.run()
-        self.assertEqual(api.call_count, 3)
+        self.assertEqual(api.call_count, 1)
         provider.assert_not_called()
         output.assert_called_once_with(
             "Gemini review skipped: no bounded public-safe diff.")
@@ -232,7 +238,7 @@ class GeminiReviewSafetyTests(unittest.TestCase):
 
     def test_budget_rejects_incomplete_history(self):
         with self.assertRaises(ValueError):
-            g.review_budget([{}] * 100, "a" * 40)
+            g.review_budget([{}] * 1001, "a" * 40)
         with self.assertRaises(ValueError):
             g.review_budget([], "wrong")
 
@@ -273,6 +279,65 @@ class GeminiReviewSafetyTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), patch.object(g, "request_json") as api:
             g.run()
             api.assert_not_called()
+
+    def test_comment_history_is_paginated_projected_and_complete(self):
+        unrelated = [{"id": i, "user": {"login": "someone"},
+                      "body": "x" * 10000} for i in range(1, 25)]
+        owner = {"id": 25, "user": {"login": "ichrob"},
+                 "body": g.REVIEW_OFF}
+        marker = {"id": 26, "user": {"login": "github-actions[bot]"},
+                  "body": g.MARKER + "a" * 40
+                  + ";utcday=2026-12-07 -->\n" + "y" * 10000}
+        with patch.object(g, "request_json",
+                          side_effect=[unrelated + [owner], [marker]]) as api:
+            rows = g.read_comment_history(
+                "https://api.github.com/repos/ichrob/gold-dashboard1",
+                "2437", "token")
+        self.assertEqual(len(rows), 26)
+        self.assertEqual(rows[0]["body"], "")
+        self.assertEqual(rows[24]["body"], g.REVIEW_OFF)
+        self.assertLessEqual(len(rows[25]["body"]), 125)
+        self.assertEqual(api.call_count, 2)
+        for call in api.call_args_list:
+            self.assertEqual(call.kwargs["max_response_bytes"],
+                             g.GITHUB_PAGE_BYTES)
+
+    def test_comment_history_fails_closed_at_bound_or_duplicate(self):
+        pages = []
+        next_id = 1
+        for _ in range(g.MAX_COMMENT_PAGES + 1):
+            pages.append([
+                {"id": next_id + offset,
+                 "user": {"login": "someone"}, "body": ""}
+                for offset in range(g.COMMENT_PAGE_SIZE)
+            ])
+            next_id += g.COMMENT_PAGE_SIZE
+        with patch.object(g, "request_json", side_effect=pages), \
+             self.assertRaisesRegex(ValueError, "review-history-incomplete"):
+            g.read_comment_history("https://api.github.com/repos/ichrob/gold-dashboard1",
+                                   "2437", "token")
+        first = [{"id": i, "user": {"login": "someone"}, "body": ""}
+                 for i in range(1, g.COMMENT_PAGE_SIZE + 1)]
+        with patch.object(g, "request_json",
+                          side_effect=[first, [first[0]]]), \
+             self.assertRaisesRegex(ValueError, "review-history-incomplete"):
+            g.read_comment_history("https://api.github.com/repos/ichrob/gold-dashboard1",
+                                   "2437", "token")
+
+    def test_public_files_are_paginated_and_bounded(self):
+        first = [{"filename": "f%d.py" % i, "patch": "+x"}
+                 for i in range(g.FILE_PAGE_SIZE)]
+        second = [{"filename": "last.py", "patch": "+y"}]
+        with patch.object(g, "request_json",
+                          side_effect=[first, second]) as api:
+            files = g.read_public_files(
+                "https://api.github.com/repos/ichrob/gold-dashboard1",
+                "2536", "token")
+        self.assertEqual(len(files), g.FILE_PAGE_SIZE + 1)
+        self.assertEqual(api.call_count, 2)
+        for call in api.call_args_list:
+            self.assertEqual(call.kwargs["max_response_bytes"],
+                             g.GITHUB_PAGE_BYTES)
 
 
 if __name__ == "__main__":

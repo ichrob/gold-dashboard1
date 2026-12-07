@@ -1,12 +1,28 @@
 import os
 from pathlib import Path
+import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import ai_peer_review as peer
 
 
 class SecondAI(unittest.TestCase):
+    def test_request_json_honors_explicit_bounded_limit(self):
+        opener = MagicMock()
+        response = opener.open.return_value.__enter__.return_value
+        response.read.return_value = json.dumps({"ok": True}).encode()
+        with patch.object(peer.urllib.request, "build_opener",
+                          return_value=opener):
+            self.assertEqual(peer.request_json(
+                "https://api.github.com/repos/ichrob/gold-dashboard1/pulls/1",
+                "token", max_response_bytes=524288), {"ok": True})
+        self.assertEqual(response.read.call_args.args[0], 524289)
+        with self.assertRaisesRegex(ValueError, "invalid-response-limit"):
+            peer.request_json(
+                "https://api.github.com/repos/ichrob/gold-dashboard1/pulls/1",
+                "token", max_response_bytes=524289)
+
     def test_no_billing_attestation_blocks_all_calls(self):
         with patch.dict(os.environ, {}, clear=True):
             with patch.object(peer, "request_json") as send:
