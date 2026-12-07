@@ -1615,7 +1615,8 @@ def audit_offhours_once(database, now_ms=None):
                     or not any(isinstance(p, dict) and p.get('isin')
                                for p in evidence.get('products') or [])):
                 return {'state': 'waiting-for-screenshot', 'auditUpdated': False, 'ordersEnabled': False}
-            latest = conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
+            from degiro_product_audit import load as load_audit
+            latest_report = load_audit(conn, now_ms)
             # Previously the once-per-generation rule left every Sunday on
             # Friday's old audit schema even after a safe reference feature was
             # deployed. Upgrade the *display-only* market context at most once
@@ -1625,8 +1626,8 @@ def audit_offhours_once(database, now_ms=None):
             expected_context = ('DEGIRO-Wochenende · letzter datierter Handelswert bleibt historisch'
                                 if local.weekday()>=5
                                 else 'Handelszeit und Quellzeit je Produkt getrennt prüfen')
-            if latest and latest[0].get('listUploadedAt') == evidence['listUploadedAt']:
-                if latest[0].get('marketContext') == expected_context:
+            if latest_report and latest_report.get('listUploadedAt') == evidence['listUploadedAt']:
+                if latest_report.get('marketContext') == expected_context:
                     return {'state': 'already-checked', 'auditUpdated': False, 'ordersEnabled': False}
                 # The Zurich night/weekend boundary changes display context,
                 # not product evidence. Rebuilding with an empty quote map
@@ -1634,7 +1635,7 @@ def audit_offhours_once(database, now_ms=None):
                 # that were already stored for this exact list generation.
                 # Preserve the original audit/check timestamps and every item;
                 # only migrate the explicitly display-only context field.
-                report = copy.deepcopy(latest[0])
+                report = copy.deepcopy(latest_report)
                 report['marketContext'] = expected_context
                 conn.execute("""UPDATE bob_degiro_product_audit
                                 SET payload=jsonb_set(payload, '{marketContext}',
@@ -1769,14 +1770,15 @@ def _worker(db):
                         previous_audit = {}
                         try:
                             with conn.transaction():
-                                saved=conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
+                                import degiro_product_audit
+                                saved=degiro_product_audit.load(conn, now)
                             # All audit writers hold the same transaction advisory lock.
-                            previous_audit = {'previous': saved[0] if saved else None}
+                            previous_audit = {'previous': saved}
                             # The row predates this transaction's audit write.
                             if saved:
                                 from product_audit_external import submit_committed
-                                submit_committed(saved[0])
-                            product_repair_learning.install(saved[0] if saved else {},now)
+                                submit_committed(saved)
+                            product_repair_learning.install(saved or {},now)
                         except Exception:
                             product_repair_learning.install({})
                         quotes=quote_cache(evidence['products'],active_isins,now)
