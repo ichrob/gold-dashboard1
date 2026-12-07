@@ -81,9 +81,9 @@ function validRow(b,t,source){
      ![b.open,b.high,b.low,b.close].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>0)||
      b.low>Math.min(b.open,b.close)||b.high<Math.max(b.open,b.close))throw Error('invalid closed original or availability evidence');
 }
-async function* historyRecords({candles,calendar,manifest,cutoff,costBps}){
+async function* historyRecords({candles,calendar,manifest,cutoff,costBps,includeWindow=false}){
   externalOnly();checkManifest(manifest);
-  if(!Number.isSafeInteger(cutoff)||cutoff%MIN||!Number.isFinite(costBps)||costBps<0||costBps>100)
+  if(typeof includeWindow!=='boolean'||!Number.isSafeInteger(cutoff)||cutoff%MIN||!Number.isFinite(costBps)||costBps<0||costBps>100)
     throw Error('invalid decision cutoff/cost');
   let a,b;
   try{
@@ -108,7 +108,7 @@ async function* historyRecords({candles,calendar,manifest,cutoff,costBps}){
           // This centered window yields the same single hourly record as
           // sessionRecords over a whole contiguous run, with bounded RAM.
           for(const record of sessionRecords(buffer,{source:manifest.source,asOf:cutoff,costBps})){
-            if(record.matureAt<cutoff)yield record;
+            if(record.matureAt<cutoff)yield includeWindow?{record,raw:buffer.slice(0,61)}:record;
           }
         }
       }
