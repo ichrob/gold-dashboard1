@@ -35,7 +35,7 @@ def _inventory(catalog_sha, key):
             or proof.get('manifest') != entry['manifest'] or proof.get('sourceSha256') != entry['sourceSha256']
             or not isinstance(clocks, dict) or len(clocks) != entry['clocks']
             or any(not t.isascii() or not t.isdigit() or int(t) <= 0 or str(int(t)) != t
-                   or int(t) % 3600000 or type(p.get('count')) is not int or p['count'] <= 0
+                   or int(t) % 3600000 or not isinstance(p, dict) or type(p.get('count')) is not int or p['count'] <= 0
                    for t, p in clocks.items())
             or sum(p['count'] for p in clocks.values()) != entry['count']):
         raise ValueError('Final hour inventory differs from source catalog')
@@ -53,7 +53,9 @@ def final_coverage(pin, key, clocks, drain, now_ms, manifest):
     delta = cut - epoch
     micros = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
     if (type(drain) is not int or not 0 < drain * 1000 <= micros <= now_ms * 1000
-            or manifest != entry['manifest'] or any(clock >= drain for clock in clocks)):
+            or manifest != entry['manifest'] or not isinstance(clocks, (list, tuple))
+            or any(type(clock) is not int or clock <= 0 or clock % 3600000 or clock >= drain
+                   for clock in clocks)):
         raise ValueError('Final source snapshot does not cover the verified drain')
     # The reader accepts milliseconds. Round up to include a last sub-ms
     # original. Its exact per-clock count and hash are verified independently.
@@ -62,3 +64,50 @@ def final_coverage(pin, key, clocks, drain, now_ms, manifest):
     selected = {str(clock): inventory.get(str(clock), empty) for clock in clocks}
     return dict(version='original-hour-coverage-v1', sourceKey=key, manifest=manifest,
                 sourceReceiptSha256=entry['sourceSha256'], deltas=[], asOfMs=cutoff_ms, clocks=selected)
+
+
+def external_research_prefix(key, checkpoint, config, now_ms):
+    # Preserve the PostgreSQL reader's nearest-first stop at ambiguity.
+    # A prefix after the frozen write boundary requires a native history proof.
+    from candle_reliability import validated
+    from cloudflare_candle_history_r2 import delta_archive_rows
+
+    if key != 'biquote/1h' or config.get('legacyWriterDrainVerified') is not True:
+        raise ValueError('Original research hour boundary required')
+    if len(checkpoint) >= 572:
+        return checkpoint
+    if not checkpoint:
+        raise ValueError('Missing research checkpoint')
+    pin = config['finalHourCatalogSha256']
+    drain = config['nativeHoursAfterDrainMs']
+    manifest = config['series'][key]['manifest']
+    first = checkpoint[0]['openTime']
+    if type(drain) is not int or first > drain:
+        raise ValueError('Native research prefix lies outside the final inventory')
+    _, _, inventory = _inventory(pin, key)
+    clocks = sorted((int(t) for t in inventory if int(t) < first), reverse=True)
+    nearest = []
+    for clock in clocks[:572 - len(checkpoint)]:
+        if inventory[str(clock)]['count'] != 1:
+            break
+        nearest.append(clock)
+    coverage = final_coverage(pin, key, nearest, drain, now_ms, manifest)
+    if not nearest:
+        return checkpoint
+    records = delta_archive_rows(manifest, key, nearest[-1], first, now_ms / 1000)
+    by_clock = {}
+    for (clock, _), raw in records.items():
+        if clock in by_clock:
+            raise ValueError('Unexpected conflicting prefix revision')
+        by_clock[clock] = json.loads(raw)
+    if set(by_clock) != set(nearest):
+        raise ValueError('Research prefix clock coverage differs')
+    prefix = []
+    for clock in reversed(nearest):
+        row = by_clock[clock]
+        proof = coverage['clocks'][str(clock)]
+        if (proof.get('fingerprintValid') is not True or
+                receipt([row], now=now_ms / 1000)['sha256'] != proof['sha256']):
+            raise ValueError('Research prefix original differs')
+        prefix.append(row['payload'])
+    return validated(key, prefix + checkpoint, now=now_ms / 1000)

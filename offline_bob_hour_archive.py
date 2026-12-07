@@ -217,6 +217,20 @@ def _native_hours(opener, token, key, clocks, now_ms, manifest):
                 complete=len(recovered)==len(clocks))
 
 
+def pinned_hour_config():
+    import hashlib
+    import json
+    import os
+    raw=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE","")
+    pin=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256","")
+    if not raw or len(raw.encode())>65536 or hashlib.sha256(raw.encode()).hexdigest()!=pin:
+        raise ValueError("pinned original hour coverage unavailable")
+    config=json.loads(raw)
+    if not isinstance(config,dict) or config.get("legacyWriterDrainVerified") is not True:
+        raise ValueError("original writer drain not verified")
+    return config
+
+
 def configured_external_hours(source_key, missing_clocks, *, now_ms):
     """Operator-configured, research-only routing. Never falls back to SQL.
 
@@ -225,18 +239,10 @@ def configured_external_hours(source_key, missing_clocks, *, now_ms):
     Its cutoff must be recent; stale or incomplete evidence is unavailable.
     Configuration alone is not a substitute for the external cutover audit.
     """
-    import hashlib
-    import json
     import os
     from urllib.request import build_opener
     from bob_auth import NoRedirect
-    raw=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE","")
-    pin=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256","")
-    if not raw or len(raw.encode())>65536 or hashlib.sha256(raw.encode()).hexdigest()!=pin:
-        raise ValueError("pinned original hour coverage unavailable")
-    config=json.loads(raw)
-    if not isinstance(config,dict) or config.get("legacyWriterDrainVerified") is not True:
-        raise ValueError("original writer drain not verified")
+    config = pinned_hour_config()
     coverage=config.get("series",{}).get(source_key)
     native_clocks = []
     drain = config.get("nativeHoursAfterDrainMs")

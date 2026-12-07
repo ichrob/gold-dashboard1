@@ -42,3 +42,31 @@ class FinalHourInventoryTest(unittest.TestCase):
         self.proof['allVisibleClocks'].clear()
         with self.assertRaises(ValueError):
             self.coverage(self.cut)
+
+    def test_research_prefix_stops_at_nearest_ambiguous_hour(self):
+        cfg = dict(legacyWriterDrainVerified=True,nativeHoursAfterDrainMs=self.cut,
+                   finalHourCatalogSha256='a'*64, series={'biquote/1h':{'manifest':'b'*64}})
+        checkpoint = [{'openTime': self.clock * 2}]
+        with patch('cloudflare_candle_history_r2.delta_archive_rows') as read:
+            self.assertEqual(inventory.external_research_prefix(
+                'biquote/1h', checkpoint, cfg, self.cut * 2), checkpoint)
+            read.assert_not_called()
+        with self.assertRaises(ValueError):
+            inventory.external_research_prefix(
+                'biquote/1h', [{'openTime':self.cut+self.clock}], cfg, self.cut * 2)
+
+    def test_research_prefix_rejects_missing_archived_unique_clock(self):
+        self.entry['count'] = 1
+        self.proof['allVisibleClocks'][str(self.clock)].update(count=1,fingerprintValid=True)
+        cfg = dict(legacyWriterDrainVerified=True,nativeHoursAfterDrainMs=self.cut,
+                   finalHourCatalogSha256='a'*64,series={'biquote/1h':{'manifest':'b'*64}})
+        with patch('cloudflare_candle_history_r2.delta_archive_rows',return_value={}):
+            with self.assertRaisesRegex(ValueError, 'coverage differs'):
+                inventory.external_research_prefix(
+                    'biquote/1h', [{'openTime':self.clock * 2}], cfg, self.cut * 2)
+
+    def test_rejects_text_clock_and_mixed_boundary_in_legacy_subset(self):
+        for clocks in ([str(self.clock)], [self.clock, self.cut]):
+            with self.assertRaises(ValueError):
+                inventory.final_coverage('a'*64,'biquote/1h',clocks,
+                                         self.cut,self.cut*2,'b'*64)
