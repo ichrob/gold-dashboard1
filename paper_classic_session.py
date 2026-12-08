@@ -6,7 +6,6 @@ import sqlite3
 import os
 import sys
 import time
-from pathlib import Path
 
 import paper_classic_diagnostics as diagnostics
 import paper_classic_handset as handset
@@ -38,7 +37,7 @@ def health_state(code):
 
 
 def retry_seconds(code, consecutive):
-    return min(300,30*(2**max(0,min(consecutive,4)-1))) if code in PROCESS_CODES else 30
+    return min(300,30*(2**max(0,min(consecutive,5)-1))) if code in PROCESS_CODES else 30
 
 
 def next_check(now):

@@ -92,7 +92,7 @@ class ClassicDiagnosticTest(unittest.TestCase):
             diag.record(root,t,now+1000,'observation-committed',rows)
             diag.record(root,now+30000,now+31000,'duplicate')
             with sqlite3.connect(root/'cycle-diagnostics.sqlite3') as db:
-                self.assertEqual(db.execute('SELECT COUNT(*) FROM profile_cycles').fetchone()[0],4)
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM profile_cycles').fetchone()[0],len(diag.PROFILES))
                 self.assertEqual(db.execute('SELECT DISTINCT observation_slot,source_at,signal_bar_at,category FROM profile_cycles').fetchall(),
                     [(now//30000,now-1000,now-300000,'no_signal')])
             with self.assertRaises(ValueError):diag.record(root,t,now+1000,'duplicate',rows)
