@@ -217,6 +217,20 @@ def _native_hours(opener, token, key, clocks, now_ms, manifest):
                 complete=len(recovered)==len(clocks))
 
 
+def pinned_hour_config():
+    import hashlib
+    import json
+    import os
+    raw=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE","")
+    pin=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256","")
+    if not raw or len(raw.encode())>65536 or hashlib.sha256(raw.encode()).hexdigest()!=pin:
+        raise ValueError("pinned original hour coverage unavailable")
+    config=json.loads(raw)
+    if not isinstance(config,dict) or config.get("legacyWriterDrainVerified") is not True:
+        raise ValueError("original writer drain not verified")
+    return config
+
+
 def configured_external_hours(source_key, missing_clocks, *, now_ms):
     """Operator-configured, research-only routing. Never falls back to SQL.
 
@@ -225,18 +239,10 @@ def configured_external_hours(source_key, missing_clocks, *, now_ms):
     Its cutoff must be recent; stale or incomplete evidence is unavailable.
     Configuration alone is not a substitute for the external cutover audit.
     """
-    import hashlib
-    import json
     import os
     from urllib.request import build_opener
     from bob_auth import NoRedirect
-    raw=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE","")
-    pin=os.environ.get("BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256","")
-    if not raw or len(raw.encode())>65536 or hashlib.sha256(raw.encode()).hexdigest()!=pin:
-        raise ValueError("pinned original hour coverage unavailable")
-    config=json.loads(raw)
-    if not isinstance(config,dict) or config.get("legacyWriterDrainVerified") is not True:
-        raise ValueError("original writer drain not verified")
+    config = pinned_hour_config()
     coverage=config.get("series",{}).get(source_key)
     native_clocks = []
     drain = config.get("nativeHoursAfterDrainMs")
@@ -253,7 +259,14 @@ def configured_external_hours(source_key, missing_clocks, *, now_ms):
                                  source_key, missing_clocks, now_ms, coverage.get("manifest"))
         native_clocks = [t for t in missing_clocks if t >= drain]
         missing_clocks = [t for t in missing_clocks if t < drain]
-    if (not isinstance(coverage,dict) or type(coverage.get("asOfMs")) is not int
+    final_pin = config.get("finalHourCatalogSha256")
+    if final_pin is not None:
+        from final_hour_inventory import final_coverage
+        if drain is None or not isinstance(final_pin, str) or not isinstance(coverage, dict):
+            raise ValueError("final inventory requires the original writer boundary")
+        coverage = final_coverage(final_pin, source_key, missing_clocks, drain, now_ms,
+                                  coverage.get("manifest"))
+    elif (not isinstance(coverage,dict) or type(coverage.get("asOfMs")) is not int
             or not 0<=now_ms-coverage["asOfMs"]<=30000):
         raise ValueError("original hour coverage expired")
     # Bind the exact requested clocks to the independently verified receipt.
