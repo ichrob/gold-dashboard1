@@ -63,7 +63,7 @@ async function key(env){
   cachedKey=await crypto.subtle.importKey('pkcs8',unb64(data),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
   return cachedKey;
 }
-async function request(env,method,path,obj,extra={},host=HOST){
+async function request(env,method,path,obj,extra={},host=HOST,beforeSend=null){
   const date=new Date().toUTCString();
   const body=obj===undefined?undefined:JSON.stringify(obj);
   const headers={'x-date':date};
@@ -82,6 +82,8 @@ async function request(env,method,path,obj,extra={},host=HOST){
   const id=[env.OCI_TENANCY_OCID,env.OCI_USER_OCID,env.OCI_API_FINGERPRINT].map(trim).join('/');
   headers.authorization='Signature version="1",keyId="'+id+'",algorithm="rsa-sha256",headers="'+signed.join(' ')+'",signature="'+sig+'"';
   Object.assign(headers,extra);
+  // PLAN authorization must still be valid after asynchronous signing, immediately before fetch.
+  if(beforeSend!==null&&!beforeSend())return {ok:false,authorizationExpired:true};
   const r=await fetch('https://'+host+path,{method,headers,body,redirect:'manual'});
   if(!r.ok){
     const failure={ok:false,status:r.status};
@@ -314,7 +316,8 @@ async function planOnly(env,event){
     jobOperationDetails:{operation:'PLAN',isProviderUpgradeRequired:false}};
   const token=await retryToken('plan-only-slot:'+new Date(slot).toISOString(),trim(env.OCI_STACK_OCID));
   if(!withinSlot())return {status:'plan_only_not_due'};
-  const created=await request(env,'POST','/20180917/jobs',details,{'opc-retry-token':token});
+  const created=await request(env,'POST','/20180917/jobs',details,{'opc-retry-token':token},HOST,withinSlot);
+  if(created.authorizationExpired)return {status:'plan_only_not_due'};
   if(!created.ok)return {status:'plan_only_rejected',http:created.status,oracleCode:created.oracleCode,requestId:created.requestId};
   return {status:'plan_only_submitted'};
 }

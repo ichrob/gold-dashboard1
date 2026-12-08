@@ -253,6 +253,18 @@ try{
  };
  assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');assert.equal(submitted.length,0);
  Date.now=()=>planSlot+39000;
+ // Expiry during asynchronous signing must also prohibit the outbound POST.
+ planMock();
+ const originalSign=crypto.subtle.sign;
+ try{
+   crypto.subtle.sign=async function(...args){
+     const result=await originalSign.apply(this,args);
+     if(allCalls.length===3)Date.now=()=>planSlot+600000;
+     return result;
+   };
+   assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');
+   assert.equal(allCalls.length,3);assert.equal(submitted.length,0);
+ }finally{crypto.subtle.sign=originalSign;}
  Date.now=()=>planSlot+600000;
  planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:planSlot+36000})).status,'plan_quota_diagnostic_not_due');assert.equal(allCalls.length,0);
  planMock();assert.equal((await planOnly(planEnv,event)).status,'plan_only_not_due');assert.equal(allCalls.length,0);
