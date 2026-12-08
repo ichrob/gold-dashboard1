@@ -53,6 +53,12 @@ inside the window fails closed.  The acceptance output aggregates maxima/minima
 without account data.  Only then can Samsung cease to be the transition bridge.
 Android forced-stop behaviour is not part of the external recovery guarantee.
 
+An earlier parent-only `resource_samples` table is preserved atomically as
+`resource_samples_legacy_parent_v1` when first encountered.  Those historical
+rows are never promoted to full service measurements.  Acceptance therefore
+remains closed until the current table contains three new complete parent-plus-
+child receipts in the latest common window.
+
 The disabled candidate also enables the six-arm early-warning review in the
 same process.  Its SQLite state and append-only receipt are separate from the
 eight authoritative ledgers: a research failure is classified as failed and

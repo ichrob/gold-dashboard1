@@ -152,6 +152,27 @@ class ExternalRuntimeTest(unittest.TestCase):
             self.assertGreater(result['childPeakRssKiB'],0)
             self.assertGreaterEqual(result['conservativePeakRssKiB'],result['parentPeakRssKiB'])
 
+    def test_parent_only_resource_schema_is_archived_not_promoted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=self.state(Path(folder)/'source')
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                db.execute('CREATE TABLE resource_samples(ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,'
+                           'duration_ms INTEGER NOT NULL,cpu_ms INTEGER NOT NULL,peak_rss_kib INTEGER NOT NULL,'
+                           'state_bytes INTEGER NOT NULL,disk_free_bytes INTEGER NOT NULL,status TEXT NOT NULL)')
+                db.execute('INSERT INTO resource_samples VALUES(1,99,10,9,8000,100,1000,"committed")')
+            result=external.record_resource(root,external.resource_begin(),124,'committed')
+            self.assertEqual(result['observationSlot'],124)
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                legacy=db.execute(f'SELECT observation_slot,cpu_ms,peak_rss_kib FROM {external.LEGACY_RESOURCE_TABLE}').fetchall()
+                current=db.execute('SELECT observation_slot,total_cpu_ms,conservative_peak_rss_kib '
+                                   'FROM resource_samples').fetchall()
+                columns={row[1] for row in db.execute('PRAGMA table_info(resource_samples)')}
+            self.assertEqual(legacy,[(99,9,8000)])
+            self.assertEqual(len(current),1)
+            self.assertEqual(current[0][0],124)
+            self.assertNotIn('cpu_ms',columns)
+            self.assertNotIn('peak_rss_kib',columns)
+
     def test_acceptance_uses_latest_three_after_resource_retention(self):
         with tempfile.TemporaryDirectory() as folder:
             source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'

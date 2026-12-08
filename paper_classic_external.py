@@ -29,6 +29,8 @@ OPTIONAL_FILES=(RESEARCH_STATE,)
 BACKUP_KIND='classic-external-backup-v1'
 AUTHORITY_KIND='classic-external-authority-v1'
 RESOURCE_STATUSES=frozenset(('committed','blocked','failed'))
+RESOURCE_TABLE='resource_samples'
+LEGACY_RESOURCE_TABLE='resource_samples_legacy_parent_v1'
 
 
 def canonical(value):
@@ -268,20 +270,32 @@ def _state_bytes(root):
     return sum((root/name).stat().st_size for name in names if (root/name).is_file())
 
 
-def _ensure_resource_schema(db):
-    """Create the current schema or extend the earlier diagnostic-only table."""
-    db.execute('CREATE TABLE IF NOT EXISTS resource_samples('
+def _create_resource_table(db):
+    db.execute(f'CREATE TABLE {RESOURCE_TABLE}('
                'ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,duration_ms INTEGER NOT NULL,'
-               'self_cpu_ms INTEGER,child_cpu_ms INTEGER,total_cpu_ms INTEGER,'
-               'parent_peak_rss_kib INTEGER,child_peak_rss_kib INTEGER,conservative_peak_rss_kib INTEGER,'
+               'self_cpu_ms INTEGER NOT NULL,child_cpu_ms INTEGER NOT NULL,total_cpu_ms INTEGER NOT NULL,'
+               'parent_peak_rss_kib INTEGER NOT NULL,child_peak_rss_kib INTEGER NOT NULL,'
+               'conservative_peak_rss_kib INTEGER NOT NULL,'
                'state_bytes INTEGER NOT NULL,disk_free_bytes INTEGER NOT NULL,status TEXT NOT NULL)')
-    columns={row[1] for row in db.execute('PRAGMA table_info(resource_samples)')}
-    additions=(('self_cpu_ms','INTEGER'),('child_cpu_ms','INTEGER'),('total_cpu_ms','INTEGER'),
-               ('parent_peak_rss_kib','INTEGER'),('child_peak_rss_kib','INTEGER'),
-               ('conservative_peak_rss_kib','INTEGER'))
-    for name,kind in additions:
-        if name not in columns:
-            db.execute(f'ALTER TABLE resource_samples ADD COLUMN {name} {kind}')
+
+
+def _ensure_resource_schema(db):
+    """Create v2 or atomically archive parent-only v1 receipts without promotion."""
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if RESOURCE_TABLE not in tables:
+        _create_resource_table(db); return
+    columns={row[1] for row in db.execute(f'PRAGMA table_info({RESOURCE_TABLE})')}
+    current={'ended_ms','observation_slot','duration_ms','self_cpu_ms','child_cpu_ms','total_cpu_ms',
+             'parent_peak_rss_kib','child_peak_rss_kib','conservative_peak_rss_kib',
+             'state_bytes','disk_free_bytes','status'}
+    legacy={'cpu_ms','peak_rss_kib'}
+    if legacy.issubset(columns):
+        if LEGACY_RESOURCE_TABLE in tables:
+            raise RuntimeError('legacy resource archive already exists')
+        db.execute(f'ALTER TABLE {RESOURCE_TABLE} RENAME TO {LEGACY_RESOURCE_TABLE}')
+        _create_resource_table(db); return
+    if columns!=current:
+        raise RuntimeError('unknown resource receipt schema')
 
 
 def record_resource(root, started, observation_slot, status):
