@@ -1027,7 +1027,9 @@ export function dueFrames(now, heads, source='biquote') {
     const closed=Math.floor(now/step)*step-step;
     return (latest.get(source+'/'+frame) || 0)<closed;
   });
-  if(due.length<=3) return due;
+  // XAUS has one transfer slot and performs its own fair selection below.
+  // Pre-truncating its due set aliases the two rotations and can starve 30m.
+  if(source==='xaus' || due.length<=3) return due;
   const minute=Math.floor(now/60000);
   // On close boundaries prioritize trading frames. Rotate one slot on retries
   // so a temporarily unavailable fast series cannot starve slower intervals.
@@ -1082,14 +1084,20 @@ export function xausCollectionFrame(now, heads) {
   const due = dueFrames(now, heads, 'xaus');
   const minute = Math.floor(now / 60000);
   if (minute % 2 === 0 && due.includes('1m')) return '1m';
-  const slower = due.filter(frame => frame !== '1m');
-  if (slower.length) return slower[Math.floor(minute / 2) % slower.length];
+  // Rotate against the fixed full list, not a changing/truncated list. Every
+  // continuously due slower frame gets an odd-minute slot in each aligned
+  // ten-minute block, even if other frames remain overdue. Keep the due
+  // phase fixed across blocks; the shifted phase is only for corrections.
+  const frames = ['5m', '15m', '30m', '1h', '4h'];
+  const dueSlot = Math.floor(minute / 2);
+  const slot = dueSlot + Math.floor(minute / 10);
+  for (let offset=0; offset<frames.length; offset++) {
+    const frame = frames[(dueSlot+offset)%frames.length];
+    if (due.includes(frame)) return frame;
+  }
   if (minute % 2 === 0) return '1m';
 
-  // Spend the other transfer on corrections even when the next close is hours away.
-  // Shift the rotation each block so regular 5m/15m closes cannot monopolize a slot.
-  const frames = ['5m', '15m', '30m', '1h', '4h'];
-  const slot = Math.floor(minute / 2) + Math.floor(minute / 10);
+  // With no overdue slower frame, preserve the existing correction rotation.
   return frames[slot % frames.length];
 }
 

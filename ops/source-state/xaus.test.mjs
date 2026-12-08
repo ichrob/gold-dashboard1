@@ -37,3 +37,64 @@ test('XAUS revisits closed candles on its existing single transfer slot', () => 
   }
   assert.deepEqual([...selected].sort(), ['15m','1h','30m','4h','5m']);
 });
+
+test('XAUS fair single-slot rotation covers every continuously overdue subset', () => {
+  const minutes = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+  const frames = Object.keys(minutes);
+  const firstMinute = Date.UTC(2026,11,7,8)/60000;
+  for (let mask=1; mask<(1<<frames.length); mask++) {
+    const overdue = frames.filter((_, index) => mask & (1<<index));
+    for (let block=0; block<12; block++) {
+      const selected = new Set();
+      for (let offset=0; offset<10; offset++) {
+        const at = (firstMinute+block*10+offset)*60000;
+        const heads = frames.map(frame => {
+          const step=minutes[frame]*60000;
+          return {source_key:'xaus/'+frame,
+            latest:Math.floor(at/step)*step-step-(overdue.includes(frame)?step:0)};
+        });
+        const frame=xausCollectionFrame(at,heads);
+        assert.ok(frames.includes(frame));
+        if (offset%2===0 && overdue.includes('1m')) assert.equal(frame,'1m');
+        selected.add(frame);
+      }
+      for (const frame of overdue) {
+        assert.ok(selected.has(frame), 'missing '+frame+' for '+overdue.join(',')+' block '+block);
+      }
+    }
+  }
+});
+
+test('XAUS bounds continuously overdue selection gaps across block boundaries and changing due sets', () => {
+  const minutes = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+  const frames = Object.keys(minutes);
+  // Include ordinary and DST-transition season dates. These are scheduler
+  // metadata fixtures, not market data or provider-call simulations.
+  for (const start of [Date.UTC(2026,11,7,8),Date.UTC(2026,2,9,7),
+                       Date.UTC(2026,9,26,7),Date.UTC(2026,10,2,8)]) {
+    const alwaysSelected = frames.map(() => []);
+    for (let offset=0; offset<120; offset++) {
+      const at=start+offset*60000;
+      const guaranteed=frames.map(() => true);
+      for (let mask=1; mask<(1<<frames.length); mask++) {
+        const heads=frames.map((frame,index) => {
+          const step=minutes[frame]*60000;
+          return {source_key:'xaus/'+frame,
+            latest:Math.floor(at/step)*step-step-((mask&(1<<index))?step:0)};
+        });
+        const selected=xausCollectionFrame(at,heads);
+        frames.forEach((frame,index) => {
+          if ((mask&(1<<index)) && selected!==frame) guaranteed[index]=false;
+        });
+      }
+      guaranteed.forEach((yes,index) => { if (yes) alwaysSelected[index].push(offset); });
+    }
+    alwaysSelected.forEach((slots,index) => {
+      const bound=index===0?2:10;
+      assert.ok(slots.length>0, frames[index]);
+      assert.ok(slots[0]<bound && 119-slots.at(-1)<bound, frames[index]+' edge');
+      for(let i=1;i<slots.length;i++)
+        assert.ok(slots[i]-slots[i-1]<=bound, frames[index]+' interval '+(slots[i]-slots[i-1]));
+    });
+  }
+});
