@@ -1,0 +1,29 @@
+name: Bob Aiven service status
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/bob-aiven-service-status.yml'
+      - 'aiven_service_status.py'
+permissions:
+  contents: read
+concurrency:
+  group: bob-aiven-service-status
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository == 'ichrob/gold-dashboard1' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read provider states and save the latest private observation
+        env:
+          BOB_AIVEN_METRICS_TOKEN: ${{ secrets.BOB_AIVEN_METRICS_TOKEN }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python3 aiven_service_status.py
