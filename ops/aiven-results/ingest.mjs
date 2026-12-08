@@ -1,4 +1,5 @@
 import postgres from 'postgres';
+import { summarizeClassicControls } from './classic-controls.mjs';
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 
 const campaign = 'better-v1-20261019';
@@ -155,10 +156,7 @@ export class CaptureResults extends WorkflowEntrypoint {
           if (!metric || !(Number(metric.bytes)>0)) throw new Error('Missing capacity readback');
           return {...counts, monitoring:1, databaseBytes:metric.bytes, capacityObservedAt:metric.observed_at.toISOString()};
         });
-        const controls = entries.filter(entry => entry.key.startsWith('classic-control/'));
-        const controlTimes = controls.map(entry => entry.at).sort();
-        const classicControls = { observed: controls.length, expected: 8,
-          oldestSourceAt: controlTimes[0] ?? null, latestSourceAt: controlTimes.at(-1) ?? null };
+        const classicControls = summarizeClassicControls(entries, new Date(capture.capacityObservedAt));
         const researchCoverage = await researchReport(sql, this.env.CACHE, entries);
         return { ...capture, researchCoverage, classicControls };
       } catch (error) {
