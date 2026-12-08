@@ -23,13 +23,14 @@ jobs:
       - name: Checkout frozen AURUM prospective verifier
         uses: actions/checkout@v6
         with:
-          ref: 3c76dffef0821e66c00258fd56272ee84507eeab
+          ref: d746a7ce7f29d4b646bb1827dfabd9894952c382
           path: .aurum-frozen
           persist-credentials: false
-      - name: Offline prospective receipt regressions (no market download)
+      - name: Offline prospective receipts and dated macro context regressions (no market download)
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C .aurum-frozen rev-parse HEAD)" = '3c76dffef0821e66c00258fd56272ee84507eeab'
+          test "$(git -C .aurum-frozen rev-parse HEAD)" = 'd746a7ce7f29d4b646bb1827dfabd9894952c382'
           cd .aurum-frozen/research
           /usr/bin/time -v timeout --kill-after=5s 60s node aurum_prospective.test.mjs
+          /usr/bin/time -v timeout --kill-after=5s 60s node aurum_h10_context.test.mjs
