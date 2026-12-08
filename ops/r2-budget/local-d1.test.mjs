@@ -9,14 +9,15 @@ assert.equal(process.env.BOB_R2_LOCAL_D1, '1', 'explicit local-only test gate');
 assert.ok(process.env.WRANGLER_DIR, 'pinned Wrangler package path required');
 const require = createRequire(join(process.env.WRANGLER_DIR, 'package.json'));
 const {Miniflare} = require('miniflare');
-const mf = new Miniflare({
+const mf = new Miniflare({workers: [{
+  name: 'bob-r2-budget-test',
   modules: true,
   script: 'export default { fetch() { return new Response("local test only"); } }',
   compatibilityDate: '2026-07-01',
   d1Databases: {DB: '00000000-0000-4000-8000-000000000001'},
-});
+}]});
 try {
-  const db = await mf.getD1Database('DB');
+  const db = await mf.getD1Database('DB', 'bob-r2-budget-test');
   const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
   // Split only at known top-level declarations, not the semicolons in triggers.
   const ddl = schema.split(/(?=^CREATE (?:TABLE|VIEW|TRIGGER) )/m)
