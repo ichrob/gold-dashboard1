@@ -164,6 +164,20 @@ class ExternalRuntimeTest(unittest.TestCase):
             self.assertEqual((result['freshCycles'],result['researchCycles'],result['resourceCycles']),
                              (257,3,3))
             self.assertEqual(result['firstAcceptedAt'],3000+(354-100)*30000)
+            with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
+                db.execute('UPDATE profile_cycles SET profile=? WHERE observation_slot=356 AND profile=?',
+                           ('unrelated-study',external.PROFILES[0]))
+            with self.assertRaisesRegex(RuntimeError,'8/8'):
+                external.acceptance(target)
+            with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
+                db.execute('UPDATE profile_cycles SET profile=? WHERE observation_slot=356 AND profile=?',
+                           (external.PROFILES[0],'unrelated-study'))
+                db.execute('INSERT INTO profile_cycles VALUES(?,?,?,1)',
+                           (357,external.PROFILES[0],3000+257*30000))
+            with self.assertRaisesRegex(RuntimeError,'8/8'):
+                external.acceptance(target)
+            with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
+                db.execute('DELETE FROM profile_cycles WHERE observation_slot=357')
             with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
                 db.execute('DELETE FROM resource_samples WHERE observation_slot=356')
             with self.assertRaisesRegex(RuntimeError,'resource receipts incomplete'):

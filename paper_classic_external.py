@@ -320,11 +320,19 @@ def acceptance(root,minimum_cycles=3):
     if len(starts)<2: raise RuntimeError('external restart not yet proven')
     restart=starts[-1]
     with sqlite3.connect('file:'+str(root/'cycle-diagnostics.sqlite3')+'?mode=ro',uri=True) as db:
-        rows=db.execute('SELECT observation_slot,MIN(observation_at),COUNT(*),COUNT(DISTINCT profile),SUM(source_verified) '
-                        'FROM profile_cycles WHERE observation_at>=? GROUP BY observation_slot ORDER BY observation_slot',
-                        (max(restart,authority['issuedAt']),)).fetchall()
-    good=[row for row in rows if row[2:]==(len(PROFILES),len(PROFILES),len(PROFILES))]
-    slots={row[0] for row in good}
+        profile_parameters=','.join('?' for _ in PROFILES)
+        rows=db.execute(
+            f"""SELECT observation_slot,MIN(observation_at),COUNT(*),COUNT(DISTINCT profile),
+                       SUM(CASE WHEN profile IN ({profile_parameters}) AND source_verified=1 THEN 1 ELSE 0 END)
+                FROM profile_cycles WHERE observation_at>=?
+                GROUP BY observation_slot ORDER BY observation_slot""",
+            (*PROFILES,max(restart,authority['issuedAt']))).fetchall()
+    expected=(len(PROFILES),)*3
+    window=rows[-minimum_cycles:]
+    if minimum_cycles<3 or len(window)<minimum_cycles or any(row[2:]!=expected for row in window):
+        raise RuntimeError('three fresh external 8/8 plus six-arm cycles not yet proven')
+    fresh_cycles=sum(row[2:]==expected for row in rows)
+    slots={row[0] for row in window}
     with sqlite3.connect('file:'+str(root/'ledger.sqlite3')+'?mode=ro',uri=True) as db:
         classic={slot:digest for slot,digest in db.execute(
             'SELECT slot,input_sha FROM receipts WHERE slot IN ('+
@@ -337,26 +345,22 @@ def acceptance(root,minimum_cycles=3):
         research={slot:(digest,state) for slot,digest,state in db.execute(
             'SELECT slot,input_sha,state FROM review_receipts WHERE slot IN ('+
             ','.join('?' for _ in slots)+')',tuple(slots))} if slots else {}
-    if len(good)<minimum_cycles:
-        raise RuntimeError('three fresh external 8/8 plus six-arm cycles not yet proven')
-    window=good[-minimum_cycles:]
     if any(row[0] not in classic or research.get(row[0])!=(classic.get(row[0]),'committed')
            for row in window):
         raise RuntimeError('three fresh external 8/8 plus six-arm cycles not yet proven')
-    accepted_slots={row[0] for row in window}
     with sqlite3.connect('file:'+str(root/'runtime-diagnostics.sqlite3')+'?mode=ro',uri=True) as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resource_samples'").fetchone() is None:
             raise RuntimeError('external resource receipts absent')
         samples=db.execute('SELECT observation_slot,duration_ms,total_cpu_ms,conservative_peak_rss_kib,'
                            'state_bytes,disk_free_bytes '
                            'FROM resource_samples WHERE status=? AND observation_slot IN ('+
-                           ','.join('?' for _ in accepted_slots)+')',('committed',*accepted_slots)).fetchall()
+                           ','.join('?' for _ in slots)+')',('committed',*slots)).fetchall()
     by_slot={row[0]:row[1:] for row in samples}
-    if set(by_slot)!=accepted_slots or any(any(type(value) is not int or value<0 for value in row)
+    if set(by_slot)!=slots or any(any(type(value) is not int or value<0 for value in row)
                                           for row in by_slot.values()):
         raise RuntimeError('external resource receipts incomplete')
     values=list(by_slot.values())
-    return dict(accepted=True,profiles=len(PROFILES),freshCycles=len(good),restartAt=restart,
+    return dict(accepted=True,profiles=len(PROFILES),freshCycles=fresh_cycles,restartAt=restart,
                 researchCycles=len(window),firstAcceptedAt=window[0][1],
                 lastAcceptedAt=window[-1][1],resourceCycles=len(values),
                 maxDurationMs=max(row[0] for row in values),maxCpuMs=max(row[1] for row in values),
