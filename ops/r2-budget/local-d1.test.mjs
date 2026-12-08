@@ -1,6 +1,7 @@
 // CI-only D1 runtime test; no Cloudflare credentials, resource creation or remote binding.
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile, mkdtemp, writeFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {reserveR2Budget} from './reserve.mjs';
@@ -8,16 +9,22 @@ import {reserveR2Budget} from './reserve.mjs';
 assert.equal(process.env.BOB_R2_LOCAL_D1, '1', 'explicit local-only test gate');
 assert.ok(process.env.WRANGLER_DIR, 'pinned Wrangler package path required');
 const require = createRequire(join(process.env.WRANGLER_DIR, 'package.json'));
-const {Miniflare} = require('miniflare');
-const mf = new Miniflare({workers: [{
-  name: 'bob-r2-budget-test',
-  modules: true,
-  script: 'export default { fetch() { return new Response("local test only"); } }',
-  compatibilityDate: '2026-07-01',
-  d1Databases: {DB: '00000000-0000-4000-8000-000000000001'},
-}]});
+const {getPlatformProxy} = require('wrangler');
+const directory = await mkdtemp(join(tmpdir(), 'bob-r2-d1-local-'));
+let platform;
 try {
-  const db = await mf.getD1Database('DB', 'bob-r2-budget-test');
+  const configPath = join(directory, 'wrangler.json');
+  await writeFile(join(directory,'worker.mjs'), 'export default { fetch() { return new Response("local test only"); } }');
+  await writeFile(configPath, JSON.stringify({
+    name:'bob-r2-budget-test',
+    main:'worker.mjs',
+    compatibility_date:'2026-07-01',
+    d1_databases:[{binding:'DB',database_name:'bob-r2-budget-test',
+      database_id:'00000000-0000-4000-8000-000000000001',remote:false}],
+  }));
+  // Public Wrangler API owns the installed runtime-version-specific configuration.
+  platform = await getPlatformProxy({configPath,persist:false,remoteBindings:false});
+  const db = platform.env.DB;
   const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
   // Split only at known top-level declarations, not the semicolons in triggers.
   const ddl = schema.split(/(?=^CREATE (?:TABLE|VIEW|TRIGGER) )/m)
@@ -56,5 +63,6 @@ try {
   }
   console.log('Local D1 runtime: trigger, direct ACK, duplicate, concurrency, caps and DB-clock regressions passed.');
 } finally {
-  await mf.dispose();
+  try { if (platform) await platform.dispose(); }
+  finally { await rm(directory,{recursive:true,force:true}); }
 }
