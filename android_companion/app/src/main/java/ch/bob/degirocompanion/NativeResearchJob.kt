@@ -51,32 +51,65 @@ internal object NativeResearchSchedule {
         "claim-schema", "page-http", "page-schema", "compute", "report-http",
         "local-store", "scheduler-stop", "completed", "unknown")
 
-    // Keep a separate bounded receipt for the latest eligible window, not the latest timer tick.
+    private const val WINDOW_RECEIPTS = "windowReceiptsV1"
+    private const val MAX_WINDOW_RECEIPTS = 8
+
+    private fun validWindowReceipt(receipt: org.json.JSONObject, observed: java.time.Instant): Boolean {
+        val start = receipt.optLong("startMs", 0L)
+        val code = receipt.optString("code", "")
+        val end = receipt.optLong("endMs", 0L)
+        val upper = observed.toEpochMilli() + 60000L
+        return code in windowCodes && start in 1577836800000L..upper &&
+            java.time.Instant.ofEpochMilli(start).atZone(zone).let { it.dayOfWeek.value <= 5 && it.hour == 20 } &&
+            ((code == "pending" && receipt.isNull("endMs")) ||
+                (code != "pending" && end in start..upper))
+    }
+
+    private fun receipt(startMs: Long, code: String, endMs: Long = 0L) =
+        org.json.JSONObject().put("startMs", startMs).put("code", code)
+            .put("endMs", if (endMs == 0L) org.json.JSONObject.NULL else endMs)
+
+    // Local-only bounded history of eligible starts, not ordinary 15-minute ticks.
+    // The legacy singleton is imported only before the ring has first been written.
+    @Synchronized fun windowReceipts(c: Context, observed: java.time.Instant = java.time.Instant.now()): List<org.json.JSONObject> {
+        val p = prefs(c)
+        val raw = p.getString(WINDOW_RECEIPTS, null)
+        if (raw != null) {
+            val entries = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return emptyList()
+            if (entries.length() > MAX_WINDOW_RECEIPTS) return emptyList()
+            return (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
+                .filter { validWindowReceipt(it, observed) }
+                .map { receipt(it.getLong("startMs"), it.getString("code"), it.optLong("endMs", 0L)) }
+        }
+        val start = runCatching { ZonedDateTime.parse(p.getString("lastWindow", null) ?: return emptyList())
+            .toInstant().toEpochMilli() }.getOrNull() ?: return emptyList()
+        val code = p.getString("windowResult", null) ?: return emptyList()
+        val legacy = receipt(start, code, p.getLong("windowEndMs", 0L))
+        return if (validWindowReceipt(legacy, observed)) listOf(legacy) else emptyList()
+    }
+
+    private fun encodeReceipts(receipts: List<org.json.JSONObject>) =
+        org.json.JSONArray().apply { receipts.forEach { put(it) } }.toString()
+
     @Synchronized fun windowOutcome(c: Context, started: ZonedDateTime, code: String,
                                     ended: java.time.Instant = java.time.Instant.now()): Boolean {
         val p = prefs(c)
         val start = started.withZoneSameInstant(zone)
         if (code !in windowCodes || code == "pending" ||
             p.getString("lastWindow", null) != start.toString() ||
-            p.getString("windowResult", null) != "pending" ||
             ended.isBefore(start.toInstant())) return false
-        return p.edit().putString("windowResult", code)
+        val entries = windowReceipts(c, ended)
+        val startMs = start.toInstant().toEpochMilli()
+        val newest = entries.lastOrNull() ?: return false
+        if (newest.getLong("startMs") != startMs || newest.getString("code") != "pending") return false
+        val finished = receipt(startMs, code, ended.toEpochMilli())
+        return p.edit().putString(WINDOW_RECEIPTS, encodeReceipts(entries.dropLast(1) + finished))
+            .putString("windowResult", code)
             .putLong("windowEndMs", ended.toEpochMilli()).commit()
     }
 
-    // Local-only until the existing strict opt-in receiver supports these fields.
-    fun windowReceipt(c: Context, observed: java.time.Instant = java.time.Instant.now()): org.json.JSONObject? {
-        val p = prefs(c)
-        val start = runCatching { ZonedDateTime.parse(p.getString("lastWindow", null) ?: return null)
-            .toInstant().toEpochMilli() }.getOrNull() ?: return null
-        val code = p.getString("windowResult", null) ?: return null
-        val end = p.getLong("windowEndMs", 0L)
-        if (code !in windowCodes || start !in 1577836800000L..(observed.toEpochMilli()+60000L) ||
-            (code == "pending" && end != 0L) ||
-            (code != "pending" && end !in start..(observed.toEpochMilli()+60000L))) return null
-        return org.json.JSONObject().put("startMs", start).put("code", code)
-            .put("endMs", if (end == 0L) org.json.JSONObject.NULL else end)
-    }
+    fun windowReceipt(c: Context, observed: java.time.Instant = java.time.Instant.now()): org.json.JSONObject? =
+        windowReceipts(c, observed).lastOrNull()
 
     fun stop(c: Context) {
         prefs(c).edit().putBoolean("enabled", false).putBoolean("execute", false).commit()
@@ -94,7 +127,12 @@ internal object NativeResearchSchedule {
         return "Forschung · $mode · $state · " + (p.getString("lastResult", null) ?: "keine Ergebnisquittung") + ". Letzter Start: " +
             (p.getString("lastStart", null) ?: "noch keiner") +
             " · letztes Werktagsfenster: " + (p.getString("lastWindow", null) ?: "noch keines") +
-            " · Fensterquittung: " + (windowReceipt(c)?.optString("code") ?: "keine")
+            " · Fensterquittung: " + windowReceipts(c).joinToString("; ") {
+                val start = java.time.Instant.ofEpochMilli(it.getLong("startMs")).atZone(zone).toLocalTime()
+                val end = if (it.isNull("endMs")) "ausstehend" else
+                    java.time.Instant.ofEpochMilli(it.getLong("endMs")).atZone(zone).toLocalTime().toString()
+                "$start → $end · ${it.getString("code")}"
+            }.ifEmpty { "keine" }
     }
 
     // Only technical scheduling evidence, never a research result.
@@ -132,9 +170,24 @@ internal object NativeResearchSchedule {
         val local = now.withZoneSameInstant(zone)
         val edit = prefs(c).edit().putString("lastStart", local.toString())
             .putString("lastResult", "Planerstart · ausstehend")
-        if (local.dayOfWeek.value <= 5 && local.hour == 20)
-            edit.putString("lastWindow", local.toString()).putString("windowResult", "pending")
+        if (local.dayOfWeek.value <= 5 && local.hour == 20) {
+            val startMs = local.toInstant().toEpochMilli()
+            val p = prefs(c)
+            val prior = runCatching { p.getString("lastWindow", null)?.let { ZonedDateTime.parse(it) } }.getOrNull()
+            // Do not replace the history on a duplicate or backwards device-clock start.
+            if (prior != null && !local.toInstant().isAfter(prior.toInstant())) return false
+            if (prior?.withZoneSameInstant(zone)?.toLocalDate() == local.toLocalDate() &&
+                p.getLong("windowEndMs", 0L) > startMs) return false
+            val entries = windowReceipts(c, local.toInstant()).filter {
+                java.time.Instant.ofEpochMilli(it.getLong("startMs")).atZone(zone).toLocalDate() == local.toLocalDate()
+            }
+            // A repeated callback for the exact same start must not overwrite its receipt.
+            if (entries.any { it.getLong("startMs") == startMs }) return false
+            val next = (entries + receipt(startMs, "pending")).takeLast(MAX_WINDOW_RECEIPTS)
+            edit.putString(WINDOW_RECEIPTS, encodeReceipts(next))
+                .putString("lastWindow", local.toString()).putString("windowResult", "pending")
                 .remove("windowEndMs")
+        }
         return edit.commit()
     }
 }
