@@ -60,6 +60,42 @@ def trend_gate(market, direction):
     return adx >= 20 and frame.get("direction") == direction
 
 
+def confirmation_binding(market, case, source, now):
+    """Bind a main confirmation to this exact warning episode.
+
+    The warning timestamp is the end of its triggering 5m candle. Normal
+    confirmation uses the next closed 5m candle; accelerated confirmation
+    uses two later closed 1m candles but retains the triggering 5m open time.
+    A same-direction observation without these identities is only an unpaired
+    temporal observation and can never enter the confirmed arm.
+    """
+    w = market.get("earlyWarning") or {}
+    confirmation = market.get("confirmationAt")
+    analysis_bar = market.get("analysisBarAt")
+    mode = market.get("entryTiming")
+    if market.get("direction") != case["direction"]:
+        return False, "confirmation-direction-missing"
+    if not number(confirmation):
+        return False, "confirmation-source-missing"
+    if (w.get("version") != "early-warning-v2" or
+            w.get("signalBarAt") != case["barAt"] or
+            w.get("direction") != case["direction"]):
+        return False, "different-warning-episode"
+    if (confirmation <= max(case["barAt"], case["startedAt"])
+            or confirmation > source or confirmation > now
+            or not number(w.get("expiresAt")) or confirmation > w["expiresAt"]):
+        return False, "confirmation-time-unbound"
+    if mode == "five-minute-confirmation":
+        if not number(analysis_bar) or analysis_bar != case["barAt"] or confirmation != analysis_bar + 300000:
+            return False, "normal-confirmation-setup-unbound"
+    elif mode == "two-minute-follow-through-v1":
+        if not number(analysis_bar) or analysis_bar + 300000 != case["barAt"]:
+            return False, "accelerated-confirmation-setup-unbound"
+    else:
+        return False, "confirmation-mode-unverified"
+    return True, mode
+
+
 def product_entry(selection, quotes, market, now, earliest):
     # Reuse established complete product/KO/plan admission rather than
     # trusting a quote or ranking label. Native EUR only in this cohort.
@@ -170,11 +206,18 @@ def advance(case, market, q, now, selections, quotes,
         if arm["status"] == "waiting":
             if name == "confirmed":
                 if now-c["startedObservedAt"] >= 30*60000:
-                    arm.update(status="no-entry", reason="no-confirmation-in-window")
+                    arm.update(status="no-entry", reason="no-linked-confirmation-in-window")
                     continue
                 if not (source > c["startedAt"] and source >= c["startedObservedAt"]
                         and market.get("direction") == c["direction"]):
                     continue
+                linked, binding = confirmation_binding(market, c, source, now)
+                if not linked:
+                    arm["unpairedObservations"] = arm.get("unpairedObservations", 0) + 1
+                    arm["lastUnpairedReason"] = binding
+                    continue
+                arm["confirmationBinding"] = binding
+                arm["confirmationAt"] = market["confirmationAt"]
                 scoped, selection, earliest = market, selections.get("confirmed", {}), source
             else:
                 delay = 0 if name == "trend_filter" else int(name[5:])
@@ -355,3 +398,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", help="separate local review SQLite database")
     print(json.dumps(report(parser.parse_args().state), allow_nan=False, separators=(",", ":")))
+
