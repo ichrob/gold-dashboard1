@@ -36,11 +36,12 @@ try {
   const now = Date.now();
   await db.prepare('INSERT INTO bob_r2_budget_state_v1 VALUES (1,?,?,?,?,?,?,?,?,0,0,0)')
     .bind(now-1000000, now+1000000, now-1000, 1, 1, 8999999900, 899999, 8999999).run();
-  const direct = await db.prepare('INSERT INTO bob_r2_budget_reservations_v1 VALUES (?,?,?,?,?)')
-    .bind('ack', Date.now(), 1, 1, 1).run();
+  const direct = await db.prepare('INSERT INTO bob_r2_budget_reservations_v1 VALUES (?,?,?,?,?) RETURNING reservation_id')
+    .bind('ack', Date.now(), 1, 1, 1).all();
   console.log('Local D1 INSERT success/meta.changes:', direct.success, direct.meta?.changes);
   assert.equal(direct.success, true);
-  assert.equal(direct.meta?.changes, 1, 'adapter requires exactly one direct INSERT change despite trigger');
+  assert.equal(direct.meta?.changes, 2, 'INSERT plus AFTER trigger UPDATE');
+  assert.deepEqual(direct.results,[{reservation_id:'ack'}]);
   const counters = () => db.prepare('SELECT reserved_bytes,reserved_a,reserved_b FROM bob_r2_budget_state_v1').first();
   assert.deepEqual(await counters(), {reserved_bytes:1,reserved_a:1,reserved_b:1});
   assert.equal(await reserveR2Budget(db,'blocked',{bytes:0,classA:0,classB:1}),false);

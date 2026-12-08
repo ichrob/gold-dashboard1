@@ -11,9 +11,13 @@ export async function reserveR2Budget(db, id, budget) {
     return false;
   try {
     const result = await db.prepare(`INSERT INTO bob_r2_budget_reservations_v1
-      (reservation_id,now_ms,bytes,class_a,class_b) VALUES (?,?,?,?,?)`)
-      .bind(id,Date.now(),bytes,classA,classB).run();
-    return result?.success === true && result?.meta?.changes === 1;
+      (reservation_id,now_ms,bytes,class_a,class_b) VALUES (?,?,?,?,?) RETURNING reservation_id`)
+      .bind(id,Date.now(),bytes,classA,classB).all();
+    // Local D1 reports two changes: the reservation INSERT and its AFTER UPDATE.
+    // Require the exact returned primary key as well as both mutations; ambiguity burns the reservation.
+    return result?.success === true && result?.meta?.changes === 2 &&
+      Array.isArray(result.results) && result.results.length === 1 &&
+      result.results[0]?.reservation_id === id;
   } catch {
     // Includes duplicate ID, quota denial, stale state, unavailable DB,
     // and a committed reservation whose response was lost. Never upload.
