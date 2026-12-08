@@ -238,8 +238,10 @@ def record_start(root):
 
 
 def resource_begin():
-    """Capture process clocks before one natural evaluator attempt."""
-    return dict(wallNs=time.monotonic_ns(),cpuNs=time.process_time_ns())
+    """Capture parent and child clocks before one natural evaluator attempt."""
+    children=resource.getrusage(resource.RUSAGE_CHILDREN)
+    child_cpu_ns=int((children.ru_utime+children.ru_stime)*1_000_000_000)
+    return dict(wallNs=time.monotonic_ns(),cpuNs=time.process_time_ns(),childCpuNs=child_cpu_ns)
 
 
 def _state_bytes(root):
@@ -249,38 +251,65 @@ def _state_bytes(root):
     return sum((root/name).stat().st_size for name in names if (root/name).is_file())
 
 
+def _ensure_resource_schema(db):
+    """Create the current schema or extend the earlier diagnostic-only table."""
+    db.execute('CREATE TABLE IF NOT EXISTS resource_samples('
+               'ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,duration_ms INTEGER NOT NULL,'
+               'self_cpu_ms INTEGER,child_cpu_ms INTEGER,total_cpu_ms INTEGER,'
+               'parent_peak_rss_kib INTEGER,child_peak_rss_kib INTEGER,conservative_peak_rss_kib INTEGER,'
+               'state_bytes INTEGER NOT NULL,disk_free_bytes INTEGER NOT NULL,status TEXT NOT NULL)')
+    columns={row[1] for row in db.execute('PRAGMA table_info(resource_samples)')}
+    additions=(('self_cpu_ms','INTEGER'),('child_cpu_ms','INTEGER'),('total_cpu_ms','INTEGER'),
+               ('parent_peak_rss_kib','INTEGER'),('child_peak_rss_kib','INTEGER'),
+               ('conservative_peak_rss_kib','INTEGER'))
+    for name,kind in additions:
+        if name not in columns:
+            db.execute(f'ALTER TABLE resource_samples ADD COLUMN {name} {kind}')
+
+
 def record_resource(root, started, observation_slot, status):
     """Persist a small, non-financial resource receipt for one attempt."""
-    if (set(started)!= {'wallNs','cpuNs'} or
-            not all(type(started[key]) is int and started[key]>0 for key in started)):
+    if (set(started)!= {'wallNs','cpuNs','childCpuNs'} or
+            any(type(started[key]) is not int for key in started) or
+            started['wallNs']<=0 or started['cpuNs']<=0 or started['childCpuNs']<0):
         raise ValueError('invalid resource start')
     if status not in RESOURCE_STATUSES:
         raise ValueError('invalid resource status')
     if observation_slot is not None and (type(observation_slot) is not int or observation_slot<=0):
         raise ValueError('invalid resource slot')
     wall_ns=time.monotonic_ns()-started['wallNs']
-    cpu_ns=time.process_time_ns()-started['cpuNs']
-    if wall_ns<0 or cpu_ns<0:
+    self_cpu_ns=time.process_time_ns()-started['cpuNs']
+    children=resource.getrusage(resource.RUSAGE_CHILDREN)
+    child_cpu_ns=int((children.ru_utime+children.ru_stime)*1_000_000_000)-started['childCpuNs']
+    if wall_ns<0 or self_cpu_ns<0 or child_cpu_ns<0:
         raise RuntimeError('resource clock moved backwards')
-    usage=resource.getrusage(resource.RUSAGE_SELF)
+    parent=resource.getrusage(resource.RUSAGE_SELF)
     stat=os.statvfs(root)
     ended=int(time.time()*1000)
-    sample=(ended,observation_slot,max(0,wall_ns//1_000_000),max(0,cpu_ns//1_000_000),
-            int(usage.ru_maxrss),_state_bytes(root),stat.f_bavail*stat.f_frsize,status)
+    duration_ms=max(0,wall_ns//1_000_000)
+    self_cpu_ms=max(0,self_cpu_ns//1_000_000)
+    child_cpu_ms=max(0,child_cpu_ns//1_000_000)
+    parent_peak=int(parent.ru_maxrss)
+    child_peak=int(children.ru_maxrss)
+    sample=(ended,observation_slot,duration_ms,self_cpu_ms,child_cpu_ms,
+            self_cpu_ms+child_cpu_ms,parent_peak,child_peak,parent_peak+child_peak,
+            _state_bytes(root),stat.f_bavail*stat.f_frsize,status)
     db=sqlite3.connect(Path(root)/'runtime-diagnostics.sqlite3',timeout=1)
     try:
         with db:
-            db.execute('CREATE TABLE IF NOT EXISTS resource_samples('
-                       'ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,duration_ms INTEGER NOT NULL,'
-                       'cpu_ms INTEGER NOT NULL,peak_rss_kib INTEGER NOT NULL,state_bytes INTEGER NOT NULL,'
-                       'disk_free_bytes INTEGER NOT NULL,status TEXT NOT NULL)')
-            db.execute('INSERT INTO resource_samples VALUES(?,?,?,?,?,?,?,?)',sample)
+            _ensure_resource_schema(db)
+            db.execute('INSERT INTO resource_samples('
+                       'ended_ms,observation_slot,duration_ms,self_cpu_ms,child_cpu_ms,total_cpu_ms,'
+                       'parent_peak_rss_kib,child_peak_rss_kib,conservative_peak_rss_kib,'
+                       'state_bytes,disk_free_bytes,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',sample)
             db.execute('DELETE FROM resource_samples WHERE ended_ms NOT IN '
                        '(SELECT ended_ms FROM resource_samples ORDER BY ended_ms DESC LIMIT 256)')
     finally:
         db.close()
-    return dict(observationSlot=observation_slot,durationMs=sample[2],cpuMs=sample[3],
-                peakRssKiB=sample[4],stateBytes=sample[5],diskFreeBytes=sample[6],status=status)
+    return dict(observationSlot=observation_slot,durationMs=sample[2],selfCpuMs=sample[3],
+                childCpuMs=sample[4],totalCpuMs=sample[5],parentPeakRssKiB=sample[6],
+                childPeakRssKiB=sample[7],conservativePeakRssKiB=sample[8],
+                stateBytes=sample[9],diskFreeBytes=sample[10],status=status)
 
 
 def acceptance(root,minimum_cycles=3):
@@ -308,15 +337,18 @@ def acceptance(root,minimum_cycles=3):
         research={slot:(digest,state) for slot,digest,state in db.execute(
             'SELECT slot,input_sha,state FROM review_receipts WHERE slot IN ('+
             ','.join('?' for _ in slots)+')',tuple(slots))} if slots else {}
-    integrated=[row for row in good if row[0] in classic and
-                research.get(row[0])==(classic[row[0]],'committed')]
-    if len(integrated)<minimum_cycles:
+    if len(good)<minimum_cycles:
         raise RuntimeError('three fresh external 8/8 plus six-arm cycles not yet proven')
-    accepted_slots={row[0] for row in integrated}
+    window=good[-minimum_cycles:]
+    if any(row[0] not in classic or research.get(row[0])!=(classic.get(row[0]),'committed')
+           for row in window):
+        raise RuntimeError('three fresh external 8/8 plus six-arm cycles not yet proven')
+    accepted_slots={row[0] for row in window}
     with sqlite3.connect('file:'+str(root/'runtime-diagnostics.sqlite3')+'?mode=ro',uri=True) as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resource_samples'").fetchone() is None:
             raise RuntimeError('external resource receipts absent')
-        samples=db.execute('SELECT observation_slot,duration_ms,cpu_ms,peak_rss_kib,state_bytes,disk_free_bytes '
+        samples=db.execute('SELECT observation_slot,duration_ms,total_cpu_ms,conservative_peak_rss_kib,'
+                           'state_bytes,disk_free_bytes '
                            'FROM resource_samples WHERE status=? AND observation_slot IN ('+
                            ','.join('?' for _ in accepted_slots)+')',('committed',*accepted_slots)).fetchall()
     by_slot={row[0]:row[1:] for row in samples}
@@ -325,10 +357,10 @@ def acceptance(root,minimum_cycles=3):
         raise RuntimeError('external resource receipts incomplete')
     values=list(by_slot.values())
     return dict(accepted=True,profiles=len(PROFILES),freshCycles=len(good),restartAt=restart,
-                researchCycles=len(integrated),firstAcceptedAt=integrated[0][1],
-                lastAcceptedAt=integrated[-1][1],resourceCycles=len(values),
+                researchCycles=len(window),firstAcceptedAt=window[0][1],
+                lastAcceptedAt=window[-1][1],resourceCycles=len(values),
                 maxDurationMs=max(row[0] for row in values),maxCpuMs=max(row[1] for row in values),
-                peakRssKiB=max(row[2] for row in values),maxStateBytes=max(row[3] for row in values),
+                conservativePeakRssKiB=max(row[2] for row in values),maxStateBytes=max(row[3] for row in values),
                 minDiskFreeBytes=min(row[4] for row in values))
 
 

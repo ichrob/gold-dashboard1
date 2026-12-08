@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -81,14 +83,16 @@ class ExternalRuntimeTest(unittest.TestCase):
                                [(slot,str(slot),'committed','observed',3000) for slot in (100,101,102)])
             with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
                 db.execute('CREATE TABLE resource_samples(ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,'
-                           'duration_ms INTEGER,cpu_ms INTEGER,peak_rss_kib INTEGER,state_bytes INTEGER,'
+                           'duration_ms INTEGER,self_cpu_ms INTEGER,child_cpu_ms INTEGER,total_cpu_ms INTEGER,'
+                           'parent_peak_rss_kib INTEGER,child_peak_rss_kib INTEGER,'
+                           'conservative_peak_rss_kib INTEGER,state_bytes INTEGER,'
                            'disk_free_bytes INTEGER,status TEXT)')
-                db.executemany('INSERT INTO resource_samples VALUES(?,?,?,?,?,?,?,?)',
-                               [(4000+slot,slot,500,50,50000,100000,1000000,'committed')
+                db.executemany('INSERT INTO resource_samples VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                               [(4000+slot,slot,500,10,40,50,20000,30000,50000,100000,1000000,'committed')
                                 for slot in (100,101,102)])
             result=external.acceptance(target)
             self.assertEqual((result['accepted'],result['profiles'],result['freshCycles'],result['researchCycles'],
-                              result['resourceCycles'],result['maxCpuMs'],result['peakRssKiB']),
+                              result['resourceCycles'],result['maxCpuMs'],result['conservativePeakRssKiB']),
                              (True,8,3,3,3,50,50000))
             with sqlite3.connect(target/external.RESEARCH_STATE) as db:
                 db.execute("UPDATE review_receipts SET state='failed' WHERE slot=102")
@@ -108,13 +112,62 @@ class ExternalRuntimeTest(unittest.TestCase):
             started=external.resource_begin(); time.sleep(.001)
             result=external.record_resource(root,started,123,'committed')
             self.assertEqual((result['observationSlot'],result['status']),(123,'committed'))
-            self.assertGreaterEqual(result['peakRssKiB'],1)
+            self.assertGreaterEqual(result['conservativePeakRssKiB'],1)
             self.assertNotIn('owner',result)
             with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
                 row=db.execute('SELECT observation_slot,status FROM resource_samples').fetchone()
                 self.assertEqual(row,(123,'committed'))
             with self.assertRaisesRegex(ValueError,'status'):
                 external.record_resource(root,external.resource_begin(),123,'accepted')
+            zero_child=external.resource_begin(); zero_child['childCpuNs']=0
+            result=external.record_resource(root,zero_child,125,'blocked')
+            self.assertEqual(result['observationSlot'],125)
+
+    def test_resource_receipt_includes_child_cpu_and_conservative_rss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=self.state(Path(folder)/'source')
+            started=external.resource_begin()
+            subprocess.run([sys.executable,'-c','sum(i*i for i in range(2000000))'],check=True)
+            result=external.record_resource(root,started,124,'committed')
+            self.assertGreater(result['childCpuMs'],0)
+            self.assertGreater(result['childPeakRssKiB'],0)
+            self.assertGreaterEqual(result['conservativePeakRssKiB'],result['parentPeakRssKiB'])
+
+    def test_acceptance_uses_latest_three_after_resource_retention(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'
+            external.backup(source,backup); restored=external.restore(backup,target); self.authority(target,restored)
+            with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
+                db.execute('CREATE TABLE starts(started_ms INTEGER PRIMARY KEY,boot_sha TEXT)')
+                db.executemany('INSERT INTO starts VALUES(?,?)',[(1500,'a'),(2500,'b')])
+                external._ensure_resource_schema(db)
+            with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
+                db.execute('CREATE TABLE profile_cycles(observation_slot INTEGER,profile TEXT,observation_at INTEGER,source_verified INTEGER)')
+                for slot in range(100,357):
+                    db.executemany('INSERT INTO profile_cycles VALUES(?,?,?,1)',
+                                   [(slot,p,3000+(slot-100)*30000) for p in external.PROFILES])
+            with sqlite3.connect(target/'ledger.sqlite3') as db:
+                db.executemany('INSERT INTO receipts VALUES(?,?,?)',[(slot,str(slot),'{}') for slot in range(100,357)])
+            with sqlite3.connect(target/external.RESEARCH_STATE) as db:
+                db.executemany('INSERT OR REPLACE INTO review_receipts VALUES(?,?,?,?,?)',
+                               [(slot,str(slot),'committed','observed',3000) for slot in range(100,357)])
+            with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
+                db.executemany('INSERT INTO resource_samples('
+                               'ended_ms,observation_slot,duration_ms,self_cpu_ms,child_cpu_ms,total_cpu_ms,'
+                               'parent_peak_rss_kib,child_peak_rss_kib,conservative_peak_rss_kib,'
+                               'state_bytes,disk_free_bytes,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                               [(10000+slot,slot,500,10,40,50,20000,30000,50000,100000,1000000,'committed')
+                                for slot in range(100,357)])
+                db.execute('DELETE FROM resource_samples WHERE ended_ms NOT IN '
+                           '(SELECT ended_ms FROM resource_samples ORDER BY ended_ms DESC LIMIT 256)')
+            result=external.acceptance(target)
+            self.assertEqual((result['freshCycles'],result['researchCycles'],result['resourceCycles']),
+                             (257,3,3))
+            self.assertEqual(result['firstAcceptedAt'],3000+(354-100)*30000)
+            with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
+                db.execute('DELETE FROM resource_samples WHERE observation_slot=356')
+            with self.assertRaisesRegex(RuntimeError,'resource receipts incomplete'):
+                external.acceptance(target)
 
     def test_systemd_unit_is_single_fail_closed_and_bounded(self):
         unit=(Path(__file__).parent/'ops/classic-external/bob-classic.service').read_text()

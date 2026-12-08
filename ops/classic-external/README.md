@@ -39,12 +39,14 @@ writer.  Never delete locks or kill an unknown process to satisfy a gate.
 After controlled activation, `acceptance` remains closed until it observes a
 second external process start and at least three subsequent natural cycles,
 each with eight distinct profiles and eight fresh original-source receipts.
-Every accepted cycle must also have a matching redacted resource receipt from
-the same process (duration, CPU time, peak RSS, bounded state bytes and free
-disk).  The acceptance output aggregates maxima/minima without account data;
-missing measurements fail closed.  Only then can Samsung cease to be the
-transition bridge.  Android forced-stop behaviour is not part of the external
-recovery guarantee.
+The gate evaluates the latest common three-cycle window so bounded diagnostic
+retention cannot invalidate older, otherwise valid history.  Every cycle in
+that window must have a matching redacted resource receipt from the same
+service attempt (duration, parent plus child CPU time, conservative parent plus
+child peak RSS, bounded state bytes and free disk).  A missing or failed receipt
+inside the window fails closed.  The acceptance output aggregates maxima/minima
+without account data.  Only then can Samsung cease to be the transition bridge.
+Android forced-stop behaviour is not part of the external recovery guarantee.
 
 The disabled candidate also enables the six-arm early-warning review in the
 same process.  Its SQLite state and append-only receipt are separate from the
