@@ -1,0 +1,14 @@
+{
+  "name": "bob-aiven-results",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild ingest.mjs --bundle --format=esm --platform=neutral --conditions=workerd --external:cloudflare:* --external:node:* --minify --outfile=dist/worker.mjs"
+  },
+  "dependencies": {
+    "postgres": "3.4.8"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
