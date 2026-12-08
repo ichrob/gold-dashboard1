@@ -41,6 +41,27 @@ async function readSources(catalog) {
         rev:await revision(paper.snapshot), at:iso(payload.checkedAt), raw:paper.snapshot });
     }
   }
+  // The independent paper study above and Bob's Classic account controls have different owners.
+  // Preserve the control's own observation time, even when its enclosing report is republished.
+  const classic = await catalog.prepare(`
+    SELECT json_extract(a.value,'$.profile') AS profile, json_extract(a.value,'$.status') AS status,
+           json_extract(a.value,'$.checkedAt') AS checkedAt
+    FROM bob_simulation_status_v1 AS s,json_each(s.payload,'$.accounts') AS a
+    WHERE s.id=1 AND json_extract(s.payload,'$.scope')='live-controls-and-current-day-case-sample'
+      AND json_extract(a.value,'$.profile') IN ('trend800nov','normal1000nov','ema3000nov',
+          'noema5000nov','trend1000dec','normal1000dec','early1000dec','early5m1000nov')
+    ORDER BY profile`).all();
+  const profiles = new Set();
+  for (const control of classic.results) {
+    if (profiles.has(control.profile) || !Number.isFinite(control.checkedAt) ||
+        typeof control.status !== 'string' || !control.status.length) {
+      throw new Error('Invalid Classic control observation');
+    }
+    profiles.add(control.profile);
+    const raw = JSON.stringify({ source: 'classic-account-control', ...control });
+    entries.push({ kind:'simulation', key:'classic-control/'+control.profile,
+      rev:await revision(raw), at:iso(Math.floor(control.checkedAt)), raw });
+  }
   return entries;
 }
 
@@ -106,6 +127,11 @@ export class CaptureResults extends WorkflowEntrypoint {
         await this.env.CAPTURE.createBatch([{ id }]);
         return id;
       });
+
+      // Final coverage is published after the 22:00 Zurich close on a 15-minute cadence.
+      const afterClose = Date.parse(day + 'T21:20:00Z');
+      const waitForReport = await step.do('Check for final daily report window', async () => afterClose > Date.now());
+      if (waitForReport) await step.sleepUntil('Wait for final daily report window', new Date(afterClose));
     }
     return step.do('Capture verified external results', { retries:{limit:2,delay:'5 seconds',backoff:'exponential'},timeout:'45 seconds' }, async () => {
       const sql = postgres(this.env.RESULTS.connectionString, {max:1,prepare:false,fetch_types:false,connect_timeout:8,onnotice(){}});
@@ -129,8 +155,12 @@ export class CaptureResults extends WorkflowEntrypoint {
           if (!metric || !(Number(metric.bytes)>0)) throw new Error('Missing capacity readback');
           return {...counts, monitoring:1, databaseBytes:metric.bytes, capacityObservedAt:metric.observed_at.toISOString()};
         });
+        const controls = entries.filter(entry => entry.key.startsWith('classic-control/'));
+        const controlTimes = controls.map(entry => entry.at).sort();
+        const classicControls = { observed: controls.length, expected: 8,
+          oldestSourceAt: controlTimes[0] ?? null, latestSourceAt: controlTimes.at(-1) ?? null };
         const researchCoverage = await researchReport(sql, this.env.CACHE, entries);
-        return { ...capture, researchCoverage };
+        return { ...capture, researchCoverage, classicControls };
       } catch (error) {
         const code = /^[0-9A-Z_]{2,32}$/.test(error.code || '') ? error.code : 'CHECK_FAILED';
         throw new Error('Results capture failed: '+code);
