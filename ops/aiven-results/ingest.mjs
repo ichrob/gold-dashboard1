@@ -47,23 +47,55 @@ async function readSources(catalog) {
 async function writeVerified(tx, entry) {
   const inserted = await tx`INSERT INTO bob_evidence.results
     (kind,source_key,source_revision,observed_at,payload)
-    VALUES (${entry.kind},${entry.key},${entry.rev},${entry.at},${entry.raw}::jsonb)
+    VALUES (${entry.kind},${entry.key},${entry.rev},${entry.at},${entry.raw}::text::jsonb)
     ON CONFLICT (kind,source_key,source_revision) DO NOTHING RETURNING source_revision`;
-  const [check] = await tx`SELECT observed_at=${entry.at}::timestamptz AND payload=${entry.raw}::jsonb AS identical
+  const [check] = await tx`SELECT observed_at=${entry.at}::timestamptz AND payload=${entry.raw}::text::jsonb AS identical
     FROM bob_evidence.results WHERE kind=${entry.kind} AND source_key=${entry.key} AND source_revision=${entry.rev}`;
   if (check?.identical !== true) throw new Error('Source revision readback mismatch');
   return inserted.length;
 }
 
+async function researchReport(sql, cache, entries) {
+  const revisions = entries.filter(row => row.kind === 'research').map(row => row.rev).sort();
+  const version = 'reported-days-coverage-v1';
+  const digest = await revision(JSON.stringify(revisions));
+  let cached;
+  try {
+    cached = await cache.lookup(digest, version);
+  } catch {
+    // A cache outage must not prevent the authoritative SQL report.
+  }
+  if (cached && cached.total === revisions.length && Number.isSafeInteger(cached.complete) &&
+      cached.complete >= 0 && cached.complete <= cached.total &&
+      cached.incomplete === cached.total - cached.complete) {
+    return { ...cached, cache: 'hit', reportSqlQueries: 0 };
+  }
+
+  const [counts] = await sql`SELECT count(*)::int AS total,
+      (count(*) FILTER (WHERE (payload->>'expected')::bigint > 0
+        AND (payload->>'valid')::bigint >= (payload->>'expected')::bigint))::int AS complete
+    FROM bob_evidence.results WHERE kind='research'
+      AND source_revision IN (SELECT jsonb_array_elements_text(${JSON.stringify(revisions)}::text::jsonb))`;
+  if (counts.total !== revisions.length) throw new Error('Research report revision mismatch');
+  const summary = { total: counts.total, complete: counts.complete, incomplete: counts.total - counts.complete };
+  let stored = false;
+  try {
+    stored = await cache.store(digest, version, summary);
+  } catch {
+    // The SQL answer is usable even if Valkey cannot accept this entry.
+  }
+  return { ...summary, cache: stored ? 'filled' : 'unavailable', reportSqlQueries: 1 };
+}
+
 export class CaptureResults extends WorkflowEntrypoint {
   async run(event, step) {
-    return step.do('Capture verified external results', { retries:{limit:0,delay:'1 second'},timeout:'45 seconds' }, async () => {
+    return step.do('Capture verified external results', { retries:{limit:2,delay:'5 seconds',backoff:'exponential'},timeout:'45 seconds' }, async () => {
       const sql = postgres(this.env.RESULTS.connectionString, {max:1,prepare:false,fetch_types:false,connect_timeout:8,onnotice(){}});
       try {
         const [origin] = await sql`SELECT current_database() AS db, current_user AS role`;
         if (origin.db !== 'bob_results' || origin.role !== 'bob_results_writer') throw new Error('Unexpected database binding');
         const entries = await readSources(this.env.CATALOG);
-        return await sql.begin(async tx => {
+        const capture = await sql.begin(async tx => {
           const counts = { research:0, simulation:0, inserted:0 };
           for (const entry of entries) {
             counts.inserted += await writeVerified(tx, entry);
@@ -79,6 +111,8 @@ export class CaptureResults extends WorkflowEntrypoint {
           if (!metric || !(Number(metric.bytes)>0)) throw new Error('Missing capacity readback');
           return {...counts, monitoring:1, databaseBytes:metric.bytes, capacityObservedAt:metric.observed_at.toISOString()};
         });
+        const researchCoverage = await researchReport(sql, this.env.CACHE, entries);
+        return { ...capture, researchCoverage };
       } catch (error) {
         const code = /^[0-9A-Z_]{2,32}$/.test(error.code || '') ? error.code : 'CHECK_FAILED';
         throw new Error('Results capture failed: '+code);
@@ -88,4 +122,12 @@ export class CaptureResults extends WorkflowEntrypoint {
     });
   }
 }
-export default {fetch(){return new Response(null,{status:404});}};
+export default {
+  async scheduled(event, env) {
+    const day = new Date(event.scheduledTime).toISOString().slice(0, 10);
+    await env.CAPTURE.create({ id: 'daily-' + day });
+  },
+  fetch() {
+    return new Response(null, { status: 404 });
+  }
+};
