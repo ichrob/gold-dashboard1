@@ -1,0 +1,52 @@
+name: Aiven runner route check
+on:
+  push:
+    branches: [bob/aiven-runner-route-20261208]
+    paths: ['.github/workflows/aiven-runner-route-check.yml']
+permissions:
+  contents: read
+jobs:
+  read-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Identify this runner's public IPv4 network without logging its address
+        run: |
+          python - <<'PY'
+          import hashlib
+          import ipaddress
+          import urllib.request
+
+          with urllib.request.urlopen('https://api.ipify.org', timeout=8) as response:
+              address = ipaddress.IPv4Address(response.read(64).decode().strip())
+          prefix = ipaddress.IPv4Network((address, 24), strict=False)
+          print('Egress prefix SHA-256:', hashlib.sha256(str(prefix).encode()).hexdigest())
+          PY
+      - name: Check provider capacity and run the existing read-only TLS probe
+        env:
+          BOB_AIVEN_METRICS_TOKEN: ${{ secrets.BOB_AIVEN_METRICS_TOKEN }}
+          BOB_AIVEN_METRICS_PROJECT: robsimon-eb22
+          BOB_AIVEN_METRICS_SERVICE: bob-archive-restore
+          BOB_AIVEN_METRICS_ONCE: '1'
+          BOB_AIVEN_HISTORY_URL: ${{ secrets.BOB_AIVEN_HISTORY_URL }}
+          BOB_AIVEN_HISTORY_CA_PEM: ${{ secrets.BOB_AIVEN_HISTORY_CA_PEM }}
+        run: |
+          umask 077
+          export BOB_AIVEN_HISTORY_CA_FILE="$RUNNER_TEMP/history-ca.pem"
+          printf '%s\n' "$BOB_AIVEN_HISTORY_CA_PEM" > "$BOB_AIVEN_HISTORY_CA_FILE"
+          python -m pip install --quiet 'psycopg[binary]>=3.2,<4'
+          python - <<'PY'
+          import os
+          from aiven_provider_host_metrics import history_capacity_available, read
+          from aiven_readonly_probe import probe
+          metrics = read()
+          if metrics.get('status') != 'observed' or not history_capacity_available(metrics['host']):
+              raise SystemExit('Capacity check did not pass')
+          result = probe({'BOB_AIVEN_TEST_DATABASE_URL': os.environ['BOB_AIVEN_HISTORY_URL'],
+                          'BOB_AIVEN_TEST_CA_FILE': os.environ['BOB_AIVEN_HISTORY_CA_FILE']},
+                         include_failure_phase=True)
+          print(result.get('failurePhase', 'read-check'), result['status'])
+          if result.get('status') != 'connected-read-only' or result.get('readOnly') is not True:
+              raise SystemExit(1)
+          PY
