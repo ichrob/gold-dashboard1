@@ -25,37 +25,73 @@ function validReceipt(details, receiptState) {
 function receiptKey(receipt) {
   return '/__bob_pending_push_receipt__/' + receipt.receiptId + '/' + receipt.receiptState;
 }
-async function persistReceipt(receipt) {
-  try {
-    const response = await fetch('/api/push/device-receipt', {
-      method:'POST', credentials:'omit', cache:'no-store',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(receipt)
-    });
-    if (response.status !== 200) return false; // 202 was only queued: do not discard
-    const result = await response.json();
-    return result?.stored === true;
-  } catch (_) { return false; }
+const RECEIPT_REQUEST_MS = 5000;
+const RECEIPT_FLUSH_MS = 8000;
+const receiptRequests = new Map();
+let receiptFlush = null;
+
+// A temporarily unreachable journal must not hold the push event open or
+// generate repeated requests for the very same unconfirmed browser receipt.
+function persistReceipt(receipt, remaining = RECEIPT_REQUEST_MS) {
+  const key = receiptKey(receipt);
+  if (receiptRequests.has(key)) return receiptRequests.get(key);
+  const work = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(RECEIPT_REQUEST_MS, remaining));
+    try {
+      const response = await fetch('/api/push/device-receipt', {
+        method:'POST', credentials:'omit', cache:'no-store', signal:controller.signal,
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(receipt)
+      });
+      if (response.status === 400) return 'rejected'; // keep, but don't starve other queued receipts
+      if (response.status !== 200) return 'retry'; // 202 is not durable
+      const result = await response.json();
+      return result?.stored === true ? 'stored' : 'retry';
+    } catch (_) { return 'retry'; }
+    finally { clearTimeout(timer); }
+  })();
+  receiptRequests.set(key, work);
+  return work.finally(() => { if (receiptRequests.get(key) === work) receiptRequests.delete(key); });
 }
-async function flushQueuedReceipts(cache = null) {
-  try {
-    cache = cache || await caches.open(RECEIPT_CACHE);
-    const keys = await cache.keys();
-    // Strictly bounded work and storage: never block push delivery indefinitely.
-    for (const key of keys.slice(0, 8)) {
-      try {
-        const saved = await cache.match(key);
-        const raw = saved && await saved.json();
+
+async function trimReceiptCache(cache) {
+  const keys = await cache.keys();
+  // Preserve the existing bounded queue; evicted items are not evidence.
+  if (keys.length > 128) {
+    for (const key of keys.slice(0, keys.length - 128)) await cache.delete(key);
+  }
+}
+
+function flushQueuedReceipts(cache = null) {
+  if (receiptFlush) return receiptFlush;
+  const work = (async () => {
+    try {
+      cache = cache || await caches.open(RECEIPT_CACHE);
+      await trimReceiptCache(cache);
+      const keys = await cache.keys();
+      const deadline = Date.now() + RECEIPT_FLUSH_MS;
+      for (const key of keys.slice(0, 8)) {
+        if (Date.now() >= deadline) break;
+        let saved;
+        try { saved = await cache.match(key); } catch (_) { break; }
+        if (!saved) continue;
+        let raw;
+        try { raw = await saved.json(); } catch (_) { await cache.delete(key); continue; }
         const receipt = validReceipt(raw, raw?.receiptState);
-        if (!receipt || (await persistReceipt(receipt))) await cache.delete(key);
-      } catch (_) { await cache.delete(key); }
-    }
-    // If storage was unavailable for a long period, bound to 128 small claims.
-    if (keys.length > 128) {
-      for (const key of keys.slice(0, keys.length - 128)) await cache.delete(key);
-    }
-  } catch (_) { /* Missing storage is not a confirmed delivery. */ }
+        if (!receipt) { await cache.delete(key); continue; }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const outcome = await persistReceipt(receipt, remaining);
+        if (outcome === 'retry') break;
+        if (outcome === 'stored') await cache.delete(key);
+      }
+    } catch (_) { /* Missing storage is not a confirmed delivery. */ }
+  })();
+  receiptFlush = work;
+  return work.finally(() => { if (receiptFlush === work) receiptFlush = null; });
 }
+
 async function reportPushReceipt(details, receiptState) {
   const receipt = validReceipt(details, receiptState);
   if (!receipt) return;
@@ -63,11 +99,14 @@ async function reportPushReceipt(details, receiptState) {
   try {
     cache = await caches.open(RECEIPT_CACHE);
     await cache.put(receiptKey(receipt), new Response(JSON.stringify(receipt)));
+    await trimReceiptCache(cache);
   } catch (_) { /* Still try the network without claiming persistence. */ }
-  if (await persistReceipt(receipt) && cache) {
+  const outcome = await persistReceipt(receipt);
+  if (outcome !== 'stored') return; // keep queued; retry on the next existing wake, not now
+  if (cache) {
     try { await cache.delete(receiptKey(receipt)); } catch (_) {}
+    await flushQueuedReceipts(cache);
   }
-  if (cache) await flushQueuedReceipts(cache);
 }
 
 function safeJson(event) {
