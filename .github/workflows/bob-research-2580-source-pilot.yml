@@ -17,31 +17,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Focused offline regression tests
-        run: python3 -m unittest -v test_bob_long_history_audit test_bob_long_history_segments test_bob_histdata_m1_import test_bob_long_history_strategies test_bob_sepaul_development_pilot test_bob_long_history_cost_study test_bob_long_history_mtf_study test_bob_long_history_research_gate test_bob_long_history_evidence_verify test_bob_long_history_tick_anchor test_bob_long_history_bls_response
+        run: python3 -m unittest -v test_bob_long_history_audit test_bob_long_history_segments test_bob_histdata_m1_import test_bob_long_history_strategies test_bob_sepaul_development_pilot test_bob_long_history_cost_study test_bob_long_history_mtf_study test_bob_long_history_research_gate test_bob_long_history_evidence_verify test_bob_long_history_tick_anchor test_bob_long_history_bls_response test_bob_long_history_supplemental_gate test_bob_long_history_bob_reference
       - name: Reproduce research-only rejection receipt from persisted evidence
         run: python3 bob_long_history_research_gate.py research_evidence/2580/2026-12-07-exploratory-results.json
-      - name: Checkout frozen regularized AURUM candidate
-        uses: actions/checkout@v6
-        with:
-          ref: b534734392ebdfe2a9a6ccf1b385cdbb4bc87cd9
-          path: .aurum-frozen
-          persist-credentials: false
-      - name: AURUM offline regression tests
+      - name: Existing Bob partial rule, frozen source and shared immutable CFD archive
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C .aurum-frozen rev-parse HEAD)" = 'b534734392ebdfe2a9a6ccf1b385cdbb4bc87cd9'
-          cd .aurum-frozen/research
-          node aurum_cfd_development.test.mjs
-          node aurum_cfd_diagnostics.test.mjs
-          node aurum_regularized.test.mjs
-          python3 -m unittest -v test_aurum_cfd_archive
-      - name: Shared immutable source and frozen AURUM exploratory validation
-        shell: bash
-        run: |
-          set -euo pipefail
+          test "$(git hash-object backtest.py)" = 'b9551c7d19633ac50802456084287b0b95507502'
           archive="$(mktemp --suffix=.zip)"
           trap 'rm -f "$archive"' EXIT
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 50000000 --output "$archive" 'https://raw.githubusercontent.com/sepaulresearch/market-datasets/8a133f5bf704babc4633ed76afb4e9a85aa184ae/data/xauusd/xauusd_raw_spread_multitf.zip'
           echo "ef24df726a5bf132f2e481bbb2b68a0a2fc446399a4129607ada50f1252dc2c8  $archive" | sha256sum -c -
-          /usr/bin/time -v timeout --kill-after=10s 240s python3 .aurum-frozen/research/aurum_cfd_archive.py --regularized "$archive"
+          /usr/bin/time -v timeout --kill-after=10s 420s python3 bob_long_history_bob_reference.py "$archive"
