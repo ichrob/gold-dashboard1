@@ -104,7 +104,7 @@ function validatePayload(payload, config, now) {
       throw Error('archive evidence or conservative availability invalid');
     totalContentBytes += entry.contentBytes;
     if (!Number.isSafeInteger(totalContentBytes) || totalContentBytes > 500_000_000) throw Error('manifest resource bound exceeded');
-    accepted.push({releaseDate: entry.releaseDate, archiveUrl: entry.archiveUrl, usableAt,
+    accepted.push({releaseDate: entry.releaseDate, archiveUrl: entry.archiveUrl, fetchedAt: entry.fetchedAt, usableAt,
       contentSha: entry.contentSha, contentBytes: entry.contentBytes, receiptSha: entry.receiptSha});
   }
   return {accepted, totalContentBytes};
