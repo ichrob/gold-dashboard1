@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {deflateRawSync} from 'node:zlib';
-import {VERSION,SOURCE_URL,HELP_URL,RIGHTS_URL,FRED_TERMS_URL,crc32,readAlfredDgs10InitialRelease} from './aurum_alfred_dgs10.mjs';
+import {VERSION,SOURCE_URL,HELP_URL,RIGHTS_URL,FRED_TERMS_URL,RIGHTS_STATE,crc32,readAlfredDgs10InitialRelease} from './aurum_alfred_dgs10.mjs';
 
 let n=0;const check=(v,m)=>{assert.ok(v,m);n++;};
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -42,6 +42,7 @@ check(!JSON.stringify(result).includes('99.99'),'sealed numeric value absent');
 check(result.development[0].earliestUsableAt===Date.UTC(2024,0,5),'two-day conservative availability');
 check(result.development[0].availableAtKind==='conservative_date_bound_not_receipt_time','not receipt minute');
 check(result.availabilityMeaning.includes('never an observed receipt minute'),'explicit limitation');
+check(RIGHTS_STATE==='blocked_for_software_ml_ai_without_independently_verified_written_permission','current terms gate explicit');
 check(JSON.stringify(readAlfredDgs10InitialRelease(archive,manifest))===JSON.stringify(result),'deterministic');
 
 const stored=zip([{name:'DGS10.csv',text:text.replaceAll('\t',',')}]);
@@ -65,6 +66,10 @@ const rejects=[
   [zip([{name:'DGS10.txt',text}],{flags:1}),{...manifest}]
 ];
 check(readAlfredDgs10InitialRelease(archive,{...manifest,archiveSha256:'0'.repeat(64)}).status==='WAIT','digest mismatch rejected');
+const assertedPermission={...manifest,syntheticFixture:false,archiveSource:'ALFRED_DOWNLOAD_FORM',
+  specificWrittenPermissionVerified:true,specificWrittenPermissionSha256:'a'.repeat(64),
+  approvedUseCase:'AURUM_NONCOMMERCIAL_RESEARCH_SOFTWARE'};
+check(readAlfredDgs10InitialRelease(archive,assertedPermission).status==='WAIT','unverified permission assertion cannot unlock actual ALFRED data');
 for(const [i,[bad,base]] of rejects.entries()){const m={...base,archiveSha256:sha(bad)};check(readAlfredDgs10InitialRelease(bad,m).status==='WAIT','invalid input rejected '+i);}
 const corrupt=zip([{name:'DGS10.txt',text}]);corrupt[30+Buffer.byteLength('DGS10.txt')+2]^=1;
 check(readAlfredDgs10InitialRelease(corrupt,{...manifest,archiveSha256:sha(corrupt)}).status==='WAIT','corrupt member rejected');

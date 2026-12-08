@@ -8,6 +8,7 @@ const SOURCE_URL='https://alfred.stlouisfed.org/series/downloaddata?seid=DGS10';
 const HELP_URL='https://alfred.stlouisfed.org/help/downloaddata';
 const RIGHTS_URL='https://www.federalreserve.gov/disclaimer.htm';
 const FRED_TERMS_URL='https://fred.stlouisfed.org/legal/';
+const RIGHTS_STATE='blocked_for_software_ml_ai_without_independently_verified_written_permission';
 const MAX_ARCHIVE=16*1024*1024,MAX_TEXT=4*1024*1024,MAX_ROWS=100_000,MAX_ENTRIES=8;
 const SHA=/^[0-9a-f]{64}$/;
 const DATE=/^(\d{4})-(\d{2})-(\d{2})$/;
@@ -41,9 +42,13 @@ function acceptedManifest(m,archive){
   if(m.syntheticFixture===true){
     if(m.archiveSource!=='SYNTHETIC_TEST'||m.specificWrittenPermissionVerified!==false)
       throw Error('invalid synthetic fixture declaration');
-  }else if(m.syntheticFixture!==false||m.specificWrittenPermissionVerified!==true||
-    !SHA.test(m.specificWrittenPermissionSha256||'')||
-    m.approvedUseCase!=='AURUM_NONCOMMERCIAL_RESEARCH_SOFTWARE')throw Error('specific ALFRED permission absent');
+  }else{
+    // A manifest assertion or a hex digest is not evidence that the Bank granted
+    // an exception to the current FRED/ALFRED software/ML/AI prohibition.  No
+    // trusted permission signer is configured, so actual ALFRED content must
+    // remain unusable even if an input claims that permission exists.
+    throw Error('independently verifiable ALFRED written permission absent');
+  }
 }
 function endRecord(buffer){
   const floor=Math.max(0,buffer.length-65_557);
@@ -123,4 +128,4 @@ function readAlfredDgs10InitialRelease(archive,manifest){
   }catch(e){return wait('alfred_dgs10_original_not_accepted');}
 }
 
-export {VERSION,SOURCE_URL,HELP_URL,RIGHTS_URL,FRED_TERMS_URL,crc32,readAlfredDgs10InitialRelease};
+export {VERSION,SOURCE_URL,HELP_URL,RIGHTS_URL,FRED_TERMS_URL,RIGHTS_STATE,crc32,readAlfredDgs10InitialRelease};
