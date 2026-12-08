@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import platform
+import resource
 import shutil
 import sqlite3
 import tempfile
@@ -27,6 +28,7 @@ RESEARCH_STATE='early-warning-review-v1.sqlite3'
 OPTIONAL_FILES=(RESEARCH_STATE,)
 BACKUP_KIND='classic-external-backup-v1'
 AUTHORITY_KIND='classic-external-authority-v1'
+RESOURCE_STATUSES=frozenset(('committed','blocked','failed'))
 
 
 def canonical(value):
@@ -235,6 +237,52 @@ def record_start(root):
     return dict(startedAt=started,bootSha256=boot_sha)
 
 
+def resource_begin():
+    """Capture process clocks before one natural evaluator attempt."""
+    return dict(wallNs=time.monotonic_ns(),cpuNs=time.process_time_ns())
+
+
+def _state_bytes(root):
+    """Measure only the bounded, known private state files."""
+    root=Path(root)
+    names=STATE_FILES+OPTIONAL_FILES+('cycle-diagnostics.sqlite3','runtime-diagnostics.sqlite3')
+    return sum((root/name).stat().st_size for name in names if (root/name).is_file())
+
+
+def record_resource(root, started, observation_slot, status):
+    """Persist a small, non-financial resource receipt for one attempt."""
+    if (set(started)!= {'wallNs','cpuNs'} or
+            not all(type(started[key]) is int and started[key]>0 for key in started)):
+        raise ValueError('invalid resource start')
+    if status not in RESOURCE_STATUSES:
+        raise ValueError('invalid resource status')
+    if observation_slot is not None and (type(observation_slot) is not int or observation_slot<=0):
+        raise ValueError('invalid resource slot')
+    wall_ns=time.monotonic_ns()-started['wallNs']
+    cpu_ns=time.process_time_ns()-started['cpuNs']
+    if wall_ns<0 or cpu_ns<0:
+        raise RuntimeError('resource clock moved backwards')
+    usage=resource.getrusage(resource.RUSAGE_SELF)
+    stat=os.statvfs(root)
+    ended=int(time.time()*1000)
+    sample=(ended,observation_slot,max(0,wall_ns//1_000_000),max(0,cpu_ns//1_000_000),
+            int(usage.ru_maxrss),_state_bytes(root),stat.f_bavail*stat.f_frsize,status)
+    db=sqlite3.connect(Path(root)/'runtime-diagnostics.sqlite3',timeout=1)
+    try:
+        with db:
+            db.execute('CREATE TABLE IF NOT EXISTS resource_samples('
+                       'ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,duration_ms INTEGER NOT NULL,'
+                       'cpu_ms INTEGER NOT NULL,peak_rss_kib INTEGER NOT NULL,state_bytes INTEGER NOT NULL,'
+                       'disk_free_bytes INTEGER NOT NULL,status TEXT NOT NULL)')
+            db.execute('INSERT INTO resource_samples VALUES(?,?,?,?,?,?,?,?)',sample)
+            db.execute('DELETE FROM resource_samples WHERE ended_ms NOT IN '
+                       '(SELECT ended_ms FROM resource_samples ORDER BY ended_ms DESC LIMIT 256)')
+    finally:
+        db.close()
+    return dict(observationSlot=observation_slot,durationMs=sample[2],cpuMs=sample[3],
+                peakRssKiB=sample[4],stateBytes=sample[5],diskFreeBytes=sample[6],status=status)
+
+
 def acceptance(root,minimum_cycles=3):
     """Read-only proof gate: restart plus fresh 8/8 and six-arm cycles."""
     root=Path(root); authority=validate_authority(root)
@@ -264,9 +312,24 @@ def acceptance(root,minimum_cycles=3):
                 research.get(row[0])==(classic[row[0]],'committed')]
     if len(integrated)<minimum_cycles:
         raise RuntimeError('three fresh external 8/8 plus six-arm cycles not yet proven')
+    accepted_slots={row[0] for row in integrated}
+    with sqlite3.connect('file:'+str(root/'runtime-diagnostics.sqlite3')+'?mode=ro',uri=True) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resource_samples'").fetchone() is None:
+            raise RuntimeError('external resource receipts absent')
+        samples=db.execute('SELECT observation_slot,duration_ms,cpu_ms,peak_rss_kib,state_bytes,disk_free_bytes '
+                           'FROM resource_samples WHERE status=? AND observation_slot IN ('+
+                           ','.join('?' for _ in accepted_slots)+')',('committed',*accepted_slots)).fetchall()
+    by_slot={row[0]:row[1:] for row in samples}
+    if set(by_slot)!=accepted_slots or any(any(type(value) is not int or value<0 for value in row)
+                                          for row in by_slot.values()):
+        raise RuntimeError('external resource receipts incomplete')
+    values=list(by_slot.values())
     return dict(accepted=True,profiles=len(PROFILES),freshCycles=len(good),restartAt=restart,
                 researchCycles=len(integrated),firstAcceptedAt=integrated[0][1],
-                lastAcceptedAt=integrated[-1][1])
+                lastAcceptedAt=integrated[-1][1],resourceCycles=len(values),
+                maxDurationMs=max(row[0] for row in values),maxCpuMs=max(row[1] for row in values),
+                peakRssKiB=max(row[2] for row in values),maxStateBytes=max(row[3] for row in values),
+                minDiskFreeBytes=min(row[4] for row in values))
 
 
 def main():

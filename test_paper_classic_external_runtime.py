@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -78,9 +79,17 @@ class ExternalRuntimeTest(unittest.TestCase):
             with sqlite3.connect(target/external.RESEARCH_STATE) as db:
                 db.executemany('INSERT INTO review_receipts VALUES(?,?,?,?,?)',
                                [(slot,str(slot),'committed','observed',3000) for slot in (100,101,102)])
+            with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
+                db.execute('CREATE TABLE resource_samples(ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,'
+                           'duration_ms INTEGER,cpu_ms INTEGER,peak_rss_kib INTEGER,state_bytes INTEGER,'
+                           'disk_free_bytes INTEGER,status TEXT)')
+                db.executemany('INSERT INTO resource_samples VALUES(?,?,?,?,?,?,?,?)',
+                               [(4000+slot,slot,500,50,50000,100000,1000000,'committed')
+                                for slot in (100,101,102)])
             result=external.acceptance(target)
-            self.assertEqual((result['accepted'],result['profiles'],result['freshCycles'],result['researchCycles']),
-                             (True,8,3,3))
+            self.assertEqual((result['accepted'],result['profiles'],result['freshCycles'],result['researchCycles'],
+                              result['resourceCycles'],result['maxCpuMs'],result['peakRssKiB']),
+                             (True,8,3,3,3,50,50000))
             with sqlite3.connect(target/external.RESEARCH_STATE) as db:
                 db.execute("UPDATE review_receipts SET state='failed' WHERE slot=102")
             with self.assertRaisesRegex(RuntimeError,'six-arm'):
@@ -90,6 +99,22 @@ class ExternalRuntimeTest(unittest.TestCase):
             with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
                 db.execute('UPDATE profile_cycles SET source_verified=0 WHERE observation_slot=102 AND profile=?',(external.PROFILES[0],))
             with self.assertRaisesRegex(RuntimeError,'six-arm'): external.acceptance(target)
+
+    def test_resource_receipt_is_bounded_redacted_and_required(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=self.state(Path(folder)/'source')
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                db.execute('CREATE TABLE starts(started_ms INTEGER PRIMARY KEY,boot_sha TEXT)')
+            started=external.resource_begin(); time.sleep(.001)
+            result=external.record_resource(root,started,123,'committed')
+            self.assertEqual((result['observationSlot'],result['status']),(123,'committed'))
+            self.assertGreaterEqual(result['peakRssKiB'],1)
+            self.assertNotIn('owner',result)
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                row=db.execute('SELECT observation_slot,status FROM resource_samples').fetchone()
+                self.assertEqual(row,(123,'committed'))
+            with self.assertRaisesRegex(ValueError,'status'):
+                external.record_resource(root,external.resource_begin(),123,'accepted')
 
     def test_systemd_unit_is_single_fail_closed_and_bounded(self):
         unit=(Path(__file__).parent/'ops/classic-external/bob-classic.service').read_text()

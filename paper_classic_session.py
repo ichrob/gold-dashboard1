@@ -13,7 +13,8 @@ import paper_classic_writer as writer
 
 PROCESS_CODES=frozenset(('permission-denied','policy-invalid','ledger-invalid',
                          'evaluator-failed','unexpected-error','unknown-result',
-                         'writer-busy','receipt-invalid','diagnostics-unavailable'))
+                         'writer-busy','receipt-invalid','diagnostics-unavailable',
+                         'resource-unavailable'))
 DATA_CODES=frozenset(('source-timeout','source-unavailable','spot-unavailable',
                       'candle-unavailable','input-expired'))
 
@@ -78,6 +79,7 @@ def main():
         except BlockingIOError:
             print('Die Buchungssitzung läuft bereits.',flush=True)
             return
+        external=None
         if os.environ.get('BOB_CLASSIC_EXTERNAL')=='1':
             # A redacted start receipt makes a later, controlled systemd
             # restart independently distinguishable from a continuous process.
@@ -87,6 +89,7 @@ def main():
         consecutive=0
         while True:
             started_ms=int(time.time()*1000); now=started_ms
+            resource_started=external.resource_begin() if external else None
             code='unexpected-error'; result=None; due=None
             try:
                 proof=json.loads((writer.ROOT/'policy.json').read_text())
@@ -142,6 +145,17 @@ def main():
             state=health_state(diagnostic_code,receipt)
             try: write_health(state,diagnostic_code,ended_ms,ended_ms+delay*1000,receipt)
             except OSError: print('Lokaler Status nicht gespeichert.',flush=True)
+            if external:
+                try:
+                    complete=receipt and receipt.get('receiptStatus')=='complete'
+                    slot=receipt.get('lastEightSlot') if complete else None
+                    status='committed' if complete else ('failed' if diagnostic_code in PROCESS_CODES else 'blocked')
+                    external.record_resource(writer.ROOT,resource_started,slot,status)
+                except (OSError,sqlite3.Error,ValueError,RuntimeError):
+                    diagnostic_code='resource-unavailable'; state='process-failure'
+                    try: write_health(state,diagnostic_code,ended_ms,ended_ms+delay*1000,receipt)
+                    except OSError: pass
+                    print('Externer Ressourcenbeleg nicht gespeichert.',flush=True)
             wait_until_wall_time(ended_ms+delay*1000)
 
 
