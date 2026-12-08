@@ -9,7 +9,8 @@ operator may enable the unit, all of these gates must be independently true:
 1. the provider's free entitlement and actual capacity are confirmed;
 2. the source writer is serialized, a private backup is created and restored;
 3. the existing owner has stopped the Samsung writer and issued an
-   `authority.json` matching the restored manifest and identity digest;
+   `authority.json` matching the restored manifest, identity digest, restore
+   time and the redacted `targetNode` printed by the target preflight;
 4. `preflight --require-authority` succeeds on the target.
 
 ## Oracle candidate boundary (checked 2026-12-08)
@@ -33,8 +34,12 @@ long-lived suitability unverified.  No VM, boot volume or Apply action is
 authorized by this repository change.
 
 The repository intentionally has no command that creates `authority.json`.
-Restoring a backup therefore cannot transfer authority or start a second
-writer.  Never delete locks or kill an unknown process to satisfy a gate.
+Its `targetNode` is the SHA-256 of the target Linux machine-id, never the raw
+machine-id.  An authority receipt issued before this particular restore or for
+another node is rejected, so copying restored state plus an old receipt cannot
+authorize a second host.  Restoring a backup therefore cannot transfer
+authority or start a second writer.  Never delete locks or kill an unknown
+process to satisfy a gate.
 
 After controlled activation, `acceptance` remains closed until it observes a
 second external process start and at least three subsequent natural cycles,

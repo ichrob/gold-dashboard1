@@ -40,6 +40,18 @@ def digest(path):
         return hashlib.file_digest(stream,'sha256').hexdigest()
 
 
+def node_identity(machine_id_path=None):
+    """Return a redacted stable identity for the one authorized Linux host."""
+    candidates=(Path(machine_id_path),) if machine_id_path is not None else (
+        Path('/etc/machine-id'),Path('/var/lib/dbus/machine-id'))
+    for path in candidates:
+        if path.is_file():
+            value=path.read_text().strip().lower()
+            if len(value)==32 and all(character in '0123456789abcdef' for character in value):
+                return 'sha256:'+hashlib.sha256(value.encode()).hexdigest()
+    raise RuntimeError('stable target node identity unavailable')
+
+
 def _write(path,raw):
     path=Path(path)
     with path.open('xb') as stream:
@@ -189,7 +201,7 @@ def restore(source,target):
         shutil.rmtree(temporary,ignore_errors=True); raise
 
 
-def validate_authority(root):
+def validate_authority(root,target_node=None):
     """Require the existing owner to attest that the old writer is stopped.
 
     No command in this module creates this attestation.  Consequently merely
@@ -201,7 +213,9 @@ def validate_authority(root):
               'sourceStoppedAt','issuedAt','targetNode'}
     if set(authority)!=required or authority['kind']!=AUTHORITY_KIND or authority['cohort']!=COHORT:
         raise ValueError('invalid authority receipt')
-    if authority['oldWriterStopped'] is not True or not authority['targetNode']:
+    expected_node=node_identity() if target_node is None else target_node
+    if (authority['oldWriterStopped'] is not True or
+            type(authority['targetNode']) is not str or authority['targetNode']!=expected_node):
         raise ValueError('old writer stop not attested')
     if authority['manifestSha256']!=restored['manifestSha256'] or authority['identitySha256']!=restored['identitySha256']:
         raise ValueError('authority does not match restored state')
@@ -209,6 +223,9 @@ def validate_authority(root):
         raise ValueError('invalid authority clock')
     if authority['issuedAt']<authority['sourceStoppedAt']:
         raise ValueError('authority precedes source stop')
+    if (type(restored.get('restoredAt')) is not int or restored['restoredAt']<=0 or
+            authority['issuedAt']<restored['restoredAt']):
+        raise ValueError('authority predates target restore')
     return authority
 
 
@@ -217,9 +234,9 @@ def preflight(root,require_authority=False,system=None,machine=None):
     machine=platform.machine().lower() if machine is None else machine.lower()
     if system!='Linux' or machine not in ('aarch64','arm64'):
         raise RuntimeError('external writer requires Linux ARM64')
-    state=validate_ledger(root)
-    if require_authority: validate_authority(root)
-    return dict(platform='linux-arm64',authority=bool(require_authority),**state)
+    state=validate_ledger(root); target_node=node_identity()
+    if require_authority: validate_authority(root,target_node)
+    return dict(platform='linux-arm64',targetNode=target_node,authority=bool(require_authority),**state)
 
 
 def record_start(root):

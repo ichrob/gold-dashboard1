@@ -35,10 +35,12 @@ class ExternalRuntimeTest(unittest.TestCase):
             db.execute('INSERT INTO review_receipts VALUES(1,"a","committed","observed",1)')
         return root
 
-    def authority(self,root,restored,issued=2000):
+    def authority(self,root,restored,issued=None,target_node=None):
+        issued=restored['restoredAt'] if issued is None else issued
         value=dict(kind=external.AUTHORITY_KIND,cohort=external.COHORT,
                    manifestSha256=restored['manifestSha256'],identitySha256=restored['identitySha256'],
-                   oldWriterStopped=True,sourceStoppedAt=1000,issuedAt=issued,targetNode='test-arm64')
+                   oldWriterStopped=True,sourceStoppedAt=issued,issuedAt=issued,
+                   targetNode=external.node_identity() if target_node is None else target_node)
         (root/'authority.json').write_text(json.dumps(value)); return value
 
     def test_backup_restore_is_private_atomic_and_no_overwrite(self):
@@ -54,6 +56,22 @@ class ExternalRuntimeTest(unittest.TestCase):
             self.authority(target,restored)
             self.assertTrue(external.preflight(target,True,'Linux','aarch64')['authority'])
 
+    def test_authority_is_bound_to_exact_restored_target_node(self):
+        with tempfile.TemporaryDirectory() as folder:
+            machine=Path(folder)/'machine-id'; machine.write_text('0123456789abcdef0123456789abcdef\n')
+            expected=external.node_identity(machine)
+            self.assertTrue(expected.startswith('sha256:'))
+            self.assertNotIn('0123456789abcdef',expected)
+            source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'
+            external.backup(source,backup); restored=external.restore(backup,target)
+            self.authority(target,restored,target_node=expected)
+            self.assertEqual(external.validate_authority(target,expected)['targetNode'],expected)
+            with self.assertRaisesRegex(ValueError,'stop not attested'):
+                external.validate_authority(target,'sha256:'+'0'*64)
+            self.authority(target,restored,issued=restored['restoredAt']-1,target_node=expected)
+            with self.assertRaisesRegex(ValueError,'predates target restore'):
+                external.validate_authority(target,expected)
+
     def test_tampering_wrong_arch_and_unattested_source_stop_fail_closed(self):
         with tempfile.TemporaryDirectory() as folder:
             source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'
@@ -67,14 +85,15 @@ class ExternalRuntimeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'
             external.backup(source,backup); restored=external.restore(backup,target); self.authority(target,restored)
+            epoch=restored['restoredAt']
             with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
                 db.execute('CREATE TABLE starts(started_ms INTEGER PRIMARY KEY,boot_sha TEXT)')
-                db.executemany('INSERT INTO starts VALUES(?,?)',[(1500,'a'),(2500,'b')])
+                db.executemany('INSERT INTO starts VALUES(?,?)',[(epoch+1000,'a'),(epoch+2000,'b')])
             with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
                 db.execute('CREATE TABLE profile_cycles(observation_slot INTEGER,profile TEXT,observation_at INTEGER,source_verified INTEGER)')
                 for slot in (100,101,102):
                     db.executemany('INSERT INTO profile_cycles VALUES(?,?,?,1)',
-                                   [(slot,p,3000+(slot-100)*30000) for p in external.PROFILES])
+                                   [(slot,p,epoch+3000+(slot-100)*30000) for p in external.PROFILES])
             with sqlite3.connect(target/'ledger.sqlite3') as db:
                 db.executemany('INSERT INTO receipts VALUES(?,?,?)',
                                [(slot,str(slot),'{}') for slot in (100,101,102)])
@@ -137,15 +156,16 @@ class ExternalRuntimeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'
             external.backup(source,backup); restored=external.restore(backup,target); self.authority(target,restored)
+            epoch=restored['restoredAt']
             with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
                 db.execute('CREATE TABLE starts(started_ms INTEGER PRIMARY KEY,boot_sha TEXT)')
-                db.executemany('INSERT INTO starts VALUES(?,?)',[(1500,'a'),(2500,'b')])
+                db.executemany('INSERT INTO starts VALUES(?,?)',[(epoch+1000,'a'),(epoch+2000,'b')])
                 external._ensure_resource_schema(db)
             with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
                 db.execute('CREATE TABLE profile_cycles(observation_slot INTEGER,profile TEXT,observation_at INTEGER,source_verified INTEGER)')
                 for slot in range(100,357):
                     db.executemany('INSERT INTO profile_cycles VALUES(?,?,?,1)',
-                                   [(slot,p,3000+(slot-100)*30000) for p in external.PROFILES])
+                                   [(slot,p,epoch+3000+(slot-100)*30000) for p in external.PROFILES])
             with sqlite3.connect(target/'ledger.sqlite3') as db:
                 db.executemany('INSERT INTO receipts VALUES(?,?,?)',[(slot,str(slot),'{}') for slot in range(100,357)])
             with sqlite3.connect(target/external.RESEARCH_STATE) as db:
@@ -163,7 +183,7 @@ class ExternalRuntimeTest(unittest.TestCase):
             result=external.acceptance(target)
             self.assertEqual((result['freshCycles'],result['researchCycles'],result['resourceCycles']),
                              (257,3,3))
-            self.assertEqual(result['firstAcceptedAt'],3000+(354-100)*30000)
+            self.assertEqual(result['firstAcceptedAt'],epoch+3000+(354-100)*30000)
             with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
                 db.execute('UPDATE profile_cycles SET profile=? WHERE observation_slot=356 AND profile=?',
                            ('unrelated-study',external.PROFILES[0]))
@@ -173,7 +193,7 @@ class ExternalRuntimeTest(unittest.TestCase):
                 db.execute('UPDATE profile_cycles SET profile=? WHERE observation_slot=356 AND profile=?',
                            (external.PROFILES[0],'unrelated-study'))
                 db.execute('INSERT INTO profile_cycles VALUES(?,?,?,1)',
-                           (357,external.PROFILES[0],3000+257*30000))
+                           (357,external.PROFILES[0],epoch+3000+257*30000))
             with self.assertRaisesRegex(RuntimeError,'8/8'):
                 external.acceptance(target)
             with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
