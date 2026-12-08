@@ -40,6 +40,7 @@ ok(accepted.productionEligible, false);
 ok(accepted.action, 'WAIT');
 ok(accepted.holdoutOpened, false);
 ok(accepted.entries.length, 1);
+ok(accepted.entries[0].fetchedAt, baseEntry.fetchedAt);
 ok(accepted.entries[0].usableAt, Date.parse('2024-12-03T00:00:00Z'));
 ok(accepted.totalContentBytes, 43210);
 ok(run(mutate('sourceKey', 'DGS10')).status, 'WAIT');
