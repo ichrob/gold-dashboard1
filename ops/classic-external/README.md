@@ -42,6 +42,12 @@ each with eight distinct profiles and eight fresh original-source receipts.
 Only then can Samsung cease to be the transition bridge.  Android forced-stop
 behaviour is not part of the external recovery guarantee.
 
+The disabled candidate also enables the six-arm early-warning review in the
+same process.  Its SQLite state and append-only receipt are separate from the
+eight authoritative ledgers: a research failure is classified as failed and
+can never replay a classic booking.  This opt-in is not a strategy activation;
+real warning, horizon, issuer/KO and resource evidence remains mandatory.
+
 The service has bounded systemd restart backoff and writes only redacted health,
 start and cycle diagnostics.  Account balances remain inside the private SQLite
 state and must never be copied into public logs or issues.

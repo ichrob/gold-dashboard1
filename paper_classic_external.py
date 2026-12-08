@@ -23,7 +23,8 @@ STATE_FILES=('ledger.sqlite3','policy.json','products.json','owner')
 # Diagnostics deliberately start fresh on the external host.  Copying their
 # live SQLite file would neither transfer financial state nor prove a target
 # cycle, and a byte copy could race the independent diagnostics writer.
-OPTIONAL_FILES=()
+RESEARCH_STATE='early-warning-review-v1.sqlite3'
+OPTIONAL_FILES=(RESEARCH_STATE,)
 BACKUP_KIND='classic-external-backup-v1'
 AUTHORITY_KIND='classic-external-authority-v1'
 
@@ -125,7 +126,14 @@ def backup(root,destination):
         for name in STATE_FILES[1:]+OPTIONAL_FILES:
             source_path=root/name
             if source_path.exists():
-                shutil.copyfile(source_path,temporary/name); os.chmod(temporary/name,0o600)
+                if name==RESEARCH_STATE:
+                    source=sqlite3.connect('file:'+str(source_path)+'?mode=ro',uri=True,timeout=2)
+                    copied=sqlite3.connect(temporary/name)
+                    try: source.backup(copied)
+                    finally: copied.close(); source.close()
+                else:
+                    shutil.copyfile(source_path,temporary/name)
+                os.chmod(temporary/name,0o600)
         after=validate_ledger(temporary)
         if before!=after: raise ValueError('ledger changed during backup')
         files={name:digest(temporary/name) for name in STATE_FILES+OPTIONAL_FILES if (temporary/name).exists()}
@@ -228,7 +236,7 @@ def record_start(root):
 
 
 def acceptance(root,minimum_cycles=3):
-    """Read-only proof gate: restart plus fresh 8/8 cycles after that restart."""
+    """Read-only proof gate: restart plus fresh 8/8 and six-arm cycles."""
     root=Path(root); authority=validate_authority(root)
     with sqlite3.connect('file:'+str(root/'runtime-diagnostics.sqlite3')+'?mode=ro',uri=True) as db:
         starts=[row[0] for row in db.execute('SELECT started_ms FROM starts ORDER BY started_ms')]
@@ -239,9 +247,26 @@ def acceptance(root,minimum_cycles=3):
                         'FROM profile_cycles WHERE observation_at>=? GROUP BY observation_slot ORDER BY observation_slot',
                         (max(restart,authority['issuedAt']),)).fetchall()
     good=[row for row in rows if row[2:]==(len(PROFILES),len(PROFILES),len(PROFILES))]
-    if len(good)<minimum_cycles: raise RuntimeError('three fresh external 8/8 cycles not yet proven')
+    slots={row[0] for row in good}
+    with sqlite3.connect('file:'+str(root/'ledger.sqlite3')+'?mode=ro',uri=True) as db:
+        classic={slot:digest for slot,digest in db.execute(
+            'SELECT slot,input_sha FROM receipts WHERE slot IN ('+
+            ','.join('?' for _ in slots)+')',tuple(slots))} if slots else {}
+    review_path=root/RESEARCH_STATE
+    if not review_path.is_file(): raise RuntimeError('external six-arm receipts absent')
+    with sqlite3.connect('file:'+str(review_path)+'?mode=ro',uri=True) as db:
+        if db.execute('PRAGMA quick_check').fetchone()!=('ok',):
+            raise RuntimeError('external six-arm state integrity failed')
+        research={slot:(digest,state) for slot,digest,state in db.execute(
+            'SELECT slot,input_sha,state FROM review_receipts WHERE slot IN ('+
+            ','.join('?' for _ in slots)+')',tuple(slots))} if slots else {}
+    integrated=[row for row in good if row[0] in classic and
+                research.get(row[0])==(classic[row[0]],'committed')]
+    if len(integrated)<minimum_cycles:
+        raise RuntimeError('three fresh external 8/8 plus six-arm cycles not yet proven')
     return dict(accepted=True,profiles=len(PROFILES),freshCycles=len(good),restartAt=restart,
-                firstAcceptedAt=good[0][1],lastAcceptedAt=good[-1][1])
+                researchCycles=len(integrated),firstAcceptedAt=integrated[0][1],
+                lastAcceptedAt=integrated[-1][1])
 
 
 def main():

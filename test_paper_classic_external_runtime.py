@@ -26,6 +26,10 @@ class ExternalRuntimeTest(unittest.TestCase):
                 value=dict(portfolio=profile,version='v1',campaign=campaign,startAt=1,endAt=2,
                            enabled=True,status='running',initialCapital=1000)
                 db.execute(f'INSERT INTO {external._table(profile,"control")} VALUES(1,?)',(json.dumps(value),))
+        with sqlite3.connect(root/external.RESEARCH_STATE) as db:
+            db.execute('CREATE TABLE review(id TEXT PRIMARY KEY,active INTEGER,payload TEXT)')
+            db.execute('CREATE TABLE review_receipts(slot INTEGER PRIMARY KEY,input_sha TEXT,state TEXT,outcome TEXT,observed_at INTEGER)')
+            db.execute('INSERT INTO review_receipts VALUES(1,"a","committed","observed",1)')
         return root
 
     def authority(self,root,restored,issued=2000):
@@ -39,6 +43,7 @@ class ExternalRuntimeTest(unittest.TestCase):
             source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'
             result=external.backup(source,backup)
             self.assertEqual((result['profiles'],result['lastReceiptSlot']),(8,1))
+            self.assertIn(external.RESEARCH_STATE,result['files'])
             self.assertNotIn('test-owner',(backup/'manifest.json').read_text())
             restored=external.restore(backup,target)
             self.assertEqual(external.validate_ledger(target)['identitySha256'],result['identitySha256'])
@@ -67,11 +72,24 @@ class ExternalRuntimeTest(unittest.TestCase):
                 for slot in (100,101,102):
                     db.executemany('INSERT INTO profile_cycles VALUES(?,?,?,1)',
                                    [(slot,p,3000+(slot-100)*30000) for p in external.PROFILES])
+            with sqlite3.connect(target/'ledger.sqlite3') as db:
+                db.executemany('INSERT INTO receipts VALUES(?,?,?)',
+                               [(slot,str(slot),'{}') for slot in (100,101,102)])
+            with sqlite3.connect(target/external.RESEARCH_STATE) as db:
+                db.executemany('INSERT INTO review_receipts VALUES(?,?,?,?,?)',
+                               [(slot,str(slot),'committed','observed',3000) for slot in (100,101,102)])
             result=external.acceptance(target)
-            self.assertEqual((result['accepted'],result['profiles'],result['freshCycles']),(True,8,3))
+            self.assertEqual((result['accepted'],result['profiles'],result['freshCycles'],result['researchCycles']),
+                             (True,8,3,3))
+            with sqlite3.connect(target/external.RESEARCH_STATE) as db:
+                db.execute("UPDATE review_receipts SET state='failed' WHERE slot=102")
+            with self.assertRaisesRegex(RuntimeError,'six-arm'):
+                external.acceptance(target)
+            with sqlite3.connect(target/external.RESEARCH_STATE) as db:
+                db.execute("UPDATE review_receipts SET state='committed' WHERE slot=102")
             with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
                 db.execute('UPDATE profile_cycles SET source_verified=0 WHERE observation_slot=102 AND profile=?',(external.PROFILES[0],))
-            with self.assertRaisesRegex(RuntimeError,'three fresh'): external.acceptance(target)
+            with self.assertRaisesRegex(RuntimeError,'six-arm'): external.acceptance(target)
 
     def test_systemd_unit_is_single_fail_closed_and_bounded(self):
         unit=(Path(__file__).parent/'ops/classic-external/bob-classic.service').read_text()
@@ -79,6 +97,7 @@ class ExternalRuntimeTest(unittest.TestCase):
         self.assertIn('preflight --require-authority',unit)
         self.assertIn('Restart=on-failure',unit)
         self.assertIn('StartLimitBurst=6',unit)
+        self.assertIn('BOB_EARLY_WARNING_REVIEW=1',unit)
         self.assertNotIn('kill -',unit.lower())
         self.assertNotIn('render',unit.lower())
 

@@ -112,6 +112,12 @@ def reconcile_entry(cash,control,case,q):
         raise ValueError('entry quantities or fees')
 
 
+def _research_receipt(path, slot, digest, state, observed_at, outcome):
+    import early_warning_external_review as review
+    return review.record_receipt(Path(path).parent/'early-warning-review-v1.sqlite3',
+                                 slot, digest, state, observed_at, outcome)
+
+
 def book(path, observation, proof, current_ms):
     now=observation['now']
     if type(now) is not int or now<EARLIEST:
@@ -123,6 +129,8 @@ def book(path, observation, proof, current_ms):
     slot=now//30000
     digest=hashlib.sha256(encoded(observation).encode()).hexdigest()
     db=sqlite3.connect(path,timeout=45,isolation_level=None)
+    review_enabled = os.environ.get("BOB_EARLY_WARNING_REVIEW") == "1" and not (
+        os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"))
     try:
         db.create_function('to_timestamp',1,lambda x:x)
         db.execute('BEGIN IMMEDIATE')
@@ -131,6 +139,8 @@ def book(path, observation, proof, current_ms):
         if previous and slot<=previous[0]:
             prior=db.execute('SELECT input_sha,result FROM receipts WHERE slot=?',(slot,)).fetchone()
             if prior and prior[0]==digest:
+                if review_enabled:
+                    _research_receipt(path, slot, digest, 'skipped', current_ms(), 'duplicate')
                 return {'status':'duplicate','accounts':json.loads(prior[1])}
             raise ValueError('conflicting or out-of-order event')
         if not 0<=current_ms()-now<=60000 or not trading_date(datetime.fromtimestamp(now/1000,ZONE).date()):
@@ -152,7 +162,7 @@ def book(path, observation, proof, current_ms):
             before[p]=ledger.execute('SELECT payload FROM bob_paper_control WHERE id=1').fetchone()[0]
             active=ledger.execute('SELECT payload FROM bob_paper_cases WHERE closed_at IS NULL LIMIT 1').fetchone()
             if active: trades[p]=active[0]['engine']['trade']
-        args={**observation,'trades':trades,'proof':proof}
+        args={**observation,'trades':trades,'proof':proof,'earlyWarningReview':review_enabled}
         analysis=json.loads(subprocess.run(['node',str(Path(__file__).parent/'ops/classic-repeat/analyze.cjs')],
                 input=encoded(args),text=True,capture_output=True,timeout=40,check=True).stdout)
         outcome={}
@@ -184,6 +194,22 @@ def book(path, observation, proof, current_ms):
             if all(row is not None for row in rows):result['profileEvidence']=rows
         except Exception:
             pass
+        # The six-arm review is a separate, opt-in research transaction. Its
+        # receipt can fail without changing or replaying the eight-account
+        # authoritative commit above.
+        if review_enabled:
+            try:
+                import early_warning_external_review as review
+                review.tick(Path(path).parent/'early-warning-review-v1.sqlite3',
+                            observation['bundle'], analysis.get('reviewMarket') or analysis['market'],
+                            {'confirmed': analysis['selection'],
+                             'warning': analysis.get('warningSelection') or {}},
+                            observation['quotes'], now,
+                            receipt={'slot':slot,'inputSha':digest,'observedAt':end})
+            except Exception as exc:
+                import sys
+                _research_receipt(path, slot, digest, 'failed', current_ms(), type(exc).__name__)
+                print('early-warning-review: '+type(exc).__name__, file=sys.stderr)
         return result
     finally:
         db.close()
