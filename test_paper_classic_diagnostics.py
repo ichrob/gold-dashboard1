@@ -88,9 +88,15 @@ class ClassicDiagnosticTest(unittest.TestCase):
             rows=[diag.profile_observation(p,now,now-1000,
                 dict(dataAt=now-1000,analysisBarAt=now-300000,direction='NEUTRAL',ready=True,priceFresh=True),
                 dict(checkedAt=now,reason='ABWARTEN: kein bestätigter gültiger Goldplan'),False) for p in diag.PROFILES]
+            summary=diag.record(root,t,now+1000,'observation-committed',rows)
+            self.assertEqual(summary['receiptStatus'],'complete')
+            self.assertEqual((summary['missingReceipts'],summary['invalidReceipts']),(0,0))
+            self.assertEqual((summary['lastEightSlot'],summary['lastEightAt']),(now//30000,now))
             diag.record(root,t,now+1000,'observation-committed',rows)
-            diag.record(root,t,now+1000,'observation-committed',rows)
-            diag.record(root,now+30000,now+31000,'duplicate')
+            duplicate=diag.record(root,now+30000,now+31000,'duplicate')
+            self.assertEqual(duplicate['receiptStatus'],'duplicate')
+            self.assertEqual(duplicate['missingReceipts'],len(diag.PROFILES))
+            self.assertEqual(duplicate['lastEightSlot'],now//30000)
             with sqlite3.connect(root/'cycle-diagnostics.sqlite3') as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM profile_cycles').fetchone()[0],len(diag.PROFILES))
                 self.assertEqual(db.execute('SELECT DISTINCT observation_slot,source_at,signal_bar_at,category FROM profile_cycles').fetchall(),

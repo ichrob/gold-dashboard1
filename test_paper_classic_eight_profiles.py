@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -70,14 +72,41 @@ class EightProfileTest(unittest.TestCase):
 
     def test_health_is_small_redacted_and_backoff_bounded(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(writer,'ROOT',Path(folder)):
-            session.write_health('data-block','source-timeout',1000,31000)
+            receipt=dict(receiptStatus='complete',missingReceipts=0,invalidReceipts=0,
+                         blockedReceipts=2,lastEightSlot=30,lastEightAt=999)
+            session.write_health('data-block','source-timeout',1000,31000,receipt)
             value=json.loads((Path(folder)/'health.json').read_text())
-            self.assertEqual(value,dict(version='classic-local-health-v1',state='data-block',code='source-timeout',updatedAt=1000,nextAt=31000))
+            self.assertEqual(value,dict(version='classic-local-health-v2',state='data-block',code='source-timeout',updatedAt=1000,nextAt=31000,**receipt))
             self.assertLess((Path(folder)/'health.json').stat().st_size,512)
         self.assertEqual(session.health_state('outside-session'),'market-pause')
         self.assertEqual(session.health_state('candle-unavailable'),'data-block')
         self.assertEqual(session.health_state('unexpected-error'),'process-failure')
+        self.assertEqual(session.health_state('writer-busy'),'process-failure')
+        self.assertEqual(session.health_state('diagnostics-unavailable',{'receiptStatus':'unavailable'}),'process-failure')
+        self.assertEqual(session.health_state('receipt-invalid',{'receiptStatus':'invalid'}),'process-failure')
+        self.assertEqual(session.health_state('duplicate',{'receiptStatus':'duplicate'}),'data-block')
+        self.assertEqual(session.health_state('observation-committed',{'receiptStatus':'missing'}),'data-block')
+        self.assertEqual(session.health_state('observation-committed',{'receiptStatus':'complete'}),'running')
         self.assertEqual([session.retry_seconds('unexpected-error',x) for x in range(1,8)],[30,60,120,240,300,300,300])
+
+    def test_selector_preserves_original_two_candle_boundary(self):
+        wrapper=Path(__file__).parent/'ops/classic-repeat/select-profiles.cjs'
+        with tempfile.TemporaryDirectory() as folder:
+            preload=Path(folder)/'preload.cjs'
+            preload.write_text("const M=require('module'),o=M._load;M._load=function(r,p,m){if(r.endsWith('paper_selection.js'))return {evaluate:x=>({route:x.twoCandlePaper?'two-candle':'main'})};return o.apply(this,arguments)};")
+            payload=dict(now=1,bundle={},products=[],quotes={},markets={
+                'trend1000dec':{'paperEntrySource':'main'},
+                'early5m1000nov':{'paperEntrySource':'two-candle-5m-paper-v1'}})
+            proc=subprocess.run(['node','--require',str(preload),str(wrapper)],input=json.dumps(payload),
+                                text=True,capture_output=True,check=True,env=dict(os.environ))
+            result=json.loads(proc.stdout)
+            self.assertEqual(result['trend1000dec']['route'],'main')
+            self.assertEqual(result['early5m1000nov']['route'],'two-candle')
+            payload['markets']['early5m1000nov']={'paperEntrySource':'unverified'}
+            result=json.loads(subprocess.run(['node','--require',str(preload),str(wrapper)],
+                input=json.dumps(payload),text=True,capture_output=True,check=True).stdout)
+            self.assertEqual(result['early5m1000nov']['choices'],[])
+            self.assertEqual(result['trend1000dec']['route'],'main')
 
 
 if __name__=='__main__': unittest.main()

@@ -154,6 +154,29 @@ def record(root, started_ms, ended_ms, code, profile_rows=None):
             db.execute('DELETE FROM cycles WHERE slot <= (SELECT MAX(slot) FROM cycles) - ?', (KEEP_SLOTS,))
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_cycles'").fetchone():
                 db.execute('DELETE FROM profile_cycles WHERE observation_slot <= (SELECT MAX(slot) FROM cycles) - ?', (KEEP_SLOTS,))
+        last_slot=last_at=None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_cycles'").fetchone():
+            row=db.execute('SELECT observation_slot,MAX(observation_at) FROM profile_cycles '
+                'GROUP BY observation_slot HAVING COUNT(*)=? AND COUNT(DISTINCT profile)=? '
+                'ORDER BY observation_slot DESC LIMIT 1',(len(PROFILES),len(PROFILES))).fetchone()
+            if row: last_slot,last_at=row
+        if observation_slot is not None:
+            stored=db.execute('SELECT profile,observation_at,source_at,market_at,signal_bar_at,direction,category,source_verified '
+                              'FROM profile_cycles WHERE observation_slot=? ORDER BY profile',
+                              (observation_slot,)).fetchall()
+            expected=sorted((r['profile'],r['observationAt'],r['sourceAt'],r['marketAt'],
+                             r['signalBarAt'],r['direction'],r['category'],int(r['sourceVerified']))
+                            for r in profile_rows)
+            if stored!=expected:
+                raise ValueError('profile evidence not stored')
+            blocked=sum(x[6] in ('source_gap','product_gap','rule_block','other') for x in stored)
+            return dict(receiptStatus='complete',missingReceipts=0,invalidReceipts=0,
+                        blockedReceipts=blocked,lastEightSlot=last_slot,lastEightAt=last_at)
+        status={'duplicate':'duplicate','writer-busy':'busy'}.get(code,'missing')
+        result=dict(receiptStatus=status,missingReceipts=len(PROFILES),invalidReceipts=0,
+                    blockedReceipts=0)
+        if last_slot is not None: result.update(lastEightSlot=last_slot,lastEightAt=last_at)
+        return result
     finally:
         db.close()
 
