@@ -89,6 +89,24 @@ async function researchReport(sql, cache, entries) {
 
 export class CaptureResults extends WorkflowEntrypoint {
   async run(event, step) {
+    if (event.instanceId.startsWith('daily-')) {
+      const day = event.instanceId.slice(6);
+      const due = Date.parse(day + 'T20:52:00Z');
+      if (!Number.isFinite(due) || new Date(due).toISOString().slice(0, 10) !== day) {
+        throw new Error('Invalid daily capture date');
+      }
+      const wait = await step.do('Check capture time', async () => due > Date.now());
+      if (wait) await step.sleepUntil('Wait for weekday capture', new Date(due));
+      await step.do('Queue next weekday before capture', async () => {
+        const next = new Date(Math.max(due, Date.now()));
+        next.setUTCHours(20, 52, 0, 0);
+        if (next.getTime() <= Date.now()) next.setUTCDate(next.getUTCDate() + 1);
+        while ([0, 6].includes(next.getUTCDay())) next.setUTCDate(next.getUTCDate() + 1);
+        const id = 'daily-' + next.toISOString().slice(0, 10);
+        await this.env.CAPTURE.createBatch([{ id }]);
+        return id;
+      });
+    }
     return step.do('Capture verified external results', { retries:{limit:2,delay:'5 seconds',backoff:'exponential'},timeout:'45 seconds' }, async () => {
       const sql = postgres(this.env.RESULTS.connectionString, {max:1,prepare:false,fetch_types:false,connect_timeout:8,onnotice(){}});
       try {
@@ -123,10 +141,6 @@ export class CaptureResults extends WorkflowEntrypoint {
   }
 }
 export default {
-  async scheduled(event, env) {
-    const day = new Date(event.scheduledTime).toISOString().slice(0, 10);
-    await env.CAPTURE.create({ id: 'daily-' + day });
-  },
   fetch() {
     return new Response(null, { status: 404 });
   }
