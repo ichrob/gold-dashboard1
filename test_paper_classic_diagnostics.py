@@ -113,7 +113,7 @@ class ClassicDiagnosticTest(unittest.TestCase):
                    spot_price_as_of=datetime.fromtimestamp(stamp/1000,timezone.utc).isoformat())},quotes={},products=[])
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'synthetic.sqlite3'
-            with patch.object(writer.simulation.background_push,'degiro_session',return_value='trading'), patch.object(writer.subprocess,'run',return_value=subprocess.CompletedProcess([],0,stdout=json.dumps(analysis))):
+            with patch.object(writer.simulation.background_push,'degiro_session',return_value='trading'), patch.object(writer.subprocess,'run',return_value=subprocess.CompletedProcess([],0,stdout=json.dumps(analysis))), patch.object(writer.accounts,'assert_ready'), patch.object(writer,'ACTIVE_PROFILES',tuple(writer.CAPITAL)), patch.object(diag,'PROFILES',tuple(writer.CAPITAL)), patch.object(writer,'profile_selections',return_value={p:{'choices':[]} for p in writer.CAPITAL}):
                 result=writer.book(path,observation,{},lambda:now+1000)
                 self.assertEqual(result['status'],'booked')
                 self.assertEqual(len(result['profileEvidence']),4)
@@ -136,3 +136,4 @@ class ClassicDiagnosticTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

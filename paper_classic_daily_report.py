@@ -4,7 +4,8 @@ from contextlib import closing
 from pathlib import Path
 
 SLOT_MS = 30_000
-PROFILES = ('trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov')
+PROFILES = ('trend800nov', 'normal1000nov', 'ema3000nov', 'noema5000nov',
+            'trend1000dec', 'normal1000dec', 'early1000dec', 'early5m1000nov')
 CATEGORIES = ('no_signal', 'source_gap', 'product_gap', 'rule_block', 'entered', 'existing_position', 'other')
 
 
@@ -47,3 +48,4 @@ def summarize(path, start_ms, stop_ms, as_of_ms):
             report['profiles'][profile] = dict(storedWindows=total, unobservedWindows=expected-total,
                 categories=counts[profile], sourceUnverified=unverified[profile])
     return report
+

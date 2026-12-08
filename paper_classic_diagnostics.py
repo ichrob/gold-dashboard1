@@ -50,7 +50,8 @@ def error_code(exc):
 
 
 
-PROFILES=('trend800nov','normal1000nov','ema3000nov','noema5000nov')
+PROFILES=('trend800nov','normal1000nov','ema3000nov','noema5000nov',
+          'trend1000dec','normal1000dec','early1000dec','early5m1000nov')
 CATEGORIES=frozenset(('no_signal','source_gap','product_gap','rule_block','entered','existing_position','other'))
 DIRECTIONS=frozenset(('LONG','SHORT','NEUTRAL','unknown'))
 RULE_CODES=frozenset(('plan-not-ready','knockout-protection','signal-score-weak','risk-limit',
@@ -155,3 +156,4 @@ def record(root, started_ms, ended_ms, code, profile_rows=None):
                 db.execute('DELETE FROM profile_cycles WHERE observation_slot <= (SELECT MAX(slot) FROM cycles) - ?', (KEEP_SLOTS,))
     finally:
         db.close()
+

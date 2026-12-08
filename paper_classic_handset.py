@@ -155,7 +155,7 @@ def live():
         with sqlite3.connect('file:'+str(dbpath)+'?mode=ro',uri=True) as db:
             if db.execute('SELECT cohort,owner FROM writer_identity').fetchall()!=[(writer.COHORT,(root/'owner').read_text().strip())]:
                 raise RuntimeError('wrong registered ledger')
-            for p in writer.CAPITAL:
+            for p in writer.ACTIVE_PROFILES:
                 table=writer.profiles.names(p)['bob_paper_cases']
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                     for (raw,) in db.execute(f'SELECT payload FROM {table} WHERE closed_at IS NULL'):
@@ -186,3 +186,4 @@ if __name__=='__main__':
             print('writer already running')
             sys.exit(0)
         print(json.dumps(live(),separators=(',',':')))
+
