@@ -17,7 +17,7 @@ import paper_classic_accounts as accounts
 COHORT = 'classic-repeat-20261207'
 CAPITAL = {'trend800nov':800, 'normal1000nov':1000, 'ema3000nov':3000, 'noema5000nov':5000}
 ACTIVE_PROFILES = accounts.ACTIVE_PROFILES
-ROOT = Path.home()/'.local/share/bob-classic-repeat'
+ROOT = Path(os.environ.get('BOB_CLASSIC_ROOT', Path.home()/'.local/share/bob-classic-repeat'))
 ZONE = ZoneInfo('Europe/Zurich')
 EARLIEST = int(datetime(2026,12,7,8,tzinfo=ZONE).timestamp()*1000)
 # Exchange holiday calendar for the December 2026 cohort.

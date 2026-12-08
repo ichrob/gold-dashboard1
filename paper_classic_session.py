@@ -78,6 +78,12 @@ def main():
         except BlockingIOError:
             print('Die Buchungssitzung läuft bereits.',flush=True)
             return
+        if os.environ.get('BOB_CLASSIC_EXTERNAL')=='1':
+            # A redacted start receipt makes a later, controlled systemd
+            # restart independently distinguishable from a continuous process.
+            # It has no account fields and never changes the paper ledger.
+            import paper_classic_external as external
+            external.record_start(writer.ROOT)
         consecutive=0
         while True:
             started_ms=int(time.time()*1000); now=started_ms
