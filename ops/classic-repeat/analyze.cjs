@@ -33,5 +33,23 @@ const selector = require('../../paper_selection.js');
     if (!byTrade.has(key)) byTrade.set(key,evaluate({...config,trade}));
     monitoring[profile] = byTrade.get(key);
   }
-  process.stdout.write(JSON.stringify({market,selection,monitoring,learningPolicy}));
+  let warningSelection;
+  // On the external research executor only. Python independently validates
+  // the displayed warning's own paper plan and the product/KO evidence.
+  if (input.earlyWarningReview === true && !process.env.RENDER && !process.env.RENDER_SERVICE_ID) {
+    const w = market.earlyWarning || {};
+    const plan = market.warningPaperPlan;
+    if (w.available === true && ['active','watch'].includes(w.state) &&
+        w.comparisonOnly === true && w.affectsApproval === false &&
+        w.extensionRisk !== true && ['LONG','SHORT'].includes(w.direction) &&
+        Number.isSafeInteger(w.signalBarAt) && now < w.expiresAt &&
+        plan?.kind === 'candidate' && plan.direction === w.direction && plan.unit === 'USD/oz') {
+      try {
+        const warningMarket = {...market,direction:w.direction,plan,analysisBarAt:w.signalBarAt};
+        warningSelection = selector.evaluate({market:warningMarket,bundle:input.bundle,
+          products:input.products,quotes:input.quotes},now);
+      } catch (_) { warningSelection = {choices:[]}; }
+    }
+  }
+  process.stdout.write(JSON.stringify({market,selection,monitoring,learningPolicy,warningSelection}));
 })().catch(e => {console.error(e.message);process.exitCode=1;});

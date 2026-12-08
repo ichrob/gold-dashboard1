@@ -1,0 +1,11 @@
+# Externe Frühwarn-Verbesserung (08.12.2026)
+Auftrag aus der Nutzeranalyse: alle sechs Maßnahmen, außerhalb Render. Ergänzung zu #1891 / #2310, keine Änderung der bestehenden Konten, keine echte Order, kein automatisches Überschreiben der Regeln.
+
+- Originale Warnung und 0/30/60/120-Sekunden-Nachprüfung, separater ADX>=20/15m-DMI-Filter als eingefrorene Hypothese.
+- Spätere Hauptbestätigung derselben Warnung separat, kein nachträglicher Einstieg. Gemeinsame Episode, gleiche Beobachtungsfenster relativ zum jeweiligen Einstieg; gleichzeitige Hauptsignale sind keine Vorwarnvorteile.
+- Original-Spot-Ergebnisse nach 1/5/15/30/60 Minuten, keine Interpolation. 90s-Lücke -> unvollständig. Abgelaufene Warnung ist kein Einstieg.
+- Produktmodell nur mit vorhandener validierter nativer EUR-Emittentenquote, geprüftem Plan und KO-Schutz. Beobachteter Brief-/Geldkurs, ganze Stücke, 1 EUR pro Seite + 0,05% Slippage pro Seite; kein Brokerfill oder tatsächlicher Nettogewinn. Ungeklärter KO/Kurs ist unbekannt, nicht Null. Paarung finanzieller Fälle nur bei gleicher ISIN. Keine Handelssignale oder Schutzregeln ändern.
+- Deskriptive Verlust-/Sperrgründe und gepaarte zeitlich getrennte Auswertung. Minimum 20 Tage/100 Paare/50 spätere Validierungspaare ist nur ein Forschungsziel, keine Freigabe.
+- Separater begrenzter SQLite-Bestand auf Samsung (max. 4096 Episoden, 4 aktiv, keine stillen Löschungen); kein neuer Render-Job, keine neuen Providerabfragen, kein neues D1-Register. CLI liest nur diesen Bestand.
+- Integration ist opt-in mit BOB_EARLY_WARNING_REVIEW=1 im **bereits autorisierten externen** lokalen Writer. Nicht auf Render setzen. Vorhandener Writer muss separat geprüft und auf Gerät installiert werden; kein zweiter Writer. Das Flag ist bis zur geprüften Installation deaktiviert. Ein technischer Start ohne echte neue Warnung ist kein Studiennachweis. Bestehenden #2310-Owner einbinden, dessen Änderungen nicht überschreiben.
+- Abnahme: gezielte Tests + unabhängige Prüfung, exakte Main-/Geräterevision, erster echter Warnfall mit Original-Zeit und getrenntem Datenbestand; alle fälligen 1/5/15/30/60m-Horizonte, Rechecks und Sperren nachweisen; Vergleich nach Kosten nur bei echten Issuerbelegen. Keine Freigabe der Live-Strategie.

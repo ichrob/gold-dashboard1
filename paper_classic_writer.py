@@ -124,7 +124,9 @@ def book(path, observation, proof, current_ms):
             before[p]=ledger.execute('SELECT payload FROM bob_paper_control WHERE id=1').fetchone()[0]
             active=ledger.execute('SELECT payload FROM bob_paper_cases WHERE closed_at IS NULL LIMIT 1').fetchone()
             if active: trades[p]=active[0]['engine']['trade']
-        args={**observation,'trades':trades,'proof':proof}
+        review_enabled = os.environ.get("BOB_EARLY_WARNING_REVIEW") == "1" and not (
+            os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"))
+        args={**observation,'trades':trades,'proof':proof,'earlyWarningReview':review_enabled}
         analysis=json.loads(subprocess.run(['node',str(Path(__file__).parent/'ops/classic-repeat/analyze.cjs')],
                 input=encoded(args),text=True,capture_output=True,timeout=40,check=True).stdout)
         outcome={}
@@ -142,6 +144,19 @@ def book(path, observation, proof, current_ms):
             raise ValueError('inputs expired before commit')
         db.execute('INSERT INTO receipts VALUES(?,?,?)',(slot,digest,encoded(outcome)))
         db.commit()
+        # Separate, optional local research after the authoritative paper
+        # transaction. Failure must never change a committed account result.
+        if review_enabled:
+            try:
+                import early_warning_external_review as review
+                review.tick(Path(path).parent/'early-warning-review-v1.sqlite3',
+                            observation['bundle'], analysis['market'],
+                            {'confirmed': analysis['selection'],
+                             'warning': analysis.get('warningSelection') or {}},
+                            observation['quotes'], now)
+            except Exception as exc:
+                import sys
+                print('early-warning-review: '+type(exc).__name__, file=sys.stderr)
         return {'status':'booked','accounts':outcome}
     finally:
         db.close()
