@@ -34,22 +34,33 @@ const selector = require('../../paper_selection.js');
     monitoring[profile] = byTrade.get(key);
   }
   let warningSelection;
+  let reviewMarket;
   // On the external research executor only. Python independently validates
   // the displayed warning's own paper plan and the product/KO evidence.
   if (input.earlyWarningReview === true && !process.env.RENDER && !process.env.RENDER_SERVICE_ID) {
-    const w = market.earlyWarning || {};
-    const plan = market.warningPaperPlan;
+    // The shared evaluator retains its productive output contract. Normal
+    // confirmation time is derived only in this research adapter and only
+    // from the exact triggering closed 5m bar. Accelerated mode must already
+    // carry its distinct source timestamp.
+    reviewMarket = {...market};
+    if (!Number.isSafeInteger(reviewMarket.confirmationAt) &&
+        reviewMarket.entryTiming === 'five-minute-confirmation' &&
+        Number.isSafeInteger(reviewMarket.analysisBarAt)) {
+      reviewMarket.confirmationAt = reviewMarket.analysisBarAt + 300000;
+    }
+    const w = reviewMarket.earlyWarning || {};
+    const plan = reviewMarket.warningPaperPlan;
     if (w.available === true && ['active','watch'].includes(w.state) &&
         w.comparisonOnly === true && w.affectsApproval === false &&
         w.extensionRisk !== true && ['LONG','SHORT'].includes(w.direction) &&
         Number.isSafeInteger(w.signalBarAt) && now < w.expiresAt &&
         plan?.kind === 'candidate' && plan.direction === w.direction && plan.unit === 'USD/oz') {
       try {
-        const warningMarket = {...market,direction:w.direction,plan,analysisBarAt:w.signalBarAt};
+        const warningMarket = {...reviewMarket,direction:w.direction,plan,analysisBarAt:w.signalBarAt};
         warningSelection = selector.evaluate({market:warningMarket,bundle:input.bundle,
           products:input.products,quotes:input.quotes},now);
       } catch (_) { warningSelection = {choices:[]}; }
     }
   }
-  process.stdout.write(JSON.stringify({market,selection,monitoring,learningPolicy,warningSelection}));
+  process.stdout.write(JSON.stringify({market,selection,monitoring,learningPolicy,warningSelection,reviewMarket}));
 })().catch(e => {console.error(e.message);process.exitCode=1;});

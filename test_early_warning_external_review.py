@@ -2,7 +2,10 @@
 import unittest
 import sys
 import types
+import sqlite3
+import tempfile
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 from unittest.mock import patch
 import early_warning_external_review as r
@@ -139,6 +142,55 @@ class ExternalWarningReview(unittest.TestCase):
     def test_external_only(self):
         with patch.dict("os.environ",{"RENDER":"true"}):
             with self.assertRaises(RuntimeError): r.external_only()
+
+    def test_separate_receipt_is_append_only_and_conflict_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)/"review.sqlite3"
+            digest = "a"*64
+            first = r.record_receipt(state, 11, digest, "failed", T, "RuntimeError")
+            self.assertEqual(first["state"], "failed")
+            # A later duplicate is explicit but cannot rewrite prior evidence.
+            second = r.record_receipt(state, 11, digest, "skipped", T+1, "duplicate")
+            self.assertEqual(second, first)
+            with self.assertRaisesRegex(ValueError, "conflicting review receipt"):
+                r.record_receipt(state, 11, "b"*64, "skipped", T+2, "duplicate")
+            self.assertEqual(r.report(state)["researchReceiptStates"],
+                             {"committed": 0, "skipped": 0, "failed": 1})
+
+    def test_research_state_and_committed_receipt_roll_back_together(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)/"review.sqlite3"
+            with sqlite3.connect(state) as db:
+                r._initialize(db)
+                with self.assertRaises(RuntimeError):
+                    with db:
+                        db.execute("INSERT INTO review VALUES('case',1,'{}')")
+                        r._write_receipt(db, 12, "c"*64, "committed", T, "started")
+                        raise RuntimeError("simulated interruption")
+                self.assertEqual(db.execute("SELECT count(*) FROM review").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM review_receipts").fetchone()[0], 0)
+
+    def test_skipped_receipt_marks_duplicate_without_research_replay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)/"review.sqlite3"
+            saved = r.record_receipt(state, 13, "d"*64, "skipped", T, "duplicate")
+            self.assertEqual(saved["state"], "skipped")
+            self.assertEqual(saved["outcome"], "duplicate")
+            self.assertEqual(r.report(state)["cases"], 0)
+
+    def test_research_adapter_does_not_change_shared_market_contract(self):
+        root = Path(__file__).parent
+        shared = (root/"background_analysis.js").read_text()
+        adapter = (root/"ops/classic-repeat/analyze.cjs").read_text()
+        writer = (root/"paper_classic_writer.py").read_text()
+        self.assertIn("confirmationAt:signalState.confirmationAt||null", shared)
+        self.assertNotIn("entryTiming:signalState.entryTiming||'five-minute-confirmation',confirmationAt,baseDirection", shared)
+        self.assertIn("reviewMarket = {...market}", adapter)
+        self.assertIn("reviewMarket.confirmationAt = reviewMarket.analysisBarAt + 300000", adapter)
+        self.assertIn("analysis.get('reviewMarket') or analysis['market']", writer)
+        self.assertIn("'skipped', current_ms(), 'duplicate'", writer)
+        self.assertIn("receipt={'slot':slot,'inputSha':digest,'observedAt':end}", writer)
+        self.assertIn("'failed', current_ms(), type(exc).__name__", writer)
 
 if __name__ == "__main__":
     unittest.main()

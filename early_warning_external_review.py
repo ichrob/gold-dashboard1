@@ -274,7 +274,83 @@ def advance(case, market, q, now, selections, quotes,
     return c
 
 
-def tick(path, bundle, market, selections, quotes, now):
+def _initialize(db):
+    db.execute("CREATE TABLE IF NOT EXISTS review(id TEXT PRIMARY KEY, active INTEGER NOT NULL, payload TEXT NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS review_active ON review(active)")
+    db.execute("""CREATE TABLE IF NOT EXISTS review_receipts(
+        slot INTEGER PRIMARY KEY,
+        input_sha TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('committed','skipped','failed')),
+        outcome TEXT NOT NULL,
+        observed_at INTEGER NOT NULL)""")
+
+
+def _write_receipt(db, slot, input_sha, state, observed_at, outcome):
+    if type(slot) is not int or slot < 0 or type(observed_at) is not int:
+        raise ValueError("invalid review receipt clock")
+    if (type(input_sha) is not str or len(input_sha) != 64
+            or any(c not in "0123456789abcdef" for c in input_sha)):
+        raise ValueError("invalid review receipt digest")
+    if state not in ("committed", "skipped", "failed"):
+        raise ValueError("invalid review receipt state")
+    if type(outcome) is not str or not outcome or len(outcome) > 80:
+        raise ValueError("invalid review receipt outcome")
+    prior = db.execute(
+        "SELECT input_sha,state,outcome,observed_at FROM review_receipts WHERE slot=?",
+        (slot,)).fetchone()
+    if prior:
+        if prior[0] != input_sha:
+            raise ValueError("conflicting review receipt")
+        # A research receipt is append-only. In particular, a duplicate retry
+        # cannot turn a prior failure or committed observation into success.
+        return {"slot": slot, "inputSha": prior[0], "state": prior[1],
+                "outcome": prior[2], "observedAt": prior[3]}
+    db.execute("INSERT INTO review_receipts VALUES(?,?,?,?,?)",
+               (slot, input_sha, state, outcome, observed_at))
+    return {"slot": slot, "inputSha": input_sha, "state": state,
+            "outcome": outcome, "observedAt": observed_at}
+
+
+def record_receipt(path, slot, input_sha, state, observed_at, outcome):
+    """Record a non-executing research result without replaying a paper event."""
+    external_only()
+    from pathlib import Path
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with sqlite3.connect(path, timeout=2) as db:
+        _initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        return _write_receipt(db, slot, input_sha, state, observed_at, outcome)
+
+
+def _tick(db, original, quality, market, selections, quotes, now):
+    rows = db.execute("SELECT id,payload FROM review WHERE active=1 LIMIT ?", (MAX_ACTIVE,)).fetchall()
+    active = 0
+    for key, raw in rows:
+        before = json.loads(raw)
+        after = advance(before, market, quality, now, selections, quotes)
+        active += after["status"] == "open"
+        if before != after:
+            db.execute("UPDATE review SET active=?,payload=? WHERE id=?",
+                       (int(after["status"] == "open"), json.dumps(after, allow_nan=False), key))
+    if not original.warning_eligible(market, quality, now):
+        return {"status": "observed", "active": active, "newCase": False}
+    # Already-confirmed opportunities are not evidence of a warning lead.
+    if market.get("direction") == market["earlyWarning"]["direction"]:
+        return {"status": "simultaneous-main", "active": active, "newCase": False}
+    new = seed(market, quality, now)
+    if db.execute("SELECT 1 FROM review WHERE id=?", (new["id"],)).fetchone():
+        return {"status": "duplicate-warning", "active": active, "newCase": False}
+    if active >= MAX_ACTIVE or db.execute("SELECT count(*) FROM review").fetchone()[0] >= MAX_CASES:
+        return {"status": "capacity-deferred", "active": active, "newCase": False}
+    if new["deadlineAt"]-now < 60*60000:
+        return {"status": "session-horizon-too-short", "active": active, "newCase": False}
+    new = advance(new, market, quality, now, selections, quotes)
+    db.execute("INSERT INTO review VALUES(?,?,?)", (new["id"], 1, json.dumps(new, allow_nan=False)))
+    return {"status": "started", "active": active+1, "newCase": True}
+
+
+def tick(path, bundle, market, selections, quotes, now, receipt=None):
     external_only()
     import early_warning_spot_study as original
     from pathlib import Path
@@ -286,33 +362,15 @@ def tick(path, bundle, market, selections, quotes, now):
     if spot.get("estimated") is not False:
         quality["verified"] = False
     with sqlite3.connect(path, timeout=2) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS review(id TEXT PRIMARY KEY, active INTEGER NOT NULL, payload TEXT NOT NULL)")
-        db.execute("CREATE INDEX IF NOT EXISTS review_active ON review(active)")
+        _initialize(db)
         db.execute("BEGIN IMMEDIATE")
-        rows = db.execute("SELECT id,payload FROM review WHERE active=1 LIMIT ?", (MAX_ACTIVE,)).fetchall()
-        active = 0
-        for key, raw in rows:
-            before = json.loads(raw)
-            after = advance(before, market, quality, now, selections, quotes)
-            active += after["status"] == "open"
-            if before != after:
-                db.execute("UPDATE review SET active=?,payload=? WHERE id=?",
-                           (int(after["status"] == "open"), json.dumps(after, allow_nan=False), key))
-        if not original.warning_eligible(market, quality, now):
-            return {"status": "observed", "active": active, "newCase": False}
-        # Already-confirmed opportunities are not evidence of a warning lead.
-        if market.get("direction") == market["earlyWarning"]["direction"]:
-            return {"status": "simultaneous-main", "active": active, "newCase": False}
-        new = seed(market, quality, now)
-        if db.execute("SELECT 1 FROM review WHERE id=?", (new["id"],)).fetchone():
-            return {"status": "duplicate-warning", "active": active, "newCase": False}
-        if active >= MAX_ACTIVE or db.execute("SELECT count(*) FROM review").fetchone()[0] >= MAX_CASES:
-            return {"status": "capacity-deferred", "active": active, "newCase": False}
-        if new["deadlineAt"]-now < 60*60000:
-            return {"status": "session-horizon-too-short", "active": active, "newCase": False}
-        new = advance(new, market, quality, now, selections, quotes)
-        db.execute("INSERT INTO review VALUES(?,?,?)", (new["id"], 1, json.dumps(new, allow_nan=False)))
-        return {"status": "started", "active": active+1, "newCase": True}
+        result = _tick(db, original, quality, market, selections, quotes, now)
+        if receipt is not None:
+            saved = _write_receipt(
+                db, receipt["slot"], receipt["inputSha"], "committed",
+                receipt["observedAt"], result["status"])
+            result = {**result, "receipt": saved}
+        return result
 
 
 def summarize(cases):
@@ -388,9 +446,16 @@ def report(path):
     uri = Path(path).resolve().as_uri()+"?mode=ro"
     with sqlite3.connect(uri, uri=True, timeout=2) as db:
         rows = db.execute("SELECT payload FROM review ORDER BY id LIMIT ?", (MAX_CASES+1,)).fetchall()
+        try:
+            receipts = dict(db.execute(
+                "SELECT state,count(*) FROM review_receipts GROUP BY state").fetchall())
+        except sqlite3.OperationalError:
+            receipts = {}
     if len(rows)>MAX_CASES:
         raise ValueError("review capacity exceeded")
-    return summarize([json.loads(raw) for raw, in rows])
+    return {**summarize([json.loads(raw) for raw, in rows]),
+            "researchReceiptStates": {state: receipts.get(state, 0)
+                                      for state in ("committed", "skipped", "failed")}}
 
 
 if __name__ == "__main__":
