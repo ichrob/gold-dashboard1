@@ -169,18 +169,24 @@ def advance(case, market, q, now, selections, quotes,
     for name, arm in c["arms"].items():
         if arm["status"] == "waiting":
             if name == "confirmed":
-                if source-c["startedAt"] >= 30*60000:
+                if now-c["startedObservedAt"] >= 30*60000:
                     arm.update(status="no-entry", reason="no-confirmation-in-window")
                     continue
-                if not (source > c["startedAt"] and market.get("direction") == c["direction"]):
+                if not (source > c["startedAt"] and source >= c["startedObservedAt"]
+                        and market.get("direction") == c["direction"]):
                     continue
                 scoped, selection, earliest = market, selections.get("confirmed", {}), source
             else:
                 delay = 0 if name == "trend_filter" else int(name[5:])
-                earliest = c["startedAt"] + delay*1000
+                # The delay is measured from receipt of the warning, not
+                # from an already-old provider clock. Zero-delay uses the
+                # original snapshot, later entries need a newly observed price.
+                earliest = c["startedAt"] if delay == 0 else c["startedObservedAt"] + delay*1000
                 if source < earliest:
+                    if now-earliest > TOLERANCE_MS and delay:
+                        arm.update(status="inconclusive", reason="recheck-clock-missed")
                     continue
-                if source-earliest > TOLERANCE_MS:
+                if delay and now-earliest > TOLERANCE_MS:
                     arm.update(status="inconclusive", reason="recheck-clock-missed")
                     continue
                 if not usable_warning(market, c, now):
@@ -282,6 +288,13 @@ def summarize(cases):
             products = [h["product"] for _, h in valid if h["product"]["status"] == "observed-issuer-model"]
             paired = []
             same_product = []
+            # Keep abstention separate from a missing observation. It is
+            # meaningful only against a measured baseline opportunity.
+            no_entry = []
+            for c in cases:
+                base = c["arms"]["early0"].get("horizons", {}).get(key)
+                if c["arms"][name]["status"] == "no-entry" and base and base["status"] == "observed":
+                    no_entry.append(base)
             for c, h in valid:
                 baseline = c["arms"]["early0"].get("horizons", {}).get(key)
                 if baseline and baseline["status"] == "observed":
@@ -291,9 +304,10 @@ def summarize(cases):
                             and a["isin"] == b["isin"]):
                         same_product.append(a["netEur"]-b["netEur"])
             days = sorted({d for d, _ in paired})
-            # Freeze first 10 dates for exploration. No live promotion from
-            # these descriptive samples, even when the minimum is reached.
-            validation = [v for d, v in paired if d in days[10:]]
+            # Shared chronological split for every arm and horizon, not a
+            # per-arm split selected according to outcomes.
+            cohort_days = sorted({c["day"] for c in cases})
+            validation = [v for d, v in paired if d in cohort_days[10:]]
             horizons[key] = {"observed": len(valid), "unknownOrNoEntry": len(cases)-len(valid),
                              "directionHits": sum(h["directionHit"] for _, h in valid),
                              "spotReturnSumPct": round(sum(h["spotReturnPct"] for _, h in valid), 8),
@@ -301,6 +315,15 @@ def summarize(cases):
                              "netModelEurSum": round(sum(p["netEur"] for p in products), 6) if products else None,
                              "costModelLosses": sum(p["netEur"] < 0 for p in products),
                              "pairedSpotCases": len(paired), "pairedSpotDays": len(days),
+                             "pairedNoEntryCases": len(no_entry),
+                             "baselineDirectionalLossesAvoided": sum(h["spotReturnPct"] < 0 for h in no_entry),
+                             "baselineDirectionalGainsMissed": sum(h["spotReturnPct"] > 0 for h in no_entry),
+                             "baselinePricedModelLossesAvoided": sum(
+                                 h["product"]["status"] == "observed-issuer-model" and h["product"]["netEur"] < 0
+                                 for h in no_entry),
+                             "baselinePricedModelGainsMissed": sum(
+                                 h["product"]["status"] == "observed-issuer-model" and h["product"]["netEur"] > 0
+                                 for h in no_entry),
                              "pairedSpotDifferencePctSum": round(sum(v for _,v in paired), 8),
                              "validationPairs": len(validation),
                              "validationDifferencePctSum": round(sum(validation), 8) if validation else None,

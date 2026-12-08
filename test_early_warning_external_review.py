@@ -60,6 +60,27 @@ class ExternalWarningReview(unittest.TestCase):
         c=advance(r.seed(market(),q(),T),market(),T)
         self.assertEqual(r.advance(c,market(),q(),T+30000,{}, {},entry_fn=entry,observe_fn=observe),c)
 
+    @patch("paper_portfolios.warning_paper_market", side_effect=lambda m, n:m)
+    def test_delay_starts_at_observed_warning_not_old_spot(self, mocked):
+        observed = T + 20000
+        c = r.seed(market(),q(),observed)
+        c = r.advance(c,market(),q(),observed,{}, {},entry_fn=entry,observe_fn=observe)
+        c = advance(c,market(),T+30000)
+        self.assertEqual(c["arms"]["early30"]["status"],"waiting")
+        c = advance(c,market(),T+60000)
+        self.assertEqual(c["arms"]["early30"]["entryAt"],T+60000)
+
+    @patch("paper_portfolios.warning_paper_market", side_effect=lambda m, n:m)
+    def test_filter_reports_avoided_losses_without_fabricated_return(self, mocked):
+        c=advance(r.seed(market(),q(),T),market(),T)
+        c=advance(c,market(99),T+30000,99)
+        c=advance(c,market(98),T+60000,98)
+        h=r.summarize([c])["arms"]["trend_filter"]["horizons"]["1"]
+        self.assertEqual(h["pairedNoEntryCases"],1)
+        self.assertEqual(h["baselineDirectionalLossesAvoided"],1)
+        self.assertEqual(h["observed"],0)
+        self.assertIsNone(h["netModelEurSum"])
+
     def test_external_only(self):
         with patch.dict("os.environ",{"RENDER":"true"}):
             with self.assertRaises(RuntimeError): r.external_only()
