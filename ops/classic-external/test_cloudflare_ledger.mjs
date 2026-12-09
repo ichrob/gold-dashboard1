@@ -15,7 +15,7 @@ import {DurableObject} from 'cloudflare:workers';
 ` + source + `
 export class Ledger extends DurableObject {
   async fetch(req) {
-    const {kind,event,raise,expire,legacy,badDeadline,identityChange} = await req.json();
+    const {kind,event,raise,expire,legacy,badDeadline,identityChange,caseChange,controlChange} = await req.json();
     const storage = this.ctx.storage, sql = storage.sql;
     if (kind==='open') {
       const deadlines=Object.fromEntries(classicProfiles.map(p=>[p,6000000]));
@@ -45,9 +45,11 @@ export class Ledger extends DurableObject {
     if(kind==='position') {
       const p='trend800nov', base='bob_paper_'+p;
       const ctl=JSON.parse(sql.exec('SELECT payload FROM '+base+'_control WHERE id=1').one().payload);
-      sql.exec('INSERT INTO '+base+'_cases(id,payload) VALUES(?,?)','case1',
-        JSON.stringify({engine:{trade:{direction:'LONG'}},privateUnrelated:'omitted'}));
-      if (!raise) sql.exec('UPDATE '+base+'_control SET payload=? WHERE id=1',JSON.stringify({...ctl,activeCase:'case1'}));
+      sql.exec('INSERT INTO '+base+'_cases(id,day,payload) VALUES(?,?,?)','case1','2026-12-07',
+        JSON.stringify({id:'case1',day:'2026-12-07',profile:p,campaign:classicCampaign,
+          engine:{trade:{direction:'LONG'}},privateUnrelated:'omitted',...caseChange}));
+      if (!raise) sql.exec('UPDATE '+base+'_control SET payload=? WHERE id=1',
+        JSON.stringify({...ctl,activeCase:'case1',...controlChange}));
       return Response.json(true);
     }
     if(kind==='read') return Response.json({cash:classicProfiles.map(p=>
@@ -114,6 +116,20 @@ try {
   await call({kind:'open'},'inconsistent');
   await call({kind:'position',raise:true},'inconsistent');
   assert.deepEqual(await call({kind:'prepare'},'inconsistent'),{error:'open case mismatch',requests:[]});
+  // Conflicting stored identity must never reach the private evaluator.
+  for(const [i,caseChange] of [
+    {id:'wrong-case'}, {profile:'normal1000nov'}, {campaign:'old-campaign'}, {day:'2026-12-08'}
+  ].entries()){
+    const name='wrong-case-'+i;
+    await call({kind:'open'},name);
+    await call({kind:'position',caseChange},name);
+    assert.deepEqual(await call({kind:'prepare'},name),
+      {error:'open case identity mismatch',requests:[]});
+  }
+  await call({kind:'open'},'wrong-control');
+  await call({kind:'position',controlChange:{initialCapital:9000}},'wrong-control');
+  assert.deepEqual(await call({kind:'prepare'},'wrong-control'),
+    {error:'classic campaign identity mismatch',requests:[]});
   await call({kind:'position'});
   const open=await call({kind:'prepare'});
   assert.deepEqual(open.requests,[{url:'https://analysis.internal/classic-input',trades:{trend800nov:{direction:'LONG'}}}]);

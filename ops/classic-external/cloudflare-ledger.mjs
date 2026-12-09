@@ -55,6 +55,20 @@ function verifyCampaignIdentity(control, profile, opening) {
       control.initialCapital !== openingCapital[profile]) throw Error('classic campaign identity mismatch');
 }
 
+// Verify the persisted case identity before exporting any trade or model snapshot.
+// The row and JSON payload must describe the same open position and campaign.
+function checkedOpenCase(row, profile, campaign) {
+  const payload = JSON.parse(row.payload);
+  if (typeof row.id !== 'string' || !row.id ||
+      typeof row.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.day) ||
+      !payload || typeof payload !== 'object' || Array.isArray(payload) ||
+      payload.id !== row.id || payload.day !== row.day ||
+      payload.profile !== profile || payload.campaign !== campaign) {
+    throw Error('open case identity mismatch');
+  }
+  return payload;
+}
+
 // applyProfile executes the local model writes synchronously via sql.exec.
 // A model must use this transaction-bound handle for *every* financial write.
 export function commitClassicSlot(storage, event, applyProfile, checkFreshness) {
@@ -128,20 +142,21 @@ export async function prepareClassicInput(storage, campaign, candleAnalysis) {
   if (campaign !== classicCampaign) throw Error('wrong campaign');
   const {previousSlot,trades} = storage.transactionSync(() => {
     const sql = storage.sql;
-    if (sql.exec('SELECT campaign FROM classic_campaign WHERE id=1').one().campaign !== campaign)
-      throw Error('wrong campaign');
+    const opening = sql.exec('SELECT campaign,start_at FROM classic_campaign WHERE id=1').one();
+    if (opening.campaign !== campaign) throw Error('wrong campaign');
     const previousSlot = sql.exec('SELECT MAX(slot) AS slot FROM receipts').one().slot;
     const trades = {};
     for (const profile of classicProfiles) {
       const base = 'bob_paper_'+profile;
       const ctl = JSON.parse(sql.exec('SELECT payload FROM '+base+'_control WHERE id=1').one().payload);
-      const rows = sql.exec('SELECT id,payload FROM '+base+'_cases WHERE closed_at IS NULL LIMIT 2').toArray();
-      if (ctl.portfolio !== profile || ctl.campaign !== campaign || rows.length > 1 ||
+      verifyCampaignIdentity(ctl,profile,opening);
+      const rows = sql.exec('SELECT id,day,payload FROM '+base+'_cases WHERE closed_at IS NULL LIMIT 2').toArray();
+      if (rows.length > 1 ||
           (rows.length === 0 ? ctl.activeCase !== null : ctl.activeCase !== rows[0].id)) {
         throw Error('open case mismatch');
       }
       if (rows.length) {
-        const trade = JSON.parse(rows[0].payload)?.engine?.trade;
+        const trade = checkedOpenCase(rows[0],profile,campaign)?.engine?.trade;
         if (!trade || typeof trade !== 'object' || Array.isArray(trade) || !Object.keys(trade).length)
           throw Error('invalid open trade');
         trades[profile] = trade;
@@ -189,7 +204,7 @@ function readClassicModelState(storage,event,now) {
       verifyCampaignIdentity(ctl,p,opening);
       const open=sql.exec('SELECT id,day,started_at,payload FROM '+base+'_cases WHERE closed_at IS NULL LIMIT 2').toArray();
       if(open.length>1 || (open[0]?.id??null)!==ctl.activeCase) throw Error('open case mismatch');
-      const row=open[0]?{...open[0],payload:JSON.parse(open[0].payload)}:null;
+      const row=open[0]?{...open[0],payload:checkedOpenCase(open[0],p,opening.campaign)}:null;
       const days={};
       for(const d of new Set(row?[day,row.day]:[day])){
         const match=sql.exec('SELECT payload FROM '+base+'_days WHERE day=?',d).toArray()[0];
