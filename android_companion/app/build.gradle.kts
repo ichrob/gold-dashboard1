@@ -64,6 +64,7 @@ android {
     testOptions.unitTests.all {
         it.systemProperty("bob.repoRoot", rootProject.projectDir.parentFile.absolutePath)
         it.inputs.file(rootProject.projectDir.parentFile.resolve("testdata/owner_product_evidence_v1.json"))
+        it.inputs.file(rootProject.projectDir.parentFile.resolve("testdata/owner_cloudflare_config_v1.json"))
     }
 }
 

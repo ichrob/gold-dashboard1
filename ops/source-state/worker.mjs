@@ -772,6 +772,15 @@ async function statusViews(request, db, env) {
       output[v.name]={at:row.at,report}; bytes+=row.payload.length*3;
     }
   }
+  // These are dated configuration facts, not evidence of a tick or ledger run.
+  // Keep optional diagnostics independent of every existing report/read result.
+  try {
+    output._ownerCloudflareConfig={schemaVersion:1,source:'cloudflare-source-state',
+      scope:'dispatcher-configuration',readOnly:true,realOrders:false,
+      observedAt:new Date().toISOString(),
+      classicDispatchEnabled:env.CLASSIC_CAMPAIGN_ENABLED==='1',
+      classicWriterBound:typeof env.CLASSIC_WRITER?.fetch==='function'};
+  } catch {}
   return Response.json(output,{headers});
 }
 

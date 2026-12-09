@@ -1,5 +1,13 @@
-import {paperInput,readClassicTrades} from './paper-input.mjs';
+import {DurableObject} from 'cloudflare:workers';
+import {dispatchPaperMarket,computePaperMarket} from './paper-market-compute.mjs';
 import {evaluate} from './evaluator.mjs';
+
+// No mutable research or financial state, no alarm and no extra scheduler.
+export class PaperMarketCompute extends DurableObject {
+  async fetch(request) {
+    return computePaperMarket(request,this.env,evaluate);
+  }
+}
 
 export default {
   async fetch(request, env) {
@@ -7,17 +15,7 @@ export default {
     const classic = url.pathname === '/classic-input';
     if (url.origin === 'https://analysis.internal' && (classic || url.pathname === '/paper-input') &&
         (request.method === 'GET' || (classic && request.method === 'POST'))) {
-      let trades;
-      if (request.method === 'POST') {
-        try { trades = await readClassicTrades(request); }
-        catch { return new Response(null,{status:400}); }
-      }
-      try {
-        return Response.json(await paperInput(env.DB.withSession('first-primary'),evaluate,{classic,trades}),
-          {headers:{'Cache-Control':'private, no-store'}});
-      } catch {
-        return new Response(null,{status:503});
-      }
+      return dispatchPaperMarket(request,env,evaluate);
     }
     if(request.method!=='GET' || url.pathname!=='/probe' || !['1m','5m','15m','30m','1h','4h'].includes(frame))
       return new Response(null,{status:404});

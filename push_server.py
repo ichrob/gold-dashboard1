@@ -42,6 +42,7 @@ import stop_target_audit
 import paper_simulation
 import degiro_product_audit
 import owner_product_evidence
+import owner_cloudflare_config
 import paper_health
 import manual_paper_watch
 import evaluator_runtime
@@ -1180,7 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
                             'reason':'simulation-preparation-window',
                             'reportAdmission':report_admission.status(),
                         }
-                    send_json(self,200,{k:v for k,v in found.items()
+                    send_json(self,200,{k:owner_cloudflare_config.attach_status(k,v) for k,v in found.items()
                                         if k == '_simulationStatusAdmission' or eligible(k,v)})
                     return
                 if not origin and name != 'push-delivery-history' and name in report_window.REPORTS and not query and report_window.active(now):
@@ -1193,13 +1194,13 @@ class Handler(BaseHTTPRequestHandler):
                     except (OSError,ValueError,KeyError,TypeError):
                         send_json(self,503,{'error':'Zeitfensterbericht nicht verfügbar','retryable':True})
                         return
-                    send_json(self,200,result)
+                    send_json(self,200,owner_cloudflare_config.attach_status(name,result))
                     return
                 import simulation_status_window as sim_view
                 if not origin and not (name=='simulation-status' and sim_view.window_start(now) is not None):
                     args = status_views.history_args(name,query)
                     result = status_views.single(name,args,PORT,PUSH_SERVICE_TOKEN,eligible)
-                    send_json(self,200,result)
+                    send_json(self,200,owner_cloudflare_config.attach_status(name,result))
                     return
             if path == "/health":
                 with db() as conn:
@@ -1306,6 +1307,7 @@ class Handler(BaseHTTPRequestHandler):
                     return __import__('android_telemetry').status(conn)
                 result=read_db_report('android-diagnostic-status',android_diagnostic_report)
                 result=owner_product_evidence.attach(result)
+                result=owner_cloudflare_config.attach(result)
                 send_json(self,200,result);return
             if path == "/android-read-status":
                 supplied=self.headers.get("X-Bob-Push-Token", "")
@@ -1687,6 +1689,7 @@ class Handler(BaseHTTPRequestHandler):
                         status_views.invalidate('android-diagnostic-status','android-read-status')
                     if path=='/android-diagnostics':
                         result=owner_product_evidence.attach_ack(body,result)
+                        result=owner_cloudflare_config.attach_ack(body,result)
                     send_json(self,200,result)
                     if completed_access:
                         threading.Thread(target=send_phone_access_completion,

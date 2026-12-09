@@ -139,6 +139,46 @@ both DO classes, worker CPU, duration, storage and request counters before
 activating. Keep both workers private with no extra cron; no automatic
 upgrade or paid fallback.
 
+### Original market computation must not run in the Free HTTP CPU budget
+
+The recorded 07.12.2026 original 08:20/08:21 provider input attempts left
+0/2 receipts. The then-deployed candle-analysis invocations consumed
+42.332/16.496 ms CPU; the source-state invocations failed. This is an
+observed previous runtime failure, not a new candidate measurement.
+The separately measured old Python shadow model also exceeded 10 ms.
+Moving only the Python planning work cannot clear the market evaluator's
+additional CPU requirement.
+
+The candidate therefore exports **PaperMarketCompute** within the existing
+private `bob-candle-analysis` worker. Its HTTP router forwards the request
+stream directly to the named SQLite DO. D1 reading (the same one-statement
+six-window read), digest/clock checks, original static evaluator, per-distinct
+open-position monitoring, spot lookup and response serialization happen in
+the DO. No table, ledger, alarm, added feed read or new scheduler. The
+existing legacy comparison GET uses it only when bound; its previously
+deployed behavior is unchanged otherwise. Classic must return a blocked
+response without this private compute binding, never fall back to the
+ordinary HTTP evaluator. The ledger verifies the exact private
+`CLASSIC_INPUT_VERSION`, response version/compute marker and includes
+verified market compute version in the hashed observation.
+
+Before any rollout, review the exact head and build the byte-verified
+`evaluator.mjs` via the existing `build_cloudflare_background.py` generator.
+The deployment owner must preserve all existing private candle-analysis
+settings and its existing DB ID, add the Worker Version Metadata binding
+`CF_VERSION_METADATA`, the within-worker `PAPER_MARKET_COMPUTE` DO binding
+and a single SQLite class migration for PaperMarketCompute, with no
+public route/preview and no additional cron. New Classic writer and model
+remain disabled. No deploy command or real DB/namespace ID is included.
+The version UUID and the named DO must be read back before enabling
+Classic; the old market worker cannot satisfy the new marker. Test
+runtime uses only synthetic policy/spot/240 closed windows and 8 distinct
+open monitors; no real market or independent source permission.
+Actual provider CPU, duration, requests, current free reserve, source
+authorization and natural 8/8 financial receipts still require controlled
+acceptance. The stateless compute DO is not a second booking authority.
+
+
 For an offline build, generate the selector using
 `python ops/classic-external/build_cloudflare_selection.py /tmp/classic-selection.mjs`.
 Stage that file as `classic-selection.mjs` alongside the candidate's source

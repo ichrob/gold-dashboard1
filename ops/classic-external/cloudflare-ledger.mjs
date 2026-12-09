@@ -173,8 +173,23 @@ export function commitClassicSlot(storage, event, applyProfile, checkFreshness) 
 // Snapshot the predecessor and its open cases together before any asynchronous I/O.
 // Only the model's trade object goes to the existing private evaluator binding.
 // commitClassicSlot rechecks previousSlot after the provider and model work.
-export async function prepareClassicInput(storage, campaign, candleAnalysis, beforeInput=undefined) {
+export function classicMarketInputVersion(value) {
+  return typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+export function classicMarketInputHeaders(version) {
+  if(!classicMarketInputVersion(version))throw Error('classic market compute version unavailable');
+  return {'Content-Type':'application/json','X-Bob-Classic-Input-Version':version};
+}
+export function verifyClassicMarketCompute(response,version) {
+  if(!response.ok||!classicMarketInputVersion(version)||
+     response.headers.get('X-Bob-Classic-Input-Version')!==version||
+     response.headers.get('X-Bob-Classic-Market-Compute')!=='sqlite-do-v1')
+    throw Error('classic market compute unavailable');
+  return {version,kind:'sqlite-do-v1'};
+}
+export async function prepareClassicInput(storage, campaign, candleAnalysis, inputVersion, beforeInput=undefined) {
   if (campaign !== classicCampaign) throw Error('wrong campaign');
+  const headers=classicMarketInputHeaders(inputVersion);
   const {previousSlot,trades,heldIsins} = storage.transactionSync(() => {
     const sql = storage.sql;
     const opening = sql.exec('SELECT campaign,start_at FROM classic_campaign WHERE id=1').one();
@@ -205,8 +220,8 @@ export async function prepareClassicInput(storage, campaign, candleAnalysis, bef
   if (new TextEncoder().encode(body).length > 65536) throw Error('oversized trades');
   const productInput=beforeInput===undefined?undefined:await beforeInput(heldIsins);
   const response = await candleAnalysis.fetch('https://analysis.internal/classic-input',{
-    method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'manual'});
-  if (!response.ok) throw Error('classic input unavailable');
+    method:'POST',headers,body,redirect:'manual'});
+  const marketComputeEvidence=verifyClassicMarketCompute(response,inputVersion);
   const raw = await response.arrayBuffer();
   if (raw.byteLength < 2 || raw.byteLength > 1048576) throw Error('classic input size');
   let input;
@@ -217,7 +232,7 @@ export async function prepareClassicInput(storage, campaign, candleAnalysis, bef
       !input.classicMarket || !observed || Array.isArray(observed) || typeof observed !== 'object' ||
       Object.keys(observed).length !== Object.keys(trades).length ||
       Object.keys(trades).some(p=>!Object.hasOwn(observed,p) || !observed[p])) throw Error('classic input mismatch');
-  return {previousSlot,input,productInput};
+  return {previousSlot,input:{...input,marketComputeEvidence},productInput};
 }
 
 // All methods in this module are internal. The caller retains the original snapshot
@@ -299,6 +314,12 @@ export async function verifyClassicObservation(sample,selections,quotes) {
     classicMarket:sample.classicMarket,monitoring:sample.monitoring,windows,stopBars:sample.barRows['5m'].slice(-20)};
   if(sample.issuerFx!=null)compact.issuerFx=sample.issuerFx;
   if(sample.productInputEvidence!=null)compact.productInputEvidence=sample.productInputEvidence;
+  if(sample.marketComputeEvidence!=null){
+    const evidence=sample.marketComputeEvidence;
+    if(!classicMarketInputVersion(evidence.version)||evidence.kind!=='sqlite-do-v1')
+      throw Error('unverified market compute receipt');
+    compact.marketComputeEvidence={version:evidence.version,kind:evidence.kind};
+  }
   const observationJson=JSON.stringify({sample:compact,selections,quotes});
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(observationJson));
   const inputSha=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');

@@ -1,0 +1,251 @@
+{
+  "fixtureVersion": 1,
+  "contract": "ownerCloudflareConfig/v1",
+  "synthetic": true,
+  "note": "Fixed synthetic protocol examples only. Configuration validity is not scheduler, ledger, market or order proof.",
+  "cases": [
+    {
+      "id": "observed_disabled",
+      "nowMs": 1796817610000,
+      "expectedValid": true,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "observedAt": "2026-12-09T12:00:00.000Z",
+          "classicDispatchEnabled": false,
+          "classicWriterBound": false
+        }
+      }
+    },
+    {
+      "id": "observed_enabled_without_binding",
+      "nowMs": 1796817610000,
+      "expectedValid": true,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "observedAt": "2026-12-09T12:00:00.000Z",
+          "classicDispatchEnabled": true,
+          "classicWriterBound": false
+        }
+      }
+    },
+    {
+      "id": "unavailable_not_observed",
+      "nowMs": 1796817610000,
+      "expectedValid": true,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "unavailable",
+          "reason": "not-observed",
+          "observedAt": null,
+          "classicDispatchEnabled": null,
+          "classicWriterBound": null
+        }
+      }
+    },
+    {
+      "id": "unavailable_stale_original_time_retained",
+      "nowMs": 1796817610000,
+      "expectedValid": true,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "unavailable",
+          "reason": "source-stale",
+          "observedAt": "2026-12-09T11:00:00.000Z",
+          "classicDispatchEnabled": null,
+          "classicWriterBound": null
+        }
+      }
+    },
+    {
+      "id": "invalid_scope",
+      "nowMs": 1796817610000,
+      "expectedValid": false,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "ledger-execution",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "observedAt": "2026-12-09T12:00:00.000Z",
+          "classicDispatchEnabled": false,
+          "classicWriterBound": false
+        }
+      }
+    },
+    {
+      "id": "unknown_field",
+      "nowMs": 1796817610000,
+      "expectedValid": false,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "observedAt": "2026-12-09T12:00:00.000Z",
+          "classicDispatchEnabled": false,
+          "classicWriterBound": false
+        },
+        "healthy": true
+      }
+    },
+    {
+      "id": "coerced_boolean",
+      "nowMs": 1796817610000,
+      "expectedValid": false,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "observedAt": "2026-12-09T12:00:00.000Z",
+          "classicDispatchEnabled": "false",
+          "classicWriterBound": false
+        }
+      }
+    },
+    {
+      "id": "unavailable_is_not_disabled",
+      "nowMs": 1796817610000,
+      "expectedValid": false,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "unavailable",
+          "reason": "not-observed",
+          "observedAt": null,
+          "classicDispatchEnabled": false,
+          "classicWriterBound": false
+        }
+      }
+    },
+    {
+      "id": "invalid_timezone_minutes",
+      "nowMs": 1796817610000,
+      "expectedValid": false,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "observedAt": "2026-12-09T12:00:00+01:60",
+          "classicDispatchEnabled": false,
+          "classicWriterBound": false
+        }
+      }
+    },
+    {
+      "id": "fractional_schema",
+      "nowMs": 1796817610000,
+      "expectedValid": false,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1.0,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "observedAt": "2026-12-09T12:00:00.000Z",
+          "classicDispatchEnabled": false,
+          "classicWriterBound": false
+        }
+      }
+    },
+    {
+      "id": "unknown_reason",
+      "nowMs": 1796817610000,
+      "expectedValid": false,
+      "ownerCloudflareConfig": {
+        "schemaVersion": 1,
+        "source": "cloudflare-source-state",
+        "scope": "dispatcher-configuration",
+        "readOnly": true,
+        "realOrders": false,
+        "limits": {
+          "reportMaxAgeMs": 30000
+        },
+        "observation": {
+          "state": "unavailable",
+          "reason": "all-healthy",
+          "observedAt": "2026-12-09T12:00:00.000Z",
+          "classicDispatchEnabled": null,
+          "classicWriterBound": null
+        }
+      }
+    }
+  ]
+}

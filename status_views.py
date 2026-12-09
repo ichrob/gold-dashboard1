@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, build_opener
 
 from bob_auth import NoRedirect
+import owner_cloudflare_config
 
 URL = 'https://bob-source-state.robsimon.workers.dev/v1/status-views'
 TTL = {'product-audit':60, 'storage-health':300, 'android-diagnostic-status':30,
@@ -46,14 +47,26 @@ def history_args(name, query):
 
 
 def rpc(data):
-    req = Request(URL, data=json.dumps(data,separators=(',',':'),allow_nan=False).encode(),
-                  headers={'User-Agent':'Bob-Status-Views/1.0','Content-Type':'application/json',
-                           'Authorization':'Bearer '+os.environ['BOB_SOURCE_D1_TOKEN']})
-    with build_opener(NoRedirect()).open(req,timeout=6) as response:
-        raw = response.read(6000001)
-    if len(raw)>6000000:
-        raise OSError('Oversize status bundle')
-    return json.loads(raw)
+    reading = data.get('op') == 'read'
+    ticket = owner_cloudflare_config.begin_read() if reading else None
+    try:
+        req = Request(URL, data=json.dumps(data,separators=(',',':'),allow_nan=False).encode(),
+                      headers={'User-Agent':'Bob-Status-Views/1.0','Content-Type':'application/json',
+                               'Authorization':'Bearer '+os.environ['BOB_SOURCE_D1_TOKEN']})
+        with build_opener(NoRedirect()).open(req,timeout=6) as response:
+            raw = response.read(6000001)
+        if len(raw)>6000000:
+            raise OSError('Oversize status bundle')
+        result = json.loads(raw)
+    except Exception:
+        if reading:
+            owner_cloudflare_config.read_failed(ticket)
+        raise
+    if reading:
+        owner_cloudflare_config.observe_response(ticket, result)
+        if isinstance(result, dict):
+            result.pop(owner_cloudflare_config.RAW_KEY, None)
+    return result
 
 
 def describe(name, args=None):

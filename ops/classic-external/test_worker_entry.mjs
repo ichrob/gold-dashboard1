@@ -40,7 +40,7 @@ function productInput(clock,kind='firm') {
     listJson,listSha256:createHash('sha256').update(listJson).digest('hex'),quotes};
 }
 
-function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=false,missingProductBinding=false,productKind='firm'}={}){
+function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=false,missingProductBinding=false,productKind='firm',oldMarket=false,missingMarketVersion=false}={}){
   let modelCalls=0,inputCalls=0,productCalls=0,projectionCalls=0;
   // Deterministic synthetic clock only in the test isolate. It avoids weekday,
   // wall-time and minute-boundary races without any production clock override.
@@ -51,6 +51,7 @@ function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=
     ...(persist?{durableObjectsPersist:persist}:{}),
     bindings:{CLASSIC_ENABLED:enabled,CLASSIC_EARLY_WARNING:'0',CLASSIC_DISPATCH_TOKEN:'d'.repeat(32),
       CLASSIC_DO_TOKEN:'o'.repeat(32),CLASSIC_MODEL_VERSION:version,
+      ...(!missingMarketVersion?{CLASSIC_INPUT_VERSION:version}:{}),
       CLASSIC_PRODUCTS_VERSION:version,CLASSIC_PRODUCTS_TOKEN:'p'.repeat(32),
       CLASSIC_PROFILE_ENDS:JSON.stringify(ends)},
     serviceBindings:{
@@ -63,7 +64,12 @@ function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=
         if(productFault)source.listSha256='0'.repeat(64);
         return Response.json(source,{headers:{'X-Bob-Classic-Products-Version':version}});
       }}:{}),
-      CLASSIC_INPUT:async()=>{inputCalls++;return Response.json(packet??{scope:'wrong'});},
+      CLASSIC_INPUT:async request=>{
+        inputCalls++;
+        assert.equal(request.headers.get('X-Bob-Classic-Input-Version'),version);
+        return Response.json(packet??{scope:'wrong'},oldMarket?{}:{headers:{
+          'X-Bob-Classic-Input-Version':version,'X-Bob-Classic-Market-Compute':'sqlite-do-v1'}});
+      },
       CLASSIC_MODEL:async request=>{
         if(!packet)return new Response(null,{status:500});
         assert.equal(request.headers.get('X-Bob-Classic-Model-Version'),version);
@@ -74,6 +80,7 @@ function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=
         if(!select){
           const observation=JSON.parse(body.observationJson);
           assert.ok(observation.sample.productInputEvidence?.listSha256);
+          assert.deepEqual(observation.sample.marketComputeEvidence,{version,kind:'sqlite-do-v1'});
           assert.deepEqual(observation.sample.productInputEvidence.entryQuoteIsins,[isin]);
           for(const s of Object.values(observation.selections))for(const c of [...s.choices,...(s.researchCandidates??[])])
             assert.equal(c.isin,isin);
@@ -88,7 +95,7 @@ const none={inputCalls:0,productCalls:0,projectionCalls:0,modelCalls:0};
 const tick=(item,auth=true)=>item.mf.dispatchFetch('https://classic.internal/v1/tick',{
   method:'POST',headers:auth?{Authorization:'Bearer '+'d'.repeat(32)}:{},body:JSON.stringify({scheduledTime})});
 
-for(const [enabled,options,expected] of [['0',{},404],['1',{missingProductBinding:true},503]]){
+for(const [enabled,options,expected] of [['0',{},404],['1',{missingProductBinding:true},503],['1',{missingMarketVersion:true},503]]){
   const item=runtime(enabled,options);
   try{assert.equal((await tick(item)).status,expected);assert.deepEqual(item.calls(),none);}
   finally{await item.mf.dispose();}
@@ -114,6 +121,10 @@ const packet={scope:'external-paper-comparison-v1',...generated.sample};
 packet.classicMarket.context={policy:'intraday-trend-follow-v7',signalScore:0,trend:'LONG',trend2:'NEUTRAL',
   mtf:'LONG',hist:1,momentum:1,rsi:60,atr:10};
 try{
+  item=runtime('1',{packet,persist,oldMarket:true});
+  assert.equal((await tick(item)).status,503);
+  assert.deepEqual(item.calls(),{...none,productCalls:1,inputCalls:1});
+  await item.mf.dispose();
   item=runtime('1',{packet,persist,productKind:'research'});
   assert.equal((await tick(item)).status,503);
   assert.deepEqual(item.calls(),{inputCalls:1,productCalls:1,projectionCalls:1,modelCalls:0});

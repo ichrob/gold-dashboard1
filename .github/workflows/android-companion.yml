@@ -6,6 +6,7 @@ on:
     paths:
       - "android_companion/**"
       - "testdata/owner_product_evidence_v1.json"
+      - "testdata/owner_cloudflare_config_v1.json"
       - ".github/workflows/android-companion.yml"
   workflow_dispatch:
 

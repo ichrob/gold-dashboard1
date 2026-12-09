@@ -5,6 +5,7 @@ import {classicTradingMinute} from './classic-clock.mjs';
 import {
   bookClassicObservation,
   classicProfiles,
+  classicMarketInputVersion,classicMarketInputHeaders,verifyClassicMarketCompute,
   openClassicCampaign,
   prepareClassicInput,
   readClassicScheduledReceipt,
@@ -63,9 +64,10 @@ async function boundedJson(response, label, limit=1048576) {
 async function firstInput(env, scheduledTime, beforeInput) {
   const productInput=await beforeInput([]);
   const response=await env.CLASSIC_INPUT.fetch('https://analysis.internal/classic-input',{
-    method:'POST',headers:{'Content-Type':'application/json'},body:'{}',redirect:'manual'});
-  return {previousSlot:null,input:verifyClassicMarketPacket(
-    await boundedJson(response,'classic input'),scheduledTime),productInput};
+    method:'POST',headers:classicMarketInputHeaders(env.CLASSIC_INPUT_VERSION),body:'{}',redirect:'manual'});
+  const marketComputeEvidence=verifyClassicMarketCompute(response,env.CLASSIC_INPUT_VERSION);
+  return {previousSlot:null,input:{...verifyClassicMarketPacket(
+    await boundedJson(response,'classic input'),scheduledTime),marketComputeEvidence},productInput};
 }
 
 async function callModel(env, route, payload) {
@@ -114,7 +116,7 @@ export class ClassicLedger extends DurableObject {
           {headers:noStore});
       }
       const beforeInput=held=>readClassicProductInput(this.env,scheduledTime,held);
-      const prepared=opened ? await prepareClassicInput(storage,classicCampaign,this.env.CLASSIC_INPUT,beforeInput) :
+      const prepared=opened ? await prepareClassicInput(storage,classicCampaign,this.env.CLASSIC_INPUT,this.env.CLASSIC_INPUT_VERSION,beforeInput) :
         await firstInput(this.env,scheduledTime,beforeInput);
       const market=verifyClassicMarketPacket(prepared.input,scheduledTime);
       const packet=verifyClassicPacket(await composeClassicPacket(market,prepared.productInput,classicProfiles,
@@ -148,6 +150,7 @@ export default {
       return new Response(null,{status:404,headers:noStore});
     }
     if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !env.CLASSIC_MODEL || !classicProductBindingReady(env) ||
+        !classicMarketInputVersion(env.CLASSIC_INPUT_VERSION) ||
         typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION) ||
         typeof env.CLASSIC_DO_TOKEN!=='string' || env.CLASSIC_DO_TOKEN.length<32) {
       return new Response(null,{status:503,headers:noStore});
