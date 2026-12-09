@@ -87,7 +87,7 @@ class MaintenanceTests(unittest.TestCase):
         conn.fetchone = lambda: ((next(sizes),) if 'pg_total_relation_size' in conn.calls[-1][0] else base_fetch())
         result = maintenance.run_once(lambda: conn, reclaim_metric_tail=True)
         commands = [sql for sql, _ in conn.calls if sql.startswith('VACUUM')]
-        self.assertEqual(commands, ['VACUUM (SKIP_LOCKED, TRUNCATE TRUE, PARALLEL 0) ONLY public.bob_metric_checks'])
+        self.assertEqual(commands, ['VACUUM (TRUNCATE TRUE, PARALLEL 0) ONLY public.bob_metric_checks'])
         self.assertIn(("SET statement_timeout = '10s'", None), conn.calls)
         self.assertEqual(result['tables'][0]['observedRelationBytesDecrease'], 65536)
         self.assertIsNone(result['diskBytesFreed'])
@@ -109,7 +109,7 @@ class MaintenanceTests(unittest.TestCase):
             conn.fetchone=lambda: (1000,) if 'pg_total_relation_size' in conn.calls[-1][0] else base()
             result=maintenance.run_once(lambda:conn, **{flag:True})
             commands=[sql for sql,_ in conn.calls if sql.startswith('VACUUM')]
-            self.assertEqual(commands,['VACUUM (SKIP_LOCKED, TRUNCATE TRUE, PARALLEL 0) ONLY public.'+table])
+            self.assertEqual(commands,['VACUUM (TRUNCATE TRUE, PARALLEL 0) ONLY public.'+table])
             self.assertEqual(result['tables'][0]['observedRelationBytesDecrease'],0)
 
     def test_pooled_transaction_connection_rejected(self):

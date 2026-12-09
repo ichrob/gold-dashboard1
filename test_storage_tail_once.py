@@ -235,18 +235,39 @@ class TailSafetyTests(unittest.TestCase):
                 "observedAt":SUNDAY-60, "diskUsage":660_000_000,"unit":"bytes"}
         with patch("archive_worker.status",return_value={"status":"ready"}), \
              patch("storage_budget.archive_status",return_value=verified), \
-             patch("render_disk_metrics.report",return_value=volume):
+             patch("render_disk_metrics.report",return_value=volume), \
+             patch("render_memory_guard.report", return_value={
+                 "status":"memory-headroom-observed"}) as ram:
             self.assertEqual(tail._preflight(conn,SUNDAY),
                              "approved-for-one-table-vacuum")
+            ram.assert_called_once()
+        for ram_result, state in (({"status":"memory-pressure"}, "memory-pressure"),
+                                  ({"status":"memory-proof-unavailable"}, "memory-proof-unavailable"),
+                                  ({}, "memory-proof-unavailable")):
+            conn=FakeConnection()
+            vacuum=Mock()
+            with self.subTest(memory=state), self.env(), \
+                 patch("archive_worker.status",return_value={"status":"ready"}), \
+                 patch("storage_budget.archive_status",return_value=verified), \
+                 patch("render_disk_metrics.report",return_value=volume), \
+                 patch("render_memory_guard.report",return_value=ram_result):
+                result=tail.run_once(factory=lambda:conn, vacuum=vacuum, now=SUNDAY)
+            self.assertEqual(result["status"],state)
+            self.assertIsNone(result["diskBytesFreed"])
+            self.assertEqual(conn.calls,[])
+            self.assertEqual(conn.ids,set())
+            vacuum.assert_not_called()
         for bad in ({**volume,"diskUsage":4_500_000_000},
                     {**volume,"observedAt":SUNDAY-400},
                     {**volume,"resource":"another-volume"}):
             with self.subTest(volume=bad), \
                  patch("archive_worker.status",return_value={"status":"ready"}), \
                  patch("storage_budget.archive_status",return_value=verified), \
-                 patch("render_disk_metrics.report",return_value=bad):
+                 patch("render_disk_metrics.report",return_value=bad), \
+                 patch("render_memory_guard.report") as ram:
                 self.assertEqual(tail._preflight(conn,SUNDAY),
                                  "fresh-volume-proof-unavailable")
+                ram.assert_not_called()
         with patch("archive_worker.status",return_value={"status":"running"}):
             self.assertEqual(tail._preflight(conn,SUNDAY),"archive-running")
 
@@ -254,6 +275,66 @@ class TailSafetyTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("BOB_TEST_DATABASE_URL"),
                      "PostgreSQL CI database required")
 class DurableClaimTests(unittest.TestCase):
+    def test_locked_relation_defers_real_vacuum_and_consumes_claim_once(self):
+        import psycopg
+        import uuid
+        dsn=os.environ["BOB_TEST_DATABASE_URL"]
+        schema="tail_lock_"+uuid.uuid4().hex
+        target=schema+".bob_metric_checks"
+
+        class IsolatedConnection:
+            autocommit=True
+
+            def __enter__(self):
+                self.conn=psycopg.connect(dsn,autocommit=True,
+                    options="-c lock_timeout=1000 -c search_path="+schema)
+                return self
+
+            def __exit__(self,*args):
+                self.conn.close()
+
+            def transaction(self):
+                return self.conn.transaction()
+
+            def execute(self,statement,params=None):
+                # Only map the fixed production relation to this test's
+                # isolated table. Locking, VACUUM and durable SQL stay real.
+                mapped=tuple(target if p=="public.bob_metric_checks" else p
+                             for p in params) if params else params
+                return self.conn.execute(statement.replace(
+                    "public.bob_metric_checks",target),mapped)
+
+        config={"id":"locked-tail-test","table":"bob_metric_checks",
+                "confirmed":True}
+        with psycopg.connect(dsn,autocommit=True) as admin:
+            admin.execute("CREATE SCHEMA "+schema)
+            try:
+                admin.execute("CREATE TABLE "+target+" (id int, payload text)")
+                admin.execute("INSERT INTO "+target+" VALUES (1,'original')")
+                vacuum=Mock(wraps=maintenance.run_once)
+                with admin.transaction(), patch.dict(os.environ,{
+                        "BOB_STORAGE_TAIL_RECLAIM_ONCE":json.dumps(config)}), \
+                     patch.object(tail,"_preflight",
+                         return_value="approved-for-one-table-vacuum"):
+                    # Conflicts with VACUUM while allowing the relation-size
+                    # read. SKIP_LOCKED used to report a false completion.
+                    admin.execute("LOCK TABLE "+target+
+                                  " IN SHARE UPDATE EXCLUSIVE MODE")
+                    first=tail.run_once(factory=IsolatedConnection,
+                                        vacuum=vacuum,now=SUNDAY)
+                    second=tail.run_once(factory=IsolatedConnection,
+                                         vacuum=vacuum,now=SUNDAY)
+                self.assertEqual(first["status"],"deferred")
+                self.assertIsNone(first["diskBytesFreed"])
+                self.assertEqual(second["status"],"already-claimed")
+                vacuum.assert_called_once()
+                self.assertEqual(admin.execute("SELECT * FROM "+target).fetchall(),
+                                 [(1,"original")])
+                self.assertEqual(admin.execute("SELECT status,relation_bytes_reduced FROM "+
+                    schema+".bob_storage_tail_reclaim_attempts").fetchall(),[("deferred",0)])
+            finally:
+                admin.execute("DROP SCHEMA "+schema+" CASCADE")
+
     def test_one_claim_survives_new_connections(self):
         import psycopg
         import uuid
