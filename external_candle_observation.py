@@ -2,11 +2,23 @@
 import hashlib
 import json
 import os
+import threading
 import time
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
 from bob_auth import NoRedirect
+
+
+# Revisions already acknowledged by the provider collector on the D1 primary.
+# Copy the small map into the same dispatch as the market inputs.
+_revisions = {}
+_revision_lock = threading.Lock()
+
+
+def collector_revisions():
+    with _revision_lock:
+        return _revisions.copy()
 
 
 def enabled(source, frame):
@@ -43,6 +55,10 @@ def fetch(source, frame, chart_range, minutes, retries, timeout):
                     or packet['interval'] != packet_interval or type(observed) is not int
                     or observed // step != int(time.time()*1000) // step):
                 raise ValueError('Unconfirmed external candle observation')
+            revision = receipt['revision']
+            if type(revision) is int and (source == 'biquote' or key == 'xaus/1h'):
+                with _revision_lock:
+                    _revisions[key] = max(_revisions.get(key, 0), revision)
             return packet
         except (OSError, KeyError, TypeError, ValueError) as exc:
             if attempt == retries:
