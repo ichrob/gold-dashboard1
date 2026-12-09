@@ -32,9 +32,20 @@ class DeveloperReleaseTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True)
 
+    def refresh_archive_checksums(self, output):
+        manifest = json.loads((output / "BUILD.json").read_text())
+        data = (output / ASSETS[0]).read_bytes()
+        manifest["files"][ASSETS[0]] = {
+            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        (output / "BUILD.json").write_text(json.dumps(manifest))
+        (output / "SHA256SUMS.txt").write_text("".join(
+            hashlib.sha256((output / name).read_bytes()).hexdigest() + "  " + name + "\n"
+            for name in (*ASSETS, "BUILD.json")))
+
     def test_only_exact_committed_console_files_and_matching_digests_are_published(self):
         (self.repo / CONSOLE_FILES[0]).write_text("uncommitted content")
         (self.repo / "bob-entwickler/private.sqlite3").write_bytes(b"private fixture")
+        (self.repo / "bob-entwickler/activity.sqlite3").write_bytes(b"private journal")
         output = self.root / "release"
         package(self.repo, output, self.apk, self.sha)
         with zipfile.ZipFile(output / "Bob-Entwickler-KI-Zentrale.zip") as archive:
@@ -42,6 +53,9 @@ class DeveloperReleaseTests(unittest.TestCase):
                              set(CONSOLE_FILES))
             self.assertEqual(archive.read(CONSOLE_FILES[0]),
                              ("committed " + CONSOLE_FILES[0]).encode())
+            self.assertEqual(archive.read("bob-entwickler/activity.py"),
+                             b"committed bob-entwickler/activity.py")
+            self.assertNotIn("bob-entwickler/activity.sqlite3", archive.namelist())
         manifest = json.loads((output / "BUILD.json").read_text())
         self.assertEqual(manifest["sourceSha"], self.sha)
         self.assertIs(manifest["deviceVerified"], False)
@@ -79,16 +93,43 @@ class DeveloperReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(output / ASSETS[0], "w") as archive:
             for name in CONSOLE_FILES:
                 archive.writestr(name, "different source")
-        manifest = json.loads((output / "BUILD.json").read_text())
-        data = (output / ASSETS[0]).read_bytes()
-        manifest["files"][ASSETS[0]] = {"sha256": hashlib.sha256(data).hexdigest(),
-                                        "bytes": len(data)}
-        (output / "BUILD.json").write_text(json.dumps(manifest))
-        (output / "SHA256SUMS.txt").write_text("".join(
-            hashlib.sha256((output / name).read_bytes()).hexdigest() + "  " + name + "\n"
-            for name in (*ASSETS, "BUILD.json")))
+        self.refresh_archive_checksums(output)
         with self.assertRaisesRegex(ValueError, "committed source"):
             verify(self.repo, output, self.sha)
+
+    def test_current_source_cannot_omit_activity_even_with_matching_checksums(self):
+        output = self.root / "release"
+        package(self.repo, output, self.apk, self.sha)
+        with zipfile.ZipFile(output / ASSETS[0], "w") as archive:
+            for name in CONSOLE_FILES:
+                if name != "bob-entwickler/activity.py":
+                    archive.writestr(name, "committed " + name)
+        self.refresh_archive_checksums(output)
+        with self.assertRaisesRegex(ValueError, "Unexpected console archive contents"):
+            verify(self.repo, output, self.sha)
+
+    def test_historical_five_file_release_uses_git_source_not_working_activity(self):
+        activity = "bob-entwickler/activity.py"
+        self.git("rm", activity)
+        self.git("-c", "user.name=Release test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "Legacy console fixture")
+        revision = self.git("rev-parse", "HEAD").strip()
+        legacy_files = (
+            "bob-entwickler/app.py", "bob-entwickler/goals.py",
+            "bob-entwickler/drafts.py", "bob-entwickler/publish.py",
+            "bob-entwickler/README.md",
+        )
+        output = self.root / "legacy-release"
+        # Reproduce the old packager; verification below uses the current code.
+        with patch("tools.bob_developer_release.CONSOLE_FILES", legacy_files):
+            package(self.repo, output, self.apk, revision)
+        (self.repo / activity).write_text("uncommitted local journal implementation")
+        verify(self.repo, output, revision)
+        with zipfile.ZipFile(output / ASSETS[0], "a") as archive:
+            archive.writestr(activity, (self.repo / activity).read_text())
+        self.refresh_archive_checksums(output)
+        with self.assertRaisesRegex(ValueError, "Unexpected console archive contents"):
+            verify(self.repo, output, revision)
 
     def test_downloaded_wrong_revision_and_duplicate_checksum_entries_fail(self):
         output = self.root / "release"
