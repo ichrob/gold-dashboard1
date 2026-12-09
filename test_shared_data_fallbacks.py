@@ -1,5 +1,6 @@
 """Shared consumer failover preserves source clocks and strict evidence gates."""
 import copy
+import importlib.util
 import unittest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
@@ -101,8 +102,14 @@ class SharedFallbackTests(unittest.TestCase):
                 self.assertFalse(server.live_cache_reusable(now))
 
     def test_fx_standby_is_ready_without_a_second_backup_network_call(self):
-        import fx_data
+        import fx_data as shared_fx_data
         from unittest.mock import Mock
+        # Other consumer tests may have a real refresh in flight. Its global
+        # single-flight lock must not become this cold-cache fixture's lock.
+        # Load unchanged code without replacing the shared module or its state.
+        spec = importlib.util.spec_from_file_location('isolated_fx_standby', shared_fx_data.__file__)
+        fx_data = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fx_data)
         data = dict(result='success', base='USD', rates={'EUR':.9,'CHF':.8},
             data_updated_at=self.at, effective_at={'EUR':self.at, 'CHF':self.at},
             sources={'EUR':'live','CHF':'live'}, market_session='open',

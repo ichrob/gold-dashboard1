@@ -11,6 +11,8 @@ import os
 import re
 import sqlite3
 import sys
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -31,6 +33,11 @@ MAX_STORED_DEPTH = MAX_RESULT_DEPTH + 1
 MAX_STORED_NODES = 1 + MAX_RESULT_VISITS * MAX_RESULT_ITEMS
 MAX_DIAGNOSTIC_BYTES = 7000
 LOCK_TIMEOUT = 0.5
+# Serialize only short journal transactions in this console process. Without
+# this, SQLite's independent busy-handler backoffs can starve an HTTP thread
+# even when every individual transaction finishes promptly. Other processes
+# still use SQLite's bounded lock protection; no operation is replayed.
+_WRITE_LOCK = threading.Lock()
 TABLE = "activity_journal"
 MASK = "[REDACTED]"
 SHORTENED = "… [gekürzt]"
@@ -221,7 +228,13 @@ def _check_readonly_mode(path):
 def _database(write=False, create=False):
     path = Path(drafts.DB_PATH).expanduser().absolute()
     db = None
+    acquired = False
+    deadline = time.monotonic() + LOCK_TIMEOUT
     try:
+        if write:
+            acquired = _WRITE_LOCK.acquire(timeout=LOCK_TIMEOUT)
+            if not acquired:
+                raise ValueError("Lokales Journal nicht verfügbar oder kurzzeitig belegt.")
         if create:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -238,7 +251,8 @@ def _database(write=False, create=False):
         if not write:
             _check_readonly_mode(path)
         db = sqlite3.connect(path.as_uri() + ("?mode=rw" if write else "?mode=ro"),
-                             uri=True, timeout=LOCK_TIMEOUT, isolation_level=None)
+                             uri=True, timeout=max(0, deadline - time.monotonic()) if write else LOCK_TIMEOUT,
+                             isolation_level=None)
         db.row_factory = sqlite3.Row
         if write:
             db.execute("BEGIN IMMEDIATE")
@@ -254,14 +268,24 @@ def _database(write=False, create=False):
             db.execute("PRAGMA query_only=ON")
         yield db
         if write:
+            # SQLite applies busy_timeout to each statement separately. BEGIN
+            # may have consumed the wait budget before a reader blocks COMMIT.
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            db.execute(f"PRAGMA busy_timeout={remaining_ms}")
             db.commit()
     except (sqlite3.Error, OSError):
         raise ValueError("Lokales Journal nicht verfügbar oder kurzzeitig belegt.") from None
     finally:
-        if db is not None:
-            if db.in_transaction:
-                db.rollback()
-            db.close()
+        try:
+            if db is not None:
+                try:
+                    if db.in_transaction:
+                        db.rollback()
+                finally:
+                    db.close()
+        finally:
+            if acquired:
+                _WRITE_LOCK.release()
 
 
 def _exists(db):
