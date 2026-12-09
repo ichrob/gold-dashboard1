@@ -1,15 +1,24 @@
 name: Bob Entwickler Android APK
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'bob-entwickler/**'
+      - 'tools/bob_developer_release.py'
+      - 'test_bob_developer_release.py'
+      - '.github/workflows/bob-entwickler-android.yml'
   pull_request:
     paths:
-      - 'bob-entwickler/android/**'
+      - 'bob-entwickler/**'
+      - 'tools/bob_developer_release.py'
+      - 'test_bob_developer_release.py'
       - '.github/workflows/bob-entwickler-android.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: bob-entwickler-android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -39,14 +48,16 @@ jobs:
         working-directory: bob-entwickler/android
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug
       - name: Test local development console
-        run: python3 -m unittest discover -s bob-entwickler -v
-      - name: Verify and stage debug APK
         run: |
-          mkdir -p apk
-          cp bob-entwickler/android/app/build/outputs/apk/debug/app-debug.apk apk/Bob-Entwickler-0.1.1-debug.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose apk/Bob-Entwickler-0.1.1-debug.apk
-          git archive --format=zip --output=apk/Bob-Entwickler-0.1.1-KI-Zentrale.zip HEAD bob-entwickler/app.py bob-entwickler/goals.py bob-entwickler/drafts.py bob-entwickler/publish.py bob-entwickler/README.md
-          (cd apk && sha256sum *.apk *.zip > SHA256SUMS.txt)
+          python3 -m unittest discover -s bob-entwickler -v
+          python3 -m unittest -v test_bob_developer_release
+      - name: Verify and stage debug APK
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose bob-entwickler/android/app/build/outputs/apk/debug/app-debug.apk
+          python3 -m tools.bob_developer_release --output apk --revision "$SOURCE_SHA" \
+            --apk bob-entwickler/android/app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Bob-Entwickler-APK
@@ -55,22 +66,24 @@ jobs:
           retention-days: 14
 
   publish-test-version:
-    name: Permanent test release
+    name: Publish exact reviewed main source
     needs: apk
     if: >-
       github.repository == 'ichrob/gold-dashboard1' &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'feature/bob-entwickler-mvp-20261128' &&
-      github.event.pull_request.number == 2222
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
-      group: bob-entwickler-v0.1.1-test-release
+      group: bob-entwickler-release-${{ github.sha }}
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: Bob-Entwickler-APK
@@ -78,26 +91,34 @@ jobs:
       - name: Check archive digest
         working-directory: apk
         run: |
-          test -s Bob-Entwickler-0.1.1-debug.apk
-          test -s Bob-Entwickler-0.1.1-KI-Zentrale.zip
+          test -s Bob-Entwickler-debug.apk
+          test -s Bob-Entwickler-KI-Zentrale.zip
+          test -s BUILD.json
           test -s SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
       - name: Publish immutable test version if absent
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          tag=bob-entwickler-v0.1.1-test
-          if gh release view "$tag" --json assets,url,isDraft,isPrerelease > /tmp/bob-release.json; then
+          tag="bob-entwickler-${HEAD_SHA}"
+          jq -e --arg sha "$HEAD_SHA" '.sourceSha == $sha and .deviceVerified == false' apk/BUILD.json
+          if gh release view "$tag" --json assets,url,isDraft,isPrerelease,targetCommitish > /tmp/bob-release.json; then
             echo "Existing release retained without changes."
           else
-            gh release create "$tag" apk/Bob-Entwickler-0.1.1-debug.apk apk/Bob-Entwickler-0.1.1-KI-Zentrale.zip apk/SHA256SUMS.txt \
+            gh release create "$tag" apk/Bob-Entwickler-debug.apk apk/Bob-Entwickler-KI-Zentrale.zip apk/BUILD.json apk/SHA256SUMS.txt \
               --target "$HEAD_SHA" --prerelease --latest=false \
-              --title "Bob Entwickler 0.1.1 – Android-Testversion" \
-              --notes "Eigenständige Debug-Testversion mit Auftragsübergabe an die lokale KI-Zentrale. Passende Python-Konsole als ZIP enthalten. Kein Ablaufdatum. Gerätetest offen. Ollama und GitHub-Zugang lokal einzurichten. Debug-Signatur kann von 0.1.0 abweichen; vorhandene Aufträge vor einer Neuinstallation sichern. Bob Handy bleibt unverändert."
-            gh release view "$tag" --json assets,url,isDraft,isPrerelease > /tmp/bob-release.json
+              --title "Bob Entwickler – Quellstand ${HEAD_SHA:0:12}" \
+              --notes "Geprüfte lokale Python-Konsole und passende Debug-APK aus demselben Main-Commit. BUILD.json enthält Quellrevision und Prüfsummen. Gerätetest und dauerhaft stabile Android-Update-Signatur sind noch offen. Ollama und GitHub-Zugang lokal einzurichten. Vorhandene Aufträge vor einer möglichen Neuinstallation sichern. Keine automatische Geräteinstallation."
+            gh release view "$tag" --json assets,url,isDraft,isPrerelease,targetCommitish > /tmp/bob-release.json
           fi
-          jq -e '.isDraft == false and .isPrerelease == true and ([.assets[].name] | contains(["Bob-Entwickler-0.1.1-debug.apk","Bob-Entwickler-0.1.1-KI-Zentrale.zip","SHA256SUMS.txt"]))' /tmp/bob-release.json
+          jq -e --arg sha "$HEAD_SHA" '.isDraft == false and .isPrerelease == true and .targetCommitish == $sha and ([.assets[].name] | sort) == (["Bob-Entwickler-debug.apk","Bob-Entwickler-KI-Zentrale.zip","BUILD.json","SHA256SUMS.txt"] | sort)' /tmp/bob-release.json
+          gh api "repos/${GH_REPO}/git/ref/tags/${tag}" > /tmp/bob-release-tag.json
+          jq -e --arg sha "$HEAD_SHA" '.object.type == "commit" and .object.sha == $sha' /tmp/bob-release-tag.json
+          gh release download "$tag" --dir received \
+            --pattern Bob-Entwickler-debug.apk --pattern Bob-Entwickler-KI-Zentrale.zip \
+            --pattern BUILD.json --pattern SHA256SUMS.txt
+          python3 -m tools.bob_developer_release --verify --output received --revision "$HEAD_SHA"
           jq -r '.url' /tmp/bob-release.json

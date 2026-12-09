@@ -2,6 +2,14 @@
 
 Eigenständige, mobil bedienbare lokale Web-App. Kein Eingriff in Bob Handy oder Produktionsserver.
 
+## Aktuelle Auslieferung
+
+Änderungen unter `bob-entwickler/` werden im bestehenden Android-Workflow geprüft und nach einem Main-Merge als eigener Download veröffentlicht. Auch Änderungen der Python-Konsole lösen diesen Weg aus. Ein PR baut und prüft nur; ausschließlich Main darf veröffentlichen. Jedes Paket erhält den unveränderlichen Tag `bob-entwickler-<vollständiger Commit-SHA>`. Die früheren Testversionen bleiben als historische Downloads erhalten.
+
+`Bob-Entwickler-KI-Zentrale.zip` enthält die fünf fest ausgewählten Konsolendateien aus genau diesem Commit. `BUILD.json` nennt Quellrevision, Größen und SHA-256 von ZIP und APK; `SHA256SUMS.txt` schützt zusätzlich das Manifest. Lokale Datenbanken, Tokens und nicht eingecheckte Dateien werden nicht verpackt. Ein erneut ausgeführter Veröffentlichungsjob ersetzt keine vorhandenen Assets.
+
+Die Python-Konsole kann nach dem Entpacken wie unten beschrieben gestartet werden. Die ebenfalls enthaltene APK bleibt eine Debug-Testversion. Eine dauerhaft stabile Android-Signatur und der tatsächliche Samsung-Update-/Gerätetest sind weiterhin gesondert nachzuweisen; ein Download gilt nicht als Installation. Die nachfolgenden Versionsabschnitte dokumentieren die Entwicklung und die älteren Downloads.
+
 ## Start (Python 3.10+, keine zusätzlichen Pakete)
 In einer lokalen Python-Umgebung, auch Termux möglich:
 ```sh
