@@ -22,6 +22,13 @@ import drafts
 MAX_ENTRIES = 100
 MAX_LIST_LIMIT = 100
 MAX_RESULT_BYTES = 65536
+MAX_RESULT_DEPTH = 6
+MAX_RESULT_ITEMS = 50
+MAX_RESULT_VISITS = 500
+# A processed container can add masked fields without visiting their values.
+# It can also add terminal shortening markers one level below the depth limit.
+MAX_STORED_DEPTH = MAX_RESULT_DEPTH + 1
+MAX_STORED_NODES = 1 + MAX_RESULT_VISITS * MAX_RESULT_ITEMS
 MAX_DIAGNOSTIC_BYTES = 7000
 LOCK_TIMEOUT = 0.5
 TABLE = "activity_journal"
@@ -103,7 +110,7 @@ def _clean_result(value, secrets):
     def clean(item, depth=0):
         nonlocal nodes, changed
         nodes += 1
-        if nodes > 500 or depth > 6:
+        if nodes > MAX_RESULT_VISITS or depth > MAX_RESULT_DEPTH:
             changed = True
             return SHORTENED
         if item is None or type(item) is bool:
@@ -120,13 +127,13 @@ def _clean_result(value, secrets):
             raise ValueError("Zyklisches Journalergebnis ist ungültig.")
         ancestors.add(id(item))
         try:
-            if len(item) > 50:
+            if len(item) > MAX_RESULT_ITEMS:
                 changed = True
             if type(item) is list:
-                return [clean(child, depth + 1) for child in item[:50]]
+                return [clean(child, depth + 1) for child in item[:MAX_RESULT_ITEMS]]
             result = {}
             for index, (key, child) in enumerate(item.items()):
-                if index >= 50:
+                if index >= MAX_RESULT_ITEMS:
                     break
                 if type(key) is not str or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key):
                     raise ValueError("Ungültiger Feldname im Journalergebnis.")
@@ -276,9 +283,25 @@ def _stored_text(value, limit):
 def _stored_json(value, limit):
     value = _stored_text(value, limit)
     try:
-        return json.loads(value)
+        parsed = json.loads(value)
     except (ValueError, RecursionError, OverflowError):
         raise ValueError("Gespeicherte Journaldaten sind ungültig.") from None
+    # Newer JSON decoders can accept deeply nested input without RecursionError.
+    # Validate the stored shape explicitly before the reader's cleanup can
+    # silently shorten an invalid record. This walk itself never recurses.
+    pending = [(parsed, 0)]
+    nodes = 0
+    while pending:
+        item, depth = pending.pop()
+        nodes += 1
+        if nodes > MAX_STORED_NODES or depth > MAX_STORED_DEPTH:
+            raise ValueError("Gespeicherte Journaldaten überschreiten die Strukturgrenze.")
+        if type(item) in (list, dict):
+            if depth > MAX_RESULT_DEPTH or len(item) > MAX_RESULT_ITEMS:
+                raise ValueError("Gespeicherte Journaldaten überschreiten die Strukturgrenze.")
+            children = item.values() if type(item) is dict else item
+            pending.extend((child, depth + 1) for child in children)
+    return parsed
 
 
 def _truncation(value):

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -9,6 +10,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -362,7 +364,7 @@ class ActivityTests(unittest.TestCase):
         )
         for column, value in cases:
             with self.subTest(column=column, value_type=type(value).__name__):
-                with sqlite3.connect(self.path) as db:
+                with closing(sqlite3.connect(self.path)) as db, db:
                     db.execute("UPDATE activity_journal SET result='null',truncation='{}',task='Aufgabe' WHERE id=?", (ident,))
                     # Only fixed test-owned column names, never caller input.
                     db.execute("UPDATE activity_journal SET " + column + "=? WHERE id=?", (value, ident))
@@ -375,6 +377,74 @@ class ActivityTests(unittest.TestCase):
                 self.assertEqual(json.loads(run.stdout)["error_code"], "ACTIVITY_DIAGNOSTIC_UNAVAILABLE")
                 self.assertNotIn(b"PRIVATE_", run.stdout)
                 self.assertEqual(self.fingerprint(), before)
+
+    def test_stored_depth_guard_does_not_depend_on_decoder_recursion(self):
+        ident = activity.begin("plan", "Aufgabe")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE activity_journal SET result='0' WHERE id=?", (ident,))
+        deep = 0
+        for _ in range(25000):
+            deep = [deep]
+        original_loads = json.loads
+
+        def decoded(text):
+            return deep if text == "0" else original_loads(text)
+
+        before = self.fingerprint()
+        # Simulate a decoder that successfully returns a deeply nested object,
+        # independent of the Python version running this regression.
+        with patch.object(activity.json, "loads", side_effect=decoded):
+            with self.assertRaisesRegex(ValueError, "Strukturgrenze"):
+                activity.get(ident)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = activity.main(["--id", ident])
+        self.assertEqual(code, 1)
+        self.assertEqual(original_loads(output.getvalue())["error_code"], "ACTIVITY_DIAGNOSTIC_UNAVAILABLE")
+        self.assertLessEqual(len(output.getvalue().encode("utf-8")), 7000)
+        self.assertEqual(self.fingerprint(), before)
+
+    def test_stored_container_and_node_limits_reject_oversized_shapes(self):
+        ident = activity.begin("plan", "Aufgabe")
+        cases = (
+            [0] * (activity.MAX_RESULT_ITEMS + 1),
+            [[[0] * 10 for _ in range(50)] for _ in range(50)],
+        )
+        for value in cases:
+            encoded = json.dumps(value, separators=(",", ":"))
+            self.assertLess(len(encoded.encode("utf-8")), activity.MAX_RESULT_BYTES)
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("UPDATE activity_journal SET result=? WHERE id=?", (encoded, ident))
+            before = self.fingerprint()
+            with self.assertRaisesRegex(ValueError, "Strukturgrenze"):
+                activity.get(ident)
+            run = self.cli("--id", ident)
+            self.assertEqual((run.returncode, run.stderr), (1, b""))
+            self.assertEqual(json.loads(run.stdout)["error_code"], "ACTIVITY_DIAGNOSTIC_UNAVAILABLE")
+            self.assertEqual(self.fingerprint(), before)
+
+    def test_valid_writer_markers_and_many_masked_nodes_remain_readable(self):
+        deep = "Ende"
+        for _ in range(20):
+            deep = [deep]
+        ident = activity.begin("plan", "Tiefe Eingabe wird vor Speicherung gekürzt")
+        activity.finish(ident, result=deep)
+        record = activity.get(ident)
+        self.assertEqual(record["status"], "succeeded")
+        self.assertTrue(record["truncated"])
+        self.assertIn(activity.SHORTENED, json.dumps(record["result"], ensure_ascii=False))
+
+        # Masked values bypass the cleaner's visit counter. A valid writer
+        # result can therefore have more than 500 output nodes.
+        ident = activity.begin("plan", "Viele maskierte Felder")
+        activity.finish(ident, result={"items": [
+            {"token_" + str(index): "DO_NOT_KEEP" for index in range(50)}
+            for _ in range(40)
+        ]})
+        record = activity.get(ident)
+        self.assertEqual(record["status"], "succeeded")
+        self.assertEqual(len(record["result"]["items"]), 40)
+        self.assertTrue(all(value == activity.MASK for item in record["result"]["items"] for value in item.values()))
 
     def test_wal_after_crash_without_shm_is_refused_without_side_effects(self):
         ident = activity.begin("plan", "OLD_MAIN_COPY9988")
