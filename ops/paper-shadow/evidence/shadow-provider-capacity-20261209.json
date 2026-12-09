@@ -1,0 +1,231 @@
+{
+  "schema": "bob-shadow-synthetic-provider-capacity-v1",
+  "recordedAt": "2026-12-09T21:29:40.623Z",
+  "scope": "private-synthetic-only",
+  "originalCodeCommit": "e824cf57d927c61e62b6028472e4652222f307b2",
+  "verifiedPythonModules": 11,
+  "sourceRightsVerified": false,
+  "comparisonActivated": false,
+  "realOrders": false,
+  "booked": false,
+  "providerVersion": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+  "model": {
+    "bindings": [
+      {
+        "name": "CF_VERSION_METADATA",
+        "type": "version_metadata"
+      },
+      {
+        "name": "SHADOW_COMPUTE",
+        "type": "durable_object_namespace",
+        "class_name": "ShadowModelCompute"
+      }
+    ],
+    "namespace": [
+      {
+        "class": "ShadowModelCompute",
+        "sqlite": true
+      }
+    ],
+    "subdomain": {
+      "enabled": false,
+      "previews_enabled": false
+    },
+    "schedules": {
+      "schedules": []
+    }
+  },
+  "runs": [
+    {
+      "status": "complete",
+      "error": null,
+      "start": "2026-12-09T21:25:46.090Z",
+      "end": "2026-12-09T21:25:47.170Z",
+      "step_count": 1,
+      "output": {
+        "synthetic": true,
+        "realOrders": false,
+        "booked": false,
+        "family": "confirmed-scenario",
+        "status": "matched",
+        "results": [
+          {
+            "synthetic": true,
+            "realOrders": false,
+            "booked": false,
+            "case": "confirmed-scenario-1",
+            "status": "matched",
+            "http": 200,
+            "modelVersion": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+            "computePath": "sqlite-do-v1",
+            "inputSha": "1e128fb64af9f08f44236e8294545db829ace8243ab92c315637227fa92c718b",
+            "resultSha": "0d6e76c2c1754637ba5763f3d7b54e43723e5b09e6b6beb206dfebbb2ce919d0",
+            "expectedSha": "0d6e76c2c1754637ba5763f3d7b54e43723e5b09e6b6beb206dfebbb2ce919d0",
+            "resultBytes": 342
+          },
+          {
+            "synthetic": true,
+            "realOrders": false,
+            "booked": false,
+            "case": "confirmed-scenario-2",
+            "status": "matched",
+            "http": 200,
+            "modelVersion": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+            "computePath": "sqlite-do-v1",
+            "inputSha": "06e0b0934a1f19669d64d3cbd40f761030efc9996e4c9a11e95fbc8f008eabba",
+            "resultSha": "9850229cd316deaf7fbf1704b1de8e53a19f06ed08350f23c77cba9b9e870072",
+            "expectedSha": "9850229cd316deaf7fbf1704b1de8e53a19f06ed08350f23c77cba9b9e870072",
+            "resultBytes": 342
+          }
+        ]
+      }
+    },
+    {
+      "status": "complete",
+      "error": null,
+      "start": "2026-12-09T21:26:28.096Z",
+      "end": "2026-12-09T21:26:28.611Z",
+      "step_count": 1,
+      "output": {
+        "synthetic": true,
+        "realOrders": false,
+        "booked": false,
+        "family": "independent-intraday",
+        "status": "matched",
+        "results": [
+          {
+            "synthetic": true,
+            "realOrders": false,
+            "booked": false,
+            "case": "independent-intraday-1",
+            "status": "matched",
+            "http": 200,
+            "modelVersion": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+            "computePath": "sqlite-do-v1",
+            "inputSha": "c177e2bf5312f7008f40f4560de73670230268979aabedf17f9eea994af98410",
+            "resultSha": "7d585647755b0e65a484c5fe648997398b8b1934a1117f61aee084c75f713aba",
+            "expectedSha": "7d585647755b0e65a484c5fe648997398b8b1934a1117f61aee084c75f713aba",
+            "resultBytes": 15863
+          },
+          {
+            "synthetic": true,
+            "realOrders": false,
+            "booked": false,
+            "case": "independent-intraday-2",
+            "status": "matched",
+            "http": 200,
+            "modelVersion": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+            "computePath": "sqlite-do-v1",
+            "inputSha": "ddf503290e9725ef3d20a377a85c84d617ab0503ce2555722e33a6d74eba2965",
+            "resultSha": "915abf5df093a2b949324d6ba7f77c6a6ffc780f09ebff8ef96df7e5a3b4f940",
+            "expectedSha": "915abf5df093a2b949324d6ba7f77c6a6ffc780f09ebff8ef96df7e5a3b4f940",
+            "resultBytes": 17362
+          }
+        ]
+      }
+    }
+  ],
+  "metrics": {
+    "bob-paper-simulation-shadow": {
+      "count": 4,
+      "entries": [
+        {
+          "at": "2026-12-09T21:26:28.564Z",
+          "version": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+          "model": "durableObject",
+          "entrypoint": "ShadowModelCompute",
+          "outcome": "ok",
+          "wallMs": 21,
+          "cpuMs": 21,
+          "http": 200
+        },
+        {
+          "at": "2026-12-09T21:26:28.540Z",
+          "version": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+          "model": "durableObject",
+          "entrypoint": "ShadowModelCompute",
+          "outcome": "ok",
+          "wallMs": 24,
+          "cpuMs": 23,
+          "http": 200
+        },
+        {
+          "at": "2026-12-09T21:25:46.779Z",
+          "version": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+          "model": "durableObject",
+          "entrypoint": "ShadowModelCompute",
+          "outcome": "ok",
+          "wallMs": 6,
+          "cpuMs": 6,
+          "http": 200
+        },
+        {
+          "at": "2026-12-09T21:25:46.747Z",
+          "version": "97e198b7-1d57-4ad8-8538-9e140dd670f1",
+          "model": "durableObject",
+          "entrypoint": "ShadowModelCompute",
+          "outcome": "ok",
+          "wallMs": 377,
+          "cpuMs": 372,
+          "http": 200
+        }
+      ]
+    },
+    "bob-paper-synthetic-probe": {
+      "count": 2,
+      "entries": [
+        {
+          "at": "2026-12-09T21:26:28.625Z",
+          "version": "66d3a5a9-08af-44c0-aed2-334d496c8509",
+          "model": "stateless",
+          "entrypoint": "ClassicCapacityProbe",
+          "instance": "shadow-capacity-20261209-b",
+          "outcome": "ok",
+          "wallMs": 497,
+          "cpuMs": 3
+        },
+        {
+          "at": "2026-12-09T21:25:47.180Z",
+          "version": "66d3a5a9-08af-44c0-aed2-334d496c8509",
+          "model": "stateless",
+          "entrypoint": "ClassicCapacityProbe",
+          "instance": "shadow-capacity-20261209-a",
+          "outcome": "ok",
+          "wallMs": 1065,
+          "cpuMs": 1
+        }
+      ]
+    }
+  },
+  "retirement": {
+    "status": "shadow-test-driver-retired",
+    "version": "56c0ed2a9e0e4154a386214585a022fa",
+    "at": "2026-12-09T21:27:09.409908Z",
+    "subdomain": {
+      "enabled": false,
+      "previews_enabled": false
+    },
+    "bindings": [
+      {
+        "name": "CF_VERSION_METADATA",
+        "type": "version_metadata"
+      },
+      {
+        "name": "CLASSIC_COMPUTE",
+        "type": "durable_object_namespace",
+        "class_name": "ClassicModel"
+      },
+      {
+        "name": "PRIVATE_CAPACITY_PROBE",
+        "type": "workflow",
+        "class_name": "ClassicCapacityProbe"
+      }
+    ]
+  },
+  "remaining": [
+    "Independent actual lawful source and model transition continuity",
+    "Checkpoint direct binding and independent review",
+    "Natural comparison, authority, recovery and account-wide quota proof",
+    "No Render/Aiven/Termux fallback"
+  ]
+}
