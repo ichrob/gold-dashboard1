@@ -13,11 +13,15 @@ for(const filename of (await readdir(modelDir)).filter(n=>n.endsWith('.py')&&n!=
 }
 // The pinned workerd mounts its embedded standard-library files at startup.
 // Its SDK is built in. An explicit PythonRequirement is rejected by this engine.
+// Miniflare's versionMetadata plugin currently generates one random UUID for
+// the workerd binding and a second UUID for getBindings().  Use a fixed JSON
+// binding here so the request can exercise the same pinned-version contract
+// without weakening the production Worker Version Metadata binding.
+const version='11111111-1111-4111-8111-111111111111';
 const runtime=new Miniflare({modules,compatibilityDate:'2026-07-01',compatibilityFlags:['python_workers','disable_python_external_sdk'],
-  versionMetadata:'CF_VERSION_METADATA',
+  bindings:{CF_VERSION_METADATA:{id:version,tag:'ci',timestamp:'2026-12-09T00:00:00.000Z'}},
   outboundService:()=>{throw Error('model attempted outbound fetch')}});
 try{
-  const version=(await runtime.getBindings()).CF_VERSION_METADATA.id;
   const vectors=(await readdir(vectorDir)).filter(n=>n.endsWith('.json')).sort();
   assert.deepEqual(vectors,[...['backup','chf','issuer'].flatMap(kind=>[0,1,2,3].map(stage=>kind+'-'+stage+'.json')),
     ...Array.from({length:8},(_,i)=>'warning-'+i+'.json')]);
