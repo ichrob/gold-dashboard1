@@ -1,0 +1,256 @@
+{
+  "schema": "bob-classic-provider-ledger-atomic-restart-synthetic-v1",
+  "recordedAt": "2026-12-09T23:05:18.179Z",
+  "scope": "isolated-synthetic-provider-ledger-only",
+  "originalCommit": "153c7bd9afa22b77fcf2a722ffc3ba85dab3386a",
+  "financialWriterCreated": false,
+  "actualMarketData": false,
+  "bookedRealAccounts": false,
+  "realOrders": false,
+  "originalModules": [
+    {
+      "file": "cloudflare-ledger.mjs",
+      "gitBlob": "34a429db94d463351f70cc73ac9ab90430561a17",
+      "sha256": "ad9ae45c7c1805c1f54361d9ac60ba13ff21daea3ae2a7388d50fd7e63db5851"
+    },
+    {
+      "file": "cloudflare-warning-review.mjs",
+      "gitBlob": "8478e49de1abee66f6fed9fcc2a460a1ab6631db",
+      "sha256": "45373c33da133884047804b81be40e7c6de0889f1a17a0971f5a6359fcceb56c"
+    }
+  ],
+  "driverSha256": "35cfdf88dd4b2b43748007b6309bc2f2e42cf6ec1cb7882b8adfc2fae92f87b4",
+  "workflow": {
+    "instance": "classic-ledger-atomic-fixture-20261210-a",
+    "status": "complete",
+    "start": "2026-12-09T23:05:17.346Z",
+    "end": "2026-12-09T23:05:18.179Z",
+    "steps": 1,
+    "output": {
+      "synthetic": true,
+      "actualMarketData": false,
+      "financialWriterCreated": false,
+      "bookedRealAccounts": false,
+      "realOrders": false,
+      "status": "matched-and-cleaned",
+      "driverVersion": "1c6d6293-2862-466c-b326-45805eee2c8c",
+      "first": {
+        "synthetic": true,
+        "actualMarketData": false,
+        "financialWriterCreated": false,
+        "bookedRealAccounts": false,
+        "realOrders": false,
+        "status": "first-confirmed",
+        "nonce": "f03c080f-fe1c-4a7e-a062-ecec73aa2c4d",
+        "accountCount": 8,
+        "receiptCount": 1,
+        "scheduleReceiptCount": 1,
+        "otherMinuteSubslotBlocked": true,
+        "lastAccountRollback": true,
+        "expiryRollback": true,
+        "stalePredecessorBlocked": true,
+        "stateSha": "10f0e7ed98d8c5967d624d1508a941c35adb8f98362be453e848dd0883a5ec49",
+        "databaseBytes": 258048
+      },
+      "resetTransport": "expected-interruption",
+      "second": {
+        "synthetic": true,
+        "actualMarketData": false,
+        "financialWriterCreated": false,
+        "bookedRealAccounts": false,
+        "realOrders": false,
+        "status": "restart-confirmed",
+        "nonce": "66d740da-268a-4198-928b-5295ed74155f",
+        "priorNonce": "f03c080f-fe1c-4a7e-a062-ecec73aa2c4d",
+        "instanceChanged": true,
+        "accountCount": 8,
+        "receiptCount": 2,
+        "scheduleReceiptCount": 2,
+        "priorStateSha": "10f0e7ed98d8c5967d624d1508a941c35adb8f98362be453e848dd0883a5ec49",
+        "stateSha": "784d19910087d3f3897d3d50842f684ae9ca3d26d78ca8317a6240b366ad0a58",
+        "persistedReceiptVerified": true,
+        "retryAfterRestartBlocked": true,
+        "continuationVerified": true,
+        "databaseBytes": 258048
+      },
+      "cleanup": {
+        "synthetic": true,
+        "actualMarketData": false,
+        "financialWriterCreated": false,
+        "bookedRealAccounts": false,
+        "realOrders": false,
+        "status": "cleaned",
+        "remainingTestTables": 0
+      }
+    }
+  },
+  "providerMetrics": [
+    {
+      "at": "2026-12-09T23:05:18.193Z",
+      "entrypoint": "ClassicCapacityProbe",
+      "model": "stateless",
+      "outcome": "ok",
+      "cpuMs": 1,
+      "wallMs": 823,
+      "version": "1c6d6293-2862-466c-b326-45805eee2c8c",
+      "expectedReset": false
+    },
+    {
+      "at": "2026-12-09T23:05:18.166Z",
+      "entrypoint": "ClassicModel",
+      "model": "durableObject",
+      "outcome": "ok",
+      "cpuMs": 1,
+      "wallMs": 19,
+      "http": 200,
+      "version": "1c6d6293-2862-466c-b326-45805eee2c8c",
+      "expectedReset": false
+    },
+    {
+      "at": "2026-12-09T23:05:18.140Z",
+      "entrypoint": "ClassicModel",
+      "model": "durableObject",
+      "outcome": "ok",
+      "cpuMs": 1,
+      "wallMs": 218,
+      "http": 200,
+      "version": "1c6d6293-2862-466c-b326-45805eee2c8c",
+      "expectedReset": false
+    },
+    {
+      "at": "2026-12-09T23:05:17.908Z",
+      "entrypoint": "ClassicModel",
+      "model": "durableObject",
+      "outcome": "aborted",
+      "cpuMs": 0,
+      "wallMs": 13,
+      "version": "1c6d6293-2862-466c-b326-45805eee2c8c",
+      "expectedReset": false
+    },
+    {
+      "at": "2026-12-09T23:05:17.908Z",
+      "entrypoint": "ClassicModel",
+      "model": "durableObject",
+      "version": "1c6d6293-2862-466c-b326-45805eee2c8c",
+      "expectedReset": true
+    },
+    {
+      "at": "2026-12-09T23:05:17.887Z",
+      "entrypoint": "ClassicModel",
+      "model": "durableObject",
+      "outcome": "ok",
+      "cpuMs": 8,
+      "wallMs": 66,
+      "http": 200,
+      "version": "1c6d6293-2862-466c-b326-45805eee2c8c",
+      "expectedReset": false
+    }
+  ],
+  "retirement": {
+    "status": "retired",
+    "version": [
+      {
+        "version_id": "490b8aef-96e7-448b-bf98-eb22910281b1",
+        "percentage": 100
+      }
+    ],
+    "localNamespacePreserved": true,
+    "bindings": [
+      {
+        "name": "CF_VERSION_METADATA",
+        "type": "version_metadata"
+      },
+      {
+        "name": "CLASSIC_COMPUTE",
+        "type": "durable_object_namespace"
+      },
+      {
+        "name": "PRIVATE_CAPACITY_PROBE",
+        "type": "workflow"
+      }
+    ],
+    "externalBindings": 0,
+    "terminalInstances": 10,
+    "testTablesRemaining": 0,
+    "subdomain": {
+      "enabled": false,
+      "previews_enabled": false
+    },
+    "schedules": {
+      "schedules": []
+    }
+  },
+  "shadowCheckpointStage": {
+    "status": "staged-not-deployed",
+    "candidateVersion": "28a8970e-ec51-4a71-88ac-5f6e89bf78f4",
+    "candidateNumber": 3,
+    "live": [
+      {
+        "version_id": "fa37b146-0b90-4e4d-a79e-98cd060228a6",
+        "percentage": 100
+      }
+    ],
+    "candidateInActiveDeployment": false,
+    "sameR2Unchanged": true,
+    "candidateBindings": [
+      {
+        "name": "CHECKPOINTS",
+        "type": "r2_bucket"
+      },
+      {
+        "name": "SHADOW_MODEL_COMPUTE",
+        "type": "durable_object_namespace",
+        "class_name": "ShadowModelCompute",
+        "script_name": "bob-paper-simulation-shadow"
+      },
+      {
+        "name": "SHADOW_MODEL_VERSION",
+        "type": "plain_text",
+        "versionPin": "97e198b7-1d57-4ad8-8538-9e140dd670f1"
+      }
+    ],
+    "activeVersionBindings": [
+      {
+        "name": "CHECKPOINTS",
+        "type": "r2_bucket"
+      },
+      {
+        "name": "MODEL",
+        "type": "service",
+        "service": "bob-paper-simulation-shadow"
+      }
+    ],
+    "subdomain": {
+      "enabled": false,
+      "previews_enabled": false
+    },
+    "schedules": {
+      "schedules": []
+    },
+    "sourceSha": "4dd70711402693e0d92d6e244b63f72430ba1649e72073610a0be58f508515b7",
+    "workerInvocations": 0,
+    "ledgerWrites": 0
+  },
+  "quotaPrecheck": {
+    "workersRequests": 65110,
+    "durableRequests": 151,
+    "d1": {
+      "rowsRead": 2644149,
+      "rowsWritten": 61101
+    },
+    "freePlan": {
+      "workersDaily": 100000,
+      "durableDaily": 100000,
+      "d1ReadDaily": 5000000,
+      "d1WriteDaily": 100000
+    }
+  },
+  "notEvidenceOf": [
+    "production campaign opened",
+    "current authorized product source",
+    "natural eight-account cycle",
+    "daily production capacity or financial backup/restore",
+    "Shadow activation or Aurum acceptance"
+  ]
+}
+
