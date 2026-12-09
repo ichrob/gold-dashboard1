@@ -237,17 +237,20 @@ class TailSafetyTests(unittest.TestCase):
              patch("storage_budget.archive_status",return_value=verified), \
              patch("render_disk_metrics.report",return_value=volume), \
              patch("render_memory_guard.report", return_value={
-                 "status":"memory-headroom-observed"}):
+                 "status":"memory-headroom-observed"}) as ram:
             self.assertEqual(tail._preflight(conn,SUNDAY),
                              "approved-for-one-table-vacuum")
-        for state in ("memory-pressure", "memory-proof-unavailable"):
+            ram.assert_called_once()
+        for ram_result, state in (({"status":"memory-pressure"}, "memory-pressure"),
+                                  ({"status":"memory-proof-unavailable"}, "memory-proof-unavailable"),
+                                  ({}, "memory-proof-unavailable")):
             conn=FakeConnection()
             vacuum=Mock()
             with self.subTest(memory=state), self.env(), \
                  patch("archive_worker.status",return_value={"status":"ready"}), \
                  patch("storage_budget.archive_status",return_value=verified), \
                  patch("render_disk_metrics.report",return_value=volume), \
-                 patch("render_memory_guard.report",return_value={"status":state}):
+                 patch("render_memory_guard.report",return_value=ram_result):
                 result=tail.run_once(factory=lambda:conn, vacuum=vacuum, now=SUNDAY)
             self.assertEqual(result["status"],state)
             self.assertIsNone(result["diskBytesFreed"])
@@ -260,9 +263,11 @@ class TailSafetyTests(unittest.TestCase):
             with self.subTest(volume=bad), \
                  patch("archive_worker.status",return_value={"status":"ready"}), \
                  patch("storage_budget.archive_status",return_value=verified), \
-                 patch("render_disk_metrics.report",return_value=bad):
+                 patch("render_disk_metrics.report",return_value=bad), \
+                 patch("render_memory_guard.report") as ram:
                 self.assertEqual(tail._preflight(conn,SUNDAY),
                                  "fresh-volume-proof-unavailable")
+                ram.assert_not_called()
         with patch("archive_worker.status",return_value={"status":"running"}):
             self.assertEqual(tail._preflight(conn,SUNDAY),"archive-running")
 

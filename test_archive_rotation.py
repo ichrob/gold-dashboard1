@@ -44,7 +44,7 @@ class RotationTests(unittest.TestCase):
         self.assertFalse(rotation.covered(self.snapshot(20, ['a','a']), self.snapshot(21, ['a','b','c'])))
         self.assertFalse(rotation.covered(self.snapshot(22, [1]), self.snapshot(21, [1,2])))
 
-    def test_only_the_covered_object_is_removed_after_durable_proof(self):
+    def test_originals_retained_even_after_durable_proof(self):
         drive = MagicMock(folder_id='fixture-folder')
         objects = {}
         def seal(day, values):
@@ -97,13 +97,18 @@ class RotationTests(unittest.TestCase):
         with patch.object(rotation,'_identity',side_effect=identity), \
                 patch('archive_upload_recovery._metadata',side_effect=metadata), \
                 patch('archive_rotation_restore._metadata',side_effect=metadata):
-            self.assertEqual(rotation.retire(drive, old, {**new,'restoreVerified':False}, persist),'proof-incomplete')
+            self.assertEqual(rotation.retire(drive,old,new,persist),'deletion-disabled-by-policy')
+            drive.upload.assert_not_called()
+            drive.download.assert_not_called()
+            persist.assert_not_called()
+            self.assertEqual(rotation.retire(drive, old, {**new,'restoreVerified':False}, persist,
+                                             prepare_only=True),'proof-incomplete')
             api.delete.assert_not_called()
             with self.assertRaises(OSError):
-                rotation.retire(drive,old,new,MagicMock(side_effect=OSError))
+                rotation.retire(drive,old,new,MagicMock(side_effect=OSError),prepare_only=True)
             api.delete.assert_not_called()
             etag[0] = None
-            self.assertEqual(rotation.retire(drive,old,new,persist),'version-precondition-unavailable')
+            self.assertEqual(rotation.retire(drive,old,new,persist),'deletion-disabled-by-policy')
             drive.upload.assert_not_called()
             api.delete.assert_not_called()
             self.assertEqual(rotation.retire(drive,old,new,persist,prepare_only=True),
@@ -117,23 +122,84 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(prior['recipeDriveFileId'],'fixture-recipe')
             self.assertEqual(drive.upload.call_count,1)
             self.assertEqual(rotation.retire(drive,old,new,persist,prior),
-                             'version-precondition-unavailable')
+                             'deletion-disabled-by-policy')
             api.delete.assert_not_called()
             etag[0] = '"fixture-etag"'
             self.assertEqual(rotation.retire(drive,old,new,persist,prior,prepare_only=True),
                              'replacement-prepared-original-retained')
             api.delete.assert_not_called()
             self.assertEqual(drive.upload.call_count,1)
-            self.assertEqual(rotation.retire(drive,old,new,persist,prior),'covered-backup-removed')
+            self.assertEqual(rotation.retire(drive,old,new,persist,prior),'deletion-disabled-by-policy')
             self.assertEqual(drive.upload.call_count,1)
+            self.assertIn(old['driveFileId'],objects)
+            self.assertIn(new['driveFileId'],objects)
+            api.delete.assert_not_called()
+            # A real replacement-only readback must not even query the old object.
+            # Keep the old object present throughout this proof.
+            drive.download.reset_mock()
+            with patch.object(rotation, '_identity', wraps=identity) as observed_identity:
+                independent = self.root/'replacement-only.zip'
+                recover(drive,old['driveFileId'],old['archiveSha256'],independent,
+                        replacement_only=True)
+                self.assertEqual(archive.digest(independent),old['archiveSha256'])
+                self.assertNotIn(old['driveFileId'],
+                    [call.args[1]['driveFileId'] for call in observed_identity.call_args_list])
+                self.assertNotIn(old['driveFileId'],
+                    [call.args[0] for call in drive.download.call_args_list])
+            self.assertIn(old['driveFileId'],objects)
+            with patch('archive_rotation_restore._recipe_for',
+                       side_effect=ValueError('No independent recipe')):
+                with self.assertRaises(ValueError):
+                    recover(drive,old['driveFileId'],old['archiveSha256'],
+                            self.root/'must-not-fallback.zip',replacement_only=True)
+            self.assertFalse((self.root/'must-not-fallback.zip').exists())
+            # A malicious/incorrect list result must not alias the excluded original.
+            drive.download.reset_mock()
+            with patch.object(api.list.return_value.execute, 'side_effect',
+                              lambda: {'files':[{'id':old['driveFileId'],'name':'alias'}]}), \
+                    patch('archive_rotation_restore._metadata') as metadata_lookup:
+                with self.assertRaises(ValueError):
+                    recover(drive,old['driveFileId'],old['archiveSha256'],
+                            self.root/'aliased-recipe.zip',replacement_only=True)
+                metadata_lookup.assert_not_called()
+                drive.download.assert_not_called()
+            api.delete.assert_not_called()
+            # Simulate a separate historical missing-object scenario in this
+            # in-memory fixture only, to prove the recovery reader still works.
             del objects[old['driveFileId']]
+            # MagicMock side_effect takes precedence over return_value. Clear the
+            # alias-probe callback explicitly before the independent history case.
+            api.list.return_value.execute.side_effect = None
             api.list.return_value.execute.return_value = {'files':[{'id':'fixture-recipe','name':names['fixture-recipe']}]}
             output = self.root/'recovered.zip'
             recover(drive,old['driveFileId'],old['archiveSha256'],output)
             self.assertEqual(archive.digest(output),old['archiveSha256'])
-        self.assertEqual(persist.call_count,4)
-        api.delete.assert_called_once_with(fileId=old['driveFileId'])
-        self.assertEqual(api.delete.return_value.headers['If-Match'],'"fixture-etag"')
+        self.assertEqual(persist.call_count,3)
+        api.delete.assert_not_called()
+
+    def test_recovery_rejects_repeated_object_id_with_different_digest(self):
+        from archive_rotation_restore import recover
+        from httplib2 import Response
+        from googleapiclient.errors import HttpError
+        old_id, base_id = 'fixture-old-id', 'fixture-base-id'
+        missing = HttpError(Response({'status':404}), b'{}')
+        for target in (old_id, base_id):
+            with self.subTest(repeated_id=target):
+                drive = MagicMock()
+                destination = self.root / ('cycle-' + target + '.zip')
+                with patch('archive_rotation_restore._recipe_for', side_effect=[
+                        (self.root/'first.gz', 'b'*64, base_id),
+                        (self.root/'second.gz', 'c'*64, target)]) as recipe, \
+                        patch.object(rotation, '_identity', side_effect=missing) as identity, \
+                        patch.object(rotation, '_download') as download:
+                    with self.assertRaisesRegex(ValueError, 'Invalid recovery chain'):
+                        recover(drive, old_id, 'a'*64, destination, replacement_only=True)
+                    self.assertEqual(recipe.call_count, 2)
+                    identity.assert_called_once_with(
+                        drive, {'driveFileId':base_id, 'archiveSha256':'b'*64})
+                    download.assert_not_called()
+                    drive.download.assert_not_called()
+                    self.assertFalse(destination.exists())
 
     def test_unique_old_value_reconstructed_with_compact_residual(self):
         from archive_rotation_recipe import verified_recipe,restore

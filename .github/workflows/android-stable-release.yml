@@ -261,3 +261,219 @@ jobs:
           if [ -n "${RUNNER_TEMP:-}" ]; then
             rm -f "$RUNNER_TEMP/bob-signing/bob-release.p12"
           fi
+
+  developer-release:
+    # Reuse the existing trusted main-only signing boundary. The PR-capable
+    # developer workflow never receives this key and cannot publish this app.
+    if: >-
+      github.repository == 'ichrob/gold-dashboard1' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: bob-developer-stable-release
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact developer main source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require current main and successful exact main push CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOB_MANUAL_CI_RUN_ID: ${{ inputs.ci_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          run_id=""
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
+            test "$(jq -r '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")" = "$GITHUB_SHA"
+            run_id="$(jq -er '.workflow_run.id | numbers' "$GITHUB_EVENT_PATH")"
+          elif [[ -n "${BOB_MANUAL_CI_RUN_ID:-}" ]]; then
+            [[ "$BOB_MANUAL_CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || exit 1
+            run_id="$BOB_MANUAL_CI_RUN_ID"
+          else
+            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=100" |
+              jq -er '.workflow_runs | sort_by(.run_started_at, .id) | last | select(.status == "completed" and .conclusion == "success") | .id')"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
+            jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .head_sha == $sha and .head_branch == "main" and .event == "push" and
+              .head_repository.full_name == $repo and .repository.full_name == $repo and
+              .path == ".github/workflows/ci.yml" and
+              .status == "completed" and .conclusion == "success"' > /dev/null
+
+      - name: Detect developer changes independently of Bob Handy
+        id: developer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$((20000 + GITHUB_RUN_NUMBER))
+          test "$version" -le 2100000000
+          source_sha="$GITHUB_SHA"
+          action=build
+          tag="bob-entwickler-stable-v$version"
+          last_tag="$(git tag --merged HEAD --list 'bob-entwickler-stable-v*' --sort=-version:refname | sed -n '1p')"
+          if [ -n "$last_tag" ]; then
+            [[ "$last_tag" =~ ^bob-entwickler-stable-v([0-9]+)$ ]] || exit 1
+            last_version="${BASH_REMATCH[1]}"
+            gh release view "$last_tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets |
+              jq -e '.isDraft == false and ([.assets[].name] | sort) == (["Bob-Entwickler.apk","Bob-Entwickler-KI-Zentrale.zip","BUILD.json","SHA256SUMS.txt"] | sort)' > /dev/null
+            if git diff --quiet "$last_tag" HEAD -- bob-entwickler/ tools/bob_developer_release.py tools/bob_developer_apk_gate.py test_bob_developer_release.py test_bob_developer_apk_gate.py .github/workflows/android-stable-release.yml .github/workflows/bob-entwickler-android.yml; then
+              # A newer unrelated main commit does not repair a failed prior
+              # readback. Verify the old published source without signing again.
+              action=verify-existing
+              version="$last_version"
+              source_sha="$(git rev-parse "$last_tag^{commit}")"
+              tag="$last_tag"
+            else
+              test "$version" -gt "$last_version"
+            fi
+          fi
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          printf 'BOB_DEVELOPER_VERSION_CODE=%s\nBOB_DEVELOPER_SOURCE_SHA=%s\nBOB_DEVELOPER_TAG=%s\n' "$version" "$source_sha" "$tag" >> "$GITHUB_ENV"
+
+      - name: JDK 17 for developer release
+        if: steps.developer.outputs.action != ''
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Developer Android SDK
+        if: steps.developer.outputs.action != ''
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Prepare public certificate and SDK readers without private key access
+        if: steps.developer.outputs.action != ''
+        env:
+          EXPECTED_CERT_SHA256: ${{ vars.BOB_ANDROID_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ': \r\n')"
+          [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          analyzer="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' -type f | sort -V | tail -n 1)"
+          test -x "$analyzer"
+          printf 'BOB_CERT_PIN=%s\nBOB_APK_ANALYZER=%s\n' "$pin" "$analyzer" >> "$GITHUB_ENV"
+
+      - name: Developer Gradle
+        if: steps.developer.outputs.action == 'build'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Test developer bundle and console before key access
+        if: steps.developer.outputs.action == 'build'
+        run: |
+          python3 -m unittest -v test_bob_developer_release test_bob_developer_apk_gate
+          python3 -m unittest discover -s bob-entwickler -v
+
+      - name: Prepare existing signing identity for developer release only
+        if: steps.developer.outputs.action == 'build'
+        env:
+          BOB_KEY_B64: ${{ secrets.BOB_ANDROID_KEYSTORE_BASE64 }}
+          BOB_STORE_PASSWORD: ${{ secrets.BOB_ANDROID_STORE_PASSWORD }}
+          BOB_KEY_ALIAS: ${{ secrets.BOB_ANDROID_KEY_ALIAS }}
+          BOB_KEY_PASSWORD: ${{ secrets.BOB_ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in BOB_KEY_B64 BOB_STORE_PASSWORD BOB_KEY_ALIAS BOB_KEY_PASSWORD; do
+            test -n "${!name:-}" || { echo "Existing signing configuration is incomplete." >&2; exit 1; }
+          done
+          umask 077
+          mkdir -p "$RUNNER_TEMP/bob-developer-signing"
+          printf '%s' "$BOB_KEY_B64" | base64 --decode > "$RUNNER_TEMP/bob-developer-signing/bob-release.p12"
+          test -s "$RUNNER_TEMP/bob-developer-signing/bob-release.p12"
+          printf 'BOB_ANDROID_SIGNING_STORE_FILE=%s\n' "$RUNNER_TEMP/bob-developer-signing/bob-release.p12" >> "$GITHUB_ENV"
+          printf 'BOB_ANDROID_SIGNING_STORE_PASSWORD=%s\n' "$BOB_STORE_PASSWORD" >> "$GITHUB_ENV"
+          printf 'BOB_ANDROID_SIGNING_KEY_ALIAS=%s\n' "$BOB_KEY_ALIAS" >> "$GITHUB_ENV"
+          printf 'BOB_ANDROID_SIGNING_KEY_PASSWORD=%s\n' "$BOB_KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Build separate permanently signed developer APK
+        if: steps.developer.outputs.action == 'build'
+        run: gradle -p bob-entwickler/android :app:assembleRelease :app:lintRelease --no-daemon
+
+      - name: Verify compiled developer manifest and pinned signature, then package
+        if: steps.developer.outputs.action == 'build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m tools.bob_developer_release --output developer-apk --revision "$GITHUB_SHA" \
+            --apk bob-entwickler/android/app/build/outputs/apk/release/app-release.apk \
+            --variant stable --version-code "$BOB_DEVELOPER_VERSION_CODE" \
+            --certificate-sha256 "$BOB_CERT_PIN" --apkanalyzer "$BOB_APK_ANALYZER" \
+            --apksigner "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
+      - name: Publish immutable stable developer bundle when a build was needed
+        if: steps.developer.outputs.action == 'build'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          tag="$BOB_DEVELOPER_TAG"
+          if gh release view "$tag" --json assets,isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/bob-developer-release.json"; then
+            echo "Existing immutable developer release retained."
+          else
+            gh release create "$tag" developer-apk/Bob-Entwickler.apk developer-apk/Bob-Entwickler-KI-Zentrale.zip developer-apk/BUILD.json developer-apk/SHA256SUMS.txt \
+              --target "$GITHUB_SHA" --latest=false \
+              --title "Bob Entwickler – stabile Version $BOB_DEVELOPER_VERSION_CODE" \
+              --notes "Dauerhaft mit der vorhandenen Bob-Signatur signierte eigenständige Entwickler-App. Eigene Paketkennung ch.bob.entwickler.stable, keine Android-Berechtigungen. Die ältere Debug-App und ihre Daten werden nicht ersetzt. Passende Python-Konsole, exakte Quellrevision und Prüfsummen enthalten. Samsung-Installation und lokale Datenübernahme bleiben gesondert nachzuweisen."
+            gh release view "$tag" --json assets,isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/bob-developer-release.json"
+          fi
+
+      - name: Read back actual developer assets against their own source and public pin
+        if: steps.developer.outputs.action != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$BOB_DEVELOPER_TAG"
+          gh release view "$tag" --json assets,isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/bob-developer-release.json"
+          jq -e --arg sha "$BOB_DEVELOPER_SOURCE_SHA" '.isDraft == false and .isPrerelease == false and .targetCommitish == $sha and ([.assets[].name] | sort) == (["Bob-Entwickler.apk","Bob-Entwickler-KI-Zentrale.zip","BUILD.json","SHA256SUMS.txt"] | sort)' "$RUNNER_TEMP/bob-developer-release.json"
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" |
+            jq -e --arg sha "$BOB_DEVELOPER_SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha'
+          gh release download "$tag" --dir developer-received \
+            --pattern Bob-Entwickler.apk --pattern Bob-Entwickler-KI-Zentrale.zip \
+            --pattern BUILD.json --pattern SHA256SUMS.txt
+          # Execute the verifier from current trusted main, but compare the ZIP
+          # with the published commit through a separate nonexecuted worktree.
+          git -c core.hooksPath=/dev/null worktree add --detach --no-checkout "$RUNNER_TEMP/bob-developer-release-source" "$BOB_DEVELOPER_SOURCE_SHA"
+          python3 -m tools.bob_developer_release --verify --output developer-received \
+            --repository "$RUNNER_TEMP/bob-developer-release-source" --revision "$BOB_DEVELOPER_SOURCE_SHA" \
+            --variant stable --version-code "$BOB_DEVELOPER_VERSION_CODE" \
+            --certificate-sha256 "$BOB_CERT_PIN" --apkanalyzer "$BOB_APK_ANALYZER" \
+            --apksigner "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          gh release view "$tag" --json url --jq .url
+
+      - name: Erase temporary developer signing key
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            rm -f "$RUNNER_TEMP/bob-developer-signing/bob-release.p12"
+            if [ -d "$RUNNER_TEMP/bob-developer-release-source" ]; then
+              git worktree remove --force "$RUNNER_TEMP/bob-developer-release-source"
+            fi
+          fi

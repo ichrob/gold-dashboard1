@@ -105,6 +105,18 @@ class LegacyRotationTests(unittest.TestCase):
         self.assertEqual(self.prepare(), result)
         self.drive.upload.assert_called_once()
         self.api.delete.assert_not_called()
+        # Verify independently while the original remains present; no metadata
+        # request or download may access the old ZIP.
+        self.api.get.reset_mock()
+        self.drive.download.reset_mock()
+        independent = self.root / "replacement-only.zip"
+        legacy.recover(self.drive, self.old, self.base, result["recipeDriveFileId"], independent)
+        self.assertEqual(independent.read_bytes(), original)
+        self.assertNotIn(self.old["archiveId"],
+                         [call.kwargs["fileId"] for call in self.api.get.call_args_list])
+        self.assertNotIn(self.old["archiveId"],
+                         [call.args[0] for call in self.drive.download.call_args_list])
+        self.assertIn(self.old["archiveId"], self.objects)
         # Test recovery after hypothetical absence, without actually deleting Drive data.
         del self.objects[self.old["archiveId"]]
         out = self.root / "recovered.zip"
@@ -146,4 +158,29 @@ class LegacyRotationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prepare()
         self.drive.upload.assert_called_once()
+        self.api.delete.assert_not_called()
+
+    def test_recipe_inventory_protects_base_and_rejects_incomplete_listing(self):
+        from archive_rotation_restore import incoming_recipe_references
+        result = self.prepare()
+        recipe_id = result["recipeDriveFileId"]
+        entries = [dict(id=key, name=self.names[key], version=self.versions[key],
+                        mimeType="application/octet-stream") for key in self.objects]
+        listing = self.api.list.return_value.execute
+        listing.return_value = {"files": entries}
+        def refs(selector):
+            return incoming_recipe_references(self.drive, selector["archiveId"],
+                                              selector["sha256"], work_directory=self.root)
+        self.assertEqual(refs(self.old), ())
+        self.assertEqual(refs(self.base), (recipe_id,))
+        listing.return_value = {"files": entries, "incompleteSearch": True}
+        with self.assertRaises(ValueError):
+            refs(self.old)
+        listing.return_value = {"files": entries, "nextPageToken": "repeat"}
+        with self.assertRaises(ValueError):
+            refs(self.old)
+        listing.return_value = {"files": entries}
+        self.versions[recipe_id] = "2"
+        with self.assertRaises(ValueError):
+            refs(self.old)
         self.api.delete.assert_not_called()
