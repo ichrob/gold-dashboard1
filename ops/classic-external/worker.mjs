@@ -77,9 +77,12 @@ export class ClassicLedger extends DurableObject {
       const raw=await request.arrayBuffer();
       if(raw.byteLength<2 || raw.byteLength>128)return new Response(null,{status:413,headers:noStore});
       const body=JSON.parse(new TextDecoder().decode(raw));
-      if (Object.keys(body).length!==1 || !Number.isSafeInteger(body.scheduledTime)) throw Error();
+      if (Object.keys(body).length!==1 || !Number.isSafeInteger(body.scheduledTime) ||
+          body.scheduledTime%60000!==0) throw Error();
       scheduledTime=body.scheduledTime;
     } catch { return new Response(null,{status:400,headers:noStore}); }
+    if(Math.abs(Date.now()-scheduledTime)>=60000)
+      return Response.json({status:'blocked'},{status:409,headers:noStore});
 
     try {
       const storage=this.ctx.storage;

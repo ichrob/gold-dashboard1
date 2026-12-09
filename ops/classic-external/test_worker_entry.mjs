@@ -25,18 +25,19 @@ function runtime(enabled='1'){
 }
 
 let item=runtime('0');
+const scheduledTime=Math.floor(Date.now()/60000)*60000;
 try{
   assert.equal((await item.mf.dispatchFetch('https://classic.internal/v1/tick',{
-    method:'POST',headers:{Authorization:'Bearer '+ 'd'.repeat(32)},body:'{"scheduledTime":1800000}'})).status,404);
+    method:'POST',headers:{Authorization:'Bearer '+ 'd'.repeat(32)},body:JSON.stringify({scheduledTime})})).status,404);
   assert.deepEqual(item.calls(),{inputCalls:0,modelCalls:0});
 }finally{await item.mf.dispose();}
 
 item=runtime();
 try{
   assert.equal((await item.mf.dispatchFetch('https://classic.internal/v1/tick',{
-    method:'POST',body:'{"scheduledTime":1800000}'})).status,404);
+    method:'POST',body:JSON.stringify({scheduledTime})})).status,404);
   assert.equal((await item.mf.dispatchFetch('https://classic.internal/v1/tick',{
-    method:'POST',headers:{Authorization:'Bearer '+ 'd'.repeat(32)},body:'{"scheduledTime":1800000}'})).status,503);
+    method:'POST',headers:{Authorization:'Bearer '+ 'd'.repeat(32)},body:JSON.stringify({scheduledTime})})).status,503);
   assert.deepEqual(item.calls(),{inputCalls:1,modelCalls:0});
   console.log('Classic service entry stays private, default-off and fail-closed before ledger opening.');
 }finally{await item.mf.dispose();}
