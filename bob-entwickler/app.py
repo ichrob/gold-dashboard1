@@ -471,6 +471,7 @@ async function refreshActivity(){
 }
 $('activityHistory').onclick=()=>run($('activityHistory'),refreshActivity);
 refreshActivity().catch(e=>{$('activityState').textContent='Verlauf nicht lesbar: '+e.message});
+async function refresh(){const v=await api('/api/tasks');$('tasks').replaceChildren();for(const t of v){const li=document.createElement('li'),a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/issues/'+t.number;a.textContent='#'+t.number+' '+t.title;a.target='_blank';a.rel='noopener';li.append(a,document.createTextNode(' · '+(t.state==='open'?'Offen':'Geschlossen')+' · '+t.updated));$('tasks').append(li)}}
 async function refreshOpenWork(){
  const state=$('workState');$('workIssues').replaceChildren();$('workPrs').replaceChildren();
  state.textContent='GitHub wird abgefragt …';
@@ -485,7 +486,6 @@ async function refreshOpenWork(){
  }catch(e){state.textContent='Aufgabenliste derzeit nicht lesbar. '+e.message}
 }
 $('openWork').onclick=()=>run($('openWork'),refreshOpenWork);
-async function refresh(){const v=await api('/api/tasks');$('tasks').replaceChildren();for(const t of v){const li=document.createElement('li'),a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/issues/'+t.number;a.textContent='#'+t.number+' '+t.title;a.target='_blank';a.rel='noopener';li.append(a,document.createTextNode(' · '+(t.state==='open'?'Offen':'Geschlossen')+' · '+t.updated));$('tasks').append(li)}}
 $('search').onclick=()=>run($('search'),async()=>{const r=await api('/api/search',{task:$('task').value});$('output').textContent=r.method+'\\n'+(r.truncated?'Index unvollständig.\\n':'')+(r.files.length?r.files.map(x=>x.path).join('\\n'):'Keine passenden Pfade gefunden.');if(r.files.length)$('path').value=r.files[0].path;});
 $('plan').onclick=()=>run($('plan'),async()=>{$('output').textContent='Lokale KI wird angefragt …';const r=await api('/api/plan',{task:$('task').value,path:$('path').value});$('output').textContent=r.plan});
 let latestProposal=null;
