@@ -37,6 +37,8 @@ def _copy_field(raw):
     # narrowly scoped candle schema rather than guessing its original value.
     if raw == b"\\N":
         raise ValueError("NULL candle field")
+    if b"\\" not in raw:
+        return raw.decode("utf-8", errors="strict")
     mapping = {92:92, 98:8, 102:12, 110:10, 114:13, 116:9, 118:11}
     out = bytearray()
     i = 0
@@ -51,7 +53,7 @@ def _copy_field(raw):
         i += 1
     return out.decode("utf-8", errors="strict")
 
-def _decode(line, columns, *, now):
+def decoded_copy_row(line, columns, *, parse_float=float):
     if not line.endswith(b"\n") or len(line) > MAX_LINE:
         raise ValueError("invalid bounded candle COPY row")
     parts = line[:-1].split(b"\t")
@@ -65,11 +67,16 @@ def _decode(line, columns, *, now):
     # A Python JSON serialization may remove significant numeric scale.
     payload_text = row["payload"]
     fingerprint_valid = hashlib.sha256(payload_text.encode("utf-8")).hexdigest() == row["fingerprint"]
-    row["payload"] = json.loads(payload_text)
+    row["payload"] = json.loads(payload_text, parse_float=parse_float)
     stamp = datetime.fromisoformat(row["recorded_at"])
     if stamp.tzinfo is None or stamp.utcoffset() != timezone.utc.utcoffset(stamp):
         raise ValueError("source recorded_at not UTC")
     row["recorded_at"] = stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return row, fingerprint_valid
+
+
+def _decode(line, columns, *, now):
+    row, fingerprint_valid = decoded_copy_row(line, columns)
     return normalized_page([row], now=now)[0], fingerprint_valid
 
 def stage(archive, expected_sha, scratch, *, now):

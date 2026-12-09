@@ -34,22 +34,28 @@ internal object WorkflowRepair {
     }
     private fun version(c: Context) = c.packageManager.getPackageInfo(c.packageName, 0).versionCode
 
-    fun failed(c: Context, reason: String, previousVersion: Int = version(c)) {
+    fun failed(c: Context, reason: String, previousVersion: Int = version(c), firstWindow: String? = null) {
         val code = when {
             "nicht zuordnen" in reason -> "UNKNOWN_EDITOR"
             "LOCAL_PIN_TIMEOUT" in reason -> "LOGIN_TIMEOUT"
             else -> WorkflowFailure.code(reason)
         }
         if (code in setOf("USER_STOP", "USER_INTERRUPTED") || reason == "Neue Sitzung") return
-        val open = report(c)?.takeIf { it.getString("state") == "OPEN" }
-        val item = open ?: JSONObject().put("id", UUID.randomUUID().toString())
+        val previous = report(c)?.takeIf { it.optString("state") in setOf("OPEN", "DEVICE_CONFIRMED") }
+        val item = previous ?: JSONObject().put("id", UUID.randomUUID().toString())
             .put("firstVersion", previousVersion).put("firstReason", code)
+        if (item.optString("state") == "DEVICE_CONFIRMED") {
+            item.put("recurrences", item.optInt("recurrences") + 1)
+            item.put("lastConfirmedVersion", item.optInt("lastVersion"))
+        }
+        item.put("firstForeignWindow", firstWindow)
         save(c, item.put("state", "OPEN").put("lastReason", code).put("lastVersion", version(c)))
     }
 
-    fun confirmed(c: Context, id: String?, clicked: Boolean) {
+    fun confirmed(c: Context, id: String?, clicked: Boolean, method: String? = null) {
         val item = report(c) ?: return
         if (!clicked || id != item.getString("id") || item.getString("state") != "OPEN") return
+        item.put("lastConfirmedMethod", method)
         save(c, item.put("state", "DEVICE_CONFIRMED").put("lastReason", "NONE").put("lastVersion", version(c)))
     }
 

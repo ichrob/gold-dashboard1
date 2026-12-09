@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {validate,run,retryToken,verifyPlan,diagnose} from './worker.js';
+import worker, {validate,run,retryToken,verifyPlan,diagnose,planOnly,planQuotaReadOnly} from './worker.js';
 const keys=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const der=new Uint8Array(await webcrypto.subtle.exportKey('pkcs8',keys.privateKey));
 const pem='-----BEGIN PRIVATE KEY-----\n'+Buffer.from(der).toString('base64')+'\n-----END PRIVATE KEY-----';
@@ -158,3 +158,115 @@ for(const override of [{ALLOW_APPLY:'true'},{ENABLED:'true'},{PLAN_VERIFIED_ALWA
   globalThis.fetch=()=>{throw Error('unexpected network call');};
   assert.equal((await diagnose({...diagnostic,...override})).status,'diagnostic_disabled');
 }
+
+const planSlot=Math.floor(Date.now()/1800000)*1800000;
+const originalNow=Date.now;
+try{
+ Date.now=()=>planSlot+1000;
+ const planEnv={...diagnostic,PLAN_ONLY_REQUEST_AT:new Date(planSlot).toISOString()};
+ const event={scheduledTime:planSlot};
+ let submitted=[],allCalls=[];
+ function planMock({jobs=[],premium=0,available=1,limitsHttp=200,freeHttp=200,postHttp=200,next=null}={}){
+  submitted=[];allCalls=[];
+  globalThis.fetch=async(url,o)=>{
+   const u=new URL(url);allCalls.push([o.method,u.hostname,u.pathname]);
+   if(o.method==='POST'){
+    submitted.push({body:JSON.parse(o.body),token:o.headers['opc-retry-token']});
+    return new Response(JSON.stringify(postHttp===200?{id:'ocid1.ormjob.oc1..mock'}:{code:'NotAuthorizedOrNotFound'}),
+      {status:postHttp,headers:{'content-type':'application/json','opc-request-id':'mock'}});
+   }
+   if(u.pathname==='/20190729/limitValues'&&u.searchParams.get('serviceName')==='resource-manager'&&u.searchParams.get('name')==='premium-job-submission-count'&&u.searchParams.get('scopeType')==='REGION')return new Response(JSON.stringify(limitsHttp===200?[{name:'premium-job-submission-count',scopeType:'REGION',value:premium}]:{code:'NotAuthorizedOrNotFound',message:'private mock details'}),
+       {status:limitsHttp,headers:{'content-type':'application/json','opc-request-id':'mock-limit',...(next?{'opc-next-page':next}:{})}});
+   if(u.pathname==='/20190729/services/resource-manager/limits/concurrent-job-count/resourceAvailability'&&u.searchParams.get('compartmentId')===e.OCI_TENANCY_OCID&&!u.searchParams.has('limitName'))return new Response(JSON.stringify(freeHttp===200?{available}:{code:'NotAuthorized',message:'private mock details'}),
+       {status:freeHttp,headers:{'content-type':'application/json','opc-request-id':'mock-free'}});
+   assert.equal(u.pathname,'/20180917/jobs');
+   return new Response(JSON.stringify(jobs),{headers:{'content-type':'application/json'}});
+  };
+ }
+ for(const [override,eventOverride] of [[{ALLOW_APPLY:'true'},event],[{ENABLED:'true'},event],[{PLAN_VERIFIED_ALWAYS_FREE:'true'},event],[{DIAGNOSTICS_ONLY:'false'},event],[{}, {scheduledTime:planSlot+1800000}],[{PLAN_ONLY_REQUEST_AT:''},event]]){
+  planMock();
+  const out=await planOnly({...planEnv,...override},eventOverride);
+  assert.match(out.status,/disabled|not_due/);assert.equal(allCalls.length,0);
+ }
+ for(const [mockOptions,expected] of [
+  [{jobs:[{displayName:'Bob PLAN only '+planEnv.PLAN_ONLY_REQUEST_AT,lifecycleState:'FAILED'}]},'plan_only_already_requested'],
+  [{jobs:[{lifecycleState:'IN_PROGRESS'}]},'plan_only_job_active_or_unknown'],
+  [{jobs:[{lifecycleState:'unknown'}]},'plan_only_job_active_or_unknown'],
+  [{jobs:[{operation:'PLAN',lifecycleState:'SUCCEEDED',timeFinished:new Date(planSlot).toISOString()}]},'plan_only_fresh_plan_exists'],
+  [{limitsHttp:403},'plan_only_premium_limit_unavailable'],[{next:'page'},'plan_only_premium_limit_unavailable'],
+  [{premium:1},'plan_only_premium_not_zero'],[{premium:'0'},'plan_only_premium_not_zero'],
+  [{available:0},'plan_only_free_slot_unavailable'],[{freeHttp:403},'plan_only_free_slot_unavailable']
+ ]){
+  planMock(mockOptions);assert.equal((await planOnly(planEnv,event)).status,expected);assert.equal(submitted.length,0);
+ }
+ planMock();
+ assert.equal((await planOnly(planEnv,event)).status,'plan_only_submitted');
+ assert.equal(submitted.length,1);
+ assert.deepEqual(submitted[0].body,{stackId:e.OCI_STACK_OCID,displayName:'Bob PLAN only '+planEnv.PLAN_ONLY_REQUEST_AT,jobOperationDetails:{operation:'PLAN',isProviderUpgradeRequired:false}});
+ const token=submitted[0].token;
+ planMock({postHttp:404});
+ assert.deepEqual(await planOnly(planEnv,event),{status:'plan_only_rejected',http:404,oracleCode:'NotAuthorizedOrNotFound',requestId:'mock'});
+ assert.equal(submitted.length,1);assert.equal(submitted[0].token,token);
+ // Conflicting switches may never fall through to legacy Apply outside the slot.
+ planMock();
+ let completed;await worker.scheduled({scheduledTime:planSlot+1800000},{...e,DIAGNOSTICS_ONLY:'true',PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},{waitUntil(p){completed=p;}});await completed;assert.equal(allCalls.length,0);
+ planMock();await worker.scheduled({scheduledTime:planSlot+1800000},{...e,DIAGNOSTICS_ONLY:'false',PLAN_ONLY_REQUEST_AT:'invalid'},{waitUntil(p){completed=p;}});await completed;assert.equal(allCalls.length,0);
+ // Preflight calls only the official two GET endpoints, even without a PLAN.
+ const quotaEnv={...diagnostic,PLAN_QUOTA_CHECK_AT:new Date(planSlot).toISOString()};
+ planMock();assert.equal((await planQuotaReadOnly(quotaEnv,event)).status,'plan_quota_free_slot_verified');
+ assert.equal(submitted.length,0);assert.equal(allCalls.length,2);assert.ok(allCalls.every(x=>x[0]==='GET'));
+ planMock({limitsHttp:404});assert.deepEqual(await planQuotaReadOnly(quotaEnv,event),{status:'plan_only_premium_limit_unavailable',http:404,oracleCode:'NotAuthorizedOrNotFound',requestId:'mock-limit'});assert.equal(submitted.length,0);assert.equal(allCalls.length,1);
+ planMock({freeHttp:403});assert.deepEqual(await planQuotaReadOnly(quotaEnv,event),{status:'plan_only_free_slot_unavailable',http:403,oracleCode:'NotAuthorized',requestId:'mock-free'});assert.equal(submitted.length,0);assert.equal(allCalls.length,2);
+ planMock();assert.equal((await planQuotaReadOnly({...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},event)).status,'plan_quota_diagnostic_disabled');assert.equal(allCalls.length,0);
+ planMock();await worker.scheduled(event,{...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},{waitUntil(p){completed=p;}});await completed;assert.equal(allCalls.length,0);
+ // Natural cron dispatch was 36 seconds late; both explicitly authorized slots tolerate it.
+ Date.now=()=>planSlot+39000;
+ planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:planSlot+36000})).status,'plan_quota_free_slot_verified');
+ assert.equal(allCalls.length,2);assert.ok(allCalls.every(x=>x[0]==='GET'));
+ planMock();await worker.scheduled({scheduledTime:planSlot+36000},quotaEnv,{waitUntil(p){completed=p;}});await completed;
+ assert.equal(allCalls.length,2);assert.ok(allCalls.every(x=>x[0]==='GET'));
+ for(const ts of [undefined,NaN,'invalid',planSlot-1,planSlot+40000,planSlot+1800000]){
+  planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:ts})).status,'plan_quota_diagnostic_not_due');
+  assert.equal(allCalls.length,0);
+ }
+ // PLAN keeps the original slot name and retry token, even with late dispatch.
+ for(const ts of [planSlot+36000,(planSlot+36000)/1000]){
+  planMock();assert.equal((await planOnly(planEnv,{scheduledTime:ts})).status,'plan_only_submitted');
+  assert.equal(submitted.length,1);assert.equal(submitted[0].token,token);
+  assert.equal(submitted[0].body.displayName,'Bob PLAN only '+planEnv.PLAN_ONLY_REQUEST_AT);
+  assert.equal(submitted[0].body.jobOperationDetails.operation,'PLAN');
+ }
+ planMock();await worker.scheduled({scheduledTime:planSlot+36000},planEnv,{waitUntil(p){completed=p;}});await completed;
+ assert.equal(submitted.length,1);assert.equal(submitted[0].token,token);
+ planMock();await worker.scheduled({scheduledTime:(planSlot+36000)/1000},planEnv,{waitUntil(p){completed=p;}});await completed;
+ assert.equal(submitted.length,1);assert.equal(submitted[0].token,token);
+ for(const ts of [undefined,NaN,'invalid',String(planSlot),planSlot-1,planSlot/1000-1,planSlot+40000,(planSlot+40000)/1000,planSlot+1800000,planSlot/1000+1800]){
+  planMock();assert.equal((await planOnly(planEnv,{scheduledTime:ts})).status,'plan_only_not_due');assert.equal(allCalls.length,0);
+ }
+ planMock({jobs:[{displayName:'Bob PLAN only '+planEnv.PLAN_ONLY_REQUEST_AT,lifecycleState:'FAILED'}]});
+ assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_already_requested');assert.equal(submitted.length,0);
+ // Crossing the original deadline during provider reads must prevent POST.
+ planMock();const originalFetch=globalThis.fetch;globalThis.fetch=async(...args)=>{
+   const result=await originalFetch(...args);
+   if(new URL(args[0]).pathname.endsWith('/resourceAvailability'))Date.now=()=>planSlot+600000;
+   return result;
+ };
+ assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');assert.equal(submitted.length,0);
+ Date.now=()=>planSlot+39000;
+ // Expiry during asynchronous signing must also prohibit the outbound POST.
+ planMock();
+ const originalSign=crypto.subtle.sign;
+ try{
+   crypto.subtle.sign=async function(...args){
+     const result=await originalSign.apply(this,args);
+     if(allCalls.length===3)Date.now=()=>planSlot+600000;
+     return result;
+   };
+   assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');
+   assert.equal(allCalls.length,3);assert.equal(submitted.length,0);
+ }finally{crypto.subtle.sign=originalSign;}
+ Date.now=()=>planSlot+600000;
+ planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:planSlot+36000})).status,'plan_quota_diagnostic_not_due');assert.equal(allCalls.length,0);
+ planMock();assert.equal((await planOnly(planEnv,event)).status,'plan_only_not_due');assert.equal(allCalls.length,0);
+}finally{Date.now=originalNow;}
+console.log('oracle PLAN-only: bounded fixed slot, zero premium, free slot, no apply, duplicate and denial guards OK');

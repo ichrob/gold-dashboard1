@@ -3,6 +3,7 @@ The caller must obtain the manifest SHA-256 through a trusted channel.
 This stages a ZIP only, not an independent database restore or deletion proof.
 """
 import hashlib
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -95,23 +96,17 @@ def _publish(candidate, destination):
             raise OSError(error, os.strerror(error), str(destination))
 
 
-def assemble(staging, destination, expected_manifest_sha256):
-    """Compress in bounded blocks; verify ZIP; publish without overwrite."""
-    staging, destination = Path(staging), Path(destination)
+def _assemble_checked(raw, m, destination, open_segment, before_publish=None):
+    """Shared bounded builder for complete or delta staging."""
+    destination = Path(destination)
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
-    with _open_regular(staging / 'manifest.json') as f:
-        raw = f.read(MAX_MANIFEST + 1)
-    if len(raw) > MAX_MANIFEST:
-        raise ValueError('Manifest too large')
-    m = _manifest(raw, expected_manifest_sha256)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         candidate = Path(tmp) / 'archive.zip'
         with zipfile.ZipFile(candidate, 'w', zipfile.ZIP_DEFLATED,
                              compresslevel=6) as z:
             for item in m['tables']:
-                name = item['file']
-                with _open_regular(staging / name) as src, z.open(name, 'w') as out:
+                with open_segment(item) as src, z.open(item['file'], 'w') as out:
                     _copy_checked(src, out, item)
                 if candidate.stat().st_size > MAX_BYTES:
                     raise ValueError('Compressed byte limit')
@@ -130,12 +125,288 @@ def assemble(staging, destination, expected_manifest_sha256):
         size = candidate.stat().st_size
         with candidate.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if before_publish is not None:
+            before_publish()
         _publish(candidate, destination)
     return dict(sha256=digest, archiveBytes=size,
                 sourceBytes=sum(x['bytes'] for x in m['tables']),
                 segments=len(m['tables']), byteVerification=True,
                 restoreVerified=False, evidenceDeleted=False,
                 deletionPermitted=False)
+
+
+def _staged_manifest(staging, expected_manifest_sha256):
+    with _open_regular(Path(staging) / 'manifest.json') as f:
+        raw = f.read(MAX_MANIFEST + 1)
+    if len(raw) > MAX_MANIFEST:
+        raise ValueError('Manifest too large')
+    return raw, _manifest(raw, expected_manifest_sha256)
+
+
+def assemble(staging, destination, expected_manifest_sha256):
+    """Compress in bounded blocks; verify ZIP; publish without overwrite."""
+    staging = Path(staging)
+    raw, m = _staged_manifest(staging, expected_manifest_sha256)
+    return _assemble_checked(raw, m, destination,
+                             lambda item: _open_regular(staging / item['file']))
+
+
+def _segment_identity(item):
+    name, columns = item.get('name'), item.get('columns')
+    if (not isinstance(name, str) or not name or not isinstance(columns, list)
+            or not columns or any(not isinstance(c, list) or len(c) != 2
+                or any(not isinstance(v, str) or not v for v in c) for c in columns)
+            or len({c[0] for c in columns}) != len(columns)):
+        raise ValueError('Missing table or schema identity')
+    return (name, tuple(map(tuple, columns)), item['bytes'],
+            item['rows'], item['sha256'])
+
+
+def _snapshot_identity(m):
+    source = m.get('sourceDatabase'), m.get('sourceSchema'), m.get('postgresVersion')
+    if (not all(isinstance(v, str) and v for v in source[:2])
+            or type(source[2]) is not int or source[2] <= 0):
+        raise ValueError('Missing source identity')
+    try:
+        stamp = datetime.fromisoformat(m.get('createdAt'))
+    except (ValueError, TypeError):
+        raise ValueError('Invalid snapshot timestamp') from None
+    if stamp.tzinfo is None:
+        raise ValueError('Snapshot timestamp must be timezone-aware')
+    numbers = {}
+    schemas = {}
+    for item in m['tables']:
+        name, columns, *_ = _segment_identity(item)
+        count = numbers.get(name, 0)
+        if (type(item.get('segment')) is not int or item['segment'] != count
+                or (name in schemas and schemas[name] != columns)):
+            raise ValueError('Invalid table segment inventory')
+        numbers[name] = count + 1
+        schemas[name] = columns
+    # Missing from the selection is different from absent in the database.
+    # Older manifests without inventories can still reuse the same present tables.
+    absent = m.get('absentTables', [])
+    excluded = m.get('excludedTables', [])
+    for inventory in (absent, excluded):
+        if (not isinstance(inventory, list)
+                or any(not isinstance(name, str) or not name for name in inventory)
+                or len(set(inventory)) != len(inventory)):
+            raise ValueError('Invalid table coverage')
+    present = set(schemas)
+    if present.intersection(absent) or (present | set(absent)).intersection(excluded):
+        raise ValueError('Conflicting table coverage')
+    return (*source, frozenset(present.union(absent))), stamp
+
+
+def assemble_delta(staging, destination, expected_manifest_sha256, *,
+                   previous_archive, expected_previous_sha256):
+    """Rebuild a FULL ZIP from a trusted current manifest, base and changed parts.
+
+    Missing staging members are reusable only when the authenticated matching
+    COPY bytes, table and schema are present in the verified earlier ZIP. The
+    current manifest must be independently established as a complete snapshot:
+    neither time watermarks nor this helper certify source change capture.
+    No network, SQL, source mutation, automatic retirement or restore claim.
+    """
+    staging = Path(staging)
+    raw, current = _staged_manifest(staging, expected_manifest_sha256)
+    current_source, current_time = _snapshot_identity(current)
+    allowed = {item['file'] for item in current['tables']} | {'manifest.json'}
+    if any(path.name not in allowed for path in staging.iterdir()):
+        raise ValueError('Unexpected delta member')
+    if not _hex(expected_previous_sha256):
+        raise ValueError('Invalid base archive digest')
+    with _open_regular(previous_archive) as stream:
+        if not 0 < os.fstat(stream.fileno()).st_size <= MAX_BYTES:
+            raise ValueError('Base archive size limit')
+        def verify_base():
+            stream.seek(0)
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != expected_previous_sha256:
+                raise ValueError('Base archive digest mismatch')
+            stream.seek(0)
+        verify_base()
+        with zipfile.ZipFile(stream) as base:
+            names = base.namelist()
+            if (len(names) != len(set(names))
+                    or base.getinfo('manifest.json').file_size > MAX_MANIFEST):
+                raise ValueError('Invalid base archive directory')
+            old_raw = base.read('manifest.json')
+            old = _manifest(old_raw, hashlib.sha256(old_raw).hexdigest())
+            source, old_time = _snapshot_identity(old)
+            if (source != current_source or old_time > current_time
+                    or (old_time == current_time and old_raw != raw)):
+                raise ValueError('Incompatible source snapshot')
+            if names != [item['file'] for item in old['tables']] + ['manifest.json']:
+                raise ValueError('Base archive inventory mismatch')
+            matching = {}
+            for item in old['tables']:
+                if base.getinfo(item['file']).file_size != item['bytes']:
+                    raise ValueError('Base segment size mismatch')
+                matching[_segment_identity(item)] = item['file']
+            reused = transferred = 0
+
+            def open_segment(item):
+                nonlocal reused, transferred
+                path = staging / item['file']
+                if path.exists() or path.is_symlink():
+                    transferred += item['bytes']
+                    return _open_regular(path)
+                member = matching.get(_segment_identity(item))
+                if member is None:
+                    raise ValueError('Missing changed segment')
+                reused += 1
+                return base.open(member)
+            receipt = _assemble_checked(raw, current, destination, open_segment,
+                                        before_publish=verify_base)
+        return dict(receipt, reusedSegments=reused, deltaSegmentBytes=transferred,
+                    previousArchiveSha256=expected_previous_sha256,
+                    sourceCopyAvoidedBytes=None, completeSourceProof=False)
+
+def _checked_file(stream, expected):
+    if not _hex(expected) or not 0 < os.fstat(stream.fileno()).st_size <= MAX_BYTES:
+        raise ValueError('Invalid archive identity or size')
+    stream.seek(0)
+    if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
+        raise ValueError('Archive digest mismatch')
+    stream.seek(0)
+
+
+def _zip_manifest(archive):
+    names = archive.namelist()
+    if (len(names) != len(set(names)) or 'manifest.json' not in names
+            or archive.getinfo('manifest.json').file_size > MAX_MANIFEST):
+        raise ValueError('Invalid archive directory')
+    raw = archive.read('manifest.json')
+    m = _manifest(raw, hashlib.sha256(raw).hexdigest())
+    source = _snapshot_identity(m)
+    if names != [item['file'] for item in m['tables']] + ['manifest.json']:
+        raise ValueError('Archive inventory mismatch')
+    for item in m['tables']:
+        if archive.getinfo(item['file']).file_size != item['bytes']:
+            raise ValueError('Archive segment size mismatch')
+    return raw, m, source
+
+
+DELTA_VERSION = 'bob-evidence-delta-v1'
+MAX_DELTA_RECEIPT = 1024
+
+
+def prepare_delta_package(previous_archive, current_archive, destination, *,
+                          expected_previous_sha256, expected_current_sha256):
+    """Offline compressed package from two authenticated, complete snapshots.
+
+    Store only changed segments plus the complete current manifest. Do not
+    substitute this for a source change ledger or independent database restore.
+    The resulting plaintext ZIP is private scratch for existing encryption.
+    """
+    destination = Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    with _open_regular(previous_archive) as previous, _open_regular(current_archive) as current:
+        _checked_file(previous, expected_previous_sha256)
+        _checked_file(current, expected_current_sha256)
+        full_size = os.fstat(current.fileno()).st_size
+        with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+            candidate = Path(tmp) / 'delta.zip'
+            with zipfile.ZipFile(previous) as base, zipfile.ZipFile(current) as target:
+                _, old, (before_source, before_time) = _zip_manifest(base)
+                raw, new, (after_source, after_time) = _zip_manifest(target)
+                if before_source != after_source or before_time >= after_time:
+                    raise ValueError('Incompatible source snapshot')
+                matching = {_segment_identity(item): item['file'] for item in old['tables']}
+                manifest_hash = hashlib.sha256(raw).hexdigest()
+                meta = dict(version=DELTA_VERSION, baseSha256=expected_previous_sha256,
+                            manifestSha256=manifest_hash)
+                changed = []
+                reused_bytes = 0
+                with zipfile.ZipFile(candidate, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+                    for item in new['tables']:
+                        member = matching.get(_segment_identity(item))
+                        with target.open(item['file']) as src:
+                            if member is None:
+                                with out.open(item['file'], 'w') as dst:
+                                    _copy_checked(src, dst, item)
+                                changed.append(item)
+                            else:
+                                _copy_checked(src, None, item)
+                                with base.open(member) as old_src:
+                                    _copy_checked(old_src, None, item)
+                                reused_bytes += item['bytes']
+                        if candidate.stat().st_size > MAX_BYTES:
+                            raise ValueError('Compressed byte limit')
+                    out.writestr('manifest.json', raw)
+                    out.writestr('delta.json', json.dumps(meta, sort_keys=True, separators=(',', ':')))
+            _checked_file(previous, expected_previous_sha256)
+            _checked_file(current, expected_current_sha256)
+            size = candidate.stat().st_size
+            if size > MAX_BYTES:
+                raise ValueError('Compressed byte limit')
+            with zipfile.ZipFile(candidate) as out:
+                if (out.namelist() != [i['file'] for i in changed] + ['manifest.json', 'delta.json']
+                        or out.read('manifest.json') != raw
+                        or json.loads(out.read('delta.json')) != meta):
+                    raise ValueError('Delta package inventory mismatch')
+                for item in changed:
+                    with out.open(item['file']) as src:
+                        _copy_checked(src, None, item)
+            result = dict(fullArchiveBytes=full_size, deltaArchiveBytes=size,
+                          reusedSegmentBytes=reused_bytes, changedSegments=len(changed),
+                          changedSegmentBytes=sum(i['bytes'] for i in changed),
+                          manifestSha256=manifest_hash, baseSha256=expected_previous_sha256,
+                          completeSourceProof=False, sourceCopyAvoidedBytes=None,
+                          byteVerification=True, restoreVerified=False, evidenceDeleted=False,
+                          deletionPermitted=False)
+            if size >= full_size:
+                return dict(result, status='not-smaller', candidatePublished=False)
+            os.chmod(candidate, 0o600)
+            with candidate.open('rb') as src:
+                digest = hashlib.file_digest(src, 'sha256').hexdigest()
+            _publish(candidate, destination)
+            return dict(result, status='candidate', candidatePublished=True, sha256=digest,
+                        savedBytes=full_size-size)
+
+
+def restore_delta_package(package, destination, *, expected_package_sha256,
+                          expected_manifest_sha256, previous_archive,
+                          expected_previous_sha256):
+    """Read an authenticated delta package and reconstruct its full ZIP offline."""
+    destination = Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    with _open_regular(package) as stream:
+        _checked_file(stream, expected_package_sha256)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+            stage = Path(tmp)
+            with zipfile.ZipFile(stream) as z:
+                names = z.namelist()
+                if (len(names) != len(set(names)) or 'manifest.json' not in names
+                        or 'delta.json' not in names
+                        or z.getinfo('manifest.json').file_size > MAX_MANIFEST
+                        or z.getinfo('delta.json').file_size > MAX_DELTA_RECEIPT):
+                    raise ValueError('Invalid delta directory')
+                raw = z.read('manifest.json')
+                m = _manifest(raw, expected_manifest_sha256)
+                _snapshot_identity(m)
+                if json.loads(z.read('delta.json')) != dict(
+                        version=DELTA_VERSION, baseSha256=expected_previous_sha256,
+                        manifestSha256=expected_manifest_sha256):
+                    raise ValueError('Delta binding mismatch')
+                items = {item['file']: item for item in m['tables']}
+                if any(n not in items and n not in ('manifest.json', 'delta.json') for n in names):
+                    raise ValueError('Unexpected delta member')
+                (stage / 'manifest.json').write_bytes(raw)
+                for name in names:
+                    item = items.get(name)
+                    if item is None:
+                        continue
+                    if z.getinfo(name).file_size != item['bytes']:
+                        raise ValueError('Delta segment size mismatch')
+                    with z.open(name) as src, (stage / name).open('xb') as out:
+                        _copy_checked(src, out, item)
+            _checked_file(stream, expected_package_sha256)
+            return assemble_delta(stage, destination, expected_manifest_sha256,
+                                  previous_archive=previous_archive,
+                                  expected_previous_sha256=expected_previous_sha256)
 
 
 def recompress(source, destination, expected_archive_sha256):

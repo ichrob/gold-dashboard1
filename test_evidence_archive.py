@@ -138,6 +138,72 @@ class ArchiveSafety(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'), 'requires isolated PostgreSQL')
 class ArchivePostgres(unittest.TestCase):
+    def test_encrypted_delta_restores_backdated_changes_and_deletions(self):
+        import psycopg
+        from psycopg import sql
+        import drive_archive_encryption as encryption
+        import external_archive_assembler as assembly
+
+        dsn = os.environ['BOB_TEST_DATABASE_URL']
+        schema = 'archive_delta_' + uuid.uuid4().hex
+        namespace = sql.Identifier(schema)
+        tables = {'stable', 'events', 'emptied'}
+
+        def change_source(statements):
+            with psycopg.connect(dsn) as conn:
+                conn.execute(sql.SQL('SET LOCAL search_path TO {}').format(namespace))
+                for statement in statements:
+                    conn.execute(statement)
+
+        with psycopg.connect(dsn) as conn:
+            conn.execute(sql.SQL('CREATE SCHEMA {}').format(namespace))
+        try:
+            change_source([
+                'CREATE TABLE stable AS SELECT i AS id, md5(i::text) AS payload FROM generate_series(1, 512) AS i',
+                'CREATE TABLE events (id integer PRIMARY KEY, day date, payload text)',
+                "INSERT INTO events VALUES (1, '2026-01-01', 'old'), (2, '2026-01-01', 'removed')",
+                'CREATE TABLE emptied AS SELECT 1 AS id',
+            ])
+            with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                    'PUSH_SERVICE_TOKEN': 'isolated-ci-archive-only-' * 2}):
+                root = Path(folder)
+                base, current, delta = (root / name for name in ('base.zip', 'current.zip', 'delta.zip'))
+                before = archive.export(dsn, base, tables, schema)
+                change_source([
+                    "UPDATE events SET payload='corrected' WHERE id=1",
+                    'DELETE FROM events WHERE id=2',
+                    "INSERT INTO events VALUES (3, '2025-12-01', 'backdated')",
+                    'DELETE FROM emptied',
+                ])
+                after = archive.export(dsn, current, tables, schema)
+                package = assembly.prepare_delta_package(base, current, delta,
+                    expected_previous_sha256=before['sha256'], expected_current_sha256=after['sha256'])
+                self.assertTrue(package['candidatePublished'])
+                self.assertGreater(package['reusedSegmentBytes'], 0)
+                self.assertIsNone(package['sourceCopyAvoidedBytes'])
+
+                # Restore solely from the two sealed inputs and pinned receipts.
+                for path, digest in ((base, before['sha256']), (delta, package['sha256'])):
+                    encrypted = path.with_suffix('.aesgcm')
+                    encryption.seal(path, encrypted, digest)
+                    encryption.unseal(encrypted, root / ('read-' + path.name), digest)
+                rebuilt = root / 'rebuilt.zip'
+                result = assembly.restore_delta_package(root / 'read-delta.zip', rebuilt,
+                    expected_package_sha256=package['sha256'], expected_manifest_sha256=after['manifestSha256'],
+                    previous_archive=root / 'read-base.zip', expected_previous_sha256=before['sha256'])
+                receipt = archive.restore_check(rebuilt, result['sha256'], dsn, temporary_session=True)
+                self.assertTrue(receipt['restoreVerified'])
+                self.assertEqual(receipt['manifestSha256'], after['manifestSha256'])
+                with zipfile.ZipFile(rebuilt) as z:
+                    manifest = json.loads(z.read('manifest.json'))
+                    members = {item['name']: item['file'] for item in manifest['tables']}
+                    self.assertEqual(z.read(members['events']).splitlines(),
+                                     [b'1\t2026-01-01\tcorrected', b'3\t2025-12-01\tbackdated'])
+                    self.assertEqual(z.read(members['emptied']), b'')
+        finally:
+            with psycopg.connect(dsn) as conn:
+                conn.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(namespace))
+
     def test_paged_history_copy_matches_original_bytes(self):
         import psycopg
         with psycopg.connect(os.environ['BOB_TEST_DATABASE_URL']) as conn:
@@ -203,10 +269,18 @@ class ArchivePostgres(unittest.TestCase):
                 proof = archive.export(dsn, path, {'original','absent'}, schema)
                 self.assertEqual(proof['tables'][0]['rows'], 6)
                 self.assertEqual(proof['absentTables'], ['absent'])
+                with zipfile.ZipFile(path) as saved:
+                    raw = saved.read('manifest.json')
+                source_view = json.loads(raw)['sourceMvccSnapshot']
+                self.assertRegex(source_view['sha256'], r'\A[0-9a-f]{64}\Z')
+                self.assertEqual(set(source_view), {'sha256', 'observedAt'})
+                self.assertTrue(source_view['observedAt'].endswith('+00:00'))
+                self.assertEqual(proof['manifestSha256'], hashlib.sha256(raw).hexdigest())
                 with self.assertRaisesRegex(ValueError,'isolated'):
                     archive.restore_check(path, proof['sha256'], dsn)
                 temporary_receipt = archive.restore_check(path, proof['sha256'], dsn, temporary_session=True)
                 self.assertTrue(temporary_receipt['restoreVerified'])
+                self.assertEqual(temporary_receipt['manifestSha256'], proof['manifestSha256'])
                 self.assertEqual(temporary_receipt['restoredResearchRows'], {})
                 self.assertEqual(temporary_receipt['restoredDiagnosticHistoryRows'], 0)
                 self.assertEqual(temporary_receipt['restoreIsolation'], 'session-temporary-tables')
@@ -218,10 +292,12 @@ class ArchivePostgres(unittest.TestCase):
                         data = src.read(name)
                         if name == 'manifest.json':
                             manifest = json.loads(data); manifest['sourceDatabase'] = 'production-source'
+                            manifest.pop('sourceMvccSnapshot')  # Older archives lack this optional field.
                             data = json.dumps(manifest).encode()
                         dst.writestr(name, data)
                 receipt = archive.restore_check(downloaded, archive.digest(downloaded), dsn)
                 self.assertTrue(receipt['restoreVerified'])
+                self.assertNotEqual(receipt['manifestSha256'], proof['manifestSha256'])
                 self.assertFalse(receipt['deletionPermitted'])
                 # Force the real COPY/restore path through several segments.
                 segmented = Path(d)/'segmented.zip'

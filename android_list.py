@@ -52,8 +52,8 @@ def reader_terminal_isins(conn, products, now):
     available=conn.execute("SELECT to_regclass('bob_degiro_product_audit')").fetchone()
     if not available or not available[0]:
         return set()
-    row=conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
-    audit=row[0] if row and isinstance(row[0],dict) else {}
+    from degiro_product_audit import load
+    audit=load(conn, now*1000) or {}
     try:
         checked=datetime.fromisoformat(audit.get('lastCheckedAt','').replace('Z','+00:00'))
         if checked.tzinfo is None or not 0 <= now-checked.timestamp() <= 14*3600:

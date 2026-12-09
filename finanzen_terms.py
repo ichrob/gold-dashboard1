@@ -82,8 +82,13 @@ def parse_page(html, isin, now=None):
 def fetch(isin):
     # Serialize and cache successes/failures: no repeated polling per screen.
     with _LOCK:
+        now = time.monotonic()
+        # Expired entries are never eligible for reuse; remove them while
+        # holding the existing lock, without a background job or I/O.
+        for key in [key for key, entry in _CACHE.items() if entry[0] <= now]:
+            del _CACHE[key]
         cached = _CACHE.get(isin)
-        if cached and time.monotonic() < cached[0]:
+        if cached and now < cached[0]:
             return copy.deepcopy(cached[1])
         try:
             request = Request(ORIGIN+'derivate/'+isin.lower(), headers={
