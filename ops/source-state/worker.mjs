@@ -1038,12 +1038,12 @@ function reportCandleCollectionFailure(now, source, frame, phase, error) {
 }
 export function candleValidationReason(phase, error) {
   if (phase !== 'validation') return undefined;
-  const known = {
-    'Unexpected XAUS series':'unexpected-series',
-    'Missing or regressing closed series':'missing-or-regressing',
-    'External series requires bounded catch-up':'bounded-catch-up'
-  };
-  return known[error?.message] || 'other';
+  switch (error?.message) {
+    case 'Unexpected XAUS series': return 'unexpected-series';
+    case 'Missing or regressing closed series': return 'missing-or-regressing';
+    case 'External series requires bounded catch-up': return 'bounded-catch-up';
+    default: return 'other';
+  }
 }
 async function scheduledCandleStep(now, source, frame, phase, run) {
   try { return await run(); }
