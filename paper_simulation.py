@@ -1700,6 +1700,7 @@ def start_preflight(database):
 def _worker(db):
     import paper_shadow_feed as shadow_feed
     import paper_family_marker
+    import owner_product_evidence
     last_quality_generation=0
     while True:
         simulation_paused = __import__('os').environ.get('BOB_SIMULATION_PAUSED') == '1'
@@ -1709,6 +1710,7 @@ def _worker(db):
             bundle=_latest
         if bundle and background_push.degiro_session() == 'trading':
             comparisons = []
+            feed_changed = feed_committed = False
             try:
                 # Marker context exits only AFTER the database context.
                 with paper_family_marker.batch() as family_trace, db() as conn:
@@ -1720,7 +1722,9 @@ def _worker(db):
                                     research_restart.start(conn,time.time()*1000)
                         except Exception as restart_exc:
                             print("BOB_QUALITY_RESTART error="+type(restart_exc).__name__,flush=True)
-                        feed=conn.execute('SELECT payload FROM bob_paper_products WHERE id=1').fetchone()
+                        product_ticket=owner_product_evidence.begin_read()
+                        feed=conn.execute('SELECT payload,synced_at FROM bob_paper_products WHERE id=1').fetchone()
+                        fallback_feed = False
                         if feed and not any(p.get('isin') for p in feed[0]['products']):feed=None
                         if not feed:
                             legacy=conn.execute('''SELECT selection_evidence FROM subscriptions WHERE selection_evidence IS NOT NULL
@@ -1728,12 +1732,16 @@ def _worker(db):
                                             WHERE COALESCE(product->>'isin','') <> '')
                                 ORDER BY updated_at DESC LIMIT 1''').fetchone()
                             if legacy and any(p.get('isin') for p in legacy[0].get('products',[]) if isinstance(p,dict)):
-                                sync(conn,legacy[0]);feed=(legacy[0],)
+                                synced=sync(conn,legacy[0]);feed=(legacy[0],)
+                                fallback_feed=True
+                                feed_changed=synced.get('ok') is True and not synced.get('preserved')
                         if not feed:
                             # Identified by the user's October 7 DEGIRO/BNP screenshots;
                             # all mutable values still need the live quote/term pipeline.
                             known=dict(products=[dict(isin='DE000PJ9NCK0',name='GOLD Unlimited Long',productDirection='LONG',isinConfirmed=True)])
-                            sync(conn,known);feed=(known,)
+                            synced=sync(conn,known);feed=(known,)
+                            fallback_feed=True
+                            feed_changed=synced.get('ok') is True and not synced.get('preserved')
                         evidence=feed[0]
                         import paper_portfolios
                         active_cases={} if simulation_paused else paper_portfolios.active_cases(conn)
@@ -1768,12 +1776,14 @@ def _worker(db):
                         except Exception as exc:print('BOB_RANKING_EXITS lookup_error='+type(exc).__name__,flush=True)
                         import product_repair_learning
                         previous_audit = {}
+                        saved = None
+                        audit_context = {}
                         try:
                             with conn.transaction():
                                 import degiro_product_audit
-                                saved=degiro_product_audit.load(conn, now)
+                                saved=degiro_product_audit.load(conn, now, source_context=audit_context)
                             # All audit writers hold the same transaction advisory lock.
-                            previous_audit = {'previous': saved}
+                            previous_audit = {'previous': saved, 'previous_source_context': audit_context}
                             # The row predates this transaction's audit write.
                             if saved:
                                 from product_audit_external import submit_committed
@@ -1781,6 +1791,11 @@ def _worker(db):
                             product_repair_learning.install(saved or {},now)
                         except Exception:
                             product_repair_learning.install({})
+                        # Optional metadata is isolated from the learning catch.
+                        # No feed/audit written in this transaction is a source.
+                        if not fallback_feed:
+                            owner_product_evidence.observe_loaded(product_ticket,saved,evidence,now,
+                                feed_written_at=feed[1] if len(feed)>1 else None, audit_context=audit_context)
                         quotes=quote_cache(evidence['products'],active_isins,now)
                         # Reuse a complete newer collector snapshot only if it
                         # already arrived; never fetch or change a source clock.
@@ -1850,6 +1865,7 @@ def _worker(db):
                         # Do not advance, close, retire, or backfill any virtual ledger.
                         if simulation_paused:
                             conn.commit()
+                            feed_committed=feed_changed
                             print('BOB_PAPER paused=owner-storage-pause',flush=True)
                             continue
                         # Independent extra research account receives its own direction
@@ -2005,6 +2021,7 @@ def _worker(db):
                                 except Exception as research_exc:
                                     print('BOB_QUALITY_RESEARCH error='+type(research_exc).__name__,flush=True)
                         conn.commit()
+                        feed_committed=feed_changed
                         # A post-commit observation of the exact input quality passed
                         # to each virtual account. Failure never changes paper ledgers.
                         try:
@@ -2114,6 +2131,11 @@ def _worker(db):
                 if comparisons:
                     shadow_feed.submit(comparisons, bundle, market)
             except Exception as exc:print('BOB_PAPER error='+type(exc).__name__,flush=True)
+            finally:
+                # Also runs after the paused-path continue, outside the DB
+                # context. A failed commit never invalidates a valid snapshot.
+                if feed_committed:
+                    owner_product_evidence.invalidate()
 
 def enqueue(bundle, db):
     # Avoid starting the quote/analysis worker because someone calls the API

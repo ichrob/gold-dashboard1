@@ -43,7 +43,7 @@ internal object OwnerReaderRuleCatalog {
         }
         return listOf(
             rule("reader.coverage", "Produktleser-Abdeckung",
-                "Lokale Metadaten und feste Lesergrenzen · nur lesbar. Server-Produktfilter und Cloudflare-Simulationen sind hier noch nicht erfasst.",
+                "Lokale Metadaten und feste Lesergrenzen · nur lesbar. Die gespeicherte Server-Produktprüfung steht im eigenen Abschnitt; Cloudflare-Simulationen sind noch nicht erfasst.",
                 "OwnerReaderRuleCatalog"),
             rule("reader.access", "Produktleser · Merkmale im aktuellen App-Prozess",
                 "Dienst verbunden: ${flag(snapshot.connected)} · Textzugriff: ${flag(snapshot.textAccess)} · Fensterzugriff: ${flag(snapshot.windowAccess)}",

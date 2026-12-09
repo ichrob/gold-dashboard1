@@ -1358,7 +1358,8 @@ class ProductAuditTests(unittest.TestCase):
         with patch('broker_venue_evidence.attach', return_value=feed()), \
              patch('product_repair_learning.install'):
             current = audit.store(
-                db, feed(), {ISIN: provider()}, NOW+1000, previous=previous)
+                db, feed(), {ISIN: provider()}, NOW+1000, previous=previous,
+                previous_source_context={'auditFeedBinding': audit.feed_binding(feed())})
         self.assertTrue(any(sql.startswith(
             'UPDATE bob_degiro_product_audit SET checked_at=NOW()')
             for sql, _ in db.statements))

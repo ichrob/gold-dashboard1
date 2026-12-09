@@ -41,6 +41,7 @@ import strategy_lab_store
 import stop_target_audit
 import paper_simulation
 import degiro_product_audit
+import owner_product_evidence
 import paper_health
 import manual_paper_watch
 import evaluator_runtime
@@ -138,6 +139,22 @@ def read_db_report(key, reader, before_borrowing=None):
             return reader(conn)
     try:
         return report_admission.read(key, load)
+    except TimeoutError as exc:
+        raise ReadReportUnavailable from exc
+
+
+def read_product_audit_report():
+    def load():
+        # Only the actual admitted reader owns a ticket. A later caller joining
+        # this Future must never republish its old result after invalidation.
+        ticket = owner_product_evidence.begin_read()
+        context = {}
+        with db() as conn:
+            result = degiro_product_audit.read(conn, source_context=context)
+        owner_product_evidence.observe_view(ticket, result, context)
+        return result
+    try:
+        return report_admission.read('product-audit', load)
     except TimeoutError as exc:
         raise ReadReportUnavailable from exc
 
@@ -1288,6 +1305,7 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("SET LOCAL statement_timeout='3s'")
                     return __import__('android_telemetry').status(conn)
                 result=read_db_report('android-diagnostic-status',android_diagnostic_report)
+                result=owner_product_evidence.attach(result)
                 send_json(self,200,result);return
             if path == "/android-read-status":
                 supplied=self.headers.get("X-Bob-Push-Token", "")
@@ -1373,7 +1391,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not PUSH_SERVICE_TOKEN or not secrets.compare_digest(supplied, PUSH_SERVICE_TOKEN):
                     send_json(self, 401, {"error": "Unauthorized"})
                     return
-                result = read_db_report("product-audit", degiro_product_audit.read)
+                result = read_product_audit_report()
                 send_json(self, 200, result)
                 return
             if path == "/candidate-proofs":
@@ -1667,6 +1685,8 @@ class Handler(BaseHTTPRequestHandler):
                                 completed_access = phone_access_handoff.completed(conn)
                     if path=='/android-diagnostics' or body.get('action') in ('list-details','list-receipt'):
                         status_views.invalidate('android-diagnostic-status','android-read-status')
+                    if path=='/android-diagnostics':
+                        result=owner_product_evidence.attach_ack(body,result)
                     send_json(self,200,result)
                     if completed_access:
                         threading.Thread(target=send_phone_access_completion,
@@ -1705,6 +1725,8 @@ class Handler(BaseHTTPRequestHandler):
                     with db() as conn:
                         result=list_corrections.handle(conn,payload)
                         conn.commit()
+                    if payload.get('action')=='save' and result.get('saved') is True:
+                        owner_product_evidence.invalidate()
                 send_json(self,200,result);return
             if path == '/broker-venue/write':
                 supplied = self.headers.get('X-Bob-Push-Token', '')
@@ -1772,6 +1794,9 @@ class Handler(BaseHTTPRequestHandler):
                     with db() as conn:
                         result=decision_audit.handle(conn,'write',payload)
                         conn.commit()
+                    if (payload.get('mode')=='simulation-sync' and result.get('ok') is True
+                            and not result.get('preserved')):
+                        owner_product_evidence.invalidate()
                 send_json(self,200,result)
                 return
             if path in ('/market-validations/read','/market-validations/write'):
