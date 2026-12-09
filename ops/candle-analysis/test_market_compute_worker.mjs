@@ -18,6 +18,13 @@ const policy=JSON.stringify({kind:'classic-verified-collection-v1',cohort:'synth
 const files=await Promise.all(['worker.mjs','paper-market-compute.mjs','paper-input.mjs'].map(async path=>{
   let contents=await readFile(new URL(path,import.meta.url),'utf8');
   if(path==='worker.mjs')contents='Date.now=()=>'+now+';\n'+contents;
+  if(path==='paper-market-compute.mjs'){
+    // Only synthetic fixture data enters this isolated test, never live data.
+    // Capture the true caught error here; production logs stay redacted.
+    const marker='  } catch(error) {';
+    assert.equal(contents.split(marker).length,2);
+    contents=contents.replace(marker,marker+"\n    console.error('LOCAL_SYNTHETIC_MARKET_ERROR',error.name,error.message,error.stack);");
+  }
   if(path==='paper-input.mjs'){
     // A single test-only replacement for the owner's inaccessible private
     // policy proof; no original provider times/IDs, no bypass in deployable code.
@@ -78,7 +85,7 @@ try{
   assert.equal((await classic(runtime,versionHeaders,'[]')).status,400);
   assert.equal(spotCalls,0);
   const response=await classic(runtime);
-  assert.equal(response.status,200);
+  assert.equal(response.status,200,'synthetic compute response; spotCalls='+spotCalls);
   assert.equal(response.headers.get('X-Bob-Classic-Input-Version'),version);
   assert.equal(response.headers.get('X-Bob-Classic-Market-Compute'),'sqlite-do-v1');
   const sample=await response.json();

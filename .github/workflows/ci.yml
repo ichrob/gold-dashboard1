@@ -53,6 +53,16 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Use Node 24 for isolated journal tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Private market compute actual local Worker (synthetic only)
+        run: |
+          export BOB_CF_TEST_MODULES="$RUNNER_TEMP/bob-classic-workerd"
+          npm install --prefix "$BOB_CF_TEST_MODULES" --no-save --no-package-lock --no-audit --no-fund miniflare@4.20260730.0
+          python build_cloudflare_background.py "$RUNNER_TEMP/bob-original-market-evaluator.mjs"
+          timeout 90s node ops/candle-analysis/test_market_compute_worker.mjs "$RUNNER_TEMP/bob-original-market-evaluator.mjs"
       - name: Python dependencies
         run: python -m pip install --disable-pip-version-check -r requirements-push.txt -r requirements-degiro.txt
       - name: Isolated web deployment encryption dependency
@@ -189,19 +199,13 @@ jobs:
           echo "CI browser: browser_degiro_candidate_image.cjs"
           NODE_PATH=/tmp/bob-video-browser/node_modules timeout --signal=TERM --kill-after=10s 120s node browser_degiro_candidate_image.cjs
 
-      - name: Use Node 24 for isolated journal tests
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
       - name: Verify classic Cloudflare selection and SQLite transactions offline
         run: |
           python ops/classic-external/build_cloudflare_selection.py "$RUNNER_TEMP/bob-classic-selection.mjs"
           export BOB_CF_TEST_MODULES="$RUNNER_TEMP/bob-classic-workerd"
-          npm install --prefix "$BOB_CF_TEST_MODULES" --no-save --no-package-lock --no-audit --no-fund miniflare@4.20260730.0
+          test -f "$BOB_CF_TEST_MODULES/node_modules/miniflare/package.json"
           node ops/classic-external/test_cloudflare_selection.mjs "$RUNNER_TEMP/bob-classic-selection.mjs"
           node --test ops/candle-analysis/paper-input.test.mjs ops/candle-analysis/paper-market-compute.test.mjs
-          python build_cloudflare_background.py "$RUNNER_TEMP/bob-original-market-evaluator.mjs"
-          timeout 90s node ops/candle-analysis/test_market_compute_worker.mjs "$RUNNER_TEMP/bob-original-market-evaluator.mjs"
           node ops/classic-external/test_cloudflare_ledger.mjs
           node ops/classic-external/test_cloudflare_original.mjs
           python ops/classic-external/build_cloudflare_model.py "$RUNNER_TEMP/classic-private-model"
