@@ -75,6 +75,29 @@ def tasks():
              "url": x["html_url"], "updated": x["updated_at"]}
             for x in result if x["title"].startswith(PREFIX) and "pull_request" not in x]
 
+def open_work():
+    """Read open issues and PRs in stable creation order, only on request."""
+    result = {"issues": [], "prs": [], "complete": False}
+    seen = set()
+    for page in range(1, 4):
+        rows = github(f"/issues?state=open&sort=created&direction=asc&per_page=100&page={page}", timeout=8)
+        if not isinstance(rows, list):
+            raise ValueError("GitHub hat keine lesbare Aufgabenliste geliefert.")
+        for row in rows:
+            if (not isinstance(row, dict) or type(row.get("number")) is not int
+                    or row["number"] <= 0 or not isinstance(row.get("title"), str)
+                    or row.get("state") != "open"):
+                raise ValueError("GitHub hat einen unvollständigen Aufgabeneintrag geliefert.")
+            if row["number"] not in seen:
+                seen.add(row["number"])
+                group = "prs" if "pull_request" in row else "issues"
+                result[group].append({"number": row["number"], "title": row["title"]})
+        if len(rows) < 100:
+            result["complete"] = True
+            break
+    return result
+
+
 def _blocked_source_path(path, *, index=False):
     """Check each component once, without overlapping wildcard matches."""
     parts = path.split("/")
@@ -399,7 +422,8 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <section><h2>Entwicklungskoordination</h2><button id="coordination">Lokalen Arbeitsstand prüfen</button><p id="coordState" role="status"></p><ul id="coordSpecialists"></ul><small>Verlinkt bestehende Fachaufträge; startet keine neuen Wächter oder Aufträge. Lokale Entwürfe sind keine produktiven Reparaturen.</small></section>
 <section><h2>Bearbeitungsberichte</h2><button id="goalHistory">Letzte Berichte anzeigen</button><ul id="goalReports"></ul></section>
 <section><h2>Lokale Änderungsentwürfe</h2><button id="refreshdrafts">Entwürfe aktualisieren</button><ul id="draftlist"></ul><div id="publishreview"></div><small>Original und Vorschlag bleiben lokal gespeichert. Archivierte Entwürfe können wiederhergestellt werden. Kein Eingriff in den produktiven Code.</small></section>
-<section><h2>Auftragsübersicht</h2><button id="refresh">Aktualisieren</button><ul id="tasks"></ul><small>Zeigt bis zu 100 zuletzt aktualisierte Repository-Issues, gefiltert auf Bob Entwickler. Ein geschlossenes Issue ist kein Nachweis für eine APK.</small></section>
+<section><h2>Alle offenen GitHub-Aufgaben von Bob</h2><button id="openWork">Jetzt abrufen</button><p id="workState" role="status"></p><details open><summary>Aufgaben und Probleme</summary><ul id="workIssues"></ul></details><details><summary>Änderungsvorschläge</summary><ul id="workPrs"></ul></details><p><a href="https://github.com/ichrob/gold-dashboard1/issues" target="_blank" rel="noopener">Alle Issues auf GitHub</a> · <a href="https://github.com/ichrob/gold-dashboard1/pulls" target="_blank" rel="noopener">Alle Pull Requests</a></p></section>
+<section><h2>Mit Bob Entwickler erfasste Aufträge</h2><button id="refresh">Aktualisieren</button><ul id="tasks"></ul><small>Zeigt bis zu 100 zuletzt aktualisierte Repository-Issues, gefiltert auf Bob Entwickler. Ein geschlossenes Issue ist kein Nachweis für eine APK.</small></section>
 <section><h2>Werkzeuge</h2><p><a href="https://github.com/ichrob/gold-dashboard1" target="_blank" rel="noopener">Quellcode</a> · <a href="https://github.com/ichrob/gold-dashboard1/pulls" target="_blank" rel="noopener">Änderungen</a> · <a href="https://github.com/ichrob/gold-dashboard1/actions" target="_blank" rel="noopener">Tests &amp; Builds</a> · <a href="https://github.com/ichrob/gold-dashboard1/releases" target="_blank" rel="noopener">Releases &amp; APK</a></p>
 <small>Basisversion: Auftragserfassung, lokale KI-Planung und unveröffentlichte Codevorschläge. Keine autonome Codeausführung, keine Orderausführung.</small></section>
 </main><script>
@@ -447,6 +471,20 @@ async function refreshActivity(){
 }
 $('activityHistory').onclick=()=>run($('activityHistory'),refreshActivity);
 refreshActivity().catch(e=>{$('activityState').textContent='Verlauf nicht lesbar: '+e.message});
+async function refreshOpenWork(){
+ const state=$('workState');$('workIssues').replaceChildren();$('workPrs').replaceChildren();
+ state.textContent='GitHub wird abgefragt …';
+ try{
+  const r=await api('/api/open-work');
+  for(const [rows,list,path] of [[r.issues,'workIssues','issues'],[r.prs,'workPrs','pull']]){
+   for(const row of rows){const li=document.createElement('li'),a=document.createElement('a');
+    a.href='https://github.com/ichrob/gold-dashboard1/'+path+'/'+row.number;
+    a.textContent='#'+row.number+' '+row.title;a.target='_blank';a.rel='noopener';li.append(a);$(list).append(li)}
+  }
+  state.textContent=(r.complete?'Abgerufen':'Teilliste nach drei Seiten')+' · '+r.issues.length+' Aufgaben · '+r.prs.length+' Änderungsvorschläge';
+ }catch(e){state.textContent='Aufgabenliste derzeit nicht lesbar. '+e.message}
+}
+$('openWork').onclick=()=>run($('openWork'),refreshOpenWork);
 async function refresh(){const v=await api('/api/tasks');$('tasks').replaceChildren();for(const t of v){const li=document.createElement('li'),a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/issues/'+t.number;a.textContent='#'+t.number+' '+t.title;a.target='_blank';a.rel='noopener';li.append(a,document.createTextNode(' · '+(t.state==='open'?'Offen':'Geschlossen')+' · '+t.updated));$('tasks').append(li)}}
 $('search').onclick=()=>run($('search'),async()=>{const r=await api('/api/search',{task:$('task').value});$('output').textContent=r.method+'\\n'+(r.truncated?'Index unvollständig.\\n':'')+(r.files.length?r.files.map(x=>x.path).join('\\n'):'Keine passenden Pfade gefunden.');if(r.files.length)$('path').value=r.files[0].path;});
 $('plan').onclick=()=>run($('plan'),async()=>{$('output').textContent='Lokale KI wird angefragt …';const r=await api('/api/plan',{task:$('task').value,path:$('path').value});$('output').textContent=r.plan});
@@ -546,6 +584,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, drafts.archive(data.get("id"), data.get("archived")))
                 if path == "/api/plan":
                     return self.respond(200, recorded_request("plan", data, lambda: plan(data.get("task"), data.get("path", ""))))
+            elif path == "/api/open-work":
+                return self.respond(200, open_work())
             elif path == "/api/activity":
                 return self.respond(200, activity.listing())
             elif path == "/api/coordination":

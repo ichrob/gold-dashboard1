@@ -29,6 +29,10 @@ Optional: lokaler Ollama-Dienst auf 127.0.0.1:11434 und installiertes Modell; BO
 
 Tests: `python -m unittest discover -s bob-entwickler -v` (aus Repository-Wurzel).
 
+## Offene Aufgaben im gesamten Repository
+
+Die lokale Konsole lädt auf „Jetzt abrufen“ die offenen GitHub-Issues und Pull Requests von Bob. Beide Listen sind getrennt, auch Aufgaben ohne Titelpräfix erscheinen. Der Abruf umfasst bis zu drei Seiten zu je 100 Einträgen. Bei erreichter Grenze erscheint ein Teilhinweis, bei einem Abruffehler eine Fehlermeldung. Die GitHub-Links öffnen die vollständigen Listen, auch direkt aus der Android-App. Der bisherige Verlauf der mit Bob Entwickler erfassten Aufträge bleibt separat. Der Abruf startet keine Reparatur und benötigt keinen laufenden Wächter.
+
 ## Lokaler Auftragsverlauf und Wartung
 
 Die lokale Python-Konsole speichert ihre Aufträge und Antworten auf dem Handy. Unter „Auftragsverlauf“ lädt „Verlauf aktualisieren“ die gespeicherten Einträge; „Ansehen“ öffnet einen einzelnen Auftrag und seine gespeicherte Antwort auch nach einem Neuladen der Seite. Die Zustände lauten „begonnen“, „Antwort gespeichert“ und „fehlgeschlagen“. „Begonnen“ belegt nur den gespeicherten Start: Nach einem Abbruch kann der Abschluss fehlen, ohne dass noch ein Prozess arbeitet. „Antwort gespeichert“ ist kein Beleg für eine ausgeführte Codeänderung oder eine produktive Auslieferung. Der Verlauf erfasst Aufträge ab dieser Konsolenversion; frühere, nicht gespeicherte Antworten werden nicht rekonstruiert.
