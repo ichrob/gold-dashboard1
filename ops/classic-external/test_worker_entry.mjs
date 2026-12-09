@@ -16,7 +16,8 @@ function runtime(enabled='1'){
   const mf=new Miniflare({modules:files,compatibilityDate:'2026-07-01',
     durableObjects:{CLASSIC_LEDGER:{className:'ClassicLedger',useSQLite:true}},
     bindings:{CLASSIC_ENABLED:enabled,CLASSIC_EARLY_WARNING:'0',CLASSIC_DISPATCH_TOKEN:'d'.repeat(32),
-      CLASSIC_DO_TOKEN:'o'.repeat(32),CLASSIC_PROFILE_ENDS:JSON.stringify(ends)},
+      CLASSIC_DO_TOKEN:'o'.repeat(32),CLASSIC_MODEL_VERSION:'11111111-1111-4111-8111-111111111111',
+      CLASSIC_PROFILE_ENDS:JSON.stringify(ends)},
     serviceBindings:{
       CLASSIC_INPUT:async()=>{inputCalls++;return Response.json({scope:'wrong'});},
       CLASSIC_MODEL:async()=>{modelCalls++;return new Response(null,{status:500});},

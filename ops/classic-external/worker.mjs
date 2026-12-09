@@ -10,6 +10,7 @@ import {
 const noStore={'Cache-Control':'private, no-store'};
 const internalOrigin='https://classic-ledger.internal';
 const classicCampaign='classic-cloudflare-20261209';
+const versionPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function exactProfiles(value) {
   return value && typeof value==='object' && !Array.isArray(value) &&
@@ -57,10 +58,15 @@ async function firstInput(env, scheduledTime) {
 }
 
 async function planWith(env, snapshot, observationJson) {
+  if(typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION))
+    throw Error('classic model version unavailable');
   const body=JSON.stringify({snapshot,observationJson});
   if (new TextEncoder().encode(body).length>1048576) throw Error('classic model request size');
   const response=await env.CLASSIC_MODEL.fetch('https://model.internal/classic-plan',{
-    method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'manual'});
+    method:'POST',headers:{'Content-Type':'application/json',
+      'X-Bob-Classic-Model-Version':env.CLASSIC_MODEL_VERSION},body,redirect:'manual'});
+  if(response.headers.get('X-Bob-Classic-Model-Version')!==env.CLASSIC_MODEL_VERSION)
+    throw Error('classic model version mismatch');
   return boundedJson(response,'classic model',2097152);
 }
 
@@ -120,6 +126,7 @@ export default {
       return new Response(null,{status:404,headers:noStore});
     }
     if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !env.CLASSIC_MODEL ||
+        typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION) ||
         typeof env.CLASSIC_DO_TOKEN!=='string' || env.CLASSIC_DO_TOKEN.length<32) {
       return new Response(null,{status:503,headers:noStore});
     }

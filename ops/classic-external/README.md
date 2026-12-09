@@ -63,6 +63,11 @@ still requires separately supplied service bindings for the independently
 verified product/input source and isolated Python model, two private secrets,
 the exact original profile deadlines and an explicit activation change.
 
+The candidate configs now name the two private services explicitly. The
+Python model has no route or trigger and returns a plan only when its actual
+Cloudflare version UUID matches the version pinned by the ledger Worker.
+Neither candidate config creates a schedule or enables the campaign.
+
 The isolated Python Worker package alongside the older shadow models,
 verified product list and issuer quote source, measured free CPU/storage
 budget and regular provider execution remain to be accepted. The

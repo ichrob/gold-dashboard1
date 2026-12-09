@@ -134,8 +134,9 @@ def build(root,out):
         code=ast.unparse(selected)+'\n'
         compile(code,mod+'.py','exec')
         modules[PREFIX+mod+'.py']=code
-    entry = root / "ops/classic-external/classic_private_plan.py"
-    modules["classic_private_plan.py"] = entry.read_text()
+    source = root / "ops/classic-external"
+    modules["classic_private_plan.py"] = (source / "classic_private_plan.py").read_text()
+    modules["classic_model_worker.py"] = (source / "classic_model_worker.py").read_text()
     out.mkdir(parents=True,exist_ok=True)
     if any(out.iterdir()):raise ValueError('use an empty build directory')
     for name,code in modules.items():(out/name).write_text(code)
