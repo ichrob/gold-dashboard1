@@ -152,6 +152,99 @@ class ExternalRuntimeTest(unittest.TestCase):
             self.assertGreater(result['childPeakRssKiB'],0)
             self.assertGreaterEqual(result['conservativePeakRssKiB'],result['parentPeakRssKiB'])
 
+    def resource_v2(self,root,rows):
+        with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+            db.execute('CREATE TABLE resource_samples(ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,'
+                       'duration_ms INTEGER NOT NULL,self_cpu_ms INTEGER NOT NULL,child_cpu_ms INTEGER NOT NULL,'
+                       'total_cpu_ms INTEGER NOT NULL,parent_peak_rss_kib INTEGER NOT NULL,'
+                       'child_peak_rss_kib INTEGER NOT NULL,conservative_peak_rss_kib INTEGER NOT NULL,'
+                       'state_bytes INTEGER NOT NULL,disk_free_bytes INTEGER NOT NULL,status TEXT NOT NULL)')
+            db.executemany('INSERT INTO resource_samples VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',rows)
+
+    def test_resource_receipts_share_real_time_without_collision_or_unbounded_retention(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); ended=1765296000123
+            statuses=('committed','blocked','failed')
+            with patch.object(external.time,'time',return_value=ended/1000):
+                for slot in range(1,259):
+                    external.record_resource(root,external.resource_begin(),slot,statuses[slot%3])
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                rows=db.execute('SELECT sample_id,ended_ms,observation_slot,status '
+                                'FROM resource_samples ORDER BY sample_id').fetchall()
+            self.assertEqual(len(rows),256)
+            self.assertEqual(len({row[0] for row in rows}),256)
+            self.assertEqual([(row[1],row[2],row[3]) for row in rows],
+                             [(ended,slot,statuses[slot%3]) for slot in range(3,259)])
+            # Retention still uses genuine wall time, even if that clock retreats.
+            with patch.object(external.time,'time',return_value=(ended-1)/1000):
+                external.record_resource(root,external.resource_begin(),259,'committed')
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                self.assertEqual(db.execute('SELECT sample_id,ended_ms,observation_slot,status '
+                                            'FROM resource_samples ORDER BY sample_id').fetchall(),rows)
+
+    def test_timestamp_schema_migrates_all_measurements_and_keeps_same_time_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            originals=[(1000,99,10,2,7,9,3000,5000,8000,100,1000,'committed'),
+                       (1001,None,20,3,8,11,4000,6000,10000,200,2000,'blocked')]
+            self.resource_v2(root,originals)
+            with patch.object(external.time,'time',return_value=1):
+                external.record_resource(root,external.resource_begin(),124,'committed')
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                rows=db.execute('SELECT * FROM resource_samples ORDER BY sample_id').fetchall()
+                schema=db.execute('PRAGMA table_info(resource_samples)').fetchall()
+                tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertEqual([row[1:] for row in rows[:2]],originals)
+            self.assertEqual((rows[2][1],rows[2][2],rows[2][-1]),(1000,124,'committed'))
+            self.assertEqual([(row[1],row[5]) for row in schema if row[5]],[('sample_id',1)])
+            self.assertEqual(tables,{'resource_samples'})
+
+    def test_timestamp_schema_failure_rolls_back_copy_swap_and_new_receipt(self):
+        # Exercise both a populated replacement and a completed swap followed
+        # by the new INSERT: neither failure may alter existing measurements.
+        for failure in ('copy','receipt'):
+            with self.subTest(failure=failure),tempfile.TemporaryDirectory() as folder:
+                root=Path(folder); path=root/'runtime-diagnostics.sqlite3'
+                original=(1000,99,10,2,7,9,3000,5000,8000,100,1000,'committed')
+                self.resource_v2(root,[original])
+                connect=sqlite3.connect
+
+                class InterruptedConnection(sqlite3.Connection):
+                    def execute(self,sql,parameters=()):
+                        result=super().execute(sql,parameters)
+                        if sql.startswith('INSERT INTO resource_samples(') and (
+                                ('SELECT' in sql if failure=='copy' else 'VALUES' in sql)):
+                            raise sqlite3.OperationalError('synthetic receipt interruption')
+                        return result
+
+                with patch.object(external.sqlite3,'connect',
+                                  side_effect=lambda *a,**k:connect(*a,**k,factory=InterruptedConnection)):
+                    with self.assertRaisesRegex(sqlite3.OperationalError,'synthetic receipt interruption'):
+                        external.record_resource(root,external.resource_begin(),124,'committed')
+                with connect(path) as db:
+                    self.assertEqual(db.execute('SELECT * FROM resource_samples').fetchall(),[original])
+                    schema=db.execute('PRAGMA table_info(resource_samples)').fetchall()
+                    self.assertEqual([(row[1],row[5]) for row in schema if row[5]],[('ended_ms',1)])
+                    self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
+                                     [('resource_samples',)])
+
+                external.record_resource(root,external.resource_begin(),125,'committed')
+                with connect(path) as db:
+                    self.assertEqual(db.execute('SELECT observation_slot FROM resource_samples '
+                                                'ORDER BY sample_id').fetchall(),[(99,),(125,)])
+
+    def test_resource_schema_unknown_columns_remain_untouched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            original=(1000,99,10,2,7,9,3000,5000,8000,100,1000,'committed')
+            self.resource_v2(root,[original])
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                db.execute('ALTER TABLE resource_samples ADD COLUMN unknown_metric INTEGER')
+            with self.assertRaisesRegex(RuntimeError,'unknown resource receipt schema'):
+                external.record_resource(root,external.resource_begin(),124,'committed')
+            with sqlite3.connect(root/'runtime-diagnostics.sqlite3') as db:
+                self.assertEqual(db.execute('SELECT * FROM resource_samples').fetchall(),[original+(None,)])
+
     def test_parent_only_resource_schema_is_archived_not_promoted(self):
         with tempfile.TemporaryDirectory() as folder:
             root=self.state(Path(folder)/'source')
@@ -239,6 +332,20 @@ class ExternalRuntimeTest(unittest.TestCase):
             self.assertEqual((result['freshCycles'],result['researchCycles'],result['resourceCycles']),
                              (257,3,3))
             self.assertEqual(result['firstAcceptedAt'],epoch+3000+(354-100)*30000)
+            with sqlite3.connect(target/'runtime-diagnostics.sqlite3') as db:
+                # Same-clock committed receipts keep their insertion order.
+                # A later insert with an older clock, or a blocked attempt,
+                # must not replace the newest committed resource evidence.
+                db.executemany('INSERT INTO resource_samples('
+                               'ended_ms,observation_slot,duration_ms,self_cpu_ms,child_cpu_ms,total_cpu_ms,'
+                               'parent_peak_rss_kib,child_peak_rss_kib,conservative_peak_rss_kib,'
+                               'state_bytes,disk_free_bytes,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                               [(10356,356,600,20,40,60,20000,30000,50000,100000,1000000,'committed'),
+                                (10356,356,700,30,40,70,20000,30000,50000,100000,1000000,'committed'),
+                                (10355,356,900,50,40,90,20000,30000,50000,100000,1000000,'committed'),
+                                (10357,356,900,50,40,90,20000,30000,50000,100000,1000000,'blocked')])
+            tied=external.acceptance(target)
+            self.assertEqual((tied['resourceCycles'],tied['maxDurationMs'],tied['maxCpuMs']),(3,700,70))
             with sqlite3.connect(target/'cycle-diagnostics.sqlite3') as db:
                 db.execute('UPDATE profile_cycles SET profile=? WHERE observation_slot=356 AND profile=?',
                            ('unrelated-study',external.PROFILES[0]))

@@ -6,6 +6,8 @@ Stand der Bestandsaufnahme: 9. Dezember 2026. Repository: `ichrob/gold-dashboard
 
 Die Bestandsaufnahme umfasst **39 offene GitHub-Issues**. Mehrere Issues enthalten große Funktions- und Abnahmebündel. Ein integrierter Teilfix schließt deshalb nicht automatisch ein ganzes Issue. Pull Requests sind Umsetzungsschritte derselben Arbeit und werden nicht zusätzlich als Aufgaben gezählt.
 
+Während der Abnahme entstand zusätzlich [#2617](https://github.com/ichrob/gold-dashboard1/issues/2617) durch einen fehlgeschlagenen Hauptstand-Build; damit stieg der aktuelle Zähler vorübergehend auf **40**. Die ursprünglichen 39 Fachaufgaben bleiben davon getrennt. Der neue Vorfall wird erst nach Ursachenbehebung, erfolgreicher CI, Sicherheitsprüfung und Live-Abnahme abgeschlossen.
+
 Die getrennte CodeQL-Liste zeigte **59 offene Meldungen auf main** (4 kritisch, 51 hoch, 4 mittel). Das sind Hinweise des statischen Analysators und keine pauschal bestätigten 59 Produktfehler. Fundstellen werden nach Quelle, Verarbeitung und tatsächlichem Ziel geprüft. Der neue PR-Befund #71 betrifft zusätzlich die Handy-Diagnose und wurde im korrigierten PR-Head erneut geprüft.
 
 ## Bereits belegter Teilabschluss
@@ -15,6 +17,7 @@ Die getrennte CodeQL-Liste zeigte **59 offene Meldungen auf main** (4 kritisch, 
 - **Geräteinstallation:** Das korrigierte Journalmodul wurde mit Quellen-/Dateiprüfsumme und Sicherung installiert. Die Übernahme durch den laufenden Vordergrundprozess erfordert den angekündigten Neustart der lokalen Zentrale. Installation ist kein Neustartnachweis.
 - **Precision-Abfrage:** PR #2615 entfernt nur das ungenutzte `chartHistory` aus der für die Richtlinienprüfung übertragenen JSON-Projektion. Fachliche Auswahl, Reihenfolge, Originaldaten und Berichte bleiben erhalten. Der echte PostgreSQL-CI-Test und die vollständige CI bestanden; daraus wird keine bereits gemessene allgemeine RAM-/Timeout-Heilung abgeleitet.
 - **Handy-Diagnose:** PR #2610 ist in Main `50673843621d8af4e8673141b33497bae15f1b10` integriert. Die vollständige PR-CI, 53 Android-Gerätetests, der APK-Build und der gesonderte CodeQL-Ergebnischeck waren erfolgreich. Die Korrektur ergänzt einen festen Unterbrechungsgrund und eine einmalige, authentifizierte Fähigkeitsquittung. Ein älterer Server erhält weiterhin das bestehende Format. Der CodeQL-Befund zum Paketnamenparser ist durch eine lineare ASCII-Prüfung mit unveränderter Grammatik korrigiert.
+- **Ressourcenbelege / #2617:** Zwei gültige Messungen mit derselben Millisekunde kollidierten am bisherigen Zeitstempel-Primärschlüssel. Eine getrennte `sample_id` erhält jeden ursprünglichen Zeitwert. Bestehende v2-Messwerte werden atomar übernommen; v1-Altbelege bleiben unqualifiziert archiviert. Die Aufbewahrung bleibt nach Originalzeit geordnet und auf 256 Einträge begrenzt. 14 gezielte SQLite-Runtimetests einschließlich Migration, Rollback, Zeitgleichheit, Zeitrücksprung und unveränderter Abnahmegates bestanden offline. Eine Live-Reparatur wird erst nach der abschließenden Freigabe behauptet.
 - **CI-Isolation:** Ein Test der FX-Reserve verwendet eine eigene Modulinstanz, damit ein paralleler Hintergrundtest seine Sperre nicht beeinflusst. Produktions-FX-Verhalten wurde dabei nicht verändert.
 
 ## Offene Issues und Abschlussbedingung
