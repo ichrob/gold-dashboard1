@@ -1032,7 +1032,18 @@ function reportCandleCollectionFailure(now, source, frame, phase, error) {
   if (!Number.isSafeInteger(now)) return;
   const allowed = ['Error','TypeError','SyntaxError','RangeError','AbortError','TimeoutError','AggregateError'];
   const errorClass = allowed.includes(error?.name) ? error.name : 'Other';
-  console.error('BOB_CANDLE_COLLECTION_FAILED',{scheduledTime:now,source,frame,phase,errorClass});
+  const validationReason = candleValidationReason(phase,error);
+  console.error('BOB_CANDLE_COLLECTION_FAILED',{scheduledTime:now,source,frame,phase,errorClass,
+    ...(validationReason ? {validationReason} : {})});
+}
+export function candleValidationReason(phase, error) {
+  if (phase !== 'validation') return undefined;
+  switch (error?.message) {
+    case 'Unexpected XAUS series': return 'unexpected-series';
+    case 'Missing or regressing closed series': return 'missing-or-regressing';
+    case 'External series requires bounded catch-up': return 'bounded-catch-up';
+    default: return 'other';
+  }
 }
 async function scheduledCandleStep(now, source, frame, phase, run) {
   try { return await run(); }

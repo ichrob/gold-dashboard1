@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, {xausTarget, xausCollectionFrame, xausTradingWindow, collectCandleSources} from './worker.mjs';
+import worker, {xausTarget, xausCollectionFrame, xausTradingWindow, collectCandleSources,
+  candleValidationReason} from './worker.mjs';
 const h=3600000, t=24*h, now=t+5*h;
 const p=(ts,open=2)=>({t:ts/1000,o:open,h:5,l:1,c:3});
 const packet=(points,interval='1h')=>({symbol:'xau',label:'Gold (XAU/USD)',currency:'USD',interval,points});
@@ -209,4 +210,21 @@ test('scheduled candle failures retain the original rejection and log only bound
   await Promise.all(ok);
   assert.deepEqual(calls,['biquote.io']);
   assert.deepEqual(logs,[]);
+});
+
+
+test('validation diagnostics classify only allowlisted reasons without exposing error text', () => {
+  assert.equal(candleValidationReason('validation',new Error('Unexpected XAUS series')),
+    'unexpected-series');
+  assert.equal(candleValidationReason('validation',new Error('Missing or regressing closed series')),
+    'missing-or-regressing');
+  assert.equal(candleValidationReason('validation',new Error('External series requires bounded catch-up')),
+    'bounded-catch-up');
+  assert.equal(candleValidationReason('validation',new Error('private provider payload / URL / token')),
+    'other');
+  for (const message of ['constructor','toString','__proto__','hasOwnProperty'])
+    assert.equal(candleValidationReason('validation',new Error(message)),'other',message);
+  for (const error of [null,undefined,{message:1},{message:null},{message:{private:true}}])
+    assert.equal(candleValidationReason('validation',error),'other');
+  assert.equal(candleValidationReason('packet',new Error('Unexpected XAUS series')),undefined);
 });
