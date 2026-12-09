@@ -63,9 +63,13 @@ still requires separately supplied service bindings for the independently
 verified product/input source and isolated Python model, two private secrets,
 the exact original profile deadlines and an explicit activation change.
 
-The candidate configs now name the two private services explicitly. The
-Python model has no route or trigger and returns a plan only when its actual
-Cloudflare version UUID matches the version pinned by the ledger Worker.
+The candidate configs name the existing private candle input service and
+the private, cross-Worker SQLite Durable Object binding
+`CLASSIC_MODEL_COMPUTE` to `ClassicModel` in `bob-classic-model`.
+The ledger calls the named DO directly, and the ordinary Python HTTP entry
+returns 404. The DO returns a plan only when its actual Cloudflare version
+UUID matches the version pinned by the ledger. Missing bindings or versions
+fail closed, including when the retired HTTP service binding exists.
 Neither candidate config creates a schedule or enables the campaign.
 
 ### Private input and scheduler identity
@@ -124,20 +128,31 @@ requests. No previous-slot or quote-expiry safety check is relaxed.
 
 ### Candidate compute budget
 
-The model router delegates version-pinned, bounded requests to a separate
-private SQLite Durable Object `ClassicModel`, with no financial state,
-alarm, or separate schedule. It runs the existing pure Python planner and
-selection projection there, not in the short-lived HTTP handler. The only
-authoritative financial object is still `ClassicLedger`. Cloudflare documents
+The ledger invokes the private SQLite Durable Object `ClassicModel` directly
+with version-pinned, bounded requests. No stateless Python HTTP router,
+financial state, alarm, or separate schedule is used by the model. It runs
+the existing pure Python planner and selection projection. The only
+authoritative financial object is still `ClassicLedger`.
+The pinned Zurich timezone is initialized and validated in the live DO
+before importing original model modules, never in an upload snapshot. Cloudflare documents
 longer CPU allowances for Durable Objects and a separate daily Free
 duration/storage budget:
 https://developers.cloudflare.com/durable-objects/platform/limits/ and
 https://developers.cloudflare.com/durable-objects/platform/pricing/ .
-This is a supported candidate design, not a measured provider CPU, duration,
-or subscription entitlement receipt. Verify the live free-plan reservation,
-both DO classes, worker CPU, duration, storage and request counters before
-activating. Keep both workers private with no extra cron; no automatic
-upgrade or paid fallback.
+The actual private synthetic provider pilot on 09 Dec 2026 is documented
+in [the redacted capacity receipt](evidence/classic-provider-capacity-20261209.json).
+Two original guarded 8-account transitions and the original selection
+projection returned exact reference bytes in Cloudflare DO version
+`4d34feac-5dfe-4f28-b4e8-1485869e396c`; DO CPU 412/38/6 ms, wall
+416/63/45 ms. No Python HTTP invocation occurred in the successful
+direct-DO tests. Prior provider runs measured 234 ms cold CPU in the
+stateless Python router and independently identified `ZoneInfoNotFoundError`
+after the upload snapshot. The fixed model remains private, unbound from
+any booking writer; test access was retired. This is measured compute
+capacity for three synthetic calls, not a full natural-market/ledger,
+storage, or daily-total entitlement proof. Verify the complete private
+daily path and account-wide quotas before activation. Keep no extra cron,
+automatic upgrade or paid fallback.
 
 ### Original market computation must not run in the Free HTTP CPU budget
 

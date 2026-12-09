@@ -70,12 +70,20 @@ async function firstInput(env, scheduledTime, beforeInput) {
     await boundedJson(response,'classic input'),scheduledTime),marketComputeEvidence},productInput};
 }
 
+function modelComputeReady(env) {
+  const ns=env.CLASSIC_MODEL_COMPUTE;
+  return typeof ns?.idFromName==='function' && typeof ns?.get==='function';
+}
+
 async function callModel(env, route, payload) {
-  if(typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION))
-    throw Error('classic model version unavailable');
+  if(!modelComputeReady(env) || typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION))
+    throw Error('classic model compute binding or version unavailable');
   const body=JSON.stringify(payload);
   if (new TextEncoder().encode(body).length>1048576) throw Error('classic model request size');
-  const response=await env.CLASSIC_MODEL.fetch('https://model.internal/'+route,{
+  const ns=env.CLASSIC_MODEL_COMPUTE;
+  // Direct private cross-Worker SQLite DO binding. Do not invoke the ordinary
+  // Python HTTP isolate (observed 234 ms cold CPU on the Free account).
+  const response=await ns.get(ns.idFromName('classic-model-v1')).fetch('https://model.internal/'+route,{
     method:'POST',headers:{'Content-Type':'application/json',
       'X-Bob-Classic-Model-Version':env.CLASSIC_MODEL_VERSION},body,redirect:'manual'});
   if(response.headers.get('X-Bob-Classic-Model-Version')!==env.CLASSIC_MODEL_VERSION)
@@ -149,7 +157,7 @@ export default {
         request.headers.get('Authorization')!=='Bearer '+env.CLASSIC_DISPATCH_TOKEN) {
       return new Response(null,{status:404,headers:noStore});
     }
-    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !env.CLASSIC_MODEL || !classicProductBindingReady(env) ||
+    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !modelComputeReady(env) || !classicProductBindingReady(env) ||
         !classicMarketInputVersion(env.CLASSIC_INPUT_VERSION) ||
         typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION) ||
         typeof env.CLASSIC_DO_TOKEN!=='string' || env.CLASSIC_DO_TOKEN.length<32) {
