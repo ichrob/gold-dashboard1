@@ -17,13 +17,15 @@ sys.addaudithook(offline)
 orig=model.original
 enc=orig.encoded
 
-def observation(stage,previous):
+def observation(stage,previous,clock=None):
     now,market,selection,quotes=rehearsal.observation('exit' if stage>=2 else 'entry')
-    now=rehearsal.CLOCK+stage*30000
+    now=(rehearsal.CLOCK+stage*30000) if clock is None else clock
     if stage in (1,2): quotes={}
     for q in quotes.values():
         for k in ('bidAt','askAt','quoteAt'):q[k]=now
     market['dataAt']=now
+    if clock is not None:
+        market['analysisBarAt']=(now//300000-1)*300000
     version='entry-filter-v2-guarded:baseline'
     market['learningPolicy']=version
     if stage==0 and os.environ.get('BOB_TEST_ALL_SIGNALS')=='1':
@@ -94,7 +96,7 @@ def reference(before,packet):
 
 if __name__=='__main__':
     req=json.load(sys.stdin); action=req['action']
-    if action=='inputs':out=observation(req['stage'],req['before'])
+    if action=='inputs':out=observation(req['stage'],req['before'],req.get('now'))
     elif action in ('plan','reference'):
         packet=json.loads(req['observationJson']) if action=='plan' else req['packet']
         def fx(kind):
