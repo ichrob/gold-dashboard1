@@ -11,6 +11,12 @@ const ARCHIVE_URL = 'https://www.federalreserve.gov/newsevents/pressreleases/202
 const CALENDAR_URL = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm';
 const STATEMENT_BASE = 'https://www.federalreserve.gov/newsevents/pressreleases/monetary';
 const HOLDOUT_CUTOFF = '2025-01-01T00:00:00Z';
+const OFFICIAL_2024_CALENDAR = Object.freeze([
+  ['2024-01-31','2024-01-31T19:00:00.000Z'],['2024-03-20','2024-03-20T18:00:00.000Z'],
+  ['2024-05-01','2024-05-01T18:00:00.000Z'],['2024-06-12','2024-06-12T18:00:00.000Z'],
+  ['2024-07-31','2024-07-31T18:00:00.000Z'],['2024-09-18','2024-09-18T18:00:00.000Z'],
+  ['2024-11-07','2024-11-07T19:00:00.000Z'],['2024-12-18','2024-12-18T19:00:00.000Z']
+].map(([releaseDay,releaseAt])=>Object.freeze({releaseDay,releaseAt})));
 const SHA = /^[0-9a-f]{64}$/;
 const PAYLOAD_KEYS = ['version','sourceKey','rightsUrl','archiveUrl','calendarUrl','sourceRightsSha',
   'calendarSha','holdoutPlanSha','collectedAt','syntheticFixture','entries'];
@@ -52,7 +58,8 @@ function wait(reason = 'fomc_statement_manifest_not_accepted') {
     calibrationEligible: false, timingClass: 'OFFICIAL_DATED_RELEASE_CONTEXT_ONLY', reason};
 }
 function validateCalendar(calendar) {
-  if (!Array.isArray(calendar) || calendar.length !== 8) throw Error('incomplete 2024 FOMC calendar');
+  if (!Array.isArray(calendar) || canonical(calendar) !== canonical(OFFICIAL_2024_CALENDAR))
+    throw Error('wrong 2024 FOMC calendar');
   let prior = 0;
   for (const item of calendar) {
     if (!exact(item, CALENDAR_KEYS)) throw Error('unexpected calendar field');
@@ -130,4 +137,4 @@ function verifyFomcStatementSource(envelope,config,now){
 }
 
 export {VERSION,SOURCE_KEY,RIGHTS_URL,ARCHIVE_URL,CALENDAR_URL,STATEMENT_BASE,HOLDOUT_CUTOFF,
-  canonical,payloadBytes,verifyFomcStatementSource};
+  OFFICIAL_2024_CALENDAR,canonical,payloadBytes,verifyFomcStatementSource};
