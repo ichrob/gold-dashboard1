@@ -173,6 +173,40 @@ class ExternalRuntimeTest(unittest.TestCase):
             self.assertNotIn('cpu_ms',columns)
             self.assertNotIn('peak_rss_kib',columns)
 
+    def test_resource_schema_failure_rolls_back_rename_and_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=self.state(Path(folder)/'source')
+            path=root/'runtime-diagnostics.sqlite3'
+            original=(1,99,10,9,8000,100,1000,'committed')
+            connect=sqlite3.connect
+            with connect(path) as db:
+                db.execute('CREATE TABLE resource_samples(ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,'
+                           'duration_ms INTEGER NOT NULL,cpu_ms INTEGER NOT NULL,peak_rss_kib INTEGER NOT NULL,'
+                           'state_bytes INTEGER NOT NULL,disk_free_bytes INTEGER NOT NULL,status TEXT NOT NULL)')
+                db.execute('INSERT INTO resource_samples VALUES(?,?,?,?,?,?,?,?)',original)
+
+            class InterruptedConnection(sqlite3.Connection):
+                def execute(self,sql,parameters=()):
+                    if sql.startswith('CREATE TABLE resource_samples('):
+                        # The preceding ALTER runs in real SQLite. Abort only
+                        # when the replacement table would be created.
+                        raise sqlite3.OperationalError('synthetic schema interruption')
+                    return super().execute(sql,parameters)
+
+            with patch.object(external.sqlite3,'connect',
+                              side_effect=lambda *a,**k:connect(*a,**k,factory=InterruptedConnection)):
+                with self.assertRaisesRegex(sqlite3.OperationalError,'synthetic schema interruption'):
+                    external.record_resource(root,external.resource_begin(),124,'committed')
+            with connect(path) as db:
+                self.assertEqual(db.execute('SELECT * FROM resource_samples').fetchall(),[original])
+                self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",
+                                            (external.LEGACY_RESOURCE_TABLE,)).fetchone())
+
+            external.record_resource(root,external.resource_begin(),125,'committed')
+            with connect(path) as db:
+                self.assertEqual(db.execute(f'SELECT * FROM {external.LEGACY_RESOURCE_TABLE}').fetchall(),[original])
+                self.assertEqual(db.execute('SELECT observation_slot FROM resource_samples').fetchall(),[(125,)])
+
     def test_acceptance_uses_latest_three_after_resource_retention(self):
         with tempfile.TemporaryDirectory() as folder:
             source=self.state(Path(folder)/'source'); backup=Path(folder)/'backup'; target=Path(folder)/'target'

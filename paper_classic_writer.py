@@ -213,4 +213,3 @@ def book(path, observation, proof, current_ms):
         return result
     finally:
         db.close()
-

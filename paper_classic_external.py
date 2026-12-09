@@ -328,6 +328,10 @@ def record_resource(root, started, observation_slot, status):
     db=sqlite3.connect(Path(root)/'runtime-diagnostics.sqlite3',timeout=1)
     try:
         with db:
+            # sqlite3's context manager does not begin a transaction for DDL.
+            # Keep the legacy rename, replacement schema and new receipt in
+            # one transaction so interruption preserves the original table.
+            db.execute('BEGIN IMMEDIATE')
             _ensure_resource_schema(db)
             db.execute('INSERT INTO resource_samples('
                        'ended_ms,observation_slot,duration_ms,self_cpu_ms,child_cpu_ms,total_cpu_ms,'

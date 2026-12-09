@@ -186,4 +186,3 @@ if __name__=='__main__':
             print('writer already running')
             sys.exit(0)
         print(json.dumps(live(),separators=(',',':')))
-

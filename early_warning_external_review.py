@@ -463,5 +463,3 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", help="separate local review SQLite database")
     print(json.dumps(report(parser.parse_args().state), allow_nan=False, separators=(",", ":")))
-
-

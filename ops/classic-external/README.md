@@ -62,37 +62,36 @@ Python Worker runtime against those same independent eight-account results.
 Verify three natural complete eight-profile slots and recovery.
 No import of previous balances, handoff manifest or old journal is needed.
 
-## Linux source candidate
+## Retired Linux, Oracle and Samsung history
 
-The target must be Linux ARM64 with a dedicated `bob-classic` user.  Before an
-operator may enable the unit, all of these gates must be independently true:
+The fresh Cloudflare campaign superseded the earlier migration proposal on
+2026-12-09. The Samsung writer has already been shut down and must remain
+stopped. The old Linux/systemd files and import helpers are retained only for
+historical audit and offline regression tests. Do not install or enable
+`bob-classic.service`, restart the Samsung session, create an Oracle target,
+or import historical balances for the new campaign. Merging this code does
+none of those things.
 
-1. the provider's free entitlement and actual capacity are confirmed;
-2. the source writer is serialized, a private backup is created and restored;
-3. the existing owner has stopped the Samsung writer and issued an
-   `authority.json` matching the restored manifest, identity digest, restore
-   time and the redacted `targetNode` printed by the target preflight;
-4. `preflight --require-authority` succeeds on the target.
+The retired proposal assumed Linux ARM64 with a dedicated `bob-classic` user.
+Its historical gates required provider entitlement and capacity, a serialized
+backup and restore, and an owner-issued `authority.json` matching the source
+stop, restored manifest, identity digest, restore time and target node.
+`preflight --require-authority` still checks that old contract in isolation;
+passing it does not authorize the retired deployment.
 
-## Oracle candidate boundary (checked 2026-12-08)
+### Historical Oracle assessment (2026-12-08; withdrawn)
 
-Oracle's current official Always Free documentation states 1,500 A1 OCPU-hours
-and 9,000 GB-hours per month (described for an Always Free tenancy as 2 OCPUs
-and 12 GB RAM), home-region-only compute, and a combined 200 GB free block
-volume allowance.  A default boot volume consumes about 50 GB.  Thus the
-requested 1 OCPU / 4 GB / 50 GB shape is inside the *published* allowance only
-if the tenancy has the corresponding unused entitlement and the Console marks
-the resources Always Free eligible:
+The earlier assessment referred to Oracle's published Always Free allowances
+and capacity restrictions. Those references remain historical context only;
+they establish no current entitlement, available capacity or deployment
+authorization:
 
 * https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm
 * https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/troubleshooting-out-of-host-capacity.htm
 
-This is not a tenancy or capacity acceptance.  Oracle documents A1 capacity as
-dynamic and warns that Always Free shapes can return `Out of host capacity`.
-It also documents possible reclamation of idle Always Free instances.  The open
-PLAN/Console failure therefore keeps provider capacity, entitlement and
-long-lived suitability unverified.  No VM, boot volume or Apply action is
-authorized by this repository change.
+The earlier PLAN/Console failure left capacity, entitlement and long-lived
+suitability unverified. The Oracle proposal has been withdrawn; no VM, boot
+volume or Apply action belongs to the current Cloudflare task.
 
 The repository intentionally has no command that creates `authority.json`.
 Its `targetNode` is the SHA-256 of the target Linux machine-id, never the raw
@@ -102,8 +101,8 @@ authorize a second host.  Restoring a backup therefore cannot transfer
 authority or start a second writer.  Never delete locks or kill an unknown
 process to satisfy a gate.
 
-After controlled activation, `acceptance` remains closed until it observes a
-second external process start and at least three subsequent natural cycles,
+The unused legacy `acceptance` helper requires a second external process start
+and at least three subsequent natural cycles,
 each with eight distinct profiles and eight fresh original-source receipts.
 The gate evaluates the latest common three-cycle window so bounded diagnostic
 retention cannot invalidate older, otherwise valid history.  Every cycle in
@@ -111,8 +110,9 @@ that window must have a matching redacted resource receipt from the same
 service attempt (duration, parent plus child CPU time, conservative parent plus
 child peak RSS, bounded state bytes and free disk).  A missing or failed receipt
 inside the window fails closed.  The acceptance output aggregates maxima/minima
-without account data.  Only then can Samsung cease to be the transition bridge.
-Android forced-stop behaviour is not part of the external recovery guarantee.
+without account data. These legacy receipts do not substitute for the fresh
+Cloudflare campaign's own source, quota, eight-account and recovery evidence.
+Samsung is no longer a transition bridge and must not be restarted.
 
 An earlier parent-only `resource_samples` table is preserved atomically as
 `resource_samples_legacy_parent_v1` when first encountered.  Those historical
@@ -120,8 +120,9 @@ rows are never promoted to full service measurements.  Acceptance therefore
 remains closed until the current table contains three new complete parent-plus-
 child receipts in the latest common window.
 
-The disabled candidate also enables the six-arm early-warning review in the
-same process.  Its SQLite state and append-only receipt are separate from the
+The retired systemd template would enable the six-arm early-warning review in
+the same process if manually installed; the template must remain inactive.
+Its SQLite state and append-only receipt are separate from the
 eight authoritative ledgers: a research failure is classified as failed and
 can never replay a classic booking.  This opt-in is not a strategy activation;
 real warning, horizon, issuer/KO and resource evidence remains mandatory.

@@ -179,4 +179,3 @@ def record(root, started_ms, ended_ms, code, profile_rows=None):
         return result
     finally:
         db.close()
-

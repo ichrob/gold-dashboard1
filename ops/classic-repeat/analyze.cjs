@@ -64,4 +64,3 @@ const selector = require('../../paper_selection.js');
   }
   process.stdout.write(JSON.stringify({market,selection,monitoring,learningPolicy,warningSelection,reviewMarket}));
 })().catch(e => {console.error(e.message);process.exitCode=1;});
-

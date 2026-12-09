@@ -48,4 +48,3 @@ def summarize(path, start_ms, stop_ms, as_of_ms):
             report['profiles'][profile] = dict(storedWindows=total, unobservedWindows=expected-total,
                 categories=counts[profile], sourceUnverified=unverified[profile])
     return report
-

@@ -243,4 +243,3 @@ if __name__=='__main__':
         if not args.expected_sha or not args.expected_revision:parser.error('verified handoff SHA and revision required')
         print(json.dumps(refresh_products(args.product_handoff,args.expected_sha,args.expected_revision,
             source_updated_at=args.source_updated_at,previous_products_sha=args.previous_products_sha)))
-
