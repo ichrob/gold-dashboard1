@@ -15,6 +15,28 @@ CAMPAIGN = 'classic-cloudflare-20261209'
 CAPITAL = dict.fromkeys(original.ACTIVE_PROFILES, 1000) | original.CAPITAL
 
 
+def used_quote_expiry(quotes, isin, now):
+    """Keep the original accepted product/FX clocks valid through commit.
+
+    The original model decides whether a provider pair is usable, including
+    its existing paper-only backup and CHF conversion rules. A missing pair
+    remains missing; it does not prevent an honest unvalued position update.
+    This only bounds how long a plan using an accepted pair may be committed.
+    """
+    quote = original.simulation.fresh_quote(quotes.get(isin), now, isin)
+    if quote is None:
+        return None
+    clocks = [original.simulation.stamp(quote.get(key) or quote.get('quoteAt'))
+              for key in ('bidAt', 'askAt')]
+    fx = quote.get('paperFxConversion')
+    if fx is not None:
+        clocks.append(original.simulation.stamp(fx.get('at')))
+    if any(at is None or not 0 <= now-at <= 90000 for at in clocks):
+        raise ValueError('accepted product clock missing')
+    # The original maximum age is inclusive. Commit clocks are integer ms.
+    return int(min(clocks) + 90000) + 1
+
+
 def plan_slot(snapshot, observation_json):
     # Hash the caller's exact bytes, independent of Python/JS number formatting.
     if not isinstance(observation_json,str) or hashlib.sha256(observation_json.encode()).hexdigest() != snapshot['inputSha']:
@@ -63,6 +85,7 @@ def plan_slot(snapshot, observation_json):
         raise ValueError('incomplete stop study input')
     bundle = {'spots':spots, 'history':{'bars_by_tf':{'5m':bars}}}
     result = {}
+    quote_expiries = {}
     db = sqlite3.connect(':memory:')
     try:
         db.executescript("""
@@ -114,6 +137,9 @@ def plan_slot(snapshot, observation_json):
                 newcase = dict(id=key,day=case_day,started_at=started,closed_at=closed,payload=payload)
                 if not case:
                     original.reconcile_entry(ctl['cash'],after,payload,quotes[payload['product']['isin']])
+                isin = payload['product']['isin']
+                if isin not in quote_expiries:
+                    quote_expiries[isin] = used_quote_expiry(quotes, isin, now)
             stored = dict(ledger.execute('SELECT day,payload FROM bob_paper_days').fetchall())
             if stored.keys()-days.keys():
                 raise ValueError('unexpected model day')
@@ -124,5 +150,7 @@ def plan_slot(snapshot, observation_json):
             db.execute('RELEASE account')
     finally:
         db.close()
+    deadlines = [at for at in quote_expiries.values() if at is not None]
     return dict(campaign=CAMPAIGN,slot=snapshot['slot'],previousSlot=snapshot['previousSlot'],
-                inputSha=snapshot['inputSha'],accounts=result)
+                inputSha=snapshot['inputSha'],accounts=result,
+                quoteExpiresAt=min(deadlines) if deadlines else None)

@@ -80,6 +80,24 @@ try{
     assert.throws(()=>python({action:'plan',snapshot,observationJson:observationJson+' '}),/digest mismatch/);
     const timestamp=packet.sample.now;
     const apply=(x,clock=timestamp)=>send({op:'commit',captured,plan:x,clock});
+    if(stage===0){
+      // A pair may be fresh when planning starts but expire while Python runs.
+      // A still-fresh spot must not let that stale product buy all eight accounts.
+      const aging=structuredClone(packet);
+      for(const quote of Object.values(aging.quotes)){
+        for(const key of ['bidAt','askAt','quoteAt'])quote[key]=timestamp-89000;
+      }
+      const nearExpiry=await send({op:'capture',previous,packet:aging});
+      const agingPlan=python({action:'plan',snapshot:nearExpiry.snapshot,observationJson:nearExpiry.observationJson});
+      assert.equal(agingPlan.quoteExpiresAt,timestamp+1001);
+      assert.ok(agingPlan.quoteExpiresAt<nearExpiry.expiresAt);
+      assert.match((await send({op:'commit',captured:nearExpiry,plan:agingPlan,clock:timestamp+1001})).error,/expired/);
+      assert.deepEqual(await send({op:'read'}),before);
+      // The explicit deadline is mandatory across the private worker boundary.
+      const noDeadline={...plan};delete noDeadline.quoteExpiresAt;
+      assert.match((await apply(noDeadline)).error,/quote deadline/);
+    }
+    assert.equal(plan.quoteExpiresAt,stage===1||stage===2?null:timestamp+90001);
     assert.match((await apply(plan,captured.expiresAt)).error,/expired/);
     assert.match((await apply({...plan,inputSha:'0'.repeat(64)})).error,/wrong model plan/);
     const invented=structuredClone(plan);

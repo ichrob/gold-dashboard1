@@ -245,7 +245,14 @@ export async function captureClassicModelState(storage,previousSlot,sample,selec
 
 export function commitClassicModelPlan(storage,captured,plan,clock=Date.now) {
   const {snapshot,now,expiresAt}=captured;
-  const checkFreshness=()=>{const t=clock();return Number.isSafeInteger(t) && now<=t && t<expiresAt;};
+  // The private original planner revalidates the pairs actually used by open
+  // or newly entered cases. Spot freshness alone cannot cover a product pair
+  // that was already close to its 90-second limit when planning began.
+  const quoteExpiresAt=plan.quoteExpiresAt;
+  if(quoteExpiresAt!==null && (!Number.isSafeInteger(quoteExpiresAt) ||
+      quoteExpiresAt<=now || quoteExpiresAt>now+90001))throw Error('invalid model quote deadline');
+  const commitExpiresAt=quoteExpiresAt===null?expiresAt:Math.min(expiresAt,quoteExpiresAt);
+  const checkFreshness=()=>{const t=clock();return Number.isSafeInteger(t) && now<=t && t<commitExpiresAt;};
   for(const k of ['campaign','slot','previousSlot','inputSha']){
     if(snapshot[k]!==plan[k]) throw Error('wrong model plan');
   }

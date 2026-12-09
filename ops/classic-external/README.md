@@ -31,6 +31,11 @@ case's day enter its temporary in-memory SQLite ledger. Each plan carries
 the exact observation hash, campaign and predecessor. The authoritative
 Durable Object commits all eight controls and the case/day changes atomically.
 Open holdings without a fresh bid keep their original unknown valuation.
+The private planner also returns the earliest expiry of the original accepted
+bid, ask and, when used, CHF conversion clocks. The complete eight-account
+commit rolls back if one of those prices expires while the model runs, even
+when the shared gold spot is still fresh. Missing quotes retain their normal
+unknown valuation and do not acquire an invented freshness deadline.
 The offline test compares every persisted control, case and day to separate
 full-history reference ledgers, including a restart during a quote gap,
 deferred settlement and a historical case-ID conflict. Quote gaps never
