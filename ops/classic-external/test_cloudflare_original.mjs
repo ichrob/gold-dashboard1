@@ -11,6 +11,7 @@ const {Miniflare}=requireDep('miniflare');
 const directory=await mkdtemp(join(tmpdir(),'classic-original-'));
 const fixture=fileURLToPath(new URL('model_fixture.py',import.meta.url));
 const source=await readFile(new URL('cloudflare-ledger.mjs',import.meta.url),'utf8');
+const warningSource=await readFile(new URL('cloudflare-warning-review.mjs',import.meta.url),'utf8');
 const startAt=Date.parse('2026-12-07T08:59:00Z');
 const script="import {DurableObject} from 'cloudflare:workers';\n"+source+`
 export class Ledger extends DurableObject {
@@ -49,7 +50,8 @@ export class Ledger extends DurableObject {
   }
 }
 export default {fetch(req,env){return env.LEDGER.get(env.LEDGER.idFromName('offline')).fetch(req)}};`;
-const start=()=>new Miniflare({modules:true,script,compatibilityDate:'2026-07-01',durableObjects:{LEDGER:{className:'Ledger',useSQLite:true}},
+const start=()=>new Miniflare({modules:[{type:'ESModule',path:'worker.mjs',contents:script},
+  {type:'ESModule',path:'cloudflare-warning-review.mjs',contents:warningSource}],compatibilityDate:'2026-07-01',durableObjects:{LEDGER:{className:'Ledger',useSQLite:true}},
   durableObjectsPersist:directory,outboundService:()=>{throw Error('external request')}});
 let runtime=start();
 const send=async body=>(await runtime.dispatchFetch('https://unit.test/',{method:'POST',body:JSON.stringify(body)})).json();

@@ -1,4 +1,5 @@
 // Private ledger for the eight new paper accounts in one SQLite Durable Object.
+import {initializeClassicWarning,captureClassicWarning,commitClassicWarning} from './cloudflare-warning-review.mjs';
 const classicCampaign = 'classic-cloudflare-20261209';
 const openingCapital = Object.freeze({
   trend800nov: 800, normal1000nov: 1000, ema3000nov: 3000, noema5000nov: 5000,
@@ -25,6 +26,7 @@ export function openClassicCampaign(storage, campaign, startAt, endsAt) {
     }
     sql.exec('CREATE TABLE classic_campaign(id INTEGER PRIMARY KEY CHECK(id=1), campaign TEXT NOT NULL, start_at INTEGER NOT NULL)');
     sql.exec('CREATE TABLE receipts(slot INTEGER PRIMARY KEY, input_sha TEXT NOT NULL, result TEXT NOT NULL)');
+    initializeClassicWarning(sql);
     for (const profile of classicProfiles) {
       const endAt = endsAt?.[profile];
       if (!Number.isSafeInteger(endAt) || endAt <= startAt) throw Error('invalid study deadline');
@@ -216,7 +218,8 @@ function readClassicModelState(storage,event,now) {
   });
 }
 
-export async function captureClassicModelState(storage,previousSlot,sample,selections,quotes) {
+export async function captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview=false) {
+  if(typeof earlyWarningReview!=='boolean')throw Error('invalid research opt-in');
   const now=sample.now, spotAt=Date.parse(sample.spots.spot_price_as_of);
   const expiresAt=Math.min(spotAt+60001,sample.classicPolicy.expiresAt,(Math.floor(now/60000)+1)*60000);
   if (!Number.isSafeInteger(spotAt) || !Number.isSafeInteger(expiresAt) || now<spotAt || now>=expiresAt)
@@ -240,7 +243,10 @@ export async function captureClassicModelState(storage,previousSlot,sample,selec
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(observationJson));
   const inputSha=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
   const snapshot=readClassicModelState(storage,{campaign:classicCampaign,previousSlot,slot:Math.floor(now/30000),inputSha},now);
-  return snapshot.duplicate?snapshot:{snapshot,observationJson,now,expiresAt};
+  if(snapshot.duplicate)return snapshot;
+  const captured={snapshot,observationJson,now,expiresAt};
+  if(earlyWarningReview)snapshot.earlyWarningReview=captureClassicWarning(storage,captured);
+  return captured;
 }
 
 export function commitClassicModelPlan(storage,captured,plan,clock=Date.now) {
@@ -323,8 +329,8 @@ export function resolveArchivedClassicIds(storage,captured,plan) {
 
 // Private orchestration after the verified observation and selector are complete.
 // No provider retry or market refresh is performed for a duplicate archive key.
-export async function bookClassicObservation(storage,previousSlot,sample,selections,quotes,planModel,clock=Date.now) {
-  let captured=await captureClassicModelState(storage,previousSlot,sample,selections,quotes);
+export async function bookClassicObservation(storage,previousSlot,sample,selections,quotes,planModel,clock=Date.now,earlyWarningReview=false) {
+  let captured=await captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview);
   if(captured.duplicate)return captured.duplicate;
   const request=async c=>{
     const t=clock();
@@ -334,5 +340,8 @@ export async function bookClassicObservation(storage,previousSlot,sample,selecti
   let plan=await request(captured);
   const corrected=resolveArchivedClassicIds(storage,captured,plan);
   if(corrected){captured=corrected;plan=await request(captured);}
-  return commitClassicModelPlan(storage,captured,plan,clock);
+  const result=commitClassicModelPlan(storage,captured,plan,clock);
+  if(earlyWarningReview && result.status==='booked')
+    result.earlyWarningReview=commitClassicWarning(storage,captured,plan.earlyWarningReview,clock);
+  return result;
 }

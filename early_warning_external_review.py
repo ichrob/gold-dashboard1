@@ -323,17 +323,18 @@ def record_receipt(path, slot, input_sha, state, observed_at, outcome):
         return _write_receipt(db, slot, input_sha, state, observed_at, outcome)
 
 
-def _tick(db, original, quality, market, selections, quotes, now):
+def _tick(db, warning_eligible, quality, market, selections, quotes, now,
+          *, advance_fn=advance, total_count=None):
     rows = db.execute("SELECT id,payload FROM review WHERE active=1 LIMIT ?", (MAX_ACTIVE,)).fetchall()
     active = 0
     for key, raw in rows:
         before = json.loads(raw)
-        after = advance(before, market, quality, now, selections, quotes)
+        after = advance_fn(before, market, quality, now, selections, quotes)
         active += after["status"] == "open"
         if before != after:
             db.execute("UPDATE review SET active=?,payload=? WHERE id=?",
                        (int(after["status"] == "open"), json.dumps(after, allow_nan=False), key))
-    if not original.warning_eligible(market, quality, now):
+    if not warning_eligible(market, quality, now):
         return {"status": "observed", "active": active, "newCase": False}
     # Already-confirmed opportunities are not evidence of a warning lead.
     if market.get("direction") == market["earlyWarning"]["direction"]:
@@ -341,11 +342,12 @@ def _tick(db, original, quality, market, selections, quotes, now):
     new = seed(market, quality, now)
     if db.execute("SELECT 1 FROM review WHERE id=?", (new["id"],)).fetchone():
         return {"status": "duplicate-warning", "active": active, "newCase": False}
-    if active >= MAX_ACTIVE or db.execute("SELECT count(*) FROM review").fetchone()[0] >= MAX_CASES:
+    count = db.execute("SELECT count(*) FROM review").fetchone()[0] if total_count is None else total_count
+    if active >= MAX_ACTIVE or count >= MAX_CASES:
         return {"status": "capacity-deferred", "active": active, "newCase": False}
     if new["deadlineAt"]-now < 60*60000:
         return {"status": "session-horizon-too-short", "active": active, "newCase": False}
-    new = advance(new, market, quality, now, selections, quotes)
+    new = advance_fn(new, market, quality, now, selections, quotes)
     db.execute("INSERT INTO review VALUES(?,?,?)", (new["id"], 1, json.dumps(new, allow_nan=False)))
     return {"status": "started", "active": active+1, "newCase": True}
 
@@ -364,7 +366,7 @@ def tick(path, bundle, market, selections, quotes, now, receipt=None):
     with sqlite3.connect(path, timeout=2) as db:
         _initialize(db)
         db.execute("BEGIN IMMEDIATE")
-        result = _tick(db, original, quality, market, selections, quotes, now)
+        result = _tick(db, original.warning_eligible, quality, market, selections, quotes, now)
         if receipt is not None:
             saved = _write_receipt(
                 db, receipt["slot"], receipt["inputSha"], "committed",

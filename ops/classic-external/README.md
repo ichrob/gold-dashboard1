@@ -62,6 +62,59 @@ Python Worker runtime against those same independent eight-account results.
 Verify three natural complete eight-profile slots and recovery.
 No import of previous balances, handoff manifest or old journal is needed.
 
+## Optional Cloudflare early-warning review
+
+The Classic candidate now has an explicit, default-off `earlyWarningReview`
+argument on `bookClassicObservation`. It is an internal call option, not a
+public endpoint, environment toggle, deployment or scheduler. No productive
+Classic Worker/SQLite namespace is asserted to exist by this code. The hook
+uses two bounded research tables in the candidate's same SQLite Durable
+Object; it needs no additional binding. The tables are created atomically
+only with a **new** campaign. Existing ledgers are never migrated or cleared.
+Absent tables fail research safely while account booking remains independent.
+
+The Python adapter reuses the original six-arm state machine: immediate and
+30/60/120-second rechecks from the first actual observation, a separate fixed
+ADX/DMI hypothesis, and a main confirmation bound to the same warning. The
+existing `early1000dec` and `normal1000dec` selections are reused from the
+identical hashed sample. No second selector, quote fetch or source refresh is
+introduced. The latest 20 original closed 5m bars already carried by the
+Classic input are sufficient for the original study's source-quality check.
+The source's explicit `estimated=false` remains mandatory; an absent flag is
+not manufactured. Normal confirmation derives its close clock only in this
+research adapter, matching the existing local adapter; accelerated timing is
+never substituted.
+
+Only four active case payloads and one archived-ID presence check cross the
+private model boundary. Each case is limited to 64 KiB, the total snapshot to
+256 KiB, and the campaign to 4,096 cases and 131,072 research receipts. These
+are hard safety limits, **not** a claim of available provider storage or CPU.
+At capacity the code keeps existing evidence and refuses further research;
+there is no automatic deletion or rollover. The original 1/5/15/30/60-minute
+observation horizons, 90-second gap rule and 45-second horizon tolerance remain
+unchanged. Missing, stale, terminal or non-native-EUR product evidence stays
+unpriced. Product observations remain issuer models with assumed costs;
+`actualNetVerified` and `brokerExecutionVerified` are always false.
+
+The eight-account financial commit completes first. Research then commits its
+case changes and append-only receipt in a separate transaction against that
+exact booked slot/input digest. Product clocks actually used by research must
+still be valid at its own final commit. A stale quote, corrupt plan, storage
+failure or interrupted research write rolls back only research and attempts
+an explicit failure receipt. A duplicate financial slot never reruns research
+or changes a previous failure into success. When a failure receipt itself
+cannot be stored, the returned result explicitly says `persisted=false`.
+
+The tests compare all six arms through every horizon with the original local
+SQLite implementation, and use real local workerd SQLite for persistence,
+restart, duplicate handling, missed/expired evidence and interrupted writes.
+The isolated package and actual Python Worker are checked with eight additional
+warning vectors alongside the twelve existing account vectors. These are
+synthetic offline proofs. Fresh private sources, confirmed free provider
+capacity, explicit deployment/activation and natural forward cases remain
+separate acceptance gates in #1891/#2310. Neither the old Samsung writer nor
+the retired service template may be started to fill these gaps.
+
 ## Retired Linux, Oracle and Samsung history
 
 The fresh Cloudflare campaign superseded the earlier migration proposal on
