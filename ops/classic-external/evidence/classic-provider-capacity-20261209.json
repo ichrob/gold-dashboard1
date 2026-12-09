@@ -1,0 +1,402 @@
+{
+  "schema": "bob-classic-synthetic-provider-capacity-v1",
+  "recordedAt": "2026-12-09T21:18:23.013Z",
+  "scope": "private-synthetic-only",
+  "campaignActive": false,
+  "financialWriterCreated": false,
+  "realOrders": false,
+  "booked": false,
+  "baseCommit": "56d207db15edbdff9783a51c1e98ea9df9a010d2",
+  "originalModelModules": 35,
+  "fixedModelWorkerSourceSHA256": "da9d80d3977b0bb2ccd8f5a4f44b207c97907545612c01d6bda9065f256fc303",
+  "fixedModelProviderVersion": "4d34feac-5dfe-4f28-b4e8-1485869e396c",
+  "failures": {
+    "initialPythonWorkflow": {
+      "instance": "classic-capacity-20261209-a",
+      "status": "errored",
+      "stepCount": 0,
+      "providerError": "DataCloneError",
+      "cpuMs": 10
+    },
+    "privateHttpRouter": {
+      "instance": "classic-capacity-20261209-b",
+      "modelVersion": "f34ec00c-4cea-4c7e-b2d3-3a851809f739",
+      "events": [
+        {
+          "at": "2026-12-09T21:06:01.404Z",
+          "script": "bob-classic-model",
+          "version": "f34ec00c-4cea-4c7e-b2d3-3a851809f739",
+          "model": "stateless",
+          "doId": false,
+          "outcome": "ok",
+          "wallMs": 53,
+          "cpuMs": 5,
+          "status": 422,
+          "message": "POST https://model.internal/classic-plan"
+        },
+        {
+          "at": "2026-12-09T21:06:01.185Z",
+          "script": "bob-classic-model",
+          "version": "f34ec00c-4cea-4c7e-b2d3-3a851809f739",
+          "model": "stateless",
+          "doId": false,
+          "outcome": "ok",
+          "wallMs": 916,
+          "cpuMs": 234,
+          "status": 422,
+          "message": "POST https://model.internal/classic-plan"
+        },
+        {
+          "at": "2026-12-09T21:06:01.095Z",
+          "script": "bob-classic-model",
+          "version": "f34ec00c-4cea-4c7e-b2d3-3a851809f739",
+          "model": "durableObject",
+          "entrypoint": "ClassicModel",
+          "doId": true,
+          "outcome": "ok",
+          "wallMs": 40,
+          "cpuMs": 39,
+          "status": 422,
+          "message": "POST https://model.internal/classic-plan"
+        },
+        {
+          "at": "2026-12-09T21:06:01.007Z",
+          "script": "bob-classic-model",
+          "version": "f34ec00c-4cea-4c7e-b2d3-3a851809f739",
+          "model": "durableObject",
+          "entrypoint": "ClassicModel",
+          "doId": true,
+          "outcome": "ok",
+          "wallMs": 293,
+          "cpuMs": 291,
+          "status": 422,
+          "message": "POST https://model.internal/classic-plan"
+        }
+      ]
+    },
+    "directDiagnostic": {
+      "instance": "classic-capacity-20261209-c",
+      "events": [
+        {
+          "at": "2026-12-09T21:09:08.047Z",
+          "version": "d8d77044-31f5-4ac5-9bd8-f31d81bcbcf2",
+          "model": "durableObject",
+          "entrypoint": "ClassicModel",
+          "outcome": "ok",
+          "wallMs": 43,
+          "cpuMs": 39,
+          "http": 422,
+          "message": "POST https://model.internal/classic-plan"
+        },
+        {
+          "at": "2026-12-09T21:09:08.047Z",
+          "version": "d8d77044-31f5-4ac5-9bd8-f31d81bcbcf2",
+          "model": "durableObject",
+          "entrypoint": "ClassicModel",
+          "message": {
+            "inputSha": "61dfacc01634eff7341cb2d280d3f5ae5a87dcc8cf87d41c2e3adae362a6e25a",
+            "type": "ZoneInfoNotFoundError",
+            "reason": "other",
+            "frames": [
+              {
+                "function": "fetch",
+                "line": 61,
+                "module": "classic_model_worker.py"
+              },
+              {
+                "function": "<module>",
+                "line": 8,
+                "module": "classic_private_plan.py"
+              },
+              {
+                "function": "<module>",
+                "line": 6,
+                "module": "bob_classic_isolated_paper_classic_cloudflare.py"
+              },
+              {
+                "function": "<module>",
+                "line": 4,
+                "module": "bob_classic_isolated_paper_classic_writer.py"
+              },
+              {
+                "function": "<module>",
+                "line": 7,
+                "module": "bob_classic_isolated_paper_portfolios.py"
+              },
+              {
+                "function": "load_tzdata",
+                "line": 20,
+                "module": "_common.py"
+              }
+            ]
+          }
+        },
+        {
+          "at": "2026-12-09T21:09:07.987Z",
+          "version": "d8d77044-31f5-4ac5-9bd8-f31d81bcbcf2",
+          "model": "durableObject",
+          "entrypoint": "ClassicModel",
+          "outcome": "ok",
+          "wallMs": 285,
+          "cpuMs": 283,
+          "http": 422,
+          "message": "POST https://model.internal/classic-plan"
+        },
+        {
+          "at": "2026-12-09T21:09:07.987Z",
+          "version": "d8d77044-31f5-4ac5-9bd8-f31d81bcbcf2",
+          "model": "durableObject",
+          "entrypoint": "ClassicModel",
+          "message": {
+            "inputSha": "9723fa54f6189dab06ce22348848be0ff6ad96904b8732be8378dbe45e342f5f",
+            "type": "ZoneInfoNotFoundError",
+            "reason": "other",
+            "frames": [
+              {
+                "function": "fetch",
+                "line": 61,
+                "module": "classic_model_worker.py"
+              },
+              {
+                "function": "<module>",
+                "line": 8,
+                "module": "classic_private_plan.py"
+              },
+              {
+                "function": "<module>",
+                "line": 6,
+                "module": "bob_classic_isolated_paper_classic_cloudflare.py"
+              },
+              {
+                "function": "<module>",
+                "line": 4,
+                "module": "bob_classic_isolated_paper_classic_writer.py"
+              },
+              {
+                "function": "<module>",
+                "line": 7,
+                "module": "bob_classic_isolated_paper_portfolios.py"
+              },
+              {
+                "function": "load_tzdata",
+                "line": 20,
+                "module": "_common.py"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "actual": {
+    "guardedPlan": {
+      "instance": "classic-capacity-20261209-d",
+      "workflowStatus": "errored",
+      "workflowError": {
+        "name": "WorkflowFatalError",
+        "message": "The limit of 2 steps has been reached. This limit can be changed in your worker configuration."
+      },
+      "steps": [
+        {
+          "name": "guarded-opening-1",
+          "success": true,
+          "attempts": [
+            {
+              "start": "2026-12-09T21:13:10.257Z",
+              "end": "2026-12-09T21:13:11.060Z",
+              "success": true,
+              "error": null
+            }
+          ],
+          "output": {
+            "synthetic": true,
+            "realOrders": false,
+            "booked": false,
+            "case": "guarded-opening",
+            "status": "matched",
+            "matchKind": "exact-bytes",
+            "http": 200,
+            "modelVersion": "4d34feac-5dfe-4f28-b4e8-1485869e396c",
+            "inputSha": "9723fa54f6189dab06ce22348848be0ff6ad96904b8732be8378dbe45e342f5f",
+            "resultSha": "046de8754ad24b06baab8b554ef554771f6ac568a9a11b0b0aa253fd28cb6a24",
+            "expectedSha": "046de8754ad24b06baab8b554ef554771f6ac568a9a11b0b0aa253fd28cb6a24",
+            "resultBytes": 87762,
+            "semanticSha": null,
+            "expectedSemanticSha": "3c9e42a05ac6cc08612b2bb34ef40079525fdce232ddf2ee7a9cea727e6161aa"
+          }
+        },
+        {
+          "name": "guarded-held-valuation-1",
+          "success": true,
+          "attempts": [
+            {
+              "start": "2026-12-09T21:13:11.084Z",
+              "end": "2026-12-09T21:13:11.236Z",
+              "success": true,
+              "error": null
+            }
+          ],
+          "output": {
+            "synthetic": true,
+            "realOrders": false,
+            "booked": false,
+            "case": "guarded-held-valuation",
+            "status": "matched",
+            "matchKind": "exact-bytes",
+            "http": 200,
+            "modelVersion": "4d34feac-5dfe-4f28-b4e8-1485869e396c",
+            "inputSha": "61dfacc01634eff7341cb2d280d3f5ae5a87dcc8cf87d41c2e3adae362a6e25a",
+            "resultSha": "c2fa23c97b8275bbcd6ff8243990cc6ed91b5f27fe0a628ed783c5ce519efd01",
+            "expectedSha": "c2fa23c97b8275bbcd6ff8243990cc6ed91b5f27fe0a628ed783c5ce519efd01",
+            "resultBytes": 90640,
+            "semanticSha": null,
+            "expectedSemanticSha": "2f562b26d6e613ce777bc28448b4e7e72f704b2ba389e829909f32ebe9ee37a7"
+          }
+        }
+      ]
+    },
+    "selection": {
+      "instance": "classic-capacity-20261209-e",
+      "workflowStatus": "complete",
+      "output": {
+        "synthetic": true,
+        "realOrders": false,
+        "booked": false,
+        "status": "matched",
+        "results": [
+          {
+            "synthetic": true,
+            "realOrders": false,
+            "booked": false,
+            "case": "guarded-selection",
+            "status": "matched",
+            "matchKind": "exact-bytes",
+            "http": 200,
+            "modelVersion": "4d34feac-5dfe-4f28-b4e8-1485869e396c",
+            "inputSha": "9e59341c072c3dbd29ebc90aeceb064e47853ab840999ea4d7f7cc1ce7bdc543",
+            "resultSha": "7014dad6792a41e4571b869ab25eca4caff114c8a258e1ffb39bc03e8ad1f563",
+            "expectedSha": "7014dad6792a41e4571b869ab25eca4caff114c8a258e1ffb39bc03e8ad1f563",
+            "resultBytes": 11278,
+            "semanticSha": null,
+            "expectedSemanticSha": "4aa696abe0b9e5712c136786fbed329391b9e5284a1616d2a011c6dd62deb686"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "name": "guarded-selection-1",
+          "success": true,
+          "output": "{\"synthetic\":true,\"realOrders\":false,\"booked\":false,\"case\":\"guarded-selection\",\"status\":\"matched\",\"matchKind\":\"exact-bytes\",\"http\":200,\"modelVersion\":\"4d34feac-5dfe-4f28-b4e8-1485869e396c\",\"inputSha\":\"9e59341c072c3dbd29ebc90aeceb064e47853ab840999ea4d7f7cc1ce7bdc543\",\"resultSha\":\"7014dad6792a41e4571b869ab25eca4caff114c8a258e1ffb39bc03e8ad1f563\",\"expectedSha\":\"7014dad6792a41e4571b869ab25eca4caff114c8a258e1ffb39bc03e8ad1f563\",\"resultBytes\":11278,\"semanticSha\":null,\"expectedSemanticSha\":\"4aa696abe0b9e5712c136786fbed329391b9e5284a1616d2a011c6dd62deb686\"}"
+        }
+      ]
+    },
+    "metrics": {
+      "bob-classic-model": {
+        "count": 3,
+        "entries": [
+          {
+            "at": "2026-12-09T21:15:47.294Z",
+            "version": "4d34feac-5dfe-4f28-b4e8-1485869e396c",
+            "model": "durableObject",
+            "entrypoint": "ClassicModel",
+            "outcome": "ok",
+            "wallMs": 45,
+            "cpuMs": 6,
+            "http": 200,
+            "message": "POST https://model.internal/classic-select-inputs"
+          },
+          {
+            "at": "2026-12-09T21:13:10.820Z",
+            "version": "4d34feac-5dfe-4f28-b4e8-1485869e396c",
+            "model": "durableObject",
+            "entrypoint": "ClassicModel",
+            "outcome": "ok",
+            "wallMs": 63,
+            "cpuMs": 38,
+            "http": 200,
+            "message": "POST https://model.internal/classic-plan"
+          },
+          {
+            "at": "2026-12-09T21:13:10.625Z",
+            "version": "4d34feac-5dfe-4f28-b4e8-1485869e396c",
+            "model": "durableObject",
+            "entrypoint": "ClassicModel",
+            "outcome": "ok",
+            "wallMs": 416,
+            "cpuMs": 412,
+            "http": 200,
+            "message": "POST https://model.internal/classic-plan"
+          }
+        ]
+      },
+      "bob-paper-synthetic-probe": {
+        "count": 2,
+        "entries": [
+          {
+            "at": "2026-12-09T21:15:47.325Z",
+            "version": "faacefc6-4cd9-4b6b-a506-c27ab6de221a",
+            "model": "stateless",
+            "entrypoint": "ClassicCapacityProbe",
+            "instance": "classic-capacity-20261209-e",
+            "outcome": "ok",
+            "wallMs": 140,
+            "cpuMs": 1,
+            "message": "workflow"
+          },
+          {
+            "at": "2026-12-09T21:13:11.586Z",
+            "version": "c5747dd7-83f2-4d30-a376-9ce844cf5f65",
+            "model": "stateless",
+            "entrypoint": "ClassicCapacityProbe",
+            "instance": "classic-capacity-20261209-d",
+            "outcome": "canceled",
+            "wallMs": 1584,
+            "cpuMs": 2,
+            "message": "workflow"
+          }
+        ]
+      }
+    }
+  },
+  "retirement": {
+    "status": "driver-retired-no-production-binding",
+    "driverVersion": "460077eb804e4e34a6efb2120edf8f20",
+    "at": "2026-12-09T21:17:47.187333Z",
+    "subdomain": {
+      "enabled": false,
+      "previews_enabled": false
+    },
+    "bindings": [
+      {
+        "name": "CF_VERSION_METADATA",
+        "type": "version_metadata"
+      },
+      {
+        "name": "CLASSIC_COMPUTE",
+        "type": "durable_object_namespace",
+        "class_name": "ClassicModel"
+      },
+      {
+        "name": "PRIVATE_CAPACITY_PROBE",
+        "type": "workflow",
+        "class_name": "ClassicCapacityProbe"
+      }
+    ]
+  },
+  "limits": {
+    "workersFreeRequestsPerDay": 100000,
+    "doFreeRequestsPerDay": 100000,
+    "doFreeDurationGbSecondsPerDay": 13000,
+    "doCpuMsPerRequestDefault": 30000,
+    "observedAccountWorkersRequests20261209BeforePilot": 62001,
+    "observedAccountDoRequests20261209BeforePilot": 125,
+    "observedAccountDoGbSeconds20261209BeforePilot": 234.103207168
+  },
+  "remaining": [
+    "Independent exact-head review and CI",
+    "Authorized free original product quote/KO producer",
+    "Complete private market compute and ledger binding rollout",
+    "Full natural 8/8 receipt, restart, and aggregate budget proof",
+    "No real order"
+  ]
+}

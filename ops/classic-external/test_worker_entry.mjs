@@ -40,14 +40,18 @@ function productInput(clock,kind='firm') {
     listJson,listSha256:createHash('sha256').update(listJson).digest('hex'),quotes};
 }
 
-function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=false,missingProductBinding=false,productKind='firm',oldMarket=false,missingMarketVersion=false}={}){
+function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=false,missingProductBinding=false,productKind='firm',oldMarket=false,missingMarketVersion=false,missingModelCompute=false}={}){
   let modelCalls=0,inputCalls=0,productCalls=0,projectionCalls=0;
   // Deterministic synthetic clock only in the test isolate. It avoids weekday,
   // wall-time and minute-boundary races without any production clock override.
-  const files=originalFiles.map(m=>m.path==='worker.mjs'?{...m,contents:'Date.now=()=>'+clock+';\n'+m.contents}:m);
+  // Test-only DO forwards to the existing isolated CPython reference.
+  // The real Worker must use the private namespace, not a service fallback.
+  const computeFixture='\nexport class TestClassicCompute extends DurableObject { async fetch(r){return this.env.MODEL_REFERENCE_TEST.fetch(r);} }';
+  const files=originalFiles.map(m=>m.path==='worker.mjs'?{...m,contents:'Date.now=()=>'+clock+';\n'+m.contents+computeFixture}:m);
   files.push({type:'ESModule',path:'classic-selection.mjs',contents:selector});
   const mf=new Miniflare({modules:files,compatibilityDate:'2026-07-01',
-    durableObjects:{CLASSIC_LEDGER:{className:'ClassicLedger',useSQLite:true}},
+    durableObjects:{CLASSIC_LEDGER:{className:'ClassicLedger',useSQLite:true},
+      ...(!missingModelCompute?{CLASSIC_MODEL_COMPUTE:{className:'TestClassicCompute',useSQLite:true}}:{})},
     ...(persist?{durableObjectsPersist:persist}:{}),
     bindings:{CLASSIC_ENABLED:enabled,CLASSIC_EARLY_WARNING:'0',CLASSIC_DISPATCH_TOKEN:'d'.repeat(32),
       CLASSIC_DO_TOKEN:'o'.repeat(32),CLASSIC_MODEL_VERSION:version,
@@ -70,7 +74,8 @@ function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=
         return Response.json(packet??{scope:'wrong'},oldMarket?{}:{headers:{
           'X-Bob-Classic-Input-Version':version,'X-Bob-Classic-Market-Compute':'sqlite-do-v1'}});
       },
-      CLASSIC_MODEL:async request=>{
+      CLASSIC_MODEL:async()=>{throw Error('legacy Python HTTP service must never be called');},
+      MODEL_REFERENCE_TEST:async request=>{
         if(!packet)return new Response(null,{status:500});
         assert.equal(request.headers.get('X-Bob-Classic-Model-Version'),version);
         const body=await request.json();
@@ -95,7 +100,7 @@ const none={inputCalls:0,productCalls:0,projectionCalls:0,modelCalls:0};
 const tick=(item,auth=true)=>item.mf.dispatchFetch('https://classic.internal/v1/tick',{
   method:'POST',headers:auth?{Authorization:'Bearer '+'d'.repeat(32)}:{},body:JSON.stringify({scheduledTime})});
 
-for(const [enabled,options,expected] of [['0',{},404],['1',{missingProductBinding:true},503],['1',{missingMarketVersion:true},503]]){
+for(const [enabled,options,expected] of [['0',{},404],['1',{missingProductBinding:true},503],['1',{missingMarketVersion:true},503],['1',{missingModelCompute:true},503]]){
   const item=runtime(enabled,options);
   try{assert.equal((await tick(item)).status,expected);assert.deepEqual(item.calls(),none);}
   finally{await item.mf.dispose();}

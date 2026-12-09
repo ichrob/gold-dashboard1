@@ -15,12 +15,12 @@
     "CLASSIC_EARLY_WARNING": "0"
   },
   "services": [
-    {"binding": "CLASSIC_INPUT", "service": "bob-candle-analysis"},
-    {"binding": "CLASSIC_MODEL", "service": "bob-classic-model"}
+    {"binding": "CLASSIC_INPUT", "service": "bob-candle-analysis"}
   ],
   "durable_objects": {
     "bindings": [
-      {"name": "CLASSIC_LEDGER", "class_name": "ClassicLedger"}
+      {"name": "CLASSIC_LEDGER", "class_name": "ClassicLedger"},
+      {"name": "CLASSIC_MODEL_COMPUTE", "class_name": "ClassicModel", "script_name": "bob-classic-model"}
     ]
   },
   "migrations": [
