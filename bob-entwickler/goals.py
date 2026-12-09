@@ -112,12 +112,13 @@ def evidence_for(goal, github, *, required=False):
             notes.append(f"#{number} ({issue['state']}): {issue['title']}\n{(issue.get('body') or '')[:650]}")
             if issue.get("comments"):
                 comments = github(f"/issues/{number}/comments?per_page=1&page={issue['comments']}", timeout=8)
-                if comments:
-                    notes.append("Letzter Bericht: " + (comments[-1].get("body") or "")[:950])
+                if not isinstance(comments, list) or not comments or not isinstance(comments[-1], dict) or not isinstance(comments[-1].get("body"), str) or not comments[-1]["body"].strip():
+                    raise EvidenceUnavailable("Angekündigter Fachbericht fehlt.")
+                notes.append("Letzter Bericht: " + (comments[-1].get("body") or "")[:950])
         except (URLError, TimeoutError, KeyError, ValueError) as exc:
             if required:
                 message = "Fachbericht noch nicht erreichbar. Wiederaufnahme vorgemerkt."
-                if isinstance(exc, (URLError, TimeoutError)):
+                if isinstance(exc, (URLError, TimeoutError, EvidenceUnavailable)):
                     raise EvidenceUnavailable(message) from None
                 raise ValueError(message) from None
             notes.append(f"#{number}: Abruf fehlgeschlagen.")

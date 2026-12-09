@@ -45,6 +45,19 @@ class GoalTests(unittest.TestCase):
         self.assertIn("Letzter Bericht: Wieder erreichbar", report["sources"])
         self.assertEqual(goals.coordination_summary()["pending"], 0)
 
+    def test_missing_announced_comment_defers_control_until_next_read(self):
+        issue = {"state": "open", "title": "Befund", "comments": 1}
+        with patch.object(app, "github", side_effect=[issue, []]):
+            with self.assertRaises(goals.EvidenceUnavailable):
+                goals.handle("Prüfe #2139", "", "", app)
+        self.assertEqual(goals.coordination_summary()["reports"], 0)
+        self.assertEqual(goals.coordination_summary()["failures"], {"SOURCE_UNAVAILABLE": 1})
+        self.make_due()
+        with patch.object(app, "github", side_effect=[issue, [{"body": "Vollständig"}]]):
+            report, = goals.resume_pending(app)
+        self.assertEqual(report["status"], "Quellen geprüft")
+        self.assertIn("Letzter Bericht: Vollständig", report["sources"])
+
     def test_source_text_cannot_signal_a_failed_read(self):
         with patch.object(app, "github", return_value={"state": "open", "title": "Abruf fehlgeschlagen."}):
             report = goals.handle("Prüfe #2139", "", "", app)
