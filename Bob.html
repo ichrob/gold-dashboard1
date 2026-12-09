@@ -4554,6 +4554,11 @@ function exportResearch(){
  const cols=Object.keys(researchLog[0]), rows=[cols.join(","),...researchLog.map(r=>cols.map(k=>JSON.stringify(r[k]??"")).join(","))];
  const blob=new Blob([rows.join("\n")],{type:"text/csv;charset=utf-8"}),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="gold-scanner-research.csv";a.click();URL.revokeObjectURL(a.href);
 }
+function tradeNotice(label,message){
+ const target=$("stopUpdate"),heading=document.createElement('b');
+ heading.textContent=label;target.textContent='';
+ target.append(heading,document.createTextNode(' '+message));
+}
 async function activateTestTrade(){
  if(!lastPrice||!A.at){$("stopUpdate").textContent="Zuerst „Live XAU/USD laden“, damit der Test echte Live-Daten verwendet.";return;}
  const entry=+($("tradeEntry").value||lastPrice), price=+($("tradePrice").value||lastPrice), mult=Math.max(.5,+($("trailAtr")?.value||1.5));
@@ -4565,7 +4570,7 @@ async function activateTestTrade(){
  $("tradeEntry").value=entry.toFixed(2);$("tradePrice").value=price.toFixed(2);$("tradeStop").value=testStop.toFixed(2);saveTradeMgmt();
  pushState=BobPush.setActiveTrade(true);renderPush();await syncPushPreferences();
  $("stopPanel").innerHTML="<b>🧪 Test-Trade aktiv.</b> Nur für den Push-End-to-End-Test – kein reales Handelssignal und keine DEGIRO-Order.";
- $("stopUpdate").innerHTML="<b>Test-Trade aktiv:</b> "+dir+" · Einstieg "+entry.toFixed(2)+" USD/oz · Test-Stop "+displayStop(testStop)+".";
+ tradeNotice("Test-Trade aktiv:",dir+" · Einstieg "+entry.toFixed(2)+" USD/oz · Test-Stop "+displayStop(testStop)+".");
 }
 function activeTradeLevel(value){
  return tradeMgmt.product&&window.BobTradeProduct?window.BobTradeProduct.label(window.BobTradeProduct.withFx(tradeMgmt.product,liveBundleCache?.spots),value):"Produktkurs nicht berechenbar · Produktnachweis fehlt";
@@ -4774,7 +4779,7 @@ async function setTradeEntry(){
  $("tradeEntry").value=tradeMgmt.entry.toFixed(2);$("tradePrice").value=lastPrice.toFixed(2);$("tradeStop").value=tradeMgmt.stop.toFixed(2);saveTradeMgmt();
  pushState=BobPush.setActiveTrade(true);renderPush();await syncPushPreferences();
  const msg=`${dir}: initialer Stop-Loss ${displayStop(tradeMgmt.stop)}. Einstieg ${tradeMgmt.entry.toFixed(2)} USD/oz.`;
- $("stopUpdate").innerHTML="<b>Trade aktiv.</b> "+msg+" CRV-Ziel: "+displayStop(tradeMgmt.target)+" ("+tgt.rr.toFixed(2)+"R). "+tgt.warning;captureResearchSnapshot("TRADE_SET");updateResearchPanel();
+ tradeNotice("Trade aktiv.",msg+" CRV-Ziel: "+displayStop(tradeMgmt.target)+" ("+tgt.rr.toFixed(2)+"R). "+tgt.warning);captureResearchSnapshot("TRADE_SET");updateResearchPanel();
 }
 async function suggestStopUpdate(){
  if(pushState?.backgroundEnabled){$("stopUpdate").textContent="Stop und Ziel werden im Hintergrund überwacht; Serverstand wird synchronisiert.";await syncPushPreferences();renderActiveTradePlan();return;}
@@ -4783,8 +4788,8 @@ async function suggestStopUpdate(){
  const p=lastPrice,atrv=A.at,mult=+( $("trailAtr")?.value||1.5),model=stopModel(tradeMgmt.dir,p,atrv,mult),candidate=model.stop,old=tradeMgmt.stop;
  if(!Number.isFinite(candidate)||candidate<=0||!Number.isFinite(old)||old<=0||!(tradeMgmt.dir==='LONG'?candidate<p:tradeMgmt.dir==='SHORT'&&candidate>p)){$("stopUpdate").textContent="Stop unverändert: kein gültiger Stop-Vorschlag verfügbar.";return;}
  let next=tradeMgmt.dir==="LONG"?Math.max(old,candidate):Math.min(old,candidate);
- if(next===old){$("stopUpdate").innerHTML=`<b>Kein Nachziehen.</b> Technischer Stop bleibt bei <b>${activeTradeLevel(old)}</b>.`;return;}
- tradeMgmt.stop=next;tradeMgmt.lastUpdate=new Date().toISOString();saveTradeMgmt();$("tradeStop").value=next.toFixed(2);$("stopUpdate").innerHTML=`<b>STOP-LOSS ANPASSEN:</b> neuer Kurs <b>${activeTradeLevel(next)}</b> (alt ${activeTradeLevel(old)}).`;
+ if(next===old){tradeNotice('Kein Nachziehen.',`Technischer Stop bleibt bei ${activeTradeLevel(old)}.`);return;}
+ tradeMgmt.stop=next;tradeMgmt.lastUpdate=new Date().toISOString();saveTradeMgmt();$("tradeStop").value=next.toFixed(2);tradeNotice('STOP-LOSS ANPASSEN:',`neuer Kurs ${activeTradeLevel(next)} (alt ${activeTradeLevel(old)}).`);
  notifyTrade("Gold Scanner – Stop-Loss anpassen",`Neuer Stop-Loss: ${activeTradeLevel(next)}. Alter Stop: ${activeTradeLevel(old)}.`);captureResearchSnapshot("STOP_UPDATE");updateResearchPanel();
 }
 function restoreTradeMgmt(){if(!tradeMgmt.active){pushState=BobPush.setActiveTrade(false);renderPush();syncPushPreferences();return;}if(tradeMgmt.active){$("tradeEntry").value=tradeMgmt.entry?.toFixed?.(2)||"";$("tradeStop").value=tradeMgmt.stop?.toFixed?.(2)||"";$("tradePrice").value=lastPrice?lastPrice.toFixed(2):"";pushState=BobPush.setActiveTrade(true);renderPush();syncPushPreferences();}}

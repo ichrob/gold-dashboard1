@@ -235,6 +235,12 @@ def same_origin(headers):
 
 
 def send(handler, status, body=b'', location=None, cookies=()):
+    # Reject control characters before any response bytes are written. OAuth
+    # locations may be external, but they must still be a single header value.
+    cookies = tuple(cookies)
+    for value in ([location] if location is not None else []) + list(cookies):
+        if not isinstance(value, str) or '\r' in value or '\n' in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError('Invalid response header value')
     handler.send_response(status)
     handler.send_header('Content-Type', 'text/html; charset=utf-8')
     handler.send_header('Cache-Control', 'no-store')

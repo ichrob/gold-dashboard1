@@ -397,6 +397,8 @@ def vapid_public_key():
 
 def cors(handler):
     origin = handler.headers.get("Origin", "")
+    if '\r' in origin or '\n' in origin or any(ord(c) < 32 or ord(c) == 127 for c in origin):
+        return False
     if origin and BOB_ORIGIN and origin != BOB_ORIGIN:
         return False
     if origin:

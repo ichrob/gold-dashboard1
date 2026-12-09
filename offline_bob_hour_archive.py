@@ -145,6 +145,11 @@ def _hour_page(opener, token, source_key, missing_clocks, manifest, as_of_ms, de
     from datetime import datetime, timezone
     from urllib.parse import urlencode
     from urllib.request import Request
+    # Only these two original H1 series can select an archive endpoint.
+    paths = {'biquote/1h': '/v1/candle-history/biquote/1h/page',
+             'xaus/1h': '/v1/candle-history/xaus/1h/page'}
+    if not isinstance(source_key, str) or source_key not in paths:
+        raise ValueError('unsupported hour archive endpoint')
     before=max(missing_clocks)+HOUR
     first=min(missing_clocks)
     if before-first>128*HOUR:
@@ -153,7 +158,7 @@ def _hour_page(opener, token, source_key, missing_clocks, manifest, as_of_ms, de
     stamp=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     query=urlencode({"manifest":manifest,"asOf":stamp,
                      "beforeOpenTime":before,"firstOpenTime":first,"delta":deltas},doseq=True)
-    url="https://bob-source-state.robsimon.workers.dev/v1/candle-history/"+source_key+"/page?"+query
+    url="https://bob-source-state.robsimon.workers.dev"+paths[source_key]+"?"+query
     with opener.open(Request(url,headers={"Authorization":"Bearer "+token,
                     "User-Agent":"Bob-External-Hour-Archive/1"}),timeout=3) as response:
         raw=response.read(1500001)

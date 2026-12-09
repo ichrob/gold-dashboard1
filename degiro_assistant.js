@@ -1070,7 +1070,8 @@ async function readScalarCell(worker,image,data,key){
    const crop=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!crop)return [];
    await worker.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:''});
    const result=await ocrTimeout(worker.recognize(crop),15000,'Feldprüfung beendet');
-   const value=String(result.data?.text||'').trim().replace(['bid','ask'].includes(key)?/^(?:CHF|EUR|€)\s*/i:/^$/,'');
+    const raw=String(result.data?.text||'').trim();
+    const value=['bid','ask'].includes(key)?raw.replace(/^(?:CHF|EUR|€)\s*/i,''):raw;
    if(!/^\d+(?:[.,]\d+)*(?:\s*:\s*1)?$/.test(value))continue;
    const text=({ratio:'Bezugsverhältnis',leverage:'Hebel',bid:'Geld',ask:'Brief'})[key]+' '+value;
    if(ocrNumericFields(text)[key]!==undefined)reads.push(text);
@@ -1721,7 +1722,7 @@ function renderProductSources(p){
 }
 function productIssuerLabel(p){
  const sgIds=['DE000FA06UL6','DE000FG5GUX2','DE000SQ02JQ6','DE000FG4JXV7','DE000FG309G0','DE000FG7EPT1','DE000FC1CHB7','DE000FG5GUT0','DE000FG6XB39','DE000FG5NMF2','DE000FG7MTA6','DE000FG7K283','DE000FG5NMH8','DE000FG7K3L2','DE000FE4UF01','DE000FG7K275','DE000FG34XV8'];
- const sg=sgIds.includes(p.isin)||/^SG\b|Soci[eé]t[eé] G[eé]n[eé]rale/i.test(p.name||'');
+ const sg=sgIds.includes(p.isin)||/^SG\b/i.test(p.name||'')||/Soci[eé]t[eé] G[eé]n[eé]rale/i.test(p.name||'');
  return sg?'SG':/BNP|Paribas/i.test(p.name||'')||['DE000PJ9NB98','DE000PJ9NCK0'].includes(p.isin)?'BNP':'Emittenten';
 }
 function screenshotProductLink(p){

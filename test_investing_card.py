@@ -126,6 +126,38 @@ class InvestingCardTests(unittest.TestCase):
         state=self.fixture();del state['instrument']['price']['changePcr']
         self.assertIsNone(self.parse(state)['changePct'])
 
+    def test_hidden_or_unterminated_html_cannot_supply_unit_evidence(self):
+        state = self.fixture()
+        del state['instrument']['commodityData']['unit']
+        nextdata = '<script id="__NEXT_DATA__">' + json.dumps(
+            dict(props=dict(pageProps=dict(state=dict(commodityStore=state))))) + '</script>'
+        for hidden in (
+            '<!-- hidden > Einheit: 1 Feinunze -->',
+            '<script>const unit = "Einheit: 1 Feinunze";',
+            '<style>/* Einheit: 1 Feinunze',
+            '<script/>Einheit: 1 Feinunze',
+            '<style/>Einheit: 1 Feinunze',
+            '<script/><style></style>Einheit: 1 Feinunze',
+            '<script data-note=">">Einheit: 1 Feinunze</script>',
+            '<style data-note=">">/* Einheit: 1 Feinunze */</style>',
+            '<div data-unit="Einheit: 1 Feinunze">No unit here</div>',
+        ):
+            with self.subTest(hidden=hidden), self.assertRaisesRegex(
+                    ValueError, 'Feinunzen-Einheit nicht bestätigt'):
+                c.parse(nextdata + hidden, 1791153281)
+
+    def test_page_unit_text_preserves_entities_and_tag_boundaries(self):
+        state = self.fixture()
+        del state['instrument']['commodityData']['unit']
+        nextdata = '<script id="__NEXT_DATA__">' + json.dumps(
+            dict(props=dict(pageProps=dict(state=dict(commodityStore=state))))) + '</script>'
+        visible = '<DIV data-label=">">Einheit:</DIV><span>1&nbsp;Feinunze</span>'
+        parsed = c.parse(nextdata + visible, 1791153281)
+        self.assertEqual(parsed['unitEvidence'], 'provider-visible-1-feinunze')
+        self.assertEqual(parsed['at'], '2026-10-04T22:34:31+00:00')
+        self.assertTrue(parsed['realtimeCfd'])
+        self.assertFalse(parsed['isExchangeRealtime'])
+
     def test_display_cfd_requires_explicit_december_identity_for_study(self):
         state=self.fixture()
         self.assertIsNone(self.parse(state)['declaredContract'])

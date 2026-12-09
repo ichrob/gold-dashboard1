@@ -256,6 +256,7 @@ self.addEventListener("notificationclick", event => {
 });
 
 self.addEventListener("message", event => {
+  if (event.origin !== self.location.origin) return;
   if (event.data && event.data.type === "BOB_SKIP_WAITING") self.skipWaiting();
   if(event.data?.type==='BOB_PUSH_PREFERENCES')event.waitUntil((async()=>{
     const cache=await caches.open('bob-push-settings');

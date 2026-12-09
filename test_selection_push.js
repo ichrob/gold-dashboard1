@@ -39,10 +39,10 @@ vm.runInNewContext(fs.readFileSync('push_manager.js','utf8'),{window,localStorag
 
 (async()=>{
  const handlers={},cacheData=new Map();let displayed=0,closed=0;
- const sw={addEventListener:(k,f)=>handlers[k]=f,registration:{showNotification:async()=>displayed++,getNotifications:async()=>[{close:()=>closed++}]}};
+ const sw={location:{origin:'https://bob.example'},addEventListener:(k,f)=>handlers[k]=f,registration:{showNotification:async()=>displayed++,getNotifications:async()=>[{close:()=>closed++}]}};
  const cache={match:async k=>cacheData.get(k)?.clone(),put:async(k,v)=>cacheData.set(k,v)};
  vm.runInNewContext(fs.readFileSync('sw.js','utf8'),{self:sw,caches:{open:async()=>cache},Response,Date});
- async function dispatch(type,data){let done;handlers[type]({data:type==='push'?{json:()=>data}:data,waitUntil:p=>done=p});await done;}
+ async function dispatch(type,data){let done;handlers[type]({origin:'https://bob.example',data:type==='push'?{json:()=>data}:data,waitUntil:p=>done=p});await done;}
  const message={title:'fixture',data:{kind:'product-approved',expiresAt:Date.now()+20000}};
  await dispatch('push',message);assert.equal(displayed,0);
  await dispatch('message',{type:'BOB_PUSH_PREFERENCES',general:true});
@@ -65,11 +65,11 @@ vm.runInNewContext(fs.readFileSync('push_manager.js','utf8'),{window,localStorag
  const handlers={},data=new Map(),shown=[],old={data:{kind:'trade',tradeId:'closed-trade'},close(){this.closed=true;}};
  const other={data:{kind:'trade',tradeId:'other'},close(){this.closed=true;}};
  const cache={match:async k=>data.get(k)?.clone(),put:async(k,v)=>data.set(k,v)};
- const self={addEventListener:(k,f)=>handlers[k]=f,registration:{
+ const self={location:{origin:'https://bob.example'},addEventListener:(k,f)=>handlers[k]=f,registration:{
   showNotification:async(title,options)=>shown.push({title,options}),
   getNotifications:async()=>[old,other]}};
  vm.runInNewContext(fs.readFileSync('sw.js','utf8'),{self,caches:{open:async()=>cache},Response,Date});
- async function dispatch(type,payload){let done;handlers[type]({data:type==='push'?{json:()=>payload}:payload,waitUntil:p=>done=p});await done;}
+ async function dispatch(type,payload){let done;handlers[type]({origin:'https://bob.example',data:type==='push'?{json:()=>payload}:payload,waitUntil:p=>done=p});await done;}
  const msg={title:'Fixture Abschluss',tag:'bob-trade-closed-'+'a'.repeat(32),data:{kind:'trade-closure',eventKind:'trade-closed',tradeId:'closed-trade',expiresAt:Date.now()+20000}};
  await cache.put('/__bob_push_preferences__',new Response(JSON.stringify({trade:false,activeTrade:false})));
  await dispatch('push',msg);assert.equal(shown.length,0);
