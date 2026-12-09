@@ -135,6 +135,19 @@ class PushMonitorTests(unittest.TestCase):
         database.assert_not_called()
         parser.from_pem.assert_not_called()
 
+    def test_existing_pool_slot_database_failure_does_not_borrow_or_send(self):
+        database,conn=self.connection()
+        error=RuntimeError('synthetic database read failure')
+        conn.execute.side_effect=error
+        with patch.object(push_server,'db',database),patch.object(push_server,'Vapid') as parser,patch.object(push_server,'webpush') as send:
+            with self.assertRaises(RuntimeError) as raised:
+                push_server.vapid(conn)
+            self.assertIs(raised.exception,error)
+        database.assert_not_called()
+        parser.from_pem.assert_not_called()
+        send.assert_not_called()
+        conn.execute.assert_called_once_with("SELECT value FROM bob_settings WHERE key = 'vapid_private_pem'")
+
     def test_provider_timeout_is_bounded_and_preserves_retry(self):
         from requests.exceptions import Timeout
         with patch.object(push_server, '_webpush', side_effect=Timeout('fixture')) as send:
