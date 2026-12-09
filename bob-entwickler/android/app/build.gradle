@@ -1,4 +1,16 @@
 plugins { id 'com.android.application' }
+
+// Signing material exists only in the trusted main release job. Public PR
+// builds can inspect an unsigned stable APK without receiving these values.
+def bobSigning = ['STORE_FILE', 'STORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD'].collectEntries {
+    [(it): System.getenv('BOB_ANDROID_SIGNING_' + it)]
+}
+def bobHasSigning = bobSigning.values().every { it != null && !it.isBlank() }
+def bobVersion = System.getenv('BOB_DEVELOPER_VERSION_CODE') ?: '3'
+if (!(bobVersion ==~ '[0-9]+') || bobVersion.toLong() < 3 || bobVersion.toLong() > 2100000000) {
+    throw new GradleException('Invalid stable developer version code')
+}
+
 android {
     namespace 'ch.bob.entwickler'
     compileSdk 35
@@ -8,6 +20,37 @@ android {
         targetSdk 35
         versionCode 2
         versionName '0.1.1'
+    }
+    signingConfigs {
+        if (bobHasSigning) {
+            bobStable {
+                storeFile file(bobSigning.STORE_FILE)
+                storePassword bobSigning.STORE_PASSWORD
+                keyAlias bobSigning.KEY_ALIAS
+                keyPassword bobSigning.KEY_PASSWORD
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            manifestPlaceholders = [bobDeveloperLabel: 'Bob Entwickler (Test)']
+        }
+        release {
+            // Keep the old debug app and its local data installed separately.
+            applicationIdSuffix '.stable'
+            debuggable false
+            minifyEnabled false
+            manifestPlaceholders = [bobDeveloperLabel: 'Bob Entwickler']
+            if (bobHasSigning) signingConfig signingConfigs.bobStable
+        }
+    }
+    applicationVariants.all { variant ->
+        if (variant.buildType.name == 'release') {
+            variant.outputs.all {
+                versionCodeOverride = bobVersion.toInteger()
+                versionNameOverride = '1.0.' + bobVersion
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

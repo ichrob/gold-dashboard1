@@ -2,6 +2,20 @@
 
 Eigenständige, mobil bedienbare lokale Web-App. Kein Eingriff in Bob Handy oder Produktionsserver.
 
+## Aktuelle Auslieferung
+
+Änderungen unter `bob-entwickler/` werden im bestehenden Android-Workflow geprüft. Ein PR baut die Debug-App und eine unsignierte stabile Variante; er erhält keinen privaten Signierschlüssel. Nach erfolgreicher Bob-CI auf dem exakten aktuellen Main-Commit erstellt ein eigener Entwicklerjob im bereits vorhandenen vertrauenswürdigen Android-Releaseworkflow die dauerhaft signierte Variante. Auch Änderungen der Python-Konsole werden berücksichtigt. Der Handy-Build hat weiterhin seine eigene unveränderte Änderungserkennung.
+
+Die stabile App heißt `ch.bob.entwickler.stable`, verwendet eine eigene steigende Versionsreihe ab `20000 + Workflow-Laufnummer` und wird unter `bob-entwickler-stable-v<Versionscode>` mit `Bob-Entwickler.apk` veröffentlicht. Die ursprüngliche Debug-App `ch.bob.entwickler` und ihre Daten bleiben getrennt erhalten. Sie muss nicht deinstalliert werden. Eine Datenübernahme über vorhandene Teilen-/Export-/Import-Funktionen erfordert weiterhin eine ausdrückliche lokale Handlung und einen Gerätetest. Ein veröffentlichter Download ist kein Installations- oder Migrationsnachweis.
+
+`Bob-Entwickler-KI-Zentrale.zip` enthält die fünf fest ausgewählten Konsolendateien aus genau demselben Commit. `BUILD.json` nennt Quellrevision, Größen und SHA-256 von ZIP und APK. Bei der stabilen Variante enthält es außerdem die tatsächlich geprüfte Paketkennung, Version und den öffentlichen Zertifikatsfingerabdruck. `SHA256SUMS.txt` bindet zusätzlich das Manifest. Lokale Datenbanken, Tokens und uncommittete Dateien werden nicht verpackt. Vorhandene Veröffentlichungen werden nicht ersetzt; beim Nachlesen werden tatsächliche Dateien, Git-Inhalte und bei stabilen APKs auch die Signatur und das kompilierte Manifest erneut geprüft.
+
+Auch wenn Main später nur Serveränderungen enthält, wird ein vorhandenes Entwicklerpaket wirklich nachgelesen. In diesem Prüfpfad werden die veröffentlichte Version und ihr eigener Tag-Commit verwendet. Der aktuelle vertrauenswürdige Prüfer vergleicht die ZIP mit diesen älteren Git-Objekten in einem separaten Arbeitsverzeichnis; älterer Programmcode wird dabei nicht ausgeführt. Dieser Pfad benötigt nur den öffentlichen Zertifikatsfingerabdruck und die SDK-Prüfwerkzeuge: kein Gradle-Build, kein privater Signierschlüssel, kein Ersatz vorhandener Assets und kein neuer Versionscode.
+
+Die bestehende, bereits für Bob Handy und Bob Zentrale verwendete Signatur bleibt ausschließlich im vertrauenswürdigen Main-Job. Die Entwickler-App verwendet keine gemeinsame Android-UID, keine Android-Berechtigungen, keine Instrumentation und keine weiteren exportierten Komponenten außer ihrer Startansicht. Diese Grenzen werden im fertigen APK geprüft, nicht nur im Quellmanifest. Ein gemeinsames Zertifikat allein ersetzt diese Trennung nicht; spätere zusätzliche Komponenten oder Rechte werden vom Releasecheck abgewiesen. Es wird kein neuer Schlüssel oder Account benötigt.
+
+Stabile Entwickler-Releases setzen ausdrücklich nicht den globalen neuesten Bob-Handy-Download. Die getrennten Debug-Pakete unter `bob-entwickler-<vollständiger Commit-SHA>` bleiben Testversionen. Die nachfolgenden Versionsabschnitte beschreiben die historische Entwicklung und ältere Downloads; ob ein neuer Stand tatsächlich verfügbar ist, belegen erst die erfolgreiche Main-Pipeline und die nachgelesenen Release-Assets. Die Konsole kann nach dem Entpacken wie unten beschrieben gestartet werden.
+
 ## Start (Python 3.10+, keine zusätzlichen Pakete)
 In einer lokalen Python-Umgebung, auch Termux möglich:
 ```sh
