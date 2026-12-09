@@ -5,6 +5,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 import paper_classic_cloudflare as model
 import paper_classic_repeat_rehearsal as rehearsal
@@ -43,6 +44,36 @@ def observation(stage,previous):
     sample=dict(now=now,spots=spots,classicPolicy=dict(version=version,sourceDigest='2337776158b70c355fe7093c750988eb34f7f8d0c0a80a92b980254993fc341b',
                 issuedAt=now,expiresAt=now+120000),classicInputStatus='policy-confirmed',classicMarket=market,revisions=revisions,
                 monitoring={p:market for p,x in previous.items() if x['control']['activeCase']},barRows=rows)
+    kind=os.environ.get('BOB_TEST_QUOTE_KIND','issuer')
+    if kind not in ('issuer','backup','chf'):raise ValueError('unknown synthetic quote kind')
+    if kind!='issuer':
+        at=datetime.fromtimestamp(now/1000,timezone.utc).isoformat()
+        if kind=='chf':
+            sample['issuerFx']=dict(result='success',base='USD',market_session='open',
+                sources={'EUR':'live','CHF':'live'},rates={'EUR':.9,'CHF':.8},
+                data_updated_at=at,effective_at={'EUR':at,'CHF':at})
+            # Swiss DOTS applies the original ISIN checksum validator. This is
+            # a fabricated TEST identity with a valid check digit, not a holding.
+            selection['choices'][0]['isin']='DE000TEST009'
+            for q in quotes.values():q['isin']='DE000TEST009'
+            quotes={q['isin']:q for q in quotes.values()}
+        for q in quotes.values():
+            native='CHF' if kind=='chf' else 'EUR'
+            pair={k:q[k] for k in ('isin','bid','ask','direction')}
+            pair.update(currency=native,bidAt=at,askAt=at,quoteAt=at,delayed=False,
+                marketOpen=True,priceKind='market-observation',isExecutableQuote=False,degiroExecutable=False)
+            if kind=='backup':
+                pair.update(source='comdirect · SG LiveTrading',venue='LT Societe Generale')
+                q['secondaryQuote']=pair
+            else:
+                pair.update(source='Swissquote · Swiss DOTS',venue='Swiss DOTS',
+                    sourceUrl='https://www.swissquote.ch/trading-platform/#fullQuote/'+q['isin']+'/672_CHF')
+                q['thirdQuote']=pair
+            q.update(found=False,currency=native,isExecutableQuote=False)
+            q['metadata'].update(currency=native,issuerExchangeCode='CBSW' if kind=='chf' else 'CBDE',direction='LONG')
+            # A valid backup must work even when the primary provider has no
+            # pair. The original clocks remain for the separate KO validator.
+            q.pop('bid');q.pop('ask')
     return dict(sample=sample,selections={p:selection for p in orig.ACTIVE_PROFILES},quotes=quotes)
 
 def reference(before,packet):
@@ -64,7 +95,16 @@ def reference(before,packet):
 if __name__=='__main__':
     req=json.load(sys.stdin); action=req['action']
     if action=='inputs':out=observation(req['stage'],req['before'])
-    elif action=='plan':out=model.plan_slot(req['snapshot'],req['observationJson'])
-    elif action=='reference':out=reference(req['before'],req['packet'])
+    elif action in ('plan','reference'):
+        packet=json.loads(req['observationJson']) if action=='plan' else req['packet']
+        def fx(kind):
+            if kind!='fx' or not isinstance(packet['sample'].get('issuerFx'),dict):
+                raise ValueError('dated fixture FX unavailable')
+            return packet['sample']['issuerFx']
+        # CPython references consume the very same supplied FX originals as
+        # the isolated worker. No live market_input may run in this fixture.
+        with patch('sg_quotes.market_input',side_effect=fx):
+            out=(model.plan_slot(req['snapshot'],req['observationJson']) if action=='plan'
+                 else reference(req['before'],req['packet']))
     else:raise ValueError('unknown test action')
     print(enc(out))

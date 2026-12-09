@@ -27,11 +27,13 @@ for(const filename of (await readdir(modelDir)).filter(n=>n.endsWith('.py')).sor
 const runtime=new Miniflare({modules,compatibilityDate:'2026-07-01',compatibilityFlags:['python_workers','disable_python_external_sdk'],
   outboundService:()=>{throw Error('model attempted outbound fetch')}});
 try{
-  for(const stage of [0,1,2,3]){
-    const {snapshot,observationJson,expected}=JSON.parse(await readFile(join(vectorDir,stage+'.json'),'utf8'));
+  const vectors=(await readdir(vectorDir)).filter(n=>n.endsWith('.json')).sort();
+  assert.deepEqual(vectors,['backup','chf','issuer'].flatMap(kind=>[0,1,2,3].map(stage=>kind+'-'+stage+'.json')));
+  for(const filename of vectors){
+    const {snapshot,observationJson,expected}=JSON.parse(await readFile(join(vectorDir,filename),'utf8'));
     const response=await runtime.dispatchFetch('https://local.test/plan',{method:'POST',body:JSON.stringify({snapshot,observationJson})});
     assert.equal(response.status,200);
     assert.deepEqual(await response.json(),expected);
   }
-  console.log('Local Python Worker matched the four eight-account reference transitions.');
+  console.log('Local Python Worker matched twelve eight-account reference transitions: issuer, backup and CHF.');
 } finally {await runtime.dispose();}

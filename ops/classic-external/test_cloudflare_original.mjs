@@ -61,6 +61,11 @@ function python(data) {
   return JSON.parse(r.stdout);
 }
 try{
+  for(const quoteKind of ['issuer','backup','chf']){
+  process.env.BOB_TEST_QUOTE_KIND=quoteKind;
+  if(quoteKind!=='issuer'){
+    await runtime.dispose();await rm(directory,{recursive:true,force:true});runtime=start();
+  }
   assert.equal((await send({op:'open'})).status,'opened');
   let previous=null,before=await send({op:'read'});
   const eligible=process.env.BOB_TEST_ALL_SIGNALS==='1'?8:6;
@@ -73,7 +78,7 @@ try{
     const {snapshot,observationJson}=captured;
     const plan=python({action:'plan',snapshot,observationJson});
     if(process.env.BOB_TEST_VECTORS){
-      await writeFile(join(process.env.BOB_TEST_VECTORS,stage+'.json'),JSON.stringify({snapshot,observationJson,expected:plan}),{flag:'wx'});
+      await writeFile(join(process.env.BOB_TEST_VECTORS,quoteKind+'-'+stage+'.json'),JSON.stringify({snapshot,observationJson,expected:plan}),{flag:'wx'});
     }
     assert.equal(await send({op:'occupied',captured,plan}),null);
     if(!stage)entryCase=plan.accounts.trend800nov.case;
@@ -86,6 +91,9 @@ try{
       const aging=structuredClone(packet);
       for(const quote of Object.values(aging.quotes)){
         for(const key of ['bidAt','askAt','quoteAt'])quote[key]=timestamp-89000;
+        for(const pair of [quote.secondaryQuote,quote.thirdQuote]){
+          if(pair)for(const key of ['bidAt','askAt','quoteAt'])pair[key]=new Date(timestamp-89000).toISOString();
+        }
       }
       const nearExpiry=await send({op:'capture',previous,packet:aging});
       const agingPlan=python({action:'plan',snapshot:nearExpiry.snapshot,observationJson:nearExpiry.observationJson});
@@ -93,6 +101,15 @@ try{
       assert.ok(agingPlan.quoteExpiresAt<nearExpiry.expiresAt);
       assert.match((await send({op:'commit',captured:nearExpiry,plan:agingPlan,clock:timestamp+1001})).error,/expired/);
       assert.deepEqual(await send({op:'read'}),before);
+      if(quoteKind==='chf'){
+        const agingFx=structuredClone(packet);
+        agingFx.sample.issuerFx.effective_at.CHF=new Date(timestamp-89000).toISOString();
+        const fxCapture=await send({op:'capture',previous,packet:agingFx});
+        const fxPlan=python({action:'plan',snapshot:fxCapture.snapshot,observationJson:fxCapture.observationJson});
+        assert.equal(fxPlan.quoteExpiresAt,timestamp+1001);
+        assert.match((await send({op:'commit',captured:fxCapture,plan:fxPlan,clock:timestamp+1001})).error,/expired/);
+        assert.deepEqual(await send({op:'read'}),before);
+      }
       // The explicit deadline is mandatory across the private worker boundary.
       const noDeadline={...plan};delete noDeadline.quoteExpiresAt;
       assert.match((await apply(noDeadline)).error,/quote deadline/);
@@ -163,5 +180,6 @@ try{
   assert.deepEqual(await send({op:'book',previous:null,packet:originalPacket,plans:[firstPlan,fixedPlan]}),{status:'booked',calls:2});
   assert.deepEqual(await send({op:'book',previous:null,packet:originalPacket,plans:[]}),{status:'duplicate',calls:0});
   assert.deepEqual(await send({op:'read'}),python({action:'reference',before:archived,packet:originalPacket}));
-  console.log('Original run_once: all eight ledgers match SQLite through entry, missing bid, restart and exit. No provider network.');
+  console.log('Original run_once ('+quoteKind+'): all eight ledgers match SQLite through entry, missing bid, restart and exit. No provider network.');
+  }
 } finally {await runtime.dispose();await rm(directory,{recursive:true,force:true});}

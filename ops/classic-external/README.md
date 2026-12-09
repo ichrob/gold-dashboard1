@@ -40,6 +40,10 @@ The offline test compares every persisted control, case and day to separate
 full-history reference ledgers, including a restart during a quote gap,
 deferred settlement and a historical case-ID conflict. Quote gaps never
 supply a price. The bounded account snapshot does not contain closed cases.
+The same comparison runs for direct issuer pairs, the original accepted EUR
+paper backup and dated CHF pairs converted with the supplied original FX.
+Independent entry reconciliation uses that accepted EUR pair, preserving the
+original model even when the primary provider envelope has no bid or ask.
 A proposed entry with an existing ID is recomputed at most once using only
 its verified presence. An identical slot retry does not call the model.
 
@@ -53,6 +57,8 @@ The private production caller, isolated Python Worker package alongside the
 older shadow models, verified product list and issuer quote source, measured
 free CPU/storage budget and regular schedule remain to be accepted. The
 test uses local CPython for the original model and workerd for storage.
+CI also checks all twelve source-kind transitions inside the actual local
+Python Worker runtime against those same independent eight-account results.
 Verify three natural complete eight-profile slots and recovery.
 No import of previous balances, handoff manifest or old journal is needed.
 

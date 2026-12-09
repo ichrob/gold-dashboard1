@@ -135,9 +135,15 @@ def plan_slot(snapshot, observation_json):
             if cases:
                 key,case_day,started,closed,payload = cases[0]
                 newcase = dict(id=key,day=case_day,started_at=started,closed_at=closed,payload=payload)
-                if not case:
-                    original.reconcile_entry(ctl['cash'],after,payload,quotes[payload['product']['isin']])
                 isin = payload['product']['isin']
+                if not case:
+                    # The original booking engine may accept a verified paper
+                    # backup or dated CHF pair. Reconcile its accepted EUR pair,
+                    # never missing/stale native fields on the provider envelope.
+                    accepted = original.simulation.fresh_quote(quotes.get(isin),now,isin)
+                    if accepted is None:
+                        raise ValueError('new case without accepted original quote')
+                    original.reconcile_entry(ctl['cash'],after,payload,accepted)
                 if isin not in quote_expiries:
                     quote_expiries[isin] = used_quote_expiry(quotes, isin, now)
             stored = dict(ledger.execute('SELECT day,payload FROM bob_paper_days').fetchall())
