@@ -105,7 +105,7 @@ export default {
       }));
     }
     if (marketTick && env.CANDLE_EXTERNAL_FRAMES === '1') {
-      ctx.waitUntil(collectBiQuoteFrames(env, scheduledTime));
+      ctx.waitUntil(collectCandleSources(env, scheduledTime));
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
     }
@@ -1042,9 +1042,31 @@ async function collectBiQuoteFrames(env, now) {
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
   const pending=dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true));
-  if(env.CANDLE_EXTERNAL_XAUS==='1') pending.push(collectXausFrames(env,now));
   const jobs=await Promise.allSettled(pending);
   const failures=jobs.filter(job=>job.status==='rejected');
+  if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
+}
+
+// Keep the backup source independent of the primary provider's HTTP/freshness
+// gate. The existing shared minute tick still owns both bounded branches.
+// Neither a stale primary nor a rejected promise can suppress the other.
+export function xausTradingWindow(now) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone:'Europe/Zurich',weekday:'short',hour:'2-digit',hourCycle:'h23'
+  }).formatToParts(now);
+  const weekday = parts.find(p=>p.type==='weekday')?.value;
+  const hour = Number(parts.find(p=>p.type==='hour')?.value);
+  return ['Mon','Tue','Wed','Thu','Fri'].includes(weekday) && hour>=8 && hour<22;
+}
+
+export async function collectCandleSources(env, now, collectors = {}) {
+  const biquote = collectors.biquote ?? collectBiQuoteFrames;
+  const xaus = collectors.xaus ?? collectXausFrames;
+  const work = [Promise.resolve().then(()=>biquote(env,now))];
+  if (env.CANDLE_EXTERNAL_XAUS==='1' && xausTradingWindow(now))
+    work.push(Promise.resolve().then(()=>xaus(env,now)));
+  const jobs = await Promise.allSettled(work);
+  const failures = jobs.filter(job=>job.status==='rejected');
   if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
 }
 
@@ -1072,8 +1094,6 @@ async function xausPacket(frame, requestedRange) {
 }
 
 async function collectXausFrames(env, now) {
-  const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',hour:'2-digit',hourCycle:'h23'}).format(now));
-  if(hour<8 || hour>=22) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
   const frame = xausCollectionFrame(now, heads.results);
