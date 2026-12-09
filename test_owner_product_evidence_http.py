@@ -166,6 +166,21 @@ class ProductEvidenceHttpTests(unittest.TestCase):
         self.assertEqual(len([x for x in self.database.events if x.startswith('SELECT ')]), 1)
         self.assertEqual(len([x for x in self.database.events if x.startswith('SET ')]), 2)
 
+    def test_product_audit_capacity_timeout_returns_real_http_503_before_db_or_cache_ticket(self):
+        with patch.object(report_admission, 'read', side_effect=TimeoutError('PRIVATE_POOL_STATE')) as admitted, \
+                patch.object(evidence, 'begin_read') as ticket, \
+                patch.object(evidence, 'snapshot') as snapshot:
+            status, result = self.request('/product-audit')
+        self.assertEqual(status, 503)
+        self.assertEqual(result, dict(error='Lesebericht vorübergehend belegt',
+                                      retryable=True, dataComplete=False))
+        self.assertEqual(self.database.events, [])
+        admitted.assert_called_once()
+        self.assertEqual(admitted.call_args.args[0], 'product-audit')
+        ticket.assert_not_called()
+        snapshot.assert_not_called()
+        self.assertNotIn('PRIVATE_POOL_STATE', json.dumps(result))
+
     def test_write_invalidation_follows_successful_context_exit_and_preserved_is_unchanged(self):
         cases = [('/list-correction', dict(action='save'), 'list_corrections.handle', dict(saved=True)),
                  ('/decision-audit/write', dict(mode='simulation-sync'), 'decision_audit.handle',
