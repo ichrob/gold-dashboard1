@@ -272,7 +272,8 @@ def _state_bytes(root):
 
 def _create_resource_table(db):
     db.execute(f'CREATE TABLE {RESOURCE_TABLE}('
-               'ended_ms INTEGER PRIMARY KEY,observation_slot INTEGER,duration_ms INTEGER NOT NULL,'
+               'sample_id INTEGER PRIMARY KEY,ended_ms INTEGER NOT NULL,'
+               'observation_slot INTEGER,duration_ms INTEGER NOT NULL,'
                'self_cpu_ms INTEGER NOT NULL,child_cpu_ms INTEGER NOT NULL,total_cpu_ms INTEGER NOT NULL,'
                'parent_peak_rss_kib INTEGER NOT NULL,child_peak_rss_kib INTEGER NOT NULL,'
                'conservative_peak_rss_kib INTEGER NOT NULL,'
@@ -280,21 +281,36 @@ def _create_resource_table(db):
 
 
 def _ensure_resource_schema(db):
-    """Create v2 or atomically archive parent-only v1 receipts without promotion."""
+    """Ensure independent receipt IDs inside the caller's write transaction."""
     tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if RESOURCE_TABLE not in tables:
         _create_resource_table(db); return
-    columns={row[1] for row in db.execute(f'PRAGMA table_info({RESOURCE_TABLE})')}
-    current={'ended_ms','observation_slot','duration_ms','self_cpu_ms','child_cpu_ms','total_cpu_ms',
-             'parent_peak_rss_kib','child_peak_rss_kib','conservative_peak_rss_kib',
-             'state_bytes','disk_free_bytes','status'}
+    info=db.execute(f'PRAGMA table_info({RESOURCE_TABLE})').fetchall()
+    columns={row[1] for row in info}
+    primary_key=[(row[1],row[2],row[5]) for row in info if row[5]]
+    measured={'ended_ms','observation_slot','duration_ms','self_cpu_ms','child_cpu_ms','total_cpu_ms',
+              'parent_peak_rss_kib','child_peak_rss_kib','conservative_peak_rss_kib',
+              'state_bytes','disk_free_bytes','status'}
     legacy={'cpu_ms','peak_rss_kib'}
     if legacy.issubset(columns):
         if LEGACY_RESOURCE_TABLE in tables:
             raise RuntimeError('legacy resource archive already exists')
         db.execute(f'ALTER TABLE {RESOURCE_TABLE} RENAME TO {LEGACY_RESOURCE_TABLE}')
         _create_resource_table(db); return
-    if columns!=current:
+    if columns==measured and primary_key==[('ended_ms','INTEGER',1)]:
+        # A wall clock can repeat. Copy every v2 measurement unchanged before
+        # retiring its timestamp key; a later failure rolls back the full swap.
+        previous='resource_samples_timestamp_v2'
+        if previous in tables:
+            raise RuntimeError('resource schema migration table already exists')
+        db.execute(f'ALTER TABLE {RESOURCE_TABLE} RENAME TO {previous}')
+        _create_resource_table(db)
+        fields=','.join(sorted(measured))
+        db.execute(f'INSERT INTO {RESOURCE_TABLE}({fields}) '
+                   f'SELECT {fields} FROM {previous} ORDER BY ended_ms')
+        db.execute(f'DROP TABLE {previous}')
+        return
+    if columns!=measured|{'sample_id'} or primary_key!=[('sample_id','INTEGER',1)]:
         raise RuntimeError('unknown resource receipt schema')
 
 
@@ -329,7 +345,7 @@ def record_resource(root, started, observation_slot, status):
     try:
         with db:
             # sqlite3's context manager does not begin a transaction for DDL.
-            # Keep the legacy rename, replacement schema and new receipt in
+            # Keep the schema migration, retained measurements and new receipt in
             # one transaction so interruption preserves the original table.
             db.execute('BEGIN IMMEDIATE')
             _ensure_resource_schema(db)
@@ -337,8 +353,9 @@ def record_resource(root, started, observation_slot, status):
                        'ended_ms,observation_slot,duration_ms,self_cpu_ms,child_cpu_ms,total_cpu_ms,'
                        'parent_peak_rss_kib,child_peak_rss_kib,conservative_peak_rss_kib,'
                        'state_bytes,disk_free_bytes,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',sample)
-            db.execute('DELETE FROM resource_samples WHERE ended_ms NOT IN '
-                       '(SELECT ended_ms FROM resource_samples ORDER BY ended_ms DESC LIMIT 256)')
+            db.execute('DELETE FROM resource_samples WHERE sample_id NOT IN '
+                       '(SELECT sample_id FROM resource_samples '
+                       'ORDER BY ended_ms DESC,sample_id DESC LIMIT 256)')
     finally:
         db.close()
     return dict(observationSlot=observation_slot,durationMs=sample[2],selfCpuMs=sample[3],
@@ -386,10 +403,13 @@ def acceptance(root,minimum_cycles=3):
     with sqlite3.connect('file:'+str(root/'runtime-diagnostics.sqlite3')+'?mode=ro',uri=True) as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resource_samples'").fetchone() is None:
             raise RuntimeError('external resource receipts absent')
+        # Preserve latest-clock selection and break ties by receipt identity.
+        # rowid also exists in v2, so read-only acceptance need not migrate it.
         samples=db.execute('SELECT observation_slot,duration_ms,total_cpu_ms,conservative_peak_rss_kib,'
                            'state_bytes,disk_free_bytes '
                            'FROM resource_samples WHERE status=? AND observation_slot IN ('+
-                           ','.join('?' for _ in slots)+')',('committed',*slots)).fetchall()
+                           ','.join('?' for _ in slots)+') ORDER BY ended_ms,rowid',
+                           ('committed',*slots)).fetchall()
     by_slot={row[0]:row[1:] for row in samples}
     if set(by_slot)!=slots or any(any(type(value) is not int or value<0 for value in row)
                                           for row in by_slot.values()):

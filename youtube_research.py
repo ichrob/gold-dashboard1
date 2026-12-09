@@ -139,7 +139,7 @@ def parse_captions(raw):
 
 def require_mco(details):
     if details.get('channelId')!='UCsl6Z6p7GOkczo8Cv-GH6Dg':raise ValueError('Recherche ist auf MCO Markets beschränkt. Dieses Video gehört zu einem anderen Kanal.')
-    if not re.search(r'\bgold\b|goldpreis|xau\s*/?\s*usd',details.get('title',''),re.I):raise ValueError('Recherche ist auf Gold-Videos von MCO Markets beschränkt.')
+    if not re.search(r'\bgold\b|goldpreis|xau\s*(?:/\s*)?usd',details.get('title',''),re.I):raise ValueError('Recherche ist auf Gold-Videos von MCO Markets beschränkt.')
 
 
 def transcript_context(segments):
@@ -277,11 +277,11 @@ def assess(segments, language, automatic=False):
     result=g.classify('',text,'Internet') if supported else dict(trend='UNKLAR',outlook='UNKLAR',horizon='unbekannt')
     moments=[]
     for s in segments:
-        if re.search(r'\bgold\b|xau\s*/?\s*usd|goldpreis',s['text'],re.I):
+        if re.search(r'\bgold\b|xau\s*(?:/\s*)?usd|goldpreis',s['text'],re.I):
             moments.append(int(s['at']))
             if len(moments)==3:break
     result.update(context=transcript_context(segments),contextKind='Originalaussagen aus dem Transkript (Auszug)',transcriptAnalyzed=True,transcriptWords=len(text.split()),transcriptLanguage=language,
-        automaticCaptions=automatic,mentions=bool(re.search(r'\bgold\b|xau\s*/?\s*usd|goldpreis',text,re.I)),
+        automaticCaptions=automatic,mentions=bool(re.search(r'\bgold\b|xau\s*(?:/\s*)?usd|goldpreis',text,re.I)),
         goldMoments=moments,coverage='Untertitel (automatische Textregeln)',
         reason=('Gesprochener Inhalt anhand '+('automatischer' if automatic else 'veröffentlichter')+' Untertitel regelbasiert geprüft. Keine Bild-/Chartanalyse und keine KI-Sprachanalyse. Erkennungsfehler möglich.' if supported else 'Untertitel abgerufen; Sprache wird noch nicht ausgewertet. Keine Richtungsstimme.'))
     if supported:
@@ -495,7 +495,7 @@ def resolve_screenshot(text, search=search_videos):
     if len(urls)==1:return {'url':next(iter(urls)),'title':'Video aus sichtbarem YouTube-Link','channel':'','matchedBy':'sichtbarer Link'}
     lines=[line.strip() for line in text.splitlines() if line.strip()]
     # Search only gold-title candidates, never the whole screen/comments/account data.
-    candidates=[line for line in lines if re.search(r'\bgold\b|goldpreis|xau\s*/?\s*usd',line,re.I) and 15<=len(line)<=180]
+    candidates=[line for line in lines if re.search(r'\bgold\b|goldpreis|xau\s*(?:/\s*)?usd',line,re.I) and 15<=len(line)<=180]
     if len(candidates)>2:raise ValueError('Mehrere mögliche Videotitel im Screenshot. Bitte nur das gewünschte Video mit Titel und Kanal abfotografieren.')
     if not candidates:raise ValueError('Kein eindeutiger Link oder Gold-Videotitel erkannt. Bitte einen Screenshot mit vollständig sichtbarem Titel und Kanal verwenden.')
     haystack=' '+normalized(text)+' ';matches={};title_matches={}

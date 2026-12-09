@@ -40,6 +40,53 @@ def event(body=EMAIL, sender="forwarder@example.test", msgid="mail1"):
 
 
 class EmailImportTests(unittest.TestCase):
+    def test_label_whitespace_and_separators_keep_staging_semantics(self):
+        expected = m.parse_confirmation('DEGIRO Ausführung', EMAIL)
+        for prefix in ('', '\t', '\n\n', '\r\n', '\u2003'):
+            for separator in (': ', ' = ', ' - ', ' ', '\n:\n'):
+                text = EMAIL
+                for label in ('Transaktion', 'Anzahl', 'Ausführungskurs', 'Währung', 'Ausführungsdatum'):
+                    text = text.replace(label + ': ', prefix + label + separator)
+                with self.subTest(prefix=prefix, separator=separator):
+                    self.assertEqual(m.parse_confirmation('DEGIRO Ausführung', text), expected)
+                    self.assertEqual(expected['status'], 'pending-review')
+                    self.assertNotIn('activeTrade', expected)
+
+    def test_label_values_keep_number_units_and_duplicate_rejection(self):
+        for value in ('1.234,50', "1'234.50", '1\u2019234.50', '1 234,50'):
+            self.assertEqual(m.price_value('Fill Price: EUR ' + value), 1234.5)
+        for text in ('Anzahl: 10 Stk.\nAnzahl: 20 Stk.',
+                     'Anzahl: 10\nother line\nAnzahl: 20',
+                     'Anzahl: missing', 'Anzahl: EUR missing'):
+            self.assertIsNone(m.labelled_value(text, r'Anzahl|Quantity'))
+        self.assertEqual(m.execution_time('Ausführungsdatum:\n 2026-10-12T09:12:03+02:00'),
+                         '2026-10-12T07:12:03+00:00')
+        self.assertIsNone(m.execution_time('Ausführungsdatum: 2026-10-12 09:12:03'))
+
+    def test_adjacent_quantity_or_price_labels_cannot_hide_a_second_value(self):
+        for separator in ('\n', '\n ', '\n\t', '\r\n', '\n\n'):
+            for second in ('10', '20'):
+                text = EMAIL.replace('Anzahl: 10', 'Anzahl: 10' + separator + 'Anzahl: ' + second)
+                with self.subTest(separator=separator, second=second):
+                    result = m.parse_confirmation('DEGIRO Ausführung', text)
+                    self.assertEqual(result['status'], 'incomplete')
+                    self.assertNotIn('quantity', result)
+                    self.assertNotIn('activeTrade', result)
+            self.assertIsNone(m.price_value('Fill Price: 4,25' + separator + 'Fill Price: 5,25'))
+
+    def test_long_failed_labels_and_blank_lines_remain_bounded(self):
+        padding = ' ' * 60000
+        self.assertIsNone(m.labelled_value('Anzahl' + padding + 'missing', r'Anzahl|Quantity'))
+        self.assertIsNone(m.labelled_value('Anzahl:' + padding + 'EUR' + padding[:1000] + 'missing', r'Anzahl'))
+        self.assertIsNone(m.execution_time('Ausführungsdatum' + padding + 'missing'))
+        for label, value in (('Transaktion', 'Kauf'), ('Währung', 'EUR')):
+            text = EMAIL.replace(label + ': ' + value, label + padding + 'missing')
+            if label == 'Währung':
+                text = text.replace('4,25 EUR', '4,25 CHF')
+            self.assertEqual(m.parse_confirmation('DEGIRO Ausführung', text)['status'], 'incomplete')
+        result = m.parse_confirmation('DEGIRO Ausführung', ('\n' * 60000) + EMAIL)
+        self.assertEqual(result, m.parse_confirmation('DEGIRO Ausführung', EMAIL))
+
     def test_signature_and_replay(self):
         body,headers=signed(event())
         result,key=m.verify_svix(body,headers,SECRET,now=1000000)

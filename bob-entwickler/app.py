@@ -75,12 +75,34 @@ def tasks():
              "url": x["html_url"], "updated": x["updated_at"]}
             for x in result if x["title"].startswith(PREFIX) and "pull_request" not in x]
 
+def _blocked_source_path(path, *, index=False):
+    """Check each component once, without overlapping wildcard matches."""
+    parts = path.split("/")
+    for position, part in enumerate(parts):
+        if part.lower().startswith(".env"):
+            return True
+        # Preserve the existing regex's newline boundaries, including its
+        # final-$ match before one trailing newline in a repository filename.
+        if position == len(parts) - 1 and part.endswith("\n"):
+            part = part[:-1]
+        if "\n" in part:
+            continue
+        if re.search(r"secret|credential|keystore|private[_-]?key", part, re.I):
+            return True
+        if index:
+            if re.fullmatch(r"node_modules|vendor|build|dist|\.git", part, re.I):
+                return True
+        elif re.search(r"\.(?:pem|p12|jks|key)$", part, re.I):
+            return True
+    return False
+
+
 def read_source(path):
     if not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_./-]{1,240}", path):
         raise ValueError("Ungültiger Dateipfad.")
     if any(x in ("", ".", "..") for x in path.split("/")):
         raise ValueError("Ungültiger Dateipfad.")
-    if re.search(r"(^|/)(\.env[^/]*|.*(?:secret|credential|keystore|private[_-]?key).*|.*\.(?:pem|p12|jks|key))($|/)", path, re.I):
+    if _blocked_source_path(path):
         raise ValueError("Datei mit möglichen Zugangsdaten wird nicht geladen.")
     obj = github("/contents/" + quote(path, safe="/"))
     if not isinstance(obj, dict) or obj.get("type") != "file" or obj.get("encoding") != "base64" or obj.get("size", LIMIT+1) > LIMIT:
@@ -119,7 +141,7 @@ def find_sources(task):
             continue
         if not re.search(r"\.(py|java|kt|kts|js|ts|tsx|jsx|json|toml|yaml|yml|gradle|xml|sql|md|html|css|sh)$", path, re.I):
             continue
-        if re.search(r"(^|/)(\.env[^/]*|.*(?:secret|credential|keystore|private[_-]?key).*|node_modules|vendor|build|dist|\.git)($|/)", path, re.I):
+        if _blocked_source_path(path, index=True):
             continue
         lower = path.lower()
         score = sum(3 if t in lower.rsplit("/",1)[-1] else 1 for t in terms if t in lower)

@@ -86,7 +86,12 @@ def number(raw):
 
 
 def labelled_value(text, labels):
-    matches = re.findall(r"(?:^|\n)\s*(?:" + labels + r")\s*[:=\-]?\s*(?:EUR|€\s*)?\s*" + NUMBER + r"\s*(?:€|EUR|Stk\.?|Stück)?\b", text, re.I)
+    # A line prefix cannot rescan subsequent blank lines. Each whitespace run
+    # has one owner; separators/currency delimit the optional following runs.
+    # Look ahead without consuming a following line's whitespace: every
+    # labelled value counts, including an adjacent or indented duplicate.
+    # Multiple values deliberately remain incomplete, never first-value wins.
+    matches = re.findall(r"(?=(?:^|\n)[^\S\n]*(?:" + labels + r")\s*(?:[:=\-]\s*)?(?:(?:EUR|€)\s*)?" + NUMBER + r"\s*(?:€|EUR|Stk\.?|Stück)?\b)", text, re.I)
     return matches[0] if len(matches) == 1 else None
 
 
@@ -98,7 +103,7 @@ def price_value(text):
 
 def execution_time(text):
     raw = re.findall(
-        r"(?:^|\n)\s*(?:Ausführungsdatum|Ausführungszeit|Handelszeit|Execution time|Executed at)\s*[:=\-]?\s*([^\n]{10,60})",
+        r"(?:^|\n)[^\S\n]*(?:Ausführungsdatum|Ausführungszeit|Handelszeit|Execution time|Executed at)\s*(?:[:=\-]\s*)?([^\n]{10,60})",
         text, re.I)
     if len(raw) != 1:
         return None
@@ -160,7 +165,7 @@ def parse_confirmation(subject, text):
     if len(ids) != 1 or not isin_ok(next(iter(ids))):
         return {"status":"incomplete", "reason":"ISIN fehlt, mehrfach oder ungültig"}
     # Require an explicitly labelled transaction side, not a product's Long/Short.
-    direction = re.findall(r"(?:^|\n)\s*(?:Transaktion|Ordertyp|Geschäft|Order action|Transaction)\s*[:=\-]?\s*(Kauf|Verkauf|Buy|Sell)\b", text, re.I)
+    direction = re.findall(r"(?:^|\n)[^\S\n]*(?:Transaktion|Ordertyp|Geschäft|Order action|Transaction)\s*(?:[:=\-]\s*)?(Kauf|Verkauf|Buy|Sell)\b", text, re.I)
     if len(direction) != 1:
         return {"status":"incomplete", "reason":"Kauf/Verkauf unklar"}
     side = "BUY" if direction[0].lower() in ("kauf", "buy") else "SELL"
@@ -168,7 +173,7 @@ def parse_confirmation(subject, text):
     qty = number(count_raw) if count_raw else None
     price = price_value(text)
     timestamp = execution_time(text)
-    currency_check = bool(re.search(r"(?:^|\n)\s*(?:Währung|Currency)\s*[:=\-]?\s*(EUR|€)\b", text, re.I)
+    currency_check = bool(re.search(r"(?:^|\n)[^\S\n]*(?:Währung|Currency)\s*(?:[:=\-]\s*)?(EUR|€)\b", text, re.I)
                           or re.search(r"(?:(?:Ausführungskurs|Ausführungspreis|Kaufkurs|Verkaufskurs|Execution Price|Fill Price)[^\n]{0,40})\bEUR\b", text, re.I))
     if qty is None or not qty.is_integer() or not 0 < qty <= 1000000 or price is None or not timestamp or not currency_check:
         return {"status":"incomplete", "reason":"Stückzahl, EUR-Ausführungskurs oder Kurszeit nicht sicher belegt",

@@ -18,18 +18,30 @@ from bob_oauth_store import ORIGIN, RESOURCE, SCOPE, DIAGNOSTICS_SCOPE, PUSH_TES
 
 COOKIE = '__Host-bob_oauth'
 
+_RPC_PATHS = {
+    'register': '/auth-oauth/register', 'begin': '/auth-oauth/begin',
+    'pending': '/auth-oauth/pending', 'approve': '/auth-oauth/approve',
+    'deny': '/auth-oauth/deny', 'token': '/auth-oauth/token',
+    'check': '/auth-oauth/check', 'list': '/auth-oauth/list',
+    'revoke': '/auth-oauth/revoke', 'revoke-all': '/auth-oauth/revoke-all',
+    'revoke-gemini': '/auth-oauth/revoke-gemini',
+    'revoke-antigravity': '/auth-oauth/revoke-antigravity',
+}
+
 
 def configured():
     return bool(bob_auth.persistent_configured())
 
 
 def rpc(action, user, **fields):
+    if not isinstance(action, str) or action not in _RPC_PATHS:
+        raise ValueError('Unsupported OAuth store operation')
     if not configured():
         raise OSError('OAuth store unavailable')
     base = bob_auth.STORE_URL.rstrip('/')
     if not base.startswith(('http://','https://')):
         base = 'http://' + base  # Existing Render private network address.
-    req = Request(base+'/auth-oauth/'+action,
+    req = Request(base+_RPC_PATHS[action],
                   data=json.dumps({**fields,'account':hashlib.sha256(user.encode()).hexdigest()}).encode(),
                   headers={'Content-Type':'application/json','X-Bob-Push-Token':bob_auth.STORE_TOKEN},method='POST')
     with build_opener(bob_auth.NoRedirect(),HTTPSHandler(context=bob_auth.verified_tls_context())).open(req,timeout=15) as response:

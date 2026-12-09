@@ -11,9 +11,29 @@ from bob_auth import NoRedirect
 from candle_reliability import FRAMES, validated
 from cloudflare_candle_delta import canonical, digest
 
+# Select a fixed endpoint at the transport boundary, including direct readers.
+_CANDLE_PATHS = {
+    'biquote/1m': '/v1/candles/biquote/1m',
+    'biquote/5m': '/v1/candles/biquote/5m',
+    'biquote/15m': '/v1/candles/biquote/15m',
+    'biquote/30m': '/v1/candles/biquote/30m',
+    'biquote/1h': '/v1/candles/biquote/1h',
+    'biquote/4h': '/v1/candles/biquote/4h',
+    'xaus/1m': '/v1/candles/xaus/1m',
+    'xaus/5m': '/v1/candles/xaus/5m',
+    'xaus/15m': '/v1/candles/xaus/15m',
+    'xaus/30m': '/v1/candles/xaus/30m',
+    'xaus/1h': '/v1/candles/xaus/1h',
+    'xaus/4h': '/v1/candles/xaus/4h',
+}
+
 
 def exchange(key, token, method, packet=None):
-    url = 'https://bob-source-state.robsimon.workers.dev/v1/candles/' + key
+    if not isinstance(key, str) or key not in _CANDLE_PATHS:
+        raise ValueError('Unsupported candle endpoint')
+    if method not in ('GET', 'HEAD', 'PUT', 'POST'):
+        raise ValueError('Unsupported candle method')
+    url = 'https://bob-source-state.robsimon.workers.dev' + _CANDLE_PATHS[key]
     body = None if packet is None else canonical(packet).encode('ascii')
     req = Request(url, data=body, method=method, headers={
         'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',

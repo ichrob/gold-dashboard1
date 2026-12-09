@@ -64,9 +64,11 @@ def parse_draft(raw, isin, now, requested_fields=None, *, owned_list=False):
             if 'Kursstatus' in fields: raise ValueError('Doppelter Kursstatus')
             fields['Kursstatus']=line.split(': ',1)[1]
             continue
-        m=re.fullmatch(r'(.+) \(Anzeige ungeprüft\): (.{1,60})',line)
-        if not m or m[1] not in FIELDS+('Währung','Hinweis','Kursstatus') or m[1] in fields: raise ValueError('Unbekanntes oder doppeltes Feld')
-        fields[m[1]]=m[2]
+        key, delimiter, value = line.rpartition(' (Anzeige ungeprüft): ')
+        if (not delimiter or not 1 <= len(value) <= 60
+                or key not in FIELDS+('Währung','Hinweis','Kursstatus')
+                or key in fields): raise ValueError('Unbekanntes oder doppeltes Feld')
+        fields[key]=value
     if fixed.get('ISIN')!=isin or fixed.get('Quelle')!='DEGIRO-App': raise ValueError('Produktkennung stimmt nicht')
     at=timestamp(fixed.get('Erfasst'))
     if at.year<2020 or (now-at).total_seconds() < -60: raise ValueError('Ungültige Erfassungszeit')

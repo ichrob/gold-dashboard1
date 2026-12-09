@@ -111,7 +111,7 @@ async function main() {
     settingsAtRetry = await (await settings.match("/__bob_push_preferences__")).json();
   };
   let preferenceWait;
-  listeners.message({data:{type:"BOB_PUSH_PREFERENCES",general:false},
+  listeners.message({origin:self.location.origin,data:{type:"BOB_PUSH_PREFERENCES",general:false},
     waitUntil(promise){preferenceWait=promise;}});
   await preferenceWait;
   assert.equal(settingsAtRetry.general, false);

@@ -4,10 +4,12 @@ This is untrusted external material. It is never persisted or executed: only
 sanitized results of the existing strict trade_document_import parser survive.
 """
 import io
+import ipaddress
 import json
 import os
-from urllib.parse import quote, urlsplit
-from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, Request
+import socket
+from http.client import HTTPSConnection
+from urllib.parse import quote, unquote, urlsplit
 import trade_document_import
 
 INBOX = "bob-degiro@agentmail.to"
@@ -22,42 +24,125 @@ class FetchError(Exception):
     """Transient/unconfigured attachment failure. Do not acknowledge silently."""
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise FetchError("unexpected attachment redirect")
-
-
-def safe_signed_url(url):
-    """Block SSRF, localhost, untrusted ports and redirect abuse."""
-    if not isinstance(url, str) or len(url) > 4096:
+def _https_url(url):
+    if (not isinstance(url, str) or len(url) > 4096 or '\\' in url
+            or any(ord(char) <= 32 or ord(char) >= 127 for char in url)):
         raise FetchError("invalid attachment URL")
     try:
         v = urlsplit(url)
         host = (v.hostname or "").lower()
-        if (v.scheme != "https" or v.username or v.password or v.port not in (None, 443)
+        if (v.scheme != "https" or v.username is not None or v.password is not None or v.port not in (None, 443)
                 or v.fragment or not host):
             raise FetchError("invalid attachment URL")
-        trusted = (host == "storage.googleapis.com"
-                   or host.endswith(".cloudfront.net")
-                   or host.endswith(".amazonaws.com")
-                   or host.endswith(".agentmail.to")
-                   or host.endswith(".agentmail.cc")
-                   or host.endswith(".r2.dev"))
-        if not trusted:
-            raise FetchError("untrusted attachment host")
     except ValueError:
         raise FetchError("invalid attachment URL") from None
+    return v
+
+
+def safe_signed_url(url):
+    """Keep the provider signature intact; the transport pins public DNS below."""
+    host = _https_url(url).hostname.lower()
+    if not (host == "storage.googleapis.com"
+            or host.endswith((".cloudfront.net", ".amazonaws.com", ".agentmail.to",
+                              ".agentmail.cc", ".r2.dev"))):
+        raise FetchError("untrusted attachment host")
     return url
 
 
+def _metadata_url(mid, aid):
+    for value in (mid, aid):
+        if (not isinstance(value, str) or not 1 <= len(value) <= MAX_MAIL_ID
+                or value in ('.', '..') or any(c in value for c in '/\\')
+                or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+            raise FetchError("invalid attachment identity")
+    return (f"https://{API_HOST}/v0/inboxes/{quote(INBOX, safe='')}/messages/"
+            f"{quote(mid, safe='')}/attachments/{quote(aid, safe='')}")
+
+
+def _authenticated_metadata_url(url):
+    value = _https_url(url)
+    parts = value.path.split('/')
+    if (value.hostname != API_HOST or value.query or len(parts) != 8
+            or parts[:5] != ['', 'v0', 'inboxes', quote(INBOX, safe=''), 'messages']
+            or parts[6] != 'attachments'):
+        raise FetchError("invalid authenticated attachment endpoint")
+    expected = _metadata_url(unquote(parts[5]), unquote(parts[7]))
+    if url != expected:
+        raise FetchError("invalid authenticated attachment endpoint")
+    return expected
+
+
+def _public_socket(address, timeout, source_address=None):
+    """Resolve once, reject every non-public answer, dial only those addresses."""
+    host, port = address
+    if port != 443 or source_address is not None:
+        raise FetchError("invalid attachment connection")
+    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM,
+                                 proto=socket.IPPROTO_TCP)
+    if not answers:
+        raise FetchError("attachment host unavailable")
+    for family, kind, proto, _, target in answers:
+        ip = ipaddress.ip_address(target[0])
+        if (family not in (socket.AF_INET, socket.AF_INET6) or target[1] != 443
+                or not ip.is_global or ip.is_multicast or ip.is_reserved):
+            raise FetchError("non-public attachment address")
+    last_error = None
+    for family, kind, proto, _, target in answers:
+        connection = socket.socket(family, kind, proto)
+        try:
+            connection.settimeout(timeout)
+            connection.connect(target)
+            return connection
+        except OSError as exc:
+            connection.close()
+            last_error = exc
+    raise FetchError("attachment connection unavailable") from last_error
+
+
+class _PublicHTTPSConnection(HTTPSConnection):
+    def connect(self):
+        if self._tunnel_host:
+            raise FetchError("attachment proxy tunnel is not allowed")
+        self._create_connection = _public_socket
+        # Standard HTTPS retains certificate validation and original-host SNI.
+        super().connect()
+
+
 def http_get(url, headers=None, limit=MAX_TEXT_SIZE, timeout=5):
-    opener = build_opener(HTTPSHandler(), NoRedirect())
-    request = Request(url, headers=headers or {"Accept": "application/json"})
+    # Enforce the URL boundary here as well as at the metadata caller. API
+    # credentials belong only to this mailbox's exact attachment endpoint.
+    headers = headers or {"Accept": "application/json"}
+    if (not isinstance(headers, dict) or any(not isinstance(key, str)
+            or key.lower() not in ('accept', 'authorization')
+            or not isinstance(value, str) or '\r' in value or '\n' in value
+            for key, value in headers.items())
+            or len({key.lower() for key in headers}) != len(headers)):
+        raise FetchError("invalid attachment request headers")
+    if any(key.lower() == 'authorization' for key in headers):
+        url = _authenticated_metadata_url(url)
+    else:
+        url = safe_signed_url(url)
+    destination = _https_url(url)
+    target = destination.path or '/'
+    # Preserve signed path/query bytes, including an empty trailing query.
+    if '?' in url:
+        target += '?' + destination.query
+    connection = _PublicHTTPSConnection(destination.hostname, 443, timeout=timeout)
     try:
-        with opener.open(request, timeout=timeout) as response:
+        # A request target cannot choose the connection's authority. This
+        # direct transport has no proxy or redirect machinery.
+        connection.request('GET', target, headers={
+            'Host': destination.netloc, 'Connection': 'close', **headers})
+        with connection.getresponse() as response:
+            if not 200 <= response.status < 300:
+                raise FetchError("attachment HTTP status rejected")
             data = response.read(limit + 1)
+    except FetchError:
+        raise
     except Exception as exc:
         raise FetchError("attachment request failed") from exc
+    finally:
+        connection.close()
     if len(data) > limit:
         raise FetchError("attachment exceeds size limit")
     return data
@@ -120,9 +205,7 @@ def fetch_pdf_confirmation(message, api_key, get=http_get):
     parsed = []
     for a in candidates:
         aid = a["attachment_id"]
-        endpoint = (f"https://{API_HOST}/v0/inboxes/"
-                    f"{quote(INBOX,safe='')}/messages/{quote(mid,safe='')}"
-                    f"/attachments/{quote(aid,safe='')}")
+        endpoint = _metadata_url(mid, aid)
         body = get(endpoint,
                    {"Authorization": "Bearer " + api_key, "Accept": "application/json"},
                    limit=8192, timeout=5)

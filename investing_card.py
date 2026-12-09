@@ -2,11 +2,11 @@
 import json
 import math
 import re
-import html
 import time
 import threading
 import background_push
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
@@ -54,15 +54,49 @@ def numeric(value):
 
 
 
+class _PageUnitText(HTMLParser):
+    """Extract text evidence, never HTML for rendering or sanitization."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.excluded = None
+        self.invalid_raw_tag = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script', 'style'):
+            self.excluded = tag
+        self.parts.append(' ')
+
+    def handle_startendtag(self, tag, attrs):
+        # HTML raw-text elements cannot self-close. Do not interpret malformed
+        # <script/> or <style/> as proof of a visible unit elsewhere in the page.
+        if tag in ('script', 'style'):
+            self.invalid_raw_tag = True
+        self.parts.append(' ')
+
+    def handle_endtag(self, tag):
+        if tag == self.excluded:
+            self.excluded = None
+        self.parts.append(' ')
+
+    def handle_data(self, data):
+        if self.excluded is None:
+            self.parts.append(data)
+
+
 def _public_page_explicit_troy_ounce(body):
     """Strictly verify the visible German unit on the same identified page.
 
     Investing.com has stopped populating commodityData.unit in some pages.
     Never trust strings embedded only in scripts or an arbitrary unit label.
     """
-    visible = re.sub(r'(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>',
-                     ' ', body)
-    visible = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]*>', ' ', visible)))
+    parser = _PageUnitText()
+    parser.feed(body)
+    parser.close()
+    if parser.invalid_raw_tag:
+        return False
+    visible = ' '.join(''.join(parser.parts).split())
     return bool(re.search(r'\bEinheit\s*:?\s*.{0,110}?\b1\s+Feinunze\b',
                           visible, re.I))
 
