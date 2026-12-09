@@ -157,6 +157,15 @@ def plan_slot(snapshot, observation_json):
     finally:
         db.close()
     deadlines = [at for at in quote_expiries.values() if at is not None]
-    return dict(campaign=CAMPAIGN,slot=snapshot['slot'],previousSlot=snapshot['previousSlot'],
+    plan = dict(campaign=CAMPAIGN,slot=snapshot['slot'],previousSlot=snapshot['previousSlot'],
                 inputSha=snapshot['inputSha'],accounts=result,
                 quoteExpiresAt=min(deadlines) if deadlines else None)
+    if 'earlyWarningReview' in snapshot:
+        # Research never changes an account plan or retries a financial slot.
+        try:
+            from paper_classic_warning_review import plan_review
+            plan['earlyWarningReview'] = plan_review(snapshot['earlyWarningReview'], bundle,
+                sample['classicMarket'], selections, quotes, now, used_quote_expiry)
+        except Exception as exc:
+            plan['earlyWarningReview'] = dict(state='failed', outcome=type(exc).__name__)
+    return plan

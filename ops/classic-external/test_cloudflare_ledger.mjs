@@ -9,6 +9,7 @@ const dependency = process.env.BOB_CF_TEST_MODULES
   : createRequire(import.meta.url);
 const {Miniflare} = dependency('miniflare');
 const source = await readFile(new URL('cloudflare-ledger.mjs',import.meta.url),'utf8');
+const warningSource = await readFile(new URL('cloudflare-warning-review.mjs',import.meta.url),'utf8');
 const directory = await mkdtemp(join(tmpdir(),'bob-classic-local-do-'));
 const script = `
 import {DurableObject} from 'cloudflare:workers';
@@ -68,7 +69,8 @@ export class Ledger extends DurableObject {
 export default {fetch(req,env){return env.LEDGER.get(env.LEDGER.idFromName(new URL(req.url).pathname)).fetch(req);}};
 `;
 function start(){
-  return new Miniflare({modules:true,script,compatibilityDate:'2026-07-01',
+  return new Miniflare({modules:[{type:'ESModule',path:'worker.mjs',contents:script},
+    {type:'ESModule',path:'cloudflare-warning-review.mjs',contents:warningSource}],compatibilityDate:'2026-07-01',
     durableObjects:{LEDGER:{className:'Ledger',useSQLite:true}},durableObjectsPersist:directory,
     outboundService:()=>{throw Error('Unexpected network request');}});
 }
