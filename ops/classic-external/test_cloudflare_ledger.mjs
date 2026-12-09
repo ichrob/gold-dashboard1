@@ -15,7 +15,7 @@ import {DurableObject} from 'cloudflare:workers';
 ` + source + `
 export class Ledger extends DurableObject {
   async fetch(req) {
-    const {kind,event,raise,expire,legacy,badDeadline} = await req.json();
+    const {kind,event,raise,expire,legacy,badDeadline,identityChange} = await req.json();
     const storage = this.ctx.storage, sql = storage.sql;
     if (kind==='open') {
       const deadlines=Object.fromEntries(classicProfiles.map(p=>[p,6000000]));
@@ -56,7 +56,7 @@ export class Ledger extends DurableObject {
     try {
       const result=commitClassicSlot(storage,event,(exec,p,ctl)=>{
         exec('UPDATE bob_paper_'+p+'_control SET payload=? WHERE id=1',
-          JSON.stringify({...ctl,cash:ctl.cash-1}));
+          JSON.stringify({...ctl,cash:ctl.cash-1,...(p===classicProfiles.at(-1)?identityChange:{})}));
         if(raise===p) throw Error('synthetic failure');
       },()=>!expire);
       return Response.json(result);
@@ -95,6 +95,13 @@ try {
     {event:two,raise:'early5m1000nov'},{event:two,expire:true},{event:{...two,slot:99}}]){
     assert.ok((await call(p)).error);
     assert.deepEqual(await call({kind:'read'}),{cash:capital.map(v=>v-1),receipts:1});
+  }
+  // A model writing the last account must not be able to mix campaign records,
+  // change the original capital, or change currency/start time for any receipt.
+  for (const identityChange of [{campaign:'previous'}, {currency:'CHF'},
+                                {initialCapital:9000}, {startAt:3000001}]) {
+    assert.match((await call({event:two,identityChange})).error ?? '', /campaign identity/);
+    assert.deepEqual(await call({kind:'read'}), {cash:capital.map(v=>v-1),receipts:1});
   }
   await runtime.dispose();
   runtime=start();

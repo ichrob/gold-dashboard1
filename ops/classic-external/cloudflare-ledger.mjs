@@ -49,6 +49,12 @@ export function openClassicCampaign(storage, campaign, startAt, endsAt) {
   });
 }
 
+function verifyCampaignIdentity(control, profile, opening) {
+  if (control?.portfolio !== profile || control.campaign !== opening.campaign ||
+      control.startAt !== opening.start_at || control.currency !== 'EUR' ||
+      control.initialCapital !== openingCapital[profile]) throw Error('classic campaign identity mismatch');
+}
+
 // applyProfile executes the local model writes synchronously via sql.exec.
 // A model must use this transaction-bound handle for *every* financial write.
 export function commitClassicSlot(storage, event, applyProfile, checkFreshness) {
@@ -82,12 +88,13 @@ export function commitClassicSlot(storage, event, applyProfile, checkFreshness) 
       for (const profile of classicProfiles) {
         const query = 'SELECT payload FROM bob_paper_' + profile + '_control WHERE id=1';
         const before = JSON.parse(exec(query).one().payload);
-        if (before.portfolio !== profile) throw Error('source profile mismatch');
+        verifyCampaignIdentity(before,profile,opening);
         // Undefined is the only supported return; in particular an async model
         // cannot commit work past the transaction boundary.
         if (applyProfile(exec,profile,before) !== undefined) throw Error('synchronous model required');
         const after = JSON.parse(exec(query).one().payload);
-        if (after.portfolio !== profile || !Number.isFinite(after.cash) ||
+        verifyCampaignIdentity(after,profile,opening);
+        if (!Number.isFinite(after.cash) ||
             !Number.isFinite(after.equity) || !Number.isFinite(after.costsDebitedEur ?? 0)) {
           throw Error('invalid model control');
         }
