@@ -15,16 +15,18 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def execute(sql, values=()):
+def execute(sql, values=(), *, want_rows=False):
     args = [{'type':'integer', 'value':str(v)} if type(v) is int
             else {'type':'text', 'value':v} for v in values]
-    data = {'requests':[{'type':'execute','stmt':{'sql':sql,'args':args,'want_rows':False}}, {'type':'close'}]}
+    data = {'requests':[{'type':'execute','stmt':{'sql':sql,'args':args,'want_rows':want_rows}}, {'type':'close'}]}
     request = Request(URL, data=json.dumps(data).encode(), headers={
         'Authorization':'Bearer '+os.environ['TURSO_AUTH_TOKEN'], 'Content-Type':'application/json'})
     with build_opener(NoRedirect()).open(request, timeout=12) as response:
         reply = json.loads(response.read(65536))
     if reply['results'][0]['type'] != 'ok':
         raise RuntimeError('Turso history index unavailable')
+    if want_rows:
+        return reply['results'][0]['response']['result']['rows']
 
 
 def write(rows, archive_hash, segment, archive_at):
