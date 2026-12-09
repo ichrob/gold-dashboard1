@@ -133,3 +133,80 @@ test('expired primary snapshot uses one direct fallback, re-evaluates price, and
   }
   assert.deepEqual(seen,[4000,4001]);
 });
+
+test('private classic input bounds and validates the open-trade map',async()=>{
+  const {readClassicTrades}=await import('./paper-input.mjs');
+  const read=body=>readClassicTrades(new Request('https://analysis.internal/classic-input',{method:'POST',body}));
+  assert.deepEqual(await read('{}'),{});
+  assert.deepEqual(await read('{"trend800nov":{"id":42}}'),{trend800nov:{id:42}});
+  for(const invalid of [null,'[]','null','[1]','{"__proto__":{"id":1}}','{"other":{"id":1}}',
+    '{"trend800nov":[]}','{"trend800nov":{}}','{}x',' '.repeat(65535)+'{}',new Uint8Array([0xff])])
+    await assert.rejects(read(invalid));
+});
+
+test('classic campaign evaluates each distinct position on one verified original snapshot',async t=>{
+  const {proofDigest}=await import('./paper-input.mjs');
+  const origin=Date.parse('2026-12-07T09:34:50Z');
+  let now=origin,spotCalls=0,queries=0;
+  t.mock.method(Date,'now',()=>now);
+  const quoteAt=new Date(origin).toISOString();
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(new URL(url).hostname,'xaus.com'); spotCalls++;
+    return Response.json({xau:{price:3500,unit:'oz',currency:'USD'},spot_usd_oz:3500,
+      updated_at:quoteAt,data_state:{status:'fresh',source:'upstream',as_of:quoteAt}});
+  });
+  // Only the synthetic policy envelope stands in for the private owner's proof.
+  // All six window digests, including the invalid-window cases, use real SHA-256.
+  const policy=JSON.stringify({kind:'classic-verified-collection-v1',cohort:'fixture',snapshotAt:origin-1000,
+    state:{phase:'collection',active:'baseline',selectionEnds:origin,validationEnds:origin+42*86400000}});
+  const digest=crypto.subtle.digest.bind(crypto.subtle);
+  t.mock.method(crypto.subtle,'digest',async(algorithm,bytes)=>
+    new TextDecoder().decode(bytes)===policy?Uint8Array.from(Buffer.from(proofDigest,'hex')).buffer:digest(algorithm,bytes));
+  const results=Object.entries({'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240}).map(([tf,n])=>{
+    const step=n*60000;
+    const raw=Array.from({length:200},(_,i)=>JSON.stringify({openTime:(Math.floor(origin/step)-200+i)*step,
+      open:3500,high:3502,low:3498,close:3501,isOpen:false,providerIsOpen:false,
+      instrument:'XAU/USD',source:'biquote · XAU/USD Broker/MT5'}));
+    return {source_key:'biquote/'+tf,revision:1,payload:JSON.stringify(raw),
+      digest:createHash('sha256').update('['+raw.join(',')+']').digest('hex'),policy_payload:tf==='1m'?policy:null};
+  });
+  const calls=[];
+  const db={prepare:()=>({all:async()=>{queries++;return {results};}})};
+  const trades={trend800nov:{id:4},normal1000nov:{id:4},ema3000nov:{id:7}};
+  const evaluate=config=>{
+    calls.push(config);
+    return {learningPolicy:config.learningPolicy.version,priceFresh:true,price:3500,dataAt:origin,
+      analysisBarAt:origin-900000,direction:'NEUTRAL',caseId:config.trade?.id??null};
+  };
+  const sample=await paperInput(db,evaluate,{classic:true,trades});
+  assert.deepEqual([queries,spotCalls,calls.length],[1,1,3]);
+  assert.ok(calls.every(c=>c.bundle===calls[0].bundle && c.learningPolicy===calls[0].learningPolicy));
+  assert.deepEqual(Object.values(sample.monitoring).map(m=>m.caseId),[4,4,7]);
+  assert.equal(sample.classicMarket.caseId,null);
+  const one=results[0],saved={...one};
+  for(const [mutate,reason] of [
+    [rows=>rows.slice(2),/length/],
+    [rows=>rows.map(b=>({...b,openTime:b.openTime-60000})),/stale/],
+    [rows=>rows.map((b,i)=>i===3?{...b,openTime:rows[2].openTime}:b),/invalid/],
+    ...[{openTime:1},{source:'unverified'},{isOpen:true},{providerIsOpen:true},
+       {instrument:'XAG/USD'},{estimated:true},{high:1},{low:9000}].map(change=>
+      [rows=>rows.map((b,i)=>i===3?{...b,...change}:b),/invalid/])]){
+    const raw=mutate(JSON.parse(saved.payload).map(JSON.parse)).map(b=>JSON.stringify(b));
+    one.payload=JSON.stringify(raw); one.digest=createHash('sha256').update('['+raw.join(',')+']').digest('hex');
+    await assert.rejects(paperInput(db,evaluate,{classic:true,trades}),reason);
+  }
+  Object.assign(one,saved);
+  one.policy_payload=policy.replace('fixture','modified');
+  await assert.rejects(paperInput(db,evaluate,{classic:true,trades}),/policy-source/);
+  one.policy_payload=null;
+  await assert.rejects(paperInput(db,evaluate,{classic:true,trades}),/policy-source/);
+  Object.assign(one,saved);
+  assert.equal(spotCalls,1);
+  await assert.rejects(paperInput(db,config=>{
+    const m=evaluate(config);if(config.trade) now=origin+10001;return m;
+  },{classic:true,trades}),/history-stale/);
+  now=origin;
+  await assert.rejects(paperInput(db,config=>{
+    const m=evaluate(config);return config.trade?{...m,price:3555}:m;
+  },{classic:true,trades}),/signal-unavailable/);
+});

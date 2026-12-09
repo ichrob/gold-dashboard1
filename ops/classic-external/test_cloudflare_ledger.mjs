@@ -30,6 +30,26 @@ export class Ledger extends DurableObject {
     }
     if (kind==='legacyRead') return Response.json(sql.exec('SELECT id FROM old_history').one().id);
     if (kind==='inventory') return Response.json(sql.exec("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'bob_paper_%'").one().n);
+    if(kind==='prepare') {
+      const requests=[];
+      try {
+        const out=await prepareClassicInput(storage,classicCampaign,{fetch:async(url,options)=>{
+          requests.push({url,trades:JSON.parse(options.body)});
+          const monitoring=Object.fromEntries(Object.keys(requests[0].trades).map(p=>[p,{ready:true}]));
+          return Response.json({scope:'external-paper-comparison-v1',classicMarket:{ready:true},
+            classicInputStatus:'policy-confirmed',monitoring:raise?{}:monitoring});
+        }});
+        return Response.json({previousSlot:out.previousSlot,requests});
+      } catch(e){return Response.json({error:e.message,requests});}
+    }
+    if(kind==='position') {
+      const p='trend800nov', base='bob_paper_'+p;
+      const ctl=JSON.parse(sql.exec('SELECT payload FROM '+base+'_control WHERE id=1').one().payload);
+      sql.exec('INSERT INTO '+base+'_cases(id,payload) VALUES(?,?)','case1',
+        JSON.stringify({engine:{trade:{direction:'LONG'}},privateUnrelated:'omitted'}));
+      if (!raise) sql.exec('UPDATE '+base+'_control SET payload=? WHERE id=1',JSON.stringify({...ctl,activeCase:'case1'}));
+      return Response.json(true);
+    }
     if(kind==='read') return Response.json({cash:classicProfiles.map(p=>
       JSON.parse(sql.exec('SELECT payload FROM bob_paper_'+p+'_control WHERE id=1').one().payload).cash),
       receipts:sql.exec('SELECT count(*) AS n FROM receipts').one().n});
@@ -82,6 +102,17 @@ try {
   assert.equal((await call({event:one})).status,'duplicate');
   assert.equal((await call({event:two})).status,'booked');
   assert.deepEqual(await call({kind:'read'}),{cash:capital.map(v=>v-2),receipts:2});
+  const empty=await call({kind:'prepare'});
+  assert.deepEqual(empty,{previousSlot:101,requests:[{url:'https://analysis.internal/classic-input',trades:{}}]});
+  await call({kind:'open'},'inconsistent');
+  await call({kind:'position',raise:true},'inconsistent');
+  assert.deepEqual(await call({kind:'prepare'},'inconsistent'),{error:'open case mismatch',requests:[]});
+  await call({kind:'position'});
+  const open=await call({kind:'prepare'});
+  assert.deepEqual(open.requests,[{url:'https://analysis.internal/classic-input',trades:{trend800nov:{direction:'LONG'}}}]);
+  assert.equal(open.previousSlot,101);
+  assert.match((await call({kind:'prepare',raise:true})).error,/input mismatch/);
+  assert.equal((await call({kind:'read'})).receipts,2);
   console.log('Local durable SQLite: eight accounts, atomic rollback, concurrent retry, conflict, stale input, restart and continuation passed');
 } finally {
   await runtime.dispose();

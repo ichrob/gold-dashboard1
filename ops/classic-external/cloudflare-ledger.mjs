@@ -31,6 +31,9 @@ export function openClassicCampaign(storage, campaign, startAt, endsAt) {
       const table = 'bob_paper_' + profile;
       sql.exec('CREATE TABLE ' + table + '_control(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)');
       sql.exec('CREATE TABLE ' + table + '_cases(id TEXT PRIMARY KEY, day TEXT, started_at REAL, closed_at REAL, payload TEXT NOT NULL)');
+      // The eight profiles each own at most one open position. This partial index
+      // also keeps the preflight lookup independent of closed case history.
+      sql.exec('CREATE UNIQUE INDEX classic_open_' + profile + ' ON ' + table + '_cases ((1)) WHERE closed_at IS NULL');
       sql.exec('CREATE TABLE ' + table + '_days(day TEXT PRIMARY KEY, payload TEXT NOT NULL)');
       const capital = openingCapital[profile];
       const control = {
@@ -98,4 +101,46 @@ export function commitClassicSlot(storage, event, applyProfile, checkFreshness) 
       active = false;
     }
   });
+}
+
+// Snapshot the predecessor and its open cases together before any asynchronous I/O.
+// Only the model's trade object goes to the existing private evaluator binding.
+// commitClassicSlot rechecks previousSlot after the provider and model work.
+export async function prepareClassicInput(storage, campaign, candleAnalysis) {
+  if (campaign !== classicCampaign) throw Error('wrong campaign');
+  const {previousSlot,trades} = storage.transactionSync(() => {
+    const sql = storage.sql;
+    if (sql.exec('SELECT campaign FROM classic_campaign WHERE id=1').one().campaign !== campaign)
+      throw Error('wrong campaign');
+    const previousSlot = sql.exec('SELECT MAX(slot) AS slot FROM receipts').one().slot;
+    const trades = {};
+    for (const profile of classicProfiles) {
+      const base = 'bob_paper_'+profile;
+      const ctl = JSON.parse(sql.exec('SELECT payload FROM '+base+'_control WHERE id=1').one().payload);
+      const rows = sql.exec('SELECT id,payload FROM '+base+'_cases WHERE closed_at IS NULL LIMIT 2').toArray();
+      if (ctl.portfolio !== profile || ctl.campaign !== campaign || rows.length > 1 ||
+          (rows.length === 0 ? ctl.activeCase !== null : ctl.activeCase !== rows[0].id)) {
+        throw Error('open case mismatch');
+      }
+      if (rows.length) {
+        const trade = JSON.parse(rows[0].payload)?.engine?.trade;
+        if (!trade || typeof trade !== 'object' || Array.isArray(trade) || !Object.keys(trade).length)
+          throw Error('invalid open trade');
+        trades[profile] = trade;
+      }
+    }
+    return {previousSlot,trades};
+  });
+  const body = JSON.stringify(trades);
+  if (new TextEncoder().encode(body).length > 65536) throw Error('oversized trades');
+  const response = await candleAnalysis.fetch('https://analysis.internal/classic-input',{
+    method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'error'});
+  if (!response.ok) throw Error('classic input unavailable');
+  const input = await response.json();
+  const observed = input?.monitoring;
+  if (input?.scope !== 'external-paper-comparison-v1' || input.classicInputStatus !== 'policy-confirmed' ||
+      !input.classicMarket || !observed || Array.isArray(observed) || typeof observed !== 'object' ||
+      Object.keys(observed).length !== Object.keys(trades).length ||
+      Object.keys(trades).some(p=>!Object.hasOwn(observed,p) || !observed[p])) throw Error('classic input mismatch');
+  return {previousSlot,input};
 }

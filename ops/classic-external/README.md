@@ -21,6 +21,10 @@ a slot at or after opening, fresh original inputs and the correct predecessor.
 
 `build_cloudflare_selection.py` compiles the original selector and routing to
 a static ES module. The local workerd tests run in the existing Bob CI job.
+The private classic input reads all six closed BiQuote windows in a single D1 statement.
+The ledger reads its open trades with the predecessor and requests one observation
+from the existing candle-analysis binding. A missing matching evaluation aborts the slot.
+Neither this input reader nor opening a campaign places a trade.
 The production caller must integrate the original model transitions, exclusive
 writer, market window, source validation, private result storage, and bounded
 resource use. Verify three natural complete eight-profile slots and recovery.
