@@ -29,13 +29,30 @@ class FakePrivateDrive:
     def download(self,file_id,path,max_bytes=None):
         blob=self.files[file_id]
         if self.corrupt:
-            blob=blob[:-2]+b'XX'
+            # The encrypted suffix is random; replacing it with fixed bytes
+            # can accidentally leave the archive intact. Always flip one bit.
+            blob=blob[:-1]+bytes([blob[-1] ^ 1])
         if max_bytes is not None and len(blob)>max_bytes:
             raise ValueError('File too big')
         Path(path).write_bytes(blob)
 
 
 class WriterGuardTests(unittest.TestCase):
+    def test_corrupt_fake_download_always_changes_original_bytes(self):
+        import tempfile
+        fake=FakePrivateDrive()
+        fake.corrupt=True
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'download'
+            for original in (b'archiveXX', b'archive\x00\xff', b'archive\xff\x00'):
+                with self.subTest(suffix=original[-2:]):
+                    fake.files['fixture']=original
+                    fake.download('fixture',path)
+                    downloaded=path.read_bytes()
+                    self.assertEqual(len(downloaded),len(original))
+                    self.assertNotEqual(codec.digest(downloaded),codec.digest(original))
+                    self.assertEqual(fake.files['fixture'],original)
+
     def test_manual_writer_stays_disabled_by_default_without_database_or_drive(self):
         factory=Mock()
         with patch.dict(os.environ,{'BOB_COLD_DECISION_PRODUCTS_ENABLED':'0'}):
