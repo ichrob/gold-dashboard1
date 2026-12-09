@@ -66,7 +66,58 @@ export async function classicIssuer(raw) {
   };
 }
 
-export async function paperInput(db, evaluate, {classic = false} = {}) {
+const classicFrameMinutes = {'1m':1, '5m':5, '15m':15, '30m':30, '1h':60, '4h':240};
+const classicProfiles = new Set(['trend800nov','normal1000nov','ema3000nov','noema5000nov',
+  'trend1000dec','normal1000dec','early1000dec','early5m1000nov']);
+
+// Keep the classic writer's original lower bound, source, closed-bar and grid rules.
+// Market closures may leave genuine gaps inside the history. Do not fill them.
+function checkClassicWindow(frame, rows, now) {
+  const step = classicFrameMinutes[frame] * 60000;
+  if (rows.length < 200 || rows.length > 240) throw Error('classic-history-length');
+  let previous = 0;
+  for (const bar of rows) {
+    if (!bar || bar.source !== 'biquote · XAU/USD Broker/MT5' || bar.instrument !== 'XAU/USD' ||
+        bar.isOpen !== false || bar.providerIsOpen !== false || bar.estimated ||
+        !Number.isSafeInteger(bar.openTime) || bar.openTime <= previous || bar.openTime % step ||
+        ![bar.open,bar.high,bar.low,bar.close].every(v => Number.isFinite(v) && v > 0) ||
+        bar.low > Math.min(bar.open,bar.close) || bar.high < Math.max(bar.open,bar.close)) {
+      throw Error('classic-history-invalid');
+    }
+    previous = bar.openTime;
+  }
+  if (previous !== (Math.floor(now / step) - 1) * step) throw Error('classic-history-stale');
+}
+
+export async function readClassicTrades(request) {
+  if (!request.body) throw Error('missing trades');
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder('utf-8',{fatal:true});
+  let size = 0, body = '';
+  for (;;) {
+    const {value,done} = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 65536) { await reader.cancel(); throw Error('oversized trades'); }
+    body += decoder.decode(value,{stream:true});
+  }
+  const trades = JSON.parse(body + decoder.decode());
+  if (!trades || typeof trades !== 'object' || Array.isArray(trades) ||
+      Object.entries(trades).some(([p,t]) => !classicProfiles.has(p) ||
+        !t || typeof t !== 'object' || Array.isArray(t) || !Object.keys(t).length)) {
+    throw Error('invalid trades');
+  }
+  return trades;
+}
+
+function checkMarket(result, spots, now) {
+  if (result.priceFresh !== true || result.dataAt !== Date.parse(spots.spot_price_as_of) ||
+      result.price !== spots.xaus || !['LONG','SHORT','NEUTRAL'].includes(result.direction) ||
+      !Number.isSafeInteger(result.analysisBarAt) || result.analysisBarAt > now ||
+      now-result.analysisBarAt > 20*60000) throw Error('signal-unavailable');
+}
+
+export async function paperInput(db, evaluate, {classic = false, trades} = {}) {
   // Read the six existing provider windows in one D1 statement for every model.
   // The evaluator and the returned original bars share these exact revisions.
   const {results} = await db.prepare(`SELECT h.source_key,h.digest,h.revision,m.payload,
@@ -78,6 +129,8 @@ export async function paperInput(db, evaluate, {classic = false} = {}) {
       'biquote/30m','biquote/1h','biquote/4h')`).all();
   const bars = {}, originals = {}, revisions = {};
   let learningPolicy, issueFromProof;
+  const campaignInput = classic && trades !== undefined;
+  const windowClock = Date.now();
   for (const row of results) {
     const frame = row.source_key.slice('biquote/'.length);
     if (!frames.includes(frame) || Object.hasOwn(revisions,frame)) throw Error('series-mismatch');
@@ -99,13 +152,16 @@ export async function paperInput(db, evaluate, {classic = false} = {}) {
     if (digest !== row.digest) throw Error('series-digest');
     const tail = raw.slice(-240);
     bars[frame] = tail.map(JSON.parse);
+    if (campaignInput) checkClassicWindow(frame,bars[frame],windowClock);
     originals[frame] = tail;
     revisions[frame] = {revision:row.revision,digest};
   }
   if (frames.some(frame=>!bars[frame]?.length)) throw Error('series-missing');
+  if (campaignInput && !issueFromProof) throw Error('classic-policy-source');
+  if (campaignInput && !issueFromProof(Date.now())) throw Error('classic-policy-unavailable');
   // Finish preparing the immutable candle snapshot before acquiring the spot.
   // If the primary expires during evaluation, evaluate again on the fallback's own price.
-  let spots, result, now, source;
+  let spots, result, now, source, config;
   for (const [url, parse] of [[quoteUrl, parsePaperSpot], [backupUrl, parseBackupSpot]]) {
     let quote;
     try {
@@ -119,17 +175,37 @@ export async function paperInput(db, evaluate, {classic = false} = {}) {
     if (issueFromProof) learningPolicy = issueFromProof(evaluatedAt);
     const currentPolicy = learningPolicy && learningPolicy.issuedAt <= evaluatedAt && evaluatedAt < learningPolicy.expiresAt
       ? learningPolicy : undefined;
-    result = evaluate({learningPolicy:currentPolicy,timeframe:'15m',trailAtr:1.5,bundle:{spots,history:{bars_by_tf:bars}}});
+    config = {learningPolicy:currentPolicy,timeframe:'15m',trailAtr:1.5,bundle:{spots,history:{bars_by_tf:bars}}};
+    result = evaluate(config);
     now = Date.now();
     if (now-Date.parse(spots.spot_price_as_of) > 60000 && url === quoteUrl) continue;
     parse(quote,now);
     source = url;
     break;
   }
-  if (result.priceFresh !== true || result.dataAt !== Date.parse(spots.spot_price_as_of) ||
-      result.price !== spots.xaus || !['LONG','SHORT','NEUTRAL'].includes(result.direction) ||
-      !Number.isSafeInteger(result.analysisBarAt) || result.analysisBarAt > now ||
-      now-result.analysisBarAt > 20*60000) throw Error('signal-unavailable');
+  checkMarket(result, spots, now);
+  const monitoring = {};
+  if (campaignInput) {
+    if (!config.learningPolicy || result.learningPolicy !== config.learningPolicy.version) throw Error('classic-policy-unavailable');
+    const evaluatedTrades = new Map();
+    for (const [profile,trade] of Object.entries(trades)) {
+      const key = JSON.stringify(trade);
+      if (!evaluatedTrades.has(key)) evaluatedTrades.set(key, evaluate({...config,trade}));
+      monitoring[profile] = evaluatedTrades.get(key);
+    }
+    now = Date.now();
+    if (now < config.learningPolicy.issuedAt || now >= config.learningPolicy.expiresAt ||
+        now < result.dataAt || now - result.dataAt > 60000) throw Error('classic-input-expired');
+    for (const m of [result,...evaluatedTrades.values()]) {
+      checkMarket(m, spots, now);
+      if (m.learningPolicy !== config.learningPolicy.version) throw Error('classic-policy-unavailable');
+    }
+    // A new bar may have closed while evaluating open trades.
+    for (const frame of frames) {
+      const step = classicFrameMinutes[frame] * 60000;
+      if (bars[frame].at(-1).openTime !== (Math.floor(now/step)-1)*step) throw Error('classic-history-stale');
+    }
+  }
   // Classic profiles need the evaluator's original plans, gates, trend and score.
   // Keep the existing compact projection alongside the original evaluator result.
   const market = {ready:result.ready===true,priceFresh:true,direction:result.direction,
@@ -139,5 +215,5 @@ export async function paperInput(db, evaluate, {classic = false} = {}) {
     result.learningPolicy === learningPolicy.version ? learningPolicy : null;
   return {scope:'external-paper-comparison-v1',now,spots,market,classicMarket:result,
     classicPolicy,classicInputStatus:classicPolicy ? 'policy-confirmed' : 'policy-unavailable',revisions,
-    source,barRows:originals};
+    source,barRows:originals,...(campaignInput ? {monitoring} : {})};
 }

@@ -1,12 +1,19 @@
-import {paperInput} from './paper-input.mjs';
+import {paperInput,readClassicTrades} from './paper-input.mjs';
 import {evaluate} from './evaluator.mjs';
 
 export default {
   async fetch(request, env) {
     const url=new URL(request.url), frame=url.searchParams.get('frame')||'15m';
-    if (request.method === 'GET' && url.origin === 'https://analysis.internal' && ['/paper-input','/classic-input'].includes(url.pathname)) {
+    const classic = url.pathname === '/classic-input';
+    if (url.origin === 'https://analysis.internal' && (classic || url.pathname === '/paper-input') &&
+        (request.method === 'GET' || (classic && request.method === 'POST'))) {
+      let trades;
+      if (request.method === 'POST') {
+        try { trades = await readClassicTrades(request); }
+        catch { return new Response(null,{status:400}); }
+      }
       try {
-        return Response.json(await paperInput(env.DB.withSession('first-primary'),evaluate,{classic:url.pathname === '/classic-input'}),
+        return Response.json(await paperInput(env.DB.withSession('first-primary'),evaluate,{classic,trades}),
           {headers:{'Cache-Control':'private, no-store'}});
       } catch {
         return new Response(null,{status:503});

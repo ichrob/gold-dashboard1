@@ -1,0 +1,37 @@
+[Unit]
+Description=Bob classic paper single writer
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=1800
+StartLimitBurst=6
+
+[Service]
+Type=simple
+User=bob-classic
+Group=bob-classic
+StateDirectory=bob-classic
+WorkingDirectory=/opt/bob-classic/current
+Environment=HOME=/var/lib/bob-classic
+Environment=BOB_CLASSIC_ROOT=/var/lib/bob-classic/state
+Environment=BOB_CLASSIC_EXTERNAL=1
+Environment=BOB_EARLY_WARNING_REVIEW=1
+ExecStartPre=/opt/bob-classic/current/.venv/bin/python /opt/bob-classic/current/paper_classic_external.py --root /var/lib/bob-classic/state preflight --require-authority
+ExecStart=/opt/bob-classic/current/.venv/bin/python /opt/bob-classic/current/paper_classic_session.py
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=90s
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/bob-classic
+
+[Install]
+WantedBy=multi-user.target
