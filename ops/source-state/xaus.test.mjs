@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {xausTarget, xausCollectionFrame} from './worker.mjs';
+import worker, {xausTarget, xausCollectionFrame, xausTradingWindow, collectCandleSources} from './worker.mjs';
 const h=3600000, t=24*h, now=t+5*h;
 const p=(ts,open=2)=>({t:ts/1000,o:open,h:5,l:1,c:3});
 const packet=(points,interval='1h')=>({symbol:'xau',label:'Gold (XAU/USD)',currency:'USD',interval,points});
@@ -96,5 +96,68 @@ test('XAUS bounds continuously overdue selection gaps across block boundaries an
       for(let i=1;i<slots.length;i++)
         assert.ok(slots[i]-slots[i-1]<=bound, frames[index]+' interval '+(slots[i]-slots[i-1]));
     });
+  }
+});
+
+test('XAUS trading window remains bounded in Zurich including summer/winter and weekend', () => {
+  for (const [stamp, expected] of [
+    ['2026-12-08T06:59:00Z',false],['2026-12-08T07:00:00Z',true],
+    ['2026-12-08T20:59:00Z',true],['2026-12-08T21:00:00Z',false],
+    ['2026-07-07T05:59:00Z',false],['2026-07-07T06:00:00Z',true],
+    ['2026-07-07T19:59:00Z',true],['2026-07-07T20:00:00Z',false],
+    ['2026-12-12T12:00:00Z',false],['2026-12-13T12:00:00Z',false]
+  ]) assert.equal(xausTradingWindow(Date.parse(stamp)), expected, stamp);
+});
+
+test('each existing source branch completes independently even if its peer rejects', async () => {
+  const at=Date.parse('2026-12-08T18:00:00Z');
+  for (const fail of ['none','biquote','xaus']) {
+    const calls=[];
+    const collectors=Object.fromEntries(['biquote','xaus'].map(key=>[key,async (env,now)=>{
+      calls.push([key,now]); if (fail===key) throw Error(key);
+      // A stale primary may simply return without collecting.
+    }]));
+    const work=collectCandleSources({CANDLE_EXTERNAL_XAUS:'1'},at,collectors);
+    if(fail==='none') await work;
+    else await assert.rejects(work, error=>error instanceof AggregateError && error.errors.length===1);
+    assert.deepEqual(calls,[['biquote',at],['xaus',at]]);
+  }
+  const called=[];
+  const collectors={biquote:async()=>called.push('biquote'),xaus:async()=>called.push('xaus')};
+  await collectCandleSources({CANDLE_EXTERNAL_XAUS:'0'},at,collectors);
+  await collectCandleSources({CANDLE_EXTERNAL_XAUS:'1'},Date.parse('2026-12-08T21:00:00Z'),collectors);
+  await collectCandleSources({CANDLE_EXTERNAL_XAUS:'1'},Date.parse('2026-12-12T12:00:00Z'),collectors);
+  assert.deepEqual(called,['biquote','biquote','biquote']);
+});
+
+test('real scheduled dispatcher gives XAUS its one transfer when primary is stale or unreachable', async t => {
+  const at=Date.parse('2026-12-08T18:00:00Z');
+  let mode='stale', urls=[];
+  t.mock.method(globalThis,'fetch',async url=>{
+    const parsed=new URL(url);
+    urls.push(parsed.host);
+    if(parsed.host==='biquote.io' && mode==='stale')
+      return Response.json({symbol:'XAUUSD',marketState:'open',stale:true,lastQuoteAt:new Date(at).toISOString()});
+    // Intentionally reject the transport before any archive write.
+    return new Response(null,{status:503});
+  });
+  const env={CANDLE_EXTERNAL_FRAMES:'1',CANDLE_EXTERNAL_XAUS:'1',DB:{
+    withSession(mode) {
+      assert.equal(mode,'first-primary');
+      return {prepare(sql){
+        assert.match(sql,/^SELECT source_key,latest .*source_key LIKE 'xaus\/%'/);
+        return {all:async()=>({results:[]})};
+      }};
+    }
+  }};
+  for (mode of ['stale','unreachable']) {
+    urls=[];
+    const work=[];
+    await worker.scheduled({cron:'* * * * *',scheduledTime:at},env,{waitUntil:p=>work.push(p)});
+    assert.equal(work.length,1);
+    await assert.rejects(work[0], 'Both source failures remain visible to the worker');
+    assert.equal(urls.filter(u=>u==='biquote.io').length,1);
+    assert.equal(urls.filter(u=>u==='xaus.com').length,1);
+    assert.equal(urls.length,2);
   }
 });

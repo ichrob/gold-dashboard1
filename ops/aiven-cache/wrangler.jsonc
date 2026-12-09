@@ -1,0 +1,16 @@
+{
+  "name": "bob-research-summary-cache",
+  "main": "dist.mjs",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "no_bundle": true,
+  "workflows": [
+    {
+      "binding": "CACHE_CHECK",
+      "name": "bob-research-summary-cache-check",
+      "class_name": "CacheVerification"
+    }
+  ]
+}
