@@ -422,13 +422,24 @@ def send_json(handler, status, payload):
             affected = ('push-delivery-history',)
         if affected:
             status_views.invalidate(*affected)
-    from json_response import encoded_response, BUFFER_BYTES
-    with encoded_response(payload) as (body, length):
+    from json_response import accepts_gzip, http_response, BUFFER_BYTES
+    compressible = (status == 200 and getattr(handler, 'command', None) == 'GET'
+                    and urlparse(handler.path).path == '/simulation-status')
+    accept_encoding = ''
+    if compressible:
+        values = (handler.headers.get_all('Accept-Encoding')
+                  if hasattr(handler.headers, 'get_all') else None)
+        accept_encoding = ','.join(values) if values else handler.headers.get('Accept-Encoding', '')
+    with http_response(payload, gzip_accepted=accepts_gzip(accept_encoding)) as (body, length, encoding):
         handler.send_response(status)
         handler.send_header("Content-Type", "application/json; charset=utf-8")
         handler.send_header("Cache-Control", "no-store")
         handler.send_header("X-Content-Type-Options", "nosniff")
         cors(handler)
+        if compressible:
+            handler.send_header("Vary", "Accept-Encoding")
+        if encoding:
+            handler.send_header("Content-Encoding", encoding)
         handler.send_header("Content-Length", str(length))
         try:
             handler.end_headers()
