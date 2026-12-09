@@ -30,8 +30,9 @@ files.push({type:'ESModule',path:'evaluator.mjs',contents:await readFile(process
 const versionHeaders={'X-Bob-Classic-Input-Version':version};
 const profiles=['trend800nov','normal1000nov','ema3000nov','noema5000nov',
   'trend1000dec','normal1000dec','early1000dec','early5m1000nov'];
-const trades=Object.fromEntries(profiles.map((p,i)=>[p,{id:String(i),active:true,dir:'LONG',
-  entry:3999-i,stop:3980-i,target:4030+i,initialRisk:19,startedAt:now-60000}]));
+// Exact engine.trade shape persisted by paper_simulation; no case-only fields.
+const trades=Object.fromEntries(profiles.map((p,i)=>[p,{tradeId:String(i),active:true,dir:'LONG',
+  entry:3999-i,stop:3980-i,target:4030+i,initialRisk:19,instrument:'XAU/USD',product:null}]));
 let spotCalls=0;
 function setup(bound){
   return new Miniflare({modules:files,compatibilityDate:'2026-07-01',
