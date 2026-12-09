@@ -329,6 +329,14 @@ def run():
     if not owner_allows_review(latest) or review_budget(latest, sha) is None:
         print("Gemini review canceled by owner or already published; skipped.")
         return
+    # Pagination is not atomic with the preceding PR metadata read. If a
+    # new comment or revision appeared while reading, do not publish stale
+    # policy/budget evidence. The remaining API-to-POST race is not atomic.
+    STAGE = "recheck-comment-history-revision"
+    final_pr = request_json(base + "/pulls/" + number, token)
+    assert_same_pr_revision(refreshed, final_pr, sha, mode)
+    if final_pr.get("comments") != refreshed.get("comments"):
+        raise ValueError("review-history-incomplete")
     STAGE = "post-review-comment"
     request_json(base + "/issues/" + number + "/comments", token,
                  "POST", {"body": comment})

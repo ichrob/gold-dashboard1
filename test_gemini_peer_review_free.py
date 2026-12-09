@@ -175,6 +175,31 @@ class GeminiReviewSafetyTests(unittest.TestCase):
             self.assertFalse(any(call.args[0].endswith("/comments")
                                  for call in api.call_args_list))
 
+    def test_changes_during_final_history_read_block_publication(self):
+        pr = self._owner_pr()
+        files = [{"filename": "ok.py", "patch": "@@ -1 +1 @@\n+safe"}]
+        env = {"GITHUB_TOKEN": "test", "GEMINI_API_KEY": "a"*40,
+               "BOB_PR_NUMBER": "1", "BOB_CI_HEAD_SHA": "a"*40}
+        for final, error in (
+            ({**pr, "comments": 1}, "review-history-incomplete"),
+            ({**pr, "base": {**pr["base"], "sha": "c"*40}},
+             "pr-revision-changed"),
+        ):
+            with (self.subTest(error=error),
+                  patch.dict(os.environ, env, clear=True),
+                  patch.object(g, "enabled", return_value=True),
+                  patch.object(g, "request_json",
+                               side_effect=[pr, pr, pr, final]) as api,
+                  patch.object(g, "read_comment_history", return_value=[]),
+                  patch.object(g, "read_public_files", return_value=files),
+                  patch.object(g, "gemini_request", return_value="Test") as model):
+                with self.assertRaisesRegex(ValueError, error):
+                    g.run()
+                model.assert_called_once()
+                self.assertEqual(api.call_count, 4)
+                self.assertTrue(all(len(call.args) == 2
+                                    for call in api.call_args_list))
+
     def test_partial_review_publishes_actual_filtered_file_count(self):
         pr = self._owner_pr()
         pr["changed_files"] = 3
