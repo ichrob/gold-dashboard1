@@ -8,7 +8,7 @@ Eigenständige, mobil bedienbare lokale Web-App. Kein Eingriff in Bob Handy oder
 
 Die stabile App heißt `ch.bob.entwickler.stable`, verwendet eine eigene steigende Versionsreihe ab `20000 + Workflow-Laufnummer` und wird unter `bob-entwickler-stable-v<Versionscode>` mit `Bob-Entwickler.apk` veröffentlicht. Die ursprüngliche Debug-App `ch.bob.entwickler` und ihre Daten bleiben getrennt erhalten. Sie muss nicht deinstalliert werden. Eine Datenübernahme über vorhandene Teilen-/Export-/Import-Funktionen erfordert weiterhin eine ausdrückliche lokale Handlung und einen Gerätetest. Ein veröffentlichter Download ist kein Installations- oder Migrationsnachweis.
 
-`Bob-Entwickler-KI-Zentrale.zip` enthält die fünf fest ausgewählten Konsolendateien aus genau demselben Commit. `BUILD.json` nennt Quellrevision, Größen und SHA-256 von ZIP und APK. Bei der stabilen Variante enthält es außerdem die tatsächlich geprüfte Paketkennung, Version und den öffentlichen Zertifikatsfingerabdruck. `SHA256SUMS.txt` bindet zusätzlich das Manifest. Lokale Datenbanken, Tokens und uncommittete Dateien werden nicht verpackt. Vorhandene Veröffentlichungen werden nicht ersetzt; beim Nachlesen werden tatsächliche Dateien, Git-Inhalte und bei stabilen APKs auch die Signatur und das kompilierte Manifest erneut geprüft.
+`Bob-Entwickler-KI-Zentrale.zip` enthält die sechs fest ausgewählten Konsolendateien einschließlich `activity.py` aus genau demselben Commit. Ältere Veröffentlichungen mit fünf Dateien werden weiterhin gegen ihren eigenen Quellcommit geprüft. `BUILD.json` nennt Quellrevision, Größen und SHA-256 von ZIP und APK. Bei der stabilen Variante enthält es außerdem die tatsächlich geprüfte Paketkennung, Version und den öffentlichen Zertifikatsfingerabdruck. `SHA256SUMS.txt` bindet zusätzlich das Manifest. Lokale Datenbanken, Tokens und uncommittete Dateien werden nicht verpackt. Vorhandene Veröffentlichungen werden nicht ersetzt; beim Nachlesen werden tatsächliche Dateien, Git-Inhalte und bei stabilen APKs auch die Signatur und das kompilierte Manifest erneut geprüft.
 
 Auch wenn Main später nur Serveränderungen enthält, wird ein vorhandenes Entwicklerpaket wirklich nachgelesen. In diesem Prüfpfad werden die veröffentlichte Version und ihr eigener Tag-Commit verwendet. Der aktuelle vertrauenswürdige Prüfer vergleicht die ZIP mit diesen älteren Git-Objekten in einem separaten Arbeitsverzeichnis; älterer Programmcode wird dabei nicht ausgeführt. Dieser Pfad benötigt nur den öffentlichen Zertifikatsfingerabdruck und die SDK-Prüfwerkzeuge: kein Gradle-Build, kein privater Signierschlüssel, kein Ersatz vorhandener Assets und kein neuer Versionscode.
 
@@ -28,6 +28,23 @@ Für GitHub-Aufträge BOB_GITHUB_TOKEN als Umgebungsvariable im lokalen Prozess 
 Optional: lokaler Ollama-Dienst auf 127.0.0.1:11434 und installiertes Modell; BOB_LOCAL_MODEL auf dessen Namen setzen. Modell ist nicht enthalten. Die Anwendung erzeugt einen Plan, führt keine Modellbefehle aus. KI-Betrieb auf Samsung ist nicht verifiziert.
 
 Tests: `python -m unittest discover -s bob-entwickler -v` (aus Repository-Wurzel).
+
+## Lokaler Auftragsverlauf und Wartung
+
+Die lokale Python-Konsole speichert ihre Aufträge und Antworten auf dem Handy. Unter „Auftragsverlauf“ lädt „Verlauf aktualisieren“ die gespeicherten Einträge; „Ansehen“ öffnet einen einzelnen Auftrag und seine gespeicherte Antwort auch nach einem Neuladen der Seite. Die Zustände lauten „begonnen“, „Antwort gespeichert“ und „fehlgeschlagen“. „Begonnen“ belegt nur den gespeicherten Start: Nach einem Abbruch kann der Abschluss fehlen, ohne dass noch ein Prozess arbeitet. „Antwort gespeichert“ ist kein Beleg für eine ausgeführte Codeänderung oder eine produktive Auslieferung. Der Verlauf erfasst Aufträge ab dieser Konsolenversion; frühere, nicht gespeicherte Antworten werden nicht rekonstruiert.
+
+Lokal werden höchstens 100 Aufrufe gespeichert; die Oberfläche zeigt die letzten 20. Bei neuen Aufträgen werden bei Bedarf die ältesten abgeschlossenen Einträge entfernt. Offene Startbelege bleiben erhalten.
+
+Für die Wartung stehen im Konsolenordner zwei lesende Befehle bereit:
+
+```sh
+python activity.py --limit 5
+python activity.py --id HEX
+```
+
+Die erste Abfrage liefert ausschließlich Statusmetadaten, keine Auftragstexte oder Antworten. `HEX` wird durch die ID eines Eintrags ersetzt; die Einzelabfrage liefert dessen begrenzten, bereinigten Inhalt. Jede JSON-Ausgabe ist auf 7000 Byte begrenzt. Die CLI liest nur eine vorhandene lokale SQLite-Datenbank und legt bei fehlenden Daten keine an. Die strikte Diagnose verweigert Datenbanken im WAL-Modus oder mit WAL-/SHM-Begleitdateien, damit auch beim Lesen keine Dateien angelegt oder verändert werden. Die Daten sind lokal und unverschlüsselt; bekannte sensible Angaben werden für die Ausgabe bereinigt, eine vollständige Erkennung beliebiger Geheimnisse in Freitext ist damit nicht zugesichert. Keine Zugangsdaten in Aufträge schreiben.
+
+Der bestehende, auf zwei Stunden begrenzte Wartungszugang bleibt erforderlich, damit ein berechtigter Helfer diesen Verlauf auf dem Handy lesen kann. Die Funktion richtet keine permanente Fernverbindung, Chrome- oder Vollhandyfreigabe und keine Cloud-Synchronisation ein. Sie benötigt keine zusätzlichen Dienste und verursacht keine zusätzliche Renderlast oder Dienstkosten. Die installierte Android-App muss für diese Konsolenfunktion nicht ersetzt werden; die Python-Konsole und ihre lokale Datenbank bleiben getrennte Bestandteile. Der tatsächlich installierte Stand und die Anzeige auf dem Handy sind gesondert zu prüfen.
 
 ## Funktionsumfang / Abnahme
 - [x] Einfache deutschsprachige mobile Oberfläche, Texteingabe.

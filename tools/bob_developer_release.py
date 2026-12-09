@@ -12,7 +12,7 @@ from tools.bob_developer_apk_gate import verify_apk
 
 
 CONSOLE_FILES = (
-    "bob-entwickler/app.py", "bob-entwickler/goals.py",
+    "bob-entwickler/app.py", "bob-entwickler/activity.py", "bob-entwickler/goals.py",
     "bob-entwickler/drafts.py", "bob-entwickler/publish.py",
     "bob-entwickler/README.md",
 )
@@ -39,13 +39,21 @@ def check_source(repository, revision):
 
 
 def check_archive(repository, archive, revision):
+    # Old immutable releases predate the local journal. Decide their exact
+    # allowlist from their Git source, never from ZIP contents or working files.
+    activity = "bob-entwickler/activity.py"
+    committed_activity = subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(repository), "ls-tree", "-z",
+         "--name-only", revision, "--", activity])
+    files = CONSOLE_FILES if committed_activity else tuple(
+        name for name in CONSOLE_FILES if name != activity)
     with zipfile.ZipFile(archive) as bundle:
         actual = [name for name in bundle.namelist() if not name.endswith("/")]
-        if len(actual) != len(CONSOLE_FILES) or set(actual) != set(CONSOLE_FILES):
+        if len(actual) != len(files) or set(actual) != set(files):
             raise ValueError("Unexpected console archive contents")
         if sum(item.file_size for item in bundle.infolist()) > 4_000_000:
             raise ValueError("Console archive exceeds the unpacked limit")
-        for name in CONSOLE_FILES:
+        for name in files:
             expected = subprocess.check_output(
                 ["git", "--no-replace-objects", "-C", str(repository), "show", revision + ":" + name])
             if bundle.read(name) != expected:
