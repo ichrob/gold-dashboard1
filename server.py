@@ -92,8 +92,15 @@ def read_private_report_for_mcp(path, query=None):
     request = Request(base + path, method="GET",
                       headers={"X-Bob-Push-Token": PUSH_SERVICE_TOKEN,
                                "Accept": "application/json"})
+    compressed = path == '/simulation-status'
+    if compressed:
+        request.add_header('Accept-Encoding', 'gzip')
     with urlopen(request, timeout=8) as response:
-        body = response.read(2 * 1024 * 1024 + 1)
+        if compressed:
+            from json_response import read_http_body
+            body = read_http_body(response, 2 * 1024 * 1024)
+        else:
+            body = response.read(2 * 1024 * 1024 + 1)
     if len(body) > 2 * 1024 * 1024:
         raise ValueError("Private audit too large")
     result = json.loads(body)
