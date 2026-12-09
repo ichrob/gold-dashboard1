@@ -150,3 +150,41 @@ The immutable receipt is explicitly privateResearchOnly, sourceRightsVerified=fa
 liveQuoteVerified=false, fullProductCostsVerified=false, holdoutEligible=false,
 productionEligible=false, realOrders=false, action=WAIT. No production runtime
 or booking, no new cron and no Render/DB load.
+
+## Actual official daily Treasury development archive (09.12.2026)
+
+A bounded one-time official original read is now available for the previously
+implemented Treasury source contract. The official archive link is the
+1990–2024 CSV on the Treasury landing page:
+https://home.treasury.gov/interest-rates-data-csv-archive/ .
+Data.gov identifies this daily series as public/CC0-1.0:
+https://catalog.data.gov/dataset/interest-rate-statistics-daily-treasury-yield-curve-rates .
+This is an actual **current archive snapshot**; it is not an independently
+accepted historical vintage.
+
+- Actual local file receipt clock: 09.12.2026, 20:56:33.975 Europe/Zurich
+  (local file mtime, not an original economic release/first-seen time).
+- 555,456 bytes, raw SHA-256
+  258a594eb64e9d21d9e8574b0b8580b0a5230dce56bb284ec6aa49a9a260897f.
+- 8,757 unique, strictly descending dated original rows, 1990-01-02 to
+  2024-12-31, 14 exact fields. One historical 10Y field is explicitly absent
+  (2010-10-11); no replacement or imputation.
+- The 2024-only development projection has 250 unique 10Y rows,
+  2024-01-02 through 2024-12-31, exact integer basis points. Two separate local
+  implementations (Python decimal/CSV and Node bounded projection) produced
+  the same canonical SHA-256
+  5ffa84dae9929b8c796eb2e5e1294ada73a3288df42164cf3db4c32bf17c16d0.
+  No 2025/26 values were read. Only the aggregate unsigned receipt, not the
+  original or projected numeric series, is retained in Git:
+  `research/evidence/aurum_treasury_2024_unsigned_archive_receipt.json`.
+
+`node --test research/aurum_treasury_archive_projection.test.mjs` passes four
+bounded schema/clock/holdout/number integrity tests. The unchanged source
+contract also passes its 26 synthetic assertions. The new reader can project
+the exact original to the existing source receipt contract, but never signs
+its own source acceptance. Independently accepted rights metadata,
+holdout plan, witness signature, actual historical timing and calendar
+remain mandatory. This candidate provides no observed as-of minute, no
+intraday factor, no calibrated forecast and no positive efficacy. WAIT,
+holdout unopened, no provider/Render/DB load, no second permanent archive
+and no orders.
