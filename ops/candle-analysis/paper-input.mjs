@@ -30,7 +30,7 @@ export function parseBackupSpot(payload, now) {
 }
 
 async function readSpot(url) {
-  const res = await fetch(url, {redirect:'error', cache:'no-store', signal:AbortSignal.timeout(3000),
+  const res = await fetch(url, {redirect:'manual', cache:'no-store', signal:AbortSignal.timeout(3000),
     headers:{Accept:'application/json'}});
   if (!res.ok || !res.body) throw Error('spot-unavailable');
   const reader = res.body.getReader(), decoder = new TextDecoder();

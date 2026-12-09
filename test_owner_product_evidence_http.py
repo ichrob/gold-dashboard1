@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import android_telemetry
 import owner_product_evidence as evidence
+import owner_cloudflare_config
 import push_server
 import report_admission
 from test_owner_product_evidence import NOW, iso, report, source, source_context
@@ -76,6 +77,7 @@ class ProductEvidenceHttpTests(unittest.TestCase):
         self.cache.observe(self.cache.begin_read(), report('quote'),
                            source_context(), NOW)
         self.enterContext(patch.object(evidence, '_cache', self.cache))
+        self.enterContext(patch.object(owner_cloudflare_config, '_cache', owner_cloudflare_config.ConfigurationCache()))
         self.enterContext(patch.object(evidence, '_clock', return_value=NOW))
         self.enterContext(patch.object(push_server, 'db', self.database.connect))
         self.enterContext(patch.object(push_server, 'PUSH_SERVICE_TOKEN', 'service-fixture'))
@@ -116,7 +118,8 @@ class ProductEvidenceHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(result, dict(ok=True, saved=True, reportId='c' * 32,
             diagnosticCapabilities={'pinProbeInterruptionReasonV1': True},
-            ownerProductEvidence=self.cache.snapshot(NOW)))
+            ownerProductEvidence=self.cache.snapshot(NOW),
+            ownerCloudflareConfig=owner_cloudflare_config.snapshot()))
         self.assertEqual(self.database.saved, [payload['report']])
         self.assertEqual(payload, before)
         self.assertEqual(read.call_count, 1)
@@ -161,7 +164,8 @@ class ProductEvidenceHttpTests(unittest.TestCase):
             status, result = self.request('/android-diagnostic-status')
         self.assertEqual(status, 200)
         self.assertEqual(result, dict(status='not-paired', readOnly=True, remoteControl=False,
-            listImports=[], devices=[], ownerProductEvidence=self.cache.snapshot(NOW)))
+            listImports=[], devices=[], ownerProductEvidence=self.cache.snapshot(NOW),
+            ownerCloudflareConfig=owner_cloudflare_config.snapshot()))
         self.assertEqual(read.call_count, 1)
         self.assertEqual(len([x for x in self.database.events if x.startswith('SELECT ')]), 1)
         self.assertEqual(len([x for x in self.database.events if x.startswith('SET ')]), 2)

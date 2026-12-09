@@ -3,6 +3,27 @@ const families = new Set(["independent-intraday", "confirmed-scenario"]);
 const digest = /^[0-9a-f]{64}$/;
 import { WorkerEntrypoint } from "cloudflare:workers";
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function modelCompute(env, version) {
+  const ns = env.SHADOW_MODEL_COMPUTE;
+  if (typeof version !== "string" || !uuid.test(version) ||
+      typeof ns?.idFromName !== "function" || typeof ns?.get !== "function")
+    throw new Error("private shadow compute unavailable");
+  return {stub:ns.get(ns.idFromName("shadow-model-compute-v1")), version};
+}
+function callModel(model, envelope) {
+  // Never use the potentially over-budget normal Python HTTP Worker.
+  return model.stub.fetch("https://model.internal/transition", {
+    method:"POST", redirect:"manual",
+    headers:{"Content-Type":"application/json", "X-Bob-Model-Version":model.version},
+    body:JSON.stringify(envelope)
+  });
+}
+function modelResponseBound(response, model) {
+  return response.headers.get("X-Bob-Model-Version") === model.version &&
+    response.headers.get("X-Bob-Shadow-Compute") === "sqlite-do-v1";
+}
+
 export default class extends WorkerEntrypoint {
   fetch() { return new Response("Not found", { status: 404 }); }
 
@@ -29,15 +50,15 @@ export default class extends WorkerEntrypoint {
       if (checkpoint.nextDigest !== input.expectedStateDigest) throw new Error("checkpoint gap");
       // Python verifies the saved predecessor using canonical Python JSON.
     }
-    // Keep the complete numerical representation inside Python. The service
-    // binding carries text and the first tick has no saved predecessor field.
+    // Keep the complete numerical representation inside Python. The private
+    // DO carries text; the first tick has no saved predecessor field. A missing
+    // direct binding/pin blocks before a new diagnosis or checkpoint write.
     const envelope = checkpoint ? {snapshot, saved:checkpoint.stateJson} : {snapshot};
+    const model = modelCompute(this.env,this.env.SHADOW_MODEL_VERSION);
     let phase = "model-invocation";
     let result;
     try {
-      const response = await this.env.MODEL.fetch("https://model.internal/transition", {
-        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(envelope)
-      });
+      const response = await callModel(model,envelope);
       if (!response.ok) {
         const code = await response.text();
         const known = ["predecessor-digest","clock","size","model-input","module","attribute",
@@ -45,10 +66,14 @@ export default class extends WorkerEntrypoint {
         phase = known.includes(code) ? code : "model-http-" + response.status;
         throw new Error("model rejected");
       }
+      phase = "model-version";
+      if (!modelResponseBound(response,model)) throw new Error("model version mismatch");
       phase = "model-response";
       result = await response.json();
       phase = "next-digest";
-      if (result.nextStateDigest !== expectedNextDigest || result.realOrders !== false)
+      if (result.nextStateDigest !== expectedNextDigest || result.realOrders !== false ||
+          typeof result.stateJson !== "string" || result.stateJson.length > limit ||
+          await hash(result.stateJson) !== expectedNextDigest)
         throw new Error("simulation mismatch");
     } catch {
       // Two fixed private receipts. No prices, input snapshots or accounts.
@@ -72,7 +97,6 @@ export default class extends WorkerEntrypoint {
     const revision = "4e31498ff8c01aebe7ec49e26bba6d8c6f6d0fad";
     // GitHub merge commit #2386, 2026-12-01T20:21:26Z.
     const revisionIntegratedAt = 1796156486000;
-    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
     const config = JSON.parse(this.env.PAPER_CPU_COMPARE_EPOCH);
     const wall = Date.now();
     const validClock = t => Number.isSafeInteger(t) && t > 0;
@@ -135,6 +159,8 @@ export default class extends WorkerEntrypoint {
     // alone protects the ledger but cannot bound concurrent or failed CPU
     // attempts across sender processes/restarts. Four fixed receipt keys
     // maximum for this epoch; never release a claim after ambiguous failure.
+    // Binding and pin must exist before burning a single-invocation claim.
+    const model = modelCompute(this.env,config.modelVersionId);
     const slot = cp ? cp.matched + 1 : 1;
     const claimKey = "simulation-shadow/comparison/" + epoch + "/claims/" +
       family + "-" + slot + ".json";
@@ -149,11 +175,9 @@ export default class extends WorkerEntrypoint {
     // an uncertain invocation; keep earlier matched evidence intact.
     if (Date.now() >= config.expiresAt) throw new Error("epoch expired");
     const envelope = cp ? {snapshot, saved:cp.stateJson} : {snapshot};
-    const response = await this.env.MODEL.fetch("https://model.internal/transition", {
-      method:"POST", headers:{"Content-Type":"application/json", "X-Bob-Model-Version":config.modelVersionId}, body:JSON.stringify(envelope)
-    });
+    const response = await callModel(model,envelope);
     if (!response.ok) throw new Error("epoch model rejected");
-    if (response.headers.get("X-Bob-Model-Version") !== config.modelVersionId)
+    if (!modelResponseBound(response,model))
       throw new Error("epoch model version mismatch");
     const result = await response.json();
     if (result.realOrders !== false || result.nextStateDigest !== expectedNextDigest ||

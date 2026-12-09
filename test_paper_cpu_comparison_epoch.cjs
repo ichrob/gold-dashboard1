@@ -32,7 +32,23 @@ function fixture() {
     legacy.set(key,body);
     anchors[family] = {checkedAt:base-600000,nextDigest:sha(stateJson)};
   }
+  const compute={async fetch(url,{body,headers,redirect}) {
+    assert.equal(url,"https://model.internal/transition");
+    assert.equal(redirect,"manual");
+    modelCalls++;
+    assert.equal(headers["X-Bob-Model-Version"],modelVersionId);
+    const envelope=JSON.parse(body), packet=JSON.parse(envelope.snapshot);
+    const predecessor=envelope.saved===undefined?packet.state:JSON.parse(envelope.saved);
+    assert.equal(sha(JSON.stringify(predecessor)),packet.expectedStateDigest);
+    const stateJson=JSON.stringify({...predecessor,checkedAt:packet.now});
+    return {ok:true,headers:new Headers({"X-Bob-Model-Version":modelVersionId,
+      "X-Bob-Shadow-Compute":"sqlite-do-v1"}),json:async()=>({stateJson,nextStateDigest:sha(stateJson),realOrders:false})};
+  }};
   const env = {
+    SHADOW_MODEL_VERSION:modelVersionId,
+    SHADOW_MODEL_COMPUTE:{idFromName(name){assert.equal(name,"shadow-model-compute-v1");return name;},
+      get(name){assert.equal(name,"shadow-model-compute-v1");return compute;}},
+    MODEL:{async fetch(){throw Error("legacy Python HTTP worker must never be called");}},
     PAPER_CPU_COMPARE_EPOCH:JSON.stringify({epoch,revision,modelVersionId,issuedAt:base-1000,
       expiresAt:base+60000,anchors}),
     CHECKPOINTS:{
@@ -50,16 +66,7 @@ function fixture() {
         else writes++;
         return {etag:'write-'+sequence};
       }
-    },
-    MODEL:{async fetch(_url,{body,headers}) {
-      modelCalls++;
-      assert.equal(headers["X-Bob-Model-Version"],modelVersionId);
-      const envelope=JSON.parse(body), packet=JSON.parse(envelope.snapshot);
-      const predecessor=envelope.saved===undefined?packet.state:JSON.parse(envelope.saved);
-      assert.equal(sha(JSON.stringify(predecessor)),packet.expectedStateDigest);
-      const stateJson=JSON.stringify({...predecessor,checkedAt:packet.now});
-      return {ok:true,headers:new Headers({"X-Bob-Model-Version":modelVersionId}),json:async()=>({stateJson,nextStateDigest:sha(stateJson),realOrders:false})};
-    }}
+    }
   };
   const packet=(family,previousAt,now)=>{
     const old=state(family,previousAt);
@@ -67,7 +74,7 @@ function fixture() {
     const expected=sha(JSON.stringify({...old,checkedAt:now}));
     return [family,raw,expected];
   };
-  return {env,store,anchors,packet,legacy,calls:()=>modelCalls,writes:()=>writes,claims:()=>claims,
+  return {env,compute,store,anchors,packet,legacy,calls:()=>modelCalls,writes:()=>writes,claims:()=>claims,
     worker:()=>new ctx.Worker(env)};
 }
 
@@ -126,6 +133,28 @@ function fixture() {
     await assert.rejects(f.worker().compare(...third),/invalid comparison epoch/);
     assert.equal(f.writes(),2);
   }
+  // Direct binding is mandatory. No old HTTP service fallback, no burned
+  // claims or checkpoint writes, even when the old service exists.
+  const noBinding=fixture();
+  delete noBinding.env.SHADOW_MODEL_COMPUTE;
+  await assert.rejects(noBinding.worker().compare(...noBinding.packet('confirmed-scenario',base-30000,base)),/private shadow compute unavailable/);
+  assert.equal(noBinding.claims(),0);assert.equal(noBinding.calls(),0);assert.equal(noBinding.writes(),0);
+  const legacyDirect=fixture();
+  delete legacyDirect.env.PAPER_CPU_COMPARE_EPOCH;
+  const legacyPacket=legacyDirect.packet('confirmed-scenario',base-600000,base);
+  const oldPin=legacyDirect.env.SHADOW_MODEL_VERSION;
+  delete legacyDirect.env.SHADOW_MODEL_VERSION;
+  await assert.rejects(legacyDirect.worker().compare(...legacyPacket),/private shadow compute unavailable/);
+  assert.equal(legacyDirect.calls(),0);assert.equal(legacyDirect.writes(),0);
+  legacyDirect.env.SHADOW_MODEL_VERSION=oldPin;
+  assert.equal((await legacyDirect.worker().compare(...legacyPacket)).status,'matched');
+  assert.equal((await legacyDirect.worker().compare(...legacyPacket)).status,'replayed');
+  assert.equal(legacyDirect.calls(),1);assert.equal(legacyDirect.writes(),1);
+  const badCompute=fixture(), oldCompute=badCompute.compute.fetch;
+  badCompute.compute.fetch=async(...args)=>{const r=await oldCompute(...args);
+    r.headers.delete("X-Bob-Shadow-Compute");return r;};
+  await assert.rejects(badCompute.worker().compare(...badCompute.packet('confirmed-scenario',base-30000,base)),/epoch model version mismatch/);
+  assert.equal(badCompute.claims(),1);assert.equal(badCompute.writes(),0);
   // Missing runtime pin is rejected before claims; a wrong response version
   // cannot commit a result and never releases its already-burned slot.
   const unpinned=fixture();
@@ -136,8 +165,8 @@ function fixture() {
   await assert.rejects(unpinned.worker().compare(...pinPacket),/invalid comparison epoch/);
   assert.equal(unpinned.claims(),0);
   const wrong=fixture();
-  const invoke=wrong.env.MODEL.fetch;
-  wrong.env.MODEL.fetch=async(...args)=>{const r=await invoke(...args);return {...r,headers:new Headers({"X-Bob-Model-Version":"wrong"})};};
+  const invoke=wrong.compute.fetch;
+  wrong.compute.fetch=async(...args)=>{const r=await invoke(...args);return {...r,headers:new Headers({"X-Bob-Model-Version":"wrong"})};};
   await assert.rejects(wrong.worker().compare(...pinPacket),/epoch model version mismatch/);
   assert.equal(wrong.writes(),0);
   assert.equal(wrong.claims(),1);
@@ -174,16 +203,16 @@ function fixture() {
   // Explicitly hold the winning invocation in flight so the competing
   // sender cannot see an already committed result and simply replay it.
   async function race(packet) {
-    const original=f.env.MODEL.fetch;
+    const original=f.compute.fetch;
     let entered,release;
     const ready=new Promise(resolve=>{entered=resolve;});
     const hold=new Promise(resolve=>{release=resolve;});
-    f.env.MODEL.fetch=async(...args)=>{entered();await hold;return original(...args);};
+    f.compute.fetch=async(...args)=>{entered();await hold;return original(...args);};
     const winner=f.worker().compare(...packet);
     try {
       await Promise.race([ready,winner.then(()=>{throw new Error('missing invocation barrier');})]);
       await assert.rejects(f.worker().compare(...packet),/already reserved/);
-    } finally {release();f.env.MODEL.fetch=original;}
+    } finally {release();f.compute.fetch=original;}
     assert.equal((await winner).status,'matched');
   }
   await race(first);
@@ -204,8 +233,8 @@ function fixture() {
   await assert.rejects(f.worker().compare(...f.packet(family,base,base+30000)),/epoch checkpoint integrity/);
   assert.equal(f.calls(),calls);
   const other=fixture();
-  const original=other.env.MODEL.fetch;
-  other.env.MODEL.fetch=async(...args)=>{
+  const original=other.compute.fetch;
+  other.compute.fetch=async(...args)=>{
     const r=await original(...args);
     const out=await r.json();
     out.stateJson+=' ';
@@ -222,7 +251,7 @@ function fixture() {
   await failed.worker().compare(...first);
   const accepted=failed.store.get(key).body;
   let failedCalls=0;
-  failed.env.MODEL.fetch=async()=>{failedCalls++;throw new Error('lost acknowledgement');};
+  failed.compute.fetch=async()=>{failedCalls++;throw new Error('lost acknowledgement');};
   await assert.rejects(failed.worker().compare(...second),/lost acknowledgement/);
   await assert.rejects(failed.worker().compare(...second),/already reserved/);
   assert.equal(failedCalls,1);

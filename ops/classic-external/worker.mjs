@@ -1,9 +1,14 @@
 import {DurableObject} from 'cloudflare:workers';
+import {classicProductBindingReady,readClassicProductInput,composeClassicPacket} from './classic-input-bridge.mjs';
+import {selectProfiles,evaluate} from './classic-selection.mjs';
+import {classicTradingMinute} from './classic-clock.mjs';
 import {
   bookClassicObservation,
   classicProfiles,
+  classicMarketInputVersion,classicMarketInputHeaders,verifyClassicMarketCompute,
   openClassicCampaign,
   prepareClassicInput,
+  readClassicScheduledReceipt,
   verifyClassicObservation,
 } from './cloudflare-ledger.mjs';
 
@@ -28,17 +33,23 @@ export function campaignEnds(raw, startAt) {
   return ends;
 }
 
-export function verifyClassicPacket(packet, scheduledTime) {
+function verifyClassicMarketPacket(packet, scheduledTime) {
   if (!Number.isSafeInteger(scheduledTime) || scheduledTime<=0 ||
       !packet || typeof packet!=='object' || Array.isArray(packet) ||
       packet.scope!=='external-paper-comparison-v1' ||
       packet.classicInputStatus!=='policy-confirmed' ||
       !Number.isSafeInteger(packet.now) || packet.now<scheduledTime ||
       packet.now>=scheduledTime+60000 || !packet.classicMarket ||
-      !exactProfiles(packet.selections) ||
-      !packet.quotes || typeof packet.quotes!=='object' || Array.isArray(packet.quotes)) {
+      !packet.monitoring || typeof packet.monitoring!=='object' || Array.isArray(packet.monitoring)) {
     throw Error('classic packet unavailable');
   }
+  return packet;
+}
+export function verifyClassicPacket(packet, scheduledTime) {
+  verifyClassicMarketPacket(packet,scheduledTime);
+  if(!exactProfiles(packet.selections) || !packet.quotes ||
+     typeof packet.quotes!=='object' || Array.isArray(packet.quotes) || !packet.productInputEvidence)
+    throw Error('classic complete input unavailable');
   return packet;
 }
 
@@ -50,25 +61,36 @@ async function boundedJson(response, label, limit=1048576) {
   catch { throw Error(label+' invalid'); }
 }
 
-async function firstInput(env, scheduledTime) {
+async function firstInput(env, scheduledTime, beforeInput) {
+  const productInput=await beforeInput([]);
   const response=await env.CLASSIC_INPUT.fetch('https://analysis.internal/classic-input',{
-    method:'POST',headers:{'Content-Type':'application/json'},body:'{}',redirect:'manual'});
-  return {previousSlot:null,input:verifyClassicPacket(
-    await boundedJson(response,'classic input'),scheduledTime)};
+    method:'POST',headers:classicMarketInputHeaders(env.CLASSIC_INPUT_VERSION),body:'{}',redirect:'manual'});
+  const marketComputeEvidence=verifyClassicMarketCompute(response,env.CLASSIC_INPUT_VERSION);
+  return {previousSlot:null,input:{...verifyClassicMarketPacket(
+    await boundedJson(response,'classic input'),scheduledTime),marketComputeEvidence},productInput};
 }
 
-async function planWith(env, snapshot, observationJson) {
-  if(typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION))
-    throw Error('classic model version unavailable');
-  const body=JSON.stringify({snapshot,observationJson});
+function modelComputeReady(env) {
+  const ns=env.CLASSIC_MODEL_COMPUTE;
+  return typeof ns?.idFromName==='function' && typeof ns?.get==='function';
+}
+
+async function callModel(env, route, payload) {
+  if(!modelComputeReady(env) || typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION))
+    throw Error('classic model compute binding or version unavailable');
+  const body=JSON.stringify(payload);
   if (new TextEncoder().encode(body).length>1048576) throw Error('classic model request size');
-  const response=await env.CLASSIC_MODEL.fetch('https://model.internal/classic-plan',{
+  const ns=env.CLASSIC_MODEL_COMPUTE;
+  // Direct private cross-Worker SQLite DO binding. Do not invoke the ordinary
+  // Python HTTP isolate (observed 234 ms cold CPU on the Free account).
+  const response=await ns.get(ns.idFromName('classic-model-v1')).fetch('https://model.internal/'+route,{
     method:'POST',headers:{'Content-Type':'application/json',
       'X-Bob-Classic-Model-Version':env.CLASSIC_MODEL_VERSION},body,redirect:'manual'});
   if(response.headers.get('X-Bob-Classic-Model-Version')!==env.CLASSIC_MODEL_VERSION)
     throw Error('classic model version mismatch');
   return boundedJson(response,'classic model',2097152);
 }
+const planWith=(env,snapshot,observationJson)=>callModel(env,'classic-plan',{snapshot,observationJson});
 
 export class ClassicLedger extends DurableObject {
   async fetch(request) {
@@ -87,16 +109,26 @@ export class ClassicLedger extends DurableObject {
           body.scheduledTime%60000!==0) throw Error();
       scheduledTime=body.scheduledTime;
     } catch { return new Response(null,{status:400,headers:noStore}); }
-    if(Math.abs(Date.now()-scheduledTime)>=60000)
+    if(Date.now()<scheduledTime || Date.now()-scheduledTime>=60000)
       return Response.json({status:'blocked'},{status:409,headers:noStore});
+    if(!classicTradingMinute(scheduledTime))
+      return Response.json({status:'outside-session'},{status:409,headers:noStore});
 
     try {
       const storage=this.ctx.storage;
       const opened=storage.transactionSync(()=>storage.sql.exec(
         "SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name='classic_campaign'").one().n===1);
-      const prepared=opened ? await prepareClassicInput(storage,classicCampaign,this.env.CLASSIC_INPUT) :
-        await firstInput(this.env,scheduledTime);
-      const packet=verifyClassicPacket(prepared.input,scheduledTime);
+      if(opened){
+        const saved=readClassicScheduledReceipt(storage,scheduledTime);
+        if(saved)return Response.json({campaign:classicCampaign,slot:saved.slot,status:saved.status},
+          {headers:noStore});
+      }
+      const beforeInput=held=>readClassicProductInput(this.env,scheduledTime,held);
+      const prepared=opened ? await prepareClassicInput(storage,classicCampaign,this.env.CLASSIC_INPUT,this.env.CLASSIC_INPUT_VERSION,beforeInput) :
+        await firstInput(this.env,scheduledTime,beforeInput);
+      const market=verifyClassicMarketPacket(prepared.input,scheduledTime);
+      const packet=verifyClassicPacket(await composeClassicPacket(market,prepared.productInput,classicProfiles,
+        data=>callModel(this.env,'classic-select-inputs',data),selectProfiles,evaluate,prepared.previousSlot===null),scheduledTime);
       if (!opened) {
         await verifyClassicObservation(packet,packet.selections,packet.quotes);
         if(Object.keys(packet.monitoring).length!==0) throw Error('unexpected opening positions');
@@ -106,8 +138,8 @@ export class ClassicLedger extends DurableObject {
       const result=await bookClassicObservation(storage,prepared.previousSlot,packet,
         packet.selections,packet.quotes,(snapshot,observationJson)=>
           planWith(this.env,snapshot,observationJson),Date.now,
-        this.env.CLASSIC_EARLY_WARNING==='1');
-      return Response.json({campaign:classicCampaign,slot:Math.floor(packet.now/30000),status:result.status},
+        this.env.CLASSIC_EARLY_WARNING==='1',scheduledTime);
+      return Response.json({campaign:classicCampaign,slot:result.slot,status:result.status},
         {headers:noStore});
     } catch (error) {
       console.error('BOB_CLASSIC_TICK_FAILED',error instanceof Error?error.name:'Error');
@@ -125,7 +157,8 @@ export default {
         request.headers.get('Authorization')!=='Bearer '+env.CLASSIC_DISPATCH_TOKEN) {
       return new Response(null,{status:404,headers:noStore});
     }
-    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !env.CLASSIC_MODEL ||
+    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !modelComputeReady(env) || !classicProductBindingReady(env) ||
+        !classicMarketInputVersion(env.CLASSIC_INPUT_VERSION) ||
         typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION) ||
         typeof env.CLASSIC_DO_TOKEN!=='string' || env.CLASSIC_DO_TOKEN.length<32) {
       return new Response(null,{status:503,headers:noStore});

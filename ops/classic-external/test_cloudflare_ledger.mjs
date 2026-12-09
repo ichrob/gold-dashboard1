@@ -35,11 +35,15 @@ export class Ledger extends DurableObject {
       const requests=[];
       try {
         const out=await prepareClassicInput(storage,classicCampaign,{fetch:async(url,options)=>{
+          if(options.headers['X-Bob-Classic-Input-Version']!=='33333333-3333-4333-8333-333333333333')
+            throw Error('wrong fixture input version');
           requests.push({url,trades:JSON.parse(options.body)});
           const monitoring=Object.fromEntries(Object.keys(requests[0].trades).map(p=>[p,{ready:true}]));
           return Response.json({scope:'external-paper-comparison-v1',classicMarket:{ready:true},
-            classicInputStatus:'policy-confirmed',monitoring:raise?{}:monitoring});
-        }});
+            classicInputStatus:'policy-confirmed',monitoring:raise?{}:monitoring},{headers:{
+              'X-Bob-Classic-Input-Version':'33333333-3333-4333-8333-333333333333',
+              'X-Bob-Classic-Market-Compute':'sqlite-do-v1'}});
+        }},'33333333-3333-4333-8333-333333333333');
         return Response.json({previousSlot:out.previousSlot,requests});
       } catch(e){return Response.json({error:e.message,requests});}
     }

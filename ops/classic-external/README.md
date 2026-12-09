@@ -63,17 +63,154 @@ still requires separately supplied service bindings for the independently
 verified product/input source and isolated Python model, two private secrets,
 the exact original profile deadlines and an explicit activation change.
 
-The candidate configs now name the two private services explicitly. The
-Python model has no route or trigger and returns a plan only when its actual
-Cloudflare version UUID matches the version pinned by the ledger Worker.
+The candidate configs name the existing private candle input service and
+the private, cross-Worker SQLite Durable Object binding
+`CLASSIC_MODEL_COMPUTE` to `ClassicModel` in `bob-classic-model`.
+The ledger calls the named DO directly, and the ordinary Python HTTP entry
+returns 404. The DO returns a plan only when its actual Cloudflare version
+UUID matches the version pinned by the ledger. Missing bindings or versions
+fail closed, including when the retired HTTP service binding exists.
 Neither candidate config creates a schedule or enables the campaign.
+
+### Private input and scheduler identity
+
+The candle endpoint returns an original market packet, not selections or
+product quotes. The Classic entry composes it with the separately supplied
+private `CLASSIC_PRODUCTS` binding, whose actual source version UUID and
+distinct bearer secret must be pinned. That service must return
+`classic-original-product-source-v1` for the requested minute, an exact
+original `degiro-screenshot` product-list JSON and its SHA-256, its
+capture clock, and the original quote envelopes (including explicit negative
+observations) for every list member and every currently held ISIN. The list
+clock and any original correction clock are preserved. The source must not
+send fabricated paper approvals, re-date quotes or use Render as a fallback.
+No such continuous provider service is asserted to exist by this candidate.
+
+The verified list precedes acquisition of the common market snapshot.
+The isolated Python module projects the same original account-market and
+paper-quote policies used by the planner. The generated static
+`classic-selection.mjs` evaluates the eight original selectors in the DO.
+The source evidence is included in the hashed observation for booking.
+**Opening/new entries:** the raw quote must carry an explicit executable
+issuer-venue proof before paper projection. The closed candidate contract
+accepts EUR non-OTC exchange pairs only: XSTU or XFRA with the corresponding
+official exchange HTTPS source, `priceKind=issuer-bid-ask`,
+`isExecutableQuote=true`, `degiroExecutable=false`, `tradeApproved=false`,
+current market status, and separately timed original bid/ask (maximum 90s).
+`venueAction` is a structured `original-issuer-firm-pair-v1` receipt with
+`action=BID_ASK`, matching ISIN, MIC, currency, original source URL, side,
+both prices and timestamps, verified same-day KO value/source/time and
+review clock (under 8h), `originalSha256` of the actual provider response,
+and `realOrders=false`. Its exact field bindings are checked by
+`classic_private_plan.entry_deadline`; a producer must independently prove
+the original bytes, source access and rights. A label, screenshot, chart,
+research-only backup or self-asserted audit value is never this proof.
+No actual authorized exchange feed is claimed by this contract.
+
+The complete original list identity is retained. Its entry-admitted ISINs
+are filtered before ranking and in both returned candidate arrays. The
+private compute route independently rechecks the raw proof, list membership,
+every choice, and any new case; the original quote/KO deadline still applies
+through commit. For already-held cases the original raw valuation/stop
+quotes are kept separately, including valid research-only observations;
+missing quotes use the original unpriced-position rules. They cannot open
+new cases. A first receipt without any qualified listed original is blocked.
+No broker order or execution approval is created.
+An incomplete source packet is a technical blocker, not a neutral market.
+
+The existing minute trigger now uses the original Zurich 08:00–22:00
+workflow and cohort closure dates. Each scheduled minute has one durable
+identity independent of the actual observation half-minute. Its mapping
+to the exact committed receipt is created atomically with all eight
+controls. A retry—even if the market has changed to the second half of
+the same minute—returns the original receipt before further input or model
+requests. No previous-slot or quote-expiry safety check is relaxed.
+
+### Candidate compute budget
+
+The ledger invokes the private SQLite Durable Object `ClassicModel` directly
+with version-pinned, bounded requests. No stateless Python HTTP router,
+financial state, alarm, or separate schedule is used by the model. It runs
+the existing pure Python planner and selection projection. The only
+authoritative financial object is still `ClassicLedger`.
+The pinned Zurich timezone is initialized and validated in the live DO
+before importing original model modules, never in an upload snapshot. Cloudflare documents
+longer CPU allowances for Durable Objects and a separate daily Free
+duration/storage budget:
+https://developers.cloudflare.com/durable-objects/platform/limits/ and
+https://developers.cloudflare.com/durable-objects/platform/pricing/ .
+The actual private synthetic provider pilot on 09 Dec 2026 is documented
+in [the redacted capacity receipt](evidence/classic-provider-capacity-20261209.json).
+Two original guarded 8-account transitions and the original selection
+projection returned exact reference bytes in Cloudflare DO version
+`4d34feac-5dfe-4f28-b4e8-1485869e396c`; DO CPU 412/38/6 ms, wall
+416/63/45 ms. No Python HTTP invocation occurred in the successful
+direct-DO tests. Prior provider runs measured 234 ms cold CPU in the
+stateless Python router and independently identified `ZoneInfoNotFoundError`
+after the upload snapshot. The fixed model remains private, unbound from
+any booking writer; test access was retired. This is measured compute
+capacity for three synthetic calls, not a full natural-market/ledger,
+storage, or daily-total entitlement proof. Verify the complete private
+daily path and account-wide quotas before activation. Keep no extra cron,
+automatic upgrade or paid fallback.
+
+### Original market computation must not run in the Free HTTP CPU budget
+
+The recorded 07.12.2026 original 08:20/08:21 provider input attempts left
+0/2 receipts. The then-deployed candle-analysis invocations consumed
+42.332/16.496 ms CPU; the source-state invocations failed. This is an
+observed previous runtime failure, not a new candidate measurement.
+The separately measured old Python shadow model also exceeded 10 ms.
+Moving only the Python planning work cannot clear the market evaluator's
+additional CPU requirement.
+
+The candidate therefore exports **PaperMarketCompute** within the existing
+private `bob-candle-analysis` worker. Its HTTP router forwards the request
+stream directly to the named SQLite DO. D1 reading (the same one-statement
+six-window read), digest/clock checks, original static evaluator, per-distinct
+open-position monitoring, spot lookup and response serialization happen in
+the DO. No table, ledger, alarm, added feed read or new scheduler. The
+existing legacy comparison GET uses it only when bound; its previously
+deployed behavior is unchanged otherwise. Classic must return a blocked
+response without this private compute binding, never fall back to the
+ordinary HTTP evaluator. The ledger verifies the exact private
+`CLASSIC_INPUT_VERSION`, response version/compute marker and includes
+verified market compute version in the hashed observation.
+
+Before any rollout, review the exact head and build the byte-verified
+`evaluator.mjs` via the existing `build_cloudflare_background.py` generator.
+The deployment owner must preserve all existing private candle-analysis
+settings and its existing DB ID, add the Worker Version Metadata binding
+`CF_VERSION_METADATA`, the within-worker `PAPER_MARKET_COMPUTE` DO binding
+and a single SQLite class migration for PaperMarketCompute, with no
+public route/preview and no additional cron. New Classic writer and model
+remain disabled. No deploy command or real DB/namespace ID is included.
+The version UUID and the named DO must be read back before enabling
+Classic; the old market worker cannot satisfy the new marker. Test
+runtime uses only synthetic policy/spot/240 closed windows and 8 distinct
+open monitors; no real market or independent source permission.
+Actual provider CPU, duration, requests, current free reserve, source
+authorization and natural 8/8 financial receipts still require controlled
+acceptance. The stateless compute DO is not a second booking authority.
+
+
+For an offline build, generate the selector using
+`python ops/classic-external/build_cloudflare_selection.py /tmp/classic-selection.mjs`.
+Stage that file as `classic-selection.mjs` alongside the candidate's source
+modules and config, exactly as the regular CI dry run does. The new local
+tests exercise the real isolated Python code and original generated selector
+with synthetic source packets and native SQLite as well as the existing
+workerd integration. They are not live source or provider deployment proofs.
 
 The isolated Python Worker package alongside the older shadow models,
 verified product list and issuer quote source, measured free CPU/storage
 budget and regular provider execution remain to be accepted. The
-test uses local CPython for the original model and workerd for storage.
-CI also checks all twelve source-kind transitions inside the actual local
-Python Worker runtime against those same independent eight-account results.
+tests keep all twelve source-kind and eight early-warning reference
+transitions in the isolated original model/SQLite comparisons. The actual
+local Python Worker additionally checks the guarded, synthetic firm opening
+and held-only valuation against their CPython results; all twenty legacy
+unbound vectors must be rejected as runtime input. That distinguishes
+economic-model parity from the new-campaign production admission gate.
 Verify three natural complete eight-profile slots and recovery.
 No import of previous balances, handoff manifest or old journal is needed.
 
