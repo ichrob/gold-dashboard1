@@ -54,7 +54,7 @@ def final_coverage(pin, key, clocks, drain, now_ms, manifest):
     micros = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
     if (type(drain) is not int or not 0 < drain * 1000 <= micros <= now_ms * 1000
             or manifest != entry['manifest'] or not isinstance(clocks, (list, tuple))
-            or any(type(clock) is not int or clock <= 0 or clock % 3600000 or clock >= drain
+            or any(type(clock) is not int or clock <= 0 or clock % 3600000 or clock + 3600000 > drain
                    for clock in clocks)):
         raise ValueError('Final source snapshot does not cover the verified drain')
     # The reader accepts milliseconds. Round up to include a last sub-ms
