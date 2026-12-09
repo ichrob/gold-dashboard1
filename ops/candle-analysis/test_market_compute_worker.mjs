@@ -18,19 +18,6 @@ const policy=JSON.stringify({kind:'classic-verified-collection-v1',cohort:'synth
 const files=await Promise.all(['worker.mjs','paper-market-compute.mjs','paper-input.mjs'].map(async path=>{
   let contents=await readFile(new URL(path,import.meta.url),'utf8');
   if(path==='worker.mjs')contents='Date.now=()=>'+now+';\n'+contents;
-  if(path==='paper-market-compute.mjs'){
-    // CI-only diagnostics: surface the local synthetic fixture exception; this
-    // modified module is never deployed and contains no provider/account data.
-    contents=contents.replace("console.warn('BOB_PAPER_MARKET_COMPUTE',{code:codes.has(error?.message)?error.message:'input-unavailable'});",
-      "console.warn('BOB_PAPER_MARKET_COMPUTE_TEST',{name:error?.name,message:error?.message,stack:error?.stack});");
-  }
-  if(path==='paper-market-compute.mjs'){
-    // Only synthetic fixture data enters this isolated test, never live data.
-    // Capture the true caught error here; production logs stay redacted.
-    const marker='  } catch(error) {';
-    assert.equal(contents.split(marker).length,2);
-    contents=contents.replace(marker,marker+"\n    console.error('LOCAL_SYNTHETIC_MARKET_ERROR',error.name,error.message,error.stack);");
-  }
   if(path==='paper-input.mjs'){
     // A single test-only replacement for the owner's inaccessible private
     // policy proof; no original provider times/IDs, no bypass in deployable code.
