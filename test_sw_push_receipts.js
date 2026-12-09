@@ -19,6 +19,7 @@ class FakeCache {
 }
 async function main() {
   const listeners = {}, cachesMap = new Map(), requests = [], notifications = [];
+  let rejectPrefix = false;
   let status = 503, beforeReceipt, hang = false, rejectedId = null;
   const caches = {
     async open(name) {
@@ -56,10 +57,10 @@ async function main() {
       else opts.signal.addEventListener("abort", () => reject(new Error("aborted")), {once:true});
     });
     if (beforeReceipt) await beforeReceipt();
-    const code = body.receiptId === rejectedId ? 400 : status;
+    const code = body.receiptId === rejectedId || (rejectPrefix && body.receiptId.startsWith("0")) ? 400 : status;
     return {status:code, json:async () => ({stored:code===200})};
   };
-  vm.runInNewContext(fs.readFileSync("sw.js","utf8"), {
+  const boot = () => vm.runInNewContext(fs.readFileSync("sw.js","utf8"), {
     self, clients, caches, fetch, Response:FakeResponse,
     URL, Date, Promise, Number, String, JSON, Boolean, console,
     AbortController, clearTimeout, setTimeout: (fn, ms) => {
@@ -67,6 +68,7 @@ async function main() {
       return setTimeout(fn, hang ? 0 : ms);
     }
   }, {filename:"sw.js"});
+  boot();
   assert.equal(typeof listeners.push, "function");
   assert.equal(typeof listeners.notificationclick, "function");
   const settings = await caches.open("bob-push-settings");
@@ -162,6 +164,30 @@ async function main() {
   listeners.activate({waitUntil(p){activateWait=p;}});
   await activateWait;
   assert.equal((await queue.keys()).length,0);
+
+  // Bound each natural wake even across worker restarts. Eight permanent
+  // rejections cannot monopolize the queue while a ninth receipt is valid.
+  rejectPrefix = true;
+  const ids = Array.from({length:8}, (_,i)=>"0".repeat(31)+i).concat("f".repeat(32));
+  for (const id of ids) {
+    const claim = {receiptId:id, receiptExpiry:proof.receiptExpiry,
+      receiptProof:proof.receiptProof, receiptState:"show-resolved"};
+    await queue.put("/__bob_pending_push_receipt__/"+id+"/show-resolved",
+      new FakeResponse(JSON.stringify(claim)));
+  }
+  const start = requests.length;
+  for (let i=0;i<2;i++) {
+    boot();
+    const before = requests.length;
+    listeners.activate({waitUntil(p){activateWait=p;}});
+    await activateWait;
+    assert(requests.length - before <= 8);
+  }
+  assert(requests.slice(start).some(r=>r.receiptId===ids[8]), "ninth receipt must get a turn");
+  assert.equal((await queue.keys()).length,8);
+  rejectPrefix=false;
+  listeners.activate({waitUntil(p){activateWait=p;}});
+  await activateWait;
 
   // Expired proof cannot be retroactively turned into a receipt.
   const prev=requests.length;

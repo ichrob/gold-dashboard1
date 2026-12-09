@@ -70,8 +70,20 @@ function flushQueuedReceipts(cache = null) {
       cache = cache || await caches.open(RECEIPT_CACHE);
       await trimReceiptCache(cache);
       const keys = await cache.keys();
+      if (!keys.length) return;
       const deadline = Date.now() + RECEIPT_FLUSH_MS;
-      for (const key of keys.slice(0, 8)) {
+      // Keep signed payloads in their original queue. Only the last visited
+      // path is saved, so a worker restart or deletion of that item is safe.
+      const ordered = keys.sort((a,b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
+      const settings = await caches.open('bob-push-settings');
+      const cursorKey = '/__bob_push_receipt_cursor__';
+      const cursor = await settings.match(cursorKey);
+      let last = '';
+      try { if (cursor) last = await cursor.json(); } catch (_) { /* restart at first key */ }
+      const offset = Math.max(0, ordered.findIndex(k => new URL(k.url).pathname > last));
+      const batch = ordered.slice(offset).concat(ordered.slice(0,offset)).slice(0,8);
+      let visited = '';
+      for (const key of batch) {
         if (Date.now() >= deadline) break;
         let saved;
         try { saved = await cache.match(key); } catch (_) { break; }
@@ -82,10 +94,14 @@ function flushQueuedReceipts(cache = null) {
         if (!receipt) { await cache.delete(key); continue; }
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
+        visited = new URL(key.url).pathname;
         const outcome = await persistReceipt(receipt, remaining);
         if (outcome === 'retry') break;
         if (outcome === 'stored') await cache.delete(key);
       }
+      if (visited && (keys.length > 8 || visited !== new URL(batch[batch.length-1].url).pathname))
+        await settings.put(cursorKey,new Response(JSON.stringify(visited)));
+      else if (cursor) await settings.delete(cursorKey);
     } catch (_) { /* Missing storage is not a confirmed delivery. */ }
   })();
   receiptFlush = work;
