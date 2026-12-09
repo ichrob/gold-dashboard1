@@ -305,6 +305,29 @@ class ActivityTests(unittest.TestCase):
         ident = activity.begin("plan", "Danach begonnen")
         self.assertEqual(activity.get(ident)["status"], "started")
 
+    def test_commit_uses_only_remaining_lock_wait_budget(self):
+        ident = activity.begin("plan", "Vorhanden")
+        connect = sqlite3.connect
+        commit_timeouts = []
+
+        class CaptureCommit(sqlite3.Connection):
+            def commit(self):
+                commit_timeouts.append(self.execute("PRAGMA busy_timeout").fetchone()[0])
+                return super().commit()
+
+        def connection(*args, **kwargs):
+            kwargs["factory"] = CaptureCommit
+            return connect(*args, **kwargs)
+
+        for elapsed, expected_ms in ((0.375, 125), (0.75, 0)):
+            with self.subTest(elapsed=elapsed):
+                with patch.object(activity.sqlite3, "connect", side_effect=connection), \
+                        patch.object(activity.time, "monotonic", side_effect=(100., 100.125, 100. + elapsed)):
+                    with activity._database(write=True) as db:
+                        db.execute("UPDATE activity_journal SET task=? WHERE id=?", ("Geprüft", ident))
+                self.assertEqual(commit_timeouts[-1], expected_ms)
+        self.assertEqual(activity.get(ident)["task"], "Geprüft")
+
     def test_credentials_are_masked_before_storage(self):
         known = "private-runtime-value-9988"
         gh = "ghp_" + "Z" * 36

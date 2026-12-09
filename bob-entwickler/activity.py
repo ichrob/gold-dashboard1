@@ -268,6 +268,10 @@ def _database(write=False, create=False):
             db.execute("PRAGMA query_only=ON")
         yield db
         if write:
+            # SQLite applies busy_timeout to each statement separately. BEGIN
+            # may have consumed the wait budget before a reader blocks COMMIT.
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            db.execute(f"PRAGMA busy_timeout={remaining_ms}")
             db.commit()
     except (sqlite3.Error, OSError):
         raise ValueError("Lokales Journal nicht verfügbar oder kurzzeitig belegt.") from None
