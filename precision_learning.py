@@ -131,7 +131,9 @@ def for_product(conn,product,now):
     if conn.execute('SELECT paused FROM bob_precision_control WHERE id=1').fetchone()[0]:
         return dict(policy(initial(),now),phase='paused',reason='Automatische Kurskorrektur vom Nutzer pausiert')
     # Source is part of the identity; multiple sources never get pooled.
-    rows=conn.execute("SELECT id,state FROM bob_precision_learning WHERE state->>'isin'=%s ORDER BY (state->>'lastAt')::bigint DESC LIMIT 48",(product.get('isin'),)).fetchall()
+    # Policy never reads the up-to-720-point chart. Keep the exact candidate
+    # window and original states, but do not transfer/decode 48 unused charts.
+    rows=conn.execute("SELECT id,state - 'chartHistory' AS state FROM bob_precision_learning WHERE state->>'isin'=%s ORDER BY (state->>'lastAt')::bigint DESC LIMIT 48",(product.get('isin'),)).fetchall()
     compatible=[state for stored_id,state in rows if stored_id==identity(product,state.get('source'))]
     return policy(max(compatible,key=lambda s:s['lastAt']) if compatible else initial(),now)
 
