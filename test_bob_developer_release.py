@@ -4,9 +4,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
-from tools.bob_developer_release import ASSETS, CONSOLE_FILES, package, verify
+from tools.bob_developer_release import ASSETS, CONSOLE_FILES, VARIANTS, package, verify
 
 
 class DeveloperReleaseTests(unittest.TestCase):
@@ -113,6 +114,56 @@ class DeveloperReleaseTests(unittest.TestCase):
             package(self.repo, output, self.apk, self.sha)
         self.assertEqual(list(output.iterdir()), [extra])
         self.assertEqual(extra.read_bytes(), b"private fixture")
+
+    def test_stable_bundle_uses_verified_identity_and_rechecks_download(self):
+        output = self.root / "stable"
+        identity = {"applicationId": "ch.bob.entwickler.stable", "versionCode": 20123,
+                    "certificateSha256": "ab" * 32, "signatureVerified": True}
+        options = {"variant": "stable", "version_code": 20123,
+                   "certificate_sha256": "ab" * 32, "apkanalyzer": "analyzer", "apksigner": "signer"}
+        with patch("tools.bob_developer_release.verify_apk", return_value=identity) as gate:
+            package(self.repo, output, self.apk, self.sha, **options)
+            self.assertGreaterEqual(gate.call_count, 2)
+            self.assertEqual(gate.call_args.args[0], output / "Bob-Entwickler.apk")
+            manifest = json.loads((output / "BUILD.json").read_text())
+            self.assertEqual(manifest["kind"], VARIANTS["stable"][1])
+            self.assertEqual(manifest["android"], identity)
+            self.assertEqual(set(manifest["files"]), set(VARIANTS["stable"][0]))
+            self.assertFalse((output / "Bob-Entwickler-debug.apk").exists())
+            verify(self.repo, output, self.sha, **options)
+        with patch("tools.bob_developer_release.verify_apk", side_effect=ValueError("wrong downloaded signer")):
+            with self.assertRaisesRegex(ValueError, "wrong downloaded signer"):
+                verify(self.repo, output, self.sha, **options)
+
+    def test_stable_signature_failure_cannot_create_release_output(self):
+        output = self.root / "rejected"
+        with patch("tools.bob_developer_release.verify_apk", side_effect=ValueError("signature mismatch")):
+            with self.assertRaisesRegex(ValueError, "signature mismatch"):
+                package(self.repo, output, self.apk, self.sha, variant="stable")
+        self.assertFalse(output.exists())
+
+    def test_existing_stable_bundle_uses_its_published_source_after_main_advances(self):
+        output = self.root / "stable"
+        identity = {"applicationId": "ch.bob.entwickler.stable", "versionCode": 20123,
+                    "certificateSha256": "ab" * 32, "signatureVerified": True}
+        options = {"variant": "stable", "version_code": 20123,
+                   "certificate_sha256": "ab" * 32, "apkanalyzer": "analyzer", "apksigner": "signer"}
+        with patch("tools.bob_developer_release.verify_apk", return_value=identity):
+            package(self.repo, output, self.apk, self.sha, **options)
+            (self.repo / "server.py").write_text("unrelated = True\n")
+            self.git("add", ".")
+            self.git("-c", "user.name=Release test", "-c", "user.email=test@example.invalid",
+                     "commit", "-qm", "Unrelated main change")
+            with self.assertRaisesRegex(ValueError, "Checkout"):
+                verify(self.repo, output, self.sha, **options)
+            source = self.root / "published-source"
+            self.git("-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--no-checkout",
+                     str(source), self.sha)
+            # Run this current verifier; use the older worktree only for Git reads.
+            verify(source, output, self.sha, **options)
+            (output / "Bob-Entwickler.apk").write_bytes(b"damaged existing download")
+            with self.assertRaisesRegex(ValueError, "differs from its manifest"):
+                verify(source, output, self.sha, **options)
 
 
 if __name__ == "__main__":

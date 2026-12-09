@@ -6,12 +6,18 @@ on:
       - 'bob-entwickler/**'
       - 'tools/bob_developer_release.py'
       - 'test_bob_developer_release.py'
+      - 'tools/bob_developer_apk_gate.py'
+      - 'test_bob_developer_apk_gate.py'
+      - '.github/workflows/android-stable-release.yml'
       - '.github/workflows/bob-entwickler-android.yml'
   pull_request:
     paths:
       - 'bob-entwickler/**'
       - 'tools/bob_developer_release.py'
       - 'test_bob_developer_release.py'
+      - 'tools/bob_developer_apk_gate.py'
+      - 'test_bob_developer_apk_gate.py'
+      - '.github/workflows/android-stable-release.yml'
       - '.github/workflows/bob-entwickler-android.yml'
   workflow_dispatch:
 permissions:
@@ -46,11 +52,19 @@ jobs:
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
       - name: Compile and lint
         working-directory: bob-entwickler/android
-        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease
+      - name: Check unsigned stable release manifest without signing access
+        run: |
+          set -euo pipefail
+          analyzer="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' -type f | sort -V | tail -n 1)"
+          test -x "$analyzer"
+          python3 -m tools.bob_developer_apk_gate \
+            --apk bob-entwickler/android/app/build/outputs/apk/release/app-release-unsigned.apk \
+            --version-code 3 --apkanalyzer "$analyzer" --manifest-only
       - name: Test local development console
         run: |
           python3 -m unittest discover -s bob-entwickler -v
-          python3 -m unittest -v test_bob_developer_release
+          python3 -m unittest -v test_bob_developer_release test_bob_developer_apk_gate
       - name: Verify and stage debug APK
         env:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
