@@ -1,0 +1,340 @@
+{
+  "fixtureVersion": 1,
+  "contract": "ownerProductEvidence/v1",
+  "synthetic": true,
+  "note": "Fixed synthetic protocol examples only. Wire validity is not product approval or proof of a live audit.",
+  "cases": [
+    {
+      "id": "observed_without_blockades",
+      "nowMs": 1796817630000,
+      "expectedValid": true,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 3,
+          "blocked": 0,
+          "codes": []
+        }
+      }
+    },
+    {
+      "id": "observed_all_21_wire_codes",
+      "nowMs": 1796817630000,
+      "expectedValid": true,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 12,
+          "blocked": 12,
+          "codes": [
+            {
+              "code": "currency",
+              "count": 12
+            },
+            {
+              "code": "direction",
+              "count": 12
+            },
+            {
+              "code": "factor",
+              "count": 12
+            },
+            {
+              "code": "future",
+              "count": 12
+            },
+            {
+              "code": "identity",
+              "count": 12
+            },
+            {
+              "code": "ko",
+              "count": 12
+            },
+            {
+              "code": "ko-time",
+              "count": 12
+            },
+            {
+              "code": "leverage",
+              "count": 12
+            },
+            {
+              "code": "leverage-time",
+              "count": 12
+            },
+            {
+              "code": "list-identity",
+              "count": 12
+            },
+            {
+              "code": "market-closed",
+              "count": 12
+            },
+            {
+              "code": "market-status",
+              "count": 12
+            },
+            {
+              "code": "maturity",
+              "count": 12
+            },
+            {
+              "code": "quote",
+              "count": 12
+            },
+            {
+              "code": "quote-time",
+              "count": 12
+            },
+            {
+              "code": "ratio",
+              "count": 12
+            },
+            {
+              "code": "source-status-conflict",
+              "count": 12
+            },
+            {
+              "code": "strike",
+              "count": 12
+            },
+            {
+              "code": "terminated",
+              "count": 12
+            },
+            {
+              "code": "underlying",
+              "count": 12
+            },
+            {
+              "code": "venue",
+              "count": 12
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unavailable_with_original_limits",
+      "nowMs": 1796817630000,
+      "expectedValid": true,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "unavailable",
+          "reason": "not-observed",
+          "auditAt": null,
+          "listAt": null,
+          "total": null,
+          "blocked": null,
+          "codes": []
+        }
+      }
+    },
+    {
+      "id": "reject_private_top_level_key",
+      "nowMs": 1796817630000,
+      "expectedValid": false,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 3,
+          "blocked": 0,
+          "codes": []
+        },
+        "isin": "SYNTHETIC-NONPRODUCT"
+      }
+    },
+    {
+      "id": "reject_private_observation_key",
+      "nowMs": 1796817630000,
+      "expectedValid": false,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 3,
+          "blocked": 0,
+          "codes": [],
+          "sourceUrl": "https://example.invalid/synthetic"
+        }
+      }
+    },
+    {
+      "id": "reject_float_count",
+      "nowMs": 1796817630000,
+      "expectedValid": false,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 2,
+          "blocked": 1,
+          "codes": [
+            {
+              "code": "quote-time",
+              "count": 1.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reject_boolean_count",
+      "nowMs": 1796817630000,
+      "expectedValid": false,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 2,
+          "blocked": 1,
+          "codes": [
+            {
+              "code": "quote-time",
+              "count": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reject_unknown_code",
+      "nowMs": 1796817630000,
+      "expectedValid": false,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 2,
+          "blocked": 1,
+          "codes": [
+            {
+              "code": "unknown-future-code",
+              "count": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reject_inconsistent_blockade_sum",
+      "nowMs": 1796817630000,
+      "expectedValid": false,
+      "ownerProductEvidence": {
+        "schemaVersion": 1,
+        "source": "degiro-product-audit",
+        "readOnly": true,
+        "tradeApproved": false,
+        "limits": {
+          "quoteMaxAgeMs": 90000,
+          "barrierMaxAgeMs": 28800000,
+          "reportMaxAgeMs": 180000
+        },
+        "observation": {
+          "state": "observed",
+          "reason": null,
+          "auditAt": "2026-12-09T12:00:00Z",
+          "listAt": "2026-12-09T11:00:00Z",
+          "total": 2,
+          "blocked": 2,
+          "codes": [
+            {
+              "code": "quote-time",
+              "count": 1
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "android_companion/**"
+      - "testdata/owner_product_evidence_v1.json"
       - ".github/workflows/android-companion.yml"
   workflow_dispatch:
 

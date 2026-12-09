@@ -61,17 +61,24 @@ class AuditReadTimeoutHttpTests(unittest.TestCase):
         h=self.handler('/product-audit')
         sent=[]
         with patch.object(server,'PUSH_SERVICE_TOKEN','unit-test'), \
-             patch.object(server,'read_db_report',
-                          side_effect=server.ReadReportUnavailable()), \
+             patch.object(server.report_admission,'read',
+                          side_effect=TimeoutError('private pool state')) as admitted, \
+             patch.object(server,'db') as database, \
+             patch.object(server.owner_product_evidence,'begin_read') as ticket, \
              patch.object(server,'send_json',
                           side_effect=lambda _,status,data:sent.append((status,data))), \
              patch('builtins.print') as logs:
             h.do_GET()
+        admitted.assert_called_once()
+        self.assertEqual(admitted.call_args.args[0],'product-audit')
+        database.assert_not_called()
+        ticket.assert_not_called()
         self.assertEqual(sent,[(503,{
             'error':'Lesebericht vorübergehend belegt',
             'retryable':True,'dataComplete':False})])
         self.assertIn('BOB_PUSH database_busy path=/product-audit '
                       'error=ReadReportUnavailable',str(logs.call_args_list))
+        self.assertNotIn('private pool state',str(sent)+str(logs.call_args_list))
 
     def test_post_read_report_timeout_is_explicit_incomplete_503(self):
         h=self.handler('/list-correction')

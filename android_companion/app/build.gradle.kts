@@ -61,12 +61,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions.unitTests.all {
+        it.systemProperty("bob.repoRoot", rootProject.projectDir.parentFile.absolutePath)
+        it.inputs.file(rootProject.projectDir.parentFile.resolve("testdata/owner_product_evidence_v1.json"))
+    }
 }
 
 dependencies {
     // Bundled on-device OCR model: no image is uploaded to an OCR server.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     testImplementation("junit:junit:4.13.2")
+    // Real JSON types in JVM contract tests; production keeps Android's JSONObject.
+    testImplementation("org.json:json:20260814")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

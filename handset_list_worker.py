@@ -668,6 +668,9 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
                 if route is not None: receipt['recognitionRoute']=route
                 conn.execute('UPDATE bob_android_list_images SET parsed_items=%s::jsonb,import_receipt=%s::jsonb,ocr_progress=NULL WHERE batch_id=%s',(json.dumps(parsed['items']),json.dumps(receipt),batch))
                 conn.commit()
+            if stage=='synced':
+                import owner_product_evidence
+                owner_product_evidence.invalidate()
             return stage
         except Exception as exc:
             if getattr(exc,'sqlstate',None) not in ('55P03','40P01','40001') or attempt==4:
