@@ -103,6 +103,10 @@ if __name__=='__main__':
         sys.path.insert(0,os.environ["BOB_TEST_CLASSIC_PACKAGE"])
         from classic_private_plan import selection_inputs
         out=selection_inputs(req['data'])
+    elif action=='guarded-plan':
+        sys.path.insert(0,os.environ["BOB_TEST_CLASSIC_PACKAGE"])
+        from classic_private_plan import plan
+        out=plan(req['snapshot'],req['observationJson'])
     elif action in ('plan','reference'):
         packet=json.loads(req['observationJson']) if action=='plan' else req['packet']
         def fx(kind):

@@ -208,7 +208,7 @@ jobs:
           BOB_TEST_VECTORS="$RUNNER_TEMP/classic-test-vectors" BOB_TEST_CLASSIC_PACKAGE="$RUNNER_TEMP/classic-private-model" node ops/classic-external/test_cloudflare_warning_review.mjs
           node --test ops/source-state/classic-dispatch.test.mjs
           node --test ops/classic-external/classic-schedule.test.mjs ops/classic-external/classic-input-bridge.test.mjs
-          BOB_TEST_CLASSIC_PACKAGE="$RUNNER_TEMP/classic-private-model" node ops/classic-external/test_classic_composed_input.mjs "$RUNNER_TEMP/bob-classic-selection.mjs"
+          BOB_TEST_VECTORS="$RUNNER_TEMP/classic-test-vectors" BOB_TEST_CLASSIC_PACKAGE="$RUNNER_TEMP/classic-private-model" node ops/classic-external/test_classic_composed_input.mjs "$RUNNER_TEMP/bob-classic-selection.mjs"
           BOB_TEST_CLASSIC_PACKAGE="$RUNNER_TEMP/classic-private-model" node ops/classic-external/test_worker_entry.mjs "$RUNNER_TEMP/bob-classic-selection.mjs"
           mkdir "$RUNNER_TEMP/bob-classic-entry-src"
           cp ops/classic-external/{worker.mjs,cloudflare-ledger.mjs,cloudflare-warning-review.mjs,classic-input-bridge.mjs,classic-clock.mjs,wrangler.candidate.jsonc} "$RUNNER_TEMP/bob-classic-entry-src/"

@@ -87,10 +87,31 @@ The isolated Python module projects the same original account-market and
 paper-quote policies used by the planner. The generated static
 `classic-selection.mjs` evaluates the eight original selectors in the DO.
 The source evidence is included in the hashed observation for booking.
-The first financial slot remains blocked without an observed original
-product pair with a dated, verified KO condition. On subsequent slots
-explicit quote gaps continue to use the original unpriced-position rules;
-they never supply a fabricated fill or a successful broker-execution proof.
+**Opening/new entries:** the raw quote must carry an explicit executable
+issuer-venue proof before paper projection. The closed candidate contract
+accepts EUR non-OTC exchange pairs only: XSTU or XFRA with the corresponding
+official exchange HTTPS source, `priceKind=issuer-bid-ask`,
+`isExecutableQuote=true`, `degiroExecutable=false`, `tradeApproved=false`,
+current market status, and separately timed original bid/ask (maximum 90s).
+`venueAction` is a structured `original-issuer-firm-pair-v1` receipt with
+`action=BID_ASK`, matching ISIN, MIC, currency, original source URL, side,
+both prices and timestamps, verified same-day KO value/source/time and
+review clock (under 8h), `originalSha256` of the actual provider response,
+and `realOrders=false`. Its exact field bindings are checked by
+`classic_private_plan.entry_deadline`; a producer must independently prove
+the original bytes, source access and rights. A label, screenshot, chart,
+research-only backup or self-asserted audit value is never this proof.
+No actual authorized exchange feed is claimed by this contract.
+
+The complete original list identity is retained. Its entry-admitted ISINs
+are filtered before ranking and in both returned candidate arrays. The
+private compute route independently rechecks the raw proof, list membership,
+every choice, and any new case; the original quote/KO deadline still applies
+through commit. For already-held cases the original raw valuation/stop
+quotes are kept separately, including valid research-only observations;
+missing quotes use the original unpriced-position rules. They cannot open
+new cases. A first receipt without any qualified listed original is blocked.
+No broker order or execution approval is created.
 An incomplete source packet is a technical blocker, not a neutral market.
 
 The existing minute trigger now uses the original Zurich 08:00–22:00
@@ -129,9 +150,12 @@ workerd integration. They are not live source or provider deployment proofs.
 The isolated Python Worker package alongside the older shadow models,
 verified product list and issuer quote source, measured free CPU/storage
 budget and regular provider execution remain to be accepted. The
-test uses local CPython for the original model and workerd for storage.
-CI also checks all twelve source-kind transitions inside the actual local
-Python Worker runtime against those same independent eight-account results.
+tests keep all twelve source-kind and eight early-warning reference
+transitions in the isolated original model/SQLite comparisons. The actual
+local Python Worker additionally checks the guarded, synthetic firm opening
+and held-only valuation against their CPython results; all twenty legacy
+unbound vectors must be rejected as runtime input. That distinguishes
+economic-model parity from the new-campaign production admission gate.
 Verify three natural complete eight-profile slots and recovery.
 No import of previous balances, handoff manifest or old journal is needed.
 

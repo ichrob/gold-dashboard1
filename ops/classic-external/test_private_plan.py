@@ -11,7 +11,7 @@ def offline(event, args):
         raise AssertionError('Unexpected external I/O')
 sys.addaudithook(offline)
 
-from classic_private_plan import plan
+from bob_classic_isolated_paper_classic_cloudflare import plan_slot
 from bob_classic_isolated_sg_chf import convert_analysis
 from bob_classic_isolated_sg_quotes import frozen_fx
 now = datetime(2026,12,8,11,tzinfo=timezone.utc)
@@ -26,8 +26,13 @@ try:
 finally:
     frozen_fx.reset(t)
 req=json.load(sys.stdin)
+# Unchanged legacy economic-model equivalence, not a deployed entry route.
+# The private runtime's stronger entry gate is tested separately.
+token=frozen_fx.set(json.loads(req['observationJson'])['sample'].get('issuerFx'))
 try:
-    result=plan(req['snapshot'],req['observationJson'])
+    result=plan_slot(req['snapshot'],req['observationJson'])
 finally:
+    frozen_fx.reset(token)
     assert frozen_fx.get() is None
 print(json.dumps(result,separators=(',',':'),allow_nan=False))
+

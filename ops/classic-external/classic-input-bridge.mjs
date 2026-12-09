@@ -72,7 +72,7 @@ export async function readClassicProductInput(env,scheduledTime,heldIsins,clock=
   // Keep the original terms, quotes and clocks, including explicit unavailable
   // observations. A capture time is never substituted for a bid/ask source time.
   return {products:list.products,quotes:input.quotes,issuerFx:input.issuerFx??null,
-    evidence:{listSha256:input.listSha256,listUploadedAt:list.listUploadedAt,
+    evidence:{listSha256:input.listSha256,listUploadedAt:list.listUploadedAt,listIsins:ids,
       ...(list.listCorrection?{listCorrectionAt:list.listCorrection.at}:{}),
       capturedAt:input.capturedAt,sourceVersion:env.CLASSIC_PRODUCTS_VERSION}};
 }
@@ -85,16 +85,22 @@ export async function composeClassicPacket(packet,productInput,profiles,project,
   // and paper_quote functions; the existing static JS selector is unchanged.
   const projection=await project({now:packet.now,classicMarket:packet.classicMarket,
     monitoring:packet.monitoring,quotes:productInput.quotes,issuerFx:productInput.issuerFx});
+  const exactSubset=ids=>Array.isArray(ids)&&new Set(ids).size===ids.length&&
+    ids.every(id=>typeof id==='string'&&Object.hasOwn(productInput.quotes,id));
   if(!record(projection)||!sameKeys(projection.markets,profiles)||
      !sameKeys(projection.quotes,Object.keys(productInput.quotes))||
-     !Array.isArray(projection.observedQuoteIsins)||
-     projection.observedQuoteIsins.some(id=>!Object.hasOwn(productInput.quotes,id)))
+     !exactSubset(projection.observedQuoteIsins)||!exactSubset(projection.entryQuoteIsins)||
+     projection.entryQuoteIsins.some(id=>!projection.observedQuoteIsins.includes(id)))
     throw Error('classic profile selection projection');
-  if(opening&&!productInput.products.some(p=>projection.observedQuoteIsins.includes(p.isin)))
-    throw Error('classic original product quote unavailable');
+  // Admit only original, executable issuer-venue pairs for new entries.
+  // Filtering BEFORE the original ranking avoids a high-ranked research-only
+  // quote displacing an otherwise eligible lower-ranked product.
+  const entryProducts=productInput.products.filter(p=>projection.entryQuoteIsins.includes(p.isin));
+  const admitted=new Set(entryProducts.map(p=>p.isin));
+  if(opening&&!admitted.size)throw Error('classic original executable issuer venue quote unavailable');
   const bundle={spots:packet.spots,history:{bars_by_tf:Object.fromEntries(
     Object.entries(packet.barRows).map(([tf,rows])=>[tf,rows.map(JSON.parse)]))}};
-  const input={products:productInput.products,quotes:projection.quotes,bundle,now:packet.now,
+  const input={products:entryProducts,quotes:projection.quotes,bundle,now:packet.now,
     markets:Object.fromEntries(profiles.filter(p=>!Object.hasOwn(packet.monitoring,p))
       .map(p=>[p,projection.markets[p]]))};
   const selections=selectProfiles(input);
@@ -106,6 +112,17 @@ export async function composeClassicPacket(packet,productInput,profiles,project,
   }
   if(!sameKeys(selections,profiles)||profiles.some(p=>!Array.isArray(selections[p]?.choices)))
     throw Error('classic profile selection incomplete');
+  // Restrict *both* original candidate arrays; the model can consult either.
+  // A paperOnly study label is not itself a non-executable quote (2x5m has
+  // such labels); the independently checked raw venue proof decides.
+  for(const p of profiles){
+    const s=selections[p];
+    for(const field of ['choices','researchCandidates']){
+      if(!Object.hasOwn(s,field))continue;
+      if(!Array.isArray(s[field]))throw Error('classic candidate shape');
+      s[field]=s[field].filter(c=>record(c)&&admitted.has(c.isin)&&!c.indicative&&!c.estimated);
+    }
+  }
   return {...packet,quotes:productInput.quotes,selections,issuerFx:productInput.issuerFx,
-    productInputEvidence:productInput.evidence};
+    productInputEvidence:{...productInput.evidence,entryQuoteIsins:[...admitted]}};
 }

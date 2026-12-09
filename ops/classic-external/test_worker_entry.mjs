@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
+import {productFixture,listProduct} from './classic-product-fixture.mjs';
 
 const dependency=createRequire(resolve(process.env.BOB_CF_TEST_MODULES,'package.json'));
 const {Miniflare}=dependency('miniflare');
@@ -28,27 +29,18 @@ function python(data){
   return JSON.parse(result.stdout);
 }
 
-function productInput(clock) {
+function productInput(clock,kind='firm') {
   const at=new Date(clock-5000).toISOString();
-  const listJson=JSON.stringify({listOrigin:'degiro-screenshot',listUploadedAt:new Date(scheduledTime-3600000).toISOString(),
-    products:[{isin,name:'Synthetic Gold BEST LONG',productDirection:'LONG',isinConfirmed:true}]});
-  const conditions=Object.fromEntries(Object.entries({underlying:'XAU/USD',currency:'EUR',ratio:.1,
-    type:'BEST Turbo-Optionsscheine (Open-End)',maturity:'Open End',ko:3000,strike:3000}).map(([k,value])=>
-    [k,{value,source:'https://issuer.invalid/'+isin,at,reviewedAt:at,conditionVerified:true,dateText:'09.12.2026'}]));
-  const quote={isin,productVerified:true,found:false,eligible:false,isExecutableQuote:false,degiroExecutable:false,
-    source:'Société Générale · offizielle Produktdaten',sourceUrl:'https://issuer.invalid/'+isin, currency:'EUR',
-    checkedAt:at,leverage:36,leverageCalculation:{available:true,inputsFresh:true,inputs:{basisPriceUsd:4000,
-      basisAt:at,usdEur:.9,ratio:.1,askEur:10,fxDataAt:at,fxEffectiveAt:at}},
-    metadata:{status:1,direction:'LONG',underlyingType:'SPOT',underlying:'XAU/USD',issuerExchangeCode:'CBDE',
-      currency:'EUR',ratio:.1,ko:3000,strike:3000,termsDated:true,termsDate:'09.12.2026'},conditions,
-    secondaryQuote:{isin,bid:9.99,ask:10,price:10,bidAt:at,askAt:at,quoteAt:at,
-      source:'comdirect · SG LiveTrading',venue:'LT Societe Generale',currency:'EUR',
-      priceKind:'market-observation',isExecutableQuote:false,degiroExecutable:false,delayed:false}};
+  const other='DE000TEST017';
+  const products=kind==='mixed'?[listProduct(other),listProduct(isin)]:[listProduct(isin)];
+  const listJson=JSON.stringify({listOrigin:'degiro-screenshot',listUploadedAt:new Date(scheduledTime-3600000).toISOString(),products});
+  const quotes=Object.fromEntries(products.map(p=>[p.isin,productFixture(p.isin,at,
+    p.isin===isin&&kind!=='research')]));
   return {scope:'classic-original-product-source-v1',scheduledTime,capturedAt:clock-4000,
-    listJson,listSha256:createHash('sha256').update(listJson).digest('hex'),quotes:{[isin]:quote}};
+    listJson,listSha256:createHash('sha256').update(listJson).digest('hex'),quotes};
 }
 
-function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=false,missingProductBinding=false}={}){
+function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=false,missingProductBinding=false,productKind='firm'}={}){
   let modelCalls=0,inputCalls=0,productCalls=0,projectionCalls=0;
   // Deterministic synthetic clock only in the test isolate. It avoids weekday,
   // wall-time and minute-boundary races without any production clock override.
@@ -67,7 +59,7 @@ function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=
         assert.equal(request.headers.get('Authorization'),'Bearer '+'p'.repeat(32));
         assert.equal(request.headers.get('X-Bob-Classic-Products-Version'),version);
         assert.deepEqual(await request.json(),{scheduledTime,heldIsins:[]});
-        const source=productInput(clock-5000);
+        const source=productInput(clock-5000,productKind);
         if(productFault)source.listSha256='0'.repeat(64);
         return Response.json(source,{headers:{'X-Bob-Classic-Products-Version':version}});
       }}:{}),
@@ -78,8 +70,14 @@ function runtime(enabled='1',{packet=null,persist,clock=firstClock,productFault=
         const body=await request.json();
         const select=new URL(request.url).pathname==='/classic-select-inputs';
         if(select)projectionCalls++;else modelCalls++;
-        const plan=select?python({action:'selection-inputs',data:body}):python({action:'plan',...body});
-        if(!select)assert.ok(JSON.parse(body.observationJson).sample.productInputEvidence?.listSha256);
+        const plan=select?python({action:'selection-inputs',data:body}):python({action:'guarded-plan',...body});
+        if(!select){
+          const observation=JSON.parse(body.observationJson);
+          assert.ok(observation.sample.productInputEvidence?.listSha256);
+          assert.deepEqual(observation.sample.productInputEvidence.entryQuoteIsins,[isin]);
+          for(const s of Object.values(observation.selections))for(const c of [...s.choices,...(s.researchCandidates??[])])
+            assert.equal(c.isin,isin);
+        }
         return new Response(JSON.stringify(plan),{headers:new Headers({
           'Content-Type':'application/json','X-Bob-Classic-Model-Version':version})});
       },
@@ -116,7 +114,11 @@ const packet={scope:'external-paper-comparison-v1',...generated.sample};
 packet.classicMarket.context={policy:'intraday-trend-follow-v7',signalScore:0,trend:'LONG',trend2:'NEUTRAL',
   mtf:'LONG',hist:1,momentum:1,rsi:60,atr:10};
 try{
-  item=runtime('1',{packet,persist});
+  item=runtime('1',{packet,persist,productKind:'research'});
+  assert.equal((await tick(item)).status,503);
+  assert.deepEqual(item.calls(),{inputCalls:1,productCalls:1,projectionCalls:1,modelCalls:0});
+  await item.mf.dispose();
+  item=runtime('1',{packet,persist,productKind:'mixed'});
   let response=await tick(item);
   assert.equal(response.status,200);
   const booked=await response.json();

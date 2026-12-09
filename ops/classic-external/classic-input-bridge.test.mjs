@@ -71,9 +71,9 @@ test('market-only input requires original source and exact eight-profile selecti
     spots:{xaus:4000},barRows:{'5m':[JSON.stringify({open:4000,close:4000})]}};
   const source=await read(input());
   const projected={markets:Object.fromEntries(profiles.map(p=>[p,market.classicMarket])),
-    quotes:source.quotes,observedQuoteIsins:[]};
+    quotes:source.quotes,observedQuoteIsins:[],entryQuoteIsins:[]};
   const select=packet=>Object.fromEntries(Object.keys(packet.markets).map(p=>[p,{choices:[],reasons:['wait']}]));
-  await assert.rejects(composeClassicPacket(market,source,profiles,async()=>projected,select,select,true),/original product quote unavailable/);
+  await assert.rejects(composeClassicPacket(market,source,profiles,async()=>projected,select,select,true),/original executable issuer venue quote unavailable/);
   await assert.rejects(composeClassicPacket(market,source,profiles,async()=>({...projected,markets:{}}),select,select,false),/projection/);
   await assert.rejects(composeClassicPacket(market,source,profiles,async()=>projected,()=>({}),select,false),/selection incomplete/);
   await assert.rejects(composeClassicPacket({...market,now:source.evidence.capturedAt-1},source,profiles,
@@ -81,6 +81,37 @@ test('market-only input requires original source and exact eight-profile selecti
   const existing=await composeClassicPacket(market,source,profiles,async()=>projected,select,select,false);
   assert.deepEqual(Object.keys(existing.selections),profiles);
   assert.deepEqual(existing.quotes,source.quotes);
-  assert.deepEqual(existing.productInputEvidence,source.evidence);
+  assert.deepEqual(existing.productInputEvidence,{...source.evidence,entryQuoteIsins:[]});
   assert.equal(existing.quotes[isin].paperQuoteAccepted,undefined);
+});
+
+test('entry restriction precedes ranking and filters both candidate arrays',async()=>{
+  const other='DE000TEST017';
+  const raw=input(),list=JSON.parse(raw.listJson);
+  list.products.push({isin:other,isinConfirmed:true});
+  const listJson=JSON.stringify(list);
+  const source=await read({...raw,listJson,listSha256:hash(listJson),
+    quotes:{[isin]:quote(),[other]:{...quote(),isin:other}}});
+  const market={now,classicMarket:{direction:'LONG'},monitoring:{},
+    spots:{xaus:4000},barRows:{'5m':[JSON.stringify({open:4000,close:4000})]}};
+  const projection={markets:Object.fromEntries(profiles.map(p=>[p,market.classicMarket])),
+    quotes:source.quotes,observedQuoteIsins:[isin,other],entryQuoteIsins:[other]};
+  const select=packet=>{
+    assert.deepEqual(packet.products.map(p=>p.isin),[other]);
+    return Object.fromEntries(Object.keys(packet.markets).map(p=>[p,{
+      choices:[{isin},{isin:other,paperOnly:true},{isin:other,estimated:true}],
+      researchCandidates:[{isin},{isin:other}]
+    }]));
+  };
+  const result=await composeClassicPacket(market,source,profiles,async()=>projection,select,select,true);
+  for(const s of Object.values(result.selections)){
+    assert.deepEqual(s.choices,[{isin:other,paperOnly:true}]);
+    assert.deepEqual(s.researchCandidates,[{isin:other}]);
+  }
+  assert.deepEqual(result.productInputEvidence.entryQuoteIsins,[other]);
+  assert.deepEqual(result.quotes,source.quotes);
+  await assert.rejects(composeClassicPacket(market,source,profiles,
+    async()=>({...projection,entryQuoteIsins:[other,other]}),select,select,true),/projection/);
+  await assert.rejects(composeClassicPacket(market,source,profiles,
+    async()=>({...projection,observedQuoteIsins:[isin]}),select,select,true),/projection/);
 });
