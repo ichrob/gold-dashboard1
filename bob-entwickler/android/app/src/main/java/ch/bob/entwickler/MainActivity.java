@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
         label(page,"Sicherungsdateien enthalten Auftragstexte im Klartext. Privat aufbewahren. Ein Import startet keine Aufträge.",13);
         label(page,"Entwicklungswerkzeuge",20);
         button(page,"Quellcode öffnen",v -> open(REPO));
+        button(page,"Alle offenen Bob-Aufgaben auf GitHub",v -> open(REPO+"/issues"));
         button(page,"Programmänderungen / Pull Requests",v -> open(REPO+"/pulls"));
         button(page,"Tests und APK-Builds",v -> open(REPO+"/actions"));
         button(page,"Veröffentlichte APKs",v -> open(REPO+"/releases"));
