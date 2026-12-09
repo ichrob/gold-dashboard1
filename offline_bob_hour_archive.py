@@ -169,7 +169,7 @@ def _hour_page(opener, token, source_key, missing_clocks, manifest, as_of_ms, de
 
 
 def _native_hours(opener, token, key, clocks, now_ms, manifest):
-    """Read only closed hours opened after the confirmed PostgreSQL writer drain."""
+    """Read only original hours that closed after the confirmed writer drain."""
     import hashlib
     import json
     from cloudflare_candle_history_receipt import HEX64
@@ -254,11 +254,14 @@ def configured_external_hours(source_key, missing_clocks, *, now_ms):
                 or any(type(t) is not int or t <= 0 or t % HOUR or t + HOUR > now_ms
                        for t in missing_clocks) or len(set(missing_clocks)) != len(missing_clocks)):
             raise ValueError("invalid native hour boundary or request")
-        if min(missing_clocks) >= drain:
+        # The stored clock is the hour's OPEN. A writer turned off mid-hour
+        # cannot have stored that hour as a closed original; it belongs to
+        # the native external side iff its CLOSE is after the proved drain.
+        if min(missing_clocks) + HOUR > drain:
             return _native_hours(build_opener(NoRedirect()), os.environ.get("BOB_SOURCE_D1_TOKEN"),
                                  source_key, missing_clocks, now_ms, coverage.get("manifest"))
-        native_clocks = [t for t in missing_clocks if t >= drain]
-        missing_clocks = [t for t in missing_clocks if t < drain]
+        native_clocks = [t for t in missing_clocks if t + HOUR > drain]
+        missing_clocks = [t for t in missing_clocks if t + HOUR <= drain]
     final_pin = config.get("finalHourCatalogSha256")
     if final_pin is not None:
         from final_hour_inventory import final_coverage

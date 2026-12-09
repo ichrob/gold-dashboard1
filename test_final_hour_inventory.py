@@ -70,3 +70,16 @@ class FinalHourInventoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inventory.final_coverage('a'*64,'biquote/1h',clocks,
                                          self.cut,self.cut*2,'b'*64)
+
+
+    def test_mid_hour_drain_cannot_classify_straddling_hour_as_legacy(self):
+        # The confirmed writer stopped between the open and close.
+        drain = self.clock*3 + self.clock//2
+        prior = self.clock*2
+        straddling = self.clock*3
+        old = inventory.final_coverage('a'*64,'biquote/1h',[prior],
+                                       drain,self.cut*2,'b'*64)
+        self.assertEqual(old['clocks'][str(prior)]['count'],0)
+        with self.assertRaises(ValueError):
+            inventory.final_coverage('a'*64,'biquote/1h',[straddling],
+                                     drain,self.cut*2,'b'*64)
