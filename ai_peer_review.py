@@ -48,7 +48,7 @@ def request_json(url, token, method="GET", payload=None, *,
     return json.loads(raw)
 
 
-def safe_files(files):
+def safe_files_with_count(files):
     """Exclude suspicious patch data, private formats and large inputs."""
     if not isinstance(files, list) or len(files) > 50:
         raise ValueError("unbounded-changes")
@@ -59,7 +59,7 @@ def safe_files(files):
                 or not path.endswith(SUFFIXES)
                 or path.startswith(("vendor/", "node_modules/", ".github/ISSUE_TEMPLATE/"))):
             continue
-        if not isinstance(patch, str) or len(patch) > 4500 or SECRETS.search(patch):
+        if not isinstance(patch, str) or not patch.strip() or len(patch) > 4500 or SECRETS.search(patch):
             continue
         snippet = "FILE: " + path + "\n" + patch
         if len(snippet) > budget:
@@ -70,7 +70,11 @@ def safe_files(files):
             break
     if not snippets:
         raise ValueError("no-safe-reviewable-patches")
-    return "\n\n".join(snippets)
+    return "\n\n".join(snippets), len(snippets)
+
+
+def safe_files(files):
+    return safe_files_with_count(files)[0]
 
 
 def provider_payload(diff):

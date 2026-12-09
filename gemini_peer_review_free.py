@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 from urllib.error import HTTPError, URLError
 
 from ai_peer_review import (
-    NoRedirect, REPO, request_json, safe_files,
+    NoRedirect, REPO, request_json, safe_files_with_count,
 )
 
 MARKER = "<!-- BOB_GEMINI_REVIEW_V1:sha="
@@ -296,8 +296,8 @@ def run():
     # A Kotlin-only/oversized/sensitive PR can have no eligible public patch.
     # This is a safe skip, not an infrastructure or provider failure.
     try:
-        diff = safe_files(read_public_files(
-            base, number, token, pr_data.get("changed_files")))
+        files = read_public_files(base, number, token, pr_data.get("changed_files"))
+        diff, sent = safe_files_with_count(files)
     except ValueError as exc:
         if str(exc) != "no-safe-reviewable-patches":
             raise
@@ -314,6 +314,8 @@ def run():
                "### Google Gemini · unabhängige Code-Gegenprüfung\n\n"
                "Modell: Gemini 3.5 Flash-Lite; nur gefilterte, öffentliche Patches. "
                "Kein Zugriff auf private Bob-/DEGIRO-Daten.\n\n"
+               + f"Dem Modell lagen Patch-Ausschnitte aus {sent} von {len(files)} geänderten Dateien vor. "
+               "Dies ist keine vollständige fachliche Abnahme.\n\n"
                + reply + "\n\n"
                "*Unverbindliche KI-Analyse, nicht automatisch umgesetzt; "
                "kein Merge, Deploy, Order- oder Reparaturnachweis. "

@@ -91,7 +91,7 @@ class GeminiReviewSafetyTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch.object(g, "enabled", return_value=True), \
              patch.object(g, "request_json", return_value=pr) as request, \
-             patch.object(g, "safe_files") as safe, \
+             patch.object(g, "safe_files_with_count") as safe, \
              patch.object(g, "gemini_request") as provider, \
              patch("builtins.print") as output:
             g.run()
@@ -165,7 +165,7 @@ class GeminiReviewSafetyTests(unittest.TestCase):
              patch.object(g, "request_json", return_value=pr) as api, \
              patch.object(g, "read_comment_history", side_effect=[[], off]), \
              patch.object(g, "read_public_files", return_value=[]) as files, \
-             patch.object(g, "safe_files", return_value="FILE: example.py\n@@ -1 +1 @@") as safe, \
+             patch.object(g, "safe_files_with_count", return_value=("FILE: example.py\n@@ -1 +1 @@", 1)) as safe, \
              patch.object(g, "gemini_request", return_value="Kein Fehler.") as model:
             g.run()
             safe.assert_called_once()
@@ -174,6 +174,26 @@ class GeminiReviewSafetyTests(unittest.TestCase):
             self.assertEqual(api.call_count, 3)
             self.assertFalse(any(call.args[0].endswith("/comments")
                                  for call in api.call_args_list))
+
+    def test_partial_review_publishes_actual_filtered_file_count(self):
+        pr = self._owner_pr()
+        pr["changed_files"] = 3
+        files = [{"filename": "ok.py", "patch": "@@ -1 +1 @@\n+safe"},
+                 {"filename": "empty.py", "patch": " "},
+                 {"filename": "diagram.png", "patch": "+private fixture"}]
+        env = {"GITHUB_TOKEN": "test", "GEMINI_API_KEY": "a"*40, "BOB_PR_NUMBER": "1",
+               "BOB_CI_HEAD_SHA": "a"*40}
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(g, "enabled", return_value=True),
+              patch.object(g, "request_json", return_value=pr) as api,
+              patch.object(g, "read_comment_history", return_value=[]),
+              patch.object(g, "read_public_files", return_value=files),
+              patch.object(g, "gemini_request", return_value="Test") as model):
+            g.run()
+        self.assertNotIn("private fixture", model.call_args.args[0])
+        body = api.call_args.args[3]["body"]
+        self.assertIn("1 von 3", body)
+        self.assertNotIn("diagram.png", body)
 
     def test_kotlin_only_public_pr_has_bounded_safe_patch(self):
         from ai_peer_review import safe_files
