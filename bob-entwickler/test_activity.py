@@ -228,6 +228,33 @@ class ActivityTests(unittest.TestCase):
         for ident in ids:
             self.assertIn("Antwort", activity.get(ident)["result"]["plan"])
 
+    def test_local_writers_complete_without_competing_sqlite_busy_waits(self):
+        # Model short filesystem commits without SQLite's retry backoff. Local
+        # HTTP threads must coordinate their own writes, not race for DB locks.
+        ids = [activity.begin("plan", "Parallel " + str(index)) for index in range(8)]
+        connect = sqlite3.connect
+        barrier = threading.Barrier(8)
+
+        class BriefCommit(sqlite3.Connection):
+            def commit(self):
+                time.sleep(0.01)
+                return super().commit()
+
+        def connection(*args, **kwargs):
+            kwargs["factory"] = BriefCommit
+            db = connect(*args, **kwargs)
+            db.execute("PRAGMA busy_timeout=0")
+            return db
+
+        def finish(ident):
+            barrier.wait()
+            activity.finish(ident, result={"plan": "Antwort"})
+
+        with patch.object(activity.sqlite3, "connect", side_effect=connection):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(finish, ids))
+        self.assertTrue(all(activity.get(ident)["status"] == "succeeded" for ident in ids))
+
     def test_concurrent_capacity_and_terminal_receipts_cannot_race(self):
         barrier = threading.Barrier(8)
         def begin(index):
@@ -264,6 +291,18 @@ class ActivityTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2)
         self.assertNotIn(str(self.path), str(error.exception))
         db.rollback()
+        self.assertEqual(activity.get(ident)["status"], "started")
+        activity.finish(ident, result={"plan": "Nach Freigabe gespeichert"})
+        self.assertEqual(activity.get(ident)["status"], "succeeded")
+
+    def test_local_writer_wait_is_bounded_and_does_not_start_work(self):
+        with activity._WRITE_LOCK:
+            started = time.monotonic()
+            with self.assertRaisesRegex(ValueError, "kurzzeitig belegt"):
+                activity.begin("plan", "Nicht begonnen")
+            self.assertLess(time.monotonic() - started, 2)
+        self.assertFalse(self.path.exists())
+        ident = activity.begin("plan", "Danach begonnen")
         self.assertEqual(activity.get(ident)["status"], "started")
 
     def test_credentials_are_masked_before_storage(self):
