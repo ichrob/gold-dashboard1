@@ -94,8 +94,19 @@ export function commitClassicSlot(storage, event, applyProfile, checkFreshness) 
         if (applyProfile(exec,profile,before) !== undefined) throw Error('synchronous model required');
         const after = JSON.parse(exec(query).one().payload);
         verifyCampaignIdentity(after,profile,opening);
+        let missingBid = after.equity === null && after.valuationKnown === false &&
+          after.quoteStatus === 'missing-or-stale' && Number.isSafeInteger(after.openUnits) && after.openUnits > 0 &&
+          typeof after.activeCase === 'string' && after.activeCase.length > 0 &&
+          Number.isSafeInteger(after.quoteMissingChecks) && after.quoteMissingChecks > 0 &&
+          after.totalProfit === null && after.dayProfit === null;
+        if(missingBid){
+          const held=exec('SELECT payload FROM bob_paper_'+profile+'_cases WHERE id=? AND closed_at IS NULL',after.activeCase).toArray()[0];
+          const item=held && JSON.parse(held.payload);
+          missingBid=!!item && item.id===after.activeCase && item.profile===profile && item.campaign===classicCampaign &&
+            (item.remainingUnits??0)+(item.pendingUnits??0)===after.openUnits;
+        }
         if (!Number.isFinite(after.cash) ||
-            !Number.isFinite(after.equity) || !Number.isFinite(after.costsDebitedEur ?? 0)) {
+            !((Number.isFinite(after.equity) && after.valuationKnown !== false) || missingBid) || !Number.isFinite(after.costsDebitedEur ?? 0)) {
           throw Error('invalid model control');
         }
         accounts[profile] = {cash:after.cash,equity:after.equity,costs:after.costsDebitedEur ?? 0,
@@ -150,4 +161,87 @@ export async function prepareClassicInput(storage, campaign, candleAnalysis) {
       Object.keys(observed).length !== Object.keys(trades).length ||
       Object.keys(trades).some(p=>!Object.hasOwn(observed,p) || !observed[p])) throw Error('classic input mismatch');
   return {previousSlot,input};
+}
+
+// All methods in this module are internal. The caller retains the original snapshot
+// while the private model computes a plan. Never accept a client-supplied snapshot.
+const zurichDay = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit'});
+function readClassicModelState(storage,event,now) {
+  if (!Number.isSafeInteger(now) || event.slot !== Math.floor(now/30000) || event.campaign !== classicCampaign ||
+      !/^[a-f0-9]{64}$/.test(event.inputSha)) throw Error('invalid slot identity');
+  const day = zurichDay.format(now);
+  return storage.transactionSync(()=>{
+    const sql=storage.sql;
+    const opening=sql.exec('SELECT campaign,start_at FROM classic_campaign WHERE id=1').one();
+    const previousSlot=sql.exec('SELECT MAX(slot) AS n FROM receipts').one().n;
+    if (opening.campaign!==event.campaign || now<opening.start_at || previousSlot!==event.previousSlot ||
+        (previousSlot!==null && previousSlot>=event.slot)) throw Error('stale model snapshot');
+    const accounts={};
+    for(const p of classicProfiles){
+      const base='bob_paper_'+p;
+      const ctl=JSON.parse(sql.exec('SELECT payload FROM '+base+'_control WHERE id=1').one().payload);
+      verifyCampaignIdentity(ctl,p,opening);
+      const open=sql.exec('SELECT id,day,started_at,payload FROM '+base+'_cases WHERE closed_at IS NULL LIMIT 2').toArray();
+      if(open.length>1 || (open[0]?.id??null)!==ctl.activeCase) throw Error('open case mismatch');
+      const row=open[0]?{...open[0],payload:JSON.parse(open[0].payload)}:null;
+      const days={};
+      for(const d of new Set(row?[day,row.day]:[day])){
+        const match=sql.exec('SELECT payload FROM '+base+'_days WHERE day=?',d).toArray()[0];
+        days[d]=match?JSON.parse(match.payload):null;
+      }
+      accounts[p]={control:ctl,case:row,days};
+    }
+    return {campaign:opening.campaign,startAt:opening.start_at,previousSlot,slot:event.slot,inputSha:event.inputSha,accounts};
+  });
+}
+
+export async function captureClassicModelState(storage,previousSlot,sample,selections,quotes) {
+  const now=sample.now, spotAt=Date.parse(sample.spots.spot_price_as_of);
+  const expiresAt=Math.min(spotAt+60001,sample.classicPolicy.expiresAt,(Math.floor(now/60000)+1)*60000);
+  if (!Number.isSafeInteger(spotAt) || !Number.isSafeInteger(expiresAt) || now<spotAt || now>=expiresAt)
+    throw Error('expired model input');
+  const observationJson=JSON.stringify({sample,selections,quotes});
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(observationJson));
+  const inputSha=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+  const snapshot=readClassicModelState(storage,{campaign:classicCampaign,previousSlot,slot:Math.floor(now/30000),inputSha},now);
+  return {snapshot,observationJson,now,expiresAt};
+}
+
+export function commitClassicModelPlan(storage,captured,plan,clock=Date.now) {
+  const {snapshot,now,expiresAt}=captured;
+  const checkFreshness=()=>{const t=clock();return Number.isSafeInteger(t) && now<=t && t<expiresAt;};
+  for(const k of ['campaign','slot','previousSlot','inputSha']){
+    if(snapshot[k]!==plan[k]) throw Error('wrong model plan');
+  }
+  if(!plan.accounts || Object.keys(plan.accounts).length!==classicProfiles.length ||
+      classicProfiles.some(p=>!Object.hasOwn(plan.accounts,p))) throw Error('incomplete model plan');
+  return commitClassicSlot(storage,snapshot,(exec,p,ctl)=>{
+    const before=snapshot.accounts[p], out=plan.accounts[p], base='bob_paper_'+p;
+    if(JSON.stringify(ctl)!==JSON.stringify(before.control) || out.control.endAt!==ctl.endAt || out.control.checkedAt!==now) throw Error('changed model control');
+    const row=out.case, old=before.case;
+    if(old && !row) throw Error('lost case');
+    if(row){
+      if(typeof row.id!=='string' || !row.id || row.payload.id!==row.id || row.payload.profile!==p ||
+         row.payload.campaign!==classicCampaign || row.payload.day!==row.day ||
+         !Number.isFinite(row.started_at) || (row.closed_at!==null && (!Number.isFinite(row.closed_at) || row.closed_at<row.started_at)) ||
+         !Object.hasOwn(before.days,row.day) || (!old && (row.closed_at!==null || row.started_at!==now/1000)) || (old && (row.id!==old.id || row.day!==old.day || row.started_at!==old.started_at)))
+        throw Error('wrong case identity');
+      if(old){
+        if((row.closed_at!==null || JSON.stringify(old.payload)!==JSON.stringify(row.payload)) && exec('UPDATE '+base+'_cases SET payload=?, closed_at=? WHERE id=? AND closed_at IS NULL RETURNING id',
+          JSON.stringify(row.payload),row.closed_at,row.id).toArray().length!==1) throw Error('stale case');
+      }else{
+        // An archived ID conflict rolls the entire slot back, including other profiles.
+        exec('INSERT INTO '+base+'_cases(id,day,started_at,closed_at,payload) VALUES(?,?,?,?,?)',
+          row.id,row.day,row.started_at,row.closed_at,JSON.stringify(row.payload));
+      }
+    }
+    if((row && row.closed_at===null?row.id:null)!==out.control.activeCase) throw Error('position identity');
+    for(const [d,v] of Object.entries(out.days)){
+      if(!Object.hasOwn(before.days,d) || !v || typeof v!=='object' || Array.isArray(v)) throw Error('unexpected model day');
+      exec('INSERT INTO '+base+'_days(day,payload) VALUES(?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload',
+        d,JSON.stringify(v));
+    }
+    if(JSON.stringify(ctl)!==JSON.stringify(out.control))
+      exec('UPDATE '+base+'_control SET payload=? WHERE id=1',JSON.stringify(out.control));
+  },checkFreshness);
 }

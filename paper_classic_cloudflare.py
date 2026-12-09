@@ -1,0 +1,112 @@
+"""Plan a single eight-account paper slot for the private Cloudflare ledger.
+
+Only the open position and the affected Zurich days are needed. Input and
+output are JSON data. There is no broker, network call or durable write here.
+"""
+import hashlib
+import json
+import re
+import sqlite3
+from datetime import datetime
+
+import paper_classic_writer as original
+
+CAMPAIGN = 'classic-cloudflare-20261209'
+CAPITAL = dict.fromkeys(original.ACTIVE_PROFILES, 1000) | original.CAPITAL
+
+
+def plan_slot(snapshot, observation_json):
+    # Hash the caller's exact bytes, independent of Python/JS number formatting.
+    if not isinstance(observation_json,str) or hashlib.sha256(observation_json.encode()).hexdigest() != snapshot['inputSha']:
+        raise ValueError('observation digest mismatch')
+    packet = json.loads(observation_json)
+    sample,selections,quotes = (packet[k] for k in ('sample','selections','quotes'))
+    now = sample['now']
+    if type(now) is not int or snapshot['campaign'] != CAMPAIGN or snapshot['slot'] != now // 30000:
+        raise ValueError('slot identity')
+    day = datetime.fromtimestamp(now/1000, original.ZONE).date()
+    if not original.trading_date(day) or original.simulation.background_push.degiro_session(now) != 'trading':
+        raise ValueError('outside session')
+    day = day.isoformat()
+    profiles = set(original.ACTIVE_PROFILES)
+    if set(snapshot['accounts']) != profiles or set(selections) != profiles:
+        raise ValueError('incomplete accounts')
+    monitors = sample['monitoring']
+    if set(monitors) != {p for p,row in snapshot['accounts'].items() if row['case'] is not None}:
+        raise ValueError('monitoring mismatch')
+    spots = sample['spots']
+    stamp = original.simulation.stamp(spots['spot_price_as_of'])
+    policy = sample['classicPolicy']
+    if (spots.get('is_genuine_xauusd_spot') is not True or not original.simulation.finite(spots.get('xaus'))
+            or stamp is None or not 0 <= now-stamp <= 60000 or sample.get('classicInputStatus') != 'policy-confirmed'
+            or policy.get('sourceDigest') != '2337776158b70c355fe7093c750988eb34f7f8d0c0a80a92b980254993fc341b'
+            or policy.get('version') != 'entry-filter-v2-guarded:baseline'
+            or not policy['issuedAt'] <= now < policy['expiresAt']):
+        raise ValueError('unverified observation')
+    for market in (sample['classicMarket'], *monitors.values()):
+        if (market.get('priceFresh') is not True or market.get('price') != spots['xaus']
+                or market.get('dataAt') != stamp or market.get('learningPolicy') != policy['version']
+                or type(market.get('analysisBarAt')) is not int or not 0 <= now-market['analysisBarAt'] <= 1200000):
+            raise ValueError('different observation')
+    bars = sample['barRows']
+    if set(bars) != {'1m','5m','15m','30m','1h','4h'}:
+        raise ValueError('incomplete market windows')
+    bundle = {'spots':spots, 'history':{'bars_by_tf':{k:list(map(json.loads,v)) for k,v in bars.items()}}}
+    for tf,minutes in {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240}.items():
+        rows=bundle['history']['bars_by_tf'][tf]
+        revision=sample['revisions'][tf]
+        step=minutes*60000
+        if (not 200 <= len(rows) <= 240 or rows[-1].get('openTime') != (now//step-1)*step
+                or type(revision.get('revision')) is not int or revision['revision'] < 1
+                or not re.fullmatch(r'[a-f0-9]{64}', revision['digest'])):
+            raise ValueError('missing closed original window')
+    result = {}
+    db = sqlite3.connect(':memory:')
+    try:
+        original.initialize(db)
+        db.create_function('to_timestamp', 1, lambda value:value)
+        conn = original.Adapter(db)
+        for p in original.ACTIVE_PROFILES:
+            before = snapshot['accounts'][p]
+            ctl, case, days = before['control'], before['case'], before['days']
+            ledger = original.profiles.Ledger(conn,p)
+            if (ctl['portfolio'] != p or ctl['campaign'] != CAMPAIGN or ctl['currency'] != 'EUR'
+                    or ctl['initialCapital'] != CAPITAL[p] or ctl['startAt'] != snapshot['startAt']
+                    or not ctl['startAt'] <= now or ctl['endAt'] <= ctl['startAt']):
+                raise ValueError('account identity')
+            ledger.execute('INSERT INTO bob_paper_control VALUES(1,%s)', (original.encoded(ctl),))
+            if ctl['activeCase'] != (case['id'] if case is not None else None):
+                raise ValueError('position identity')
+            if case is not None:
+                if (case['payload']['id'] != case['id'] or case['day'] != case['payload']['day']
+                        or case['payload']['profile'] != p or case['payload'].get('campaign') != CAMPAIGN):
+                    raise ValueError('position provenance')
+                ledger.execute('INSERT INTO bob_paper_cases VALUES(%s,%s,%s,NULL,%s)',
+                               (case['id'],case['day'],case['started_at'],original.encoded(case['payload'])))
+            if set(days) != ({day,case['day']} if case else {day}):
+                raise ValueError('incomplete day state')
+            for key,value in days.items():
+                if value is not None:
+                    ledger.execute('INSERT INTO bob_paper_days VALUES(%s,%s)', (key,original.encoded(value)))
+            market = monitors[p] if case else original.account_market(p,sample['classicMarket'],now)
+            rules = dict(original.profile_policy(p,ctl), campaign_id=CAMPAIGN)
+            original.simulation.run_once(ledger,bundle,market,selections[p],quotes,now,rules)
+            after = ledger.execute('SELECT payload FROM bob_paper_control WHERE id=1').fetchone()[0]
+            cases = ledger.execute('SELECT id,day,started_at,closed_at,payload FROM bob_paper_cases').fetchall()
+            if len(cases) > 1 or (case and not cases):
+                raise ValueError('unexpected case transition')
+            newcase = None
+            if cases:
+                key,case_day,started,closed,payload = cases[0]
+                newcase = dict(id=key,day=case_day,started_at=started,closed_at=closed,payload=payload)
+                if not case:
+                    original.reconcile_entry(ctl['cash'],after,payload,quotes[payload['product']['isin']])
+            stored = dict(ledger.execute('SELECT day,payload FROM bob_paper_days').fetchall())
+            if stored.keys()-days.keys():
+                raise ValueError('unexpected model day')
+            changed = {k:v for k,v in stored.items() if days[k] != v}
+            result[p] = {'control':after,'case':newcase,'days':changed}
+    finally:
+        db.close()
+    return dict(campaign=CAMPAIGN,slot=snapshot['slot'],previousSlot=snapshot['previousSlot'],
+                inputSha=snapshot['inputSha'],accounts=result)

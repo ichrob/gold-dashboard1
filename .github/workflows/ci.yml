@@ -191,6 +191,7 @@ jobs:
           node ops/classic-external/test_cloudflare_selection.mjs "$RUNNER_TEMP/bob-classic-selection.mjs"
           node --test ops/candle-analysis/paper-input.test.mjs
           node ops/classic-external/test_cloudflare_ledger.mjs
+          node ops/classic-external/test_cloudflare_original.mjs
 
       - name: Verify native journal import, reader and archive lifecycle
         working-directory: ops/source-state/external

@@ -25,9 +25,20 @@ The private classic input reads all six closed BiQuote windows in a single D1 st
 The ledger reads its open trades with the predecessor and requests one observation
 from the existing candle-analysis binding. A missing matching evaluation aborts the slot.
 Neither this input reader nor opening a campaign places a trade.
-The production caller must integrate the original model transitions, exclusive
-writer, market window, source validation, private result storage, and bounded
-resource use. Verify three natural complete eight-profile slots and recovery.
+The Python planner calls the original `paper_simulation.run_once` for each
+profile. Only the current control, open case, current Zurich day and open
+case's day enter its temporary in-memory SQLite ledger. Each plan carries
+the exact observation hash, campaign and predecessor. The authoritative
+Durable Object commits all eight controls and the case/day changes atomically.
+Open holdings without a fresh bid keep their original unknown valuation.
+The offline test compares every persisted control, case and day to separate
+full-history reference ledgers, including a restart during a quote gap.
+
+The private production caller, isolated Python Worker package alongside the
+older shadow models, verified product list and issuer quote source, measured
+free CPU/storage budget and regular schedule remain to be accepted. The
+test uses local CPython for the original model and workerd for storage.
+Verify three natural complete eight-profile slots and recovery.
 No import of previous balances, handoff manifest or old journal is needed.
 
 ## Linux source candidate
