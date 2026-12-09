@@ -22,7 +22,11 @@ const modules=[{type:'PythonModule',path:'classic_test_entry.py',contents:entry}
 for(const filename of (await readdir(modelDir)).filter(n=>n.endsWith('.py')).sort()) {
   modules.push({type:'PythonModule',path:filename,contents:await readFile(join(modelDir,filename),'utf8')});
 }
-const runtime=new Miniflare({modules,compatibilityDate:'2026-07-01',compatibilityFlags:['python_workers'],
+// The pinned CPython 3.13 workerd lockfile supplies native sqlite3 as a
+// separate, versioned PythonRequirement. Bobs deployed Python package also
+// uses the built-in Worker SDK with disable_python_external_sdk.
+modules.push({type:'PythonRequirement',path:'sqlite3',contents:'sqlite3'});
+const runtime=new Miniflare({modules,compatibilityDate:'2026-07-01',compatibilityFlags:['python_workers','disable_python_external_sdk'],
   outboundService:()=>{throw Error('model attempted outbound fetch')}});
 try{
   for(const stage of [0,1,2,3]){

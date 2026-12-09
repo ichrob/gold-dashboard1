@@ -84,7 +84,7 @@ try{
     assert.match((await apply({...plan,inputSha:'0'.repeat(64)})).error,/wrong model plan/);
     const invented=structuredClone(plan);
     Object.assign(invented.accounts.early5m1000nov.control,{equity:null,valuationKnown:false,quoteStatus:'missing-or-stale',
-      openUnits:-1,quoteMissingChecks:1,dayProfit:null,totalProfit:null});
+      openUnits:eligible===6?1:1+(plan.accounts.early5m1000nov.control.openUnits||0),quoteMissingChecks:1,dayProfit:null,totalProfit:null});
     assert.match((await apply(invented)).error,/invalid model control/);
     const corrupt=structuredClone(plan);corrupt.accounts.early5m1000nov.days['2000-01-01']={};
     assert.match((await apply(corrupt)).error,/unexpected model day/);
