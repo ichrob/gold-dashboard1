@@ -7,6 +7,10 @@ export function dueDay(now) {
   return p.hour === '20' && !['Sat','Sun'].includes(p.weekday) ? [p.year,p.month,p.day].join('-') : null;
 }
 
+export function researchAdmissionEnabled(env) {
+  return env.RESEARCH_PAUSED === '0';
+}
+
 async function deviceAuthorized(request, env, native) {
   if (!native && env.DEVICE_TOKEN && request.headers.get('Authorization') === 'Bearer ' + env.DEVICE_TOKEN) return true;
   const stamp = request.headers.get('X-Device-Time');
@@ -134,6 +138,8 @@ export default {
     const now = Date.now();
     if (native && (path === '/mode' || path.startsWith('/pilot/')))
       return pilotRequest(request, env, path, now);
+    if (path === '/claim' && !researchAdmissionEnabled(env))
+      return new Response(null, {status:204});
     if (native && (!env.NATIVE_PUBLIC_KEY || env.RESEARCH_PAUSED !== '0' ||
         !/^[a-f0-9]{64}$/.test(env.NATIVE_ARCHIVE_MANIFEST || '') || !env.ARCHIVE_READ_TOKEN))
       return new Response(null,{status:path === '/claim' ? 204 : 409});
