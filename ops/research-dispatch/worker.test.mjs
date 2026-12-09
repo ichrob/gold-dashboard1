@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import worker, {dueDay} from './worker.mjs';
+import worker, {dueDay, researchAdmissionEnabled} from './worker.mjs';
 
 test('Zurich session including summer time and weekends', () => {
   for (const [t, day] of [['2026-11-27T19:00Z','2026-11-27'], ['2026-11-29T19:00Z',null],
@@ -16,7 +16,7 @@ test('duplicate dispatch, lease expiration, stale acknowledgement and completion
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-  const env = {DEVICE_TOKEN:'test', DB:{prepare(sql) {
+  const env = {DEVICE_TOKEN:'test', RESEARCH_PAUSED:'0', DB:{prepare(sql) {
     const stmt = db.prepare(sql);
     return {bind:(...args) => ({first:() => stmt.get(...args), run:() => stmt.run(...args)})};
   }}};
@@ -78,6 +78,33 @@ test('paired native phone reads only leased historical pages and completes once'
   env.RESEARCH_PAUSED='0';
   assert.equal((await post('/native/complete',claim.day,claim.lease)).status,204);
   assert.equal((await post('/native/complete',claim.day,claim.lease)).status,409);
+});
+
+test('owner research admission is explicit and fail-closed', () => {
+  assert.equal(researchAdmissionEnabled({RESEARCH_PAUSED:'0'}), true);
+  for (const value of ['1', undefined, '', 'unexpected']) {
+    assert.equal(researchAdmissionEnabled({RESEARCH_PAUSED:value}), false);
+  }
+});
+
+test('paused legacy executor never checks out a weekday assignment', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-07T19:05:00Z'));
+  let assignments = 0;
+  const env = {DEVICE_TOKEN: 'fixture', DB: {prepare() {
+    assignments++;
+    return {bind: () => ({first: () => ({report_day: '2026-12-07'})})};
+  }}};
+  const claim = () => worker.fetch(new Request('https://example.test/claim', {
+    method: 'POST', headers: {Authorization: 'Bearer fixture'}
+  }), env);
+  for (const paused of ['1', undefined, '', 'unexpected']) {
+    env.RESEARCH_PAUSED = paused;
+    assert.equal((await claim()).status, 204);
+  }
+  assert.equal(assignments, 0);
+  env.RESEARCH_PAUSED = '0';
+  assert.equal((await claim()).status, 200);
+  assert.equal(assignments, 1);
 });
 
 test('paused single-day pilot uses the pinned cutoff, one device lease and one compressed signed result', async t => {
