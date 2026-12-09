@@ -43,6 +43,28 @@ class PostCommitPacketTests(unittest.TestCase):
 
 
 class SenderDeadlineTests(unittest.TestCase):
+    def test_render_never_prepares_or_sends_with_retained_valid_opt_in(self):
+        import os
+        from unittest.mock import patch
+        import paper_shadow_feed as feed
+        item = ("confirmed-scenario", 1000, b"{}", "a"*64)
+        for key in ("RENDER", "RENDER_SERVICE_ID", "RENDER_EXTERNAL_URL"):
+            for value in ("", "synthetic-present"):
+                with self.subTest(key=key, value=value), patch.dict(os.environ, {
+                        key: value, "BOB_SIMULATION_PAUSED": "0",
+                        "BOB_PAPER_SHADOW_COMPARE_UNTIL": "100",
+                        "BOB_PAPER_COMPARE_TOKEN": "synthetic-token"}, clear=True), patch.object(
+                        feed.time, "time", return_value=99), patch.object(feed, "packet") as packet, patch.object(
+                        feed, "_pending") as pending, patch.object(feed.threading, "Thread") as thread, patch.object(
+                        feed, "build_opener") as opener:
+                    self.assertFalse(feed.enabled())
+                    feed.submit([("confirmed-scenario", ())], {}, {})
+                    self.assertEqual(feed.deliver(item), "skipped-disabled")
+                    packet.assert_not_called()
+                    pending.put_nowait.assert_not_called()
+                    thread.assert_not_called()
+                    opener.assert_not_called()
+
     def test_paused_or_expired_queue_never_opens_network(self):
         import os
         from unittest.mock import patch

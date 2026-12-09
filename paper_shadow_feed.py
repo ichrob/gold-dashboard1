@@ -21,6 +21,10 @@ _thread = None
 
 
 def enabled():
+    # Research comparison is external-only. Old retained opt-in variables
+    # must not restart Render work, even with a valid token and future expiry.
+    if any(key in os.environ for key in ("RENDER", "RENDER_SERVICE_ID", "RENDER_EXTERNAL_URL")):
+        return False
     try:
         return (os.environ.get("BOB_SIMULATION_PAUSED") != "1"
                 and int(os.environ.get("BOB_PAPER_SHADOW_COMPARE_UNTIL", "0")) > time.time()
