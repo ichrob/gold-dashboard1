@@ -108,6 +108,108 @@ class GeminiReviewSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "review-not-authorized"):
             g.reviewed_pr_sha(pr, mode="manual")
 
+    def test_automatic_superseded_ci_skips_before_any_review_work(self):
+        env = {"GITHUB_TOKEN": "test", "GEMINI_API_KEY": "a" * 40,
+               "BOB_PR_NUMBER": "2602", "BOB_GEMINI_MODE": "automatic",
+               "BOB_CI_HEAD_SHA": "c" * 40}
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(g, "enabled", return_value=True),
+              patch.object(g, "request_json", return_value=self._owner_pr()) as api,
+              patch.object(g, "read_comment_history") as history,
+              patch.object(g, "read_public_files") as files,
+              patch.object(g, "gemini_request") as provider,
+              patch("builtins.print") as output):
+            g.run()
+        api.assert_called_once_with(
+            "https://api.github.com/repos/ichrob/gold-dashboard1/pulls/2602", "test")
+        history.assert_not_called()
+        files.assert_not_called()
+        provider.assert_not_called()
+        output.assert_called_once_with(
+            "Gemini review skipped: CI belongs to a superseded PR head.")
+
+    def test_unknown_ci_identity_and_unauthorized_pr_still_fail(self):
+        pr = self._owner_pr()
+        env = {"GITHUB_TOKEN": "test", "GEMINI_API_KEY": "a" * 40,
+               "BOB_PR_NUMBER": "2602", "BOB_GEMINI_MODE": "automatic"}
+        cases = [(pr, sha) for sha in (None, "", "c" * 39, "g" * 40)]
+        cases.extend((bad, "c" * 40) for bad in (
+            {**pr, "user": {"login": "stranger"}},
+            {**pr, "head": {"repo": {"full_name": "other/fork"}, "sha": "a" * 40}},
+            {**pr, "head": {**pr["head"], "sha": None}},
+            {**pr, "head": {**pr["head"], "sha": "a" * 39}},
+            {**pr, "base": {**pr["base"], "sha": None}},
+            {**pr, "comments": None},
+            {**pr, "comments": True},
+            {**pr, "comments": 1001},
+            {**pr, "changed_files": None},
+            {**pr, "changed_files": True},
+            {**pr, "changed_files": 51},
+        ))
+        for current, ci_sha in cases:
+            settings = dict(env)
+            if ci_sha is not None:
+                settings["BOB_CI_HEAD_SHA"] = ci_sha
+            with (self.subTest(pr=current, ci_sha=ci_sha),
+                  patch.dict(os.environ, settings, clear=True),
+                  patch.object(g, "enabled", return_value=True),
+                  patch.object(g, "request_json", return_value=current) as api,
+                  patch.object(g, "gemini_request") as provider,
+                  patch("builtins.print") as output):
+                with self.assertRaises(ValueError):
+                    g.run()
+            self.assertEqual(api.call_count, 1)
+            provider.assert_not_called()
+            output.assert_not_called()
+
+    def test_manual_review_uses_current_head_without_automatic_skip(self):
+        pr = self._owner_pr()
+        env = {"GITHUB_TOKEN": "test", "GEMINI_API_KEY": "a" * 40,
+               "BOB_PR_NUMBER": "2602", "BOB_GEMINI_MODE": "manual",
+               "BOB_CI_HEAD_SHA": "c" * 40}
+        files = [{"filename": "ok.py", "patch": "@@ -1 +1 @@\n+safe"}]
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(g, "enabled", return_value=True),
+              patch.object(g, "request_json", return_value=pr) as api,
+              patch.object(g, "read_comment_history", return_value=[]),
+              patch.object(g, "read_public_files", return_value=files),
+              patch.object(g, "gemini_request", return_value="Test") as provider):
+            g.run()
+        provider.assert_called_once()
+        self.assertEqual(api.call_args.args[2], "POST")
+        self.assertTrue(api.call_args.args[3]["body"].startswith(g.MARKER + "a" * 40 + ";"))
+
+    def test_missing_bounds_and_later_head_changes_still_fail(self):
+        pr = self._owner_pr()
+        files = [{"filename": "ok.py", "patch": "@@ -1 +1 @@\n+safe"}]
+        env = {"GITHUB_TOKEN": "test", "GEMINI_API_KEY": "a" * 40,
+               "BOB_PR_NUMBER": "2602", "BOB_CI_HEAD_SHA": "a" * 40}
+        cases = (
+            ({**pr, "comments": None}, [], "review-history-incomplete"),
+            ({**pr, "changed_files": None}, [], "unbounded-changes"),
+            ({**pr, "changed_files": 51}, [], "unbounded-changes"),
+            (pr, [[], files, {**pr, "head": {**pr["head"], "sha": "c" * 40}}], None),
+        )
+        for mode in ("automatic", "manual"):
+            for current, responses, error in cases:
+                # Bound checks use the real paginated readers. A later PR
+                # change is rejected before the model, never treated as the
+                # initial superseded-trigger skip above.
+                replies = [current] + (responses or [[]])
+                with (self.subTest(mode=mode, error=error),
+                      patch.dict(os.environ, {**env, "BOB_GEMINI_MODE": mode}, clear=True),
+                      patch.object(g, "enabled", return_value=True),
+                      patch.object(g, "request_json", side_effect=replies) as api,
+                      patch.object(g, "gemini_request") as provider,
+                      patch("builtins.print") as output):
+                    expected = error or ("draft-or-stale-ci" if mode == "automatic"
+                                         else "pr-revision-changed")
+                    with self.assertRaisesRegex(ValueError, expected):
+                        g.run()
+                provider.assert_not_called()
+                output.assert_not_called()
+                self.assertTrue(all(len(call.args) == 2 for call in api.call_args_list))
+
     def test_owner_default_allow_and_explicit_revocation(self):
         self.assertTrue(g.owner_allows_review([]))
         comments = [
