@@ -143,6 +143,27 @@ async function main() {
   await activateWait;
   assert.equal((await queue.keys()).length,0, "next natural event retries timed-out receipt");
 
+  // A newly rejected claim must not block older valid receipts, and
+  // must not be attempted a second time during its own push wake.
+  const oldClaim = {receiptId:"1".repeat(32),receiptProof:proof.receiptProof,
+    receiptExpiry:proof.receiptExpiry,receiptState:"show-resolved"};
+  await queue.put("/__bob_pending_push_receipt__/"+oldClaim.receiptId+"/show-resolved",
+    new FakeResponse(JSON.stringify(oldClaim)));
+  const newRejected = {...proof,receiptId:"2".repeat(32)};
+  rejectedId = newRejected.receiptId;
+  const directBefore = requests.length;
+  listeners.push({data:{json:()=>({title:"Bob",data:newRejected})},waitUntil(p){pushWait=p;}});
+  await pushWait;
+  assert.deepEqual(requests.slice(directBefore).map(r=>r.receiptId),
+    [newRejected.receiptId, oldClaim.receiptId],
+    "direct 400 must neither starve the older claim nor immediately retry itself");
+  assert.equal((await queue.keys()).length,1);
+  assert(await queue.match("/__bob_pending_push_receipt__/"+newRejected.receiptId+"/show-resolved"));
+  rejectedId = null;
+  listeners.activate({waitUntil(p){activateWait=p;}});
+  await activateWait;
+  assert.equal((await queue.keys()).length,0);
+
   // Two existing wake events share one bounded flush. A rejected old
   // proof stays unconfirmed but must not prevent a later valid receipt.
   const rejected = {...proof, receiptId:"d".repeat(32), receiptState:"show-resolved"};

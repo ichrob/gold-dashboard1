@@ -63,13 +63,14 @@ async function trimReceiptCache(cache) {
   }
 }
 
-function flushQueuedReceipts(cache = null) {
+function flushQueuedReceipts(cache = null, skipKey = null) {
   if (receiptFlush) return receiptFlush;
   const work = (async () => {
     try {
       cache = cache || await caches.open(RECEIPT_CACHE);
       await trimReceiptCache(cache);
-      const keys = await cache.keys();
+      // The direct attempt already handled this claim in the current wake.
+      const keys = (await cache.keys()).filter(key => new URL(key.url).pathname !== skipKey);
       if (!keys.length) return;
       const deadline = Date.now() + RECEIPT_FLUSH_MS;
       // Keep signed payloads in their original queue. Only the last visited
@@ -118,10 +119,15 @@ async function reportPushReceipt(details, receiptState) {
     await trimReceiptCache(cache);
   } catch (_) { /* Still try the network without claiming persistence. */ }
   const outcome = await persistReceipt(receipt);
-  if (outcome !== 'stored') return; // keep queued; retry on the next existing wake, not now
+  if (outcome === 'retry') return; // outage/202: no immediate backlog retry
   if (cache) {
-    try { await cache.delete(receiptKey(receipt)); } catch (_) {}
-    await flushQueuedReceipts(cache);
+    const key = receiptKey(receipt);
+    if (outcome === 'stored') {
+      try { await cache.delete(key); } catch (_) {}
+    }
+    // A claim-specific 400 is not a service outage. Keep it unconfirmed,
+    // exclude its current attempt and give other claims a bounded turn.
+    await flushQueuedReceipts(cache, key);
   }
 }
 
