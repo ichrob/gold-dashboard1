@@ -70,6 +70,14 @@ def _preflight(conn, seconds):
                 or type(volume.get("diskUsage")) is not int
                 or volume["diskUsage"] > MAX_VOLUME_BYTES):
             return "fresh-volume-proof-unavailable"
+        # The normal hourly cycle may continue when metrics are unavailable.
+        # An explicitly requested tail truncation is different: require dense
+        # recent RAM headroom before creating the durable one-shot claim.
+        import render_memory_guard
+        ram = render_memory_guard.report()
+        if ram.get("status") != "memory-headroom-observed":
+            return ("memory-pressure" if ram.get("status") == "memory-pressure"
+                    else "memory-proof-unavailable")
     except Exception:
         return "proof-unavailable"
     return "approved-for-one-table-vacuum"
