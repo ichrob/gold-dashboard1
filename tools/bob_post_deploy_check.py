@@ -19,6 +19,48 @@ CI_RUNS_PER_PAGE = 5
 COMPARE_MAX_COMMITS = 50
 COMPARE_FILE_LIMIT = 300
 RENDER_EXTERNAL_ONLY_PREFIXES = ("ops/runtime-observer/",)
+# Explicit external execution paths, not an unrestricted ops/ prefix.
+# Mixed releases also require the marked main tip and a complete comparison
+# against the common healthy live build.
+RENDER_MARKED_EXTERNAL_FILES = frozenset((
+    "ops/aiven-cache/build.mjs",
+    "ops/aiven-cache/package-lock.json",
+    "ops/aiven-cache/package.json",
+    "ops/aiven-cache/worker.mjs",
+    "ops/aiven-cache/wrangler.jsonc",
+    "ops/aiven-read-check/package.json",
+    "ops/aiven-read-check/worker.mjs",
+    "ops/aiven-read-check/wrangler.jsonc",
+    "ops/aiven-results/bootstrap.sql",
+    "ops/aiven-results/classic-controls.mjs",
+    "ops/aiven-results/classic-controls.test.mjs",
+    "ops/aiven-results/ingest.mjs",
+    "ops/aiven-results/package-lock.json",
+    "ops/aiven-results/package.json",
+    "ops/aiven-results/wrangler.jsonc",
+    "ops/oracle_a1_retry/worker.js",
+    "ops/oracle_a1_retry/worker.test.mjs",
+    "ops/research-coverage/job-auth.mjs",
+    "ops/research-coverage/published-days.sql",
+    "ops/research-coverage/test_published_days.py",
+    "ops/research-coverage/worker.mjs",
+    "ops/research-coverage/worker.test.mjs",
+    "ops/research-coverage/wrangler.jsonc",
+    "ops/source-state/worker.mjs",
+    "ops/source-state/xaus.test.mjs",
+    "ops/research-dispatch/worker.mjs",
+    "ops/research-dispatch/worker.test.mjs",
+))
+# Root/shared modules require an exact audited resulting blob, not a filename
+# exception. Future revisions of these files must be reviewed again.
+RENDER_MARKED_PINNED_BLOBS = {
+    ".github/workflows/bob-aiven-service-status.yml": "f5aae221192abf3b6180163ff7891591a5a95cdf",
+    "aiven_service_status.py": "9d9160653a9a1955e1ad8c4ca30eab99c0ee5c64",
+    "history_turso_index.py": "958c6d149824fafa0fd931c6002fe8c0197487ec",
+}
+ANDROID_KOTLIN_SOURCE = re.compile(
+    r"android_companion/app/src/(?:main|test|androidTest)/java/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.kt"
+)
 
 
 def utc_time(value):
@@ -91,9 +133,10 @@ def github_json(path):
 
 
 def render_neutral_evidence(main_sha, scanner, push):
-    """Return bounded proof that main differs only in external Worker files.
+    """Classify a complete render-neutral source scope, not a deploy receipt.
 
-    Unknown, incomplete or oversized comparisons remain fail-closed.
+    Unknown, incomplete or oversized comparisons remain fail-closed. The
+    source-scope exception must never be treated as a live smoke success.
     """
     if not isinstance(main_sha, str) or SHA.fullmatch(main_sha) is None:
         return None
@@ -124,15 +167,49 @@ def render_neutral_evidence(main_sha, scanner, push):
     if (not isinstance(base, dict) or base.get("sha") != live_sha
             or not isinstance(merge_base, dict) or merge_base.get("sha") != live_sha):
         return None
+    paths = []
+    names = set()
     for item in files:
         if not isinstance(item, dict):
             return None
-        paths = [item.get("filename")]
-        if item.get("previous_filename") is not None:
-            paths.append(item.get("previous_filename"))
-        if any(not isinstance(path, str)
-               or not path.startswith(RENDER_EXTERNAL_ONLY_PREFIXES)
-               for path in paths):
+        path, status = item.get("filename"), item.get("status")
+        if (not isinstance(path, str) or not path or path in names
+                or not isinstance(status, str)
+                or status not in {"added", "modified", "removed", "renamed"}):
+            return None
+        names.add(path)
+        paths.append(path)
+        if status == "renamed" or item.get("previous_filename") is not None:
+            previous = item.get("previous_filename")
+            if not isinstance(previous, str) or not previous:
+                return None
+            paths.append(previous)
+        if path in RENDER_MARKED_PINNED_BLOBS:
+            if (status not in {"added", "modified"}
+                    or item.get("previous_filename") is not None
+                    or item.get("sha") != RENDER_MARKED_PINNED_BLOBS[path]):
+                return None
+    # Preserve the original independently isolated runtime-observer exception.
+    if not all(path.startswith(RENDER_EXTERNAL_ONLY_PREFIXES) for path in paths):
+        # Only the exact final main commit can mark a render-neutral release.
+        # An earlier marker cannot explain a subsequent unmarked change.
+        tip = commits[-1]
+        if not isinstance(tip, dict) or tip.get("sha") != main_sha:
+            return None
+        commit = tip.get("commit")
+        message = commit.get("message") if isinstance(commit, dict) else None
+        if not isinstance(message, str) or "[skip render]" not in message.split("\n", 1)[0]:
+            return None
+        # A rename out of a pinned shared module cannot be justified by the
+        # destination's scope. Its resulting original blob would be absent.
+        if any(item.get("previous_filename") in RENDER_MARKED_PINNED_BLOBS
+               for item in files):
+            return None
+        if not all(path.startswith(RENDER_EXTERNAL_ONLY_PREFIXES)
+                   or ANDROID_KOTLIN_SOURCE.fullmatch(path)
+                   or path in RENDER_MARKED_EXTERNAL_FILES
+                   or path in RENDER_MARKED_PINNED_BLOBS
+                   for path in paths):
             return None
     return {"liveBuild": live_sha, "commits": ahead, "changedFiles": len(files)}
 

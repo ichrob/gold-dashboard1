@@ -22,3 +22,10 @@ test('only fixed campaign and bounded dates are queried', async () => {
   assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
   assert.deepEqual((await response.json()).days, rows);
 });
+
+test('health requires the workflow identity before making any data request', async () => {
+  const env = new Proxy({}, { get() { throw new Error('Unexpected resource access'); } });
+  const request = new Request('https://example.org/aiven-health');
+  assert.equal((await worker.fetch(request, env)).status, 403);
+  assert.equal((await worker.fetch(new Request(request, { method: 'POST' }), env)).status, 405);
+});

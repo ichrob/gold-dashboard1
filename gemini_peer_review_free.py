@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 from urllib.error import HTTPError, URLError
 
 from ai_peer_review import (
-    NoRedirect, REPO, request_json, safe_files,
+    NoRedirect, REPO, request_json, safe_files_with_count,
 )
 
 MARKER = "<!-- BOB_GEMINI_REVIEW_V1:sha="
@@ -26,6 +26,11 @@ ENDPOINT = ("https://generativelanguage.googleapis.com/v1beta/models/"
             + MODEL + ":generateContent")
 SHA = re.compile(r"^[a-f0-9]{40}$")
 PR = re.compile(r"^[1-9][0-9]{0,7}$")
+GITHUB_PAGE_BYTES = 512 * 1024
+COMMENT_PAGE_SIZE = 25
+MAX_COMMENT_PAGES = 40
+FILE_PAGE_SIZE = 10
+MAX_FILE_PAGES = 5
 
 
 def enabled():
@@ -44,7 +49,8 @@ REVIEW_ON = "/bob-peer-review-on"
 
 def owner_allows_review(comments):
     """Default allow; explicit owner's newest exact on/off command wins."""
-    if not isinstance(comments, list) or len(comments) >= 100:
+    if (not isinstance(comments, list)
+            or len(comments) > COMMENT_PAGE_SIZE * MAX_COMMENT_PAGES):
         raise ValueError("review-history-incomplete")
     last_id, allow = -1, True
     for row in comments:
@@ -90,7 +96,9 @@ def reviewed_pr_sha(pr_data, *, mode, head_sha=None):
 
 def review_budget(comments, sha, now=None):
     """Deduplicate per SHA and cap at two Gemini reviews/PR/UTC day."""
-    if not isinstance(comments, list) or len(comments) >= 100 or not SHA.fullmatch(sha):
+    if (not isinstance(comments, list)
+            or len(comments) > COMMENT_PAGE_SIZE * MAX_COMMENT_PAGES
+            or not SHA.fullmatch(sha)):
         raise ValueError("review-history-incomplete")
     day = (now or datetime.now(timezone.utc)).date().isoformat()
     count = 0
@@ -105,6 +113,96 @@ def review_budget(comments, sha, now=None):
         if ";utcday=" + day + " -->" in body[:125]:
             count += 1
     return day if count < 2 else None
+
+
+def read_comment_history(base, number, token, expected_count):
+    """Read a complete bounded history and retain only policy/budget fields."""
+    if type(expected_count) is not int or not 0 <= expected_count <= COMMENT_PAGE_SIZE * MAX_COMMENT_PAGES:
+        raise ValueError("review-history-incomplete")
+    projected, seen = [], set()
+    for page in range(1, MAX_COMMENT_PAGES + 2):
+        rows = request_json(
+            base + "/issues/" + number + "/comments?per_page="
+            + str(COMMENT_PAGE_SIZE) + "&sort=created&direction=asc&page="
+            + str(page), token, max_response_bytes=GITHUB_PAGE_BYTES)
+        if not isinstance(rows, list) or len(rows) > COMMENT_PAGE_SIZE:
+            raise ValueError("review-history-incomplete")
+        if page > MAX_COMMENT_PAGES:
+            if rows:
+                raise ValueError("review-history-incomplete")
+            break
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("review-history-incomplete")
+            comment_id = row.get("id")
+            login = (row.get("user") or {}).get("login")
+            body = row.get("body")
+            if (type(comment_id) is not int or comment_id <= 0
+                    or comment_id in seen or not isinstance(login, str)
+                    or not isinstance(body, str)):
+                raise ValueError("review-history-incomplete")
+            seen.add(comment_id)
+            if login == "ichrob" and body in (REVIEW_OFF, REVIEW_ON):
+                kept = body
+            elif login == "github-actions[bot]" and body.startswith(MARKER):
+                kept = body[:125]
+            else:
+                kept = ""
+            projected.append({"id": comment_id, "user": {"login": login},
+                              "body": kept})
+        if len(rows) < COMMENT_PAGE_SIZE:
+            break
+    else:
+        raise ValueError("review-history-incomplete")
+    if len(projected) != expected_count:
+        raise ValueError("review-history-incomplete")
+    return projected
+
+
+def read_public_files(base, number, token, expected_count):
+    """Read every changed file for PRs within the existing 50-file bound."""
+    if (type(expected_count) is not int
+            or not 1 <= expected_count <= FILE_PAGE_SIZE * MAX_FILE_PAGES):
+        raise ValueError("unbounded-changes")
+    files = []
+    for page in range(1, MAX_FILE_PAGES + 2):
+        rows = request_json(
+            base + "/pulls/" + number + "/files?per_page="
+            + str(FILE_PAGE_SIZE) + "&page=" + str(page), token,
+            max_response_bytes=GITHUB_PAGE_BYTES)
+        if not isinstance(rows, list) or len(rows) > FILE_PAGE_SIZE:
+            raise ValueError("unbounded-changes")
+        if page > MAX_FILE_PAGES:
+            if rows:
+                raise ValueError("unbounded-changes")
+            break
+        files.extend(rows)
+        if len(rows) < FILE_PAGE_SIZE:
+            break
+    else:
+        raise ValueError("unbounded-changes")
+    names = [row.get("filename") if isinstance(row, dict) else None
+             for row in files]
+    if (len(files) != expected_count
+            or any(not isinstance(name, str) for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("changed-files-incomplete")
+    return files
+
+
+def assert_same_pr_revision(original, current, sha, mode):
+    """Fail closed when base, head or file inventory changes mid-review."""
+    current_sha = reviewed_pr_sha(current, mode=mode, head_sha=sha)
+    original_base = (original.get("base") or {}).get("sha")
+    current_base = (current.get("base") or {}).get("sha")
+    original_count = original.get("changed_files")
+    current_count = current.get("changed_files")
+    if (current_sha != sha or not isinstance(original_base, str)
+            or not SHA.fullmatch(original_base)
+            or current_base != original_base
+            or type(original_count) is not int
+            or current_count != original_count):
+        raise ValueError("pr-revision-changed")
 
 
 def gemini_request(diff, key):
@@ -186,8 +284,7 @@ def run():
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError("unknown-pr-sha")
     STAGE = "read-comments"
-    comments = request_json(base + "/issues/" + number + "/comments?per_page=100",
-                            token)
+    comments = read_comment_history(base, number, token, pr_data.get("comments"))
     if not owner_allows_review(comments):
         print("Gemini review prohibited by repository owner; skipped.")
         return
@@ -199,31 +296,47 @@ def run():
     # A Kotlin-only/oversized/sensitive PR can have no eligible public patch.
     # This is a safe skip, not an infrastructure or provider failure.
     try:
-        diff = safe_files(request_json(base + "/pulls/" + number +
-                                       "/files?per_page=50", token))
+        files = read_public_files(base, number, token, pr_data.get("changed_files"))
+        diff, sent = safe_files_with_count(files)
     except ValueError as exc:
         if str(exc) != "no-safe-reviewable-patches":
             raise
         print("Gemini review skipped: no bounded public-safe diff.")
         return
+    STAGE = "recheck-pr-revision"
+    refreshed = request_json(base + "/pulls/" + number, token)
+    assert_same_pr_revision(pr_data, refreshed, sha, mode)
+    if refreshed.get("comments") != pr_data.get("comments"):
+        raise ValueError("review-history-incomplete")
     STAGE = "model-generate"
     reply = gemini_request(diff, key)
     comment = (MARKER + sha + ";utcday=" + day + " -->\n"
                "### Google Gemini · unabhängige Code-Gegenprüfung\n\n"
                "Modell: Gemini 3.5 Flash-Lite; nur gefilterte, öffentliche Patches. "
                "Kein Zugriff auf private Bob-/DEGIRO-Daten.\n\n"
+               + f"Dem Modell lagen Patch-Ausschnitte aus {sent} von {len(files)} geänderten Dateien vor. "
+               "Dies ist keine vollständige fachliche Abnahme.\n\n"
                + reply + "\n\n"
                "*Unverbindliche KI-Analyse, nicht automatisch umgesetzt; "
                "kein Merge, Deploy, Order- oder Reparaturnachweis. "
                "CI und unabhängige Live-Prüfung bleiben erforderlich.*")
     # Recheck immediately before public publication in case the owner revoked
     # review while the external model was processing the public diff.
-    STAGE = "recheck-owner-review-policy"
-    latest = request_json(base + "/issues/" + number + "/comments?per_page=100",
-                          token)
+    STAGE = "recheck-pr-and-owner-review-policy"
+    refreshed = request_json(base + "/pulls/" + number, token)
+    assert_same_pr_revision(pr_data, refreshed, sha, mode)
+    latest = read_comment_history(base, number, token, refreshed.get("comments"))
     if not owner_allows_review(latest) or review_budget(latest, sha) is None:
         print("Gemini review canceled by owner or already published; skipped.")
         return
+    # Pagination is not atomic with the preceding PR metadata read. If a
+    # new comment or revision appeared while reading, do not publish stale
+    # policy/budget evidence. The remaining API-to-POST race is not atomic.
+    STAGE = "recheck-comment-history-revision"
+    final_pr = request_json(base + "/pulls/" + number, token)
+    assert_same_pr_revision(refreshed, final_pr, sha, mode)
+    if final_pr.get("comments") != refreshed.get("comments"):
+        raise ValueError("review-history-incomplete")
     STAGE = "post-review-comment"
     request_json(base + "/issues/" + number + "/comments", token,
                  "POST", {"body": comment})
@@ -243,7 +356,9 @@ if __name__ == "__main__":
             code = str(exc) if str(exc) in {
                 "review-history-incomplete", "unknown-pr-sha",
                 "review-not-authorized", "draft-or-stale-ci",
-                "review-mode-denied",
+                "review-mode-denied", "response-too-large",
+                "unbounded-changes", "changed-files-incomplete",
+                "pr-revision-changed",
                 "missing-api-key", "invalid-public-diff",
                 "model-response-too-large", "model-empty",
                 "model-invalid-response", "invalid-pr",

@@ -129,7 +129,8 @@ internal object WorkflowNavigation {
     // All other competing clickables and sensitive elements stay outside the crop.
     data class FocusedPlan(val window:Int,val targetIndex:Int,val target:NavigationBox,
         val launcher:NavigationBox,val markets:NavigationBox,val portfolio:NavigationBox,
-        val layoutProof:List<Pair<Int,NavigationBox>> = emptyList())
+        val layoutProof:List<Pair<Int,NavigationBox>> = emptyList(),
+        val captureArea:NavigationBox = target, val parts:List<NavigationBox> = listOf(target))
     data class FocusedCheck(val plan:FocusedPlan?=null,val code:String="FOCUSED_VISUAL_CONTEXT",
         val evidence:Set<String> = emptySet())
     /** Actual Android parent links and capabilities; missing evidence never
@@ -156,7 +157,19 @@ internal object WorkflowNavigation {
             ((ancestorOf(index,target,structure) && boxes[index].contains(boxes[target])) ||
              (ancestorOf(target,index,structure) && boxes[target].contains(boxes[index])))
     }
-    enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR }
+    // Join only fragments on one OCR line when the entire line spells a tab name.
+    fun ocrTabFragmentCount(words: List<String>): Int {
+        val exact = words.count(::isTab)
+        if (exact > 0) return exact
+        return if (words.size in 2..3 && words.all { it.isNotBlank() } && isTab(words.joinToString(""))) 1 else 0
+    }
+
+    /** A visible caption can validate the icon's location, but can never supply a tap point. */
+    fun starAboveCaption(star: Int, caption: Int, width: Int): Boolean =
+        width > 0 && star >= 0 && (caption < 0 ||
+            (star / width < caption / width && kotlin.math.abs(star % width - caption % width) <= maxOf(4, width / 5)))
+
+    enum class TapMethod { LABEL, CENTER, UPPER_INTERIOR, STAR }
     data class TapPoint(val method:TapMethod,val x:Int,val y:Int)
     /** New OCR proof per attempt. Candidate points stay entirely inside the
      * already isolated tab, with no fixed device coordinates or star guess.
@@ -182,20 +195,35 @@ internal object WorkflowNavigation {
             add(TapMethod.UPPER_INTERIOR,target.centerX,target.top+(word.top-target.top)/2)
         return points
     }
+    /** A competing control can leave multiple disjoint-from-control views of the same tab. */
+    fun clearFavoritesCrops(current: List<NavigationBox>, excluded: NavigationBox): List<NavigationBox> {
+        val candidates = current.flatMap { tab ->
+            if (!tab.intersects(excluded)) listOf(tab) else listOf(
+                tab.copy(right = minOf(tab.right, excluded.left)),
+                tab.copy(left = maxOf(tab.left, excluded.right)),
+                tab.copy(bottom = minOf(tab.bottom, excluded.top)),
+                tab.copy(top = maxOf(tab.top, excluded.bottom)))
+                .filter { tab.contains(it) && !it.intersects(excluded) }
+        }.distinct()
+        val maximal = candidates.filter { box -> candidates.none { it != box && it.contains(box) } }
+        return if (maximal.size > 48) emptyList() else maximal.sortedByDescending { it.width.toLong() * it.height }
+    }
+
     fun focusedVisualCheck(raw:WorkflowFrame,resolved:WorkflowFrame,window:NavigationBox,
         boxes:List<NavigationBox>,focused:Set<Int>,
-        structure:List<NodeStructure> = emptyList()):FocusedCheck {
+        structure:List<NodeStructure> = emptyList(), cropAttempt:Int = 0):FocusedCheck {
         val evidence=linkedSetOf<String>()
         val layoutProof=mutableListOf<Pair<Int,NavigationBox>>()
         fun fail(code:String)=FocusedCheck(code=code,evidence=evidence.toSet())
         if (!window.valid || boxes.size!=raw.nodes.size || raw.nodes.size!=resolved.nodes.size)
             return fail("FOCUSED_VISUAL_GEOMETRY")
         fun region(i:Int)=navigationRegion(window,boxes[i],i in focused)
-        if (marketVisualBlock(raw,::region)!="VISUAL_ACTION_BLOCK" ||
+        val marketBlock = marketVisualBlock(raw, ::region)
+        if ((marketBlock != null && marketBlock != "VISUAL_ACTION_BLOCK") ||
             !semanticRetryEligible(raw,resolved,::region)) return fail("FOCUSED_VISUAL_CONTEXT")
         val launcherIndex=raw.nodes.indices.filter { LocalWorkflow.normalize(raw.nodes[it].label) in
             setOf("order platzieren","place order") }.singleOrNull() ?: return fail("FOCUSED_VISUAL_CONTEXT")
-        if (region(launcherIndex)!=Region.OVERLAP) return fail("FOCUSED_VISUAL_CONTEXT")
+        if (marketBlock == "VISUAL_ACTION_BLOCK" && region(launcherIndex)!=Region.OVERLAP) return fail("FOCUSED_VISUAL_CONTEXT")
         val i=resolved.nodes.indices.filter { isTab(resolved.nodes[it].label) &&
             resolved.nodes[it].clickable }.singleOrNull() ?: return fail("FOCUSED_VISUAL_CONTEXT")
         val target=boxes[i]
@@ -252,6 +280,8 @@ internal object WorkflowNavigation {
         }
         val markets=anchor(setOf("märkte","markte","markets"),true) ?: return fail("FOCUSED_VISUAL_ANCHORS")
         val portfolio=anchor(setOf("portfolio"),false) ?: return fail("FOCUSED_VISUAL_ANCHORS")
+        var crops=listOf(target)
+        var hasClippedOverlap=false
         var blocked=0
         fun recordBlock(index:Int) {
             blocked++
@@ -313,6 +343,25 @@ internal object WorkflowNavigation {
                 layoutProof.add(index to box)
                 continue
             }
+            // Keep a clear rectangle inside the verified tab. A named unrelated
+            // control may clip its edge, but neither OCR nor a gesture may use
+            // that control's pixels. The service recomputes this proof before tapping.
+            if (structure.size==raw.nodes.size && structure[index].clickAction==true &&
+                structure[index].parent!=WorkflowTree.UNKNOWN_PARENT && !ancestorOf(index,i,structure) &&
+                !ancestorOf(i,index,structure) && index !in focused && node.label.isNotBlank() &&
+                !node.editable && !node.password && !LocalWorkflow.privateCaptureLabel(node.label) &&
+                label !in setOf("märkte","markte","markets","portfolio") && !isTab(node.label) &&
+                !box.contains(target)) {
+                val excluded=NavigationBox(box.left-4,box.top-4,box.right+4,box.bottom+4)
+                if (crops.any { it.intersects(excluded) }) {
+                    val clear=clearFavoritesCrops(crops,excluded)
+                    if (clear.isNotEmpty()) {
+                        crops=clear
+                        hasClippedOverlap=true
+                        continue
+                    }
+                } else continue
+            }
             if (!box.intersects(target)) evidence.add("FOCUSED_BLOCK_MARGIN")
             else evidence.add(when {
                 ancestorOf(index,i,structure) -> "FOCUSED_BLOCK_ANCESTOR"
@@ -327,7 +376,24 @@ internal object WorkflowNavigation {
             if(blocked>1) evidence.add("FOCUSED_MULTIPLE_BLOCKERS")
             return fail("FOCUSED_VISUAL_COMPETING_CONTROL")
         }
-        return FocusedCheck(FocusedPlan(raw.window,i,target,launcher,markets,portfolio,layoutProof),
+        if (hasClippedOverlap) evidence.add("FOCUSED_CLEAR_CROP")
+        // The user-visible icon is above the passive label. Prioritize safe crops
+        // that can contain it. The gesture still needs an actual unique outline.
+        val label = captions.filter { it != i && !raw.nodes[it].clickable }
+            .map { boxes[it] }.distinct().singleOrNull()
+        val standalone = crops.filter { it.width >= 16 && it.height >= 16 }
+        if (standalone.isEmpty()) return fail("FOCUSED_VISUAL_GEOMETRY")
+        val ranked = if (label == null) standalone else standalone.sortedByDescending { area ->
+            val overlap = (minOf(area.right, label.right) - maxOf(area.left, label.left)).coerceAtLeast(0)
+            val above = (minOf(area.bottom, label.top) - area.top).coerceAtLeast(0)
+            overlap.toLong() * above
+        }
+        val crop = ranked[cropAttempt.coerceAtLeast(0) % ranked.size]
+        val combine = crops.size > 1 && target.width <= 512 && target.height <= 320 &&
+            crops.sumOf { it.width.toLong() * it.height } <= 327680L
+        val captureArea = if (combine) target else crop
+        val parts = if (combine) crops else listOf(crop)
+        return FocusedCheck(FocusedPlan(raw.window,i,crop,launcher,markets,portfolio,layoutProof,captureArea,parts),
             "FOCUSED_VISUAL_READY",evidence.toSet())
     }
 
@@ -339,7 +405,7 @@ internal object WorkflowNavigation {
         attempts: Int, visualAttempts: Int, region:(Int)->Region = { Region.UNKNOWN }): String? {
         if (raw.app != WorkflowAppRoute.DEGIRO || resolved.app != raw.app ||
             resolved.window != raw.window || resolved.nodes.size != raw.nodes.size) return "VISUAL_CONTEXT"
-        if (attempts < 2) return "VISUAL_TOO_EARLY"
+        if (attempts < 1) return "VISUAL_TOO_EARLY"
         if (visualAttempts >= 3) return "VISUAL_LIMIT"
         if (LocalWorkflow.protected(raw) || LocalWorkflow.protected(resolved)) return "VISUAL_PROTECTED"
         marketVisualBlock(raw,region)?.let { return it }
@@ -421,6 +487,30 @@ internal object WorkflowNavigation {
         return frame.copy(nodes=nodes)
     }
 
+    /** Read the page heading independently of the persistent bottom navigation.
+     * DEGIRO may expose both the heading/list selector and the tab as clickable. */
+    fun favoritesPageLayout(frame: WorkflowFrame, window: NavigationBox, boxes: List<NavigationBox>): Boolean {
+        if (frame.app != WorkflowAppRoute.DEGIRO || !window.valid || boxes.size != frame.nodes.size ||
+            LocalWorkflow.protected(frame) || frame.contains("Indizes") || marketPage(frame)) return false
+        val headingBottom = window.top + window.height / 3
+        val footerTop = window.top + window.height * 3 / 4
+        val visible = frame.nodes.indices.filter { i ->
+            window.contains(boxes[i]) && !frame.nodes[i].editable && !frame.nodes[i].password
+        }
+        val headings = visible.filter { i -> boxes[i].bottom <= headingBottom && isTab(frame.nodes[i].label) }
+        if (headings.isEmpty()) return false
+        val footer = visible.filter { boxes[it].top >= footerTop }
+        fun aligned(a: NavigationBox, b: NavigationBox) = a.top < b.bottom && b.top < a.bottom
+        return footer.any { i ->
+            val tab = boxes[i]
+            isTab(frame.nodes[i].label) &&
+                footer.any { j -> LocalWorkflow.normalize(frame.nodes[j].label) in setOf("märkte", "markets") &&
+                    boxes[j].right <= tab.left && aligned(tab, boxes[j]) } &&
+                footer.any { j -> LocalWorkflow.normalize(frame.nodes[j].label) == "portfolio" &&
+                    boxes[j].left >= tab.right && aligned(tab, boxes[j]) }
+        }
+    }
+
     data class PostClickState(val targetSelected:Boolean,val destinationVisible:Boolean)
 
     /** Read-only evidence after an issued Favorites click. These components are
@@ -435,9 +525,9 @@ internal object WorkflowNavigation {
         val tab=matches.filter { it.clickable && !it.editable && !it.password }.singleOrNull()
         val targetSelected=matches.singleOrNull()?.let { it.selected && !it.editable && !it.password }==true ||
             tab?.selected==true
-        val destinationVisible=frame.app==WorkflowAppRoute.DEGIRO && tab!=null &&
+        val destinationVisible=frame.app==WorkflowAppRoute.DEGIRO && (frame.favoritesPageLayout || (tab!=null &&
             frame.contains("Märkte") && frame.contains("Portfolio") &&
-            matches.any { !it.clickable && !it.editable && !it.password && it!==tab } && frame.contains("Produkt suchen")
+            matches.any { !it.clickable && !it.editable && !it.password && it!==tab } && frame.contains("Produkt suchen")))
         return PostClickState(targetSelected,destinationVisible)
     }
 
@@ -470,6 +560,20 @@ internal class FavoritesRetryCycle {
     private var count=-1
     private var since=0L
     private var refreshedAt:Long?=null
+    enum class Method { CLICK, SELECT, OBSERVE }
+
+    // An obscured tap area can still have a unique semantic tab. After a
+    // refreshed click has also failed, observe until the conflict changes.
+    fun method(competingControl: Boolean, missedClicks: Int, supportsSelect: Boolean, selectTried: Boolean): Method = when {
+        !competingControl || missedClicks < 2 -> Method.CLICK
+        supportsSelect && !selectTried -> Method.SELECT
+        selectTried || missedClicks >= 3 -> Method.OBSERVE
+        else -> Method.CLICK
+    }
+
+    fun firstMethod(eligible: Boolean, supportsSelect: Boolean, firstAttempt: Boolean): Method =
+        if (firstAttempt && eligible && supportsSelect) Method.SELECT else Method.OBSERVE
+
     fun reset() { count=-1; since=0L; refreshedAt=null }
     fun next(now:Long,attempts:Int,eligible:Boolean):Decision {
         if (attempts!=count) { count=attempts; since=now; refreshedAt=null }

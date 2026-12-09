@@ -2037,20 +2037,21 @@ Die DEGIRO-Produktwahl bleibt manuell: verfügbare Wertpapiere, KO-Level, Finanz
    curveRoot.hidden=!active;
    const stopHint=byId('stopUpdate');if(stopHint)stopHint.hidden=!active;
    [chosen,bought,confirmed].forEach((done,i)=>{const li=steps.children[i];li.textContent=(done?'✓ ':'○ ')+['1 · Produkt gewählt','2 · Kaufdaten ergänzt','3 · Überwachung bestätigt'][i];li.classList.toggle('complete',done);});
-   tradeSummary.hidden=!active;
-   if(!active){
+   const protectionKey=active&&current.tradeId&&p?.isin?JSON.stringify([current.tradeId,p.isin,p.entry,p.quantity,p.currency]):null;
+   const costField=protectionScenario.querySelector('[data-protect-cost]'),retainField=protectionScenario.querySelector('[data-protect-retain]');
+   if(protectionKey!==protectionTradeKey){costField.value='';retainField.value='';protectionTradeKey=protectionKey;protectionTracking=null;protectionTrackingEnabled=false;}
+   const snapshot=active?window.BobTradeSync?.overview?.():null;
+   tradeSummary.hidden=!snapshot;
+   if(!snapshot){
+    if(protectionTrackingEnabled)protectionTracking=advanceVirtualProductProtection(protectionTracking,null);
     window.BobProductCurve?.update({trade:{active:false}});
     return;
    }
-   const snapshot=window.BobTradeSync?.overview?.();if(!snapshot)return;
    const put=(key,value)=>{tradeSummary.querySelector('[data-trade-'+key+']').textContent=value;};
    put('identity',p?.isin ? p.isin+' · '+(p.direction||'')+' · Einstieg '+(Number.isFinite(p.entry)?p.entry.toFixed(4)+' '+(p.currency||'EUR'):'—')+' · '+(p.quantity??'—')+' Stück' : 'Produkt noch nicht zugeordnet');
    put('stop',snapshot.stop);put('target',snapshot.target);
    put('pnl',snapshot.pnl);const profit=tradeSummary.querySelector('[data-trade-pnl]');profit.className=snapshot.pnlValue==null?'':snapshot.pnlValue>=0?'profit':'loss';
    put('action',snapshot.action);put('price-note',snapshot.note);
-   const protectionKey=current.tradeId&&p?.isin?JSON.stringify([current.tradeId,p.isin,p.entry,p.quantity,p.currency]):null;
-   const costField=protectionScenario.querySelector('[data-protect-cost]'),retainField=protectionScenario.querySelector('[data-protect-retain]');
-   if(protectionKey!==protectionTradeKey){costField.value='';retainField.value='';protectionTradeKey=protectionKey;protectionTracking=null;protectionTrackingEnabled=false;}
    const numericField=el=>el.value.trim()===''?null:Number(el.value);
    const protectionInput=protectionKey&&snapshot.protectionInputs?{...snapshot.protectionInputs,cost:numericField(costField),retain:numericField(retainField)}:null;
    const scenario=protectionInput?productProtectionScenario(protectionInput):{available:false,reason:'Eindeutiger aktiver Trade oder aktuelle Produktwerte fehlen.'};

@@ -1,8 +1,17 @@
+import {paperInput} from './paper-input.mjs';
 import {evaluate} from './evaluator.mjs';
 
 export default {
   async fetch(request, env) {
     const url=new URL(request.url), frame=url.searchParams.get('frame')||'15m';
+    if (request.method === 'GET' && url.origin === 'https://analysis.internal' && ['/paper-input','/classic-input'].includes(url.pathname)) {
+      try {
+        return Response.json(await paperInput(env.DB.withSession('first-primary'),evaluate,{classic:url.pathname === '/classic-input'}),
+          {headers:{'Cache-Control':'private, no-store'}});
+      } catch {
+        return new Response(null,{status:503});
+      }
+    }
     if(request.method!=='GET' || url.pathname!=='/probe' || !['1m','5m','15m','30m','1h','4h'].includes(frame))
       return new Response(null,{status:404});
     const db=env.DB.withSession('first-primary');

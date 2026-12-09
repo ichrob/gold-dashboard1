@@ -101,6 +101,13 @@ internal class WorkflowAutoObservation(val app: String, val started: Long, priva
 /** Pause on a transient Android window without reading its contents or dispatching an action. */
 internal class WorkflowForegroundWait {
     private var since: Long? = null
+    fun favoritesWindow(observed: String, ownPackage: String): String = when (observed) {
+        "" -> "FAVORITES_WINDOW_MISSING"
+        "com.samsung.android.app.smartcapture" -> "FAVORITES_WINDOW_CAPTURE"
+        ownPackage -> "FAVORITES_WINDOW_BOB"
+        "com.android.systemui" -> "FAVORITES_WINDOW_SYSTEM"
+        else -> "FAVORITES_WINDOW_OTHER"
+    }
     private var captureOnly = true
     fun expired(now: Long, favoritesCapture: Boolean = false): Boolean {
         captureOnly = captureOnly && favoritesCapture

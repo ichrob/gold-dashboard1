@@ -1,0 +1,14 @@
+{
+  "name": "bob-aiven-read-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild worker.mjs --bundle --format=esm --conditions=workerd --platform=neutral --external:node:* --external:cloudflare:* --minify --outfile=dist/worker.mjs"
+  },
+  "dependencies": {
+    "postgres": "3.4.8"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

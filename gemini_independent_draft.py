@@ -22,7 +22,7 @@ def strict_patch(reply, target):
     if (not isinstance(reply, str) or not reply or len(reply) > 5500
             or PRIVATE_CONTENT.search(reply) or "\x00" in reply):
         raise ValueError("unsafe-patch")
-    lines = reply.strip().splitlines()
+    lines = reply.strip("\r\n").splitlines()
     fence = chr(96) * 3
     if len(lines) > 2 and lines[0] == fence + "diff" and lines[-1] == fence:
         lines = lines[1:-1]
@@ -40,7 +40,7 @@ def strict_patch(reply, target):
                              "copy ", "index ", "---", "+++"))
                 or not line.startswith((" ", "+", "-", "@@", "\\ No newline"))):
             raise ValueError("unsafe-patch")
-    patch = "\n".join(lines).rstrip() + "\n"
+    patch = "\n".join(lines) + "\n"
     if len(patch.encode()) > MAX_PATCH_BYTES:
         raise ValueError("unsafe-patch")
     return patch

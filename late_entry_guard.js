@@ -135,8 +135,9 @@
      normal1000nov:{distance:1.5,age:30,spotDistance:1.4}};
    if(!Object.prototype.hasOwnProperty.call(profiles,profile))
      throw Error('Unknown paper campaign profile');
-   return gate(bundle,direction,now,confirmedAt,false,false,
-     {...profiles[profile],paperProfile:profile});
+   const settings={...profiles[profile],paperProfile:profile};
+   const result=gate(bundle,direction,now,confirmedAt,false,false,settings);
+   return {...result,paperProfile:settings.paperProfile,spotDistance:settings.spotDistance};
  },checkStudy:(bundle,direction,now,confirmedAt,options)=>{
    if(!options||![1.5,2.5].includes(options.distance)||![15,20].includes(options.age))throw Error('Unknown study thresholds');
    return gate(bundle,direction,now,confirmedAt,false,false,options);
