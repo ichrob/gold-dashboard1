@@ -68,6 +68,64 @@ Python model has no route or trigger and returns a plan only when its actual
 Cloudflare version UUID matches the version pinned by the ledger Worker.
 Neither candidate config creates a schedule or enables the campaign.
 
+### Private input and scheduler identity
+
+The candle endpoint returns an original market packet, not selections or
+product quotes. The Classic entry composes it with the separately supplied
+private `CLASSIC_PRODUCTS` binding, whose actual source version UUID and
+distinct bearer secret must be pinned. That service must return
+`classic-original-product-source-v1` for the requested minute, an exact
+original `degiro-screenshot` product-list JSON and its SHA-256, its
+capture clock, and the original quote envelopes (including explicit negative
+observations) for every list member and every currently held ISIN. The list
+clock and any original correction clock are preserved. The source must not
+send fabricated paper approvals, re-date quotes or use Render as a fallback.
+No such continuous provider service is asserted to exist by this candidate.
+
+The verified list precedes acquisition of the common market snapshot.
+The isolated Python module projects the same original account-market and
+paper-quote policies used by the planner. The generated static
+`classic-selection.mjs` evaluates the eight original selectors in the DO.
+The source evidence is included in the hashed observation for booking.
+The first financial slot remains blocked without an observed original
+product pair with a dated, verified KO condition. On subsequent slots
+explicit quote gaps continue to use the original unpriced-position rules;
+they never supply a fabricated fill or a successful broker-execution proof.
+An incomplete source packet is a technical blocker, not a neutral market.
+
+The existing minute trigger now uses the original Zurich 08:00–22:00
+workflow and cohort closure dates. Each scheduled minute has one durable
+identity independent of the actual observation half-minute. Its mapping
+to the exact committed receipt is created atomically with all eight
+controls. A retry—even if the market has changed to the second half of
+the same minute—returns the original receipt before further input or model
+requests. No previous-slot or quote-expiry safety check is relaxed.
+
+### Candidate compute budget
+
+The model router delegates version-pinned, bounded requests to a separate
+private SQLite Durable Object `ClassicModel`, with no financial state,
+alarm, or separate schedule. It runs the existing pure Python planner and
+selection projection there, not in the short-lived HTTP handler. The only
+authoritative financial object is still `ClassicLedger`. Cloudflare documents
+longer CPU allowances for Durable Objects and a separate daily Free
+duration/storage budget:
+https://developers.cloudflare.com/durable-objects/platform/limits/ and
+https://developers.cloudflare.com/durable-objects/platform/pricing/ .
+This is a supported candidate design, not a measured provider CPU, duration,
+or subscription entitlement receipt. Verify the live free-plan reservation,
+both DO classes, worker CPU, duration, storage and request counters before
+activating. Keep both workers private with no extra cron; no automatic
+upgrade or paid fallback.
+
+For an offline build, generate the selector using
+`python ops/classic-external/build_cloudflare_selection.py /tmp/classic-selection.mjs`.
+Stage that file as `classic-selection.mjs` alongside the candidate's source
+modules and config, exactly as the regular CI dry run does. The new local
+tests exercise the real isolated Python code and original generated selector
+with synthetic source packets and native SQLite as well as the existing
+workerd integration. They are not live source or provider deployment proofs.
+
 The isolated Python Worker package alongside the older shadow models,
 verified product list and issuer quote source, measured free CPU/storage
 budget and regular provider execution remain to be accepted. The

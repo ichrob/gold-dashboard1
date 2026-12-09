@@ -7,6 +7,10 @@
   "workers_dev": false,
   "preview_urls": false,
   "version_metadata": {"binding": "CF_VERSION_METADATA"},
+  "durable_objects": {
+    "bindings": [{"name": "CLASSIC_COMPUTE", "class_name": "ClassicModel"}]
+  },
+  "migrations": [{"tag": "classic-model-v1", "new_sqlite_classes": ["ClassicModel"]}],
   "observability": {
     "enabled": true,
     "redact_query_string": true,

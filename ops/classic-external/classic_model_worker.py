@@ -7,7 +7,7 @@ import zlib
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, reset_tzpath
 
-from workers import Response, WorkerEntrypoint
+from workers import DurableObject, Response, WorkerEntrypoint
 
 # Pyodide may omit IANA data. Install the same pinned Zurich TZif used by the
 # older paper Worker before importing original modules that resolve it.
@@ -22,32 +22,51 @@ except ZoneInfoNotFoundError:
     (tz_root / "Europe" / "Zurich").write_bytes(raw)
     reset_tzpath([str(tz_root)])
 
-from classic_private_plan import plan
-
 MAX_REQUEST = 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 
 
-class Default(WorkerEntrypoint):
+ROUTES = ("https://model.internal/classic-plan", "https://model.internal/classic-select-inputs")
+
+
+def version_guard(request, env):
+    if request.method != "POST" or str(request.url) not in ROUTES:
+        return None, Response("Not found", status=404)
+    expected = request.headers.get("X-Bob-Classic-Model-Version")
+    try:
+        actual = str(env.CF_VERSION_METADATA.id)
+    except (AttributeError, TypeError):
+        return None, Response("version-metadata-unavailable", status=409)
+    if not expected or actual != expected:
+        return None, Response("model-version-mismatch", status=409)
+    return actual, None
+
+
+class ClassicModel(DurableObject):
+    """Stateless computation; the only authoritative ledger is ClassicLedger."""
     async def fetch(self, request):
-        if request.method != "POST" or str(request.url) != "https://model.internal/classic-plan":
-            return Response("Not found", status=404)
-        expected = request.headers.get("X-Bob-Classic-Model-Version")
-        try:
-            actual = str(self.env.CF_VERSION_METADATA.id)
-        except (AttributeError, TypeError):
-            return Response("version-metadata-unavailable", status=409)
-        if not expected or actual != expected:
-            return Response("model-version-mismatch", status=409)
+        actual, rejected = version_guard(request, self.env)
+        if rejected is not None:
+            return rejected
         try:
             raw = await request.text()
             if len(raw.encode("utf-8")) > MAX_REQUEST:
                 return Response("request-size", status=413)
             packet = json.loads(raw)
-            if not isinstance(packet, dict) or set(packet) != {"snapshot", "observationJson"}:
+            if not isinstance(packet, dict):
                 return Response("envelope", status=400)
-            result = json.dumps(plan(packet["snapshot"], packet["observationJson"]),
-                                allow_nan=False, separators=(",", ":"))
+            # Load the original pure model only in the compute object,
+            # not in the HTTP router's Free Workers CPU budget.
+            from classic_private_plan import plan, selection_inputs
+            if str(request.url) == ROUTES[0]:
+                if set(packet) != {"snapshot", "observationJson"}:
+                    return Response("envelope", status=400)
+                result = plan(packet["snapshot"], packet["observationJson"])
+            else:
+                if set(packet) != {"now", "classicMarket", "monitoring", "quotes", "issuerFx"}:
+                    return Response("envelope", status=400)
+                result = selection_inputs(packet)
+            result = json.dumps(result, allow_nan=False, separators=(",", ":"))
             if len(result.encode("utf-8")) > MAX_RESPONSE:
                 return Response("response-size", status=500)
             return Response(result, headers={"Content-Type": "application/json",
@@ -58,3 +77,18 @@ class Default(WorkerEntrypoint):
             code = {"ModuleNotFoundError": "module", "ImportError": "module",
                     "AttributeError": "attribute", "RuntimeError": "runtime"}.get(type(exc).__name__, "model")
             return Response(code, status=500)
+
+
+class Default(WorkerEntrypoint):
+    async def fetch(self, request):
+        _, rejected = version_guard(request, self.env)
+        if rejected is not None:
+            return rejected
+        # One named, private compute object, no public route, alarm, durable
+        # model state, or independent writer. There is no HTTP-compute fallback.
+        try:
+            namespace = self.env.CLASSIC_COMPUTE
+            stub = namespace.get(namespace.idFromName("classic-model-v1"))
+            return await stub.fetch(request)
+        except Exception:
+            return Response("compute-unavailable", status=503)

@@ -97,6 +97,12 @@ def reference(before,packet):
 if __name__=='__main__':
     req=json.load(sys.stdin); action=req['action']
     if action=='inputs':out=observation(req['stage'],req['before'],req.get('now'))
+    elif action=='selection-inputs':
+        # Exercise the exact isolated package, not a pre-assembled selector
+        # response. The fixture may never acquire product or market data.
+        sys.path.insert(0,os.environ["BOB_TEST_CLASSIC_PACKAGE"])
+        from classic_private_plan import selection_inputs
+        out=selection_inputs(req['data'])
     elif action in ('plan','reference'):
         packet=json.loads(req['observationJson']) if action=='plan' else req['packet']
         def fx(kind):

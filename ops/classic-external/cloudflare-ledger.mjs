@@ -26,6 +26,9 @@ export function openClassicCampaign(storage, campaign, startAt, endsAt) {
     }
     sql.exec('CREATE TABLE classic_campaign(id INTEGER PRIMARY KEY CHECK(id=1), campaign TEXT NOT NULL, start_at INTEGER NOT NULL)');
     sql.exec('CREATE TABLE receipts(slot INTEGER PRIMARY KEY, input_sha TEXT NOT NULL, result TEXT NOT NULL)');
+    // The provider invokes the same minute more than once on retry. Its two
+    // possible observation slots must not become two financial commits.
+    sql.exec('CREATE TABLE classic_schedule_receipts(scheduled_at INTEGER PRIMARY KEY, slot INTEGER NOT NULL UNIQUE REFERENCES receipts(slot))');
     initializeClassicWarning(sql);
     for (const profile of classicProfiles) {
       const endAt = endsAt?.[profile];
@@ -57,6 +60,25 @@ function verifyCampaignIdentity(control, profile, opening) {
       control.initialCapital !== openingCapital[profile]) throw Error('classic campaign identity mismatch');
 }
 
+function verifyScheduledSlot(scheduledTime, slot) {
+  if (!Number.isSafeInteger(scheduledTime) || scheduledTime <= 0 || scheduledTime % 60000 !== 0 ||
+      ![scheduledTime / 30000, scheduledTime / 30000 + 1].includes(slot))
+    throw Error('invalid scheduler slot');
+}
+
+function scheduledReceipt(sql, scheduledTime) {
+  const row = sql.exec('SELECT s.slot,r.result FROM classic_schedule_receipts s LEFT JOIN receipts r ON r.slot=s.slot WHERE s.scheduled_at=?',scheduledTime).toArray()[0];
+  if (!row) return null;
+  verifyScheduledSlot(scheduledTime,row.slot);
+  if (typeof row.result !== 'string') throw Error('missing financial receipt');
+  return {status:'duplicate',slot:row.slot,accounts:JSON.parse(row.result)};
+}
+
+export function readClassicScheduledReceipt(storage, scheduledTime) {
+  verifyScheduledSlot(scheduledTime,scheduledTime/30000);
+  return storage.transactionSync(() => scheduledReceipt(storage.sql,scheduledTime));
+}
+
 // Verify the persisted case identity before exporting any trade or model snapshot.
 // The row and JSON payload must describe the same open position and campaign.
 function checkedOpenCase(row, profile, campaign) {
@@ -80,13 +102,20 @@ export function commitClassicSlot(storage, event, applyProfile, checkFreshness) 
       !(previousSlot === null || (Number.isSafeInteger(previousSlot) && previousSlot >= 0))) {
     throw Error('invalid classic slot');
   }
+  const scheduledTime=event.scheduledTime;
+  if (scheduledTime!==undefined) verifyScheduledSlot(scheduledTime,slot);
   return storage.transactionSync(() => {
     const sql = storage.sql;
     const opening = sql.exec('SELECT campaign,start_at FROM classic_campaign WHERE id=1').one();
     if (event.campaign !== classicCampaign || opening.campaign !== event.campaign ||
         slot < Math.floor(opening.start_at / 30000)) throw Error('wrong campaign or pre-opening slot');
+    if(scheduledTime!==undefined){
+      const original=scheduledReceipt(sql,scheduledTime);
+      if(original)return original;
+    }
     const prior = sql.exec('SELECT input_sha,result FROM receipts WHERE slot=?',slot).toArray()[0];
     if (prior) {
+      if (scheduledTime!==undefined) throw Error('unbound scheduler receipt');
       if (prior.input_sha !== inputSha) throw Error('conflicting slot');
       return {status:'duplicate',accounts:JSON.parse(prior.result)};
     }
@@ -130,6 +159,10 @@ export function commitClassicSlot(storage, event, applyProfile, checkFreshness) 
       }
       if (checkFreshness() !== true) throw Error('expired before commit');
       exec('INSERT INTO receipts(slot,input_sha,result) VALUES(?,?,?)',slot,inputSha,JSON.stringify(accounts));
+      if(scheduledTime!==undefined){
+        exec('INSERT INTO classic_schedule_receipts(scheduled_at,slot) VALUES(?,?)',scheduledTime,slot);
+        return {status:'booked',slot,accounts};
+      }
       return {status:'booked',accounts};
     } finally {
       active = false;
@@ -140,14 +173,14 @@ export function commitClassicSlot(storage, event, applyProfile, checkFreshness) 
 // Snapshot the predecessor and its open cases together before any asynchronous I/O.
 // Only the model's trade object goes to the existing private evaluator binding.
 // commitClassicSlot rechecks previousSlot after the provider and model work.
-export async function prepareClassicInput(storage, campaign, candleAnalysis) {
+export async function prepareClassicInput(storage, campaign, candleAnalysis, beforeInput=undefined) {
   if (campaign !== classicCampaign) throw Error('wrong campaign');
-  const {previousSlot,trades} = storage.transactionSync(() => {
+  const {previousSlot,trades,heldIsins} = storage.transactionSync(() => {
     const sql = storage.sql;
     const opening = sql.exec('SELECT campaign,start_at FROM classic_campaign WHERE id=1').one();
     if (opening.campaign !== campaign) throw Error('wrong campaign');
     const previousSlot = sql.exec('SELECT MAX(slot) AS slot FROM receipts').one().slot;
-    const trades = {};
+    const trades = {},heldIsins=[];
     for (const profile of classicProfiles) {
       const base = 'bob_paper_'+profile;
       const ctl = JSON.parse(sql.exec('SELECT payload FROM '+base+'_control WHERE id=1').one().payload);
@@ -158,16 +191,19 @@ export async function prepareClassicInput(storage, campaign, candleAnalysis) {
         throw Error('open case mismatch');
       }
       if (rows.length) {
-        const trade = checkedOpenCase(rows[0],profile,campaign)?.engine?.trade;
+        const held=checkedOpenCase(rows[0],profile,campaign);
+        const trade = held?.engine?.trade;
         if (!trade || typeof trade !== 'object' || Array.isArray(trade) || !Object.keys(trade).length)
           throw Error('invalid open trade');
         trades[profile] = trade;
+        heldIsins.push(held.product?.isin);
       }
     }
-    return {previousSlot,trades};
+    return {previousSlot,trades,heldIsins};
   });
   const body = JSON.stringify(trades);
   if (new TextEncoder().encode(body).length > 65536) throw Error('oversized trades');
+  const productInput=beforeInput===undefined?undefined:await beforeInput(heldIsins);
   const response = await candleAnalysis.fetch('https://analysis.internal/classic-input',{
     method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'manual'});
   if (!response.ok) throw Error('classic input unavailable');
@@ -181,7 +217,7 @@ export async function prepareClassicInput(storage, campaign, candleAnalysis) {
       !input.classicMarket || !observed || Array.isArray(observed) || typeof observed !== 'object' ||
       Object.keys(observed).length !== Object.keys(trades).length ||
       Object.keys(trades).some(p=>!Object.hasOwn(observed,p) || !observed[p])) throw Error('classic input mismatch');
-  return {previousSlot,input};
+  return {previousSlot,input,productInput};
 }
 
 // All methods in this module are internal. The caller retains the original snapshot
@@ -195,8 +231,14 @@ function readClassicModelState(storage,event,now) {
     const sql=storage.sql;
     const opening=sql.exec('SELECT campaign,start_at FROM classic_campaign WHERE id=1').one();
     if(opening.campaign!==event.campaign || now<opening.start_at)throw Error('wrong model campaign');
+    if(event.scheduledTime!==undefined){
+      verifyScheduledSlot(event.scheduledTime,event.slot);
+      const original=scheduledReceipt(sql,event.scheduledTime);
+      if(original)return {duplicate:original};
+    }
     const prior=sql.exec('SELECT input_sha,result FROM receipts WHERE slot=?',event.slot).toArray()[0];
     if(prior){
+      if(event.scheduledTime!==undefined)throw Error('unbound scheduler receipt');
       if(prior.input_sha!==event.inputSha)throw Error('conflicting slot');
       return {duplicate:{status:'duplicate',accounts:JSON.parse(prior.result)}};
     }
@@ -218,7 +260,8 @@ function readClassicModelState(storage,event,now) {
       }
       accounts[p]={control:ctl,case:row,days};
     }
-    return {campaign:opening.campaign,startAt:opening.start_at,previousSlot,slot:event.slot,inputSha:event.inputSha,accounts};
+    return {campaign:opening.campaign,startAt:opening.start_at,previousSlot,slot:event.slot,inputSha:event.inputSha,accounts,
+      ...(event.scheduledTime===undefined?{}:{scheduledTime:event.scheduledTime})};
   });
 }
 
@@ -255,17 +298,18 @@ export async function verifyClassicObservation(sample,selections,quotes) {
   const compact={now,spots:sample.spots,classicPolicy:sample.classicPolicy,classicInputStatus:sample.classicInputStatus,
     classicMarket:sample.classicMarket,monitoring:sample.monitoring,windows,stopBars:sample.barRows['5m'].slice(-20)};
   if(sample.issuerFx!=null)compact.issuerFx=sample.issuerFx;
+  if(sample.productInputEvidence!=null)compact.productInputEvidence=sample.productInputEvidence;
   const observationJson=JSON.stringify({sample:compact,selections,quotes});
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(observationJson));
   const inputSha=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
   return {observationJson,inputSha,now,expiresAt};
 }
 
-export async function captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview=false) {
+export async function captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview=false,scheduledTime=undefined) {
   if(typeof earlyWarningReview!=='boolean')throw Error('invalid research opt-in');
   const verified=await verifyClassicObservation(sample,selections,quotes);
   const {observationJson,inputSha,now,expiresAt}=verified;
-  const snapshot=readClassicModelState(storage,{campaign:classicCampaign,previousSlot,slot:Math.floor(now/30000),inputSha},now);
+  const snapshot=readClassicModelState(storage,{campaign:classicCampaign,previousSlot,slot:Math.floor(now/30000),inputSha,scheduledTime},now);
   if(snapshot.duplicate)return snapshot;
   const captured={snapshot,observationJson,now,expiresAt};
   if(earlyWarningReview)snapshot.earlyWarningReview=captureClassicWarning(storage,captured);
@@ -352,8 +396,8 @@ export function resolveArchivedClassicIds(storage,captured,plan) {
 
 // Private orchestration after the verified observation and selector are complete.
 // No provider retry or market refresh is performed for a duplicate archive key.
-export async function bookClassicObservation(storage,previousSlot,sample,selections,quotes,planModel,clock=Date.now,earlyWarningReview=false) {
-  let captured=await captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview);
+export async function bookClassicObservation(storage,previousSlot,sample,selections,quotes,planModel,clock=Date.now,earlyWarningReview=false,scheduledTime=undefined) {
+  let captured=await captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview,scheduledTime);
   if(captured.duplicate)return captured.duplicate;
   const request=async c=>{
     const t=clock();
@@ -361,6 +405,11 @@ export async function bookClassicObservation(storage,previousSlot,sample,selecti
     return planModel(c.snapshot,c.observationJson);
   };
   let plan=await request(captured);
+  // Another invocation may have finished during the model service await.
+  if(scheduledTime!==undefined){
+    const original=readClassicScheduledReceipt(storage,scheduledTime);
+    if(original)return original;
+  }
   const corrected=resolveArchivedClassicIds(storage,captured,plan);
   if(corrected){captured=corrected;plan=await request(captured);}
   const result=commitClassicModelPlan(storage,captured,plan,clock);

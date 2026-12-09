@@ -1,5 +1,8 @@
 {
   // Deployment candidate only. It has no trigger and stays hard-disabled.
+  // Build the original classic-selection.mjs with build_cloudflare_selection.py.
+  // CLASSIC_PRODUCTS, its pinned version/token and original-source proof must
+  // be provided separately. The worker refuses to run without them.
   "name": "bob-classic-paper",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-09",
