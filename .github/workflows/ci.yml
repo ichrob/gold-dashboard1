@@ -183,6 +183,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Verify classic Cloudflare selection and SQLite transactions offline
+        run: |
+          python ops/classic-external/build_cloudflare_selection.py "$RUNNER_TEMP/bob-classic-selection.mjs"
+          npm exec --yes --package=wrangler@4.158.0 -- sh -ec '
+            export BOB_CF_TEST_MODULES="$(dirname "$(dirname "$(realpath "$(command -v wrangler)")")")"
+            node ops/classic-external/test_cloudflare_selection.mjs "$RUNNER_TEMP/bob-classic-selection.mjs"
+            node ops/classic-external/test_cloudflare_ledger.mjs
+          '
+
       - name: Verify native journal import, reader and archive lifecycle
         working-directory: ops/source-state/external
         run: |

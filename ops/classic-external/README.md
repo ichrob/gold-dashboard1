@@ -3,6 +3,26 @@
 This directory is a **disabled deployment candidate**, not evidence of a
 provider rollout.  It creates no account or VM and performs no Apply action.
 
+## Cloudflare migration
+
+Cloudflare is the selected production target for the classic profiles. The Linux
+candidate below documents the source ledger and its validation. The Cloudflare
+adapters in this directory are not wired to a live writer.
+
+`build_cloudflare_selection.py` compiles the original classic selector and
+profile routing to a static ES module. `cloudflare-ledger.mjs` commits a slot
+against an already restored SQLite Durable Object. Its caller must hold the
+exclusive writer grant, bind the input digest and previous slot to the actual
+observations and snapshot, supply the validated synchronous model transition,
+and check original data freshness at commit. Neither module grants authority.
+
+The two local workerd checks in Bob CI use synthetic inputs. Acceptance still
+requires the original eight-account ledger with all dependencies, independent
+restore verification, original market inputs, free capacity, a controlled
+handover and three natural complete slots plus recovery.
+
+## Linux source candidate
+
 The target must be Linux ARM64 with a dedicated `bob-classic` user.  Before an
 operator may enable the unit, all of these gates must be independently true:
 
