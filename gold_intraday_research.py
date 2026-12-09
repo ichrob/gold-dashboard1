@@ -7,6 +7,8 @@ import math
 import random
 import statistics
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 VERSION = "gold-intraday-research-v1"
@@ -20,7 +22,30 @@ EXITS = ("fixed_time", "fixed_target", "fib_target", "atr_target",
          "trailing", "momentum", "reversal", "partial", "combined")
 
 
+# Only the synchronous handset report opts in. Its validated input is owned by
+# that run, remains read-only throughout, and cannot be reused across reports.
+_report_data = ContextVar("gold_handset_report_data", default=None)
+
+
+@contextmanager
+def share_handset_inputs(raw):
+    token = _report_data.set([raw, None, None])
+    try:
+        yield
+    finally:
+        _report_data.reset(token)
+
+
 def normalize(raw):
+    shared = _report_data.get()
+    if shared is not None and raw is shared[0]:
+        if shared[1] is None:
+            shared[1] = _normalize(raw)
+        return shared[1]
+    return _normalize(raw)
+
+
+def _normalize(raw):
     if not isinstance(raw, list) or len(raw) > MAX_BARS:
         raise ValueError("bounded list required")
     rows = []
@@ -49,6 +74,15 @@ def normalize(raw):
 
 
 def features(rows):
+    shared = _report_data.get()
+    if shared is not None and shared[1] is not None and rows is shared[1]:
+        if shared[2] is None:
+            shared[2] = _features(rows)
+        return shared[2]
+    return _features(rows)
+
+
+def _features(rows):
     result = []
     e = [None] * 3
     contiguous = 0
