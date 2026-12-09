@@ -173,8 +173,14 @@ function readClassicModelState(storage,event,now) {
   return storage.transactionSync(()=>{
     const sql=storage.sql;
     const opening=sql.exec('SELECT campaign,start_at FROM classic_campaign WHERE id=1').one();
+    if(opening.campaign!==event.campaign || now<opening.start_at)throw Error('wrong model campaign');
+    const prior=sql.exec('SELECT input_sha,result FROM receipts WHERE slot=?',event.slot).toArray()[0];
+    if(prior){
+      if(prior.input_sha!==event.inputSha)throw Error('conflicting slot');
+      return {duplicate:{status:'duplicate',accounts:JSON.parse(prior.result)}};
+    }
     const previousSlot=sql.exec('SELECT MAX(slot) AS n FROM receipts').one().n;
-    if (opening.campaign!==event.campaign || now<opening.start_at || previousSlot!==event.previousSlot ||
+    if (previousSlot!==event.previousSlot ||
         (previousSlot!==null && previousSlot>=event.slot)) throw Error('stale model snapshot');
     const accounts={};
     for(const p of classicProfiles){
@@ -200,11 +206,25 @@ export async function captureClassicModelState(storage,previousSlot,sample,selec
   const expiresAt=Math.min(spotAt+60001,sample.classicPolicy.expiresAt,(Math.floor(now/60000)+1)*60000);
   if (!Number.isSafeInteger(spotAt) || !Number.isSafeInteger(expiresAt) || now<spotAt || now>=expiresAt)
     throw Error('expired model input');
-  const observationJson=JSON.stringify({sample,selections,quotes});
+  // Market analysis and product selection consume the complete verified windows.
+  // In run_once only paper_stop_study.setup reads candles: the last 20 closed
+  // five-minute observations. Keep all six original revision IDs and last clocks.
+  const windows={}, steps={'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
+  for(const [tf,n] of Object.entries(steps)){
+    const rows=sample.barRows[tf], meta=sample.revisions[tf],step=n*60000;
+    if(!Array.isArray(rows) || rows.length<200 || rows.length>240 || !Number.isSafeInteger(meta?.revision) ||
+       meta.revision<1 || !/^[a-f0-9]{64}$/.test(meta.digest))throw Error('unverified candle revision');
+    const last=JSON.parse(rows.at(-1)).openTime;
+    if(last!==(Math.floor(now/step)-1)*step)throw Error('stale candle revision');
+    windows[tf]={...meta,last,count:rows.length};
+  }
+  const compact={now,spots:sample.spots,classicPolicy:sample.classicPolicy,classicInputStatus:sample.classicInputStatus,
+    classicMarket:sample.classicMarket,monitoring:sample.monitoring,windows,stopBars:sample.barRows['5m'].slice(-20)};
+  const observationJson=JSON.stringify({sample:compact,selections,quotes});
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(observationJson));
   const inputSha=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
   const snapshot=readClassicModelState(storage,{campaign:classicCampaign,previousSlot,slot:Math.floor(now/30000),inputSha},now);
-  return {snapshot,observationJson,now,expiresAt};
+  return snapshot.duplicate?snapshot:{snapshot,observationJson,now,expiresAt};
 }
 
 export function commitClassicModelPlan(storage,captured,plan,clock=Date.now) {
@@ -244,4 +264,44 @@ export function commitClassicModelPlan(storage,captured,plan,clock=Date.now) {
     if(JSON.stringify(ctl)!==JSON.stringify(out.control))
       exec('UPDATE '+base+'_control SET payload=? WHERE id=1',JSON.stringify(out.control));
   },checkFreshness);
+}
+
+// A planned entry may hit an already archived ID. Preserve the original SQL
+// ON CONFLICT branch without ever sending historical balances or case payloads.
+export function resolveArchivedClassicIds(storage,captured,plan) {
+  const snap=captured.snapshot;
+  for(const k of ['campaign','slot','previousSlot','inputSha'])if(snap[k]!==plan[k])throw Error('wrong model plan');
+  return storage.transactionSync(()=>{
+    const sql=storage.sql;
+    if(sql.exec('SELECT MAX(slot) AS n FROM receipts').one().n!==snap.previousSlot)throw Error('stale model snapshot');
+    const accounts={...snap.accounts};
+    let found=false;
+    for(const p of classicProfiles){
+      const before=accounts[p],candidate=plan.accounts[p].case;
+      if(before.case || !candidate)continue;
+      if(!/^[a-f0-9]{64}$/.test(candidate.id))throw Error('wrong case identity');
+      const existing=sql.exec('SELECT closed_at FROM bob_paper_'+p+'_cases WHERE id=?',candidate.id).toArray()[0];
+      if(existing){
+        if(existing.closed_at===null || before.occupied)throw Error('inconsistent case identity');
+        found=true; accounts[p]={...before,occupied:candidate.id};
+      }
+    }
+    return found?{...captured,snapshot:{...snap,accounts}}:null;
+  });
+}
+
+// Private orchestration after the verified observation and selector are complete.
+// No provider retry or market refresh is performed for a duplicate archive key.
+export async function bookClassicObservation(storage,previousSlot,sample,selections,quotes,planModel,clock=Date.now) {
+  let captured=await captureClassicModelState(storage,previousSlot,sample,selections,quotes);
+  if(captured.duplicate)return captured.duplicate;
+  const request=async c=>{
+    const t=clock();
+    if(!Number.isSafeInteger(t) || t<c.now || t>=c.expiresAt)throw Error('expired model input');
+    return planModel(c.snapshot,c.observationJson);
+  };
+  let plan=await request(captured);
+  const corrected=resolveArchivedClassicIds(storage,captured,plan);
+  if(corrected){captured=corrected;plan=await request(captured);}
+  return commitClassicModelPlan(storage,captured,plan,clock);
 }

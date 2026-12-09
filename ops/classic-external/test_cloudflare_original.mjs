@@ -20,6 +20,20 @@ export class Ledger extends DurableObject {
       if(r.op==='open') return Response.json(openClassicCampaign(storage,classicCampaign,${startAt},
         Object.fromEntries(classicProfiles.map(p=>[p,${startAt}+86460000]))));
       if(r.op==='capture')return Response.json(await captureClassicModelState(storage,r.previous,r.packet.sample,r.packet.selections,r.packet.quotes));
+      if(r.op==='book'){
+        const supplied=[...r.plans];let calls=0;
+        const result=await bookClassicObservation(storage,r.previous,r.packet.sample,r.packet.selections,r.packet.quotes,
+          async snapshot=>{calls++;const plan=supplied.shift();if(!plan || plan.inputSha!==snapshot.inputSha)throw Error('unexpected model call');return plan;},
+          ()=>r.packet.sample.now);
+        return Response.json({status:result.status,calls});
+      }
+      if(r.op==='occupied')return Response.json(resolveArchivedClassicIds(storage,r.captured,r.plan));
+      if(r.op==='seed-collision'){
+        const p='trend800nov',row=r.row;
+        sql.exec('INSERT INTO bob_paper_'+p+'_cases(id,day,started_at,closed_at,payload) VALUES(?,?,?,?,?)',
+          row.id,'2026-12-04',1,2,JSON.stringify({archiveOnly:true}));
+        return Response.json(true);
+      }
       if(r.op==='commit')return Response.json(commitClassicModelPlan(storage,r.captured,r.plan,()=>r.clock));
       if(r.op!=='read')throw Error('test action');
       const all={};
@@ -47,12 +61,16 @@ function python(data) {
 try{
   assert.equal((await send({op:'open'})).status,'opened');
   let previous=null,before=await send({op:'read'});
+  let entryCase;
   for(const stage of [0,1,2,3]){
     const packet=python({action:'inputs',stage,before});
     const captured=await send({op:'capture',previous,packet});
     assert.ok(captured.snapshot,captured.error);
+    assert.ok(Buffer.byteLength(captured.observationJson)<Buffer.byteLength(JSON.stringify(packet))/5);
     const {snapshot,observationJson}=captured;
     const plan=python({action:'plan',snapshot,observationJson});
+    assert.equal(await send({op:'occupied',captured,plan}),null);
+    if(!stage)entryCase=plan.accounts.trend800nov.case;
     assert.throws(()=>python({action:'plan',snapshot,observationJson:observationJson+' '}),/digest mismatch/);
     const timestamp=packet.sample.now;
     const apply=(x,clock=timestamp)=>send({op:'commit',captured,plan:x,clock});
@@ -89,5 +107,22 @@ try{
     }
     before=after; previous=snapshot.slot;
   }
+  // A previously archived signal key should suppress exactly one new entry.
+  // Isolate a collision at the opening slot with the authentic proposed ID.
+  await runtime.dispose();await rm(directory,{recursive:true,force:true});runtime=start();
+  assert.equal((await send({op:'open'})).status,'opened');
+  await send({op:'seed-collision',row:entryCase});
+  const archived=await send({op:'read'});
+  const originalPacket=python({action:'inputs',stage:0,before:archived});
+  const initial=await send({op:'capture',previous:null,packet:originalPacket});
+  const firstPlan=python({action:'plan',snapshot:initial.snapshot,observationJson:initial.observationJson});
+  const fixed=await send({op:'occupied',captured:initial,plan:firstPlan});
+  assert.equal(fixed.snapshot.accounts.trend800nov.occupied,entryCase.id);
+  assert.ok(!JSON.stringify(fixed.snapshot).includes('archiveOnly'));
+  const fixedPlan=python({action:'plan',snapshot:fixed.snapshot,observationJson:fixed.observationJson});
+  assert.equal(fixedPlan.accounts.trend800nov.case,null);
+  assert.deepEqual(await send({op:'book',previous:null,packet:originalPacket,plans:[firstPlan,fixedPlan]}),{status:'booked',calls:2});
+  assert.deepEqual(await send({op:'book',previous:null,packet:originalPacket,plans:[]}),{status:'duplicate',calls:0});
+  assert.deepEqual(await send({op:'read'}),python({action:'reference',before:archived,packet:originalPacket}));
   console.log('Original run_once: all eight ledgers match SQLite through entry, missing bid, restart and exit. No provider network.');
 } finally {await runtime.dispose();await rm(directory,{recursive:true,force:true});}

@@ -48,33 +48,46 @@ def plan_slot(snapshot, observation_json):
                 or market.get('dataAt') != stamp or market.get('learningPolicy') != policy['version']
                 or type(market.get('analysisBarAt')) is not int or not 0 <= now-market['analysisBarAt'] <= 1200000):
             raise ValueError('different observation')
-    bars = sample['barRows']
-    if set(bars) != {'1m','5m','15m','30m','1h','4h'}:
+    frames = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240}
+    if set(sample['windows']) != set(frames):
         raise ValueError('incomplete market windows')
-    bundle = {'spots':spots, 'history':{'bars_by_tf':{k:list(map(json.loads,v)) for k,v in bars.items()}}}
-    for tf,minutes in {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240}.items():
-        rows=bundle['history']['bars_by_tf'][tf]
-        revision=sample['revisions'][tf]
+    for tf,minutes in frames.items():
+        revision=sample['windows'][tf]
         step=minutes*60000
-        if (not 200 <= len(rows) <= 240 or rows[-1].get('openTime') != (now//step-1)*step
+        if (not 200 <= revision['count'] <= 240 or revision['last'] != (now//step-1)*step
                 or type(revision.get('revision')) is not int or revision['revision'] < 1
                 or not re.fullmatch(r'[a-f0-9]{64}', revision['digest'])):
             raise ValueError('missing closed original window')
+    bars=list(map(json.loads,sample['stopBars']))
+    if len(bars)!=20 or bars[-1]['openTime']!=sample['windows']['5m']['last']:
+        raise ValueError('incomplete stop study input')
+    bundle = {'spots':spots, 'history':{'bars_by_tf':{'5m':bars}}}
     result = {}
     db = sqlite3.connect(':memory:')
     try:
-        original.initialize(db)
+        db.executescript("""
+            CREATE TABLE bob_paper_control(id INTEGER PRIMARY KEY,payload TEXT NOT NULL);
+            CREATE TABLE bob_paper_cases(id TEXT PRIMARY KEY,day TEXT,started_at REAL,closed_at REAL,payload TEXT NOT NULL);
+            CREATE TABLE bob_paper_days(day TEXT PRIMARY KEY,payload TEXT NOT NULL);
+        """)
         db.create_function('to_timestamp', 1, lambda value:value)
-        conn = original.Adapter(db)
+        ledger = original.Adapter(db)
         for p in original.ACTIVE_PROFILES:
             before = snapshot['accounts'][p]
             ctl, case, days = before['control'], before['case'], before['days']
-            ledger = original.profiles.Ledger(conn,p)
+            db.execute('SAVEPOINT account')
             if (ctl['portfolio'] != p or ctl['campaign'] != CAMPAIGN or ctl['currency'] != 'EUR'
                     or ctl['initialCapital'] != CAPITAL[p] or ctl['startAt'] != snapshot['startAt']
                     or not ctl['startAt'] <= now or ctl['endAt'] <= ctl['startAt']):
                 raise ValueError('account identity')
             ledger.execute('INSERT INTO bob_paper_control VALUES(1,%s)', (original.encoded(ctl),))
+            occupied = before.get('occupied')
+            if occupied is not None:
+                if case is not None or not re.fullmatch(r'[a-f0-9]{64}',occupied):
+                    raise ValueError('unexpected archived identity')
+                # Presence only. The original INSERT ... ON CONFLICT must see
+                # this archived key. No archived payload is transferred or read.
+                ledger.execute("INSERT INTO bob_paper_cases(id,closed_at,payload) VALUES(%s,1,'{}')",(occupied,))
             if ctl['activeCase'] != (case['id'] if case is not None else None):
                 raise ValueError('position identity')
             if case is not None:
@@ -92,7 +105,7 @@ def plan_slot(snapshot, observation_json):
             rules = dict(original.profile_policy(p,ctl), campaign_id=CAMPAIGN)
             original.simulation.run_once(ledger,bundle,market,selections[p],quotes,now,rules)
             after = ledger.execute('SELECT payload FROM bob_paper_control WHERE id=1').fetchone()[0]
-            cases = ledger.execute('SELECT id,day,started_at,closed_at,payload FROM bob_paper_cases').fetchall()
+            cases = ledger.execute('SELECT id,day,started_at,closed_at,payload FROM bob_paper_cases WHERE id IS NOT %s',(occupied,)).fetchall()
             if len(cases) > 1 or (case and not cases):
                 raise ValueError('unexpected case transition')
             newcase = None
@@ -106,6 +119,9 @@ def plan_slot(snapshot, observation_json):
                 raise ValueError('unexpected model day')
             changed = {k:v for k,v in stored.items() if days[k] != v}
             result[p] = {'control':after,'case':newcase,'days':changed}
+            # Temporary SQLite only. No rows from a previous profile can leak.
+            db.execute('ROLLBACK TO account')
+            db.execute('RELEASE account')
     finally:
         db.close()
     return dict(campaign=CAMPAIGN,slot=snapshot['slot'],previousSlot=snapshot['previousSlot'],

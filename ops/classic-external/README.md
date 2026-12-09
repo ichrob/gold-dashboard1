@@ -32,7 +32,17 @@ the exact observation hash, campaign and predecessor. The authoritative
 Durable Object commits all eight controls and the case/day changes atomically.
 Open holdings without a fresh bid keep their original unknown valuation.
 The offline test compares every persisted control, case and day to separate
-full-history reference ledgers, including a restart during a quote gap.
+full-history reference ledgers, including a restart during a quote gap,
+deferred settlement and a historical case-ID conflict. Quote gaps never
+supply a price. The bounded account snapshot does not contain closed cases.
+A proposed entry with an existing ID is recomputed at most once using only
+its verified presence. An identical slot retry does not call the model.
+
+Market analysis and per-profile product selection still use all six complete
+original windows. For the subsequent booking call only, the stop study needs
+the last twenty eligible 5m bars. The packet retains those exact originals
+and six revision digests, row counts and closing clocks. The comparison run
+uses the full windows to detect changes to booking outcomes.
 
 The private production caller, isolated Python Worker package alongside the
 older shadow models, verified product list and issuer quote source, measured
