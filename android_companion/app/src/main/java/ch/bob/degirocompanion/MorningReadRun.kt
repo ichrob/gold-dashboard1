@@ -21,6 +21,17 @@ internal object MorningReadRun {
     val target: String get() = data?.getJSONArray("isins")?.optString(index).orEmpty()
     val count: Int get() = data?.getJSONArray("isins")?.length() ?: 0
     fun currentSnapshot(): String? = data?.toString()
+    /** The in-process run identity distinguishes a restarted run even if IDs are reused. */
+    class StreamSnapshot internal constructor(internal val source: JSONObject, val raw: String)
+    fun streamSnapshot(c: Context): StreamSnapshot? {
+        val current=data ?: return null
+        val raw=current.toString()
+        if(!running || prefs(c).getString(RunOutbox.CURRENT,null)!=raw)return null
+        return StreamSnapshot(current,raw)
+    }
+    fun streamSnapshotCurrent(c: Context, snapshot: StreamSnapshot): Boolean = running &&
+        data===snapshot.source && data?.toString()==snapshot.raw &&
+        prefs(c).getString(RunOutbox.CURRENT,null)==snapshot.raw
     /** Prefer the most recent authenticated list batch, not the first locally
      * pinned snapshot. An earlier refresh can survive an acknowledged newer
      * product run; it must not make the no-signal test appear expired.
@@ -361,5 +372,21 @@ internal object MorningReadRun {
         prefs(c).edit().putString("lastDelivered",Instant.now().toString())
             .putString("lastDeliveredBatch",batchId).putInt("lastDeliveredRevision",revision).commit()
         return true
+    }
+    /** Native upload ACK: compare the exact sent key and immutable original, not a fresh
+     * search by reusable batch/revision. Browser transfer keeps its existing separate API.
+     * Called on the main handler while the diagnostic pairing lock is held. */
+    fun acknowledgeOriginal(c: Context, key: String, expected: String): Boolean {
+        val run=runCatching { JSONObject(expected) }.getOrNull() ?: return false
+        val batch=run.opt("batchId") as? String ?: return false
+        val revision=run.opt("revision") as? Int ?: return false
+        if(!batch.matches(Regex("[a-f0-9]{32}")) || revision !in 1..10000)return false
+        val before=entries(c)
+        val after=RunOutbox.acknowledge(before,key,expected,running) ?: return false
+        val edit=prefs(c).edit()
+        (before.keys-after.keys).forEach { edit.remove(it) }
+        after.forEach { (name,value) -> if(before[name]!=value) edit.putString(name,value) }
+        return edit.putString("lastDelivered",Instant.now().toString())
+            .putString("lastDeliveredBatch",batch).putInt("lastDeliveredRevision",revision).commit()
     }
 }

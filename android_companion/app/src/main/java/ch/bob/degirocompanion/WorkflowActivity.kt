@@ -322,7 +322,8 @@ class WorkflowActivity : Activity() {
         val rules = OwnerRuleCatalog.rules(snapshot) + OwnerRuleCatalog.researchRule(
             runCatching { NativeResearchSchedule.status(this) }.getOrNull()
         ) + OwnerReaderRuleCatalog.rules(OwnerReaderRuleCatalog.load(this)) +
-            OwnerServerRuleCatalog.rules(PhoneDiagnostics.ownerProductEvidence(this))
+            OwnerServerRuleCatalog.rules(PhoneDiagnostics.ownerProductEvidence(this)) +
+            OwnerCloudflareRuleCatalog.rules(PhoneDiagnostics.ownerCloudflareConfig(this))
         val report = OwnerRuleCatalog.report(rules)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -335,7 +336,7 @@ class WorkflowActivity : Activity() {
                 setPadding(0, dp(6), 0, dp(6))
             })
         }
-        entry("Arbeitszentrale, Produktleser, gespeicherte Serverprüfung und lokaler Forschungsplaner")
+        entry("Arbeitszentrale, Produktleser, gespeicherte Serverprüfung, Cloudflare-Konfiguration und lokaler Forschungsplaner")
         OwnerRuleCatalog.Kind.values().forEach { kind ->
             entry(when (kind) {
                 OwnerRuleCatalog.Kind.SWITCH -> "Optionale Einschränkungen"

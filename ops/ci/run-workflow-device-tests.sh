@@ -7,7 +7,7 @@ mkdir -p "$(dirname "$report")"
 adb install -t -r "$apk_root/debug/app-debug.apk"
 adb install -t -r "$apk_root/androidTest/debug/app-debug-androidTest.apk"
 
-classes=(WorkflowDeviceTest GeminiChatDeviceTest DegiroReadOnlyDeviceTest BobScreenDemoUiTest StopLossMockOrderDeviceTest NativeResearchScheduleTest)
+classes=(WorkflowDeviceTest GeminiChatDeviceTest DegiroReadOnlyDeviceTest BobScreenDemoUiTest StopLossMockOrderDeviceTest NativeResearchScheduleTest DetailUploadReceiptDeviceTest)
 qualified=("${classes[@]/#/ch.bob.degirocompanion.}")
 selection=$(IFS=,; echo "${qualified[*]}")
 adb shell am instrument -w -r -e class "$selection" \

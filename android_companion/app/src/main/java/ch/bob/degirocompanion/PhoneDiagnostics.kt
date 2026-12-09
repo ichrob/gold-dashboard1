@@ -47,9 +47,12 @@ internal object PhoneDiagnostics {
     private const val WORKFLOW_QUEUE="workflowTechnicalQueueV1"
     private const val PIN_INTERRUPTION_CAPABILITY="pinInterruptionCapabilityV1"
     private const val OWNER_PRODUCT_EVIDENCE="ownerProductEvidenceV1"
+    private const val OWNER_CLOUDFLARE_CONFIG="ownerCloudflareConfigV1"
     private val evidenceProcess=UUID.randomUUID().toString().replace("-", "")
     private var evidenceRaw:String?=null
     private var evidenceState:OwnerProductEvidence.State?=null
+    private var cloudflareRaw:String?=null
+    private var cloudflareState:OwnerCloudflareConfig.State?=null
     private fun prefs(c:Context)=c.getSharedPreferences("phone_diagnostics_v1",Context.MODE_PRIVATE)
     fun paired(c:Context)=enabled(c) && prefs(c).getBoolean("paired",false)
     fun enabled(c:Context)=prefs(c).getBoolean("enabled",false)
@@ -66,6 +69,15 @@ internal object PhoneDiagnostics {
         val current=prior ?: OwnerProductEvidence.restore(raw) ?: OwnerProductEvidence.State(null,null,
             if(raw==null) "not-received" else "invalid-evidence")
         OwnerProductEvidence.advance(current,evidenceClock(c)).also { evidenceRaw=raw;evidenceState=it }
+    }
+    /** Pure cache read under the existing lock; no queue, request or timestamp refresh. */
+    fun ownerCloudflareConfig(c:Context):OwnerCloudflareConfig.State = synchronized(lock) {
+        if(!paired(c))return@synchronized OwnerCloudflareConfig.State(null,null,"not-observed")
+        val raw=prefs(c).getString(OWNER_CLOUDFLARE_CONFIG,null)
+        val prior=if(raw==cloudflareRaw) cloudflareState else null
+        val current=prior ?: OwnerCloudflareConfig.restore(raw) ?: OwnerCloudflareConfig.State(null,null,
+            if(raw==null) "not-observed" else "invalid-evidence")
+        OwnerCloudflareConfig.advance(current,evidenceClock(c)).also { cloudflareRaw=raw;cloudflareState=it }
     }
     private fun key():SecretKey {
         val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -103,8 +115,26 @@ internal object PhoneDiagnostics {
     fun tradeMonitorStatus(c:Context):JSONObject =
         sendDevice(c,JSONObject(),"/api/android-trade/status",false)
     fun uploadList(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/upload",true)
-    fun listStatus(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/status",false)
-    fun uploadDetails(c:Context,body:JSONObject):JSONObject = sendDevice(c,body,"/api/android-list/details",false)
+    /** Opaque local identity only; no credential is decrypted to reserve a detail attempt. */
+    class DetailSession internal constructor(internal val marker:String) {
+        override fun toString()="DetailSession"
+    }
+    fun reserveDetailSession(c:Context):DetailSession? = synchronized(lock) {
+        if(!paired(c))return@synchronized null
+        prefs(c).getString("secret",null)?.takeIf { it.isNotEmpty() }?.let(::DetailSession)
+    }
+    fun detailSessionCurrent(c:Context,session:DetailSession):Boolean = synchronized(lock) {
+        paired(c) && prefs(c).getString("secret",null)==session.marker
+    }
+    /** Only a short local commit belongs here. Never perform network I/O under this lock. */
+    fun commitDetailReceipt(c:Context,session:DetailSession,commit:()->Boolean):Boolean = synchronized(lock) {
+        if(!paired(c) || prefs(c).getString("secret",null)!=session.marker)return@synchronized false
+        commit()
+    }
+    fun listStatus(c:Context,body:JSONObject,session:DetailSession?=null):JSONObject =
+        sendDevice(c,body,"/api/android-list/status",false,expectedSession=session?.marker)
+    fun uploadDetails(c:Context,body:JSONObject,session:DetailSession):JSONObject =
+        sendDevice(c,body,"/api/android-list/details",false,expectedSession=session.marker)
     private fun sendDevice(c:Context, body:JSONObject, path:String, list:Boolean, expectedSession:String? = null):JSONObject {
         check(paired(c))
         if (expectedSession != null) check(prefs(c).getString("secret",null)==expectedSession)
@@ -146,7 +176,10 @@ internal object PhoneDiagnostics {
                 while(true) { val n=stream.read(buffer);if(n<0)break;check(out.size()+n<=32768);out.write(buffer,0,n) }
                 String(out.toByteArray(),Charsets.UTF_8)
             }
-            return JSONObject(text).also { check(it.optBoolean("ok")) }
+            return JSONObject(text).also {
+                check(it.opt("ok")==true)
+                if(expectedSession!=null)check(paired(c) && prefs(c).getString("secret",null)==expectedSession)
+            }
         } finally { conn.disconnect() }
     }
     fun disable(c:Context) = synchronized(lock) {
@@ -200,7 +233,7 @@ internal object PhoneDiagnostics {
                 if (!paired(c) || p.getString("secret", null) != session) return
                 val state = WorkflowReportQueueCodec.decode(p.getString(WORKFLOW_QUEUE, null))
                 val updated = WorkflowReportOutbox.acknowledge(state, report.reportId,
-                    response.optString("reportId"), response.optBoolean("saved"))
+                    response.opt("reportId") as? String, response.opt("saved")==true)
                 if (updated != state) check(p.edit().putString(WORKFLOW_QUEUE, WorkflowReportQueueCodec.encode(updated)).commit())
             }
         } catch (_: Exception) {
@@ -457,6 +490,12 @@ internal object PhoneDiagnostics {
                     answer.opt("reportId"),answer.opt("ok"),answer.opt("saved"),
                     answer.opt(OwnerProductEvidence.ACK_KEY),evidenceClock(c))?.let { evidence ->
                     edit.putString(OWNER_PRODUCT_EVIDENCE,OwnerProductEvidence.store(evidence))
+                }
+                val previousCloudflare=ownerCloudflareConfig(c)
+                OwnerCloudflareConfig.acknowledge(samePairing,sent.getString("reportId"),currentId,
+                    answer.opt("reportId"),answer.opt("ok"),answer.opt("saved"),
+                    answer.opt(OwnerCloudflareConfig.ACK_KEY),evidenceClock(c),previousCloudflare)?.let { config ->
+                    edit.putString(OWNER_CLOUDFLARE_CONFIG,OwnerCloudflareConfig.store(config))
                 }
                 sent.optJSONObject("workflow")?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
                     val at=event.optString("at")

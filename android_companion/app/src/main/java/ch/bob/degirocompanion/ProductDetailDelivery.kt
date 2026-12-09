@@ -46,7 +46,34 @@ internal object ProductDetailDelivery {
 
     private enum class Outcome { SAVED, UNAVAILABLE, NOT_READY, NOT_CONFIRMED, HTTP_400 }
     private data class Progress(var saved:Int=0, var deferred:Int=0, var localResearch:Int=0,
-                                var rejected:Int=0, val automatic:Boolean=false)
+                                var rejected:Int=0, val automatic:Boolean=false,
+                                val session:PhoneDiagnostics.DetailSession)
+
+    /** Real callback commit paths, kept separate from HTTP for deterministic local tests.
+     * Main-thread serialization also excludes an interleaved reader mutation during the commit. */
+    internal fun commitOriginalReceipt(c:Context,session:PhoneDiagnostics.DetailSession,
+                                       original:Pair<String,String>,response:JSONObject):Boolean {
+        if(Looper.myLooper()!=Looper.getMainLooper())return false
+        val run=runCatching { JSONObject(original.second) }.getOrNull() ?: return false
+        val batch=run.opt("batchId") as? String ?: return false
+        val revision=run.opt("revision") as? Int ?: return false
+        if(!DetailUploadReceiptPolicy.confirms(response,batch,revision))return false
+        return PhoneDiagnostics.commitDetailReceipt(c,session) {
+            MorningReadRun.acknowledgeOriginal(c,original.first,original.second)
+        }
+    }
+    internal fun commitStreamReceipt(c:Context,session:PhoneDiagnostics.DetailSession,
+                                     snapshot:MorningReadRun.StreamSnapshot,response:JSONObject):Boolean {
+        if(Looper.myLooper()!=Looper.getMainLooper())return false
+        val run=runCatching { JSONObject(snapshot.raw) }.getOrNull() ?: return false
+        val batch=run.opt("batchId") as? String ?: return false
+        val revision=run.opt("revision") as? Int ?: return false
+        if(!DetailUploadReceiptPolicy.confirms(response,batch,revision))return false
+        return PhoneDiagnostics.commitDetailReceipt(c,session) {
+            if(!MorningReadRun.streamSnapshotCurrent(c,snapshot))false
+            else pref(c).edit().putString("streamBatch",batch).putInt("streamRevision",revision).commit()
+        }
+    }
 
     private fun appVersion(c:Context)=c.packageManager.getPackageInfo(c.packageName,0).versionCode
     private fun payloadDigest(run:JSONObject)=RunOutbox.generation(mapOf("payload" to run.toString()))
@@ -85,12 +112,13 @@ internal object ProductDetailDelivery {
 
     private fun startInternal(c:Context, completed:(()->Unit)?, automatic:Boolean) {
         if(busy) { completed?.invoke();return }
-        if(MorningReadRun.running || !PhoneDiagnostics.paired(c)) {
+        val session=PhoneDiagnostics.reserveDetailSession(c)
+        if(MorningReadRun.running || !PhoneDiagnostics.paired(c) || session==null) {
             record(c,"Detailübertragung nicht gestartet: Leselauf läuft oder Diagnosefreigabe fehlt. Alle lokalen Berichte bleiben erhalten.",State.BLOCKED)
             completed?.invoke();return
         }
         busy=true
-        next(c.applicationContext,mutableSetOf(),Progress(automatic=automatic),completed)
+        next(c.applicationContext,mutableSetOf(),Progress(automatic=automatic,session=session),completed)
     }
 
     private var streaming=false
@@ -100,7 +128,9 @@ internal object ProductDetailDelivery {
     fun streamCurrent(c:Context) {
         if(!MorningReadRun.running || !PhoneDiagnostics.paired(c)) return
         if(streaming) { streamAgain=true;return }
-        val run=runCatching { JSONObject(MorningReadRun.currentSnapshot() ?: return) }.getOrNull() ?: return
+        val session=PhoneDiagnostics.reserveDetailSession(c) ?: return
+        val snapshot=MorningReadRun.streamSnapshot(c) ?: return
+        val run=runCatching { JSONObject(snapshot.raw) }.getOrNull() ?: return
         val batch=run.optString("listBatchId")
         if(!batch.matches(Regex("[a-f0-9]{32}")) || run.optJSONArray("results")?.length()==0) return
         val digest=payloadDigest(run)
@@ -109,25 +139,21 @@ internal object ProductDetailDelivery {
         val app=c.applicationContext
         network.execute {
             var rejected=false
-            val confirmed=runCatching {
-                val status=PhoneDiagnostics.listStatus(app,JSONObject().put("batchId",batch))
+            val response=runCatching {
+                val status=PhoneDiagnostics.listStatus(app,JSONObject().put("batchId",batch),session)
                 check(DetailBatchReceiptPolicy.decide(batch,status.optString("batchId"),
                     status.optJSONObject("import")?.optString("stage"))==DetailBatchReceiptPolicy.Decision.UPLOAD)
-                val response=PhoneDiagnostics.uploadDetails(app,JSONObject().put("batchId",batch).put("run",run))
-                response.optBoolean("saved") && response.optString("batchId")==run.getString("batchId") &&
-                    response.optInt("revision")==run.getInt("revision")
-            }.getOrElse { rejected=it is PhoneDiagnostics.DetailUploadRejected;false }
+                PhoneDiagnostics.uploadDetails(app,JSONObject().put("batchId",batch).put("run",run),session)
+            }.getOrElse { rejected=it is PhoneDiagnostics.DetailUploadRejected;null }
             handler.post {
                 streaming=false
-                if(rejected) rememberHttp400(app,digest)
-                if(confirmed) {
-                    pref(app).edit().putString("streamBatch",run.getString("batchId"))
-                        .putInt("streamRevision",run.getInt("revision")).apply()
+                if(rejected && PhoneDiagnostics.detailSessionCurrent(app,session)) rememberHttp400(app,digest)
+                if(response!=null && commitStreamReceipt(app,session,snapshot,response)) {
                     PhoneDiagnostics.queue(app)
                 }
                 // Coalesce newer results; do not loop/retry a failed revision.
                 val again=streamAgain;streamAgain=false
-                if(again && MorningReadRun.running) streamCurrent(app)
+                if(again && MorningReadRun.running && PhoneDiagnostics.detailSessionCurrent(app,session)) streamCurrent(app)
             }
         }
     }
@@ -158,7 +184,7 @@ internal object ProductDetailDelivery {
     }
 
     private fun next(c:Context,visited:MutableSet<String>,p:Progress,completed:(()->Unit)?) {
-        if(!PhoneDiagnostics.paired(c) || MorningReadRun.running) {
+        if(!PhoneDiagnostics.detailSessionCurrent(c,p.session) || MorningReadRun.running) {
             busy=false
             record(c,"Weitere Detailübertragung angehalten; Diagnosefreigabe oder abgeschlossener Leselauf erforderlich. Originale bleiben lokal.",State.BLOCKED,p.saved,p.deferred)
             completed?.invoke();return
@@ -190,27 +216,28 @@ internal object ProductDetailDelivery {
         }
         record(c,"Vorhandene Detailberichte werden anhand ihres ursprünglichen Listen-Nachweises geprüft.",State.SENDING,p.saved,p.deferred+p.rejected)
         network.execute {
+            var uploadReceipt:JSONObject?=null
             val outcome=runCatching {
-                val status=PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch))
+                val status=PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch),p.session)
                 val receipt=status.optJSONObject("import")
                 when(DetailBatchReceiptPolicy.decide(batch,status.optString("batchId"),
                     receipt?.optString("stage"), archived=entry.first.startsWith(RunOutbox.PREFIX))) {
                     DetailBatchReceiptPolicy.Decision.DEFER_UNAVAILABLE -> Outcome.UNAVAILABLE
                     DetailBatchReceiptPolicy.Decision.RETRY_LATER -> Outcome.NOT_READY
                     DetailBatchReceiptPolicy.Decision.UPLOAD -> {
-                        val response=PhoneDiagnostics.uploadDetails(c,JSONObject().put("batchId",batch).put("run",run))
-                        if(response.optBoolean("saved") &&
-                            response.optString("batchId")==run.getString("batchId") &&
-                            response.optInt("revision")==run.getInt("revision"))
+                        val response=PhoneDiagnostics.uploadDetails(c,JSONObject().put("batchId",batch).put("run",run),p.session)
+                        uploadReceipt=response
+                        if(DetailUploadReceiptPolicy.confirms(response,run.getString("batchId"),run.getInt("revision")))
                             Outcome.SAVED else Outcome.NOT_CONFIRMED
                     }
                 }
             }.getOrElse { if(it is PhoneDiagnostics.DetailUploadRejected) Outcome.HTTP_400 else Outcome.NOT_CONFIRMED }
+            val response=uploadReceipt
             handler.post {
                 when(outcome) {
                     Outcome.SAVED -> {
-                        // Only the exact server-confirmed revision is removed.
-                        if(MorningReadRun.acknowledge(c,run.getString("batchId"),run.getInt("revision"))) {
+                        // The original pairing and the exact sent key/raw must still match.
+                        if(response!=null && commitOriginalReceipt(c,p.session,entry,response)) {
                             p.saved++
                             next(c,visited,p,completed)
                         } else {
@@ -228,7 +255,7 @@ internal object ProductDetailDelivery {
                     Outcome.HTTP_400 -> {
                         // Quarantine only the exact attempted report, not the
                         // whole outbox. Other valid reports are still eligible.
-                        rememberHttp400(c,digest)
+                        if(PhoneDiagnostics.detailSessionCurrent(c,p.session)) rememberHttp400(c,digest)
                         p.rejected++
                         next(c,visited,p,completed)
                     }
