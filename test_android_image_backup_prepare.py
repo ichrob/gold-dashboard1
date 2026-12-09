@@ -77,6 +77,22 @@ class BackupPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Private image source backup unavailable'):
             prep.pack_active_source_readonly(conn, batch['batchId'], A)
 
+    def test_four_capture_original_seals_and_restores_with_all_attachments(self):
+        from test_android_image_reference_codec import four_capture_batch
+        now=datetime.now(timezone.utc)
+        batch=four_capture_batch('2',now.timestamp())
+        conn=ReadOnlyConnection((now,batch,None,None,None,0))
+        blob,sha=prep.pack_active_source_readonly(conn,batch['batchId'],A)
+        sealed,cipher_sha=prep.seal_bundle(blob,sha,b'Q'*32)
+        recovered=prep.open_sealed_bundle(sealed,cipher_sha,sha,b'Q'*32)
+        self.assertEqual(recovered,blob)
+        manifest=recovery.validate_recovery_bundle(recovered,sha)
+        self.assertEqual(manifest['original'],batch)
+        self.assertEqual(len(manifest['reference']['images']),4)
+        self.assertEqual(len(manifest['objects']),3)
+        self.assertTrue(all(q.startswith('SET LOCAL') or q.lstrip().startswith('SELECT')
+                            for q,_ in conn.queries))
+
 
 class SealingTests(unittest.TestCase):
     def fixture(self):

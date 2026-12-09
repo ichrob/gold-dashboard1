@@ -69,6 +69,22 @@ class OrphanGcPostgresTests(unittest.TestCase):
         return (self.conn.execute("SELECT count(*) FROM bob_android_shadow_objects").fetchone()[0],
                 self.conn.execute("SELECT count(*) FROM bob_android_shadow_batch_refs").fetchone()[0])
 
+    def test_local_ocr_and_repeated_footer_keep_every_referenced_object(self):
+        import time
+        from psycopg.types.json import Jsonb
+        from test_android_image_reference_codec import four_capture_batch
+        value=four_capture_batch('5',time.time())
+        self.conn.execute("""INSERT INTO bob_android_list_images
+             (batch_id,token_hash,payload) VALUES(%s,%s,%s)""",
+             (value['batchId'],A,Jsonb(value)))
+        shadow.stage_copy_test_only(self.conn,value['batchId'],A)
+        before=self.counts()
+        result=gc.prune_orphans_in_test_schema(self.conn)
+        self.assertEqual(result['removedOrphanObjects'],0)
+        self.assertEqual(result['retainedReferencedObjects'],6)
+        self.assertEqual(self.counts(),before)
+        self.assertEqual(shadow.verify_shadow(self.conn,value['batchId'],A),value)
+
     def test_uses_object_while_any_same_device_ref_still_exists(self):
         self.assertEqual(self.counts(),(3,4))
         self.conn.execute("DELETE FROM bob_android_list_images WHERE batch_id=%s",

@@ -150,23 +150,33 @@ class PostgresReferenceReaderTests(unittest.TestCase):
         self.c.execute('DROP SCHEMA '+self.schema+' CASCADE')
         self.c.close()
 
-    def insert_raw(self,owner=OWNER_A,bid='1'*32):
+    def insert_raw(self,owner=OWNER_A,bid='1'*32,*,data=None):
         from psycopg.types.json import Jsonb
-        data=sample_batch(bid,time.time())
+        data=sample_batch(bid,time.time()) if data is None else data
         self.c.execute('''INSERT INTO bob_android_list_images
             (batch_id,token_hash,payload) VALUES(%s,%s,%s)''',
             (bid,owner,Jsonb(data)))
         return data
 
-    def stage_pointer(self,owner=OWNER_A,bid='1'*32):
+    def stage_pointer(self,owner=OWNER_A,bid='1'*32,*,data=None):
         from psycopg.types.json import Jsonb
-        original=self.insert_raw(owner,bid)
+        original=self.insert_raw(owner,bid,data=data)
         shadow.stage_copy_test_only(self.c,bid,owner)
         pointer=self.c.execute('''SELECT pointer_payload FROM
             bob_android_shadow_batch_refs WHERE batch_id=%s''',(bid,)).fetchone()[0]
         self.c.execute('''UPDATE bob_android_list_images SET payload=%s
             WHERE batch_id=%s''',(Jsonb(pointer),bid))
         return original,pointer
+
+    def test_current_four_capture_local_ocr_format_has_exact_readthrough(self):
+        from test_android_image_reference_codec import four_capture_batch
+        original,pointer=self.stage_pointer(data=four_capture_batch('1',time.time()))
+        self.assertEqual(reader.materialize(self.c,original['batchId'],pointer),original)
+        response=android_list.handle(self.c,{'action':'list-get',
+            'batchId':original['batchId']},time.time())
+        self.assertEqual(response['batch'],original)
+        self.assertEqual(self.c.execute(
+            'SELECT count(*) FROM bob_android_shadow_objects').fetchone()[0],3)
 
     def test_owned_reference_restores_full_batch_and_browser_list_get(self):
         original,pointer=self.stage_pointer()

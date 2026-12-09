@@ -30,6 +30,19 @@ def batch(batch_id,images):
                       for v in images]}
 
 
+def four_capture_batch(batch_id,now):
+    value=batch(batch_id,[png(b'capture first'),png(b'capture second'),
+                          png(b'capture footer'),png(b'capture footer')])
+    row='SG Gold Turbo BEST Open-End Call BAR 4000 BP 4000 Bv 10 | DE000SQ02JQ6 Societe Generale OTC EUR'
+    for index,image in enumerate(value['images']):
+        image['at']=datetime.fromtimestamp(now-10+index,timezone.utc).isoformat()
+        if index>0:
+            image.pop('appText')
+            image['localOcr']={'expectedIsins':['DE000SQ02JQ6'],
+                               'passes':[[row],[row]]}
+    return value
+
+
 class PureLosslessReferenceCodecTests(unittest.TestCase):
     def test_two_batches_share_one_private_object_with_exact_restore(self):
         a=png(b'original A 1')
@@ -100,6 +113,32 @@ class PureLosslessReferenceCodecTests(unittest.TestCase):
         same=png(b'repeated 0')
         with self.assertRaises(ValueError):
             codec.pack_batch(batch('1',[same,same]),OWNER_A)
+
+    def test_later_fourth_capture_keeps_all_original_metadata_and_three_objects(self):
+        original=four_capture_batch('1',NOW)
+        unchanged=copy.deepcopy(original)
+        android_list.validate(original,NOW)
+        pointer,objects=codec.pack_batch(original,OWNER_A)
+        self.assertEqual(len(pointer['images']),4)
+        self.assertEqual(len(objects),3)
+        self.assertEqual(pointer['images'][2][codec._REF],
+                         pointer['images'][3][codec._REF])
+        self.assertEqual(codec.restore_batch(pointer,objects,OWNER_A),original)
+        self.assertEqual(original,unchanged)
+
+    def test_repeat_exception_never_accepts_nonadjacent_or_nonlater_capture(self):
+        original=four_capture_batch('1',NOW)
+        for field,value in (
+                ('png',original['images'][0]['png']),
+                ('at',original['images'][2]['at']),
+                ('at',original['images'][1]['at']),
+                ('at','2026-11-01T13:29:59')):
+            changed=copy.deepcopy(original)
+            changed['images'][3][field]=value
+            with self.subTest(field=field,value=value), self.assertRaises(ValueError):
+                android_list.validate(changed,NOW)
+            with self.subTest(field=field,value=value), self.assertRaises(ValueError):
+                codec.pack_batch(changed,OWNER_A)
 
     def test_invalid_base64_png_shape_or_scope_never_mutates(self):
         original=batch('1',[png(b'pristine 0')])
