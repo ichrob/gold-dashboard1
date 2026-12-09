@@ -43,6 +43,7 @@ internal object PhoneDiagnostics {
     private val lock=Any()
     private var workflowReportInFlight=false
     private const val WORKFLOW_QUEUE="workflowTechnicalQueueV1"
+    private const val PIN_INTERRUPTION_CAPABILITY="pinInterruptionCapabilityV1"
     private fun prefs(c:Context)=c.getSharedPreferences("phone_diagnostics_v1",Context.MODE_PRIVATE)
     fun paired(c:Context)=enabled(c) && prefs(c).getBoolean("paired",false)
     fun enabled(c:Context)=prefs(c).getBoolean("enabled",false)
@@ -345,16 +346,19 @@ internal object PhoneDiagnostics {
                 }
             }.toString()
     }
-    fun nextReport(c:Context):String {
+    fun nextReport(c:Context):String = synchronized(lock) {
         val p=prefs(c);val old=p.getString("outbox",null)
-        if(old!=null && runCatching { System.currentTimeMillis()-Instant.parse(JSONObject(old).getString("observedAt")).toEpochMilli() in 0..3600000 }.getOrDefault(false))return old
-        val current=snapshot(c);check(p.edit().putString("outbox",current).commit());return current
+        if(old!=null && runCatching { System.currentTimeMillis()-Instant.parse(JSONObject(old).getString("observedAt")).toEpochMilli() in 0..3600000 }.getOrDefault(false))return@synchronized old
+        val current=snapshot(c);check(p.edit().putString("outbox",current).commit());current
     }
     fun hasPending(c:Context)=prefs(c).contains("outbox")
     fun queue(c:Context, workflowResult:Boolean = false) {
         if(!enabled(c))return
         runCatching {
-            check(prefs(c).edit().putString("outbox",snapshot(c)).commit())
+            synchronized(lock) {
+                if(!enabled(c))return
+                check(prefs(c).edit().putString("outbox",snapshot(c)).commit())
+            }
             val jobs=c.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             val component=ComponentName(c,PhoneDiagnosticJob::class.java)
             if(jobs.getPendingJob(PERIODIC)==null) jobs.schedule(JobInfo.Builder(PERIODIC,component)
@@ -379,11 +383,25 @@ internal object PhoneDiagnostics {
         val session=p.getString("secret",null) ?: return false
         var connection:HttpsURLConnection?=null
         return try {
+            val sent=synchronized(lock) {
+                if(!enabled(c) || p.getString("secret",null)!=session)return false
+                val value=JSONObject(report)
+                val probe=value.optJSONObject("pinProbe")
+                val confirmed=p.getBoolean(PIN_INTERRUPTION_CAPABILITY,false)
+                val prepared=DiagnosticCapabilityPolicy.prepare(
+                    probe?.let { item -> item.keys().asSequence().associateWith { item.get(it) } }, confirmed)
+                prepared.fields?.let { value.put("pinProbe",JSONObject(it)) }
+                // Consume before network I/O. Offline/old-server failures keep
+                // the local reason and outbox; the next existing retry is legacy.
+                if(confirmed) check(p.edit().putBoolean(PIN_INTERRUPTION_CAPABILITY,
+                    prepared.confirmedForNextAttempt).commit())
+                value
+            }
             val conn=URL(BASE+"/api/android-diagnostics/report").openConnection() as HttpsURLConnection;connection=conn
             conn.instanceFollowRedirects=false;conn.connectTimeout=8000;conn.readTimeout=8000
             conn.requestMethod="POST";conn.doOutput=true
             conn.setRequestProperty("Authorization","Bearer "+token(c));conn.setRequestProperty("Content-Type","application/json")
-            val bytes=report.toByteArray(Charsets.UTF_8);check(bytes.size<=4096);conn.setFixedLengthStreamingMode(bytes.size)
+            val bytes=sent.toString().toByteArray(Charsets.UTF_8);check(bytes.size<=4096);conn.setFixedLengthStreamingMode(bytes.size)
             if(!enabled(c) || p.getString("secret",null)!=session)return false
             conn.outputStream.use { it.write(bytes) }
             val response=conn.responseCode
@@ -401,19 +419,30 @@ internal object PhoneDiagnostics {
                 while(true) { val n=stream.read(buffer);if(n<0)break;check(out.size()+n<=8192);out.write(buffer,0,n) }
                 out.toByteArray()
             }
-            val answer=JSONObject(String(body,Charsets.UTF_8));val sent=JSONObject(report)
-            check(answer.optBoolean("ok") && answer.optBoolean("saved") && answer.optString("reportId")==sent.getString("reportId"))
-            if(!enabled(c) || p.getString("secret",null)!=session)return false
-            val edit=p.edit().putBoolean("paired",true).putString("delivery","Verbunden · Status bei Bob gespeichert")
-                .putString("lastAck",Instant.now().toString()).putString("lastAckId",sent.getString("reportId"))
-            sent.optJSONObject("workflow")?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
-                val at=event.optString("at")
-                if(at.isNotBlank() && (p.getString("lastAckWorkflowAt",null)?.let { previous ->
-                    runCatching { !Instant.parse(at).isBefore(Instant.parse(previous)) }.getOrDefault(false)
-                } ?: true)) edit.putString("lastAckWorkflowAt",at)
+            val answer=JSONObject(String(body,Charsets.UTF_8))
+            check(answer.opt("ok")==true && answer.opt("saved")==true && answer.opt("reportId")==sent.getString("reportId"))
+            synchronized(lock) {
+                val samePairing=enabled(c) && p.getString("secret",null)==session
+                if(!samePairing)return false
+                val currentId=runCatching { JSONObject(p.getString("outbox",null) ?: "{}").getString("reportId") }.getOrNull()
+                val confirmed=DiagnosticCapabilityPolicy.afterAcknowledgement(
+                    p.getBoolean(PIN_INTERRUPTION_CAPABILITY,false),samePairing,
+                    sent.getString("reportId"),currentId,answer.opt("reportId"),
+                    answer.opt("ok"),answer.opt("saved"),
+                    answer.optJSONObject("diagnosticCapabilities")?.opt(DiagnosticCapabilityPolicy.INTERRUPTION_REASON))
+                val edit=p.edit().putBoolean("paired",true).putString("delivery","Verbunden · Status bei Bob gespeichert")
+                    .putString("lastAck",Instant.now().toString()).putString("lastAckId",sent.getString("reportId"))
+                    .putBoolean(PIN_INTERRUPTION_CAPABILITY,confirmed)
+                sent.optJSONObject("workflow")?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
+                    val at=event.optString("at")
+                    if(at.isNotBlank() && (p.getString("lastAckWorkflowAt",null)?.let { previous ->
+                        runCatching { !Instant.parse(at).isBefore(Instant.parse(previous)) }.getOrDefault(false)
+                    } ?: true)) edit.putString("lastAckWorkflowAt",at)
+                }
+                if(p.getString("outbox",null)==report)edit.remove("outbox")
+                edit.commit()
             }
-            if(p.getString("outbox",null)==report)edit.remove("outbox")
-            edit.commit();false
+            false
         } catch(_:Exception) {
             if(!enabled(c) || p.getString("secret",null)!=session)return false
             p.edit().putString("delivery","Verbindung nicht bestätigt; nächster Versuch automatisch").commit();true

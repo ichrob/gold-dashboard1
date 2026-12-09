@@ -6,6 +6,9 @@ import re
 from datetime import datetime, timezone
 from android_observations import CODES, timestamp
 
+# Piggyback on a successful paired snapshot receipt; never a new request.
+PIN_INTERRUPTION_CAPABILITY = 'pinProbeInterruptionReasonV1'
+
 PIN_RESULTS = {'NO_WINDOW', 'NO_INPUT', 'INPUT_PRESENT', 'NUMERIC_PASSWORD_INPUT',
                'SET_TEXT_OFFERED', 'SENSITIVE_INPUT', 'INCOMPLETE',
                'KEYPAD_VISIBLE', 'KEYPAD_CLICK_OFFERED', 'KEYPAD_AMBIGUOUS',
@@ -565,7 +568,8 @@ def handle(conn, payload):
             'id': hashlib.sha256(event_key.encode()).hexdigest()[:32],
             'kind': 'detected', 'code': 'handset-workflow-failed', 'at': workflow['at'],
         })
-    return {'ok':True,'saved':True,'reportId':report['reportId']}
+    return {'ok':True,'saved':True,'reportId':report['reportId'],
+            'diagnosticCapabilities':{PIN_INTERRUPTION_CAPABILITY:True}}
 
 def status(conn):
     if handset_cloud.enabled():

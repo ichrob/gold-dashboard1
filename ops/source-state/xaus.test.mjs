@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, {xausTarget, xausCollectionFrame, xausTradingWindow, collectCandleSources} from './worker.mjs';
+import worker, {xausTarget, xausCollectionFrame, xausTradingWindow, collectCandleSources,
+  candleValidationReason} from './worker.mjs';
 const h=3600000, t=24*h, now=t+5*h;
 const p=(ts,open=2)=>({t:ts/1000,o:open,h:5,l:1,c:3});
 const packet=(points,interval='1h')=>({symbol:'xau',label:'Gold (XAU/USD)',currency:'USD',interval,points});
@@ -160,4 +161,70 @@ test('real scheduled dispatcher gives XAUS its one transfer when primary is stal
     assert.equal(urls.filter(u=>u==='xaus.com').length,1);
     assert.equal(urls.length,2);
   }
+});
+
+
+test('scheduled candle failures retain the original rejection and log only bounded phase metadata', async t => {
+  const at=Date.parse('2026-12-09T09:20:00Z');
+  let mode='head', logs=[], calls=[];
+  const privateMessage='not-for-logs: provider payload / token / URL';
+  const failure=new TypeError(privateMessage);
+  t.mock.method(console,'error',(...args)=>logs.push(args));
+  t.mock.method(globalThis,'fetch',async url=>{
+    const host=new URL(url).host;
+    calls.push(host);
+    if(host==='biquote.io') {
+      if(mode==='quote') throw failure;
+      return Response.json({symbol:'XAUUSD',marketState:'open',stale:true,lastQuoteAt:new Date(at).toISOString()});
+    }
+    if(mode==='packet') throw failure;
+    throw new Error('unexpected provider call');
+  });
+  const env={CANDLE_EXTERNAL_FRAMES:'1',CANDLE_EXTERNAL_XAUS:'1',DB:{
+    withSession() { return {prepare(sql){
+      assert.match(sql,/^SELECT source_key,latest .*source_key LIKE 'xaus\/%'/);
+      return {all:async()=>{if(mode==='head')throw failure;return {results:[]};}};
+    }}; }
+  }};
+  for (mode of ['head','packet','quote']) {
+    logs=[];calls=[];
+    const work=[];
+    await worker.scheduled({cron:'* * * * *',scheduledTime:at},env,{waitUntil:p=>work.push(p)});
+    assert.equal(work.length,1);
+    await assert.rejects(work[0], error=>error instanceof AggregateError &&
+      error.errors.includes(failure));
+    const expected=mode==='head'?{source:'xaus',frame:null,phase:'head'}:
+      mode==='packet'?{source:'xaus',frame:'1m',phase:'packet'}:{source:'biquote',frame:null,phase:'quote'};
+    assert.ok(logs.some(([name,meta])=>name==='BOB_CANDLE_COLLECTION_FAILED' &&
+      Object.keys(meta).sort().join(',')==='errorClass,frame,phase,scheduledTime,source' &&
+      meta.errorClass==='TypeError' && meta.scheduledTime===at &&
+      Object.entries(expected).every(([k,v])=>meta[k]===v)));
+    assert.ok(!JSON.stringify(logs).includes(privateMessage));
+    assert.equal(calls.filter(h=>h==='biquote.io').length,1);
+    assert.equal(calls.filter(h=>h==='xaus.com').length,mode==='head'?0:1);
+    assert.ok(logs.length <= 2);
+  }
+  mode='head'; logs=[]; calls=[];
+  const ok=[];
+  await worker.scheduled({cron:'* * * * *',scheduledTime:at},{...env,CANDLE_EXTERNAL_XAUS:'0'}, {waitUntil:p=>ok.push(p)});
+  await Promise.all(ok);
+  assert.deepEqual(calls,['biquote.io']);
+  assert.deepEqual(logs,[]);
+});
+
+
+test('validation diagnostics classify only allowlisted reasons without exposing error text', () => {
+  assert.equal(candleValidationReason('validation',new Error('Unexpected XAUS series')),
+    'unexpected-series');
+  assert.equal(candleValidationReason('validation',new Error('Missing or regressing closed series')),
+    'missing-or-regressing');
+  assert.equal(candleValidationReason('validation',new Error('External series requires bounded catch-up')),
+    'bounded-catch-up');
+  assert.equal(candleValidationReason('validation',new Error('private provider payload / URL / token')),
+    'other');
+  for (const message of ['constructor','toString','__proto__','hasOwnProperty'])
+    assert.equal(candleValidationReason('validation',new Error(message)),'other',message);
+  for (const error of [null,undefined,{message:1},{message:null},{message:{private:true}}])
+    assert.equal(candleValidationReason('validation',error),'other');
+  assert.equal(candleValidationReason('packet',new Error('Unexpected XAUS series')),undefined);
 });

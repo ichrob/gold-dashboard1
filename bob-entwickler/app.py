@@ -7,11 +7,13 @@ import hmac
 import secrets
 import drafts
 import goals
+import activity
 import sys
 import publish
+from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 
 REPO = "ichrob/gold-dashboard1"
@@ -21,8 +23,14 @@ LOCAL_KEY = secrets.token_urlsafe(32)
 PORT = int(os.environ.get("BOB_DEV_PORT", "8765"))
 MODEL = os.environ.get("BOB_LOCAL_MODEL", "")
 LIMIT = 16000
+CURRENT_REQUEST = ContextVar("bob_developer_request", default=None)
 
 def request_json(url, payload=None, headers=None, timeout=90):
+    current = CURRENT_REQUEST.get()
+    if current is not None:
+        current["service"] = ("OLLAMA" if url.startswith("http://127.0.0.1:11434/")
+                              else "GITHUB" if url.startswith("https://api.github.com/")
+                              else "SERVICE")
     data = None if payload is None else json.dumps(payload).encode()
     req = Request(url, data=data, headers={"Content-Type": "application/json", **(headers or {})})
     with urlopen(req, timeout=timeout) as response:
@@ -224,6 +232,96 @@ def start_task(task, path="", *, context=None, index=None, draft_id=None):
         proposal = propose_change((feedback + context)[:6000], selected, save_draft=True, **options)
     return {"status":"draft_ready","selection":method,"proposal":proposal}
 
+class RecordedRequestError(Exception):
+    """A bounded public error with a local receipt, never an upstream response body."""
+    def __init__(self, status, message, request_id=None, saved=False):
+        super().__init__(message)
+        self.status, self.request_id, self.saved = status, request_id, saved
+
+
+def request_failure(exc, service=""):
+    prefix = service + "_" if service in ("OLLAMA", "GITHUB", "SERVICE") else ""
+    if isinstance(exc, HTTPError):
+        return 502, prefix + "HTTP_" + str(exc.code), "Verbundener Dienst antwortet mit HTTP " + str(exc.code)
+    if isinstance(exc, TimeoutError) or (isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError)):
+        return 504, prefix + "TIMEOUT", "Zeitlimit beim verbundenen Dienst erreicht. Eine vollständige Antwort liegt nicht vor."
+    if isinstance(exc, URLError):
+        return 502, prefix + "UNAVAILABLE", "Verbundener Dienst ist nicht erreichbar. Verbindungen prüfen und erneut entscheiden."
+    if isinstance(exc, ValueError):
+        # Persist known categories and fixed copy, never arbitrary exception text.
+        message = str(exc)
+        for marker, code, safe in (
+            ("Bitte bestätige, dass der Auftrag öffentlich sein darf.", "PUBLIC_ACK_REQUIRED", "Für einen öffentlichen GitHub-Auftrag fehlt die Bestätigung. Für einen lokalen Plan bitte KI-Plan erstellen verwenden."),
+            ("GitHub-Schreibzugriff benötigt", "GITHUB_WRITE_NOT_CONFIGURED", "GitHub-Schreibzugriff ist nicht eingerichtet."),
+            ("Kein lokales KI-Modell", "MODEL_NOT_CONFIGURED", "Das lokale KI-Modell ist noch nicht eingerichtet."),
+            ("Lokales KI-Modell fehlt", "MODEL_NOT_CONFIGURED", "Das lokale KI-Modell ist noch nicht eingerichtet."),
+            ("Nur Textdateien bis 16 KB", "SOURCE_TOO_LARGE", "Die Quelldatei ist keine unterstützte Textdatei bis 16 KB."),
+            ("Ungültiger Dateipfad", "INVALID_PATH", "Der angegebene Dateipfad ist ungültig."),
+            ("Datei mit möglichen Zugangsdaten", "SENSITIVE_SOURCE_BLOCKED", "Eine Datei mit möglichen Zugangsdaten wurde nicht geladen."),
+            ("Bitte eine konkrete Quelldatei", "SOURCE_REQUIRED", "Bitte eine konkrete Quelldatei auswählen."),
+            ("Python-Syntaxfehler", "PROPOSAL_INVALID", "Der erzeugte Änderungsvorschlag enthält einen Python-Syntaxfehler."),
+            ("Der Vorschlag enthält keine Änderung", "PROPOSAL_UNCHANGED", "Der Vorschlag enthält keine Änderung."),
+            ("Kein verwendbarer Änderungsvorschlag", "PROPOSAL_INVALID", "Die KI hat keinen verwendbaren Änderungsvorschlag innerhalb der Dateigrenze geliefert."),
+        ):
+            if message.startswith(marker):
+                return 400, code, safe
+        return 400, "INPUT_OR_RESPONSE_INVALID", "Eingabe, lokale Voraussetzung oder Antwort ist ungültig. Auftrag und Quelldatei prüfen."
+    if isinstance(exc, OSError):
+        return 500, "LOCAL_IO", "Eine lokale Datei oder ein lokaler Dienst ist nicht verfügbar."
+    return 502, prefix + "RESPONSE_INVALID", "Verbundener Dienst nicht erreichbar oder Antwort ungültig."
+
+
+def receipt_result(kind, result):
+    """Journal only the useful result; existing draft storage owns complete code."""
+    fields = {
+        "plan": ("plan",),
+        "proposal": ("path", "summary", "tests", "status", "syntax_check", "draft_id", "base_sha256"),
+        "start": ("status", "selection", "message", "candidates"),
+        "goal": ("kind", "status", "specialists", "message", "sources", "draft_id", "recovery"),
+        "submit": ("number", "url", "state"),
+    }[kind]
+    stored = {key: result[key] for key in fields if key in result}
+    if kind == "start" and isinstance(result.get("proposal"), dict):
+        stored["proposal"] = receipt_result("proposal", result["proposal"])
+    return stored
+
+
+def recorded_request(kind, data, operation):
+    """Persist before execution and retain the outcome independently of the browser."""
+    task = validate_task(data.get("task"))
+    path = data.get("path", "")
+    if not isinstance(path, str) or len(path) > 240:
+        raise ValueError("Ungültiger Dateipfad.")
+    try:
+        ident = activity.begin(kind, task, path, MODEL, secrets=(TOKEN, LOCAL_KEY))
+    except Exception:
+        raise RecordedRequestError(503, "Der lokale Auftragsverlauf ist nicht beschreibbar oder voll. Der Auftrag wurde nicht gestartet.") from None
+    context = {"service": ""}
+    marker = CURRENT_REQUEST.set(context)
+    try:
+        try:
+            result = operation()
+            if not isinstance(result, dict):
+                raise ValueError("Ungültige Antwort.")
+        except Exception as exc:
+            status, code, message = request_failure(exc, context["service"])
+            saved = True
+            try:
+                activity.finish(ident, error_code=code, error_message=message, secrets=(TOKEN, LOCAL_KEY))
+            except Exception:
+                saved = False
+            raise RecordedRequestError(status, message, ident, saved) from None
+        try:
+            activity.finish(ident, result=receipt_result(kind, result), secrets=(TOKEN, LOCAL_KEY))
+        except Exception:
+            # Never repeat a successful external operation because only its receipt failed.
+            return {**result, "request_id": ident, "journal_saved": False,
+                    "journal_warning": "Antwort erhalten, aber der Abschluss konnte nicht im Verlauf gespeichert werden. Auftrag nicht allein deshalb erneut absenden."}
+        return {**result, "request_id": ident, "journal_saved": True}
+    finally:
+        CURRENT_REQUEST.reset(marker)
+
+
 def diagnostics():
     """Bounded read-only readiness check; never returns credentials or raw errors."""
     checks = []
@@ -270,8 +368,11 @@ PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <button id="goal">Ziel bearbeiten</button> <button id="start">Auftrag starten (lokaler Entwurf)</button><div id="choices"></div>
 <label>Optionale Quelldatei für KI-Plan<input id="path" placeholder="Pfad im Repository"></label>
 <button id="search">Programmstellen finden</button> <button id="plan">KI-Plan erstellen</button> <button id="proposal">Codevorschlag erstellen</button>
+<h3>Ergebnis</h3><pre id="output" role="status"></pre><p id="requestReceipt" role="status"></p><button id="copydiff" hidden>Änderungsvergleich kopieren</button>
+<details><summary>Öffentlichen Auftrag auf GitHub erfassen</summary>
 <label><input id="ack" type="checkbox"> Dieser Auftrag darf im öffentlichen GitHub-Repository stehen. Keine Passwörter, Kontodaten oder vertraulichen Informationen eingeben.</label>
-<button id="submit">Auftrag erfassen</button><pre id="output" role="status"></pre><button id="copydiff" hidden>Änderungsvergleich kopieren</button></section>
+<button id="submit">Auftrag erfassen</button><small>Legt einen öffentlichen Auftrag an. Die Bearbeitung wird dadurch nicht automatisch gestartet.</small></details></section>
+<section><h2>Auftragsverlauf</h2><button id="activityHistory">Verlauf aktualisieren</button><p id="activityState" role="status"></p><ul id="activityRuns"></ul><small>Antworten und Fehler dieser Aufrufe bleiben lokal nach dem Neuladen lesbar. Ein Eintrag ohne Abschluss bestätigt nicht, dass der Auftrag noch bearbeitet wird. Automatische Wiederaufnahmen stehen separat unter Bearbeitungsberichte.</small></section>
 <section><h2>Fehlerzentrale / Bereitschaft</h2><button id="diagnose">Verbindungen prüfen</button><ul id="diagnostics"></ul><small>Prüft lokale Voraussetzungen, ohne Aufträge zu veröffentlichen oder Code auszuführen.</small></section>
 <section><h2>Entwicklungskoordination</h2><button id="coordination">Lokalen Arbeitsstand prüfen</button><p id="coordState" role="status"></p><ul id="coordSpecialists"></ul><small>Verlinkt bestehende Fachaufträge; startet keine neuen Wächter oder Aufträge. Lokale Entwürfe sind keine produktiven Reparaturen.</small></section>
 <section><h2>Bearbeitungsberichte</h2><button id="goalHistory">Letzte Berichte anzeigen</button><ul id="goalReports"></ul></section>
@@ -298,8 +399,32 @@ function importLocalTask(){
 }
 importLocalTask();
 
-async function api(path,data){const r=await fetch(path,{method:data?'POST':'GET',headers:{'X-Bob-Key':key,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});const v=await r.json();if(!r.ok)throw Error(v.error);return v}
+async function api(path,data){const r=await fetch(path,{method:data?'POST':'GET',headers:{'X-Bob-Key':key,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});const v=await r.json();if(v.request_id){$('requestReceipt').textContent=(v.journal_saved?(v.error?'Fehler im Verlauf gespeichert':'Antwort im Verlauf gespeichert'):(v.journal_warning||'Abschluss im Verlauf nicht gespeichert'))+' · Kennung: '+v.request_id;refreshActivity().catch(e=>{$('activityState').textContent='Verlauf nicht lesbar: '+e.message})}if(!r.ok)throw Error(v.error);return v}
 async function run(button,fn){button.disabled=true;try{await fn()}catch(e){$('output').textContent=e.message}finally{button.disabled=false}}
+const activityKinds={plan:'KI-Plan',proposal:'Codevorschlag',start:'Lokaler Entwurf',goal:'Ziel bearbeiten',submit:'GitHub-Auftrag'};
+const activityStates={started:'Begonnen · Abschluss offen',succeeded:'Antwort gespeichert',failed:'Fehlgeschlagen'};
+function showActivity(r){
+ const parts=[activityKinds[r.kind]||r.kind,activityStates[r.status]||r.status,'Kennung: '+r.id,'Beginn: '+r.created,'Stand: '+r.updated];
+ if(r.task)parts.push('Auftrag: '+r.task);if(r.path)parts.push('Quelldatei: '+r.path);
+ if(r.status==='started')parts.push('Ein Abschluss ist nicht gespeichert. Daraus lässt sich kein weiterhin laufender Auftrag ableiten.');
+ if(r.error_code)parts.push('Fehlergruppe: '+r.error_code);if(r.error_message)parts.push(r.error_message);
+ if(r.result){parts.push(typeof r.result.plan==='string'?r.result.plan:JSON.stringify(r.result,null,2))}
+ if(r.truncated)parts.push('Der gespeicherte Text wurde wegen der lokalen Größengrenze gekürzt.');
+ $('output').textContent=parts.join('\\n\\n');$('copydiff').hidden=true;
+ $('requestReceipt').textContent='Gespeicherter Eintrag · '+r.id;
+ $('output').scrollIntoView({block:'nearest'});
+}
+async function refreshActivity(){
+ const rows=await api('/api/activity');$('activityRuns').replaceChildren();
+ $('activityState').textContent=rows.length?rows.length+' letzte lokale Aufrufe':'Noch keine Aufrufe in diesem Verlauf gespeichert.';
+ for(const row of rows){const li=document.createElement('li'),label=document.createElement('p');
+  label.textContent=(activityKinds[row.kind]||row.kind)+' · '+(activityStates[row.status]||row.status)+' · '+new Date(row.created).toLocaleString();
+  li.append(label);if(row.task){const task=document.createElement('p');task.textContent=row.task.slice(0,160);li.append(task)}
+  draftButton(li,'Ansehen',async()=>showActivity(await api('/api/activity/get',{id:row.id})));$('activityRuns').append(li);
+ }
+}
+$('activityHistory').onclick=()=>run($('activityHistory'),refreshActivity);
+refreshActivity().catch(e=>{$('activityState').textContent='Verlauf nicht lesbar: '+e.message});
 async function refresh(){const v=await api('/api/tasks');$('tasks').replaceChildren();for(const t of v){const li=document.createElement('li'),a=document.createElement('a');a.href='https://github.com/ichrob/gold-dashboard1/issues/'+t.number;a.textContent='#'+t.number+' '+t.title;a.target='_blank';a.rel='noopener';li.append(a,document.createTextNode(' · '+(t.state==='open'?'Offen':'Geschlossen')+' · '+t.updated));$('tasks').append(li)}}
 $('search').onclick=()=>run($('search'),async()=>{const r=await api('/api/search',{task:$('task').value});$('output').textContent=r.method+'\\n'+(r.truncated?'Index unvollständig.\\n':'')+(r.files.length?r.files.map(x=>x.path).join('\\n'):'Keine passenden Pfade gefunden.');if(r.files.length)$('path').value=r.files[0].path;});
 $('plan').onclick=()=>run($('plan'),async()=>{$('output').textContent='Lokale KI wird angefragt …';const r=await api('/api/plan',{task:$('task').value,path:$('path').value});$('output').textContent=r.plan});
@@ -355,6 +480,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Bob-Console", "activity-v1")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
@@ -377,15 +503,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(data, dict):
                     raise ValueError("Ungültige Anfrage.")
                 if path == "/api/goal":
-                    return self.respond(200, goals.handle(data.get("task"), data.get("image", ""), data.get("path", ""), sys.modules[__name__]))
+                    return self.respond(200, recorded_request("goal", data, lambda: goals.handle(data.get("task"), data.get("image", ""), data.get("path", ""), sys.modules[__name__])))
                 if path == "/api/tasks":
-                    return self.respond(201, submit(data.get("task"), data.get("public_ack")))
+                    return self.respond(201, recorded_request("submit", data, lambda: submit(data.get("task"), data.get("public_ack"))))
                 if path == "/api/search":
                     return self.respond(200, find_sources(data.get("task")))
                 if path == "/api/start":
-                    return self.respond(200, start_task(data.get("task"), data.get("path", "")))
+                    return self.respond(200, recorded_request("start", data, lambda: start_task(data.get("task"), data.get("path", ""))))
                 if path == "/api/proposal":
-                    return self.respond(200, propose_change(data.get("task"), data.get("path", ""), save_draft=True))
+                    return self.respond(200, recorded_request("proposal", data, lambda: propose_change(data.get("task"), data.get("path", ""), save_draft=True)))
+                if path == "/api/activity/get":
+                    return self.respond(200, activity.get(data.get("id")))
                 if path == "/api/drafts/get":
                     return self.respond(200, drafts.get(data.get("id")))
                 if path == "/api/drafts/check":
@@ -395,7 +523,9 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/drafts/archive":
                     return self.respond(200, drafts.archive(data.get("id"), data.get("archived")))
                 if path == "/api/plan":
-                    return self.respond(200, plan(data.get("task"), data.get("path", "")))
+                    return self.respond(200, recorded_request("plan", data, lambda: plan(data.get("task"), data.get("path", ""))))
+            elif path == "/api/activity":
+                return self.respond(200, activity.listing())
             elif path == "/api/coordination":
                 return self.respond(200, goals.coordination_summary())
             elif path == "/api/goal-reports":
@@ -407,6 +537,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/tasks":
                 return self.respond(200, tasks())
             return self.respond(404, {"error": "Nicht gefunden."})
+        except RecordedRequestError as exc:
+            data = {"error": str(exc)}
+            if exc.request_id:
+                data.update(request_id=exc.request_id, journal_saved=exc.saved)
+                if not exc.saved:
+                    data["journal_warning"] = "Der Abschluss konnte nicht im lokalen Verlauf gespeichert werden."
+            return self.respond(exc.status, data)
         except ValueError as exc:
             return self.respond(400, {"error": str(exc)})
         except HTTPError as exc:
