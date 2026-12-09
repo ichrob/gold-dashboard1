@@ -223,6 +223,7 @@ jobs:
           cp ops/classic-external/wrangler.model.candidate.jsonc "$RUNNER_TEMP/classic-private-model/wrangler.jsonc"
           npx --yes wrangler@4.158.0 deploy --dry-run --config "$RUNNER_TEMP/classic-private-model/wrangler.jsonc" --outdir "$RUNNER_TEMP/bob-classic-model"
           timeout 150s node ops/classic-external/test_classic_python_worker.mjs "$RUNNER_TEMP/classic-private-model" "$RUNNER_TEMP/classic-test-vectors"
+          timeout 150s node ops/paper-shadow/test_compute_worker.mjs
 
       - name: Verify native journal import, reader and archive lifecycle
         working-directory: ops/source-state/external

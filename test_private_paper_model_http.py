@@ -16,19 +16,25 @@ from test_independent_intraday_paper import fixture, next_spot, NOW
 class Reply:
     def __init__(self, body, status=200, headers=None):
         self.body, self.status = body, status
+        self.headers = headers or {}
 
 
 def invoke(packet, method="POST"):
     path = Path(__file__).parent / "ops/paper-shadow/paper_worker.py"
     spec = importlib.util.spec_from_file_location("ci_private_model", path)
     module = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, workers=SimpleNamespace(Response=Reply, WorkerEntrypoint=object)):
+    with patch.dict(sys.modules, workers=SimpleNamespace(Response=Reply, WorkerEntrypoint=object, DurableObject=object)):
         spec.loader.exec_module(module)
     async def text():
         return json.dumps(packet)
     request = SimpleNamespace(method=method, url="https://model.internal/transition",
                               headers={}, text=text)
-    return asyncio.run(module.Default().fetch(request))
+    compute = module.ShadowModelCompute()
+    compute.env = SimpleNamespace()
+    router = module.Default()
+    router.env = SimpleNamespace(SHADOW_COMPUTE=SimpleNamespace(
+        idFromName=lambda _: "synthetic", get=lambda _: compute))
+    return asyncio.run(router.fetch(request))
 
 
 class PrivateModelHttpTests(unittest.TestCase):
@@ -47,6 +53,7 @@ class PrivateModelHttpTests(unittest.TestCase):
                     envelope["saved"] = saved
                 reply = invoke(envelope)
                 self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.headers.get('X-Bob-Shadow-Compute'), 'sqlite-do-v1')
                 answer = json.loads(reply.body)
                 saved = answer["stateJson"]
                 state = model.advance(state, sample, market, at, **extra)
