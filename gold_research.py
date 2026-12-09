@@ -46,7 +46,7 @@ SOURCES = [dict(id='mco-video', publisher='MCO Markets', kind='YouTube',
 
 def allowed_item(item):
     return (item.get('kind')=='YouTube' and item.get('channelId')==MCO_CHANNEL
-            and bool(re.search(r'\bgold\b|goldpreis|xau\s*/?\s*usd',item.get('title',''),re.I)))
+            and bool(re.search(r'\bgold\b|goldpreis|xau\s*(?:/\s*)?usd',item.get('title',''),re.I)))
 
 _lock = threading.Lock()
 _thread = None
@@ -87,7 +87,7 @@ def classify(title, text, kind):
     """Conservative, disclosed text rules, not a semantic model or a forecast."""
     if kind=='YouTube':return dict(trend='UNKLAR', outlook='UNKLAR', horizon='unbekannt', reason='Video nicht inhaltlich geprüft; kein Transkript. Keine Richtungsstimme.')
     body=(title+'. '+text).lower()
-    gold=r'(?:gold(?: price)?|xau\s*/?\s*usd|goldpreis)'
+    gold=r'(?:gold(?: price)?|xau\s*(?:/\s*)?usd|goldpreis)'
     # Only explicit subject-linked phrases; dollar gains are not gold gains.
     up=re.search(gold+r'\s+(?:rises|rebounds|rallies|climbs|gains|advances|steigt|erholt sich)\b',body)
     down=re.search(gold+r'\s+(?:falls|drops|slides|declines|tumbles|retreats|sinks|fällt|sinkt)\b',body)
@@ -121,7 +121,7 @@ def parse_feed(data, source, now):
         else:
             title=clean(node.findtext('title'));description=clean(node.findtext('description'));published=node.findtext('pubDate');url=node.findtext('link')
         url=link(url,source)
-        if not url or not re.search(r'\bgold\b|xau\s*/?\s*usd|goldpreis',title if source['kind']=='YouTube' else title+' '+description,re.I):continue
+        if not url or not re.search(r'\bgold\b|xau\s*(?:/\s*)?usd|goldpreis',title if source['kind']=='YouTube' else title+' '+description,re.I):continue
         if source['id']=='mco-video' and node.findtext('yt:channelId',namespaces=atom)!=MCO_CHANNEL:continue
         at=timestamp(published)
         age=now-at if at is not None else None
@@ -233,7 +233,7 @@ def channel_listing(data, now):
                     re.fullmatch(r'Members only|Nur für Mitglieder',str(b.get('label','')),re.I)
                     for b in badges)
         title=meta.get('title',{}).get('content') or ''.join(x.get('text','') for x in old.get('title',{}).get('runs',[]))
-        if not re.search(r'\bgold\b|goldpreis|xau\s*/?\s*usd',title,re.I):continue
+        if not re.search(r'\bgold\b|goldpreis|xau\s*(?:/\s*)?usd',title,re.I):continue
         parts=[p.get('text',{}).get('content','') for r in meta.get('metadata',{}).get('contentMetadataViewModel',{}).get('metadataRows',[]) for p in r.get('metadataParts',[])]
         relative=next((part for part in parts if re.search(r'\bago\b|\bvor\b',part,re.I)), '')
         if not relative:

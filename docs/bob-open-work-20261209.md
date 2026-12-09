@@ -14,7 +14,7 @@ Die getrennte CodeQL-Liste zeigte **59 offene Meldungen auf main** (4 kritisch, 
 - **CI des Journals:** 102 Entwicklerzentralen-Tests, 18 Pakettests und vollständige Haupt-CI erfolgreich. Sechs gezielte Sperr-/Parallelitätsprüfungen liefen zusätzlich auf dem vorhandenen Android-Gerät erfolgreich. Der zuvor versuchte vollständige Gerätesatz überschritt sein Zeitbudget und wird nicht als bestanden gewertet.
 - **Geräteinstallation:** Das korrigierte Journalmodul wurde mit Quellen-/Dateiprüfsumme und Sicherung installiert. Die Übernahme durch den laufenden Vordergrundprozess erfordert den angekündigten Neustart der lokalen Zentrale. Installation ist kein Neustartnachweis.
 - **Precision-Abfrage:** PR #2615 entfernt nur das ungenutzte `chartHistory` aus der für die Richtlinienprüfung übertragenen JSON-Projektion. Fachliche Auswahl, Reihenfolge, Originaldaten und Berichte bleiben erhalten. Der echte PostgreSQL-CI-Test und die vollständige CI bestanden; daraus wird keine bereits gemessene allgemeine RAM-/Timeout-Heilung abgeleitet.
-- **Handy-Diagnose:** PR #2610 ergänzt einen festen Unterbrechungsgrund und eine einmalige, authentifizierte Fähigkeitsquittung. Ein älterer Server erhält weiterhin das bestehende Format. Der CodeQL-Befund zum Paketnamenparser ist durch eine lineare ASCII-Prüfung mit unveränderter Grammatik korrigiert.
+- **Handy-Diagnose:** PR #2610 ist in Main `50673843621d8af4e8673141b33497bae15f1b10` integriert. Die vollständige PR-CI, 53 Android-Gerätetests, der APK-Build und der gesonderte CodeQL-Ergebnischeck waren erfolgreich. Die Korrektur ergänzt einen festen Unterbrechungsgrund und eine einmalige, authentifizierte Fähigkeitsquittung. Ein älterer Server erhält weiterhin das bestehende Format. Der CodeQL-Befund zum Paketnamenparser ist durch eine lineare ASCII-Prüfung mit unveränderter Grammatik korrigiert.
 - **CI-Isolation:** Ein Test der FX-Reserve verwendet eine eigene Modulinstanz, damit ein paralleler Hintergrundtest seine Sperre nicht beeinflusst. Produktions-FX-Verhalten wurde dabei nicht verändert.
 
 ## Offene Issues und Abschlussbedingung
@@ -73,6 +73,7 @@ Ausstehende echte Geräte-, Quellen- oder natürliche Langzeitbelege werden wede
 - [Veröffentlichter Entwicklerstand](https://github.com/ichrob/gold-dashboard1/releases/tag/bob-entwickler-3b5f14f50c0b4ed05ae8c30367e1fd35a9b9df39)
 - [Precision-Abfrage #2615](https://github.com/ichrob/gold-dashboard1/pull/2615)
 - [Handy-Diagnose #2610](https://github.com/ichrob/gold-dashboard1/pull/2610)
+- [Eingabegrenzen und Parserkorrekturen #2616](https://github.com/ichrob/gold-dashboard1/pull/2616)
 - [Getrennte CodeQL-Befundliste](https://github.com/ichrob/gold-dashboard1/security/code-scanning)
 
 ## Einordnung der statischen Sicherheitsmeldungen
@@ -89,7 +90,11 @@ Die folgende Zuordnung wurde anhand der Originalfundstellen und des Codes auf Ma
 - **#33:** Nachrichten an den Service Worker müssen von derselben Origin stammen, bevor sie Einstellungen oder Aktualisierung auslösen.
 - **#1, #32:** Ein wirkungsloser Ersatz und eine irreführende Regex-Alternation wurden explizit formuliert. Die bisherige OCR-/Emittenten-Semantik bleibt dabei erhalten.
 
-### 35 begründete Kontextfehlalarme, unveränderte Schutzmechanismen
+- **#36, #41, #43, #44, #45:** Die doppelte Zuordnung derselben Leerraumfolge bei XAU/USD entfällt. Zulässige Schreibweisen, Unicode-Leerraum, Trefferpositionen und Originalzeiten bleiben gleich. Lange negative Eingaben werden im zeitlich begrenzten Kindprozess geprüft.
+- **#55, #68:** Ein fester Appentwurfs-Delimiter und ein segmentweiser Dateifilter ersetzen mehrdeutige Regex-Suchen; bestehende Fach- und Dateizugriffsgrenzen bleiben erhalten.
+- **#38–#40 sowie zusätzlich gefundene Mehrdeutigkeit:** Der E-Mail-Parser vermeidet mehrfach zugeordneten Leerraum. Benachbarte doppelte Mengen-/Preislabels werden jetzt vollständig gezählt und als unvollständig abgelehnt. Die sonstigen gültigen Einzelbelege bleiben lediglich zur Prüfung vorgemerkt; keine aktive Order entsteht.
+
+### 37 begründete Kontextfehlalarme, unveränderte Schutzmechanismen
 
 | Fundstellen | Prüfung und begrenzte Einordnung |
 |---|---|
@@ -98,8 +103,9 @@ Die folgende Zuordnung wurde anhand der Originalfundstellen und des Codes auf Ma
 | #59, #58, #57, #27, #26, #25, #24, #23, #22, #21, #20, #19, #17, #16, #15, #14, #13, #12 | Node-Testprogramme lesen festes `Bob.html` für VM-/Syntaxprüfungen; kein Vertrauensentscheid über fremdes HTML. |
 | #62, #8, #9, #6, #7 | Browser-Testprogramme rendern eine feste PANEL-Konstante, setzen Test-Mocks und führen danach bewusst das extrahierte Originalskript aus. Feindliche Testdaten prüfen gesondert die wirklichen Anzeigepfade. |
 | #31, #30, #29, #28 | Prüfungen auf eine verbotene feste alte Quell-URL, einen erwarteten Referenzlink, einen festen Hilfelink bzw. einen sichtbaren Markennamen. Keine Host-Autorisierung durch Substring-Suche. |
+| #37, #42 | Die Satzmuster arbeiten im tatsächlich verwendeten normalisierten Text bzw. mit unmittelbar vorausgehendem Satzzeichen. Eigene Skalierungsprüfungen bis 200.000 Zeichen und unabhängiger Code-Review bestätigen lineares Verhalten; Satzgrenzen und Quellenoffsets bleiben unverändert. |
 | #46 | Der HMAC-SHA256-Wert dient einem kleinen flüchtigen Erfolgs-Cache mit pro Prozess zufälligem 32-Byte-Schlüssel und Bindung an den aktuellen gespeicherten Hash. Die echte Passwortprüfung bleibt PBKDF2 mit 600.000 Iterationen. Fehlversuche werden nicht zwischengespeichert. |
 | #61, #64 | Absichtlich unsichere Rechte einer synthetischen Datei bzw. eines synthetischen Unterverzeichnisses innerhalb eines privaten temporären Testverzeichnisses. Die Tests belegen gerade, dass produktiver Code solche Rechte ablehnt. |
 | #4 | Die konkrete Bildquelle in `video_brief.js` ist eine durch `URL.createObjectURL` erzeugte Blob-URL einer ausgewählten Datei. Am markierten `img.src`-Ziel wird keine HTML-Zeichenfolge interpretiert. Diese Einordnung gilt für genau diesen Sink, nicht pauschal für andere Bild-/HTML-Verarbeitung. |
 
-Diese 35 Meldungen bleiben im ursprünglichen GitHub-Bestand sichtbar, solange sie dort nicht separat mit dieser Begründung triagiert wurden. Eine dokumentierte fachliche Einordnung ist keine heimliche Abschaltung der Sicherheitsprüfung.
+Diese 37 Meldungen bleiben im ursprünglichen GitHub-Bestand sichtbar, solange sie dort nicht separat mit dieser Begründung triagiert wurden. Eine dokumentierte fachliche Einordnung ist keine heimliche Abschaltung der Sicherheitsprüfung.

@@ -14,7 +14,7 @@ from bob_auth import NoRedirect
 
 CHANNEL='UCsl6Z6p7GOkczo8Cv-GH6Dg'
 VIDEO_ID=re.compile(r'^[A-Za-z0-9_-]{11}$')
-GOLD=re.compile(r'\bgold\b|goldpreis|xau\s*/?\s*usd',re.I)
+GOLD=re.compile(r'\bgold\b|goldpreis|xau\s*(?:/\s*)?usd',re.I)
 MAX_DAYS=30
 KEEP_VIDEOS=3
 KEY='mco-markets-gold-youtube'

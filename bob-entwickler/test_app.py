@@ -29,6 +29,34 @@ class TestConsole(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     app.read_source(path)
             github.assert_not_called()
+    def test_sensitive_path_components_are_rejected_before_source_request(self):
+        paths = ("src/.ENV.local/report.py", "src/myCredential/report.py",
+                 "src/private-key.py", "src/private_key.py", "src/privatekey.py",
+                 "src/signing.PEM/report.py", "src/config.P12", "src/config.KEY")
+        with patch.object(app, "github") as github:
+            for path in paths:
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    app.read_source(path)
+            github.assert_not_called()
+        with patch.object(app, "github", return_value={"type":"file", "encoding":"base64",
+                                                       "size":4, "content":"c2FmZQ=="}):
+            self.assertEqual(app.read_source("src/private.py"), "safe")
+
+    def test_repository_path_filter_preserves_case_and_component_boundaries(self):
+        cases = {"report.py":False, "builder/report.py":False, "src/.env/report.py":True,
+                 "BUILD/report.py":True, "dİst/report.py":True, "ſecret/report.py":True,
+                 "Keystore/report.py":True, "private-key/report.py":True,
+                 "report.pem.py":False, "secret\n/report.py":False,
+                 "x\nsecret/report.py":False, "x\n/secret/report.py":True,
+                 "secret.py\n":True, ".env\nx/report.py":True}
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(app._blocked_source_path(path, index=True), expected)
+
+    def test_long_repository_path_does_not_need_wildcard_backtracking(self):
+        path = ("component/" * 10000) + "report.py"
+        with patch.object(app, "github", return_value={"tree":[{"type":"blob", "path":path, "size":4}]}):
+            self.assertEqual(app.find_sources("report")["files"][0]["path"], path)
     def test_no_model(self):
         with patch.object(app,"MODEL",""):
             with self.assertRaises(ValueError):

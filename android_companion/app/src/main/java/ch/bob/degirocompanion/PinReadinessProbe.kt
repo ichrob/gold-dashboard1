@@ -36,6 +36,9 @@ internal object PinReadinessProbe {
     val loginMarketStatus get() = loginDialogs?.marketStatus?.name
     val loginDialogCheck get() = if (resultCode == "LOCAL_PIN_DIALOG_UNRECOGNIZED") loginDialogs?.unrecognizedCheck else null
     val symbolFlags get() = if (exercise == null && login == null) history.symbolFlags else null
+    // Closed technical category for an interrupted run; never input or screen contents.
+    var interruptionReason: String? = null
+        private set
     var onTimeout: (() -> Unit)? = null
     private val history = PinProbeHistory()
     var message = "Noch kein PIN-Erkennungstest."
@@ -61,6 +64,7 @@ internal object PinReadinessProbe {
         exerciseLayout.clear()
         reportId = java.util.UUID.randomUUID().toString().replace("-", "")
         finished = false
+        interruptionReason = null
         deadline = SystemClock.elapsedRealtime() + if (confirmedEmptyExercise || pin != null) 60_000 else 30_000
         message = "Prüfung läuft (30 Sekunden). In DEGIRO die PIN-Anmeldung anzeigen, aber keine PIN eingeben. Bob versucht danach automatisch zur Ergebnisanzeige zurückzukehren."
         if (exercise != null) message = "Bedienungstest: nur eine Testziffer und ein Löschversuch, keine Anmeldung. Nach dem Schließen der Dialoge nicht weiter bedienen. Maximal 60 Sekunden."
@@ -80,6 +84,18 @@ internal object PinReadinessProbe {
     fun stop(reason: String, exerciseReason: PinKeypadExerciseTrace.Reason = PinKeypadExerciseTrace.Reason.STOPPED) {
         val wasRunning = running
         login?.abort()
+        if (wasRunning && resultCode == "LOCAL_PIN_INTERRUPTED") {
+            interruptionReason = when (exerciseReason) {
+                PinKeypadExerciseTrace.Reason.USER_TOUCH,
+                PinKeypadExerciseTrace.Reason.WINDOW_EVENT,
+                PinKeypadExerciseTrace.Reason.SCREEN_LOCKED,
+                PinKeypadExerciseTrace.Reason.ACCESS_DISABLED,
+                PinKeypadExerciseTrace.Reason.SERVICE_STOPPED,
+                PinKeypadExerciseTrace.Reason.EXCEPTION,
+                PinKeypadExerciseTrace.Reason.STOPPED -> exerciseReason.name
+                else -> "OTHER"
+            }
+        }
         exercise?.abort(reason = exerciseReason)
         deadline = 0L
         exerciseLayout.clear()
@@ -88,7 +104,7 @@ internal object PinReadinessProbe {
     }
     fun loginWindowChanged() {
         login?.windowChanged()
-        if (login?.done == true) { finished = true; stop(login?.message ?: "Lokale Anmeldung beendet.") }
+        if (login?.done == true) { finished = true; stop(login?.message ?: "Lokale Anmeldung beendet.", PinKeypadExerciseTrace.Reason.WINDOW_EVENT) }
     }
     fun inspect(root: AccessibilityNodeInfo?) {
         if (!active()) return

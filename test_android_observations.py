@@ -24,6 +24,20 @@ class MemoryDb:
     def fetchone(self):return self.result
 
 class AndroidObservations(unittest.TestCase):
+    def test_draft_field_delimiters_are_exact_and_bounded(self):
+        accepted = a.parse_draft(DRAFT + '\nHandelsplatz (Anzeige ungeprüft): SIX Swiss Exchange', ISIN, NOW)
+        self.assertEqual(accepted['fields']['Handelsplatz'], 'SIX Swiss Exchange')
+        self.assertFalse(accepted['executable'])
+        for line in ('Geld (Anzeige ungeprüft): ',
+                     'Geld (Anzeige ungeprüft): 1 (Anzeige ungeprüft): 2',
+                     'Geld (Anzeige ungeprüft): 1 (Anzeige ungeprüft): ',
+                     'Währung (Anzeige ungeprüft): EUR',
+                     'Geld (Anzeige ungeprüft): ' + '1' * 61,
+                     'A' * 7000 + ' (Anzeige ungeprüft): 1',
+                     'Geld (Anzeige ungeprüft): 1\x00'):
+            with self.subTest(line=line[:80]), self.assertRaises(ValueError):
+                a.parse_draft(DRAFT + '\n' + line, ISIN, NOW)
+
     def test_product_header_change_and_last_price_survive_transfer(self):
         raw = DRAFT + '\nProduktkopf (Anzeige ungeprüft): CHF 11,31 −0,10 (−0,88%)\nTagesänderung (%) (Anzeige ungeprüft): -0,88\nZuletzt (Anzeige ungeprüft): 11,31'
         fields = a.parse_draft(raw, ISIN, NOW)['fields']

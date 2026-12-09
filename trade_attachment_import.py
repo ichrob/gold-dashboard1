@@ -10,7 +10,6 @@ import os
 import socket
 from http.client import HTTPSConnection
 from urllib.parse import quote, unquote, urlsplit
-from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request
 import trade_document_import
 
 INBOX = "bob-degiro@agentmail.to"
@@ -23,11 +22,6 @@ MAX_MAIL_ID = 250
 
 class FetchError(Exception):
     """Transient/unconfigured attachment failure. Do not acknowledge silently."""
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise FetchError("unexpected attachment redirect")
 
 
 def _https_url(url):
@@ -114,11 +108,6 @@ class _PublicHTTPSConnection(HTTPSConnection):
         super().connect()
 
 
-class _PublicHTTPSHandler(HTTPSHandler):
-    def https_open(self, request):
-        return self.do_open(_PublicHTTPSConnection, request, context=self._context)
-
-
 def http_get(url, headers=None, limit=MAX_TEXT_SIZE, timeout=5):
     # Enforce the URL boundary here as well as at the metadata caller. API
     # credentials belong only to this mailbox's exact attachment endpoint.
@@ -133,13 +122,27 @@ def http_get(url, headers=None, limit=MAX_TEXT_SIZE, timeout=5):
         url = _authenticated_metadata_url(url)
     else:
         url = safe_signed_url(url)
-    opener = build_opener(_PublicHTTPSHandler(), ProxyHandler({}), NoRedirect())
-    request = Request(url, headers=headers)
+    destination = _https_url(url)
+    target = destination.path or '/'
+    # Preserve signed path/query bytes, including an empty trailing query.
+    if '?' in url:
+        target += '?' + destination.query
+    connection = _PublicHTTPSConnection(destination.hostname, 443, timeout=timeout)
     try:
-        with opener.open(request, timeout=timeout) as response:
+        # A request target cannot choose the connection's authority. This
+        # direct transport has no proxy or redirect machinery.
+        connection.request('GET', target, headers={
+            'Host': destination.netloc, 'Connection': 'close', **headers})
+        with connection.getresponse() as response:
+            if not 200 <= response.status < 300:
+                raise FetchError("attachment HTTP status rejected")
             data = response.read(limit + 1)
+    except FetchError:
+        raise
     except Exception as exc:
         raise FetchError("attachment request failed") from exc
+    finally:
+        connection.close()
     if len(data) > limit:
         raise FetchError("attachment exceeds size limit")
     return data
