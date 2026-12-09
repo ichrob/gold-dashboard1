@@ -127,7 +127,7 @@ class DetailsTest(unittest.TestCase):
                 elif sql.startswith('SELECT payload FROM bob_paper_products'):
                     self.result=({'listUploadedAt':current,'products':[dict(isin=ISIN),dict(isin=active)]},)
                 elif sql.startswith("SELECT to_regclass("):self.result=('bob_degiro_product_audit',)
-                elif sql.startswith('SELECT payload FROM bob_degiro_product_audit'):self.result=(audit,)
+                elif 'FROM bob_degiro_product_audit' in sql:self.result=(audit,)
                 else:return super().execute(sql,params)
                 return self
         request=dict(action='list-status',token='a'*64,
