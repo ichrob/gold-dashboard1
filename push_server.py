@@ -372,11 +372,18 @@ def _init_db_once():
         phone_access_handoff.init(conn)
         conn.commit()
 
-def vapid():
-    with db() as conn:
-        row = conn.execute(
+def vapid(conn=None):
+    # Reuse the caller's transaction on paths that already own a pool slot.
+    # Always read the current persisted key; no key cache or extra checkout.
+    def read(connection):
+        return connection.execute(
             "SELECT value FROM bob_settings WHERE key = 'vapid_private_pem'"
         ).fetchone()
+    if conn is None:
+        with db() as borrowed:
+            row = read(borrowed)
+    else:
+        row = read(conn)
     if not row:
         raise RuntimeError("VAPID-Key fehlt")
     return Vapid.from_pem(row[0].encode("utf-8"))
@@ -473,7 +480,7 @@ def deliver_product_selection(conn, row, checked):
         ttl = max(1, min(300, int((message['data']['expiresAt']-time.time()*1000)/1000)))
         try:
             webpush(subscription_info=sub, data=json.dumps(message, separators=(',', ':')),
-                    vapid_private_key=vapid(), vapid_claims={'sub': VAPID_SUBJECT}, ttl=ttl)
+                    vapid_private_key=vapid(conn), vapid_claims={'sub': VAPID_SUBJECT}, ttl=ttl)
         except WebPushException as exc:
             code = getattr(getattr(exc, 'response', None), 'status_code', None)
             if code in (404, 410):
@@ -647,7 +654,7 @@ def deliver_background_tests():
                 elif scenario in ('early-long','early-short'):
                     message=early_warning_test_message('LONG' if scenario=='early-long' else 'SHORT',now)
                 try:
-                    webpush(subscription_info=sub,data=json.dumps(message),vapid_private_key=vapid(),vapid_claims={'sub':VAPID_SUBJECT},ttl=180)
+                    webpush(subscription_info=sub,data=json.dumps(message),vapid_private_key=vapid(conn),vapid_claims={'sub':VAPID_SUBJECT},ttl=180)
                     # A provider acceptance is never a proof of on-device display.
                     __import__('remote_push').record(conn,pending,'provider-accepted',now)
                     print('BOB_PUSH_TEST outcome=provider-accepted scenario='+scenario,flush=True)
@@ -1001,7 +1008,7 @@ def run_background(bundle, *, collector_observation=None):
                         delivered=False  # Expired, not provider-accepted; keep previous checkpoint.
                         break
                     try:
-                        webpush(subscription_info=sub,data=json.dumps(message,separators=(',',':')),vapid_private_key=vapid(),vapid_claims={'sub':VAPID_SUBJECT},ttl=max(1,min(180,int(remaining/1000))))
+                        webpush(subscription_info=sub,data=json.dumps(message,separators=(',',':')),vapid_private_key=vapid(conn),vapid_claims={'sub':VAPID_SUBJECT},ttl=max(1,min(180,int(remaining/1000))))
                         sent += 1
                         history = state.setdefault('pushHistory', [])
                         history.append({'at': int(time.time()*1000), 'kind': 'delivery',
@@ -1089,9 +1096,9 @@ class Handler(BaseHTTPRequestHandler):
             status = 404
         else:
             try:
+                # Reading and parsing the persisted key already proves DB
+                # readiness; do not lease another connection for SELECT 1.
                 vapid()
-                with db() as conn:
-                    conn.execute("SELECT 1").fetchone()
                 status = 200
             except Exception as exc:
                 print("BOB_PUSH_HEAD readiness_error=" + type(exc).__name__, flush=True)
@@ -1165,9 +1172,8 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self,200,result)
                     return
             if path == "/health":
-                vapid()
                 with db() as conn:
-                    conn.execute("SELECT 1").fetchone()
+                    vapid(conn)
                     try:
                         paper_heartbeat = paper_health.snapshot(conn)
                     except Exception as paper_exc:
@@ -2166,7 +2172,7 @@ class Handler(BaseHTTPRequestHandler):
                         ORDER BY id
                         FOR UPDATE SKIP LOCKED
                     """).fetchall()
-                    key = vapid() if rows else None
+                    key = vapid(conn) if rows else None
                     for sid, sub, monitor in rows:
                         if external_only:
                             if snapshots.get(sid) != monitor:
