@@ -53,9 +53,19 @@ the last twenty eligible 5m bars. The packet retains those exact originals
 and six revision digests, row counts and closing clocks. The comparison run
 uses the full windows to detect changes to booking outcomes.
 
-The private production caller, isolated Python Worker package alongside the
-older shadow models, verified product list and issuer quote source, measured
-free CPU/storage budget and regular schedule remain to be accepted. The
+`worker.mjs` now supplies the private, default-off service entry and exported
+SQLite Durable Object class. `classic-dispatch.mjs` reuses the existing
+`bob-source-state` minute trigger and forwards only its scheduled clock; the
+Classic Worker itself reads the private original input and owns the ledger.
+The candidate Wrangler file has no trigger and cannot create a sixth cron.
+It keeps both financial booking and early-warning review disabled. Deployment
+still requires separately supplied service bindings for the independently
+verified product/input source and isolated Python model, two private secrets,
+the exact original profile deadlines and an explicit activation change.
+
+The isolated Python Worker package alongside the older shadow models,
+verified product list and issuer quote source, measured free CPU/storage
+budget and regular provider execution remain to be accepted. The
 test uses local CPython for the original model and workerd for storage.
 CI also checks all twelve source-kind transitions inside the actual local
 Python Worker runtime against those same independent eight-account results.

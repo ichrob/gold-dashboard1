@@ -1,3 +1,5 @@
+import {dispatchClassicTick} from './classic-dispatch.mjs';
+
 async function tursoQuery(env,sql,args=[]){
  const host='bob-operations-staging-ichrob.aws-eu-central-1.turso.io';
  if(env.TURSO_DATABASE_URL!=='libsql://'+host)throw Error('unexpected database URL');
@@ -95,6 +97,14 @@ export default {
       ctx.waitUntil(capturePaperInput(env,scheduledTime));
     const marketTick = event.cron === '* * * * 1-5' ||
       (sharedTick && [1,2,3,4,5].includes(new Date(scheduledTime).getUTCDay()));
+    if (sharedTick && marketTick && env.CLASSIC_CAMPAIGN_ENABLED==='1') {
+      ctx.waitUntil(dispatchClassicTick(env,scheduledTime).then(result=>{
+        console.log('BOB_CLASSIC_TICK',{scheduledTime,status:result.status,slot:result.slot});
+      },error=>{
+        console.error('BOB_CLASSIC_TICK',{scheduledTime,status:'blocked',error:error.name});
+        throw error;
+      }));
+    }
     if ((sharedTick || event.cron === '* * * * 1-5') && env.CANDLE_D1_R2_TAIL === '1' &&
         Math.floor(scheduledTime / 60000) % 10 === 0) {
       ctx.waitUntil(archiveD1ObservationPage(env, scheduledTime).then(result => {
