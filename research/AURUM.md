@@ -188,3 +188,51 @@ remain mandatory. This candidate provides no observed as-of minute, no
 intraday factor, no calibrated forecast and no positive efficacy. WAIT,
 holdout unopened, no provider/Render/DB load, no second permanent archive
 and no orders.
+
+## Original 2024 FOMC archive — linked PDF and on-page statement (09.12.2026)
+
+The eight official FOMC statements were obtained directly from the Board's
+[2024 archive](https://www.federalreserve.gov/newsevents/pressreleases/2024-press-fomc.htm).
+Each exact official HTML page exposes a linked PDF. The actual eight PDFs
+were downloaded on 09 Dec 2026 between 22:50:55 and 22:51:52 UTC, with
+actual SHA-256 and lengths; together 1,314,386 original PDF bytes.
+The official [rights notice](https://www.federalreserve.gov/disclaimer.htm)
+generally allows reuse of the Board's own public-domain information;
+the private research/rights-witness acceptance remains separate.
+No PDF seals, logos, raw documents or rendered statement text are committed.
+The exact original files are retained in a private audit archive
+(archive SHA256 9afe32dd33cb9fd8d69bd8aff652d882be0852de236e39baf4efc4bac68a4028).
+
+`aurum_fomc_archive_projection.py` verifies the frozen eight-day calendar,
+per-file original byte sizes and hashes, on-page title/date/release time,
+the matching date and time printed in the PDF, and all normalized wording
+and numeric text of the statement on PDF pages 1–2. It removes only observed
+PDF pagination and attachment/contact boundaries, and normalizes layout
+whitespace and typography. HTML is a saved rendered-text projection, **not**
+raw HTTP response bytes. The local receipt does not substitute PDF bytes for
+the existing HTML manifest or impersonate its independent RSA witness.
+
+Actual extraction using Poppler pdftotext 25.03.0: **8/8 complete
+statement bodies identical**, with the official 2:00 p.m. EST/EDT release
+times (19:00/18:00 UTC). Independently coded local Node layout-mode
+extraction and digest reconstruction reproduced all eight normalized body
+hashes and the entire unsigned receipt hash. Re-running the Python
+projection also returned byte-identical receipt JSON. The nine focused
+synthetic regression tests passed; wrong dates, content/numbers, bytes,
+URL, symlinks, future observations, duplicate/missing days and Render
+execution are rejected. Reproduction:
+`python -m unittest aurum_fomc_archive_projection_test` from research;
+`python aurum_fomc_archive_projection.py <private-original-directory>`;
+`node aurum_fomc_archive_layout_crosscheck.mjs <private-original-directory> evidence/aurum_fomc_2024_unsigned_linked_pdf_receipt.json`.
+
+[Unsigned redacted receipt](evidence/aurum_fomc_2024_unsigned_linked_pdf_receipt.json),
+payload SHA-256
+`068c6972bb64afed63e2c3ffd33aae621c132a6914856d225f892eea20d75b80`.
+Today's download/observation times are not 2024 receipt/vintage timestamps.
+Both technical checks were local, not an independent reviewer. No source
+acceptance flags, signature, intraday factor, historical receipt, model
+performance, calibration, source-usage witness, production, order or
+holdout acceptance is asserted. AURUM remains WAIT; all 2025/26 holdout
+data untouched, no Render/D1/Aiven/new scheduler or provider computation.
+The earlier 0/7 improvement finding and all independent acceptance gates
+remain unchanged.
