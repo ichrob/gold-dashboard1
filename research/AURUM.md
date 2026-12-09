@@ -109,3 +109,44 @@ The original Spot-vs-broker-reference distinction, independently accepted
 factors, mature comparison days, frozen holdout, calibration, actual provider
 resource receipts and natural prospective shadow forecasts remain separate
 gates. No new forecasts/orders, accounts, provider writes or scheduler.
+
+## Original delayed exchange pre-trade coverage pilot (09.12.2026)
+
+`node --test research/aurum_mifir_delayed_spread.test.mjs` exercises a bounded
+private-research reader for the official Boerse Stuttgart XSTU delayed MiFIR
+pre-trade index:
+https://www.boerse-stuttgart.de/de-de/fuer-geschaeftspartner/reports/mifir-ii-delayed-data/xstu-pre-trade/ .
+The reader verifies the exact compressed SHA-256, strict file minute and two
+observed row schemas, original transaction clocks, receipt time at least 15
+minutes later, matching private list identities and same-original-row positive
+EUR bid/ask/size pairs. It never merges bid and ask from different rows.
+Equal-clock conflicting latest pairs are removed. An absent instrument is
+reported as missing coverage, never as a zero spread. A delayed pair is neither
+a fresh executable issuer quote nor an actual historical fill.
+
+Actual private, manual, single-file pilot (no scheduled ingestion):
+- Source file: XSTU-pretrade-20261209T1846.json.gz (19:46 CET).
+- Read completed at 20:48:15 CET; compressed digest
+  5d2673f6d082230f5caf06ff98df3223e7ff1d951ff271ed67a3986977c76204.
+- 2,657,533 compressed bytes; 25,814,640 decompressed bytes; 108,622 original
+  rows and 107,233 positive paired price/size rows.
+- Both observed schemas validated (107,993 TransactionTime rows and
+  629 TransactionTimestamp rows). None of the ten private list identities
+  matched this particular minute; the receipt explicitly returned
+  no_matching_product_observations, zero spread candidates.
+- Five isolated positive/negative Node tests passed. No raw file, original
+  ISINs, prices or credentials are included in Git or forwarded to another service.
+
+This is a negative coverage measurement of one actual delayed file, not proof
+that the venue has no suitable instruments across all minutes or segments.
+The public delayed file service is distinct from the exchange's real-time
+website; existing usage restrictions and third-party rights remain applicable.
+No unattended scraping of the real-time site, assumed source rights, or
+redistribution of original market data. This pilot does not establish full
+product costs: spreads alone omit fees, slippage, financing, tracking and
+actual fill evidence. It cannot replace the Classic production entry source,
+and it provides no actual matched product-cost observations for AURUM yet.
+The immutable receipt is explicitly privateResearchOnly, sourceRightsVerified=false,
+liveQuoteVerified=false, fullProductCostsVerified=false, holdoutEligible=false,
+productionEligible=false, realOrders=false, action=WAIT. No production runtime
+or booking, no new cron and no Render/DB load.
