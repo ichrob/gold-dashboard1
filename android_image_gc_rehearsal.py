@@ -56,7 +56,8 @@ def prune_orphans_in_test_schema(conn):
                 for img in pointer['images']:
                     if (type(img) is not dict or
                             set(img) not in
-                            ({'at',codec._REF},{'at','appText',codec._REF})
+                            ({'at',codec._REF},{'at','appText',codec._REF},
+                             {'at','localOcr',codec._REF})
                             or type(img[codec._REF]) is not str
                             or not re.fullmatch(r'[a-f0-9]{64}',img[codec._REF])):
                         raise ValueError("Malformed reference blocks cleanup")

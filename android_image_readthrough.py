@@ -40,7 +40,7 @@ def materialize(conn, batch_id, payload):
             or payload.get('batchId') != batch_id):
         raise ValueError('Invalid private image reference')
     if any(type(img) is not dict or
-           set(img) not in ({'at',_REF},{'at','appText',_REF})
+           set(img) not in ({'at',_REF},{'at','appText',_REF},{'at','localOcr',_REF})
            for img in payload['images']):
         raise ValueError('Ambiguous private image reference')
     try:

@@ -86,6 +86,25 @@ class TestSchemaPilotTests(unittest.TestCase):
         self.assertEqual(self.conn.execute(
             "SELECT count(*) FROM bob_android_shadow_objects").fetchone()[0],1)
 
+    def test_current_handset_format_restores_and_reverses_exactly_in_isolation(self):
+        from datetime import datetime,timezone
+        import android_image_backup_prepare as prep
+        from test_android_image_backup_prepare import ReadOnlyConnection
+        from test_android_image_reference_codec import four_capture_batch
+        now=datetime.now(timezone.utc)
+        original=four_capture_batch('2',now.timestamp())
+        source=ReadOnlyConnection((now,original,None,None,None,0))
+        blob,sha=prep.pack_active_source_readonly(
+            source,original['batchId'],self.manifest['deviceScope'])
+        restored=recovery.restore_to_isolated_test_schema(self.conn,blob,sha)
+        self.assertEqual(restored['restoredImages'],4)
+        result=rehearsal.rehearse_test_schema(self.conn,blob,sha)
+        self.assertEqual(result['rehearsedImages'],4)
+        self.assertTrue(result['sourceRestored'])
+        self.assertFalse(result['migrationAuthorized'])
+        self.assertEqual(self.conn.execute('SELECT payload FROM bob_android_list_images '
+            'WHERE batch_id=%s',(original['batchId'],)).fetchone()[0],original)
+
     def test_reader_failure_after_pointer_swap_rolls_back_atomic_update(self):
         from unittest.mock import patch
         original=self.source()

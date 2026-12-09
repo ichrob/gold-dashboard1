@@ -86,7 +86,10 @@ def _resolve(conn,batch_id,scope,*,original=None):
     if not 1<=len(keys)<=4 or len(keys)!=len(pointers.get('images',[])):
         raise ValueError('Unverifiable shadow references')
     if any(type(key) is not str or not re.fullmatch(r'[a-f0-9]{64}',key)
-           for key in keys) or len(set(keys))!=len(keys):
+           for key in keys):
+        raise ValueError('Invalid or duplicate image keys')
+    final_repeat=(len(keys)==4 and keys[3]==keys[2] and len(set(keys[:3]))==3)
+    if len(set(keys))!=len(keys) and not final_repeat:
         raise ValueError('Invalid or duplicate image keys')
     objects=dict(conn.execute("""SELECT object_key,encoded_png
         FROM bob_android_shadow_objects
@@ -95,6 +98,8 @@ def _resolve(conn,batch_id,scope,*,original=None):
     restored=codec.restore_batch(pointers,objects,scope)
     if hashlib.sha256(_canonical(restored)).hexdigest()!=checksum:
         raise ValueError('Original batch checksum mismatch')
+    # The original validator also verifies that a repeated fourth image has
+    # a strictly later capture clock; a repeated key alone is never proof.
     if android_list.validate(restored,uploaded.timestamp())!=restored:
         raise ValueError('Restored original invalid')
     if original is not None:

@@ -10,6 +10,7 @@ import copy
 import hashlib
 import re
 import struct
+from datetime import datetime
 
 _REF = '_bobPrivateImageRefV1'
 _DOMAIN = b'bob-private-png-v1\x00'
@@ -62,6 +63,7 @@ def pack_batch(original,scope):
     packed=copy.deepcopy(original)
     objects={}
     seen=set()
+    previous_key=None
     for i,image in enumerate(imgs):
         if (type(image) is not dict or set(image) not in
                 ({'at','png'},{'at','png','appText'},{'at','png','localOcr'})
@@ -71,9 +73,20 @@ def pack_batch(original,scope):
         raw=_decode(encoded)
         key=_content_key(owner,raw)
         if key in seen:
-            # Current batch validation forbids duplicate screenshots.
-            raise ValueError('Repeated screenshot in one batch')
+            # The current handset validator permits only a fourth, later
+            # capture of the same adjacent footer. Keep both image records
+            # and their distinct metadata, sharing only the exact PNG object.
+            if i!=3 or key!=previous_key:
+                raise ValueError('Repeated screenshot in one batch')
+            try:
+                before=datetime.fromisoformat(imgs[i-1]['at'].replace('Z','+00:00'))
+                after=datetime.fromisoformat(image['at'].replace('Z','+00:00'))
+                if before.tzinfo is None or after.tzinfo is None or after<=before:
+                    raise ValueError('Invalid repeat clock')
+            except (ValueError,TypeError,OverflowError):
+                raise ValueError('Repeated screenshot requires a later capture') from None
         seen.add(key)
+        previous_key=key
         if key in objects and objects[key]!=encoded:
             raise ValueError('Image hash collision')
         objects[key]=encoded
