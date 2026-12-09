@@ -4,9 +4,11 @@ import io
 import json
 import socket
 import ssl
+import threading
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -101,6 +103,15 @@ class FixedEndpointTests(unittest.TestCase):
 class AttachmentTransportTests(unittest.TestCase):
     signed = 'https://d111111abcdef8.cloudfront.net/path%2Fobject?Signature=a%2Bb&x=1'
 
+    def setUp(self):
+        # Patch the module's dependency, never shared stdlib attributes. Other
+        # collector/HTTP threads must not consume this test's finite sockets.
+        network = SimpleNamespace(AF_INET=socket.AF_INET, AF_INET6=socket.AF_INET6,
+            SOCK_STREAM=socket.SOCK_STREAM, IPPROTO_TCP=socket.IPPROTO_TCP,
+            getaddrinfo=Mock(side_effect=AssertionError('Unexpected attachment DNS')),
+            socket=Mock(side_effect=AssertionError('Unexpected attachment socket')))
+        self.enterContext(patch.object(attachments, 'socket', network))
+
     class WireSocket:
         """Socket/TLS boundary only; HTTP serialization/parsing stays real."""
         def __init__(self, reply):
@@ -136,12 +147,56 @@ class AttachmentTransportTests(unittest.TestCase):
     @contextmanager
     def wire(self, *responses):
         sockets = [self.WireSocket(reply) for reply in responses]
-        with patch.object(attachments.socket, 'getaddrinfo',
-                return_value=[self.answer('8.8.8.8')]) as dns, \
-             patch.object(attachments.socket, 'socket', side_effect=sockets), \
-             patch.object(ssl.SSLContext, 'wrap_socket', autospec=True,
-                side_effect=lambda _context, sock, **_kwargs: sock) as tls:
+        real_connection = attachments._PublicHTTPSConnection
+        with ExitStack() as stack:
+            dns = stack.enter_context(patch.object(attachments.socket, 'getaddrinfo',
+                return_value=[self.answer('8.8.8.8')]))
+            stack.enter_context(patch.object(attachments.socket, 'socket', side_effect=sockets))
+            tls = Mock(side_effect=lambda sock, **_kwargs: sock)
+            def connection(*args, **kwargs):
+                # Keep the real connection, default TLS settings and HTTP
+                # serializer/parser. Only this instance's TLS socket is local.
+                client = real_connection(*args, **kwargs)
+                self.assertTrue(client._context.check_hostname)
+                self.assertEqual(client._context.verify_mode, ssl.CERT_REQUIRED)
+                stack.enter_context(patch.object(client._context, 'wrap_socket', tls))
+                return client
+            stack.enter_context(patch.object(attachments, '_PublicHTTPSConnection', side_effect=connection))
             yield sockets, dns, tls
+
+    def test_wire_fixture_does_not_replace_concurrent_stdlib_socket_or_tls(self):
+        original_socket, original_dns = socket.socket, socket.getaddrinfo
+        original_tls = ssl.SSLContext.wrap_socket
+        ready, release = threading.Event(), threading.Event()
+        observed, failures = [], []
+        def unrelated_socket_owner():
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+                    observed.append((type(connection), connection.getsockname()))
+                    ready.set()
+                    if not release.wait(2):
+                        raise AssertionError('Unrelated socket owner not released')
+            except BaseException as exc:
+                failures.append(exc)
+                ready.set()
+        with self.wire(self.response()) as (sockets, dns, tls):
+            self.assertIs(socket.socket, original_socket)
+            self.assertIs(socket.getaddrinfo, original_dns)
+            self.assertIs(ssl.SSLContext.wrap_socket, original_tls)
+            thread = threading.Thread(target=unrelated_socket_owner)
+            thread.start()
+            try:
+                self.assertTrue(ready.wait(2))
+                self.assertEqual(attachments.http_get(self.signed), b'1234')
+            finally:
+                release.set()
+                thread.join(2)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(failures)
+            self.assertEqual(observed, [(original_socket, ('0.0.0.0', 0))])
+            self.assertEqual(len(sockets), 1)
+            dns.assert_called_once()
+            tls.assert_called_once()
 
     def test_sink_rejects_untrusted_urls_and_credentials_before_any_network(self):
         invalid = ('http://169.254.169.254/latest', 'https://127.0.0.1/a',
