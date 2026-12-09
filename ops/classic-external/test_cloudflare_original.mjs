@@ -82,6 +82,21 @@ try{
     assert.match((await apply(invented)).error,/invalid model control/);
     const corrupt=structuredClone(plan);corrupt.accounts.early5m1000nov.days['2000-01-01']={};
     assert.match((await apply(corrupt)).error,/unexpected model day/);
+    if(stage===3){
+      // The original model may close only against its recorded settlement.
+      for(const kind of ['wrong-clock','future-settlement','still-pending','missing-close']){
+        const changed=structuredClone(plan);
+        const account=Object.values(changed.accounts).findLast(a=>a.case?.closed_at!=null);
+        assert.ok(account);
+        const row=account.case;
+        if(kind==='wrong-clock')row.closed_at-=0.001;
+        if(kind==='future-settlement'){row.payload.settledAt=timestamp+1000;row.closed_at=row.payload.settledAt/1000;}
+        if(kind==='still-pending')row.payload.pendingUnits=1;
+        if(kind==='missing-close'){row.closed_at=null;account.control.activeCase=row.id;}
+        assert.match((await apply(changed)).error ?? '',/case settlement/);
+        assert.deepEqual(await send({op:'read'}),before);
+      }
+    }
     assert.deepEqual(await send({op:'read'}),before);
     assert.equal((await apply(plan)).status,'booked');
     assert.equal((await apply(plan)).status,'duplicate');

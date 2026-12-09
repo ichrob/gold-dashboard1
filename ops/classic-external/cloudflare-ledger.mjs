@@ -261,6 +261,14 @@ export function commitClassicModelPlan(storage,captured,plan,clock=Date.now) {
          !Number.isFinite(row.started_at) || (row.closed_at!==null && (!Number.isFinite(row.closed_at) || row.closed_at<row.started_at)) ||
          !Object.hasOwn(before.days,row.day) || (!old && (row.closed_at!==null || row.started_at!==now/1000)) || (old && (row.id!==old.id || row.day!==old.day || row.started_at!==old.started_at)))
         throw Error('wrong case identity');
+      // Match run_once: a closed signal with outstanding units is still an
+      // open ledger row. Settlement can use a later observed bid.
+      const finished=row.payload.status!=='open' && !row.payload.pendingUnits;
+      const settledMs=row.payload.settledAt || row.payload.closedAt;
+      if(!['open','closed','inconclusive'].includes(row.payload.status) ||
+         finished!==(row.closed_at!==null) ||
+         (finished && (!Number.isSafeInteger(settledMs) || settledMs>now || row.closed_at!==settledMs/1000)))
+        throw Error('inconsistent case settlement');
       if(old){
         if((row.closed_at!==null || JSON.stringify(old.payload)!==JSON.stringify(row.payload)) && exec('UPDATE '+base+'_cases SET payload=?, closed_at=? WHERE id=? AND closed_at IS NULL RETURNING id',
           JSON.stringify(row.payload),row.closed_at,row.id).toArray().length!==1) throw Error('stale case');
