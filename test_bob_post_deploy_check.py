@@ -136,6 +136,64 @@ class DeployClassificationTests(unittest.TestCase):
                                                    {"build": OLD, "ok": True})
                 self.assertEqual(evidence is not None, expected)
 
+    def test_marked_mixed_external_and_android_scope(self):
+        # Shape of the observed cumulative skip, including the externally
+        # executed shared index. No provider receipt is fabricated.
+        from tools.bob_post_deploy_check import RENDER_MARKED_PINNED_BLOBS
+        scanner = {"status": "ok", "build": OLD}
+        push = {"ok": True, "build": OLD}
+        files = [
+            {"filename": "android_companion/app/src/main/java/ch/bob/NativeResearchJob.kt",
+             "status": "modified"},
+            {"filename": "ops/source-state/worker.mjs", "status": "modified"},
+            {"filename": "ops/oracle_a1_retry/worker.js", "status": "modified"},
+            {"filename": "ops/aiven-read-check/worker.mjs", "status": "added"},
+            {"filename": "ops/research-coverage/worker.mjs", "status": "modified"},
+            {"filename": "ops/aiven-results/ingest.mjs", "status": "added"},
+            {"filename": "ops/aiven-cache/worker.mjs", "status": "added"},
+            {"filename": "ops/research-dispatch/worker.mjs", "status": "modified"},
+            {"filename": "ops/runtime-observer/worker.mjs", "status": "modified"},
+        ] + [
+            {"filename": path, "status": "modified", "sha": digest}
+            for path, digest in RENDER_MARKED_PINNED_BLOBS.items()
+        ]
+        comparison = {
+            "status": "ahead", "ahead_by": 2,
+            "base_commit": {"sha": OLD}, "merge_base_commit": {"sha": OLD},
+            "commits": [{"sha": "c" * 40},
+                        {"sha": SHA, "commit": {"message": "External release [skip render]"}}],
+            "files": files,
+        }
+        def evidence(data):
+            with patch("tools.bob_post_deploy_check.github_json", return_value=data):
+                return render_neutral_evidence(SHA, scanner, push)
+        self.assertEqual(evidence(comparison),
+                         {"liveBuild": OLD, "commits": 2, "changedFiles": len(files)})
+        for extra in (
+            {"filename": "server.py", "status": "modified"},
+            {"filename": "ops/aiven-cache/unknown.mjs", "status": "added"},
+            {"filename": "ops/source-state/xaus.test.mjs", "status": "renamed",
+             "previous_filename": "push_server.py"},
+            {"filename": "ops/source-state/xaus.test.mjs", "status": "renamed",
+             "previous_filename": "history_turso_index.py"},
+            {"filename": "ops/source-state/xaus.test.mjs", "status": "renamed"},
+            {"filename": "ops/source-state/xaus.test.mjs", "status": []},
+            files[0],
+        ):
+            with self.subTest(extra=extra):
+                self.assertIsNone(evidence({**comparison, "files": files + [extra]}))
+        for bad in (
+            {**files[-1], "sha": "0" * 40},
+            {**files[-1], "sha": None},
+            {**files[-1], "status": "removed"},
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(evidence({**comparison, "files": files[:-1] + [bad]}))
+        self.assertIsNone(evidence({**comparison, "commits": [
+            {"sha": "c" * 40, "commit": {"message": "Earlier [skip render]"}},
+            {"sha": SHA, "commit": {"message": "Unmarked main"}},
+        ]}))
+
     def test_render_neutral_evidence_fails_closed_for_incomplete_or_server_diff(self):
         live = OLD
         scanner = {"status": "ok", "build": live}

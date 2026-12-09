@@ -25,12 +25,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("redirect-disallowed")
 
 
-def request_json(url, token, method="GET", payload=None):
+def request_json(url, token, method="GET", payload=None, *,
+                 max_response_bytes=65536):
     """One bounded network call. Never retry or print credentials / responses."""
     allowed = ("https://api.github.com/repos/" + REPO + "/",
                "https://api.cloudflare.com/client/v4/accounts/")
     if not url.startswith(allowed):
         raise ValueError("host-disallowed")
+    if (type(max_response_bytes) is not int
+            or not 1024 <= max_response_bytes <= 524288):
+        raise ValueError("invalid-response-limit")
     data = json.dumps(payload).encode() if payload is not None else None
     headers = {"Accept": "application/vnd.github+json",
                "Authorization": "Bearer " + token}
@@ -38,13 +42,13 @@ def request_json(url, token, method="GET", payload=None):
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=25) as response:
-        raw = response.read(65537)
-    if len(raw) > 65536:
+        raw = response.read(max_response_bytes + 1)
+    if len(raw) > max_response_bytes:
         raise ValueError("response-too-large")
     return json.loads(raw)
 
 
-def safe_files(files):
+def safe_files_with_count(files):
     """Exclude suspicious patch data, private formats and large inputs."""
     if not isinstance(files, list) or len(files) > 50:
         raise ValueError("unbounded-changes")
@@ -55,7 +59,7 @@ def safe_files(files):
                 or not path.endswith(SUFFIXES)
                 or path.startswith(("vendor/", "node_modules/", ".github/ISSUE_TEMPLATE/"))):
             continue
-        if not isinstance(patch, str) or len(patch) > 4500 or SECRETS.search(patch):
+        if not isinstance(patch, str) or not patch.strip() or len(patch) > 4500 or SECRETS.search(patch):
             continue
         snippet = "FILE: " + path + "\n" + patch
         if len(snippet) > budget:
@@ -66,7 +70,11 @@ def safe_files(files):
             break
     if not snippets:
         raise ValueError("no-safe-reviewable-patches")
-    return "\n\n".join(snippets)
+    return "\n\n".join(snippets), len(snippets)
+
+
+def safe_files(files):
+    return safe_files_with_count(files)[0]
 
 
 def provider_payload(diff):

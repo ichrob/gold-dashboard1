@@ -420,6 +420,11 @@ class WorkflowService : AccessibilityService() {
                 var visualRetryIndex: Int? = null
                 val retryRun = run
                 val regionBounds = android.graphics.Rect().also { if (resolveFavoritesTab) root.getBoundsInScreen(it) }
+                if (resolveFavoritesTab && retryRun != null && retryRun.favoritesClickAttempts > 0 && tree.complete) {
+                    fun box(r: android.graphics.Rect) = WorkflowNavigation.NavigationBox(r.left, r.top, r.right, r.bottom)
+                    val boxes = refs.map { node -> box(android.graphics.Rect().also { node.getBoundsInScreen(it) }) }
+                    frame = frame.copy(favoritesPageLayout = WorkflowNavigation.favoritesPageLayout(rawFrame, box(regionBounds), boxes))
+                }
                 val region: (Int)->WorkflowNavigation.Region = { visualNavigationRegion(refs,regionBounds,it) }
                 val starStep = resolveFavoritesTab && automatic && retryRun?.steps?.getOrNull(retryRun.index)?.selectsTab == true
                 val regionSafe = resolveFavoritesTab && visualRegionSafe(rawFrame, refs, regionBounds)
