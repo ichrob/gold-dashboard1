@@ -487,6 +487,30 @@ internal object WorkflowNavigation {
         return frame.copy(nodes=nodes)
     }
 
+    /** Read the page heading independently of the persistent bottom navigation.
+     * DEGIRO may expose both the heading/list selector and the tab as clickable. */
+    fun favoritesPageLayout(frame: WorkflowFrame, window: NavigationBox, boxes: List<NavigationBox>): Boolean {
+        if (frame.app != WorkflowAppRoute.DEGIRO || !window.valid || boxes.size != frame.nodes.size ||
+            LocalWorkflow.protected(frame) || frame.contains("Indizes") || marketPage(frame)) return false
+        val headingBottom = window.top + window.height / 3
+        val footerTop = window.top + window.height * 3 / 4
+        val visible = frame.nodes.indices.filter { i ->
+            window.contains(boxes[i]) && !frame.nodes[i].editable && !frame.nodes[i].password
+        }
+        val headings = visible.filter { i -> boxes[i].bottom <= headingBottom && isTab(frame.nodes[i].label) }
+        if (headings.isEmpty()) return false
+        val footer = visible.filter { boxes[it].top >= footerTop }
+        fun aligned(a: NavigationBox, b: NavigationBox) = a.top < b.bottom && b.top < a.bottom
+        return footer.any { i ->
+            val tab = boxes[i]
+            isTab(frame.nodes[i].label) &&
+                footer.any { j -> LocalWorkflow.normalize(frame.nodes[j].label) in setOf("märkte", "markets") &&
+                    boxes[j].right <= tab.left && aligned(tab, boxes[j]) } &&
+                footer.any { j -> LocalWorkflow.normalize(frame.nodes[j].label) == "portfolio" &&
+                    boxes[j].left >= tab.right && aligned(tab, boxes[j]) }
+        }
+    }
+
     data class PostClickState(val targetSelected:Boolean,val destinationVisible:Boolean)
 
     /** Read-only evidence after an issued Favorites click. These components are
@@ -501,9 +525,9 @@ internal object WorkflowNavigation {
         val tab=matches.filter { it.clickable && !it.editable && !it.password }.singleOrNull()
         val targetSelected=matches.singleOrNull()?.let { it.selected && !it.editable && !it.password }==true ||
             tab?.selected==true
-        val destinationVisible=frame.app==WorkflowAppRoute.DEGIRO && tab!=null &&
+        val destinationVisible=frame.app==WorkflowAppRoute.DEGIRO && (frame.favoritesPageLayout || (tab!=null &&
             frame.contains("Märkte") && frame.contains("Portfolio") &&
-            matches.any { !it.clickable && !it.editable && !it.password && it!==tab } && frame.contains("Produkt suchen")
+            matches.any { !it.clickable && !it.editable && !it.password && it!==tab } && frame.contains("Produkt suchen")))
         return PostClickState(targetSelected,destinationVisible)
     }
 
