@@ -460,7 +460,15 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertIn('check(!org.json.JSONObject(raw).optBoolean("researchOnly",false))', transfer)
         request=(ROOT / "android_companion/app/src/main/java/ch/bob/degirocompanion/ProductReadRequest.kt").read_text()
         activity=(ROOT / "android_companion/app/src/main/java/ch/bob/degirocompanion/ProductReadActivity.kt").read_text()
-        self.assertIn('fun startGoldList(now: Long) = start(now,120000L,60)', request)
+        # The catalog and runtime share constants; pin their original values
+        # as well as the actual Gold-list call instead of accepting new limits.
+        declarations = {line.strip() for line in request.splitlines()}
+        for name, value in (
+            ('MIN_DURATION_MILLIS', '1000L'), ('DEFAULT_DURATION_MILLIS', '60000L'),
+            ('MAX_DURATION_MILLIS', '120000L'), ('DEFAULT_ATTEMPTS', '30'), ('MAX_ATTEMPTS', '60'),
+        ):
+            self.assertIn(f'const val {name} = {value}', declarations)
+        self.assertIn('fun startGoldList(now: Long) = start(now,MAX_DURATION_MILLIS,MAX_ATTEMPTS)', request)
         self.assertIn('private fun startAutomaticTest()', activity)
         self.assertIn('private fun startPreparedGoal(query: String)', activity)
         self.assertIn('ProductReadRequest.startGoldList(SystemClock.elapsedRealtime())', activity)

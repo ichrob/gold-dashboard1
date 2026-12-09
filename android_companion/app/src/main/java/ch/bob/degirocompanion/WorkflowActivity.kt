@@ -321,7 +321,7 @@ class WorkflowActivity : Activity() {
         val snapshot = OwnerRuleCatalog.load(this)
         val rules = OwnerRuleCatalog.rules(snapshot) + OwnerRuleCatalog.researchRule(
             runCatching { NativeResearchSchedule.status(this) }.getOrNull()
-        )
+        ) + OwnerReaderRuleCatalog.rules(OwnerReaderRuleCatalog.load(this))
         val report = OwnerRuleCatalog.report(rules)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -334,7 +334,7 @@ class WorkflowActivity : Activity() {
                 setPadding(0, dp(6), 0, dp(6))
             })
         }
-        entry("Regeln der Arbeitszentrale und Status des lokalen Forschungsplaners")
+        entry("Arbeitszentrale, Produktleser und Status des lokalen Forschungsplaners")
         OwnerRuleCatalog.Kind.values().forEach { kind ->
             entry(when (kind) {
                 OwnerRuleCatalog.Kind.SWITCH -> "Optionale Einschränkungen"
@@ -357,6 +357,7 @@ class WorkflowActivity : Activity() {
         }
         button(layout, "Standardgrenzen wiederherstellen") { resetCatalogLimits() }
         button(layout, "Optionale Einschränkungen bearbeiten") { showSecurityRules(returnToCatalog = true) }
+        button(layout, "Einlesebericht · Ursachen und Originalzeiten") { ReaderReportCopy.show(this) }
         panelDialog = AlertDialog.Builder(this).setTitle("Sperrenverwaltung")
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("Bericht kopieren") { _, _ ->
