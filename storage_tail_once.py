@@ -2,7 +2,7 @@
 
 An existing maintenance worker may call run_once() *only* on a separately
 opted-in weekend. The persistent claim makes a restart unable to repeat it.
-VACUUM is regular, not FULL, and remains 10-second SKIP_LOCKED. No archives
+VACUUM is regular, not FULL, with 10-second command and 1-second lock limits. No archives
 or content-addressed product pointers are created by this module.
 """
 from storage_capacity import MAX_VOLUME_BYTES
@@ -70,6 +70,12 @@ def _preflight(conn, seconds):
                 or type(volume.get("diskUsage")) is not int
                 or volume["diskUsage"] > MAX_VOLUME_BYTES):
             return "fresh-volume-proof-unavailable"
+        # The optional tail operation also needs recent PostgreSQL RAM
+        # headroom before it creates a durable claim or runs any VACUUM.
+        ram = __import__('render_memory_guard').report()
+        if ram.get('status') != 'memory-headroom-observed':
+            return ('memory-pressure' if ram.get('status') == 'memory-pressure'
+                    else 'memory-proof-unavailable')
     except Exception:
         return "proof-unavailable"
     return "approved-for-one-table-vacuum"
