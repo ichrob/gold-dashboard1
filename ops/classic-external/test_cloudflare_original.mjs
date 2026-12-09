@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -54,13 +54,16 @@ const start=()=>new Miniflare({modules:true,script,compatibilityDate:'2026-07-01
 let runtime=start();
 const send=async body=>(await runtime.dispatchFetch('https://unit.test/',{method:'POST',body:JSON.stringify(body)})).json();
 function python(data) {
-  const r=spawnSync('python',[fixture],{input:JSON.stringify(data),encoding:'utf8',maxBuffer:16*1024*1024});
+  const isolated=process.env.BOB_TEST_CLASSIC_PACKAGE && data.action==='plan';
+  const args=isolated?['-I',fileURLToPath(new URL('test_private_plan.py',import.meta.url)),process.env.BOB_TEST_CLASSIC_PACKAGE]:[fixture];
+  const r=spawnSync('python',args,{input:JSON.stringify(data),encoding:'utf8',maxBuffer:16*1024*1024});
   if(r.status!==0) throw Error(r.stderr);
   return JSON.parse(r.stdout);
 }
 try{
   assert.equal((await send({op:'open'})).status,'opened');
   let previous=null,before=await send({op:'read'});
+  const eligible=process.env.BOB_TEST_ALL_SIGNALS==='1'?8:6;
   let entryCase;
   for(const stage of [0,1,2,3]){
     const packet=python({action:'inputs',stage,before});
@@ -69,6 +72,9 @@ try{
     assert.ok(Buffer.byteLength(captured.observationJson)<Buffer.byteLength(JSON.stringify(packet))/5);
     const {snapshot,observationJson}=captured;
     const plan=python({action:'plan',snapshot,observationJson});
+    if(process.env.BOB_TEST_VECTORS){
+      await writeFile(join(process.env.BOB_TEST_VECTORS,stage+'.json'),JSON.stringify({snapshot,observationJson,expected:plan}),{flag:'wx'});
+    }
     assert.equal(await send({op:'occupied',captured,plan}),null);
     if(!stage)entryCase=plan.accounts.trend800nov.case;
     assert.throws(()=>python({action:'plan',snapshot,observationJson:observationJson+' '}),/digest mismatch/);
@@ -78,7 +84,7 @@ try{
     assert.match((await apply({...plan,inputSha:'0'.repeat(64)})).error,/wrong model plan/);
     const invented=structuredClone(plan);
     Object.assign(invented.accounts.early5m1000nov.control,{equity:null,valuationKnown:false,quoteStatus:'missing-or-stale',
-      openUnits:1,quoteMissingChecks:1,dayProfit:null,totalProfit:null});
+      openUnits:-1,quoteMissingChecks:1,dayProfit:null,totalProfit:null});
     assert.match((await apply(invented)).error,/invalid model control/);
     const corrupt=structuredClone(plan);corrupt.accounts.early5m1000nov.days['2000-01-01']={};
     assert.match((await apply(corrupt)).error,/unexpected model day/);
@@ -104,20 +110,20 @@ try{
     const after=await send({op:'read'});
     assert.deepEqual(after,expected);
     const accounts=Object.values(after);
-    if(stage===0)assert.equal(accounts.filter(a=>a.control.activeCase).length,6);
+    if(stage===0)assert.equal(accounts.filter(a=>a.control.activeCase).length,eligible);
     if(stage===1){
-      assert.equal(accounts.filter(a=>a.control.equity===null && a.control.valuationKnown===false && a.control.openUnits>0).length,6);
+      assert.equal(accounts.filter(a=>a.control.equity===null && a.control.valuationKnown===false && a.control.openUnits>0).length,eligible);
       for(const [p,x] of Object.entries(after))assert.equal(x.control.cash,before[p].control.cash);
       await runtime.dispose();runtime=start();
       assert.deepEqual(await send({op:'read'}),after);
     }
     if(stage===2){
       assert.equal(accounts.filter(a=>a.cases.length && a.cases[0][3]===null && a.cases[0][4].pendingUnits>0 &&
-        a.control.equity===null && a.control.activeCase).length,6);
+        a.control.equity===null && a.control.activeCase).length,eligible);
       for(const [p,x] of Object.entries(after))assert.equal(x.control.cash,before[p].control.cash);
     }
     if(stage===3){
-      assert.equal(accounts.filter(a=>a.cases.length===1 && a.cases[0][3]!==null && a.control.equity===a.control.cash).length,6);
+      assert.equal(accounts.filter(a=>a.cases.length===1 && a.cases[0][3]!==null && a.control.equity===a.control.cash).length,eligible);
       assert.ok(accounts.every(a=>a.control.activeCase===null));
     }
     before=after; previous=snapshot.slot;

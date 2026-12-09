@@ -235,6 +235,7 @@ export async function captureClassicModelState(storage,previousSlot,sample,selec
   }
   const compact={now,spots:sample.spots,classicPolicy:sample.classicPolicy,classicInputStatus:sample.classicInputStatus,
     classicMarket:sample.classicMarket,monitoring:sample.monitoring,windows,stopBars:sample.barRows['5m'].slice(-20)};
+  if(sample.issuerFx!=null)compact.issuerFx=sample.issuerFx;
   const observationJson=JSON.stringify({sample:compact,selections,quotes});
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(observationJson));
   const inputSha=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');

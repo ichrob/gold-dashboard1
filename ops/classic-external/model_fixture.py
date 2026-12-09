@@ -25,6 +25,14 @@ def observation(stage,previous):
     market['dataAt']=now
     version='entry-filter-v2-guarded:baseline'
     market['learningPolicy']=version
+    if stage==0 and os.environ.get('BOB_TEST_ALL_SIGNALS')=='1':
+        sig=(now//300000-1)*300000
+        market.update(earlyWarning=dict(version='early-warning-v2',available=True,comparisonOnly=True,affectsApproval=False,
+             state='active',direction='LONG',signalBarAt=sig,expiresAt=now+120000),warningPaperPlan=market['plan'],
+             paperTwoCandleEntry=dict(version='two-closed-5m-paper-v1',source='two-candle-5m-paper-v1',paperOnly=True,comparisonOnly=True,
+                 realOrders=False,liveRulesChanged=False,entryApproved=False,productApproved=False,status='ready',direction='LONG',
+                 barAt=sig,sourceAt=now,plan=dict(market['plan'],source='two-candle-5m-paper-v1',paperOnly=True,experimental=True)),
+             dmi={'frames':{'15m':{'available':True,'direction':'LONG'},'1h':{'available':True,'direction':'LONG'}}})
     rows,revisions={},{}
     for tf,n in {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240}.items():
         step=n*60000
