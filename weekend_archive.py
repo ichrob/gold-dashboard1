@@ -134,12 +134,21 @@ def handle(conn, action, payload):
         if not isinstance(items,dict) or len(items)>2*len(FRAMES)+len(CARD_KEYS):
             raise ValueError('Ungültige Wochenendarchivdaten')
         count=0
+        skipped_charts=0
         for key,item in items.items():
             stamp=valid(key,item)
             if stamp is None:
                 continue
             if key.startswith(('chart:', 'cfd-chart:')):
-                old=conn.execute("SELECT payload FROM bob_weekend_archive WHERE data_key=%s FOR UPDATE",(key,)).fetchone()
+                # The final UPSERT accepts only a strictly newer source clock.
+                # Keep the same row lock, but return no chart and issue no
+                # UPSERT when that condition is already known to be false.
+                old=conn.execute("""SELECT CASE WHEN quote_at < %s THEN payload END
+                    FROM bob_weekend_archive WHERE data_key=%s FOR UPDATE""",(stamp,key)).fetchone()
+                if old and old[0] is None:
+                    count+=1  # Existing API: accepted means valid input.
+                    skipped_charts+=1
+                    continue
                 if old:
                     prior=old[0] if isinstance(old[0],dict) else json.loads(old[0])
                     previous_at=valid(key,prior)
@@ -156,7 +165,7 @@ def handle(conn, action, payload):
                 (key,stamp,json.dumps(item,allow_nan=False)))
             count+=1
         # Research evidence has no automatic age-based expiry.
-        return {'ok':True,'accepted':count}
+        return {'ok':True,'accepted':count,'skippedCharts':skipped_charts}
     if action=='read':
         rows=conn.execute("""SELECT data_key,payload FROM bob_weekend_archive
             WHERE quote_at >= now()-interval '7 days'""").fetchall()
@@ -303,7 +312,9 @@ def save_once(get_bundle,get_cards):
     items=collect_items(bundle,cards)
     if items:
         result=request('write',{'items':items})
-        print('BOB_WEEKEND_ARCHIVE saved='+str(result.get('accepted',0)),flush=True)
+        # An older push service has no counter during a rolling deploy.
+        print('BOB_WEEKEND_ARCHIVE saved='+str(result.get('accepted',0))
+              +' skipped_charts='+str(result.get('skippedCharts','unknown')),flush=True)
 
 
 def start(get_bundle,get_cards):
