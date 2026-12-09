@@ -1026,8 +1026,25 @@ export function xausTarget(previous, packet, now, frame) {
   return mergedWindow(old,incoming,'xaus',frame,4000);
 }
 
+// Error-only operational metadata. Never serialize provider payloads, exception
+// messages, stacks, request URLs or credentials; preserve the original rejection.
+function reportCandleCollectionFailure(now, source, frame, phase, error) {
+  if (!Number.isSafeInteger(now)) return;
+  const allowed = ['Error','TypeError','SyntaxError','RangeError','AbortError','TimeoutError','AggregateError'];
+  const errorClass = allowed.includes(error?.name) ? error.name : 'Other';
+  console.error('BOB_CANDLE_COLLECTION_FAILED',{scheduledTime:now,source,frame,phase,errorClass});
+}
+async function scheduledCandleStep(now, source, frame, phase, run) {
+  try { return await run(); }
+  catch (error) {
+    reportCandleCollectionFailure(now,source,frame,phase,error);
+    throw error;
+  }
+}
+
 async function collectBiQuoteHour(env, now) {
-  if (await freshBiQuote(now)) await collectFrame(env,'1h',false);
+  if (await scheduledCandleStep(now,'biquote','1h','quote',()=>freshBiQuote(now)))
+    await collectFrame(env,'1h',false,'biquote',null,null,now);
 }
 
 export function dueFrames(now, heads, source='biquote') {
@@ -1048,10 +1065,13 @@ export function dueFrames(now, heads, source='biquote') {
 }
 
 async function collectBiQuoteFrames(env, now) {
-  if (!await freshBiQuote(now)) return;
-  const db=env.DB.withSession('first-primary');
-  const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
-  const pending=dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true));
+  if (!await scheduledCandleStep(now,'biquote',null,'quote',()=>freshBiQuote(now))) return;
+  const frames=await scheduledCandleStep(now,'biquote',null,'head',async()=>{
+    const db=env.DB.withSession('first-primary');
+    const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
+    return dueFrames(now,heads.results);
+  });
+  const pending=frames.map(frame=>collectFrame(env,frame,true,'biquote',null,null,now));
   const jobs=await Promise.allSettled(pending);
   const failures=jobs.filter(job=>job.status==='rejected');
   if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
@@ -1104,10 +1124,12 @@ async function xausPacket(frame, requestedRange) {
 }
 
 async function collectXausFrames(env, now) {
-  const db=env.DB.withSession('first-primary');
-  const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
-  const frame = xausCollectionFrame(now, heads.results);
-  await collectFrame(env, frame, true, 'xaus');
+  const frame=await scheduledCandleStep(now,'xaus',null,'head',async()=>{
+    const db=env.DB.withSession('first-primary');
+    const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
+    return xausCollectionFrame(now,heads.results);
+  });
+  await collectFrame(env,frame,true,'xaus',null,null,now);
 }
 
 export function xausCollectionFrame(now, heads) {
@@ -1142,57 +1164,72 @@ export async function saveCandleMemo(db,key,revision,rows) {
     .bind(key,revision,JSON.stringify(rows)).run();
 }
 
-async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null) {
-  const packet=captured ?? (source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000'));
-  const key=source+'/'+frame, db=env.DB.withSession('first-primary');
-  const request=(method,obj)=>{
-    const body=obj===undefined?undefined:JSON.stringify(obj);
-    return new Request('https://candle.internal/',{method,body,headers:body===undefined?{}:
-      {'Content-Length':String(new TextEncoder().encode(body).length)}});
-  };
-  let baseline;
-  if (memoized) {
-    const memo=await db.prepare(`SELECT h.revision,h.digest,m.payload FROM bob_candle_d1_head_v1 h
+async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null,scheduledTime=null) {
+  let phase='packet';
+  try {
+    const packet=captured ?? (source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000'));
+    phase='baseline';
+    const key=source+'/'+frame, db=env.DB.withSession('first-primary');
+    const request=(method,obj)=>{
+      const body=obj===undefined?undefined:JSON.stringify(obj);
+      return new Request('https://candle.internal/',{method,body,headers:body===undefined?{}:
+        {'Content-Length':String(new TextEncoder().encode(body).length)}});
+    };
+    let baseline;
+    if (memoized) {
+      const memo=await db.prepare(`SELECT h.revision,h.digest,m.payload FROM bob_candle_d1_head_v1 h
       JOIN bob_candle_window_memo_v1 m ON m.source_key=h.source_key AND m.revision=h.revision
       WHERE h.source_key=?`).bind(key).first();
-    if (memo) {
-      const rows=JSON.parse(memo.payload);
-      if (await candleHash('['+rows.join(',')+']')!==memo.digest) throw Error('Window memo checksum mismatch');
-      baseline={head:memo,rows};
+      if (memo) {
+        const rows=JSON.parse(memo.payload);
+        if (await candleHash('['+rows.join(',')+']')!==memo.digest) throw Error('Window memo checksum mismatch');
+        baseline={head:memo,rows};
+      }
     }
-  }
-  const cold=!baseline;
-  if (cold) {
-    const get=await candleCheckpoint(key,request('GET'),db,env);
-    if (get.status===404 && source==='xaus') baseline={head:{revision:0},rows:[]};
-    else {
-      if (!get.ok) throw Error('Missing verified D1 baseline');
-      baseline=await get.json();
+    const cold=!baseline;
+    if (cold) {
+      const get=await candleCheckpoint(key,request('GET'),db,env);
+      if (get.status===404 && source==='xaus') baseline={head:{revision:0},rows:[]};
+      else {
+        if (!get.ok) throw Error('Missing verified D1 baseline');
+        baseline=await get.json();
+      }
     }
-  }
-  const target=source==='xaus' ? xausTarget(baseline.rows,packet,observed ?? Date.now(),frame) :
-    biquoteTarget(baseline.rows,packet,observed ?? Date.now(),frame);
-  const revision=baseline.head.revision+Number(target.changed.length>0);
-  if (target.changed.length) {
-    const put=await commitCandleWindow(key,db,env,baseline.head.revision,target.previous,target.final);
-    if (!put.ok) throw Error('D1 rejected '+key+' delta: '+put.status);
-    const {digest}=await put.json();
-    for(let i=0;i<target.changed.length;i+=64) {
-      const clocks=target.changed.slice(i,i+64);
-      const proof=await candleCheckpoint(key,request('POST',{revision,digest,clocks}),db,env);
-      if (!proof.ok) throw Error('D1 delta readback unavailable: '+proof.status);
-      const actual=await proof.json();
-      const expected=clocks.filter(t=>target.final.rows.has(t)).map(t=>[t,target.final.rows.get(t)]);
-      if (actual.head.digest!==digest || actual.head.revision!==revision ||
-          JSON.stringify(actual.rows.map(r=>[r.open_time,r.payload]))!==JSON.stringify(expected))
-        throw Error('D1 provider readback mismatch');
+    phase='validation';
+    const target=source==='xaus' ? xausTarget(baseline.rows,packet,observed ?? Date.now(),frame) :
+      biquoteTarget(baseline.rows,packet,observed ?? Date.now(),frame);
+    const revision=baseline.head.revision+Number(target.changed.length>0);
+    if (target.changed.length) {
+      phase='commit';
+      const put=await commitCandleWindow(key,db,env,baseline.head.revision,target.previous,target.final);
+      if (!put.ok) {
+        if (put.status===409) phase='commit-conflict';
+        throw Error('D1 rejected '+key+' delta: '+put.status);
+      }
+      const {digest}=await put.json();
+      phase='readback';
+      for(let i=0;i<target.changed.length;i+=64) {
+        const clocks=target.changed.slice(i,i+64);
+        const proof=await candleCheckpoint(key,request('POST',{revision,digest,clocks}),db,env);
+        if (!proof.ok) throw Error('D1 delta readback unavailable: '+proof.status);
+        const actual=await proof.json();
+        const expected=clocks.filter(t=>target.final.rows.has(t)).map(t=>[t,target.final.rows.get(t)]);
+        if (actual.head.digest!==digest || actual.head.revision!==revision ||
+            JSON.stringify(actual.rows.map(r=>[r.open_time,r.payload]))!==JSON.stringify(expected))
+          throw Error('D1 provider readback mismatch');
+      }
     }
+    if (memoized && (cold || target.changed.length)) {
+      phase='memo';
+      await saveCandleMemo(db,key,revision,target.rows);
+    }
+    phase='receipt';
+    console.log('BOB_EXTERNAL_CANDLE',key,revision,target.changed.length);
+    return {sourceKey:key,revision,changed:target.changed.length,latest:target.final.latest};
+  } catch (error) {
+    reportCandleCollectionFailure(scheduledTime,source,frame,phase,error);
+    throw error;
   }
-  if (memoized && (cold || target.changed.length)) {
-    await saveCandleMemo(db,key,revision,target.rows);
-  }
-  console.log('BOB_EXTERNAL_CANDLE',key,revision,target.changed.length);
-  return {sourceKey:key,revision,changed:target.changed.length,latest:target.final.latest};
 }
 
 
