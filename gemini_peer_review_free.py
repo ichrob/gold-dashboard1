@@ -279,8 +279,28 @@ def run():
     if mode == "automatic" and pr_data.get("state") == "closed":
         print("Gemini review skipped: pull request closed after CI.")
         return
-    sha = reviewed_pr_sha(pr_data, mode=mode,
-                          head_sha=os.getenv("BOB_CI_HEAD_SHA"))
+    ci_sha = os.getenv("BOB_CI_HEAD_SHA")
+    try:
+        sha = reviewed_pr_sha(pr_data, mode=mode, head_sha=ci_sha)
+    except ValueError as exc:
+        # A successful automatic CI run can reach this job after a newer PR
+        # commit. Only this initial, authorized, well-formed stale trigger is
+        # obsolete. Unknown CI identities and later revision races remain
+        # errors; never fetch a diff or claim a review for the newer commit.
+        if (mode != "automatic" or str(exc) != "draft-or-stale-ci"
+                or not isinstance(ci_sha, str) or not SHA.fullmatch(ci_sha)):
+            raise
+        base_sha = (pr_data.get("base") or {}).get("sha")
+        comments = pr_data.get("comments")
+        changed_files = pr_data.get("changed_files")
+        if (not isinstance(base_sha, str) or not SHA.fullmatch(base_sha)
+                or type(comments) is not int
+                or not 0 <= comments <= COMMENT_PAGE_SIZE * MAX_COMMENT_PAGES
+                or type(changed_files) is not int
+                or not 1 <= changed_files <= FILE_PAGE_SIZE * MAX_FILE_PAGES):
+            raise
+        print("Gemini review skipped: CI belongs to a superseded PR head.")
+        return
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError("unknown-pr-sha")
     STAGE = "read-comments"
