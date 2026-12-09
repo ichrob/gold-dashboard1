@@ -1042,20 +1042,26 @@ def store(conn, feed, quotes, now_ms, *, previous=_PREVIOUS_NOT_READ,
         previous_source_context = {}
         previous = load(conn, now_ms, source_context=previous_source_context)
     report = build(feed, quotes, now_ms, previous)
-    durable = storage_report(report)
-    if binding is not None:
-        durable[_FEED_BINDING_KEY] = binding
     previous_binding = (previous_source_context or {}).get('auditFeedBinding')
-    if (isinstance(previous, dict) and previous_binding == binding
-            and storage_identity(previous) == storage_identity(report)):
+    binding_changed = isinstance(previous, dict) and previous_binding != binding
+    before = after = None
+    if isinstance(previous, dict) and not binding_changed:
+        before, after = storage_identity(previous), storage_identity(report)
+    clock_only = before is not None and before == after
+    if clock_only:
         # Preserve the existing external TOAST pointer.  The small heap row
         # still records that this exact evidence completed successfully.
         conn.execute("UPDATE bob_degiro_product_audit SET checked_at=NOW() WHERE id=1")
     else:
+        durable = storage_report(report)
+        if binding is not None:
+            durable[_FEED_BINDING_KEY] = binding
         conn.execute("""INSERT INTO bob_degiro_product_audit(id,payload,checked_at)
             VALUES(1,%s::jsonb,NOW()) ON CONFLICT(id)
             DO UPDATE SET payload=EXCLUDED.payload, checked_at=EXCLUDED.checked_at""",
             (json.dumps(durable, ensure_ascii=False),))
+    from audit_write_metrics import observe
+    observe(clock_only, before, after, binding_changed=binding_changed)
     import product_repair_learning
     product_repair_learning.install(report)
     return report
