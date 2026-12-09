@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
-import {VERSION,SOURCE_KEY,RIGHTS_URL,ARCHIVE_URL,CALENDAR_URL,STATEMENT_BASE,canonical,payloadBytes,
+import {VERSION,SOURCE_KEY,RIGHTS_URL,ARCHIVE_URL,CALENDAR_URL,STATEMENT_BASE,OFFICIAL_2024_CALENDAR,canonical,payloadBytes,
   verifyFomcStatementSource} from './aurum_fomc_statement_source_contract.mjs';
 
 let assertions=0;const ok=(actual,expected)=>{assert.equal(actual,expected);assertions++;};
@@ -9,12 +9,7 @@ const H=char=>char.repeat(64);
 const witness=generateKeyPairSync('rsa',{modulusLength:2048});
 const other=generateKeyPairSync('rsa',{modulusLength:2048});
 const publicKey=witness.publicKey.export({type:'spki',format:'pem'});
-const calendar=[
-  ['2024-01-31','2024-01-31T19:00:00.000Z'],['2024-03-20','2024-03-20T18:00:00.000Z'],
-  ['2024-05-01','2024-05-01T18:00:00.000Z'],['2024-06-12','2024-06-12T18:00:00.000Z'],
-  ['2024-07-31','2024-07-31T18:00:00.000Z'],['2024-09-18','2024-09-18T18:00:00.000Z'],
-  ['2024-11-07','2024-11-07T19:00:00.000Z'],['2024-12-18','2024-12-18T19:00:00.000Z']
-].map(([releaseDay,releaseAt])=>({releaseDay,releaseAt}));
+const calendar=OFFICIAL_2024_CALENDAR.map(x=>({...x}));
 const config={sourceRightsSha:H('1'),calendarSha:sha(Buffer.from(canonical(calendar),'utf8')),calendar,
   holdoutPlanSha:H('2'),witnessPublicKey:publicKey,witnessKeySha:sha(Buffer.from(publicKey,'utf8')),
   rightsAccepted:true,independentCalendarAccepted:true,oneTimeCollectionAccepted:true,syntheticFixture:true};
@@ -47,6 +42,7 @@ ok(run(payload,{...config,rightsAccepted:false}).status,'WAIT');
 ok(run(payload,{...config,independentCalendarAccepted:false}).status,'WAIT');
 ok(run(payload,{...config,calendarSha:H('3')}).status,'WAIT');
 ok(run(payload,{...config,calendar:config.calendar.map((x,i)=>i?x:{...x,releaseAt:'2024-01-31T17:00:00.000Z'})}).status,'WAIT');
+ok(run(payload,{...config,calendar:config.calendar.map((x,i)=>i?x:{releaseDay:'2024-01-30',releaseAt:'2024-01-30T19:00:00.000Z'})}).status,'WAIT');
 ok(verifyFomcStatementSource(envelope(payload,other.privateKey),config,collectedAt).status,'WAIT');
 ok(run(payload,config,collectedAt-1).status,'WAIT');
 assert.throws(()=>envelope({...payload,extra:true}));assertions++;
