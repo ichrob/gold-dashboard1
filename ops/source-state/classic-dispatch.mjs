@@ -1,5 +1,11 @@
+import {classicTradingMinute} from '../classic-external/classic-clock.mjs';
+export {classicTradingMinute};
+
 export async function dispatchClassicTick(env,scheduledTime) {
   if (env.CLASSIC_CAMPAIGN_ENABLED!=='1') return {status:'disabled'};
+  if(!Number.isSafeInteger(scheduledTime)||scheduledTime<=0||scheduledTime%60000)
+    throw Error('classic dispatch clock');
+  if(!classicTradingMinute(scheduledTime))return {status:'outside-session'};
   if (!env.CLASSIC_WRITER || typeof env.CLASSIC_DISPATCH_TOKEN!=='string' ||
       env.CLASSIC_DISPATCH_TOKEN.length<32 ||
       !Number.isSafeInteger(scheduledTime) || scheduledTime<=0) throw Error('classic dispatch unavailable');

@@ -43,3 +43,11 @@ pause, supply stale data, call Render or create a new scheduler. Actual
 isolated Workerd/provider CPU, duration, request/storage reserve and
 original external input/authority/restore evidence plus natural comparison
 and restart remain mandatory. No activation until these gates pass.
+
+The existing Bob CI validation job also runs
+`node ops/paper-shadow/test_compute_worker.mjs` with the same pinned local
+Miniflare/workerd toolchain already installed for Classic. Four exact
+synthetic CPython reference transitions are generated using the original
+two models and then compared with the actual local Python DO runtime.
+The fixture uses the existing isolated clock helper; no external I/O
+or source data. This local CI does not measure Cloudflare provider CPU.
