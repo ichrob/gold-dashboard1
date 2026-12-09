@@ -15,18 +15,21 @@ import {DurableObject} from 'cloudflare:workers';
 ` + source + `
 export class Ledger extends DurableObject {
   async fetch(req) {
-    const {kind,event,raise,expire} = await req.json();
+    const {kind,event,raise,expire,legacy,badDeadline} = await req.json();
     const storage = this.ctx.storage, sql = storage.sql;
-    if (kind==='seed') {
-      storage.transactionSync(()=>{
-        sql.exec('CREATE TABLE receipts(slot INTEGER PRIMARY KEY,input_sha TEXT NOT NULL,result TEXT NOT NULL)');
-        for(const p of classicProfiles){
-          sql.exec('CREATE TABLE bob_paper_'+p+'_control(id INTEGER PRIMARY KEY,payload TEXT NOT NULL)');
-          sql.exec('INSERT INTO bob_paper_'+p+'_control VALUES(1,?)',JSON.stringify({portfolio:p,cash:11,equity:11}));
-        }
-      });
+    if (kind==='open') {
+      const deadlines=Object.fromEntries(classicProfiles.map(p=>[p,6000000]));
+      if (badDeadline) deadlines.early5m1000nov=1;
+      try { return Response.json(openClassicCampaign(storage,classicCampaign,3000000,deadlines)); }
+      catch(e) { return Response.json({error:e.message}); }
+    }
+    if (kind==='legacy') {
+      sql.exec('CREATE TABLE old_history(id INTEGER PRIMARY KEY)');
+      sql.exec('INSERT INTO old_history VALUES(7)');
       return Response.json(true);
     }
+    if (kind==='legacyRead') return Response.json(sql.exec('SELECT id FROM old_history').one().id);
+    if (kind==='inventory') return Response.json(sql.exec("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'bob_paper_%'").one().n);
     if(kind==='read') return Response.json({cash:classicProfiles.map(p=>
       JSON.parse(sql.exec('SELECT payload FROM bob_paper_'+p+'_control WHERE id=1').one().payload).cash),
       receipts:sql.exec('SELECT count(*) AS n FROM receipts').one().n});
@@ -40,7 +43,7 @@ export class Ledger extends DurableObject {
     } catch(e){return Response.json({error:e.message},{status:409});}
   }
 }
-export default {fetch(req,env){return env.LEDGER.get(env.LEDGER.idFromName('fixture')).fetch(req);}};
+export default {fetch(req,env){return env.LEDGER.get(env.LEDGER.idFromName(new URL(req.url).pathname)).fetch(req);}};
 `;
 function start(){
   return new Miniflare({modules:true,script,compatibilityDate:'2026-07-01',
@@ -48,26 +51,37 @@ function start(){
     outboundService:()=>{throw Error('Unexpected network request');}});
 }
 let runtime=start();
-const call=async packet=>(await runtime.dispatchFetch('https://unit.test',{
+const call=async (packet,name='fresh')=>(await runtime.dispatchFetch('https://unit.test/'+name,{
   method:'POST',body:JSON.stringify(packet)})).json();
-const one={slot:100,previousSlot:null,inputSha:'a'.repeat(64)};
-const two={slot:101,previousSlot:100,inputSha:'b'.repeat(64)};
+const campaign="classic-cloudflare-20261209";
+const capital=[800,1000,3000,5000,1000,1000,1000,1000];
+const one={campaign,slot:100,previousSlot:null,inputSha:'a'.repeat(64)};
+const two={campaign,slot:101,previousSlot:100,inputSha:'b'.repeat(64)};
 try {
   assert.ok((await call({event:one})).error);
-  await call({kind:'seed'});
+  await call({kind:'legacy'},'old');
+  assert.match((await call({kind:'open'},'old')).error,/empty ledger/);
+  assert.equal(await call({kind:'legacyRead'},'old'),7);
+  assert.match((await call({kind:'open',badDeadline:true})).error,/deadline/);
+  assert.equal(await call({kind:'inventory'}),0);
+  assert.equal((await call({kind:'open'})).status,'opened');
+  assert.equal(await call({kind:'inventory'}),24);
+  assert.deepEqual(await call({kind:'read'}),{cash:capital,receipts:0});
+  for(const event of [{...one,campaign:'old'},{...one,slot:99}]) assert.ok((await call({event})).error);
   const first=await Promise.all([call({event:one}),call({event:one})]);
   assert.deepEqual(first.map(x=>x.status).sort(),['booked','duplicate']);
   assert.deepEqual(first[0].accounts,first[1].accounts);
   for(const p of [{event:{...one,inputSha:'c'.repeat(64)}},{event:{...two,previousSlot:null}},
     {event:two,raise:'early5m1000nov'},{event:two,expire:true},{event:{...two,slot:99}}]){
     assert.ok((await call(p)).error);
-    assert.deepEqual(await call({kind:'read'}),{cash:Array(8).fill(10),receipts:1});
+    assert.deepEqual(await call({kind:'read'}),{cash:capital.map(v=>v-1),receipts:1});
   }
   await runtime.dispose();
   runtime=start();
+  assert.equal((await call({kind:'open'})).status,'already-open');
   assert.equal((await call({event:one})).status,'duplicate');
   assert.equal((await call({event:two})).status,'booked');
-  assert.deepEqual(await call({kind:'read'}),{cash:Array(8).fill(9),receipts:2});
+  assert.deepEqual(await call({kind:'read'}),{cash:capital.map(v=>v-2),receipts:2});
   console.log('Local durable SQLite: eight accounts, atomic rollback, concurrent retry, conflict, stale input, restart and continuation passed');
 } finally {
   await runtime.dispose();

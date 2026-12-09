@@ -3,23 +3,28 @@
 This directory is a **disabled deployment candidate**, not evidence of a
 provider rollout.  It creates no account or VM and performs no Apply action.
 
-## Cloudflare migration
+## Fresh Cloudflare campaign
 
-Cloudflare is the selected production target for the classic profiles. The Linux
-candidate below documents the source ledger and its validation. The Cloudflare
-adapters in this directory are not wired to a live writer.
+The eight classic profiles start a separate paper campaign, `classic-cloudflare-20261209`.
+The November repeat profiles open with EUR 800, 1,000, 3,000 and 5,000
+respectively. Each of the four remaining profiles opens with EUR 1,000.
+Opening positions, fees and P&L are zero. Historical accounts are closed to
+further booking and remain independently readable in their original storage.
 
-`build_cloudflare_selection.py` compiles the original classic selector and
-profile routing to a static ES module. `cloudflare-ledger.mjs` commits a slot
-against an already restored SQLite Durable Object. Its caller must hold the
-exclusive writer grant, bind the input digest and previous slot to the actual
-observations and snapshot, supply the validated synchronous model transition,
-and check original data freshness at commit. Neither module grants authority.
+Use a dedicated SQLite Durable Object for this campaign. On the first eligible
+market slot the caller supplies the original profile deadlines to
+`openClassicCampaign`. All eight controls, case and day tables, and the campaign
+record are created in one transaction. Opening an existing campaign returns
+its recorded start time. A populated historical database cannot be initialized
+as a fresh campaign. `commitClassicSlot` requires the matching campaign ID,
+a slot at or after opening, fresh original inputs and the correct predecessor.
 
-The two local workerd checks in Bob CI use synthetic inputs. Acceptance still
-requires the original eight-account ledger with all dependencies, independent
-restore verification, original market inputs, free capacity, a controlled
-handover and three natural complete slots plus recovery.
+`build_cloudflare_selection.py` compiles the original selector and routing to
+a static ES module. The local workerd tests run in the existing Bob CI job.
+The production caller must integrate the original model transitions, exclusive
+writer, market window, source validation, private result storage, and bounded
+resource use. Verify three natural complete eight-profile slots and recovery.
+No import of previous balances, handoff manifest or old journal is needed.
 
 ## Linux source candidate
 
