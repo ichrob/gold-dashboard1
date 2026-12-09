@@ -19,6 +19,12 @@ const files=await Promise.all(['worker.mjs','paper-market-compute.mjs','paper-in
   let contents=await readFile(new URL(path,import.meta.url),'utf8');
   if(path==='worker.mjs')contents='Date.now=()=>'+now+';\n'+contents;
   if(path==='paper-market-compute.mjs'){
+    // CI-only diagnostics: surface the local synthetic fixture exception; this
+    // modified module is never deployed and contains no provider/account data.
+    contents=contents.replace("console.warn('BOB_PAPER_MARKET_COMPUTE',{code:codes.has(error?.message)?error.message:'input-unavailable'});",
+      "console.warn('BOB_PAPER_MARKET_COMPUTE_TEST',{name:error?.name,message:error?.message,stack:error?.stack});");
+  }
+  if(path==='paper-market-compute.mjs'){
     // Only synthetic fixture data enters this isolated test, never live data.
     // Capture the true caught error here; production logs stay redacted.
     const marker='  } catch(error) {';
