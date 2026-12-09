@@ -1,0 +1,30 @@
+{
+  // Deployment candidate only. It has no trigger and stays hard-disabled.
+  "name": "bob-classic-paper",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "CLASSIC_ENABLED": "0",
+    "CLASSIC_EARLY_WARNING": "0"
+  },
+  "services": [
+    {"binding": "CLASSIC_INPUT", "service": "bob-candle-analysis"},
+    {"binding": "CLASSIC_MODEL", "service": "bob-classic-model"}
+  ],
+  "durable_objects": {
+    "bindings": [
+      {"name": "CLASSIC_LEDGER", "class_name": "ClassicLedger"}
+    ]
+  },
+  "migrations": [
+    {"tag": "classic-v1", "new_sqlite_classes": ["ClassicLedger"]}
+  ],
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {"enabled": true, "head_sampling_rate": 1, "invocation_logs": true},
+    "traces": {"enabled": false}
+  }
+}

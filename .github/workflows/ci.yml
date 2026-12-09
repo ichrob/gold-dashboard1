@@ -206,6 +206,11 @@ jobs:
           mkdir "$RUNNER_TEMP/classic-test-vectors"
           BOB_TEST_VECTORS="$RUNNER_TEMP/classic-test-vectors" BOB_TEST_ALL_SIGNALS=1 BOB_TEST_CLASSIC_PACKAGE="$RUNNER_TEMP/classic-private-model" node ops/classic-external/test_cloudflare_original.mjs
           BOB_TEST_VECTORS="$RUNNER_TEMP/classic-test-vectors" BOB_TEST_CLASSIC_PACKAGE="$RUNNER_TEMP/classic-private-model" node ops/classic-external/test_cloudflare_warning_review.mjs
+          node --test ops/source-state/classic-dispatch.test.mjs
+          node ops/classic-external/test_worker_entry.mjs
+          npx --yes wrangler@4.158.0 deploy --dry-run --config ops/classic-external/wrangler.candidate.jsonc --outdir "$RUNNER_TEMP/bob-classic-entry"
+          cp ops/classic-external/wrangler.model.candidate.jsonc "$RUNNER_TEMP/classic-private-model/wrangler.jsonc"
+          npx --yes wrangler@4.158.0 deploy --dry-run --config "$RUNNER_TEMP/classic-private-model/wrangler.jsonc" --outdir "$RUNNER_TEMP/bob-classic-model"
           timeout 150s node ops/classic-external/test_classic_python_worker.mjs "$RUNNER_TEMP/classic-private-model" "$RUNNER_TEMP/classic-test-vectors"
 
       - name: Verify native journal import, reader and archive lifecycle

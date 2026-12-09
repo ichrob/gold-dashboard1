@@ -169,9 +169,13 @@ export async function prepareClassicInput(storage, campaign, candleAnalysis) {
   const body = JSON.stringify(trades);
   if (new TextEncoder().encode(body).length > 65536) throw Error('oversized trades');
   const response = await candleAnalysis.fetch('https://analysis.internal/classic-input',{
-    method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'error'});
+    method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'manual'});
   if (!response.ok) throw Error('classic input unavailable');
-  const input = await response.json();
+  const raw = await response.arrayBuffer();
+  if (raw.byteLength < 2 || raw.byteLength > 1048576) throw Error('classic input size');
+  let input;
+  try { input=JSON.parse(new TextDecoder().decode(raw)); }
+  catch { throw Error('classic input invalid'); }
   const observed = input?.monitoring;
   if (input?.scope !== 'external-paper-comparison-v1' || input.classicInputStatus !== 'policy-confirmed' ||
       !input.classicMarket || !observed || Array.isArray(observed) || typeof observed !== 'object' ||
@@ -218,11 +222,23 @@ function readClassicModelState(storage,event,now) {
   });
 }
 
-export async function captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview=false) {
-  if(typeof earlyWarningReview!=='boolean')throw Error('invalid research opt-in');
+export async function verifyClassicObservation(sample,selections,quotes) {
+  if(!sample || typeof sample!=='object' || Array.isArray(sample) ||
+     sample.classicInputStatus!=='policy-confirmed' ||
+     !sample.spots || !sample.classicPolicy || !sample.classicMarket ||
+     !sample.monitoring || Array.isArray(sample.monitoring) || typeof sample.monitoring!=='object' ||
+     !selections || Array.isArray(selections) || typeof selections!=='object' ||
+     Object.keys(selections).length!==classicProfiles.length ||
+     classicProfiles.some(p=>!Object.hasOwn(selections,p)) ||
+     !quotes || Array.isArray(quotes) || typeof quotes!=='object') throw Error('unverified model input');
   const now=sample.now, spotAt=Date.parse(sample.spots.spot_price_as_of);
   const expiresAt=Math.min(spotAt+60001,sample.classicPolicy.expiresAt,(Math.floor(now/60000)+1)*60000);
-  if (!Number.isSafeInteger(spotAt) || !Number.isSafeInteger(expiresAt) || now<spotAt || now>=expiresAt)
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(spotAt) || !Number.isSafeInteger(expiresAt) ||
+      sample.spots.is_genuine_xauusd_spot!==true || !Number.isFinite(sample.spots.xaus) ||
+      sample.classicPolicy.version!=='entry-filter-v2-guarded:baseline' ||
+      sample.classicPolicy.sourceDigest!=='2337776158b70c355fe7093c750988eb34f7f8d0c0a80a92b980254993fc341b' ||
+      !Number.isSafeInteger(sample.classicPolicy.issuedAt) || sample.classicPolicy.issuedAt>now ||
+      now<spotAt || now>=expiresAt)
     throw Error('expired model input');
   // Market analysis and product selection consume the complete verified windows.
   // In run_once only paper_stop_study.setup reads candles: the last 20 closed
@@ -242,6 +258,13 @@ export async function captureClassicModelState(storage,previousSlot,sample,selec
   const observationJson=JSON.stringify({sample:compact,selections,quotes});
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(observationJson));
   const inputSha=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+  return {observationJson,inputSha,now,expiresAt};
+}
+
+export async function captureClassicModelState(storage,previousSlot,sample,selections,quotes,earlyWarningReview=false) {
+  if(typeof earlyWarningReview!=='boolean')throw Error('invalid research opt-in');
+  const verified=await verifyClassicObservation(sample,selections,quotes);
+  const {observationJson,inputSha,now,expiresAt}=verified;
   const snapshot=readClassicModelState(storage,{campaign:classicCampaign,previousSlot,slot:Math.floor(now/30000),inputSha},now);
   if(snapshot.duplicate)return snapshot;
   const captured={snapshot,observationJson,now,expiresAt};
