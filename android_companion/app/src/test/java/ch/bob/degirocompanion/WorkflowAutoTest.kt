@@ -13,6 +13,14 @@ class WorkflowAutoTest {
         assertEquals("APP_CHANGED", WorkflowFailure.code("Gestoppt: DEGIRO-Fenster nicht bestätigt. Android meldete zuletzt: Test"))
     }
 
+    @Test fun favoritesWindowCategoriesKeepUnrelatedAppsDistinct() {
+        val wait = WorkflowForegroundWait()
+        assertEquals("FAVORITES_WINDOW_SYSTEM",wait.favoritesWindow("com.android.systemui","bob"))
+        assertEquals("FAVORITES_WINDOW_BOB",wait.favoritesWindow("bob","bob"))
+        assertEquals("FAVORITES_WINDOW_MISSING",wait.favoritesWindow("","bob"))
+        assertEquals("FAVORITES_WINDOW_OTHER",wait.favoritesWindow("other","bob"))
+        assertEquals(WorkflowReportReceipt.Failure.APP_CHANGED, WorkflowReportReceipt.failure("APP_CHANGED"))
+    }
     @Test fun captureCanOutlastFiveSecondsButOtherWindowsKeepTheirDeadline() {
         val wait = WorkflowForegroundWait()
         assertFalse(wait.expired(100,true))

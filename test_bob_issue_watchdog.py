@@ -19,6 +19,121 @@ class WatchdogWorkflowStatusTests(unittest.TestCase):
         clear=True,
     )
     @patch.object(watchdog, "sync_issue", return_value="already-open")
+    @patch.object(watchdog, "utc_now", return_value="2026-12-04T16:00:00+00:00")
+    @patch.object(watchdog.time, "sleep")
+    @patch.object(
+        watchdog,
+        "probe",
+        side_effect=[
+            watchdog.ProbeResult([], worker_recovery=[]),
+            watchdog.ProbeResult([], worker_recovery=[]),
+        ],
+    )
+    def test_missing_worker_projection_is_not_recovery(
+        self, probe, sleep, utc_now, sync_issue
+    ):
+        mirror = SimpleNamespace(publish=Mock(return_value=0))
+        with patch.dict(sys.modules, {"bob_problem_mirror": mirror}):
+            self.assertEqual(watchdog.main(), 0)
+
+        recovery = sync_issue.call_args.kwargs["recovery_codes"]
+        self.assertTrue(watchdog.WORKER_CODES.isdisjoint(recovery))
+
+    @patch.dict(
+        os.environ,
+        {
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "ichrob/gold-dashboard1",
+        },
+        clear=True,
+    )
+    @patch.object(watchdog, "sync_issue", return_value="healthy")
+    @patch.object(watchdog, "utc_now", return_value="2026-12-04T16:00:00+00:00")
+    @patch.object(watchdog.time, "sleep")
+    @patch.object(
+        watchdog,
+        "probe",
+        side_effect=[
+            watchdog.ProbeResult([], worker_recovery=["market-worker-stopped"]),
+            watchdog.ProbeResult([], worker_recovery=["market-worker-stopped"]),
+        ],
+    )
+    def test_two_explicit_worker_observations_allow_recovery(
+        self, probe, sleep, utc_now, sync_issue
+    ):
+        mirror = SimpleNamespace(publish=Mock(return_value=0))
+        with patch.dict(sys.modules, {"bob_problem_mirror": mirror}):
+            self.assertEqual(watchdog.main(), 0)
+
+        recovery = sync_issue.call_args.kwargs["recovery_codes"]
+        self.assertIn("market-worker-stopped", recovery)
+
+    def _worker_recovery_codes(self, observations):
+        mirror = SimpleNamespace(publish=Mock(return_value=0))
+        with patch.dict(
+            os.environ,
+            {
+                "GITHUB_TOKEN": "test-token",
+                "GITHUB_REPOSITORY": "ichrob/gold-dashboard1",
+            },
+            clear=True,
+        ), patch.object(
+            watchdog, "sync_issue", return_value="already-open"
+        ) as sync_issue, patch.object(
+            watchdog, "utc_now", return_value="2026-12-04T18:30:00+00:00"
+        ), patch.object(
+            watchdog.time, "sleep"
+        ), patch.object(
+            watchdog, "probe", side_effect=observations
+        ), patch.dict(
+            sys.modules, {"bob_problem_mirror": mirror}
+        ):
+            self.assertEqual(watchdog.main(), 0)
+        return sync_issue.call_args.kwargs["recovery_codes"]
+
+    def test_pending_worker_code_blocks_recovery_in_either_base_poll(self):
+        code = "market-worker-stopped"
+        for first_codes, second_codes in (
+            ([code], []),
+            ([], [code]),
+            ([code], [code]),
+        ):
+            with self.subTest(first=first_codes, second=second_codes):
+                recovery = self._worker_recovery_codes([
+                    watchdog.ProbeResult(
+                        first_codes, worker_recovery=[code]
+                    ),
+                    watchdog.ProbeResult(
+                        second_codes, worker_recovery=[code]
+                    ),
+                ])
+                self.assertNotIn(code, recovery)
+
+    def test_third_product_poll_can_veto_worker_recovery(self):
+        worker_code = "market-worker-stopped"
+        product_code = "product-leverage-clock-missing"
+        recovery = self._worker_recovery_codes([
+            watchdog.ProbeResult(
+                [product_code], worker_recovery=[worker_code]
+            ),
+            watchdog.ProbeResult(
+                [product_code], worker_recovery=[worker_code]
+            ),
+            watchdog.ProbeResult(
+                [product_code, worker_code], worker_recovery=[worker_code]
+            ),
+        ])
+        self.assertNotIn(worker_code, recovery)
+
+    @patch.dict(
+        os.environ,
+        {
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "ichrob/gold-dashboard1",
+        },
+        clear=True,
+    )
+    @patch.object(watchdog, "sync_issue", return_value="already-open")
     @patch.object(watchdog, "utc_now", return_value="2026-10-21T09:15:58+00:00")
     @patch.object(watchdog.time, "sleep")
     @patch.object(

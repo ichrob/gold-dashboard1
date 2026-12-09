@@ -12,6 +12,14 @@ class OwnerRuleCatalogTest {
         assertEquals("12", rules.first { it.id == "workflow.steps" }.defaultValue)
     }
 
+    @Test fun researchStatusIsReadOnlyAndUnknownRemainsVisible() {
+        val rule = OwnerRuleCatalog.researchRule("Forschung · Planertest · Eingeplant")
+        assertEquals(OwnerRuleCatalog.Kind.TECHNICAL, rule.kind)
+        assertTrue(OwnerRuleCatalog.report(listOf(rule)).contains(rule.current))
+        assertNull(OwnerRuleCatalog.withSwitch(OwnerRuleCatalog.defaults(), rule.id, true))
+        assertEquals("Status nicht verfügbar", OwnerRuleCatalog.researchRule(null).current)
+    }
+
     @Test fun groupChangePreservesPrivacyAndLimits() {
         val snapshot = OwnerRuleCatalog.Snapshot(WorkflowOwnerLimits(maxSteps = 24),
             WorkflowSecurityPreferences(readOnlyWorkflows = true, offlineAiOnly = true))

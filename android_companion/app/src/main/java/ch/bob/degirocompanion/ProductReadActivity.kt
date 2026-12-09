@@ -27,6 +27,8 @@ class ProductReadActivity : Activity() {
         internal const val EXTRA_CAPABILITY = "ch.bob.degirocompanion.LOCAL_CAPABILITY"
         internal const val EXTRA_START_GOLD_READ = "ch.bob.degirocompanion.START_GOLD_READ"
         internal const val EXTRA_START_COMPLETE_FLOW = "ch.bob.degirocompanion.START_COMPLETE_FLOW"
+        // Non-exported, explicitly owner-started, one-shot sign-in + passive Favorites test.
+        internal const val EXTRA_FAVORITES_TEST_LOGIN = "ch.bob.degirocompanion.FAVORITES_TEST_LOGIN"
         private var reviewOwner: java.lang.ref.WeakReference<ProductReadActivity>? = null
         internal fun pendingReviewReturn(): Boolean {
             val owner = reviewOwner?.get() ?: return false
@@ -36,6 +38,8 @@ class ProductReadActivity : Activity() {
         }
     }
     private var startCompleteFlowOnFirstResume = false
+    private var favoritesTestOnFirstResume = false
+    private var favoritesLoginTicket: Int? = null
     private val refreshTickets=ReadPreparationTickets()
     private var refreshPreparing=false
     private var startGoldReadOnFirstResume = false
@@ -74,6 +78,8 @@ class ProductReadActivity : Activity() {
         startCompleteFlowOnFirstResume = savedInstanceState == null &&
             intent.getBooleanExtra(EXTRA_START_COMPLETE_FLOW, false)
         intent.removeExtra(EXTRA_START_COMPLETE_FLOW)
+        favoritesTestOnFirstResume = savedInstanceState == null && intent.getBooleanExtra(EXTRA_FAVORITES_TEST_LOGIN, false)
+        intent.removeExtra(EXTRA_FAVORITES_TEST_LOGIN)
         startGoldReadOnFirstResume = savedInstanceState == null && intent.getBooleanExtra(EXTRA_START_GOLD_READ,false)
         intent.removeExtra(EXTRA_START_GOLD_READ)
         pendingCapability = if (savedInstanceState == null) intent.getStringExtra(EXTRA_CAPABILITY)
@@ -512,13 +518,22 @@ class ProductReadActivity : Activity() {
                 val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Bestätigte Goldliste fehlt."))
                 val ids=saved.getJSONArray("isins")
                 check((0 until ids.length()).any { ids.getString(it)==draft.isin }) { "ISIN fehlt in der Handy-Liste." }
-                check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Goldliste abgelaufen." }
                 requestQuoteRefresh(saved,listOf(draft.isin),testOnly=true,formDraft=draft)
             }.onFailure { result.text=it.message }
         }
     }
     override fun onResume() {
         super.onResume()
+        if (favoritesTestOnFirstResume) {
+            favoritesTestOnFirstResume = false
+            // Never run the ordinary reader lifecycle cleanup over an existing session.
+            if (developerTestBusy()) {
+                startFeedback.text = "Favoritentest wartet: Ein anderer Auftrag läuft bereits."
+                return
+            }
+            startLocalLogin(favoritesTest = true)
+            return
+        }
         if(PinReadinessProbe.running) PinReadinessProbe.stop("Prüfung beendet. " + PinReadinessProbe.message)
         PhoneDiagnostics.queue(this)
         refresh()
@@ -601,6 +616,10 @@ class ProductReadActivity : Activity() {
     override fun onDestroy() {
         if (reviewOwner?.get() === this) reviewOwner = null
         reviewAutoReturn = null
+        if (favoritesLoginTicket == WorkflowLoginHandoff.generation && favoritesLoginTicket != null) {
+            WorkflowLoginHandoff.clear()
+            if (PinReadinessProbe.localLoginActive) PinReadinessProbe.stop("Favoritentest beendet.")
+        }
         super.onDestroy()
     }
 
@@ -697,10 +716,14 @@ class ProductReadActivity : Activity() {
     }
     /** Shared by the explicit PIN button and a local owner-authored chat request.
      * Consume once; never arm the product-reading handoff or send secrets away. */
-    private fun startLocalLogin() {
+    private fun startLocalLogin(favoritesTest: Boolean = false) {
         var secret: ByteArray? = null
         var started = false
         try {
+            if (favoritesTest) {
+                check(!developerTestBusy()) { "Laufenden Auftrag zuerst beenden." }
+                check(WorkflowService.instance != null) { "Auftrags-Bedienungshilfe zuerst verbinden." }
+            }
             check(preferences.getBoolean("enabled", false) && serviceEnabled() && ProductReadDiagnostics.connected) {
                 "Lokale DEGIRO-Anmeldung: Lesedienst zuerst einschalten."
             }
@@ -713,14 +736,41 @@ class ProductReadActivity : Activity() {
             val launch = packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
             secret = LocalPinVault.load(this)
             LoginToReadHandoff.clear()
+            if (favoritesTest) {
+                // Continue only on the existing verified-Market-screen signal.
+                // No generic protected-view permission, no product-reader handoff.
+                WorkflowLoginHandoff.arm(SystemClock.elapsedRealtime(), onFailure = { reason ->
+                    favoritesLoginTicket = null
+                    if (!isDestroyed) startFeedback.text = reason
+                }) {
+                    favoritesLoginTicket = null
+                    val service = WorkflowService.instance
+                    if (isDestroyed || isFinishing || developerTestBusy() || service == null) {
+                        if (!isDestroyed) startFeedback.text = "Favoritentest nicht fortgesetzt: anderer Auftrag oder Dienst nicht verfügbar."
+                    } else {
+                        val plan = listOf(WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab = true))
+                        if (service.beginReplay(WorkflowAppRoute.DEGIRO, plan, "Entwicklertest: Favoriten", "Favoriten")) {
+                            service.useExistingDegiroSession()
+                            startFeedback.text = "Marktseite bestätigt · separater Favoritentest gestartet. Keine Produktlesung."
+                        } else startFeedback.text = "Marktseite bestätigt · Favoritentest konnte nicht starten."
+                    }
+                }
+                favoritesLoginTicket = WorkflowLoginHandoff.generation
+            }
             started = true
             PinReadinessProbe.startLocalLogin(secret)
             result.text = "DEGIRO wird geöffnet. Bob verwendet die gespeicherte PIN einmal lokal. Keine KI-Anfrage und kein anschließendes Produktlesen."
+            if (favoritesTest) startFeedback.text = "Favoritentest: einmalige lokale Anmeldung läuft. Nur bei bestätigter Marktseite weiter."
             startActivity(launch)
         } catch (e: Exception) {
+            if (favoritesTest && favoritesLoginTicket == WorkflowLoginHandoff.generation) {
+                WorkflowLoginHandoff.clear()
+                favoritesLoginTicket = null
+            }
             if (started) PinReadinessProbe.stop("Lokale PIN-Eingabe gestoppt. Bitte DEGIRO prüfen.")
             result.text = if (secret == null && e is IllegalStateException) e.message
                 else "Lokale PIN-Eingabe konnte nicht gestartet werden. Einrichtung, Gerätesperre und Lesedienst prüfen."
+            if (favoritesTest) startFeedback.text = "Favoritentest nicht gestartet: " + result.text
         } finally { secret?.fill(0) }
     }
     /** A start failure must be visible even when the advanced controls are
@@ -760,14 +810,6 @@ class ProductReadActivity : Activity() {
                 error("Keine bestätigte Goldliste auf dem Handy. Bitte zuerst Gold neu einlesen.")
             }
             val saved = org.json.JSONObject(raw)
-            val listAgeMs = runCatching {
-                System.currentTimeMillis() -
-                    java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli()
-            }.getOrNull()
-            if (listAgeMs == null || listAgeMs !in 0L..14*60*60*1000L) {
-                freshListNeeded = true
-                error("Goldliste ist älter als 14 Stunden oder hat keine gültige Zeit. Für den Lesetest bitte Gold neu einlesen.")
-            }
             if (!saved.optString("listBatchId").matches(Regex("[a-f0-9]{32}"))) {
                 freshListNeeded = true
                 error("Aktuelle bestätigte Goldliste fehlt. Bitte Gold neu einlesen.")
@@ -802,7 +844,6 @@ class ProductReadActivity : Activity() {
         runCatching {
             check(!refreshPreparing && !MorningReadRun.running && !GoldSearchRun.running && !PinReadinessProbe.running) { "Lauf zuerst abschließen oder stoppen." }
             val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Zuerst eine Goldliste einlesen."))
-            check(System.currentTimeMillis()-java.time.Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..14*60*60*1000L) { "Gespeicherte Liste älter als 14 Stunden. Goldliste neu einlesen." }
             val ids=saved.getJSONArray("isins")
             val names=(0 until ids.length()).map { ids.getString(it) }.toTypedArray()
             val checked=BooleanArray(names.size)

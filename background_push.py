@@ -288,7 +288,7 @@ def config(value):
     return result
 
 
-def analyze(bundle, settings, *, priority=None):
+def analyze(bundle, settings, *, priority=None, collector_observation=None):
     import diagnostic_history as history
     import uuid
     trace_id=history.trace(bundle)
@@ -298,7 +298,7 @@ def analyze(bundle, settings, *, priority=None):
     history.emit('input',trace_id,{**spots,'fetchedAt':bundle.get('fetched_at'),
         'counts':{tf:len(values) for tf,values in bars.items() if isinstance(values,list)}},decision_id)
     try:
-        result=_analyze(bundle,settings,priority=priority)
+        result=_analyze(bundle,settings,priority=priority,collector_observation=collector_observation)
     except Exception as exc:
         history.emit('analysis-failed',trace_id,{'timeframe':settings.get('timeframe','15m'),
             'errorType':type(exc).__name__},decision_id)
@@ -311,7 +311,7 @@ def analyze(bundle, settings, *, priority=None):
     return result
 
 
-def _analyze(bundle, settings, *, priority=None):
+def _analyze(bundle, settings, *, priority=None, collector_observation=None):
     started = time.monotonic()
     started_at = time.time()*1000
     payload = json.dumps({**settings, 'bundle': bundle})
@@ -337,6 +337,12 @@ def _analyze(bundle, settings, *, priority=None):
         raise RuntimeError('Hintergrundanalyse fehlgeschlagen')
     result = json.loads(p.stdout)
     result.update(analysisRequestedAt=started_at,analysisCompletedAt=time.time()*1000)
+    if priority == 2 and set(settings) == {'timeframe', 'learningPolicy'}:
+        try:
+            import candle_signal_receipt
+            candle_signal_receipt.observe(payload, result, collector_observation)
+        except Exception as exc:
+            print('BOB_CANDLE_SIGNAL_CAPTURE error='+type(exc).__name__, flush=True)
     # Diagnostics must never alter or block an existing analysis result.
     try:
         import bob_diagnostics

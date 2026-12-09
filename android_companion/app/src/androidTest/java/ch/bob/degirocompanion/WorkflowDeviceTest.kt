@@ -58,6 +58,60 @@ class WorkflowDeviceTest {
         shell("settings delete secure enabled_accessibility_services")
         await("Service did not disconnect") { WorkflowService.instance == null }
     }
+    @Test fun favoritesReportKeepsFirstMaskedFrameAndItsDecision() {
+        val dir = java.io.File(context.noBackupFilesDir, "favorites-tests")
+        val report = FavoritesTestReport.start(context)
+        val log = dir.listFiles()!!.filter { it.extension == "log" }.maxBy { it.name }
+        val pixels = IntArray(24 * 24) { android.graphics.Color.WHITE }
+        pixels[0] = android.graphics.Color.TRANSPARENT
+        report.rememberCrop(pixels, 24, 24, FavoritesStar.EDGE_COMPONENT, false)
+        report.rememberCrop(IntArray(12 * 12), 12, 12, 34, true)
+        report.close("Abschluss")
+        val image = FavoritesCropPreview.path(log)
+        try {
+            java.io.DataInputStream(image.inputStream()).use { data ->
+                assertEquals(FavoritesStar.EDGE_COMPONENT, data.readInt())
+                assertFalse(data.readBoolean())
+                val decoded = android.graphics.BitmapFactory.decodeStream(data)!!
+                assertEquals(24, decoded.width)
+                assertEquals(android.graphics.Color.TRANSPARENT, decoded.getPixel(0, 0))
+                assertEquals(android.graphics.Color.WHITE, decoded.getPixel(1, 0))
+                decoded.recycle()
+            }
+        } finally {
+            image.delete()
+            log.delete()
+        }
+    }
+
+    @Test fun selectingStoredReportOpensItsPictureBeforeTheTrace() {
+        val report = FavoritesTestReport.start(context)
+        report.rememberCrop(IntArray(24 * 24) { android.graphics.Color.WHITE }, 24, 24, -1, false)
+        report.close("Abschluss")
+        val log = java.io.File(context.noBackupFilesDir, "favorites-tests").listFiles()!!
+            .filter { it.extension == "log" }.maxBy { it.name }
+        try {
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { FavoritesTestReport.show(it) }
+                val title = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss")
+                    .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(log.nameWithoutExtension.toLong()))
+                await("Report list did not show the saved run") {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)?.firstOrNull()?.let { row ->
+                        var target: android.view.accessibility.AccessibilityNodeInfo? = row
+                        while (target != null && !target.isClickable) target = target.parent
+                        target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+                    } == true
+                }
+                await("Picture did not open directly") {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Diagnosebild · Erste Bildprüfung")?.isNotEmpty() == true
+                }
+            }
+        } finally {
+            FavoritesCropPreview.path(log).delete()
+            log.delete()
+        }
+    }
+
     private fun launch(mode: String) {
         shell("am force-stop " + app)
         main { assertTrue(WorkflowService.instance!!.beginAutomatic(app,goal,false)) }
@@ -146,6 +200,119 @@ class WorkflowDeviceTest {
         }
     }
 
+    @Test fun simplifiedHomeKeepsCriticalActionsAndTechnicalGroupsHidden() {
+        fun findButton(view: android.view.View, text: String): android.widget.Button? {
+            if (view is android.widget.Button && view.text.toString() == text) return view
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                findButton(view.getChildAt(i), text)?.let { return it }
+            }
+            return null
+        }
+        val prefs = context.getSharedPreferences("bob_handy_navigation_v1",0)
+        val oldExpert = prefs.getBoolean("expert",false)
+        prefs.edit().putBoolean("expert",false).commit()
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+        try {
+            main {
+                val root = activity.window.decorView
+                fun control(text: String) = findButton(root,text)!!
+                val stop = control("🛑 NOT-STOPP – alle Handy- und Fernaufträge sperren")
+                val start = control("▶ Bob starten · DEGIRO, Gold und fehlende Werte")
+                val test = control("🧪 Bob Entwickler testen")
+                val technical = control("Lokalen Archivtest jetzt einplanen")
+                assertTrue(stop.isShown)
+                assertTrue(start.isShown)
+                assertTrue(test.isShown)
+                assertFalse(technical.isShown)
+                control("Mehr").performClick()
+                assertFalse(start.isShown)
+                assertTrue(stop.isShown)
+                assertFalse(technical.isShown)
+                control("▸ Speicherwartung").performClick()
+                assertTrue(technical.isShown)
+                control("Einfacher Modus · Experten anzeigen").performClick()
+                assertTrue(control("Termux-Wartungsstatus anzeigen").isShown)
+                control("Expertenmodus aktiv · vereinfachen").performClick()
+                assertFalse(technical.isShown)
+                control("Start").performClick()
+                assertTrue(start.isShown)
+                assertTrue(test.isShown)
+                assertFalse(technical.isShown)
+                assertFalse(MorningReadRun.running)
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+            }
+        } finally {
+            main { activity.finish() }
+            prefs.edit().putBoolean("expert",oldExpert).commit()
+        }
+    }
+
+    @Test fun developerTestButtonIsSeparateAndOpeningItDoesNotStartAReader() {
+        fun findButton(view: android.view.View, text: String): android.widget.Button? {
+            if (view is android.widget.Button && view.text.toString() == text) return view
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                findButton(view.getChildAt(i), text)?.let { return it }
+            }
+            return null
+        }
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            main {
+                val root = activity.window.decorView
+                assertNotNull(findButton(root, "▶ Bob starten · DEGIRO, Gold und fehlende Werte"))
+                val test = findButton(root, "🧪 Bob Entwickler testen")
+                assertNotNull(test)
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+                assertTrue(test!!.performClick())
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+                assertFalse(MorningReadRun.running)
+            }
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun developerTestDetectsActiveWorkflowWithoutStoppingIt() {
+        main {
+            val service = WorkflowService.instance!!
+            assertTrue(service.beginAutomatic(app, goal, false))
+            assertTrue(developerTestBusy())
+            assertTrue(service.hasActiveSession())
+            WorkflowService.stop()
+            assertFalse(service.hasActiveSession())
+        }
+    }
+
+    @Test fun favoritesLoginTestWithDisabledReaderDoesNotArmAnyRun() {
+        // Disposable emulator: no broker session, no saved PIN or login attempt.
+        val prefs = context.getSharedPreferences("product_reader",0)
+        val previous = prefs.getBoolean("enabled",false)
+        prefs.edit().putBoolean("enabled",false).commit()
+        val activity = instrumentation.startActivitySync(Intent(context, ProductReadActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(ProductReadActivity.EXTRA_FAVORITES_TEST_LOGIN,true)) as ProductReadActivity
+        try {
+            await("Missing reader must block the explicit Favorites login test") {
+                val status = ProductReadActivity::class.java.getDeclaredField("startFeedback")
+                    .apply { isAccessible = true }.get(activity) as android.widget.TextView
+                status.text.toString().contains("Favoritentest nicht gestartet") &&
+                    status.text.toString().contains("Lesedienst zuerst einschalten")
+            }
+            main {
+                assertFalse(activity.intent.hasExtra(ProductReadActivity.EXTRA_FAVORITES_TEST_LOGIN))
+                assertFalse(PinReadinessProbe.running)
+                assertFalse(WorkflowLoginHandoff.pending(SystemClock.elapsedRealtime()))
+                assertFalse(LoginToReadHandoff.pending(SystemClock.elapsedRealtime()))
+                assertFalse(GoldSearchRun.running)
+                assertFalse(MorningReadRun.running)
+                assertFalse(WorkflowService.instance!!.hasActiveSession())
+            }
+        } finally {
+            main { activity.finish() }
+            prefs.edit().putBoolean("enabled",previous).commit()
+        }
+    }
+
     @Test fun directFavoritesCommandInheritsOpenRepairLikeReplay() {
         val prefs = context.getSharedPreferences("workflow_repair_v1",0)
         val previous = prefs.getString("case", null)
@@ -160,6 +327,7 @@ class WorkflowDeviceTest {
         }
         try {
             setCase("OPEN")
+            val windowFlag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             main {
                 // Start and stop on the same main-loop turn. No DEGIRO launch,
                 // gesture, broker account, or screenshot is needed for this regression.
@@ -167,7 +335,10 @@ class WorkflowDeviceTest {
                 for (direct in listOf(command, "Drücke den Favoriten-Knopf", "Klicke auf Favoriten")) {
                     assertTrue("Direct command rejected: $direct",service.beginAutomatic(WorkflowAppRoute.DEGIRO,direct,false))
                     assertEquals(id,service.repairId)
+                    if (android.os.Build.VERSION.SDK_INT >= 34)
+                        assertTrue(service.serviceInfo.flags and windowFlag != 0)
                     WorkflowService.stop()
+                    assertEquals(0,service.serviceInfo.flags and windowFlag)
                 }
                 assertTrue(service.beginReplay(WorkflowAppRoute.DEGIRO,steps,command))
                 assertEquals(id,service.repairId)
@@ -199,9 +370,16 @@ class WorkflowDeviceTest {
         WorkflowRepair.confirmed(context, id, false)
         WorkflowRepair.confirmed(context, "other", true)
         assertEquals("OPEN", WorkflowRepair.report(context)!!.getString("state"))
-        WorkflowRepair.confirmed(context, id, true)
+        WorkflowRepair.confirmed(context, id, true, "FAVORITES_TAP_SEMANTIC")
         assertEquals("DEVICE_CONFIRMED", WorkflowRepair.report(context)!!.getString("state"))
         assertEquals(id, WorkflowRepair.report(context)!!.getString("id"))
+        WorkflowRepair.failed(context, "Gestoppt: andere App im Vordergrund", firstWindow = "FAVORITES_WINDOW_BOB")
+        val reopened = WorkflowRepair.report(context)!!
+        assertEquals(id, reopened.getString("id"))
+        assertEquals("OPEN", reopened.getString("state"))
+        assertEquals(1, reopened.getInt("recurrences"))
+        assertEquals("FAVORITES_WINDOW_BOB", reopened.getString("firstForeignWindow"))
+        assertEquals("FAVORITES_TAP_SEMANTIC", reopened.getString("lastConfirmedMethod"))
     }
     @Test fun opensSearchWritesChecksAndAdaptsSavedWorkflowToAlreadyOpenField() {
         launch("closed")

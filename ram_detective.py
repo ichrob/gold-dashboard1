@@ -159,7 +159,7 @@ def emit(data):
           flush=True)
 
 def run(end, connect=None, clock=time.time, sleep=time.sleep, output=emit,
-        buffer_cache_only=False):
+        buffer_cache_only=False, memory_once=False, monotonic=time.monotonic):
     if connect is None:
         import psycopg
         def connect():
@@ -167,10 +167,40 @@ def run(end, connect=None, clock=time.time, sleep=time.sleep, output=emit,
                  application_name='bob_ram_detective', autocommit=True)
     count=0
     try:
-        if clock() >= end:
+        if clock() >= end or (buffer_cache_only and memory_once):
             return
         # One persistent observer connection; no pooling, no reconnection storm.
         with connect() as conn:
+            if memory_once:
+                if clock() >= end:
+                    return
+                started = dt.datetime.now(dt.timezone.utc).isoformat()
+                began = monotonic()
+                result = sample(conn, detail=True)
+                activity_end = dt.datetime.now(dt.timezone.utc).isoformat()
+                activity_ms = max(0, round((monotonic()-began)*1000))
+                if clock() < end:
+                    buffer_start = dt.datetime.now(dt.timezone.utc).isoformat()
+                    buffer_began = monotonic()
+                    buffer = buffer_cache_once(conn)
+                    buffer.update(startedAtUtc=buffer_start,
+                                  finishedAtUtc=dt.datetime.now(dt.timezone.utc).isoformat(),
+                                  elapsedMs=max(0, round((monotonic()-buffer_began)*1000)))
+                else:
+                    buffer = {'status':'unavailable','reason':'deadline-expired',
+                              'scope':'shared-buffer-occupancy-not-resident-memory'}
+                revision = os.environ.get('RENDER_GIT_COMMIT','')
+                if len(revision) != 40 or any(c not in '0123456789abcdef' for c in revision):
+                    revision = None
+                result.update(scope='one-shot-sql-memory-not-resident-memory',
+                              startedAtUtc=started, activityFinishedAtUtc=activity_end,
+                              activityElapsedMs=activity_ms,
+                              finishedAtUtc=dt.datetime.now(dt.timezone.utc).isoformat(),
+                              elapsedMs=max(0, round((monotonic()-began)*1000)),
+                              revision=revision, bufferCache=buffer)
+                output(result)
+                count = 1
+                return
             if buffer_cache_only:
                 if clock() < end:
                     detail = buffer_cache_once(conn)
@@ -193,14 +223,17 @@ def start():
     """No connection unless explicitly enabled with a future UTC deadline."""
     global _started
     end=deadline(os.environ.get('BOB_RAM_DETECTIVE_UNTIL',''),time.time())
-    if end is None:
+    memory_flag = os.environ.get('BOB_RAM_MEMORY_ONCE','')
+    buffer_only = os.environ.get('BOB_RAM_BUFFERCACHE_ONCE') == '1'
+    memory_once = memory_flag == '1'
+    if end is None or memory_flag not in ('','0','1') or (buffer_only and memory_once):
         return False
     with _lock:
         if _started:
             return False
         _started=True
         threading.Thread(target=run,args=(end,),
-                         kwargs={'buffer_cache_only':os.environ.get('BOB_RAM_BUFFERCACHE_ONCE')=='1'},
+                         kwargs={'buffer_cache_only':buffer_only, 'memory_once':memory_once},
                          name='bob-ram-detective',
                          daemon=True).start()
     return True

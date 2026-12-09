@@ -39,8 +39,8 @@ class _EstablishedSchema:
         compact = ' '.join(statement.split())
         self.calls.append((compact, params))
         if compact.startswith('SELECT to_regclass'):
-            name = params[0] if params else compact.split("'")[1]
-            return _Result((name if name in self.relations else None,))
+            names = params if params else (compact.split("'")[1],)
+            return _Result(tuple(name if name in self.relations else None for name in names))
         if compact.startswith('SELECT 1 FROM bob_test_repair_control'):
             return _Result((1,))
         if 'SELECT attname FROM pg_attribute' in compact:
@@ -64,6 +64,29 @@ class StartupCatalogTests(unittest.TestCase):
         statements = [statement for statement, _ in conn.calls]
         self.assertFalse(any(statement.startswith(
             ('CREATE ', 'ALTER ')) for statement in statements))
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(len(conn.calls[0][1]), 5)
+
+    def test_missing_diagnostic_index_keeps_individual_create_guard(self):
+        conn = _EstablishedSchema()
+        conn.relations = conn.relations - {'bob_diagnostic_history_trace'}
+        with patch('storage_budget.init'):
+            diagnostic_history.init(conn)
+        creates = [statement for statement, _ in conn.calls
+                   if statement.startswith('CREATE ')]
+        self.assertEqual(len(creates), 1)
+        self.assertIn('CREATE INDEX IF NOT EXISTS bob_diagnostic_history_trace', creates[0])
+
+    def test_missing_diagnostic_table_keeps_first_install_guard(self):
+        conn = _EstablishedSchema()
+        conn.relations = {name for name in conn.relations
+                          if not name.startswith('bob_diagnostic_history')}
+        with patch('storage_budget.init'):
+            diagnostic_history.init(conn)
+        creates = [statement for statement, _ in conn.calls
+                   if statement.startswith('CREATE ')]
+        self.assertEqual(len(creates), 5)
+        self.assertTrue(creates[0].startswith('CREATE TABLE IF NOT EXISTS'))
 
 
 @unittest.skipUnless(os.environ.get('BOB_TEST_DATABASE_URL'),

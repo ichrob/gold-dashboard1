@@ -116,21 +116,30 @@ class DetailsTest(unittest.TestCase):
         audit=dict(lastCheckedAt=datetime.fromtimestamp(NOW-60,timezone.utc).isoformat(),
             items=[dict(isin=ISIN,state='terminated',sourceStatusEvidence=dict(
                 issuerVerified=True,issuerTerminal=True,issuerStatus=2,issuerRawStatus=8))])
+        age = 30
+        original = '2026-10-01T08:00:00Z'
+        current = '2026-10-01T08:00:00+00:00'
         class Db(MemoryDb):
             def execute(self,sql,params=()):
                 if sql.startswith('SELECT token_hash FROM'):self.result=('device',)
                 elif sql.startswith('SELECT import_receipt, parsed_items'):
-                    self.result=({'stage':'synced'},[dict(isin=ISIN),dict(isin=active)],datetime.fromtimestamp(NOW-30,timezone.utc))
+                    self.result=({'stage':'synced'},[dict(isin=ISIN),dict(isin=active)],datetime.fromtimestamp(NOW-age,timezone.utc),original)
                 elif sql.startswith('SELECT payload FROM bob_paper_products'):
-                    self.result=({'products':[dict(isin=ISIN),dict(isin=active)]},)
+                    self.result=({'listUploadedAt':current,'products':[dict(isin=ISIN),dict(isin=active)]},)
                 elif sql.startswith("SELECT to_regclass("):self.result=('bob_degiro_product_audit',)
-                elif sql.startswith('SELECT payload FROM bob_degiro_product_audit'):self.result=(audit,)
+                elif 'FROM bob_degiro_product_audit' in sql:self.result=(audit,)
                 else:return super().execute(sql,params)
                 return self
-        answer=a.handle(Db(),dict(action='list-status',token='a'*64,
-            value=dict(batchId='b'*32,refreshIsins=[ISIN,active])),NOW)
-        self.assertEqual(answer['detailIsins'],[active])
-        self.assertEqual(answer['refreshIsins'],[active])
+        request=dict(action='list-status',token='a'*64,
+                     value=dict(batchId='b'*32,refreshIsins=[ISIN,active]))
+        for age in [30, 15*3600, 7*86400, 30*86400]:
+            with self.subTest(age=age):
+                answer=a.handle(Db(),request,NOW)
+                self.assertEqual(answer['detailIsins'],[active])
+                self.assertEqual(answer['refreshIsins'],[active])
+        current = '2026-10-02T08:00:00Z'
+        with self.assertRaisesRegex(ValueError, 'revision no longer current'):
+            a.handle(Db(),request,NOW)
 
     def test_terminal_requires_exact_verified_issuer_status(self):
         terminal={'isin':ISIN,'quote':{'isin':ISIN,'productVerified':True,'metadata':{'status':2}}}

@@ -173,13 +173,21 @@ def _ema_gate(name, five, reference, side, atr):
                 gapAtr=round(gap/atr, 5), limitAtr=multiple,
                 gapPct=round(100*gap/reference, 5), rule=policy)
 
-def _continuation_context(bundle, now):
+def _original_minutes(bundle, now, signal_context):
+    if signal_context is None:
+        return timing.minute_history(bundle, now, modeled=False)
+    if "originalMinutes" not in signal_context:
+        signal_context["originalMinutes"] = timing.minute_history(bundle, now, modeled=False)
+    return signal_context["originalMinutes"]
+
+
+def _continuation_context(bundle, now, signal_context=None):
     # Unlike the 800 EUR 5m-breakout arm, this 1000 EUR *1m* arm must not
     # wait for a NEW 5m close. The old shared 90s 5m freshness gate wrongly
     # blocked valid, newly closed 1m continuation signals for most of each
     # 5-minute interval. Reuse 120 contiguous ORIGINAL 1m candles, and derive
     # 5m volatility/context causally from those exact same originals.
-    minute, error = timing.minute_history(bundle, now, modeled=False)
+    minute, error = _original_minutes(bundle, now, signal_context)
     if not minute:
         return None, error or "no-original-1m"
     sources = {b.get("source") for b in minute}
@@ -245,7 +253,7 @@ def _signals(bundle, now, name, not_before=None, signal_context=None):
         context, error = _continuation_context(bundle, now)
     else:
         if "continuation" not in signal_context:
-            signal_context["continuation"] = _continuation_context(bundle, now)
+            signal_context["continuation"] = _continuation_context(bundle, now, signal_context)
         context, error = signal_context["continuation"]
     if context is None:
         return None, error
@@ -772,7 +780,7 @@ def _advance_core(old, bundle, market, now, research=False, research_cap=None,
     # Independent, bounded evidence ONLY. Open paper positions do not hide
     # changes in 120 consecutive original 1m candle quality.
     if not research:
-        _sample_minute_source_health(state,bundle,now)
+        _sample_minute_source_health(state,bundle,now,signal_context)
     original_minute_inspection=None
     profiles = {"flex1000": PROFILES["flex1000"]} if research else PROFILES
     for name,policy in profiles.items():
@@ -1696,7 +1704,7 @@ def _minute_quality_diagnostic(bundle, now):
 
 
 
-def _sample_minute_source_health(state,bundle,now):
+def _sample_minute_source_health(state,bundle,now,signal_context=None):
     """Sample strict ORIGINAL 120m input once/minute, including open positions.
 
     This is read-only diagnostic work over ALREADY loaded candles. The real
@@ -1707,7 +1715,7 @@ def _sample_minute_source_health(state,bundle,now):
     last=old.get("checkedAt") if isinstance(old,dict) else None
     if finite(last) and now-last<SOURCE_AUDIT_CADENCE_MS:
         return
-    bars,reason=timing.minute_history(bundle,now,modeled=False)
+    bars,reason=_original_minutes(bundle,now,signal_context)
     if bars:
         providers={b.get("source") for b in bars}
         if len(providers)!=1 or not next(iter(providers)):

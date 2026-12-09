@@ -20,10 +20,92 @@ async function readExternalStatus(env,name,key,since){
 
 const headers = {'Cache-Control': 'no-store'};
 
+// The CPU benchmark uses authenticated synthetic fixtures in a separate prefix.
+async function measurePaperCpu(env, day, family) {
+  const ref = JSON.parse(env.PAPER_CPU_FIXTURES || '{}')[family];
+  if (!/^[a-f0-9]{64}$/.test(ref?.fixture || '') || !/^[a-f0-9]{64}$/.test(ref.expected) ||
+      !env.PAPER_CPU_MODEL) throw Error('CPU fixture not configured');
+  const prefix = 'simulation-shadow/cpu-pilot/'+day+'/';
+  const object = await env.CANDLE_ARCHIVE.get(prefix+ref.fixture+'.json.gz');
+  if (!object || object.size > 65536) throw Error('CPU fixture missing');
+  const compressed = await object.arrayBuffer();
+  if (await candleHash(compressed) !== ref.fixture) throw Error('CPU fixture digest');
+  const body = await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  if (body.length > 524288) throw Error('CPU fixture size');
+  const onlyIf = new Headers({'If-None-Match':'*'});
+  // A lost reply cannot cause a second model invocation.
+  if (!await env.CANDLE_ARCHIVE.put(prefix+family+'.claim',ref.fixture,{onlyIf})) return;
+  let status = 'model-unavailable';
+  try {
+    const res = await env.PAPER_CPU_MODEL.fetch('https://model.internal/transition',
+      {method:'POST',body,headers:{'Content-Type':'application/json'}});
+    if (res.ok) {
+      const result = await res.json();
+      status = result.realOrders === false && result.nextStateDigest === ref.expected &&
+        typeof result.stateJson === 'string' && await candleHash(result.stateJson) === ref.expected
+        ? 'matched' : 'different';
+    }
+  } finally {
+    await env.CANDLE_ARCHIVE.put(prefix+family+'.result.json',
+      JSON.stringify({synthetic:true,family,status,expected:ref.expected,at:Date.now()}),{onlyIf});
+  }
+}
+
+// Two original input samples and one separate fixed-fixture CPU call per model.
+export async function capturePaperInput(env, scheduledTime) {
+  // The morning Zurich window always falls on the same UTC calendar date.
+  const utc = new Date(scheduledTime);
+  if (utc.toISOString().slice(0,10) !== env.PAPER_INPUT_PILOT_DAY ||
+      ![20,21,22,23].includes(utc.getUTCMinutes())) return;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit',
+    weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+  }).formatToParts(scheduledTime).map(p=>[p.type,p.value]));
+  const day = [parts.year,parts.month,parts.day].join('-');
+  if (day !== env.PAPER_INPUT_PILOT_DAY || ['Sat','Sun'].includes(parts.weekday) ||
+      parts.hour !== '08' ||
+      Math.abs(Date.now()-scheduledTime) >= 60000) return;
+  if (parts.minute === '22' || parts.minute === '23') {
+    const family = parts.minute === '22' ? 'independent-intraday' : 'confirmed-scenario';
+    return measurePaperCpu(env, day, family);
+  }
+  const key = 'simulation-shadow/input-pilot/'+day+'/08'+parts.minute+'.json.gz';
+  if (await env.CANDLE_ARCHIVE.head(key)) return;
+  const response = await env.CANDLE_ANALYSIS.fetch('https://analysis.internal/paper-input');
+  if (!response.ok) throw Error('External paper input unavailable');
+  const raw = await response.arrayBuffer();
+  if (raw.byteLength > 1024*1024) throw Error('Oversized paper input');
+  const sample = JSON.parse(new TextDecoder().decode(raw));
+  if (sample.scope !== 'external-paper-comparison-v1' || !Number.isSafeInteger(sample.now) ||
+      sample.now < scheduledTime || sample.now >= scheduledTime+60000)
+    throw Error('Paper input outside scheduled minute');
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),
+    b=>b.toString(16).padStart(2,'0')).join('');
+  const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+  await env.CANDLE_ARCHIVE.put(key,await new Response(stream).arrayBuffer(),{
+    onlyIf:new Headers({'If-None-Match':'*'}),customMetadata:{sha256:digest}
+  });
+}
+
 export default {
   async scheduled(event, env, ctx) {
-    if (event.cron === '* * * * 1-5' && env.CANDLE_EXTERNAL_FRAMES === '1') {
-      ctx.waitUntil(collectBiQuoteFrames(env, event.scheduledTime));
+    const scheduledTime = event.scheduledTime;
+    const sharedTick = event.cron === '* * * * *';
+    if (sharedTick && env.PAPER_INPUT_PILOT_DAY)
+      ctx.waitUntil(capturePaperInput(env,scheduledTime));
+    const marketTick = event.cron === '* * * * 1-5' ||
+      (sharedTick && [1,2,3,4,5].includes(new Date(scheduledTime).getUTCDay()));
+    if ((sharedTick || event.cron === '* * * * 1-5') && env.CANDLE_D1_R2_TAIL === '1' &&
+        Math.floor(scheduledTime / 60000) % 10 === 0) {
+      ctx.waitUntil(archiveD1ObservationPage(env, scheduledTime).then(result => {
+        console.log('BOB_D1_R2_ARCHIVE', {scheduledTime,...result});
+      }, error => {
+        console.error('BOB_D1_R2_ARCHIVE', {scheduledTime,status:'error'});
+        throw error;
+      }));
+    }
+    if (marketTick && env.CANDLE_EXTERNAL_FRAMES === '1') {
+      ctx.waitUntil(collectCandleSources(env, scheduledTime));
     } else if (env.CANDLE_EXTERNAL_FRAMES !== '1' && event.cron === '33 * * * 1-5' && env.CANDLE_EXTERNAL_H1 === '1') {
       ctx.waitUntil(collectBiQuoteHour(env, event.scheduledTime));
     }
@@ -125,6 +207,15 @@ export default {
     if (!statisticsAccess && (!env.WRITE_TOKEN ||
         request.headers.get('Authorization') !== 'Bearer ' + env.WRITE_TOKEN))
       return new Response(null, {status: 403, headers});
+    const observationArchive = /^\/v1\/candle-archive\/d1-observations\/(head|[a-f0-9]{64})$/.exec(path);
+    if (observationArchive) {
+      if (request.method !== 'GET') return reply(405);
+      if (!env.CANDLE_ARCHIVE) return reply(503);
+      const id = observationArchive[1];
+      const record = id === 'head' ? (await readObservationHead(env.CANDLE_ARCHIVE))?.data :
+        await restoreD1ObservationPage(env.CANDLE_ARCHIVE, id);
+      return record ? Response.json(record,{headers}) : reply(404);
+    }
     if (path === '/v1/candle-originals/xaus/1h') return receiveXausOriginals(request,env.CANDLE_ARCHIVE);
     const history = /^\/v1\/candle-history\/(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)(\/page)?$/.exec(path);
     if (history)
@@ -499,6 +590,12 @@ async function capacity(request,db,env,ctx) {
     const r=await db.prepare('SELECT slot FROM bob_capacity_v1 ORDER BY slot DESC LIMIT 336').all();
     return Response.json(r.results.map(row=>row.slot),{headers});
   }
+  if(b.op==='contains' && slot(b.slot)) {
+    const r=await db.prepare('SELECT EXISTS(SELECT 1 FROM bob_capacity_v1 WHERE slot=? AND NOT EXISTS(SELECT 1 FROM bob_capacity_v1 WHERE slot>? LIMIT 1 OFFSET 335)) AS stored')
+      .bind(b.slot,b.slot).first();
+    if(r?.stored!==0 && r?.stored!==1) return reply(503);
+    return Response.json(r.stored===1,{headers});
+  }
   if(b.op==='get' && Array.isArray(b.slots) && b.slots.length<=6 && b.slots.every(slot)) {
     const r=await db.prepare('SELECT slot,packed FROM bob_capacity_v1 WHERE slot IN (SELECT value FROM json_each(?)) ORDER BY slot DESC')
       .bind(JSON.stringify(b.slots)).all();
@@ -678,7 +775,7 @@ const candleClock = {'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240};
 const candleSource = {biquote:'biquote · XAU/USD Broker/MT5',xaus:'XAUS · datierte XAU/USD-Historie'};
 
 async function candleHash(s) {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  const bytes = await crypto.subtle.digest('SHA-256', typeof s === 'string' ? new TextEncoder().encode(s) : s);
   return Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,'0')).join('');
 }
 
@@ -930,7 +1027,9 @@ export function dueFrames(now, heads, source='biquote') {
     const closed=Math.floor(now/step)*step-step;
     return (latest.get(source+'/'+frame) || 0)<closed;
   });
-  if(due.length<=3) return due;
+  // XAUS has one transfer slot and performs its own fair selection below.
+  // Pre-truncating its due set aliases the two rotations and can starve 30m.
+  if(source==='xaus' || due.length<=3) return due;
   const minute=Math.floor(now/60000);
   // On close boundaries prioritize trading frames. Rotate one slot on retries
   // so a temporarily unavailable fast series cannot starve slower intervals.
@@ -943,9 +1042,31 @@ async function collectBiQuoteFrames(env, now) {
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
   const pending=dueFrames(now,heads.results).map(frame=>collectFrame(env,frame,true));
-  if(env.CANDLE_EXTERNAL_XAUS==='1') pending.push(collectXausFrames(env,now));
   const jobs=await Promise.allSettled(pending);
   const failures=jobs.filter(job=>job.status==='rejected');
+  if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
+}
+
+// Keep the backup source independent of the primary provider's HTTP/freshness
+// gate. The existing shared minute tick still owns both bounded branches.
+// Neither a stale primary nor a rejected promise can suppress the other.
+export function xausTradingWindow(now) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone:'Europe/Zurich',weekday:'short',hour:'2-digit',hourCycle:'h23'
+  }).formatToParts(now);
+  const weekday = parts.find(p=>p.type==='weekday')?.value;
+  const hour = Number(parts.find(p=>p.type==='hour')?.value);
+  return ['Mon','Tue','Wed','Thu','Fri'].includes(weekday) && hour>=8 && hour<22;
+}
+
+export async function collectCandleSources(env, now, collectors = {}) {
+  const biquote = collectors.biquote ?? collectBiQuoteFrames;
+  const xaus = collectors.xaus ?? collectXausFrames;
+  const work = [Promise.resolve().then(()=>biquote(env,now))];
+  if (env.CANDLE_EXTERNAL_XAUS==='1' && xausTradingWindow(now))
+    work.push(Promise.resolve().then(()=>xaus(env,now)));
+  const jobs = await Promise.allSettled(work);
+  const failures = jobs.filter(job=>job.status==='rejected');
   if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
 }
 
@@ -973,8 +1094,6 @@ async function xausPacket(frame, requestedRange) {
 }
 
 async function collectXausFrames(env, now) {
-  const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',hour:'2-digit',hourCycle:'h23'}).format(now));
-  if(hour<8 || hour>=22) return;
   const db=env.DB.withSession('first-primary');
   const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key LIKE 'xaus/%'").all();
   const frame = xausCollectionFrame(now, heads.results);
@@ -985,15 +1104,32 @@ export function xausCollectionFrame(now, heads) {
   const due = dueFrames(now, heads, 'xaus');
   const minute = Math.floor(now / 60000);
   if (minute % 2 === 0 && due.includes('1m')) return '1m';
-  const slower = due.filter(frame => frame !== '1m');
-  if (slower.length) return slower[Math.floor(minute / 2) % slower.length];
+  // Rotate against the fixed full list, not a changing/truncated list. Every
+  // continuously due slower frame gets an odd-minute slot in each aligned
+  // ten-minute block, even if other frames remain overdue. Keep the due
+  // phase fixed across blocks; the shifted phase is only for corrections.
+  const frames = ['5m', '15m', '30m', '1h', '4h'];
+  const dueSlot = Math.floor(minute / 2);
+  const slot = dueSlot + Math.floor(minute / 10);
+  for (let offset=0; offset<frames.length; offset++) {
+    const frame = frames[(dueSlot+offset)%frames.length];
+    if (due.includes(frame)) return frame;
+  }
   if (minute % 2 === 0) return '1m';
 
-  // Spend the other transfer on corrections even when the next close is hours away.
-  // Shift the rotation each block so regular 5m/15m closes cannot monopolize a slot.
-  const frames = ['5m', '15m', '30m', '1h', '4h'];
-  const slot = Math.floor(minute / 2) + Math.floor(minute / 10);
+  // With no overdue slower frame, preserve the existing correction rotation.
   return frames[slot % frames.length];
+}
+
+// The memo is derived, not an original candle revision. Preserve the existing
+// ordering and same-revision repair semantics; only exact replay is a no-op.
+export async function saveCandleMemo(db,key,revision,rows) {
+  return db.prepare(`INSERT INTO bob_candle_window_memo_v1(source_key,revision,payload)
+    VALUES(?,?,?) ON CONFLICT(source_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload
+    WHERE excluded.revision>bob_candle_window_memo_v1.revision
+      OR (excluded.revision=bob_candle_window_memo_v1.revision
+          AND excluded.payload IS NOT bob_candle_window_memo_v1.payload)`)
+    .bind(key,revision,JSON.stringify(rows)).run();
 }
 
 async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null) {
@@ -1043,9 +1179,7 @@ async function collectFrame(env,frame,memoized,source='biquote',captured=null,ob
     }
   }
   if (memoized && (cold || target.changed.length)) {
-    await db.prepare(`INSERT INTO bob_candle_window_memo_v1(source_key,revision,payload)
-      VALUES(?,?,?) ON CONFLICT(source_key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload
-      WHERE excluded.revision>=bob_candle_window_memo_v1.revision`).bind(key,revision,JSON.stringify(target.rows)).run();
+    await saveCandleMemo(db,key,revision,target.rows);
   }
   console.log('BOB_EXTERNAL_CANDLE',key,revision,target.changed.length);
   return {sourceKey:key,revision,changed:target.changed.length,latest:target.final.latest};
@@ -1186,12 +1320,31 @@ const originalDayMs = 86400000;
 const originalKey = day => 'gold-candle-originals/v1/xaus/1h/' + day + '.json';
 const originalId = row => row.open_time + '/' + row.fingerprint;
 
+function originalValue(value) {
+  return JSON.isRawJSON(value) ? Number(value.rawJSON) : value;
+}
+
+function sameOriginalField(a, b) {
+  if (a === b) return true;
+  if ((!JSON.isRawJSON(a) && !JSON.isRawJSON(b)) || originalValue(a) !== originalValue(b)) return false;
+  // A legacy daily copy can spell 5.0 as 5. Compare exact decimals after
+  // the cheap numeric check so distinct high-precision tokens cannot alias.
+  const decimal = value => {
+    const [mantissa, exp = '0'] = JSON.stringify(value).toLowerCase().split('e');
+    const [whole, fraction = ''] = mantissa.split('.');
+    const digits = whole + fraction;
+    const coefficient = digits.replace(/0+$/, '');
+    return coefficient.replace(/^0+/, '') + 'e' + (Number(exp) - fraction.length + digits.length - coefficient.length);
+  };
+  return decimal(a) === decimal(b);
+}
+
 function originalEqual(a, b) {
   const fields = ['openTime','open','high','low','close','source','instrument','isOpen','providerIsOpen'];
   return a.source_key === b.source_key && a.open_time === b.open_time &&
     a.fingerprint === b.fingerprint && a.recorded_at === b.recorded_at &&
     Object.keys(a.payload).length === fields.length && Object.keys(b.payload).length === fields.length &&
-    fields.every(k => a.payload[k] === b.payload[k]);
+    fields.every(k => sameOriginalField(a.payload[k], b.payload[k]));
 }
 
 function validOriginal(row) {
@@ -1200,18 +1353,19 @@ function validOriginal(row) {
       row.open_time <= 0 || row.open_time % 3600000 || !/^[a-f0-9]{64}$/.test(row.fingerprint) ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(row.recorded_at) || !p) return false;
   const at = Date.parse(row.recorded_at);
+  const [open, high, low, close] = [p.open,p.high,p.low,p.close].map(originalValue);
   return Number.isFinite(at) && at >= row.open_time + 3600000 && at <= Date.now()+60000 &&
     p.openTime === row.open_time && p.source === candleSource.xaus && p.instrument === 'XAU/USD' &&
     p.isOpen === false && p.providerIsOpen === false && Object.keys(p).length === 9 &&
-    [p.open,p.high,p.low,p.close].every(v => Number.isFinite(v) && v > 0) &&
-    p.low <= Math.min(p.open,p.close) && p.high >= Math.max(p.open,p.close);
+    [open,high,low,close].every(v => Number.isFinite(v) && v > 0) &&
+    low <= Math.min(open,close) && high >= Math.max(open,close);
 }
 
 async function readOriginalDay(bucket, day) {
   const object = await bucket.get(originalKey(day));
   if (!object) return {rows:[], etag:null};
   if (object.size > 1500000) throw Error('Original day exceeds read budget');
-  const rows = await object.json();
+  const rows = JSON.parse(await object.text(), preserveArchivePrice);
   if (!Array.isArray(rows) || rows.some(r => !validOriginal(r) ||
       Math.floor(r.open_time / originalDayMs) !== day)) throw Error('Invalid stored original day');
   return {rows, etag:object.etag};
@@ -1224,7 +1378,7 @@ async function appendOriginalDay(bucket, day, batch) {
     for (const row of batch) {
       const previous = map.get(originalId(row));
       if (previous && !originalEqual(previous,row)) throw Error('Conflicting original revision');
-      map.set(originalId(row),row);
+      if (!previous) map.set(originalId(row),row);
     }
     if (map.size === saved.rows.length) return;
     const data = JSON.stringify([...map.values()]);
@@ -1242,7 +1396,7 @@ async function receiveXausOriginals(request, bucket) {
   if (request.method !== 'POST' || !bucket) return reply(405);
   const size = Number(request.headers.get('Content-Length'));
   if (!Number.isSafeInteger(size) || size<1 || size>32768) return reply(413);
-  const rows = await request.json();
+  const rows = JSON.parse(await request.text(), preserveArchivePrice);
   if (!Array.isArray(rows) || !rows.length || rows.length>16 || !rows.every(validOriginal)) return reply(400);
   const days = new Map();
   for (const row of rows) {
@@ -1252,6 +1406,12 @@ async function receiveXausOriginals(request, bucket) {
   }
   for (const [day, batch] of days) await appendOriginalDay(bucket,day,batch);
   return Response.json(rows.map(r=>[r.open_time,r.fingerprint,r.recorded_at]),{headers});
+}
+
+function preserveArchivePrice(key, value, context) {
+  if (typeof value === 'number' && (key === 'open' || key === 'high' || key === 'low' || key === 'close') &&
+      context.source !== JSON.stringify(value)) return JSON.rawJSON(context.source);
+  return value;
 }
 
 async function historicalSeries(request, env, key, frame, paged) {
@@ -1334,7 +1494,10 @@ async function historicalSeries(request, env, key, frame, paged) {
     const text=await new Response(obj.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text();
     if (text.length!==p.uncompressedBytes || await candleHash(text)!==p.sourceReceipt.sha256)
       return new Response(null,{status:503,headers});
-    for(const row of JSON.parse(text)) {
+    // The source receipts hash Python JSON. Preserve each archived OHLC
+    // token on both exact-clock and paginated reads for every series.
+    const rows = JSON.parse(text, preserveArchivePrice);
+    for(const row of rows) {
       if(row.source_key===key && row.open_time>=first && row.open_time<=clock && row.recorded_at<=asOf)
         revisions.push(row);
     }
@@ -1355,7 +1518,9 @@ async function historicalSeries(request, env, key, frame, paged) {
       const prior=identities.get(id);
       if (prior && !(useOriginalDays ? originalEqual(prior,row) : JSON.stringify(prior)===JSON.stringify(row)))
         return new Response(null,{status:503,headers});
-      identities.set(id,row);
+      // The authenticated snapshot keeps its original spelling even when
+      // an older daily object contains a numerically equal, normalized copy.
+      if (!prior) identities.set(id,row);
     }
     revisions.length=0;
     revisions.push(...identities.values());
@@ -1379,4 +1544,139 @@ async function historicalSeries(request, env, key, frame, paged) {
   }
   return Response.json({key,openTime:clock,asOf,manifest:manifestId,...(deltas.length?{deltas}:{}),
     status:revisions.length===0?'absent':revisions.length===1?'unique':'ambiguous',revisions},{headers});
+}
+
+// Native D1 observations have a different fingerprint and observation clock from
+// the older PostgreSQL archive. Preserve the producer's exact JSON text.
+const d1ArchivePrefix = 'gold-candle-history/v1/d1-observations/';
+const observationHash = /^[0-9a-f]{64}$/;
+const observationSeries = /^(biquote|xaus)\/(1m|5m|15m|30m|1h|4h)$/;
+const observationPageLimit = 128;
+const observationPageBytes = 524288;
+const initialObservationCursor = start => [start, '', 0, ''];
+const observationCursor = row => [row.d1_first_seen_ms, row.source_key, row.open_time, row.digest];
+
+function validObservationCursor(cursor, start) {
+  if (!Array.isArray(cursor) || cursor.length !== 4) return false;
+  const [seen,series,clock,digest] = cursor;
+  return Number.isSafeInteger(seen) && seen >= start &&
+    (seen === start && series === '' && clock === 0 && digest === '' ||
+      observationSeries.test(series) && Number.isSafeInteger(clock) && clock > 0 && observationHash.test(digest));
+}
+
+function cursorFollows(left, right) {
+  for (let i=0; i<left.length; i++) {
+    if (left[i] !== right[i]) return left[i] > right[i];
+  }
+  return false;
+}
+
+async function validateObservationPage(page) {
+  if (page.version !== 1 || page.provenance !== 'd1-first-seen' ||
+      !Number.isSafeInteger(page.start) || page.start <= 0 || !validObservationCursor(page.after,page.start) ||
+      (page.previous === null ? page.after[1] !== '' :
+        !observationHash.test(page.previous) || page.after[1] === '') ||
+      !Array.isArray(page.rows) || !page.rows.length || page.rows.length > observationPageLimit)
+    throw Error('Invalid D1 observation page');
+  let prior = page.after;
+  for (const row of page.rows) {
+    const cursor = observationCursor(row);
+    if (!validObservationCursor(cursor,page.start) || !cursor[1] || !cursorFollows(cursor,prior))
+      throw Error('Invalid D1 observation order');
+    const [source,frame] = row.source_key.split('/');
+    const window = candleWindow([row.payload],source,frame);
+    if (window.latest !== row.open_time || row.open_time + candleClock[frame]*60000 > row.d1_first_seen_ms ||
+        await candleHash(row.payload) !== row.digest) throw Error('D1 observation identity mismatch');
+    prior = cursor;
+  }
+  return prior;
+}
+
+async function readObservationHead(bucket) {
+  const object = await bucket.get(d1ArchivePrefix+'head.json');
+  if (!object) return null;
+  if (object.size > 2048) throw Error('Oversized D1 observation head');
+  const data = await object.json();
+  if (data.version !== 1 || !observationHash.test(data.tip) ||
+      !Number.isSafeInteger(data.start) || data.start <= 0 ||
+      !validObservationCursor(data.after,data.start) || !data.after[1] || !object.etag)
+    throw Error('Invalid D1 observation head');
+  return {data,etag:object.etag};
+}
+
+async function readObservationPageBytes(bucket, id) {
+  if (!observationHash.test(id)) throw Error('Invalid D1 observation digest');
+  const object = await bucket.get(d1ArchivePrefix+id+'.json.gz');
+  if (!object) return null;
+  if (object.size > observationPageBytes) throw Error('Oversized D1 observation object');
+  let size = 0;
+  const bounded = new TransformStream({transform(chunk,controller) {
+    size += chunk.byteLength;
+    if (size > observationPageBytes) throw Error('Oversized D1 observation text');
+    controller.enqueue(chunk);
+  }});
+  const bytes = await new Response(object.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).arrayBuffer();
+  if (await candleHash(bytes) !== id) throw Error('D1 archive checksum mismatch');
+  return bytes;
+}
+
+export async function restoreD1ObservationPage(bucket, id) {
+  const bytes = await readObservationPageBytes(bucket,id);
+  if (!bytes) return null;
+  const page = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  await validateObservationPage(page);
+  return page;
+}
+
+export async function archiveD1ObservationPage(env, now) {
+  const start = Number(env.CANDLE_D1_R2_START_MS);
+  const end = now - 120000;
+  if (!Number.isSafeInteger(start) || start <= 0 || start > end || !env.CANDLE_ARCHIVE)
+    throw Error('Missing D1 archive boundary or binding');
+  const bucket = env.CANDLE_ARCHIVE;
+  const head = await readObservationHead(bucket);
+  if (head && head.data.start !== start) throw Error('D1 archive origin changed');
+  const after = head?.data.after ?? initialObservationCursor(start);
+  // Every new revision gets its first_seen timestamp in the committing D1 INSERT.
+  // A stable delay closes timestamp ties. NULL (unknown historical observation
+  // time) has separate provenance and is never promoted to a timestamped row.
+  const db = env.DB.withSession('first-primary');
+  const {results:rows} = await db.prepare(`SELECT source_key,open_time,digest,payload,d1_first_seen_ms
+    FROM bob_candle_d1_revision_v1 INDEXED BY bob_candle_d1_observation_archive_order
+    WHERE d1_first_seen_ms IS NOT NULL AND (d1_first_seen_ms,source_key,open_time,digest)>(?,?,?,?)
+      AND d1_first_seen_ms<=? ORDER BY d1_first_seen_ms,source_key,open_time,digest LIMIT ?`)
+    .bind(...after,end,observationPageLimit).all();
+  if (!rows.length) return {status:'caught-up',through:end,tip:head?.data.tip ?? null,cursorSeenMs:after[0]};
+  const page = {version:1,provenance:'d1-first-seen',start,previous:head?.data.tip ?? null,after,rows};
+  const encoder = new TextEncoder();
+  let text = JSON.stringify(page);
+  if (encoder.encode(text).byteLength > observationPageBytes) {
+    // D1 limits rows, but R2 restoration limits UTF-8 bytes. Keep the largest
+    // complete prefix; the unchanged keyset query resumes at its last row.
+    let size = encoder.encode(JSON.stringify({...page,rows:[]})).byteLength;
+    let count = 0;
+    for (const row of rows) {
+      size += encoder.encode(JSON.stringify(row)).byteLength + (count ? 1 : 0);
+      if (size > observationPageBytes) break;
+      count++;
+    }
+    if (!count) throw Error('Single D1 observation exceeds archive limit');
+    page.rows = rows.slice(0,count);
+    text = JSON.stringify(page);
+  }
+  const last = await validateObservationPage(page);
+  const id = await candleHash(text);
+  const key = d1ArchivePrefix+id+'.json.gz';
+  if (!await bucket.head(key)) {
+    const compressed = await new Response(new Response(text).body.pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    await bucket.put(key,compressed,{onlyIf:{etagDoesNotMatch:'*'}});
+  }
+  // A matching SHA of decompressed R2 bytes proves the page matches the page
+  // validated above. Independent restore still validates every row it reads.
+  if (!await readObservationPageBytes(bucket,id)) throw Error('Missing D1 observation readback');
+  const next = {version:1,start,tip:id,after:last};
+  const updated = await bucket.put(d1ArchivePrefix+'head.json',JSON.stringify(next),
+    {onlyIf:head ? {etagMatches:head.etag} : {etagDoesNotMatch:'*'}});
+  if (!updated) return {status:'concurrent-update'};
+  return {status:'archived',tip:id,count:page.rows.length,cursorSeenMs:last[0]};
 }

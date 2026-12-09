@@ -40,12 +40,14 @@ class DB:
     def __init__(self, feed,reader,audit):
         self.feed=feed;self.reader=reader;self.audit=audit;self.writes=0
         self.lock=True
+        self.queries=[]
     def __call__(self):return self
     def __enter__(self):return self
     def __exit__(self,*args):return False
     def transaction(self):return nullcontext()
     def commit(self):pass
     def execute(self,sql,args=None):
+        self.queries.append(sql)
         if 'FROM bob_paper_products' in sql:return Row(self.feed)
         if 'FROM bob_degiro_product_audit' in sql:return Row(self.audit)
         if 'FROM bob_android_read_runs' in sql:return Row(self.reader)
@@ -160,6 +162,21 @@ class WeekendTests(unittest.TestCase):
         self.assertNotIn(ISINS[0],wk.plan(feed,reader,revised,SUNDAY))
         self.assertEqual(revised['items'][0]['weekendLeverageFollowup']['state'],
                          'source-evidence-unavailable')
+
+    def test_idle_weekend_reads_only_required_rows(self):
+        feed, reader, audit = sample()
+        for run, expected_reads in (
+            (None, 1),
+            (dict(reader, receivedAt="2026-10-30T08:00:00Z"), 1),
+            (dict(reader, results=[]), 2),
+        ):
+            with self.subTest(run=run):
+                db = DB(feed, run, audit)
+                result = wk.once(db, SUNDAY, collect=lambda *_: self.fail('unexpected lookup'))
+                self.assertEqual(result, dict(state='no-missing-targets', checked=0, ordersEnabled=False))
+                self.assertEqual(len(db.queries), expected_reads)
+                self.assertFalse(any('bob_degiro_product_audit' in sql for sql in db.queries))
+                self.assertEqual(db.writes, 0)
 
     def test_one_bounded_background_round_is_idempotent_with_no_market_orders(self):
         feed,reader,audit=sample();db=DB(feed,reader,audit)

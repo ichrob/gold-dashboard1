@@ -52,8 +52,8 @@ def reader_terminal_isins(conn, products, now):
     available=conn.execute("SELECT to_regclass('bob_degiro_product_audit')").fetchone()
     if not available or not available[0]:
         return set()
-    row=conn.execute('SELECT payload FROM bob_degiro_product_audit WHERE id=1').fetchone()
-    audit=row[0] if row and isinstance(row[0],dict) else {}
+    from degiro_product_audit import load
+    audit=load(conn, now*1000) or {}
     try:
         checked=datetime.fromisoformat(audit.get('lastCheckedAt','').replace('Z','+00:00'))
         if checked.tzinfo is None or not 0 <= now-checked.timestamp() <= 14*3600:
@@ -454,7 +454,12 @@ def handle(conn,payload,now):
     if payload['action']=='list-status':
         batch=payload.get('value',{}).get('batchId')
         if not isinstance(batch,str) or not re.fullmatch('[a-f0-9]{32}',batch):raise ValueError('Invalid batch')
-        row=conn.execute('SELECT import_receipt, parsed_items, created_at FROM bob_android_list_images WHERE batch_id=%s AND token_hash=%s',(batch,digest)).fetchone()
+        selected = payload.get('value', {}).get('refreshIsins')
+        row = conn.execute("""SELECT import_receipt, parsed_items, created_at,
+            CASE WHEN %s AND created_at < to_timestamp(%s)
+                 THEN payload->'images'->-1->>'at' END
+            FROM bob_android_list_images WHERE batch_id=%s AND token_hash=%s""",
+            (selected is not None, now-14*3600, batch, digest)).fetchone()
         plan=[]
         refresh=[]
         reuse_batch=None
@@ -464,10 +469,15 @@ def handle(conn,payload,now):
             products=(saved[0] or {}).get('products',[]) if saved else []
             terminal_isins=reader_terminal_isins(conn,products,now)
             plan=detail_plan(row[1] or [],products,now,terminal_isins)
-            selected=payload.get('value',{}).get('refreshIsins')
             if selected is not None:
-                if row[2] is None or not 0 <= now-row[2].timestamp() <= 14*3600:
-                    raise ValueError('Owned list expired for targeted refresh')
+                if row[2] is None or row[2].timestamp() > now:
+                    raise ValueError('Invalid list time for targeted refresh')
+                if now - row[2].timestamp() > 14 * 3600:
+                    original = row[3]
+                    current = (saved[0] or {}).get('listUploadedAt') if saved else None
+                    from android_observations import timestamp
+                    if not original or not current or timestamp(original) != timestamp(current):
+                        raise ValueError('Saved list revision no longer current for targeted refresh')
                 refresh=refresh_plan(row[1] or [],products,selected,terminal_isins)
         # A native OCR attempt may remain waiting-memory or fail exactly
         # with MemoryError on the 512-MiB server. These states prove that

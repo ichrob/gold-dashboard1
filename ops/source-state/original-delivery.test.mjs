@@ -10,7 +10,7 @@ test('late source correction, retry, readback and concurrent writes retain origi
     async put(key, data, {onlyIf}) {
       const old = objects.get(key);
       if (onlyIf.etagDoesNotMatch === '*' ? old : old?.etag !== onlyIf.etagMatches) return null;
-      const object = {size:data.length, etag:String(++puts), async json() {return JSON.parse(data);}};
+      const object = {size:data.length, etag:String(++puts), async text() {return data;}};
       objects.set(key,object);
       return object;
     }
@@ -21,7 +21,7 @@ test('late source correction, retry, readback and concurrent writes retain origi
     payload:{openTime:t,open:5,close:6,high:7,low:4,isOpen:false,providerIsOpen:false,
       source:'XAUS · datierte XAU/USD-Historie',instrument:'XAU/USD'}};
   const send = async (rows,token='test') => {
-    const body=JSON.stringify(rows);
+    const body=typeof rows === 'string' ? rows : JSON.stringify(rows);
     return worker.fetch(new Request('https://example.invalid/v1/candle-originals/xaus/1h',{
       method:'POST',body,headers:{Authorization:'Bearer '+token,'Content-Length':String(Buffer.byteLength(body))}
     }),env,{});
@@ -29,11 +29,17 @@ test('late source correction, retry, readback and concurrent writes retain origi
   assert.equal((await send([base],'wrong')).status,403);
   assert.equal((await send([{...base,source_key:'biquote/1h'}])).status,400);
   const second={...base,fingerprint:'b'.repeat(64),payload:{...base.payload,close:6.5}};
-  const responses=await Promise.all([send([base]),send([second])]);
+  const original = JSON.stringify([base]).replace('"open":5,','"open":5.0,');
+  const responses=await Promise.all([send(original),send([second])]);
   for(const r of responses) assert.equal(r.status,200);
-  assert.equal((await objects.values().next().value.json()).length,2);
+  const stored=await objects.values().next().value.text();
+  assert.equal(JSON.parse(stored).length,2);
+  assert.match(stored,/"open":5\.0,/);
   const previous=puts;
   assert.deepEqual(await (await send([base])).json(),[[t,base.fingerprint,base.recorded_at]]);
   assert.equal(puts,previous);
+  await send([base, {...second, fingerprint:'c'.repeat(64)}]);
+  assert.match(await objects.values().next().value.text(), /"open":5\.0,/);
+  await assert.rejects(send(original.replace('"open":5.0','"open":5.0000000000000001')),/Conflicting/);
   await assert.rejects(send([{...base,recorded_at:'2026-01-02T07:01:00.000321Z'}]),/Conflicting/);
 });

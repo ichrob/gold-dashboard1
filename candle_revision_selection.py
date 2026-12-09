@@ -5,7 +5,6 @@ from urllib.parse import urlencode
 from urllib.request import Request
 
 PRICE_FIELDS = ('open', 'high', 'low', 'close')
-HOUR_MS = 3_600_000
 
 
 def encode(value):
@@ -53,23 +52,25 @@ def resolve(selection, revisions):
     return rows
 
 
-def read_external(selection, key, manifest, as_of, opener, token):
+def read_external(selection, key, manifest, as_of, opener, token, *, require_d1_at_decision=False):
     from gold_research_archive_parity import BASE, HEX64, MAX_BYTES
     from datetime import timezone
-    if (key not in ('xaus/1h', 'biquote/1h') or not HEX64.fullmatch(manifest)
+    from candle_reliability import FRAMES, KEYS
+    if (key not in KEYS or not HEX64.fullmatch(manifest)
             or as_of.tzinfo is None or not token):
         raise ValueError('Invalid candle archive request')
     stamp = as_of.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    step = FRAMES[key.split('/')[1]] * 60000
     windows = {}
     for clock, _, _ in selection['pins']:
-        if type(clock) is not int or clock <= 0 or clock % HOUR_MS:
-            raise ValueError('Invalid H1 candle time')
-        windows.setdefault(clock // (64 * HOUR_MS), []).append(clock)
+        if type(clock) is not int or clock <= 0 or clock % step:
+            raise ValueError('Invalid candle time')
+        windows.setdefault(clock // (64 * step), []).append(clock)
     revisions = []
     for clocks in windows.values():
         first, last = min(clocks), max(clocks)
         query = urlencode(dict(manifest=manifest, asOf=stamp, firstOpenTime=first,
-                               beforeOpenTime=last + HOUR_MS))
+                               beforeOpenTime=last + step))
         request = Request(BASE + key + '/page?' + query, headers={
             'Authorization': 'Bearer ' + token, 'User-Agent': 'Bob-Private-Candle-History/1'})
         with opener.open(request, timeout=15) as response:
@@ -84,7 +85,8 @@ def read_external(selection, key, manifest, as_of, opener, token):
             if (row['source_key'] != key or not first <= row['open_time'] <= last
                     or row['recorded_at'] > stamp):
                 raise ValueError('Out-of-scope candle revision')
-            revisions.append(row)
+            if not require_d1_at_decision:
+                revisions.append(row)
         for row in page.get('d1Revisions', []):
             clock, raw = row['open_time'], row['payload']
             seen = row['d1_first_seen_ms']

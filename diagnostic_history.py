@@ -77,13 +77,6 @@ def init(conn):
     # can therefore block the old instance's diagnostic INSERT.  Established
     # databases only need catalog reads; first-install races retain the
     # original IF NOT EXISTS protection.
-    table = conn.execute(
-        "SELECT to_regclass('bob_diagnostic_history')").fetchone()
-    if not table or table[0] is None:
-        conn.execute('''CREATE TABLE IF NOT EXISTS bob_diagnostic_history (
-            id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, decision_id TEXT,
-            stage TEXT NOT NULL, observed_at DOUBLE PRECISION NOT NULL,
-            recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), build TEXT, payload JSONB NOT NULL)''')
     indexes = (
         ('bob_diagnostic_history_time',
          'CREATE INDEX IF NOT EXISTS bob_diagnostic_history_time ON bob_diagnostic_history(recorded_at DESC)'),
@@ -94,6 +87,22 @@ def init(conn):
         ('bob_diagnostic_history_trace',
          'CREATE INDEX IF NOT EXISTS bob_diagnostic_history_trace ON bob_diagnostic_history(trace_id,recorded_at)'),
     )
+    # Established installations need only one catalog round trip. Keep
+    # the original individual checks on the first-install/repair path.
+    present = conn.execute(
+        'SELECT to_regclass(%s), to_regclass(%s), to_regclass(%s), '
+        'to_regclass(%s), to_regclass(%s)',
+        ('bob_diagnostic_history', *(name for name, _ in indexes))
+    ).fetchone()
+    if present and len(present) == 5 and all(value is not None for value in present):
+        return
+    table = conn.execute(
+        "SELECT to_regclass('bob_diagnostic_history')").fetchone()
+    if not table or table[0] is None:
+        conn.execute('''CREATE TABLE IF NOT EXISTS bob_diagnostic_history (
+            id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, decision_id TEXT,
+            stage TEXT NOT NULL, observed_at DOUBLE PRECISION NOT NULL,
+            recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), build TEXT, payload JSONB NOT NULL)''')
     for name, statement in indexes:
         present = conn.execute('SELECT to_regclass(%s)', (name,)).fetchone()
         if not present or present[0] is None:
@@ -375,6 +384,9 @@ def _sender(operational=False):
             with _LOCK:
                 if queue and queue[0]['id']==event['id']:queue.popleft()
                 _STATS['stored']+=1;_STATS['lastStoredAt']=time.time()
+                if event.get('stage') == 'health':
+                    _STATS['lastHealthAcknowledgedAt'] = _STATS['lastStoredAt']
+                    _STATS['lastHealthObservedAt'] = event['at']
         except Exception:
             with _LOCK:_STATS['failures']+=1
             time.sleep(10)

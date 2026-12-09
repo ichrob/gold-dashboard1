@@ -44,7 +44,7 @@ class Database:
             return Rows((self.lock,))
         if 'SELECT payload FROM bob_paper_products' in sql:
             return Rows((copy.deepcopy(self.feed),) if self.feed else None)
-        if 'SELECT payload FROM bob_degiro_product_audit' in sql:
+        if 'FROM bob_degiro_product_audit' in sql:
             return Rows((copy.deepcopy(self.checked),) if self.checked else None)
         if 'UPDATE bob_degiro_product_audit' in sql:
             self.checked['marketContext'] = params[0]

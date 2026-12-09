@@ -72,6 +72,27 @@ class IssuerContractTests(unittest.TestCase):
             q=record();q['metadata'][field]=value
             with patch.object(c,'fetch',side_effect=AssertionError('network')):self.assertIs(c.apply(q,ISIN),q)
 
+    def test_cache_hit_prunes_expired_entries_without_network(self):
+        cached=dict(state='active',currencyTreatment=proof())
+        c._CACHE.update({ISIN:(200,cached),'expired':(100,{}),
+                         'fresh':(101,{'state':'unavailable'})})
+        with patch.object(c.time,'monotonic',return_value=100), \
+                patch('product_quotes.issuer_json') as network:
+            self.assertEqual(c.fetch(ISIN),cached)
+        network.assert_not_called()
+        self.assertEqual(set(c._CACHE),{ISIN,'fresh'})
+        self.assertEqual(c._CACHE[ISIN][0],200)
+
+    def test_selected_cache_entry_at_exact_expiry_is_refreshed(self):
+        c._CACHE.update({ISIN: (100, {'state': 'active'}), 'fresh': (101, {'state': 'unavailable'})})
+        with patch.object(c.time, 'monotonic', return_value=100), \
+                patch('product_quotes.issuer_json', side_effect=OSError('offline')) as network:
+            self.assertEqual(c.fetch(ISIN)['code'], 'KID_UNAVAILABLE')
+            self.assertEqual(c.fetch(ISIN)['code'], 'KID_UNAVAILABLE')
+            network.assert_called_once()
+        self.assertEqual(c._CACHE[ISIN][0], 1000)
+        self.assertEqual(c._CACHE['fresh'][0], 101)
+
     def test_failure_cached_and_no_html_or_redirect_accepted(self):
         with patch('product_quotes.issuer_json',side_effect=HTTPError('url',403,'Denied',{},None)) as fetch:
             self.assertEqual(c.fetch(ISIN)['code'],'HTTP_403')

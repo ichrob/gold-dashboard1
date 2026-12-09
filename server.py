@@ -13,6 +13,7 @@ import degiro_sync
 import degiro_sandbox
 import degiro_sandbox_panel
 import snaptrade_bridge
+import repair_supervision
 import snaptrade_panel
 import vollautomatisch_panel
 import vollautomatisch_engine
@@ -91,8 +92,15 @@ def read_private_report_for_mcp(path, query=None):
     request = Request(base + path, method="GET",
                       headers={"X-Bob-Push-Token": PUSH_SERVICE_TOKEN,
                                "Accept": "application/json"})
+    compressed = path == '/simulation-status'
+    if compressed:
+        request.add_header('Accept-Encoding', 'gzip')
     with urlopen(request, timeout=8) as response:
-        body = response.read(2 * 1024 * 1024 + 1)
+        if compressed:
+            from json_response import read_http_body
+            body = read_http_body(response, 2 * 1024 * 1024)
+        else:
+            body = response.read(2 * 1024 * 1024 + 1)
     if len(body) > 2 * 1024 * 1024:
         raise ValueError("Private audit too large")
     result = json.loads(body)
@@ -371,7 +379,7 @@ def service_health(*, record_repair=None):
         reasons.append('market-feed-not-current')
     if FIB_MONITOR_HEALTH['configured'] and background['status'] != 'ok':
         reasons.append('background-not-current')
-    import repair_supervision, product_source_recovery
+    import product_source_recovery
     supervision = repair_supervision.health(_HEALING_WATCH_THREAD is not None and _HEALING_WATCH_THREAD.is_alive())
     if supervision['state'] in ('stopped', 'stalled'):
         reasons.append('repair-watch-stalled')
@@ -380,7 +388,7 @@ def service_health(*, record_repair=None):
             'runtime': {'processId': PROCESS_ID, 'startedAt': datetime.fromtimestamp(PROCESS_STARTED_AT, timezone.utc).isoformat(),
                         'uptimeSeconds': max(0, int(time.monotonic()-PROCESS_STARTED_MONOTONIC))},
             'ready': not reasons, 'reasons': reasons,
-            'fibonacciMonitor': dict(FIB_MONITOR_HEALTH), 'automaticCollection': collection,
+            'fibonacciMonitor': dict(FIB_MONITOR_HEALTH, threadRunning=bool(_FIB_THREAD and _FIB_THREAD.is_alive())), 'automaticCollection': collection,
             'auxiliaryWorkers': auxiliary, 'repairSupervision': supervision,
             'sourceRecovery': product_source_recovery.health(),
             'marketRecovery': __import__('market_recovery').health(),
@@ -389,6 +397,8 @@ def service_health(*, record_repair=None):
         record_repair = repair_supervision.render_analysis_enabled()
     if record_repair:
         bob_self_healing.observe(result)
+    import external_source_cycle
+    result['externalSourceCycle'] = external_source_cycle.status()
     result["repairPendingCodes"] = bob_self_healing.pending_codes()
     return result
 
@@ -431,7 +441,6 @@ def _healing_watch_cycle():
     self-healing event persistence.  Passive /health reads remain available for
     unavoidable live detection and acceptance.
     """
-    import repair_supervision
     if repair_supervision.render_analysis_enabled():
         maintain_known_workers()
         import market_recovery
@@ -455,6 +464,8 @@ def _healing_watch_loop():
 
 def start_healing_watch():
     global _HEALING_WATCH_THREAD
+    if not repair_supervision.render_analysis_enabled():
+        return
     with _HEALING_WATCH_LOCK:
         if _HEALING_WATCH_THREAD is None or not _HEALING_WATCH_THREAD.is_alive():
             _HEALING_WATCH_THREAD = threading.Thread(
@@ -2061,8 +2072,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             # Idempotent worker checks; the independent 30-second local watcher
             # provides the same checks while the browser is closed.
-            start_healing_watch()
-            maintain_known_workers()
+            if repair_supervision.render_analysis_enabled():
+                start_healing_watch()
+                maintain_known_workers()
             body = json.dumps(service_health(),separators=(",",":")).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2530,6 +2542,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if urlparse(self.path).path == "/internal/source-cycle":
+            import external_source_cycle
+            external_source_cycle.handle(self)
+            return
+        if urlparse(self.path).path == "/internal/repair-worker":
+            import external_worker_repair
+            external_worker_repair.handle(self)
+            return
         if __import__('android_telemetry_http').route(self,'POST',urlparse(self.path).path,android_diagnostic_rpc):return
         if archive_connect_web.route(self, USER, PASSWORD):
             return
@@ -3060,7 +3080,7 @@ def fibonacci_monitor_loop():
                 source_trace = diagnostic_history.trace(bundle)
                 diagnostic_history.emit('input', source_trace, {**(bundle.get('spots') or {}), 'fetchedAt':bundle.get('fetched_at')})
                 background_bundle = {**bundle, "history":{**bundle.get("history",{}),"bars_by_tf":{tf:bars.get(tf,[])[-240:] for tf in technical_candles.MINUTES}}}
-                request = Request(base+"/background",data=json.dumps({"bundle":background_bundle}).encode(),method="POST",headers={"Content-Type":"application/json","X-Bob-Push-Token":PUSH_SERVICE_TOKEN})
+                request = Request(base+"/background",data=json.dumps({"bundle":background_bundle, "collectorRevisions":external_candle_observation.collector_revisions()}).encode(),method="POST",headers={"Content-Type":"application/json","X-Bob-Push-Token":PUSH_SERVICE_TOKEN})
                 try:
                     with urlopen(request,timeout=45) as response:
                         background_result=json.loads(response.read(4096))
@@ -3071,6 +3091,7 @@ def fibonacci_monitor_loop():
                     print("BOB_BACKGROUND checked accepted="+
                           str(accepted)+
                           " trace="+source_trace+
+                          " d1Revisions="+str(background_result.get('collectorRevisionCount',0))+
                           " source_at="+str((background_bundle.get('spots') or {}).get('spot_price_as_of'))+
                           " sent="+str(background_result.get('sent',0)),flush=True)
                 except Exception as exc:
@@ -3197,6 +3218,10 @@ if __name__ == "__main__":
     degiro_catalog.start()
     strategy_lab_background.start(fetch_research_hourly_history, mark_bar_state)
     gold_research.start()
+    if not repair_supervision.render_analysis_enabled():
+        import auxiliary_workers
+        auxiliary_workers.start_initial(auto_collection.enabled())
+        snaptrade_bridge.start()
     start_healing_watch()
     start_agentmail_recovery()
     if os.environ.get("BOB_OPENSEARCH_PILOT_ENABLED") == "1":

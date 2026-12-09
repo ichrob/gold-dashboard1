@@ -251,6 +251,87 @@ class ExactArchiveTests(unittest.TestCase):
             recover_external_original_hours(op,"token",key,clocks,now_ms=NOW,coverage=None)
         self.assertEqual(op.calls,0)
 
+    def test_post_drain_hours_use_only_dated_native_evidence(self):
+        import hashlib
+        import json
+        import os
+        from unittest.mock import patch
+        import offline_bob_hour_archive as hours
+        clocks = [START+i*HOUR for i in range(4)]
+        def native(clock, **fields):
+            raw = json.dumps(bar(clock, **fields))
+            return dict(open_time=clock, payload=raw, digest=hashlib.sha256(raw.encode()).hexdigest(),
+                        d1_first_seen_ms=clock+HOUR)
+        rows = [native(clocks[0]), native(clocks[2]), native(clocks[2], close=2010),
+                native(clocks[3], providerIsOpen=True)]
+        page = dict(archiveRevisions=[], d1Revisions=rows)
+        key = 'biquote/1h'
+        cfg = dict(legacyWriterDrainVerified=True, nativeHoursAfterDrainMs=START,
+                   series={key:dict(manifest=HASH, asOfMs=START)})
+        raw = json.dumps(cfg)
+        env = dict(BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE=raw, BOB_SOURCE_D1_TOKEN='test',
+                   BOB_EXTERNAL_HOUR_ARCHIVE_COVERAGE_SHA256=hashlib.sha256(raw.encode()).hexdigest())
+        with patch.dict(os.environ, env), patch.object(hours, '_hour_page',
+                return_value=(page, None, None, clocks[0], clocks[-1]+HOUR)) as query:
+            value = hours.configured_external_hours(key, clocks, now_ms=NOW)
+            self.assertEqual(query.call_count, 1)
+            self.assertEqual(value['storage'], 'cloudflare-d1')
+            self.assertEqual(value['recovered'][0]['kind'], 'd1-native-original')
+            self.assertEqual(value['missingClocks'], [clocks[1]])
+            self.assertEqual(value['ambiguousClocks'], [clocks[2]])
+            self.assertEqual(value['invalidClocks'], [clocks[3]])
+            self.assertFalse(value['tradeApproved'])
+            self.assertFalse(value['complete'])
+            with self.assertRaisesRegex(ValueError, 'expired'):
+                hours.configured_external_hours(key, [START-HOUR], now_ms=NOW)
+            with self.assertRaisesRegex(ValueError, 'expired'):
+                hours.configured_external_hours(key, [START-HOUR, START], now_ms=NOW)
+            page['archiveRevisions'] = [{}]
+            with self.assertRaisesRegex(ValueError, 'legacy'):
+                hours.configured_external_hours(key, clocks, now_ms=NOW)
+            page['archiveRevisions'] = []
+            rows[0]['digest'] = OTHER_HASH
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                hours.configured_external_hours(key, clocks, now_ms=NOW)
+
+    def test_mid_hour_writer_drain_routes_by_close_not_open(self):
+        import hashlib
+        import json
+        from unittest.mock import patch
+        import offline_bob_hour_archive as hours
+        prior, straddles, following = START-HOUR, START, START+HOUR
+        drain = START + 39*60000 + 55000
+        key = "biquote/1h"
+        cfg = dict(legacyWriterDrainVerified=True,nativeHoursAfterDrainMs=drain,
+                   finalHourCatalogSha256="b"*64,series={key:dict(manifest=HASH)})
+        def row(clock):
+            raw = json.dumps(bar(clock))
+            return dict(open_time=clock,payload=raw,
+                        digest=hashlib.sha256(raw.encode()).hexdigest(),
+                        d1_first_seen_ms=clock+HOUR+8152)
+        page = dict(archiveRevisions=[],d1Revisions=[row(straddles),row(following)])
+        legacy = dict(recovered=[],missingClocks=[prior],ambiguousClocks=[],invalidClocks=[],complete=False)
+        with patch.object(hours, "pinned_hour_config", return_value=cfg), \
+             patch.object(hours, "_hour_page", return_value=(page,None,None,straddles,following+HOUR)) as native, \
+             patch("final_hour_inventory.final_coverage",return_value={
+                 "clocks":{str(prior):{"count":0}},"manifest":HASH,"asOfMs":NOW}) as coverage, \
+             patch.object(hours,"recover_external_original_hours",return_value=legacy) as recover:
+            with patch.dict("os.environ",{"BOB_SOURCE_D1_TOKEN":"test"}):
+                result=hours.configured_external_hours(key,[prior,straddles,following],now_ms=NOW)
+                self.assertEqual(coverage.call_args.args[2],[prior])
+                self.assertEqual(recover.call_args.args[3],[prior])
+                self.assertEqual(native.call_args.args[3],[straddles,following])
+                self.assertEqual(result["missingClocks"],[prior])
+                self.assertEqual([r["originalOpenAt"] for r in result["recovered"]],[straddles,following])
+                self.assertFalse(result["complete"])
+                coverage.reset_mock()
+                native.reset_mock()
+                result=hours.configured_external_hours(key,[straddles,following],now_ms=NOW)
+                coverage.assert_not_called()
+                self.assertTrue(result["complete"])
+                self.assertFalse(result["tradeApproved"])
+                self.assertEqual(native.call_count,1)
+
     def test_configured_external_hour_route_fails_closed_without_sql(self):
         import hashlib
         import json

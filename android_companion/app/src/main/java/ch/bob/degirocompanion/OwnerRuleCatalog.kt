@@ -82,7 +82,12 @@ internal object OwnerRuleCatalog {
         )
     )
 
-    fun report(snapshot: Snapshot): String = rules(snapshot).joinToString("\n") {
+    fun researchRule(status: String?) = Rule(
+        "research.schedule", "Forschungsplaner auf diesem Gerät", Kind.TECHNICAL,
+        status ?: "Status nicht verfügbar", null, "NativeResearchSchedule"
+    )
+
+    fun report(rules: List<Rule>): String = rules.joinToString("\n") {
         "${it.id} · ${it.title}: ${it.current}" +
             (it.unit?.let { unit -> " $unit" } ?: "") +
             (it.defaultValue?.let { default -> " (Standard: $default)" } ?: "") +

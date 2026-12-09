@@ -20,6 +20,7 @@ _WARN_FRACTION = 0.85
 _RECLAIM_FRACTION = 0.50
 _RECLAIM_COOLDOWN_SECONDS = 120
 _RECLAIM_CRITICAL_COOLDOWN_SECONDS = 30
+_RECLAIM_NO_EFFECT_COOLDOWN_SECONDS = 300
 
 
 def _text(path):
@@ -133,9 +134,32 @@ def snapshot():
     }
 
 
+def cache_breakdown():
+    """Local service cgroup counters only, never the managed database host.
+
+    File includes shmem and inactive_file is a subset of file, not an
+    additional amount. Missing or malformed counters stay unknown.
+    """
+    fields = ("anon", "file", "shmem", "inactive_file", "slab_reclaimable")
+    raw = _text(f"{_CGROUP}/memory.stat") or ""
+    values = {}
+    for line in raw.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in fields:
+            try:
+                value = int(parts[1])
+                if value >= 0:
+                    values[parts[0]] = value
+            except ValueError:
+                pass
+    return {"scope": "local-service-cgroup-v2",
+            **{key + "MiB": _mib(values.get(key)) for key in fields}}
+
+
 def _report(s, high, highest_node, highest_children):
     return "BOB_MEMORY " + json.dumps({
         **s,
+        "cacheBreakdown": cache_breakdown(),
         "observedHighMiB": round(high, 1),
         "observedNodeHighMiB": round(highest_node, 1),
         "observedChildrenHighMiB": round(highest_children, 1),
@@ -159,7 +183,7 @@ def release_free_pages():
         return None
 
 
-def reclaim_due(sample, now, last_attempt):
+def reclaim_due(sample, now, last_attempt, last_effect=True):
     used, limit = sample.get('containerMiB'), sample.get('limitMiB')
     parent = sample.get('parentMiB')
     if (used is None or limit is None or limit <= 0
@@ -168,7 +192,8 @@ def reclaim_due(sample, now, last_attempt):
         return False
     cooldown = (_RECLAIM_CRITICAL_COOLDOWN_SECONDS
                 if used >= _WARN_FRACTION * limit
-                else _RECLAIM_COOLDOWN_SECONDS)
+                else (_RECLAIM_COOLDOWN_SECONDS if last_effect
+                      else _RECLAIM_NO_EFFECT_COOLDOWN_SECONDS))
     return now - last_attempt >= cooldown
 
 
@@ -181,15 +206,19 @@ def watch(interval=0.5, stop=None, emit=print, reclaim=False):
     last_reported_high = 0.0
     last_warning = -120.0
     last_reclaim = -120.0
+    last_effect = True
     while stop is None or not stop.is_set():
         try:
             sample = snapshot()
             now = time.monotonic()
-            if reclaim and reclaim_due(sample, now, last_reclaim):
+            if reclaim and reclaim_due(sample, now, last_reclaim, last_effect):
                 last_reclaim = now
                 started = time.monotonic()
                 released = release_free_pages()
                 after = snapshot()
+                last_effect = released is True
+                # A trim result is allocator feedback, not causal evidence of
+                # PostgreSQL or even container-wide RAM savings.
                 emit('BOB_MEMORY_RECLAIM ' + json.dumps({
                     'supported': released is not None, 'released': released,
                     'beforeParentMiB': sample['parentMiB'],
@@ -198,6 +227,8 @@ def watch(interval=0.5, stop=None, emit=print, reclaim=False):
                     'afterContainerMiB': after['containerMiB'],
                     'durationMs': round((time.monotonic()-started)*1000),
                     'scope': 'already-free-allocator-pages-only',
+                    'nextNormalCooldownSeconds': (_RECLAIM_COOLDOWN_SECONDS
+                        if last_effect else _RECLAIM_NO_EFFECT_COOLDOWN_SECONDS),
                 }, separators=(',', ':'), allow_nan=False), flush=True)
             used = sample["containerMiB"]
             limit = sample["limitMiB"]

@@ -18,6 +18,9 @@ import java.util.Locale
 
 /** Private editor: an external intent cannot populate or execute a plan. */
 class WorkflowActivity : Activity() {
+    companion object {
+        internal const val SHOW_RULES = "ch.bob.degirocompanion.SHOW_OWNER_RULES"
+    }
     private data class RoutineRun(val name: String, val stages: List<WorkflowRoutines.Stage>, var index: Int = 0, var pending: String = "", var error: String = "")
     private var routineRun: RoutineRun? = null
     private lateinit var name: EditText
@@ -97,6 +100,42 @@ class WorkflowActivity : Activity() {
         weighted(center, button(center, "Arbeitsabläufe") { showLibrary() })
         weighted(center, button(center, "Routinen / Zeitplan") { showCenter() })
         weighted(center, button(center, "Übersicht") { showDirectory() })
+        if (intent.getBooleanExtra("bobDeveloperFavoritesTest", false)) {
+            label(root, "Entwicklertest · Favoriten. Wahlweise einmal mit der bereits eingerichteten lokalen Anmeldung oder nur Navigation aus der geöffneten Marktseite. Keine Produktlesung.")
+            button(root, "Favoriten-Test · einmal mit lokaler Anmeldung") {
+                if (developerTestBusy()) {
+                    status.text = "Test wartet · laufenden Auftrag zuerst regulär beenden"
+                } else if (WorkflowService.instance == null) {
+                    status.text = "Test nicht gestartet · Auftrags-Bedienungshilfe nicht verbunden"
+                } else {
+                    startActivity(Intent(this, ProductReadActivity::class.java)
+                        .putExtra(ProductReadActivity.EXTRA_FAVORITES_TEST_LOGIN, true))
+                }
+            }
+            button(root, "Favoriten-Test starten · nur Navigation") {
+                if (developerTestBusy()) {
+                    status.text = "Test wartet · laufenden Auftrag zuerst regulär beenden"
+                } else if (WorkflowService.instance == null) {
+                    status.text = "Test nicht gestartet · Auftrags-Bedienungshilfe nicht verbunden"
+                } else {
+                    selectedApp = WorkflowAppRoute.DEGIRO
+                    updateAppLabel(); updateCloud()
+                    clearAttachment(); revisionBase = null
+                    val plan = listOf(WorkflowStep(WorkflowAction.CLICK, "Favoriten", selectsTab = true))
+                    val target = packageManager.getLaunchIntentForPackage(WorkflowAppRoute.DEGIRO)
+                    val service = WorkflowService.instance
+                    if (target == null || service == null) {
+                        status.text = "Test nicht gestartet · DEGIRO oder Bedienungshilfe nicht verfügbar"
+                    } else {
+                        // Reuse the existing bounded replay and independent destination check.
+                        // Do not invoke the generic launcher: it stops the product reader.
+                        beginOnCurrentPage(target) {
+                            service.beginReplay(WorkflowAppRoute.DEGIRO, plan, "Entwicklertest: Favoriten", "Favoriten")
+                        }
+                    }
+                }
+            }
+        }
         button(root, "Favoriten-Testberichte") { FavoritesTestReport.show(this) }
         button(root, "Stop-Loss") { showStopLossPortfolioTest() }
         button(root, "Aufzeichnung beenden / ansehen") { showRecordedDemonstration(true) }
@@ -268,7 +307,7 @@ class WorkflowActivity : Activity() {
             }
         }
         renderHistory()
-        openNotifiedReport(intent)
+        openRequestedPanel(intent)
         if (intent.getBooleanExtra("showWorkflowSchedules",false)) { intent.removeExtra("showWorkflowSchedules"); showSchedules() }
     }
 
@@ -280,7 +319,10 @@ class WorkflowActivity : Activity() {
             it.setOnClickListener { action() }; parent.addView(it)
         }
         val snapshot = OwnerRuleCatalog.load(this)
-        val report = OwnerRuleCatalog.report(snapshot)
+        val rules = OwnerRuleCatalog.rules(snapshot) + OwnerRuleCatalog.researchRule(
+            runCatching { NativeResearchSchedule.status(this) }.getOrNull()
+        )
+        val report = OwnerRuleCatalog.report(rules)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(12))
@@ -292,7 +334,7 @@ class WorkflowActivity : Activity() {
                 setPadding(0, dp(6), 0, dp(6))
             })
         }
-        entry("Arbeitszentrale · vorhandene Regeln. Weitere Bob-Module sind noch nicht erfasst.")
+        entry("Regeln der Arbeitszentrale und Status des lokalen Forschungsplaners")
         OwnerRuleCatalog.Kind.values().forEach { kind ->
             entry(when (kind) {
                 OwnerRuleCatalog.Kind.SWITCH -> "Optionale Einschränkungen"
@@ -300,7 +342,7 @@ class WorkflowActivity : Activity() {
                 OwnerRuleCatalog.Kind.PROTECTION -> "Verbindliche Schutzprüfungen"
                 OwnerRuleCatalog.Kind.TECHNICAL -> "Technische Voraussetzungen"
             })
-            OwnerRuleCatalog.rules(snapshot).filter { it.kind == kind }.forEach { rule ->
+            rules.filter { it.kind == kind }.forEach { rule ->
                 val value = when (kind) {
                     OwnerRuleCatalog.Kind.SWITCH -> if (rule.current == "true") "Ein" else "Aus"
                     else -> rule.current
@@ -1706,7 +1748,16 @@ class WorkflowActivity : Activity() {
             val result = if (it.optString("state") == "DEVICE_CONFIRMED") "Bobs Klick am Gerät bestätigt" else "Geräteprüfung offen"
             "\nFavoriten: ${it.optString("firstReason")} (Version $first) → $result · ${it.optString("lastReason")} (Version ${it.optInt("lastVersion")})"
         }.orEmpty()
-        val overview = "$headline$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
+        val evidence = event?.takeIf { it.has("favoritesClickAttempts") }?.let {
+            val counts = it.optJSONObject("favoritesObservations")
+            fun count(key: String) = counts?.optInt(key) ?: 0
+            "\nFavoritenversuche: ${it.optInt("favoritesClickAttempts")} · angenommen: ${count("CLICK_ACCEPTED")}" +
+                " · Schritte bestätigt: ${it.optInt("confirmed")}/${it.optInt("total")}" +
+                " · Reiter unausgewählt: ${count("POST_CLICK_TARGET_UNSELECTED")}" +
+                " · Zielinhalt fehlte: ${count("POST_CLICK_DESTINATION_MISSING")}" +
+                " · überlappendes Bedienelement beobachtet: ${count("FOCUSED_VISUAL_COMPETING_CONTROL") > 0}"
+        }.orEmpty()
+        val overview = "$headline$evidence$repair\nBibliothek: ${audit.first} geprüft, ${audit.second} Einträge repariert."
         val shortReport = "BOB · TECHNISCHER KURZBERICHT\nApp-Version beim Abruf: ${runCatching { packageManager.getPackageInfo(packageName, 0).versionCode.toString() }.getOrDefault("unbekannt")}\n$overview"
         if (failures.isEmpty()) {
             AlertDialog.Builder(this).setTitle("Fehlerzentrale").setMessage(overview)
@@ -2452,7 +2503,15 @@ class WorkflowActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        openNotifiedReport(intent)
+        openRequestedPanel(intent)
+    }
+    private fun openRequestedPanel(incoming: Intent) {
+        if (incoming.action == SHOW_RULES) {
+            incoming.action = null
+            showOwnerRuleCatalog()
+        } else {
+            openNotifiedReport(incoming)
+        }
     }
     private fun openNotifiedReport(incoming: Intent) {
         val id = incoming.getStringExtra(WorkflowReportNotice.EXTRA) ?: return
