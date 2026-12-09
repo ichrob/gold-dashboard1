@@ -3073,7 +3073,7 @@ def fibonacci_monitor_loop():
                 source_trace = diagnostic_history.trace(bundle)
                 diagnostic_history.emit('input', source_trace, {**(bundle.get('spots') or {}), 'fetchedAt':bundle.get('fetched_at')})
                 background_bundle = {**bundle, "history":{**bundle.get("history",{}),"bars_by_tf":{tf:bars.get(tf,[])[-240:] for tf in technical_candles.MINUTES}}}
-                request = Request(base+"/background",data=json.dumps({"bundle":background_bundle}).encode(),method="POST",headers={"Content-Type":"application/json","X-Bob-Push-Token":PUSH_SERVICE_TOKEN})
+                request = Request(base+"/background",data=json.dumps({"bundle":background_bundle, "collectorRevisions":external_candle_observation.collector_revisions()}).encode(),method="POST",headers={"Content-Type":"application/json","X-Bob-Push-Token":PUSH_SERVICE_TOKEN})
                 try:
                     with urlopen(request,timeout=45) as response:
                         background_result=json.loads(response.read(4096))
@@ -3084,6 +3084,7 @@ def fibonacci_monitor_loop():
                     print("BOB_BACKGROUND checked accepted="+
                           str(accepted)+
                           " trace="+source_trace+
+                          " d1Revisions="+str(background_result.get('collectorRevisionCount',0))+
                           " source_at="+str((background_bundle.get('spots') or {}).get('spot_price_as_of'))+
                           " sent="+str(background_result.get('sent',0)),flush=True)
                 except Exception as exc:

@@ -1,0 +1,21 @@
+{
+  "name": "bob-research-coverage",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "CATALOG",
+      "database_name": "bob-research-catalog",
+      "database_id": "d9c090b0-2aef-49e7-bbcc-047645a8338f"
+    }
+  ],
+  "services": [
+    {
+      "binding": "AIVEN_HEALTH",
+      "service": "bob-aiven-read-check",
+      "entrypoint": "AivenHealth"
+    }
+  ]
+}

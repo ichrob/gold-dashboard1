@@ -115,8 +115,10 @@ def review_budget(comments, sha, now=None):
     return day if count < 2 else None
 
 
-def read_comment_history(base, number, token):
+def read_comment_history(base, number, token, expected_count):
     """Read a complete bounded history and retain only policy/budget fields."""
+    if type(expected_count) is not int or not 0 <= expected_count <= COMMENT_PAGE_SIZE * MAX_COMMENT_PAGES:
+        raise ValueError("review-history-incomplete")
     projected, seen = [], set()
     for page in range(1, MAX_COMMENT_PAGES + 2):
         rows = request_json(
@@ -151,6 +153,8 @@ def read_comment_history(base, number, token):
         if len(rows) < COMMENT_PAGE_SIZE:
             break
     else:
+        raise ValueError("review-history-incomplete")
+    if len(projected) != expected_count:
         raise ValueError("review-history-incomplete")
     return projected
 
@@ -280,7 +284,7 @@ def run():
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError("unknown-pr-sha")
     STAGE = "read-comments"
-    comments = read_comment_history(base, number, token)
+    comments = read_comment_history(base, number, token, pr_data.get("comments"))
     if not owner_allows_review(comments):
         print("Gemini review prohibited by repository owner; skipped.")
         return
@@ -300,8 +304,10 @@ def run():
         print("Gemini review skipped: no bounded public-safe diff.")
         return
     STAGE = "recheck-pr-revision"
-    assert_same_pr_revision(
-        pr_data, request_json(base + "/pulls/" + number, token), sha, mode)
+    refreshed = request_json(base + "/pulls/" + number, token)
+    assert_same_pr_revision(pr_data, refreshed, sha, mode)
+    if refreshed.get("comments") != pr_data.get("comments"):
+        raise ValueError("review-history-incomplete")
     STAGE = "model-generate"
     reply = gemini_request(diff, key)
     comment = (MARKER + sha + ";utcday=" + day + " -->\n"
@@ -315,9 +321,9 @@ def run():
     # Recheck immediately before public publication in case the owner revoked
     # review while the external model was processing the public diff.
     STAGE = "recheck-pr-and-owner-review-policy"
-    assert_same_pr_revision(
-        pr_data, request_json(base + "/pulls/" + number, token), sha, mode)
-    latest = read_comment_history(base, number, token)
+    refreshed = request_json(base + "/pulls/" + number, token)
+    assert_same_pr_revision(pr_data, refreshed, sha, mode)
+    latest = read_comment_history(base, number, token, refreshed.get("comments"))
     if not owner_allows_review(latest) or review_budget(latest, sha) is None:
         print("Gemini review canceled by owner or already published; skipped.")
         return

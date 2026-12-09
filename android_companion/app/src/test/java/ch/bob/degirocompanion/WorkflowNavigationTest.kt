@@ -191,6 +191,32 @@ class WorkflowNavigationTest {
         assertEquals(setOf("POST_CLICK_APP_CHANGED","POST_CLICK_WINDOW_CHANGED"),
             WorkflowNavigation.postClickEvidence(step,baseline,WorkflowFrame("org.other",2,emptyList())))
     }
+    @Test fun stableFavoritesHeaderAndFooterVerifyOneTapFromMarketsWithoutSelectedFlag() {
+        val tab = WorkflowNode("Favoriten", "", false, true)
+        val market = WorkflowFrame(WorkflowAppRoute.DEGIRO, 1, listOf(tab) +
+            listOf("Märkte", "Portfolio", "News", "Terminkalender", "Indizes", "Mit Namen, ISIN oder Symbol suchen")
+                .map { WorkflowNode(it, "", false, false) })
+        val page = market.copy(nodes = market.nodes.take(3) + tab)
+        val window = WorkflowNavigation.NavigationBox(0, 0, 600, 1000)
+        val footer = listOf(120, 0, 360).map { WorkflowNavigation.NavigationBox(it, 900, it + 120, 980) }
+        val heading = WorkflowNavigation.NavigationBox(30, 75, 200, 125)
+        assertFalse(WorkflowNavigation.favoritesPageLayout(page, window, footer + footer[0]))
+        assertFalse(WorkflowNavigation.favoritesPageLayout(page.copy(app = "other"), window, footer + heading))
+        val layout = WorkflowNavigation.favoritesPageLayout(page, window, footer + heading)
+        assertTrue(layout)
+        val visible = page.copy(favoritesPageLayout = layout)
+        val run = WorkflowRun(market.app, listOf(step), 0, requireTabClick = true, verifyFavoritesView = true)
+        var taps = 0
+        run.tick(market, 1, true) { _, _ -> taps++; true }
+        for ((i, reading) in listOf(visible, market, visible, visible.copy(window=2)).withIndex()) {
+            run.tick(reading, 500L * (i + 1), true) { _, _ -> error("Unexpected retry") }
+            assertFalse(run.confirmedTabClick)
+        }
+        run.tick(visible.copy(window=2), 2500, true) { _, _ -> error("Unexpected retry") }
+        assertTrue(run.confirmedTabClick)
+        assertEquals(1, taps)
+    }
+
     @Test fun developerTestRequiresSelectedTabAndDestinationTogetherAfterClick() {
         val baseline = frame.copy(app = WorkflowAppRoute.DEGIRO)
         val selected = baseline.nodes.single().copy(selected = true)

@@ -42,7 +42,7 @@ class GeminiReviewSafetyTests(unittest.TestCase):
                          "sha": "b" * 40},
                 "head": {"repo": {"full_name": "ichrob/gold-dashboard1"},
                          "sha": "a" * 40},
-                "changed_files": 1}
+                "changed_files": 1, "comments": 0}
 
     def test_default_review_for_owner_pr_without_repair_marker(self):
         pr = self._owner_pr()
@@ -294,7 +294,7 @@ class GeminiReviewSafetyTests(unittest.TestCase):
                           side_effect=[unrelated + [owner], [marker]]) as api:
             rows = g.read_comment_history(
                 "https://api.github.com/repos/ichrob/gold-dashboard1",
-                "2437", "token")
+                "2437", "token", 26)
         self.assertEqual(len(rows), 26)
         self.assertEqual(rows[0]["body"], "")
         self.assertEqual(rows[24]["body"], g.REVIEW_OFF)
@@ -303,6 +303,11 @@ class GeminiReviewSafetyTests(unittest.TestCase):
         for call in api.call_args_list:
             self.assertEqual(call.kwargs["max_response_bytes"],
                              g.GITHUB_PAGE_BYTES)
+
+    def test_partial_comment_inventory_cannot_authorize_review(self):
+        for count in (True, None, -1, 1):
+            with self.subTest(count=count), patch.object(g, "request_json", return_value=[]), self.assertRaisesRegex(ValueError, "review-history-incomplete"):
+                g.read_comment_history("https://api.github.com/repos/ichrob/gold-dashboard1", "2437", "token", count)
 
     def test_comment_history_fails_closed_at_bound_or_duplicate(self):
         pages = []
@@ -317,14 +322,14 @@ class GeminiReviewSafetyTests(unittest.TestCase):
         with patch.object(g, "request_json", side_effect=pages), \
              self.assertRaisesRegex(ValueError, "review-history-incomplete"):
             g.read_comment_history("https://api.github.com/repos/ichrob/gold-dashboard1",
-                                   "2437", "token")
+                                   "2437", "token", 26)
         first = [{"id": i, "user": {"login": "someone"}, "body": ""}
                  for i in range(1, g.COMMENT_PAGE_SIZE + 1)]
         with patch.object(g, "request_json",
                           side_effect=[first, [first[0]]]), \
              self.assertRaisesRegex(ValueError, "review-history-incomplete"):
             g.read_comment_history("https://api.github.com/repos/ichrob/gold-dashboard1",
-                                   "2437", "token")
+                                   "2437", "token", 26)
 
     def test_public_files_are_paginated_and_bounded(self):
         first = [{"filename": "f%d.py" % i, "patch": "+x"}
