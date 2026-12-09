@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -44,9 +46,27 @@ internal object PhoneDiagnostics {
     private var workflowReportInFlight=false
     private const val WORKFLOW_QUEUE="workflowTechnicalQueueV1"
     private const val PIN_INTERRUPTION_CAPABILITY="pinInterruptionCapabilityV1"
+    private const val OWNER_PRODUCT_EVIDENCE="ownerProductEvidenceV1"
+    private val evidenceProcess=UUID.randomUUID().toString().replace("-", "")
+    private var evidenceRaw:String?=null
+    private var evidenceState:OwnerProductEvidence.State?=null
     private fun prefs(c:Context)=c.getSharedPreferences("phone_diagnostics_v1",Context.MODE_PRIVATE)
     fun paired(c:Context)=enabled(c) && prefs(c).getBoolean("paired",false)
     fun enabled(c:Context)=prefs(c).getBoolean("enabled",false)
+    private fun evidenceClock(c:Context)=OwnerProductEvidence.Clock(
+        System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+        runCatching { Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull()?.takeIf { it >= 0 },
+        evidenceProcess)
+    /** Only reads the existing private cache. Retain local degradation in memory;
+     * another process cannot revive the persisted observation with a different clock basis. */
+    fun ownerProductEvidence(c:Context):OwnerProductEvidence.State = synchronized(lock) {
+        if(!paired(c))return@synchronized OwnerProductEvidence.State(null,null,"not-received")
+        val raw=prefs(c).getString(OWNER_PRODUCT_EVIDENCE,null)
+        val prior=if(raw==evidenceRaw) evidenceState else null
+        val current=prior ?: OwnerProductEvidence.restore(raw) ?: OwnerProductEvidence.State(null,null,
+            if(raw==null) "not-received" else "invalid-evidence")
+        OwnerProductEvidence.advance(current,evidenceClock(c)).also { evidenceRaw=raw;evidenceState=it }
+    }
     private fun key():SecretKey {
         val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(ALIAS,null) as? SecretKey)?.let { return it }
@@ -433,6 +453,11 @@ internal object PhoneDiagnostics {
                 val edit=p.edit().putBoolean("paired",true).putString("delivery","Verbunden · Status bei Bob gespeichert")
                     .putString("lastAck",Instant.now().toString()).putString("lastAckId",sent.getString("reportId"))
                     .putBoolean(PIN_INTERRUPTION_CAPABILITY,confirmed)
+                OwnerProductEvidence.acknowledge(samePairing,sent.getString("reportId"),currentId,
+                    answer.opt("reportId"),answer.opt("ok"),answer.opt("saved"),
+                    answer.opt(OwnerProductEvidence.ACK_KEY),evidenceClock(c))?.let { evidence ->
+                    edit.putString(OWNER_PRODUCT_EVIDENCE,OwnerProductEvidence.store(evidence))
+                }
                 sent.optJSONObject("workflow")?.takeIf { it.optString("state")!="STARTED" }?.let { event ->
                     val at=event.optString("at")
                     if(at.isNotBlank() && (p.getString("lastAckWorkflowAt",null)?.let { previous ->

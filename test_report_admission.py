@@ -148,7 +148,7 @@ class AdmissionTests(unittest.TestCase):
                 handler.headers={'X-Bob-Push-Token':'test'}
                 with patch.object(push_server,'PUSH_SERVICE_TOKEN','test'), \
                      patch.object(push_server,'json_body',return_value=payload), \
-                     patch.object(push_server,'read_db_report',return_value={'ok':True}) as admitted, \
+                     patch.object(gate,'read',return_value={'ok':True}) as admitted, \
                      patch.object(push_server,'db') as db, \
                      patch.object(push_server,'send_json') as send:
                     getattr(handler,'do_'+method)()

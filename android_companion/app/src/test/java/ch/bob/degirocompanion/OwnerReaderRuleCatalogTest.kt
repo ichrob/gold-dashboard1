@@ -49,7 +49,8 @@ class OwnerReaderRuleCatalogTest {
         assertTrue(report.contains("GoldSearchRun / PhoneDiagnosticPolicy"))
         assertTrue(report.contains("MorningReadRun / PhoneDiagnosticPolicy"))
         assertTrue(report.contains("Textzugriff: ja · Fensterzugriff: nein"))
-        assertTrue(report.contains("Server-Produktfilter und Cloudflare-Simulationen sind hier noch nicht erfasst"))
+        assertTrue(report.contains("Die gespeicherte Server-Produktprüfung steht im eigenen Abschnitt"))
+        assertTrue(report.contains("Cloudflare-Simulationen sind noch nicht erfasst"))
     }
 
     @Test fun missingOrUntrustedMetadataNeverBecomesAClockOrRawDisclosure() {

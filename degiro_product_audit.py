@@ -5,6 +5,7 @@ orders, promotes research quotes to execution, or replaces screenshot lists.
 All per-ISIN details stay in the authenticated private database/API.
 """
 import json
+import hashlib
 import math
 import re
 from contextlib import nullcontext
@@ -861,6 +862,76 @@ def init(conn):
 
 
 _PREVIOUS_NOT_READ = object()
+_FEED_BINDING_KEY = '_ownerProductFeedBinding'
+_FEED_BINDING_MAX_BYTES = 512 * 1024
+_FEED_BINDING_MAX_NODES = 20_000
+
+
+def _bounded_feed_source(feed):
+    """Check memory bounds before an encoder can allocate a large string/key list."""
+    nodes, string_bytes = _FEED_BINDING_MAX_NODES, _FEED_BINDING_MAX_BYTES
+
+    def visit(value, depth=0):
+        nonlocal nodes, string_bytes
+        nodes -= 1
+        if nodes < 0 or depth > 32:
+            raise ValueError('Feed diagnostic complexity bound')
+        if isinstance(value, (dict, list)):
+            if len(value) > nodes:
+                raise ValueError('Feed diagnostic item bound')
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if not isinstance(key, str):
+                        raise ValueError('Non-JSON feed key')
+                    visit(key, depth + 1)
+                    visit(child, depth + 1)
+            else:
+                for child in value:
+                    visit(child, depth + 1)
+        elif isinstance(value, str):
+            if len(value) > string_bytes:
+                raise ValueError('Feed diagnostic string bound')
+            string_bytes -= 2
+            # Measure JSON escaping/UTF-8 in small chunks before iterencode()
+            # can build one string token. No unbounded full-feed copy is made.
+            for offset in range(0, len(value), 4096):
+                string_bytes -= len(json.dumps(value[offset:offset + 4096],
+                    ensure_ascii=False).encode('utf-8')) - 2
+                if string_bytes < 0:
+                    raise ValueError('Feed diagnostic byte bound')
+        elif value is not None and type(value) not in (bool, int, float):
+            raise ValueError('Non-JSON feed value')
+    visit(feed)
+
+
+def valid_feed_binding(value):
+    return isinstance(value, str) and re.fullmatch(r'sha256-v1:[0-9a-f]{64}', value) is not None
+
+
+def feed_binding(feed):
+    """Private identity of the exact original DB payload, before enrichment.
+
+    Object-key order is irrelevant, array order and all original values are
+    retained. No read/commit clock or freshly attached broker proof is added.
+    A malformed source can never acquire a valid diagnostic binding.
+    """
+    if not isinstance(feed, dict):
+        return None
+    try:
+        _bounded_feed_source(feed)
+        encoder = json.JSONEncoder(sort_keys=True, separators=(',', ':'),
+                                   ensure_ascii=False, allow_nan=False)
+        digest = hashlib.sha256(b'bob-product-feed-v1\0')
+        size = 0
+        for chunk in encoder.iterencode(feed):
+            raw = chunk.encode('utf-8')
+            size += len(raw)
+            if size > _FEED_BINDING_MAX_BYTES:
+                return None
+            digest.update(raw)
+    except (TypeError, ValueError, OverflowError, RecursionError, UnicodeError):
+        return None
+    return 'sha256-v1:' + digest.hexdigest()
 
 
 def storage_report(report):
@@ -888,6 +959,8 @@ def storage_report(report):
 def storage_identity(report):
     """Compare only values that can change audit decisions or provenance."""
     identity = storage_report(report)
+    # Source binding is compared separately from unchanged audit semantics.
+    identity.pop(_FEED_BINDING_KEY, None)
     for item in identity.get("items", []):
         if not isinstance(item, dict):
             continue
@@ -907,6 +980,7 @@ def storage_identity(report):
 def runtime_report(stored, checked_at=None, now_ms=None):
     """Rehydrate read-time fields without changing original evidence clocks."""
     report = deepcopy(stored) if isinstance(stored, dict) else {}
+    report.pop(_FEED_BINDING_KEY, None)
     if isinstance(checked_at, datetime):
         checked = checked_at.astimezone(timezone.utc).isoformat()
     elif isinstance(checked_at, str):
@@ -938,25 +1012,42 @@ def runtime_report(stored, checked_at=None, now_ms=None):
     return report
 
 
-def load(conn, now_ms=None):
+def load(conn, now_ms=None, *, source_context=None):
     """Load one audit with the independent successful-run clock."""
     row = conn.execute(
         "SELECT payload,checked_at FROM bob_degiro_product_audit WHERE id=1"
     ).fetchone()
+    if source_context is not None:
+        raw = row[0] if row and isinstance(row[0], dict) else {}
+        binding = raw.get(_FEED_BINDING_KEY)
+        source_context['auditFeedBinding'] = (binding if valid_feed_binding(binding)
+            else False if _FEED_BINDING_KEY in raw else None)
     if not row:
         return None
     checked_at = row[1] if len(row) > 1 else None
     return runtime_report(row[0], checked_at, now_ms)
 
 
-def store(conn, feed, quotes, now_ms, *, previous=_PREVIOUS_NOT_READ):
+def store(conn, feed, quotes, now_ms, *, previous=_PREVIOUS_NOT_READ,
+          previous_source_context=None):
     import broker_venue_evidence
+    # Hash only the already-read original payload, never attach()'s runtime
+    # venue/history augmentation. The returned report remains unchanged.
+    try:
+        binding = feed_binding(feed)
+    except Exception:
+        binding = None  # Optional provenance cannot interrupt the original audit.
     feed = broker_venue_evidence.attach(conn, feed, datetime.fromtimestamp(now_ms/1000, timezone.utc))
     if previous is _PREVIOUS_NOT_READ:
-        previous = load(conn, now_ms)
+        previous_source_context = {}
+        previous = load(conn, now_ms, source_context=previous_source_context)
     report = build(feed, quotes, now_ms, previous)
     durable = storage_report(report)
-    if isinstance(previous, dict) and storage_identity(previous) == storage_identity(report):
+    if binding is not None:
+        durable[_FEED_BINDING_KEY] = binding
+    previous_binding = (previous_source_context or {}).get('auditFeedBinding')
+    if (isinstance(previous, dict) and previous_binding == binding
+            and storage_identity(previous) == storage_identity(report)):
         # Preserve the existing external TOAST pointer.  The small heap row
         # still records that this exact evidence completed successfully.
         conn.execute("UPDATE bob_degiro_product_audit SET checked_at=NOW() WHERE id=1")
@@ -1237,11 +1328,26 @@ def list_coverage(report):
     return counts
 
 
-def read(conn, now_ms=None):
+def read(conn, now_ms=None, *, source_context=None):
     now_ms = now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp()*1000
     # Check against current list generation, not an old audit after a fresh upload.
-    report = load(conn, now_ms)
-    feed = conn.execute("SELECT payload FROM bob_paper_products WHERE id=1").fetchone()
+    report = (load(conn, now_ms) if source_context is None else
+              load(conn, now_ms, source_context=source_context))
+    feed_query = ("SELECT payload FROM bob_paper_products WHERE id=1" if source_context is None else
+                  "SELECT payload,synced_at FROM bob_paper_products WHERE id=1")
+    feed = conn.execute(feed_query).fetchone()
+    if source_context is not None:
+        # Optional owner-loader context: existing source clocks only, with the
+        # original feed-write clock in the same query. No full feed is retained.
+        from owner_product_evidence import context_from_feed
+        try:
+            source_context.update(context_from_feed(feed[0] if feed else None,
+                                                   feed[1] if feed and len(feed) > 1 else None))
+        except Exception:
+            # Only the optional metadata becomes invalid. Keep all existing
+            # report, learning, original quote and compatibility behavior.
+            source_context.update(listUploadedAt=False, listCorrectionAt=False,
+                                  feedWrittenAt=False, feedBinding=None)
     if not feed or feed[0].get("listOrigin") != "degiro-screenshot":
         return build({}, {}, now_ms)
     generation = feed[0].get("listUploadedAt")
