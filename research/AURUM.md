@@ -62,3 +62,50 @@ Exact files at prior branch head d451dee9 were downloaded and checked against al
 `node research/aurum_display_receipt.test.mjs` verifies a bounded signed immutable external shadow projection (seven horizons, SHA-256 payload and model/protocol/source/independent-acceptance bindings, pinned RSA public identity, 120 s maximum validity). No HTTP or UI integration, no installed signer or trusted production key; the test key and acceptance are generated locally solely for synthetic checks. No arbitrary URL/metadata, no production action (WAIT only); mismatched, stale, future, synthetic, proxy, Render-derived, noncanonical or unaccepted receipts are unavailable. Even an authenticated receipt is explicitly uncalibrated research preview, never evidence of data rights, runtime capacity, market truth or predictive efficacy. Actual phase 7 direct external Bob Handy display remains gated on independently accepted observed sources, walk-forward/holdout, natural shadow and confirmed free execution, and a separately verified device integration; no deployment or new scheduler here.
 
 All twelve Node test files passed locally (384 synthetic assertions, including 158 display receipt assertions), on the previously read back module set plus these two files. No Render request, account change, historical holdout exposure, provider CPU measurement or production acceptance.
+
+## Existing observed-revision archive, read-only candidate (09.12.2026)
+
+`aurum_r2_observed_window.mjs` bridges the existing native candle archive
+without new D1 queries, storage, scheduler or Render calls. It accepts a bounded
+read-only loader of the already SHA-named gzip objects, checks page and
+original-row digests, every cursor link and the first observed revision for
+each minute at a fixed historical cutoff. Only 61–120 contiguous, closed
+BiQuote/MT5 reference bars with original stored observation times within one
+minute after bar close are projected. A missing, late, estimated, mixed-source
+or conflicting first revision is blocked, never filled or re-dated. The
+stored `d1_first_seen_ms` is a collector receipt clock, not the provider's
+publication time. The adapter does not query D1; this field name merely retains
+the existing archive provenance.
+
+Actual bounded independent read through the Cloudflare R2 API, 09.12.2026:
+seven existing compressed pages (288 original rows) were downloaded to a
+private temporary working area and revalidated locally. The contiguous
+61-minute input window (18:46–19:46 Europe/Zurich, inclusive; fixed historical
+cutoff 19:48 Zurich) passed all original timing/identity/OHLC checks and the
+existing AURUM `validateSession` contract. Original page/row hashes and
+backward cursor continuity were checked; no prices, raw archive data or
+private credentials were added to the repository. Archive first-seen origin
+01.12.2026. Five synthetic negative/positive regression tests also passed.
+This is a real observed-revision **source-candidate** receipt, not a live
+forecast, historical vintage, executable product price, or calibrated model.
+
+Official provider terms dated 30.09.2026:
+https://api.biquote.io/terms.html and https://api.biquote.io/docs/ .
+The provider permits use in private research pipelines, own-product
+storage and derived analyses at no charge within its limits, prohibits raw
+feed redistribution and disclaims guaranteed tradeable prices. The provider
+also states that upstream third-party rights can apply. Preserve that
+limitation and the original broker reference identity; it is not independent
+confirmation of genuine Spot or all underlying rights. The calendar API is a
+possible *prospective* source of macro release/forecast observations, but
+historical actual/forecast fields alone do not establish their first receipt
+time. Do not create historical surprise times from them.
+
+The R2 archive arrives asynchronously and cannot serve as a real-time
+AURUM issuance path. The sample is strictly retrospective at a fixed cutoff;
+sourceRightsVerified=false, spotSourceVerified=false,
+liveForecastVerified=false and productionEligible=false remain mandatory.
+The original Spot-vs-broker-reference distinction, independently accepted
+factors, mature comparison days, frozen holdout, calibration, actual provider
+resource receipts and natural prospective shadow forecasts remain separate
+gates. No new forecasts/orders, accounts, provider writes or scheduler.
