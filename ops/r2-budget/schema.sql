@@ -35,7 +35,12 @@ WITH totals AS (
 SELECT *, CASE
   WHEN coverage_verified != 1 OR standard_only != 1
     OR db_now_ms < observed_ms OR db_now_ms - observed_ms > 300000
-    OR db_now_ms < period_start_ms OR db_now_ms >= period_end_ms THEN 'unknown'
+    OR db_now_ms < period_start_ms OR db_now_ms >= period_end_ms
+    -- Only the actual UTC billing month may authorize a reservation.
+    -- A plausible but shortened, shifted or extended period is not evidence.
+    OR period_start_ms != CAST(strftime('%s','now','start of month') AS INTEGER)*1000
+    OR period_end_ms != CAST(strftime('%s','now','start of month','+1 month') AS INTEGER)*1000
+    THEN 'unknown'
   WHEN total_bytes >= 9000000000 OR total_a >= 900000 OR total_b >= 9000000 THEN 'stop'
   WHEN total_bytes >= 7000000000 OR total_a >= 700000 OR total_b >= 7000000 THEN 'warning'
   ELSE 'normal' END AS level

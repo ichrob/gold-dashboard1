@@ -34,9 +34,19 @@ try {
   assert.equal(ddl.length, 5);
   const setup = await db.batch(ddl.map(sql => db.prepare(sql)));
   assert.ok(setup.every(x => x.success === true));
-  const now = Date.now();
+  const now = Date.now(), utc = new Date(now);
+  const initialStart = Date.UTC(utc.getUTCFullYear(),utc.getUTCMonth(),1);
+  const initialEnd = Date.UTC(utc.getUTCFullYear(),utc.getUTCMonth()+1,1);
   await db.prepare('INSERT INTO bob_r2_budget_state_v1 VALUES (1,?,?,?,?,?,?,?,?,0,0,0)')
-    .bind(now-1000000, now+1000000, now-1000, 1, 1, 8999999900, 899999, 8999999).run();
+    .bind(initialStart, initialEnd, Math.max(initialStart,now-1000), 1, 1, 8999999900, 899999, 8999999).run();
+  // A recent in-range timestamp is insufficient for a shifted billing period.
+  for (const [start,end] of [[initialStart-1000,initialEnd],[initialStart,initialEnd+1000]]) {
+    await db.prepare('UPDATE bob_r2_budget_state_v1 SET period_start_ms=?,period_end_ms=?').bind(start,end).run();
+    assert.equal((await db.prepare('SELECT level FROM bob_r2_budget_status_v1').first()).level,'unknown');
+    assert.equal(await reserveR2Budget(db,'wrong-month',{bytes:1,classA:1,classB:1}),false);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM bob_r2_budget_reservations_v1').first()).n,0);
+  }
+  await db.prepare('UPDATE bob_r2_budget_state_v1 SET period_start_ms=?,period_end_ms=?').bind(initialStart,initialEnd).run();
   const direct = await db.prepare('INSERT INTO bob_r2_budget_reservations_v1 VALUES (?,?,?,?,?) RETURNING reservation_id')
     .bind('ack', Date.now(), 1, 1, 1).all();
   console.log('Local D1 INSERT success/meta.changes:', direct.success, direct.meta?.changes);
@@ -57,8 +67,9 @@ try {
   // DB-clock stale and expiry races with a plausible client timestamp.
   for (const kind of ['stale','expired']) {
     const t=Date.now();
-    await db.prepare('UPDATE bob_r2_budget_state_v1 SET observed_ms=?,period_end_ms=?,class_a_upper=0,class_b_upper=0,peak_bytes_upper=0')
-      .bind(kind==='stale'?t-301000:t-5000,kind==='expired'?t-1000:t+1000000).run();
+    const observed = kind==='stale'?t-301000:t-5000;
+    await db.prepare('UPDATE bob_r2_budget_state_v1 SET period_start_ms=?,observed_ms=?,period_end_ms=?,class_a_upper=0,class_b_upper=0,peak_bytes_upper=0')
+      .bind(Math.min(initialStart,observed),observed,kind==='expired'?t-1000:initialEnd).run();
     await assert.rejects(db.prepare('INSERT INTO bob_r2_budget_reservations_v1 VALUES (?,?,?,?,?)')
       .bind(kind,t-2000,1,1,1).run());
     assert.deepEqual(await counters(),{reserved_bytes:2,reserved_a:2,reserved_b:2});
