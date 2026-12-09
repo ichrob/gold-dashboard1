@@ -222,5 +222,9 @@ test('validation diagnostics classify only allowlisted reasons without exposing 
     'bounded-catch-up');
   assert.equal(candleValidationReason('validation',new Error('private provider payload / URL / token')),
     'other');
+  for (const message of ['constructor','toString','__proto__','hasOwnProperty'])
+    assert.equal(candleValidationReason('validation',new Error(message)),'other',message);
+  for (const error of [null,undefined,{message:1},{message:null},{message:{private:true}}])
+    assert.equal(candleValidationReason('validation',error),'other');
   assert.equal(candleValidationReason('packet',new Error('Unexpected XAUS series')),undefined);
 });
