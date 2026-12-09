@@ -4,6 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProductReadRequestTest {
+    @Test fun catalogBudgetReadDoesNotConsumeRenewOrCancelARequest() {
+        ProductReadRequest.cancel()
+        assertNull(ProductReadRequest.requestedBudget())
+        var cancellations = 0
+        ProductReadRequest.onCancelled = { cancellations++ }
+        try {
+            ProductReadRequest.start(1000, 45000L, 15)
+            val expected = ProductReadRequest.Budget(45000L, 15)
+            repeat(100) { assertEquals(expected, ProductReadRequest.requestedBudget()) }
+            assertEquals(0, cancellations)
+            assertTrue(ProductReadRequest.attempt(1000))
+            assertEquals(45000L, ProductReadRequest.remainingMillis(1000))
+            assertEquals(expected, ProductReadRequest.requestedBudget())
+            assertFalse(ProductReadRequest.active(46000))
+            assertEquals(1, cancellations)
+            assertNull(ProductReadRequest.requestedBudget())
+
+            ProductReadRequest.start(100000, 45000L, 15)
+            repeat(15) { assertTrue(ProductReadRequest.attempt(100000 + it * 1000L)) }
+            repeat(100) { assertEquals(expected, ProductReadRequest.requestedBudget()) }
+            assertEquals(1, cancellations)
+            assertFalse(ProductReadRequest.attempt(115000))
+            assertEquals(ProductReadRequest.End.ATTEMPT_LIMIT, ProductReadRequest.endReason)
+            assertEquals(2, cancellations)
+        } finally { ProductReadRequest.onCancelled = null; ProductReadRequest.cancel() }
+    }
+
     @Test fun explicitStartNotifiesReaderWithoutWaitingForWindowEvents() {
         var starts = 0
         ProductReadRequest.onStarted = { starts++ }

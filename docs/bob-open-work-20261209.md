@@ -1,14 +1,29 @@
 # Bob: offene Aufgaben und belastbarer Abschlussstand
 
-Stand der Bestandsaufnahme: 9. Dezember 2026. Repository: `ichrob/gold-dashboard1`.
+Stand der Bestandsaufnahme: 9. Dezember 2026, 18:25 Uhr, vor der gesonderten Android-Freigabe des unten beschriebenen Katalogadapters. Datums- und Zeitbasis: Europe/Zurich (MEZ, UTC+1). Repository: `ichrob/gold-dashboard1`.
 
 ## Zählweise
 
 Die Bestandsaufnahme umfasst **39 offene GitHub-Issues**. Mehrere Issues enthalten große Funktions- und Abnahmebündel. Ein integrierter Teilfix schließt deshalb nicht automatisch ein ganzes Issue. Pull Requests sind Umsetzungsschritte derselben Arbeit und werden nicht zusätzlich als Aufgaben gezählt.
 
-Während der Abnahme entstand zusätzlich [#2617](https://github.com/ichrob/gold-dashboard1/issues/2617) durch einen fehlgeschlagenen Hauptstand-Build; damit stieg der aktuelle Zähler vorübergehend auf **40**. Die ursprünglichen 39 Fachaufgaben bleiben davon getrennt. Der neue Vorfall wird erst nach Ursachenbehebung, erfolgreicher CI, Sicherheitsprüfung und Live-Abnahme abgeschlossen.
+Während der Abnahme entstand zusätzlich [#2617](https://github.com/ichrob/gold-dashboard1/issues/2617) durch eine Zeitstempelkollision bei Ressourcenmessungen und den dadurch fehlgeschlagenen Hauptstand-Build; damit stieg der Zähler vorübergehend auf **40**. Dieser Vorfall wurde nach Ursachenbehebung, Regression und Betriebsabnahme um **18:25:13 MEZ** abgeschlossen. Damit bleiben **39 ursprüngliche Fachaufgaben offen**. Der [Abschlussbeleg](https://github.com/ichrob/gold-dashboard1/issues/2617#issuecomment-7559869515) trennt CI, Sicherheitsprüfung, tatsächlichen Serverstand und Betriebsfunktion.
 
-Die getrennte CodeQL-Liste zeigte **59 offene Meldungen auf main** (4 kritisch, 51 hoch, 4 mittel). Das sind Hinweise des statischen Analysators und keine pauschal bestätigten 59 Produktfehler. Fundstellen werden nach Quelle, Verarbeitung und tatsächlichem Ziel geprüft. Der neue PR-Befund #71 betrifft zusätzlich die Handy-Diagnose und wurde im korrigierten PR-Head erneut geprüft.
+Die getrennte CodeQL-Liste enthält aktuell **41 offene Meldungen**. Von den ursprünglich 59 offenen Meldungen sind **20 nach den Korrekturen automatisch entfallen**. Offen bleiben **37 ursprünglich kontextuell eingeordnete Meldungen**, **die beiden geprüften Headerguards #47/#48** und **zwei neue Meldungen an Testfixtures #73/#74**. Diese Zählung ist von den 39 Fachaufgaben getrennt. Eine offene statische Meldung ist nicht automatisch ein bestätigter Produktfehler; die konkrete Einordnung und ihre Grenzen stehen unten. Es wurde nichts unterdrückt oder in GitHub verworfen.
+
+## Belegter Serverstand
+
+Servermain **`374906ff424889ab0b34120502cd58e3894ec6fe`** ist auf beiden bestehenden Renderdiensten live. Die Provider-Zeitstempel gehören zu genau diesen Deployments:
+
+| Dienst | Deployment | Live seit 9. Dezember 2026, Europe/Zurich | Originalzeit des Providers |
+|---|---|---|---|
+| Push | `dep-dccopnflk1mc73ef1nkg` | 18:17:59.872575 MEZ | `2026-12-09T17:17:59.872575Z` |
+| Scanner | `dep-dccopnnlk1mc73ef1p0g` | 18:17:52.356335 MEZ | `2026-12-09T17:17:52.356335Z` |
+
+Dieser Releasebeleg bestätigt den laufenden Serverstand. Die natürlichen Betriebs-, Quellen- und Gerätebelege der einzelnen Issues bleiben eigene Abschlussbedingungen.
+
+Die [Main-CI des exakten Builds](https://github.com/ichrob/gold-dashboard1/actions/runs/48358278405) bestätigt **5.846 Python-/PostgreSQL-Tests ohne Skips**, zusätzlich 14 R2-Budgettests, 31 Journal-/Restore-/Delta-Tests und 20 echte Worker-Referenzübergänge. JavaScript-, Browser-, Build- und Release-Gates bestanden. Die [CodeQL-Analyse desselben Hauptstands](https://github.com/ichrob/gold-dashboard1/actions/runs/48358763170) ist erfolgreich. Der Laufzeitabruf um 18:24:08 MEZ bestätigte den exakten Build, 366 Sekunden Laufzeit, einen aktiven Hintergrunddienst, einen regulären Sammelzyklus um 18:23:48 MEZ und 38 gespeicherte Diagnosebelege ohne Drop oder Zustellfehler. Dieser begrenzte Betriebsnachweis bestätigt keine Heilung sämtlicher Quellen-, Last- oder Langzeitprobleme.
+
+Auf diesem Servermain wurden außerdem die signierten Releases [Bob Handy 11713](https://github.com/ichrob/gold-dashboard1/releases/tag/bob-android-v11713) und [Bob Entwickler 21713](https://github.com/ichrob/gold-dashboard1/releases/tag/bob-entwickler-stable-v21713) veröffentlicht. Der bestehende Signaturpin und die hochgeladenen Originalartefakte wurden im Release-Lauf geprüft. Veröffentlichung ist kein Beleg einer Installation auf dem Samsung-Gerät; der unten beschriebene neue Katalogadapter benötigt seine eigene spätere Android-Freigabe.
 
 ## Bereits belegter Teilabschluss
 
@@ -17,8 +32,20 @@ Die getrennte CodeQL-Liste zeigte **59 offene Meldungen auf main** (4 kritisch, 
 - **Geräteinstallation:** Das korrigierte Journalmodul wurde mit Quellen-/Dateiprüfsumme und Sicherung installiert. Die Übernahme durch den laufenden Vordergrundprozess erfordert den angekündigten Neustart der lokalen Zentrale. Installation ist kein Neustartnachweis.
 - **Precision-Abfrage:** PR #2615 entfernt nur das ungenutzte `chartHistory` aus der für die Richtlinienprüfung übertragenen JSON-Projektion. Fachliche Auswahl, Reihenfolge, Originaldaten und Berichte bleiben erhalten. Der echte PostgreSQL-CI-Test und die vollständige CI bestanden; daraus wird keine bereits gemessene allgemeine RAM-/Timeout-Heilung abgeleitet.
 - **Handy-Diagnose:** PR #2610 ist in Main `50673843621d8af4e8673141b33497bae15f1b10` integriert. Die vollständige PR-CI, 53 Android-Gerätetests, der APK-Build und der gesonderte CodeQL-Ergebnischeck waren erfolgreich. Die Korrektur ergänzt einen festen Unterbrechungsgrund und eine einmalige, authentifizierte Fähigkeitsquittung. Ein älterer Server erhält weiterhin das bestehende Format. Der CodeQL-Befund zum Paketnamenparser ist durch eine lineare ASCII-Prüfung mit unveränderter Grammatik korrigiert.
-- **Ressourcenbelege / #2617:** Zwei gültige Messungen mit derselben Millisekunde kollidierten am bisherigen Zeitstempel-Primärschlüssel. Eine getrennte `sample_id` erhält jeden ursprünglichen Zeitwert. Bestehende v2-Messwerte werden atomar übernommen; v1-Altbelege bleiben unqualifiziert archiviert. Die Aufbewahrung bleibt nach Originalzeit geordnet und auf 256 Einträge begrenzt. 14 gezielte SQLite-Runtimetests einschließlich Migration, Rollback, Zeitgleichheit, Zeitrücksprung und unveränderter Abnahmegates bestanden offline. Eine Live-Reparatur wird erst nach der abschließenden Freigabe behauptet.
+- **Ressourcenbelege / #2617:** Zwei gültige Messungen mit derselben Millisekunde kollidierten am bisherigen Zeitstempel-Primärschlüssel. Eine getrennte `sample_id` erhält jeden ursprünglichen Zeitwert. Bestehende v2-Messwerte werden atomar übernommen; v1-Altbelege bleiben unqualifiziert archiviert. Die Aufbewahrung bleibt nach Originalzeit geordnet und auf 256 Einträge begrenzt. 14 gezielte SQLite-Runtimetests einschließlich Migration, Rollback, Zeitgleichheit, Zeitrücksprung und unveränderter Abnahmegates bestanden offline. Die Codekorrektur ist im oben belegten Servermain enthalten; vollständige Main-CI, Security und der datierte Betriebsnachweis erlaubten den Abschluss des ursprünglichen CI-Vorfalls. Eine externe Classic-Aktivierung ist daraus nicht abgeleitet.
 - **CI-Isolation:** Ein Test der FX-Reserve verwendet eine eigene Modulinstanz, damit ein paralleler Hintergrundtest seine Sperre nicht beeinflusst. Produktions-FX-Verhalten wurde dabei nicht verändert.
+
+## #2216: vorbereiteter nativer Katalogadapter
+
+Für die Sperrverwaltung ist ein begrenzter nativer Teilumfang in **sechs Dateien umgesetzt und unabhängig geprüft**. Dieses Dokument begleitet die zugehörige Android-PR. Deren abschließende CI, Merge und signierte APK sind am jeweiligen exakten Commit nachzuweisen; zum oben angegebenen Erfassungszeitpunkt wird dieser Teilumfang noch nicht als veröffentlicht oder auf Samsung abgenommen geführt.
+
+Der Adapter ergänzt ausschließlich lesende Katalogeinträge: vorhandene Verbindungs-, Text- und Fensterzugriffsmerkmale des Produktlesers, getrennte Startmerkmale der Goldsuche und des Detaillaufs, das tatsächlich gespeicherte Anforderungsbudget sowie die festen Höchstbudgets. Die Budgetwerte stammen unmittelbar aus denselben Konstanten wie die Laufzeit; ihre Werte und die bestehenden Schutzregeln bleiben unverändert. Ein gespeichertes Budget oder Startmerkmal wird nicht als Beleg eines noch laufenden oder erfolgreich abgeschlossenen Auftrags ausgegeben. Das Öffnen des Katalogs prüft keine Frist mit Seiteneffekt, verbraucht keine Versuche und löst keinen Abbruch aus.
+
+Die Anzeige übernimmt außerdem den letzten Goldsuchgrund aus dem Speicher und den letzten gespeicherten Detailgrund getrennt mit ihren jeweiligen **Originalereigniszeiten**. Vom gespeicherten Detailereignis gelangen nur `code` und `at` in den Katalog; ein möglicherweise früherer Lauf wird als solcher kenntlich gemacht. Fehlende oder ungültige Zeiten bleiben unbekannt. Ein allgemeines `PROTECTED_VIEW` erhält keine erfundene Unterursache. Ein neuer ausdrücklicher Bedienknopf öffnet den vorhandenen Einlesebericht mit Ursachen und Originalzeiten; Produktkennungen, Kurse, Screenshots, PINs und rohe Bildschirmtexte werden dem Katalog nicht hinzugefügt.
+
+Die zwölf gezielten Python-Quell-/Navigationsprüfungen bestanden auch im unabhängigen Review. Fünf neue Kotlin-Testmethoden liegen vor; ihre echte JVM-/Android-Ausführung und die APK-Prüfung bleiben Aufgabe der vorhandenen Android-CI. Es entstehen kein neuer veränderbarer Schalter, keine zusätzliche Freigabe, kein Speicher- oder Netzwerkpfad und keine neue Sperr- oder Orderpolitik.
+
+**Für #2216 weiterhin offen:** die Kataloganbindung der **Serverproduktfilter** und der **Cloudflare-Simulationen** sowie die tatsächliche **Samsung-Abnahme** von Menü, Bericht/Kopieren und bestehendem Anwenden-/Rücksetzen-Ablauf. Die neue native Abdeckung ersetzt diese fehlenden Implementierungs- und Gerätebelege nicht; #2216 bleibt offen. Die ursprüngliche Abschlussbedingung in der folgenden 39er-Tabelle bleibt erhalten.
 
 ## Offene Issues und Abschlussbedingung
 
@@ -81,7 +108,7 @@ Ausstehende echte Geräte-, Quellen- oder natürliche Langzeitbelege werden wede
 
 ## Einordnung der statischen Sicherheitsmeldungen
 
-Die folgende Zuordnung wurde anhand der Originalfundstellen und des Codes auf Main `3b5f14f50c0b4ed05ae8c30367e1fd35a9b9df39` geprüft. Sie ersetzt keine erfolgreiche CodeQL-Auswertung des späteren integrierten Builds. Es wurden keine Regeln deaktiviert, Warnungen im Code unterdrückt oder GitHub-Befunde pauschal verworfen.
+Die folgende ursprüngliche Zuordnung wurde anhand der Originalfundstellen und des Codes auf Main `3b5f14f50c0b4ed05ae8c30367e1fd35a9b9df39` geprüft. Die Korrekturen sind inzwischen im oben belegten Servermain enthalten; der aktuelle CodeQL-Ergebnisstand beträgt 41 offene Meldungen mit der oben ausgewiesenen Zusammensetzung. Es wurden keine Regeln deaktiviert, Warnungen im Code unterdrückt oder GitHub-Befunde pauschal verworfen.
 
 ### Konkrete Korrekturen
 
@@ -89,7 +116,7 @@ Die folgende Zuordnung wurde anhand der Originalfundstellen und des Codes auf Ma
 - **#51:** Der eigentliche Anhangabruf kontrolliert die Zieladresse. API-Zugangsdaten sind ausschließlich am exakten autorisierten Postfach-/Anhangsendpunkt zulässig. Signierte Download-URLs behalten ihre Bytes; DNS wird einmal aufgelöst, nicht öffentliche Adressen werden verworfen, der Socket wird an diese geprüfte Adresse gebunden. Standard-TLS mit dem ursprünglichen Hostnamen bleibt aktiv; Redirects und Proxytunnel werden abgelehnt.
 - **#60:** Unsichtbarer Kommentar-/Script-/Style-Text konnte eine fehlende JSON-Einheit fälschlich ersetzen. Ein Standard-HTMLParser und nachgestellte Originalfehlerfälle sichern die sichtbare Feinunzen-Angabe. Identität, Originalzeit und fachliche Kursfreigaben bleiben unverändert.
 - **#2, #3:** Dynamische Trade-Hinweise werden mit Textknoten dargestellt. Markup in einer Währungsanzeige oder Warnung wird nicht mehr als HTML interpretiert. Zwei angrenzende dynamische Stop-Hinweise nutzen denselben Pfad.
-- **#47, #48:** Steuerzeichen in Antwort-Headern bzw. reflektierter Origin werden vor der Ausgabe abgelehnt.
+- **#47, #48:** Steuerzeichen in Antwort-Headern bzw. reflektierter Origin werden vor der Ausgabe abgelehnt. Beide statischen Meldungen sind weiterhin offen. Der unabhängige Storage-Review bestätigte mit 396 + 198 Grenzprüfungen, dass die geprüften Headerguards keinen Bypass zulassen; dies ist ein begrenzter Befund zu diesen konkreten Ausgabepfaden, keine pauschale Sicherheitsfreigabe.
 - **#33:** Nachrichten an den Service Worker müssen von derselben Origin stammen, bevor sie Einstellungen oder Aktualisierung auslösen.
 - **#1, #32:** Ein wirkungsloser Ersatz und eine irreführende Regex-Alternation wurden explizit formuliert. Die bisherige OCR-/Emittenten-Semantik bleibt dabei erhalten.
 
@@ -112,3 +139,7 @@ Die folgende Zuordnung wurde anhand der Originalfundstellen und des Codes auf Ma
 | #4 | Die konkrete Bildquelle in `video_brief.js` ist eine durch `URL.createObjectURL` erzeugte Blob-URL einer ausgewählten Datei. Am markierten `img.src`-Ziel wird keine HTML-Zeichenfolge interpretiert. Diese Einordnung gilt für genau diesen Sink, nicht pauschal für andere Bild-/HTML-Verarbeitung. |
 
 Diese 37 Meldungen bleiben im ursprünglichen GitHub-Bestand sichtbar, solange sie dort nicht separat mit dieser Begründung triagiert wurden. Eine dokumentierte fachliche Einordnung ist keine heimliche Abschaltung der Sicherheitsprüfung.
+
+### Zwei zusätzliche Testfixture-Meldungen
+
+Die neuen Meldungen **#73/#74** betreffen Testfixtures. Der unabhängige Storage-Review prüfte ihren Kontext; **acht zugehörige Testfixture-Tests bestanden**. Sie bleiben im tatsächlichen Zähler der offenen Meldungen enthalten. Zusammen mit den 37 ursprünglichen Kontextmeldungen und den beiden geprüften Headerguards ergibt dies **41 offene Alerts**; keiner davon wurde zur Verringerung der Zahl unterdrückt oder verworfen.
