@@ -126,6 +126,28 @@ class PinTelemetry(unittest.TestCase):
             with self.subTest(root_kind=root_kind), self.assertRaises(ValueError):
                 validate_pin_dialog_check(base | {'ownerContext':context | {'rootKind':root_kind, 'packageEvidence':valid}}, 'LOCAL_PIN_DIALOG_UNRECOGNIZED')
 
+    def test_package_identifier_keeps_ascii_segment_and_total_length_boundaries(self):
+        from android_telemetry import validate_pin_dialog_check, PIN_DIALOG_BOOLS
+        base = self.dialog_check(owner='OTHER', stage='OWNER_CHECK', **{k:False for k in PIN_DIALOG_BOOLS})
+        context = dict(rootKind='OTHER', focusedKind='UNAVAILABLE', sameWindow=True, fingerprintProgress='RETURNED')
+        valid = ('a.b', 'A.Z', 'a_0.B9_', 'com.example.dialog',
+                 '.'.join(['a'] * 16), 'a.' + 'A' * 198)
+        invalid = (None, [], {}, b'a.b', 12, True, '', 'a', '.', '.a', 'a.', 'a..b',
+                   '0a.b', 'a.0b', '_a.b', 'a._b', 'a-b.c', 'a b.c', 'a.b\n',
+                   'a.Ä', 'Ä.b', 'a.ß', 'a.b٢', 'a.中', 'a.b\x00',
+                   '.'.join(['a'] * 17), 'a.' + 'A' * 199, 'A' * 200,
+                   'A' * 1000000)
+        for accepted, names in ((True, valid), (False, invalid)):
+            for index, name in enumerate(names):
+                check = base | {'ownerContext':context | {'packageEvidence':
+                    dict(name=name, resolution='NOT_RESOLVED')}}
+                with self.subTest(accepted=accepted, case=index):
+                    if accepted:
+                        self.assertEqual(validate_pin_dialog_check(check, 'LOCAL_PIN_DIALOG_UNRECOGNIZED'), check)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'package identifier'):
+                            validate_pin_dialog_check(check, 'LOCAL_PIN_DIALOG_UNRECOGNIZED')
+
     def test_prior_degiro_scan_survives_later_owner_failure_without_screen_text(self):
         from android_telemetry import validate_pin_dialog_check, PIN_DIALOG_BOOLS, PIN_DIALOG_DEGIRO_SCANS
         base = self.dialog_check(owner='OTHER', stage='OWNER_CHECK', **{k:False for k in PIN_DIALOG_BOOLS})

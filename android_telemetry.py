@@ -6,6 +6,9 @@ import re
 from datetime import datetime, timezone
 from android_observations import CODES, timestamp
 
+# Piggyback on a successful paired snapshot receipt; never a new request.
+PIN_INTERRUPTION_CAPABILITY = 'pinProbeInterruptionReasonV1'
+
 PIN_RESULTS = {'NO_WINDOW', 'NO_INPUT', 'INPUT_PRESENT', 'NUMERIC_PASSWORD_INPUT',
                'SET_TEXT_OFFERED', 'SENSITIVE_INPUT', 'INCOMPLETE',
                'KEYPAD_VISIBLE', 'KEYPAD_CLICK_OFFERED', 'KEYPAD_AMBIGUOUS',
@@ -81,6 +84,22 @@ PIN_MARKET_STATUSES = {'NOT_OBSERVED', 'NOT_DEGIRO', 'UNFOCUSED',
     'MARKER_COUNT_EXCEEDED', 'INCOMPLETE_TREE', 'PROTECTED_INPUT', 'PASSWORD_FIELD', 'SENSITIVE_EDITOR', 'SENSITIVE_CONTAINER', 'UNKNOWN_EDITOR', 'BLOCKED_DIALOG',
     'SEARCH_PROMPT_MISSING', 'MARKET_CONTEXT_MISSING', 'SETTLING', 'VERIFIED'}
 
+def _valid_package_identifier(name):
+    # Keep the prior ASCII grammar without backtracking on device-supplied text.
+    # Check the total bound before splitting; validate the segments in one pass.
+    if not isinstance(name, str) or len(name) > 200:
+        return False
+    parts = name.split('.')
+    if not 2 <= len(parts) <= 16:
+        return False
+    for part in parts:
+        if not part or not ('A' <= part[0] <= 'Z' or 'a' <= part[0] <= 'z'):
+            return False
+        if any(not ('A' <= char <= 'Z' or 'a' <= char <= 'z' or
+                    '0' <= char <= '9' or char == '_') for char in part[1:]):
+            return False
+    return True
+
 def validate_pin_owner_context(value, owner, stage):
     expected = {'rootKind', 'focusedKind', 'sameWindow', 'fingerprintProgress'}
     if stage != 'OWNER_CHECK' or not isinstance(value, dict) or not expected <= set(value) or not set(value) <= expected | {'packageEvidence', 'lastDegiroScan'}:
@@ -104,7 +123,7 @@ def validate_pin_owner_context(value, owner, stage):
         if value['rootKind'] != 'OTHER' or owner != 'OTHER' or not isinstance(evidence, dict) or set(evidence) != {'name', 'resolution'}:
             raise ValueError('Invalid rejected package metadata')
         name = evidence['name']
-        if not isinstance(name, str) or len(name) > 200 or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){1,15}', name):
+        if not _valid_package_identifier(name):
             raise ValueError('Invalid rejected package identifier')
         if not isinstance(evidence['resolution'], str) or evidence['resolution'] not in PIN_DIALOG_PACKAGE_RESOLUTIONS:
             raise ValueError('Invalid rejected package resolution')
@@ -134,7 +153,13 @@ def validate_pin_probe(value, now):
     required = {'runId', 'endedAt', 'result', 'completed'}
     if not isinstance(value, dict):
         raise ValueError('Invalid PIN probe fields')
-    base = set(value) - {'marketStatus'}
+    base = set(value) - {'marketStatus', 'interruptionReason'}
+    if 'interruptionReason' in value and (
+            value.get('result') != 'LOCAL_PIN_INTERRUPTED' or
+            type(value['interruptionReason']) is not str or
+            value['interruptionReason'] not in {'USER_TOUCH', 'WINDOW_EVENT', 'SCREEN_LOCKED',
+                'ACCESS_DISABLED', 'SERVICE_STOPPED', 'EXCEPTION', 'STOPPED', 'OTHER'}):
+        raise ValueError('Invalid local interruption reason')
     if base not in (required, required | {'symbolFlags'}, required | {'exerciseTrace'}, required | {'dialogCheck'}):
         raise ValueError('Invalid PIN probe fields')
     if 'marketStatus' in value and (type(value['marketStatus']) is not str or
@@ -559,7 +584,8 @@ def handle(conn, payload):
             'id': hashlib.sha256(event_key.encode()).hexdigest()[:32],
             'kind': 'detected', 'code': 'handset-workflow-failed', 'at': workflow['at'],
         })
-    return {'ok':True,'saved':True,'reportId':report['reportId']}
+    return {'ok':True,'saved':True,'reportId':report['reportId'],
+            'diagnosticCapabilities':{PIN_INTERRUPTION_CAPABILITY:True}}
 
 def status(conn):
     if handset_cloud.enabled():

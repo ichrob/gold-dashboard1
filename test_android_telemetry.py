@@ -21,6 +21,22 @@ def technical_report(**changes):
         clickAttempts=None, clicksAccepted=None, clicksRejected=None, confirmed=0, total=1), **changes)
 
 class Boundary(unittest.TestCase):
+    def test_local_interruption_reason_is_optional_closed_and_failure_only(self):
+        now = datetime.now(timezone.utc)
+        probe = dict(runId=uuid.uuid4().hex, endedAt=now.isoformat(),
+                     result='LOCAL_PIN_INTERRUPTED', completed=False, marketStatus='NOT_OBSERVED')
+        self.assertEqual(a.validate_pin_probe(probe, now), probe)
+        for reason in ('USER_TOUCH', 'WINDOW_EVENT', 'SCREEN_LOCKED', 'ACCESS_DISABLED',
+                       'SERVICE_STOPPED', 'EXCEPTION', 'STOPPED', 'OTHER'):
+            value = dict(probe, interruptionReason=reason)
+            self.assertEqual(a.validate_report(dict(report(now), pinProbe=value), now)['pinProbe'], value)
+        for reason in ('private screen text', '', 123, None, ['USER_TOUCH']):
+            with self.assertRaises(ValueError):
+                a.validate_pin_probe(dict(probe, interruptionReason=reason), now)
+        for result in ('LOCAL_PIN_HOME_VISIBLE', 'LOCAL_PIN_TIMEOUT'):
+            with self.assertRaises(ValueError):
+                a.validate_pin_probe(dict(probe, result=result, interruptionReason='USER_TOUCH'), now)
+
     def test_native_research_receipt_is_only_bounded_scheduler_evidence(self):
         now = datetime(2026, 12, 2, 20, 0, tzinfo=timezone.utc)
         p = report(now)
