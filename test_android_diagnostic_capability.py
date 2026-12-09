@@ -146,6 +146,25 @@ class CapabilityHttpTests(unittest.TestCase):
             self.assertEqual(self.send(value), (200, legacy))
         self.assertEqual(forwarded.call_count, 1)
 
+    def test_device_package_identifier_is_bounded_before_ack(self):
+        value = self.report()
+        value['pinProbe']['result'] = 'LOCAL_PIN_DIALOG_UNRECOGNIZED'
+        context = dict(rootKind='OTHER', focusedKind='UNAVAILABLE', sameWindow=True,
+                       fingerprintProgress='RETURNED')
+        check = dict(phase='BEFORE_PIN', owner='OTHER', stage='OWNER_CHECK',
+                     **{key: False for key in telemetry.PIN_DIALOG_BOOLS})
+        value['pinProbe']['dialogCheck'] = check
+        for name in ('A' * 200, 'A' * 201, '.'.join(['a'] * 17)):
+            check['ownerContext'] = context | {'packageEvidence':dict(name=name, resolution='NOT_RESOLVED')}
+            status, response = self.send(value)
+            self.assertEqual(status, 400)
+            self.assertNotIn('diagnosticCapabilities', response)
+        self.assertEqual(self.store.reports, [])
+        check['ownerContext'] = context | {'packageEvidence':
+            dict(name='a.' + 'A' * 198, resolution='NOT_RESOLVED')}
+        self.assertEqual(self.send(value)[0], 200)
+        self.assertEqual(self.store.reports, [value])
+
     def test_capability_name_matches_android_protocol(self):
         source = (Path(__file__).parent / 'android_companion/app/src/main/java/'
                   'ch/bob/degirocompanion/DiagnosticCapabilityPolicy.kt').read_text()
