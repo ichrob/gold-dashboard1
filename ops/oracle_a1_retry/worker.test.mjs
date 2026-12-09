@@ -219,7 +219,7 @@ try{
  planMock({freeHttp:403});assert.deepEqual(await planQuotaReadOnly(quotaEnv,event),{status:'plan_only_free_slot_unavailable',http:403,oracleCode:'NotAuthorized',requestId:'mock-free'});assert.equal(submitted.length,0);assert.equal(allCalls.length,2);
  planMock();assert.equal((await planQuotaReadOnly({...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},event)).status,'plan_quota_diagnostic_disabled');assert.equal(allCalls.length,0);
  planMock();await worker.scheduled(event,{...quotaEnv,PLAN_ONLY_REQUEST_AT:planEnv.PLAN_ONLY_REQUEST_AT},{waitUntil(p){completed=p;}});await completed;assert.equal(allCalls.length,0);
- // Natural cron dispatch was 36 seconds late; only GET quota checks may tolerate it.
+ // Natural cron dispatch was 36 seconds late; both explicitly authorized slots tolerate it.
  Date.now=()=>planSlot+39000;
  planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:planSlot+36000})).status,'plan_quota_free_slot_verified');
  assert.equal(allCalls.length,2);assert.ok(allCalls.every(x=>x[0]==='GET'));
@@ -229,9 +229,44 @@ try{
   planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:ts})).status,'plan_quota_diagnostic_not_due');
   assert.equal(allCalls.length,0);
  }
- planMock();assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');assert.equal(allCalls.length,0);
+ // PLAN keeps the original slot name and retry token, even with late dispatch.
+ for(const ts of [planSlot+36000,(planSlot+36000)/1000]){
+  planMock();assert.equal((await planOnly(planEnv,{scheduledTime:ts})).status,'plan_only_submitted');
+  assert.equal(submitted.length,1);assert.equal(submitted[0].token,token);
+  assert.equal(submitted[0].body.displayName,'Bob PLAN only '+planEnv.PLAN_ONLY_REQUEST_AT);
+  assert.equal(submitted[0].body.jobOperationDetails.operation,'PLAN');
+ }
+ planMock();await worker.scheduled({scheduledTime:planSlot+36000},planEnv,{waitUntil(p){completed=p;}});await completed;
+ assert.equal(submitted.length,1);assert.equal(submitted[0].token,token);
+ planMock();await worker.scheduled({scheduledTime:(planSlot+36000)/1000},planEnv,{waitUntil(p){completed=p;}});await completed;
+ assert.equal(submitted.length,1);assert.equal(submitted[0].token,token);
+ for(const ts of [undefined,NaN,'invalid',String(planSlot),planSlot-1,planSlot/1000-1,planSlot+40000,(planSlot+40000)/1000,planSlot+1800000,planSlot/1000+1800]){
+  planMock();assert.equal((await planOnly(planEnv,{scheduledTime:ts})).status,'plan_only_not_due');assert.equal(allCalls.length,0);
+ }
+ planMock({jobs:[{displayName:'Bob PLAN only '+planEnv.PLAN_ONLY_REQUEST_AT,lifecycleState:'FAILED'}]});
+ assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_already_requested');assert.equal(submitted.length,0);
+ // Crossing the original deadline during provider reads must prevent POST.
+ planMock();const originalFetch=globalThis.fetch;globalThis.fetch=async(...args)=>{
+   const result=await originalFetch(...args);
+   if(new URL(args[0]).pathname.endsWith('/resourceAvailability'))Date.now=()=>planSlot+600000;
+   return result;
+ };
+ assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');assert.equal(submitted.length,0);
+ Date.now=()=>planSlot+39000;
+ // Expiry during asynchronous signing must also prohibit the outbound POST.
+ planMock();
+ const originalSign=crypto.subtle.sign;
+ try{
+   crypto.subtle.sign=async function(...args){
+     const result=await originalSign.apply(this,args);
+     if(allCalls.length===3)Date.now=()=>planSlot+600000;
+     return result;
+   };
+   assert.equal((await planOnly(planEnv,{scheduledTime:planSlot+36000})).status,'plan_only_not_due');
+   assert.equal(allCalls.length,3);assert.equal(submitted.length,0);
+ }finally{crypto.subtle.sign=originalSign;}
  Date.now=()=>planSlot+600000;
  planMock();assert.equal((await planQuotaReadOnly(quotaEnv,{scheduledTime:planSlot+36000})).status,'plan_quota_diagnostic_not_due');assert.equal(allCalls.length,0);
  planMock();assert.equal((await planOnly(planEnv,event)).status,'plan_only_not_due');assert.equal(allCalls.length,0);
 }finally{Date.now=originalNow;}
-console.log('oracle PLAN-only: exact slot, zero premium, free slot, no apply, duplicate and denial guards OK');
+console.log('oracle PLAN-only: bounded fixed slot, zero premium, free slot, no apply, duplicate and denial guards OK');

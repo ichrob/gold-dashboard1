@@ -63,7 +63,7 @@ async function key(env){
   cachedKey=await crypto.subtle.importKey('pkcs8',unb64(data),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
   return cachedKey;
 }
-async function request(env,method,path,obj,extra={},host=HOST){
+async function request(env,method,path,obj,extra={},host=HOST,beforeSend=null){
   const date=new Date().toUTCString();
   const body=obj===undefined?undefined:JSON.stringify(obj);
   const headers={'x-date':date};
@@ -82,6 +82,8 @@ async function request(env,method,path,obj,extra={},host=HOST){
   const id=[env.OCI_TENANCY_OCID,env.OCI_USER_OCID,env.OCI_API_FINGERPRINT].map(trim).join('/');
   headers.authorization='Signature version="1",keyId="'+id+'",algorithm="rsa-sha256",headers="'+signed.join(' ')+'",signature="'+sig+'"';
   Object.assign(headers,extra);
+  // PLAN authorization must still be valid after asynchronous signing, immediately before fetch.
+  if(beforeSend!==null&&!beforeSend())return {ok:false,authorizationExpired:true};
   const r=await fetch('https://'+host+path,{method,headers,body,redirect:'manual'});
   if(!r.ok){
     const failure={ok:false,status:r.status};
@@ -257,7 +259,7 @@ async function planQuotaStatus(env){
     return {status:'plan_only_free_slot_unavailable',http:free.status,...(!free.ok?{oracleCode:free.oracleCode||'unknown',...(free.requestId?{requestId:free.requestId}:{})}:{})};
   return {status:'plan_quota_free_slot_verified'};
 }
-// Cloudflare cron dispatch can be delayed; only the read-only quota probe tolerates it.
+// Cloudflare cron dispatch can be delayed; keep each probe bound to its named slot.
 function quotaSlotDue(env,event,now=Date.now()){
   const slot=Date.parse(trim(env.PLAN_QUOTA_CHECK_AT));
   const scheduled=event?.scheduledTime;
@@ -275,12 +277,22 @@ async function planQuotaReadOnly(env,event){
     return {status:'plan_quota_diagnostic_credentials_invalid'};
   return planQuotaStatus(env);
 }
+// The PLAN authorizes one fixed half-hour slot, not the next invocation.
+function planSlotDue(env,event,now=Date.now()){
+  const slot=Date.parse(trim(env.PLAN_ONLY_REQUEST_AT));
+  const raw=event?.scheduledTime;
+  if(!Number.isFinite(slot)||new Date(slot).toISOString()!==trim(env.PLAN_ONLY_REQUEST_AT)||
+     slot%1800000!==0||!Number.isSafeInteger(raw)||!Number.isSafeInteger(now))return false;
+  // Accept epoch seconds only when they correspond to this very slot.
+  const scheduled=raw>=slot/1000&&raw<(slot+PLAN_SLOT_GRACE_MS)/1000?raw*1000:raw;
+  return Number.isSafeInteger(scheduled)&&scheduled>=slot&&scheduled<=now&&
+    now>=slot&&now<slot+PLAN_SLOT_GRACE_MS;
+}
 async function planOnly(env,event){
   if(env.DIAGNOSTICS_ONLY!=='true'||['ENABLED','ALLOW_APPLY','PLAN_VERIFIED_ALWAYS_FREE'].some(k=>env[k]!=='false'))
     return {status:'plan_only_disabled'};
   const slot=Date.parse(trim(env.PLAN_ONLY_REQUEST_AT));
-  const withinSlot=()=>Number.isFinite(slot)&&new Date(slot).toISOString()===trim(env.PLAN_ONLY_REQUEST_AT)&&
-    slot%1800000===0&&event?.scheduledTime===slot&&Date.now()>=slot&&Date.now()<slot+PLAN_SLOT_GRACE_MS;
+  const withinSlot=()=>planSlotDue(env,event);
   if(!withinSlot())return {status:'plan_only_not_due'};
   const required=['OCI_TENANCY_OCID','OCI_USER_OCID','OCI_API_FINGERPRINT','OCI_PRIVATE_KEY_PEM','OCI_STACK_OCID'];
   if(required.some(k=>!trim(env[k])))return {status:'plan_only_credentials_missing'};
@@ -304,13 +316,14 @@ async function planOnly(env,event){
     jobOperationDetails:{operation:'PLAN',isProviderUpgradeRequired:false}};
   const token=await retryToken('plan-only-slot:'+new Date(slot).toISOString(),trim(env.OCI_STACK_OCID));
   if(!withinSlot())return {status:'plan_only_not_due'};
-  const created=await request(env,'POST','/20180917/jobs',details,{'opc-retry-token':token});
+  const created=await request(env,'POST','/20180917/jobs',details,{'opc-retry-token':token},HOST,withinSlot);
+  if(created.authorizationExpired)return {status:'plan_only_not_due'};
   if(!created.ok)return {status:'plan_only_rejected',http:created.status,oracleCode:created.oracleCode,requestId:created.requestId};
   return {status:'plan_only_submitted'};
 }
 
 export default {
   async fetch(){return new Response('Not found',{status:404});},
-  async scheduled(event,env,ctx){const planSlot=Date.parse(trim(env.PLAN_ONLY_REQUEST_AT)); const action=trim(env.PLAN_QUOTA_CHECK_AT)?(quotaSlotDue(env,event)?planQuotaReadOnly(env,event):diagnose(env)):trim(env.PLAN_ONLY_REQUEST_AT)?(Number.isFinite(planSlot)&&event?.scheduledTime===planSlot?planOnly(env,event):diagnose(env)):env.DIAGNOSTICS_ONLY==='true'?diagnose(env):run(env); ctx.waitUntil(action.then(x=>console.log('bob_oracle_a1',JSON.stringify(x))).catch(()=>console.error('bob_oracle_a1','request_or_key_failed')));}
+  async scheduled(event,env,ctx){const action=trim(env.PLAN_QUOTA_CHECK_AT)?(quotaSlotDue(env,event)?planQuotaReadOnly(env,event):diagnose(env)):trim(env.PLAN_ONLY_REQUEST_AT)?(planSlotDue(env,event)?planOnly(env,event):diagnose(env)):env.DIAGNOSTICS_ONLY==='true'?diagnose(env):run(env); ctx.waitUntil(action.then(x=>console.log('bob_oracle_a1',JSON.stringify(x))).catch(()=>console.error('bob_oracle_a1','request_or_key_failed')));}
 };
 export {validate,run,retryToken,verifyPlan,inspectCompute,diagnose,planOnly,planQuotaReadOnly};

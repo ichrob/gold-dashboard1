@@ -93,7 +93,9 @@ class BackgroundHandoffTests(unittest.TestCase):
         worker = LatestWorker()
         release, started = threading.Event(), threading.Event()
         delivered = []
-        def process(bundle):
+        captured = []
+        def process(bundle, *, collector_observation=None):
+            captured.append((bundle,collector_observation))
             started.set()
             release.wait(3)
         httpd = ThreadingHTTPServer(('127.0.0.1', 0), push_server.Handler)
@@ -104,9 +106,9 @@ class BackgroundHandoffTests(unittest.TestCase):
                  patch.object(push_server.background_handoff, 'worker', worker), \
                  patch.object(push_server, 'run_background', side_effect=process), \
                  patch.object(push_server, 'deliver_background_inputs', side_effect=lambda b: delivered.append(b)):
-                def post(at, token):
+                def post(at, token, revisions=None):
                     conn = http.client.HTTPConnection(*httpd.server_address, timeout=1)
-                    conn.request('POST', '/background', json.dumps({'bundle':{'fetched_at':at}}),
+                    conn.request('POST', '/background', json.dumps({'bundle':{'fetched_at':at},'collectorRevisions':revisions}),
                         {'Content-Type':'application/json', 'X-Bob-Push-Token':token})
                     response = conn.getresponse()
                     status, result = response.status, json.loads(response.read())
@@ -114,12 +116,19 @@ class BackgroundHandoffTests(unittest.TestCase):
                     return status, result
                 self.assertEqual(post(0, 'wrong')[0], 401)
                 self.assertEqual(delivered, [])
-                status, result = post(1, 'fixture-token')
+                from candle_signal_window import SERIES
+                revisions = {k: 42 for k in SERIES}
+                status, result = post(1, 'fixture-token', revisions)
                 self.assertEqual(status, 200)
                 self.assertTrue(result['accepted'])
                 self.assertIsNone(result['sent'])
                 self.assertTrue(started.wait(1))
-                self.assertTrue(post(2, 'fixture-token')[1]['accepted'])
+                self.assertEqual(result['collectorRevisionCount'],7)
+                self.assertEqual(captured[0][0],{'fetched_at':1})
+                self.assertEqual(captured[0][1]['revisions'],revisions)
+                legacy = post(2, 'fixture-token')[1]
+                self.assertTrue(legacy['accepted'])
+                self.assertEqual(legacy['collectorRevisionCount'],0)
                 self.assertEqual([b['fetched_at'] for b in delivered], [1,2])
                 self.assertFalse(post(1, 'fixture-token')[1]['accepted'])
         finally:

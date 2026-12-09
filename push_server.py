@@ -892,7 +892,7 @@ def deliver_background_inputs(bundle):
     manual_paper_watch.enqueue(db)
 
 
-def run_background(bundle):
+def run_background(bundle, *, collector_observation=None):
     sent = 0
     # Claim durable closure notices before ordinary monitoring; provider I/O
     # happens outside the database transaction and only for opted-in devices.
@@ -931,7 +931,8 @@ def run_background(bundle):
         capture_improvement = improvement_tracker.eligible(int(time.time()*1000))
         if capture_improvement or background_push.degiro_session() == 'trading':
             try:
-                canonical = background_push.analyze(bundle, {'timeframe':'15m','learningPolicy':learning_policy}, priority=2)
+                options = {'collector_observation': collector_observation} if collector_observation else {}
+                canonical = background_push.analyze(bundle, {'timeframe':'15m','learningPolicy':learning_policy}, priority=2, **options)
             except Exception:
                 canonical = {}
             try:
@@ -1887,6 +1888,20 @@ class Handler(BaseHTTPRequestHandler):
                         send_json(self,503,{'error':'Originalstundenarchiv nicht verifiziert',
                                             'retryable':True})
                         return
+                elif (path == '/market-candles/read' and key == 'biquote/1h'
+                        and payload.get('purpose') == 'hourly-research'
+                        and os.environ.get('BOB_EXTERNAL_HOUR_RESEARCH_ENABLE') == '1'):
+                    from cloudflare_candle_publish import exchange, verified_rows
+                    from final_hour_inventory import external_research_prefix
+                    from offline_bob_hour_archive import pinned_hour_config
+                    try:
+                        config = pinned_hour_config()
+                        current = verified_rows(key, exchange(key, read_token, 'GET'))
+                        rows = external_research_prefix(key, current, config, int(time.time()*1000))
+                    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                        send_json(self,503,{'error':'Forschungsstunden nicht verifiziert','retryable':True})
+                        return
+                    result = {'rows':rows, 'storage':'cloudflare-r2-and-d1'}
                 elif (path == '/market-candles/read' and isinstance(key, str) and key in candle_reliability.KEYS
                         and not payload.get('purpose') and read_token):
                     from cloudflare_candle_publish import exchange, verified_rows
@@ -2109,9 +2124,14 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 401, {"error": "Unauthorized"})
                     return
                 bundle=payload.get('bundle') or {}
-                accepted = background_handoff.worker.submit(bundle, run_background, deliver_background_inputs)
+                from candle_signal_window import dispatch_observation
+                from functools import partial
+                observation = dispatch_observation(payload.get('collectorRevisions'))
+                process = partial(run_background, collector_observation=observation) if observation else run_background
+                accepted = background_handoff.worker.submit(bundle, process, deliver_background_inputs)
                 # Acknowledge input delivery, not notification completion.
-                send_json(self, 200, {'ok': True, 'accepted': accepted, 'queued': accepted, 'sent': None})
+                send_json(self, 200, {'ok': True, 'accepted': accepted, 'queued': accepted, 'sent': None,
+                                      'collectorRevisionCount': len(observation['revisions']) if observation else 0})
                 return
 
             if path == "/monitor":
