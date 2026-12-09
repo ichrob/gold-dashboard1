@@ -235,6 +235,9 @@ internal object PhoneDiagnostics {
             .put("endedAt", Instant.now().toString())
             .put("result", PinReadinessProbe.resultCode)
             .put("completed", PinReadinessProbe.finished)
+        PinReadinessProbe.interruptionReason?.let { reason ->
+            summary.put("interruptionReason", reason)
+        }
         PinReadinessProbe.symbolFlags?.let { flags ->
             summary.put("symbolFlags", JSONObject().put("enabled", flags.enabled)
                 .put("labelled", flags.labelled).put("clickableFlag", flags.clickableFlag)

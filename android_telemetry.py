@@ -134,7 +134,13 @@ def validate_pin_probe(value, now):
     required = {'runId', 'endedAt', 'result', 'completed'}
     if not isinstance(value, dict):
         raise ValueError('Invalid PIN probe fields')
-    base = set(value) - {'marketStatus'}
+    base = set(value) - {'marketStatus', 'interruptionReason'}
+    if 'interruptionReason' in value and (
+            value.get('result') != 'LOCAL_PIN_INTERRUPTED' or
+            type(value['interruptionReason']) is not str or
+            value['interruptionReason'] not in {'USER_TOUCH', 'WINDOW_EVENT', 'SCREEN_LOCKED',
+                'ACCESS_DISABLED', 'SERVICE_STOPPED', 'EXCEPTION', 'STOPPED', 'OTHER'}):
+        raise ValueError('Invalid local interruption reason')
     if base not in (required, required | {'symbolFlags'}, required | {'exerciseTrace'}, required | {'dialogCheck'}):
         raise ValueError('Invalid PIN probe fields')
     if 'marketStatus' in value and (type(value['marketStatus']) is not str or
