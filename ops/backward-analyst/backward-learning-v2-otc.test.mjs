@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import run from './backward-learning-v2-otc.mjs';
 const MIN=60000, LEARN='backward-learning-v1';
 globalThis.accountId='synthetic';
-const state=new Map();let ownerRows=[], ownerUnconfirmed=false;let now=0,writes=0, gap=false, future=false, alt='none', gapAt=null, two=true, shockAt=null, shock='', short=false;
+const state=new Map();let ownerRows=[], ownerUnconfirmed=false, handsetRow=null;let now=0,writes=0, gap=false, future=false, alt='none', gapAt=null, two=true, shockAt=null, shock='', short=false;
 const dayAt=t=>new Date(t).toISOString().slice(0,10);
 const dayKey=d=>'day-'+(Math.floor(Date.parse(d+'T00:00:00Z')/86400000)%120);
 const k=(name,key)=>name+':'+key;
@@ -10,7 +10,8 @@ Date.now=()=>now;
 function rows(a,b,isAlt=false){if(isAlt&&alt==='none')return [];const out=[];for(let at=a;at<b;at+=MIN){if(!isAlt&&((gap&&at===b-10*MIN)||at===gapAt))continue;const j=(at-a)/MIN,v=3800+j*.01+j*j*.00005;out.push({open_time:at,d1_first_seen_ms:at+MIN+500+(isAlt&&alt==='late'?10*MIN:0),digest:'test-'+at,payload:JSON.stringify({instrument:'XAU/USD',openTime:at,isOpen:false,open:v,close:v+.01,low:at===shockAt?(shock==='ko'?3499:v-10):v-.02,high:at===shockAt?v+30:v+.02})});}return out}
 function product(){const at=future?now+MIN:now-90*MIN,day=dayAt(now),t=new Date(at).toISOString();return {day,at,state:'modeled',payload:JSON.stringify({scope:'handset-membership-model-only',realOrders:false,executable:false,listReferenceAt:t,recordedAt:t,items:[{isin:'DE000TEST009',state:'intrinsic-only',currency:'EUR',termsBasis:'dated-issuer',termsDate:day,basis:{direction:'LONG',ko:3500,strike:3500,ratio:.1,usdEur:.92},goldAt:t,fxAt:t,fxEffectiveAt:t},...(two?[{isin:'DE000TEST019',state:'intrinsic-only',currency:'EUR',termsBasis:'dated-issuer',termsDate:day,basis:{direction:'LONG',ko:3700,strike:3700,ratio:.1,usdEur:.92},goldAt:t,fxAt:t,fxEffectiveAt:t}]:[]),...(short?[{isin:'DE000TEST029',state:'intrinsic-only',currency:'EUR',termsBasis:'dated-issuer',termsDate:day,basis:{direction:'SHORT',ko:4500,strike:4500,ratio:.1,usdEur:.92},goldAt:t,fxAt:t,fxEffectiveAt:t}]:[]),...(ownerUnconfirmed?[{isin:'DE000TEST039',state:'issuer-terms-unconfirmed'}]:[])]})}}
 globalThis.cloudflare={request:async({body:{sql,params=[]}})=>{let results=[],n=0;
-if(sql.includes("name='backward-short-handset-evidence'"))results=ownerRows;
+if(sql.includes("name='backward-short-handset-evidence'"))results=[...ownerRows];
+else if(sql.includes("FROM bob_handset_runs_v1"))results=handsetRow?[handsetRow]:[];
 else if(sql.includes("name='backward-analyst-learning-v2' AND key IN"))results=[params[0],'latest'].map(key=>({key,payload:state.get(k('v2',key))})).filter(x=>x.payload);
 else if(sql.includes("name='backward-analyst-learning-v2' AND key LIKE"))results=[...state].filter(([a])=>a.startsWith('v2:day-')).map(([a,payload])=>({key:a.slice(3),payload}));
 else if(sql.startsWith("INSERT INTO")&&sql.includes("'backward-analyst-learning-v2',?,?,?")){state.set(k('v2',params[0]),params[2]);n=1;}
@@ -53,6 +54,13 @@ const owner={schema:'owner-screenshot-short-proof-v1',isin:'DE000TEST039',source
 ownerRows=[{key:'synthetic-owner',at:Date.parse(owner.recordedAt)/1000,payload:JSON.stringify(owner)}];await run();let oe=getV2();assert.equal(oe.otcModelEvidence.models.length,1);assert.equal(oe.otcModelEvidence.models[0].issuerTermsVerified,false);assert.equal(oe.openReceipt.arms[1].eligibleProduct,null); // never backdate before observation.
 now=Date.parse('2026-12-10T17:58:00Z');await run();oe=getV2();assert.ok(oe.today.SHORT.ownerModelPaired>0);assert.equal(oe.today.SHORT.strictPaired,0);assert.equal(oe.today.SHORT.ownerModelArms.length,10);assert.ok(oe.today.SHORT.ownerModelArms.every(x=>x.slots>0));assert.equal(oe.operationalEvidence.sides.SHORT.current.productKnown,false);assert.equal(oe.operationalEvidence.sides.SHORT.current.researchProductKnown,true);assert.equal(oe.operationalEvidence.sides.SHORT.consecutiveCompleteHours,0);assert.ok(oe.operationalEvidence.sides.SHORT.researchModelConsecutiveHours>0);assert.equal(oe.operationalEvidence.allDirectionsVerified,false);assert.ok(Object.values(oe.cohorts).filter(x=>x.phase==='development').length>0);assert.ok(Object.values(oe.ownerResearch.regimes).some(x=>x.slots>0));
 state.clear();now=Date.parse('2026-12-10T16:10:00Z');ownerRows=[{key:'invalid',at:Date.parse(owner.recordedAt)/1000,payload:JSON.stringify({...owner,tradeApproved:true})}];await run();assert.equal(getV2().otcModelEvidence.models.length,0);
+state.clear();now=Date.parse('2026-12-11T11:10:00Z');ownerRows=[{key:'old-owner',at:Date.parse(owner.recordedAt)/1000,payload:JSON.stringify(owner)}];ownerUnconfirmed=true;
+const hand={scope:'unverified-app-observations-not-market-inputs',realOrders:false,tradeApproved:false,receivedAt:'2026-12-11T11:07:00Z',originalList:{uploadedAt:'2026-12-11T11:05:00Z'},isins:['DE000TEST039'],results:[{isin:'DE000TEST039',matchedCurrentList:true,observation:{source:'DEGIRO-App',observedAt:'2026-12-11T11:06:20Z',tradeApproved:false,executable:false,fields:{Handelsplatz:'SOCIETE GENERALE OTC','Währung':'EUR','KO-Schwelle':'4100',Basispreis:'4100',Bv:'10',Anzeigezeit:'11/12/2026 12:06',Geld:'27,00',Brief:'27,01'}}}]};
+async function signedHand(x){const payload=JSON.stringify(x),digest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload))).toString('hex');return {digest,payload}}
+handsetRow=await signedHand(hand);await run();assert.equal(getV2().otcModelEvidence.models.length,1);assert.equal(getV2().otcModelEvidence.models[0].anchorSource,'authorized normal DEGIRO handset observation');
+state.clear();handsetRow={...handsetRow,digest:'0'.repeat(64)};await run();assert.equal(getV2().otcModelEvidence.models.length,0);
+state.clear();hand.results[0].observation.fields['KO-Schwelle']='4090';handsetRow=await signedHand(hand);await run();assert.equal(getV2().otcModelEvidence.models.length,0);
+handsetRow=null;
 ownerRows=[];ownerUnconfirmed=false;
 function v2Day(d,vals){const record={schema:'backward-learning-v2',day:d,slots:Array.from({length:12},(_,i)=>({at:Date.parse(d+'T08:00:00Z')+i*30*MIN,source:'biquote/1m',regime:'uptrend',sides:{LONG:{state:'paired',results:vals.map(v=>({e:1,n:v,s:v,k:0,exit:'time'})),benchmark:{e:1,n:1,s:1,k:0}},SHORT:{state:'no-eligible-product'}}}))};state.set(k('v2',dayKey(d)),JSON.stringify(record))}
 state.clear();gapAt=null;alt='none';
