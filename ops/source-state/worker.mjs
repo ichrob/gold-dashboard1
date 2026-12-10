@@ -186,7 +186,8 @@ export default {
         const packet = source === 'xaus' ? await xausPacket(frame, range) :
           await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
         const observed = Date.now();
-        const receipt = await collectFrame(env,frame,true,source,packet,observed);
+        const verifyOnly = env.CANDLE_SINGLE_WRITER === '1';
+        const receipt = await collectFrame(env,frame,true,source,packet,observed,null,verifyOnly);
         return Response.json({packet,observed,receipt},{headers:{...headers,'Cache-Control':'no-store'}});
       } catch {
         return reply(503);
@@ -1221,7 +1222,14 @@ export async function saveCandleMemo(db,key,revision,rows) {
     .bind(key,revision,JSON.stringify(rows)).run();
 }
 
-async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null,scheduledTime=null) {
+export function verifiedReaderReceipt(key,baseline,target) {
+  if (!Number.isSafeInteger(baseline.head.revision) || baseline.head.revision < 1 || target.changed.length ||
+      baseline.rows.length !== target.rows.length || !target.rows.every((row,i)=>row===baseline.rows[i]))
+    throw Error('Original packet not yet committed');
+  return {sourceKey:key,revision:baseline.head.revision,changed:0,latest:target.final.latest};
+}
+
+async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null,scheduledTime=null,verifyOnly=false) {
   let phase='packet';
   try {
     const packet=captured ?? (source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000'));
@@ -1255,6 +1263,7 @@ async function collectFrame(env,frame,memoized,source='biquote',captured=null,ob
     phase='validation';
     const target=source==='xaus' ? xausTarget(baseline.rows,packet,observed ?? Date.now(),frame) :
       biquoteTarget(baseline.rows,packet,observed ?? Date.now(),frame);
+    if (verifyOnly) return verifiedReaderReceipt(key,baseline,target);
     const revision=baseline.head.revision+Number(target.changed.length>0);
     if (target.changed.length) {
       phase='commit';
