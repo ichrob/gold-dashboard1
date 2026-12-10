@@ -210,3 +210,36 @@ test('classic campaign evaluates each distinct position on one verified original
     const m=evaluate(config);return config.trade?{...m,price:3555}:m;
   },{classic:true,trades}),/signal-unavailable/);
 });
+
+test('model FX-matched spot uses fresher original endpoint, no original clock relaxation',async t=>{
+  const {proofDigest}=await import('./paper-input.mjs');
+  const now=Date.parse('2026-12-10T13:36:30Z'),fxAt=now-5000;
+  t.mock.method(Date,'now',()=>now);
+  const policy=JSON.stringify({kind:'classic-verified-collection-v1',cohort:'fixture',snapshotAt:now-1000,
+    state:{phase:'collection',active:'baseline',selectionEnds:now,validationEnds:now+42*86400000}});
+  const real=crypto.subtle.digest.bind(crypto.subtle);
+  t.mock.method(crypto.subtle,'digest',async(a,b)=>new TextDecoder().decode(b)===policy?Uint8Array.from(Buffer.from(proofDigest,'hex')).buffer:real(a,b));
+  const results=Object.entries({'1m':1,'5m':5,'15m':15,'30m':30,'1h':60,'4h':240}).map(([tf,n])=>{
+    const step=n*60000,raw=Array.from({length:200},(_,i)=>JSON.stringify({openTime:(Math.floor(now/step)-200+i)*step,
+      open:3500,high:3502,low:3498,close:3501,isOpen:false,providerIsOpen:false,instrument:'XAU/USD',source:'biquote · XAU/USD Broker/MT5'}));
+    return {source_key:'biquote/'+tf,revision:1,payload:JSON.stringify(raw),digest:createHash('sha256').update('['+raw.join(',')+']').digest('hex'),policy_payload:tf==='1m'?policy:null};
+  });
+  let fetches=[],mode='aligned';
+  t.mock.method(globalThis,'fetch',async url=>{
+    fetches.push(String(url));const at=String(url).includes('currency=USD')?now-55000:mode==='aligned'?now-7000:now-50000;
+    const stamp=new Date(at).toISOString();
+    if(String(url).includes('gold-api'))return Response.json({symbol:'XAU',name:'Gold',currency:'USD',price:3500,updatedAt:stamp});
+    return Response.json({xau:{price:3500,unit:'oz',currency:'USD'},spot_usd_oz:3500,updated_at:stamp,data_state:{source:'upstream',status:'fresh',as_of:stamp}});
+  });
+  const evaluate=({bundle,learningPolicy})=>({priceFresh:true,price:bundle.spots.xaus,dataAt:Date.parse(bundle.spots.spot_price_as_of),direction:'NEUTRAL',
+    analysisBarAt:now-900000,learningPolicy:learningPolicy.version});
+  const db={prepare:()=>({all:()=>({results})})};
+  const v=await paperInput(db,evaluate,{classic:true,trades:{},modelFxAt:fxAt});
+  assert.equal(v.classicMarket.dataAt,now-7000);assert.equal(fetches.length,2);
+  fetches=[];mode='unaligned';
+  await assert.rejects(paperInput(db,evaluate,{classic:true,trades:{},modelFxAt:fxAt}),/not-aligned/);
+  assert.equal(fetches.length,3);
+  fetches=[];
+  const original=await paperInput(db,evaluate,{classic:true,trades:{}});
+  assert.equal(original.classicMarket.dataAt,now-55000);assert.equal(fetches.length,1);
+});

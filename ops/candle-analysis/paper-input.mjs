@@ -1,5 +1,6 @@
 // XAUS spot and the versioned BiQuote windows are independent observations.
 const quoteUrl = 'https://xaus.com/api/v1/spot?compact=1&currency=USD&unit=oz';
+const secondaryQuoteUrl = 'https://xaus.com/api/v1/spot?compact=1';
 const backupUrl = 'https://api.gold-api.com/price/XAU';
 const frames = ['1m', '5m', '15m', '30m', '1h', '4h'];
 const timeWithZone = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -117,7 +118,7 @@ function checkMarket(result, spots, now) {
       now-result.analysisBarAt > 20*60000) throw Error('signal-unavailable');
 }
 
-export async function paperInput(db, evaluate, {classic = false, trades} = {}) {
+export async function paperInput(db, evaluate, {classic = false, trades, modelFxAt = null} = {}) {
   // Read the six existing provider windows in one D1 statement for every model.
   // The evaluator and the returned original bars share these exact revisions.
   const {results} = await db.prepare(`SELECT h.source_key,h.digest,h.revision,m.payload,
@@ -162,11 +163,17 @@ export async function paperInput(db, evaluate, {classic = false, trades} = {}) {
   // Finish preparing the immutable candle snapshot before acquiring the spot.
   // If the primary expires during evaluation, evaluate again on the fallback's own price.
   let spots, result, now, source, config;
-  for (const [url, parse] of [[quoteUrl, parsePaperSpot], [backupUrl, parseBackupSpot]]) {
+  const aligned = modelFxAt !== null;
+  if(aligned&&(!campaignInput||!Number.isSafeInteger(modelFxAt)||modelFxAt>Date.now()||Date.now()-modelFxAt>60000))
+    throw Error('model-fx-clock-invalid');
+  const candidates=aligned?[[quoteUrl,parsePaperSpot],[secondaryQuoteUrl,parsePaperSpot],[backupUrl,parseBackupSpot]]:
+    [[quoteUrl,parsePaperSpot],[backupUrl,parseBackupSpot]];
+  for (const [url, parse] of candidates) {
     let quote;
     try {
       quote = await readSpot(url);
       spots = parse(quote,Date.now());
+      if(aligned&&Math.abs(Date.parse(spots.spot_price_as_of)-modelFxAt)>15000)continue;
     } catch (error) {
       if (url === backupUrl) throw error;
       continue;
@@ -183,6 +190,7 @@ export async function paperInput(db, evaluate, {classic = false, trades} = {}) {
     source = url;
     break;
   }
+  if(aligned&&(!source||Math.abs(Date.parse(spots.spot_price_as_of)-modelFxAt)>15000))throw Error('model-spot-fx-not-aligned');
   checkMarket(result, spots, now);
   const monitoring = {};
   if (campaignInput) {

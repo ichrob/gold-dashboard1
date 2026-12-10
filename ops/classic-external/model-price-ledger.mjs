@@ -76,9 +76,9 @@ export async function originalFx(now=Date.now,provider=(url,options)=>fetch(url,
     !good(q.bid)||!good(q.ask)||q.ask<q.bid||!validClock(at,now()))throw Error('unconfirmed FX');
   return {source:'BiQuote EUR/USD',at,rate:2/(q.bid+q.ask)};
 }
-async function sampleMarket(env, trades, scheduledTime){
+async function sampleMarket(env, trades, scheduledTime, fxAt){
   const r=await env.CLASSIC_INPUT.fetch('https://analysis.internal/classic-input',{
-    method:'POST',redirect:'manual',headers:classicMarketInputHeaders(env.CLASSIC_INPUT_VERSION),body:JSON.stringify(trades)});
+    method:'POST',redirect:'manual',headers:{...classicMarketInputHeaders(env.CLASSIC_INPUT_VERSION),'X-Bob-Model-Fx-At':String(fxAt)},body:JSON.stringify(trades)});
   if(!r.ok)throw Error('market-http-'+r.status);
   verifyClassicMarketCompute(r,env.CLASSIC_INPUT_VERSION);
   const v=await bounded(r,1048576);
@@ -118,7 +118,9 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
         await new Promise(resolve=>setTimeout(resolve,6000));
       }
       phase='fx';fxValue=await fx(clock);
-      phase='market';sample=await market(env,trades,scheduledTime);
+      phase='market';
+      try{sample=await market(env,trades,scheduledTime,fxValue.at);}
+      catch(e){if(attempt===0&&e?.message==='market-http-503'&&clock()-scheduledTime<=38000)continue;throw e;}
       aligned=validClock(sample.classicMarket.dataAt,clock())&&validClock(fxValue.at,clock())&&
         Math.abs(sample.classicMarket.dataAt-fxValue.at)<=15000&&fxValue.at<=sample.now;
       if(aligned)break;

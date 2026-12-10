@@ -11,7 +11,7 @@ const codes=new Set(['missing trades','oversized trades','invalid trades',
   'spot-unavailable','spot-oversize','backup-spot-unavailable','classic-policy-source',
   'classic-policy-protocol','classic-history-length','classic-history-invalid','classic-history-stale',
   'signal-unavailable','series-mismatch','series-digest','series-missing',
-  'classic-policy-unavailable','classic-input-expired']);
+  'classic-policy-unavailable','classic-input-expired','model-fx-clock-invalid','model-spot-fx-not-aligned']);
 
 function route(request,origin) {
   const url=new URL(request.url);
@@ -37,9 +37,13 @@ async function respond(request,env,selected,evaluate,durable) {
     try{trades=await readClassicTrades(request);}
     catch{return empty(400);}
   }
+  const fxHeader=request.headers.get('X-Bob-Model-Fx-At');
+  const modelFxAt=fxHeader===null?null:Number(fxHeader);
+  if(fxHeader!==null&&(!selected.classic||request.method!=='POST'||!/^\d{13}$/.test(fxHeader)||
+      !Number.isSafeInteger(modelFxAt)||modelFxAt>Date.now()||Date.now()-modelFxAt>60000))return empty(400);
   try {
     const sample=await paperInput(env.DB.withSession('first-primary'),evaluate,
-      {classic:selected.classic,trades});
+      {classic:selected.classic,trades,modelFxAt});
     const headers={...noStore,...(version?{[versionHeader]:version,[computeHeader]:'sqlite-do-v1'}:{})};
     return Response.json(sample,{headers});
   } catch(error) {
