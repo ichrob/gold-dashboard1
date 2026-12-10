@@ -413,6 +413,7 @@ class MainActivity : Activity() {
         section = group("Forschung und Simulationen")
         button("Simulationen direkt öffnen") { quickOpen(PhoneTask.OPEN_SIMULATION) }
         button("Forschung direkt öffnen") { quickOpen(PhoneTask.OPEN_RESEARCH) }
+        button("Bob Rückwärtsanalyst · Forschungsbericht") { BackwardAnalystView.show(this) }
         val researchScheduleStatus = label(NativeResearchSchedule.status(this))
         button("Forschung · nativen Hintergrundtest starten") {
             AlertDialog.Builder(this).setTitle("Nativer Forschungsplaner: Test aktivieren?")
