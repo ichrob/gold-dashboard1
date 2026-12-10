@@ -25,8 +25,9 @@ writes+=n;return {result:[{success:true,results,meta:{rows_read:results.length,r
 function getLearning(){return JSON.parse(state.get(k('learn','latest')))}
 function setDaily(d,vals){const days={schema:LEARN,day:d,slots:Array.from({length:12},(_,i)=>({at:Date.parse(d+'T08:00:00Z')+i*30*MIN,sides:{LONG:{state:'paired',results:vals.map(v=>({entered:true,net:v,stress:v,ko:false}))},SHORT:{state:'no-eligible-product'}}}))};state.set(k('learn',dayKey(d)),JSON.stringify(days))}
 const dates=(start,n)=>Array.from({length:n},(_,i)=>dayAt(Date.parse(start+'T00:00:00Z')+i*86400000));
-now=Date.parse('2026-12-10T15:58:00Z');
-let r=await run();assert.equal(r.status,'evaluated');let l=getLearning();assert.equal(l.modelOnly,true);assert.equal(l.realOrders,false);assert.equal(l.sides.LONG.phase,'development');assert.ok(l.sides.LONG.todayPaired>0);assert.equal(l.sides.SHORT.todayPaired,0);
+now=Date.parse('2026-12-10T15:28:00Z');
+let r=await run();assert.equal(r.status,'evaluated');let l=getLearning();assert.equal(l.modelOnly,true);assert.equal(l.realOrders,false);assert.equal(l.sides.LONG.phase,'development');assert.equal(l.sides.LONG.todayPaired,0);assert.equal(l.inputSnapshots,1);assert.equal(l.sides.SHORT.todayPaired,0);
+now=Date.parse('2026-12-10T16:58:00Z');await run();l=getLearning();assert.ok(l.sides.LONG.todayPaired>0);assert.equal(l.sides.SHORT.todayPaired,0);assert.equal(l.inputSnapshots,2);
 const prevWrites=writes;const rr=await run();assert.equal(rr.status,'already-recorded');assert.equal(writes,prevWrites);
 const slots=JSON.parse(state.get(k('learn',dayKey('2026-12-10')))).slots;assert.equal(new Set(slots.map(x=>x.at)).size,slots.length);assert.ok(slots.every(x=>x.at%(30*MIN)===0));assert.ok(slots.some(x=>x.sides.LONG.state==='product-not-yet-known'));
 state.clear();future=true;await run();assert.equal(getLearning().sides.LONG.todayPaired,0);future=false;
