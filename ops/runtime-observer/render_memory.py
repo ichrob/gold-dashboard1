@@ -71,10 +71,16 @@ def summarize(payload, resource, start, end):
 
     def stats(rows):
         vals = [v for _, v in rows]
+        longest = current = 0
+        for v in vals:
+            current = current + 1 if v >= 80 else 0
+            longest = max(longest, current)
+        band = sum(40 <= v <= 60 for v in vals)
         return dict(first=iso(rows[0][0]), last=iso(rows[-1][0]), minutes=len(vals),
                     median_pct=round(median(vals), 4), peak_pct=round(max(vals), 4),
                     at_or_above_80=sum(v >= 80 for v in vals),
-                    in_40_to_60=sum(40 <= v <= 60 for v in vals))
+                    longest_at_or_above_80_minutes=longest,
+                    in_40_to_60=band, in_40_to_60_pct=round(100 * band / len(vals), 4))
 
     return dict(resource=resource, start=iso(lo), end_exclusive=iso(hi),
                 expected=(hi-lo)//60, paired=sum(map(len, segments)),
