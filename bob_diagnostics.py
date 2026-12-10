@@ -1825,6 +1825,11 @@ def observe_analysis(result, timeframe):
     if timeframe not in ('1m','5m','15m','30m','1h','4h'):
         timeframe = 'unknown'
     value = project(result, ANALYSIS)
+    snapshot = value['analysisSnapshot']
+    for name, original in (('rsi', 'R'), ('atr', 'at'), ('ema20', 'e20'),
+                           ('ema50', 'e50'), ('ema200', 'e200')):
+        if snapshot[name] is None and type(snapshot[original]) in (int, float):
+            snapshot[name] = snapshot[original]
     with _analysis_lock:
         _analyses[timeframe] = {'capturedAt':time.time(), 'result':value}
 
