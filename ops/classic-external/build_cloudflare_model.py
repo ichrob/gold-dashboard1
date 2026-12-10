@@ -137,6 +137,7 @@ def build(root,out):
     source = root / "ops/classic-external"
     modules["classic_private_plan.py"] = (source / "classic_private_plan.py").read_text()
     modules["classic_model_worker.py"] = (source / "classic_model_worker.py").read_text()
+    modules["model_price_plan.py"] = (source / "model_price_plan.py").read_text()
     out.mkdir(parents=True,exist_ok=True)
     if any(out.iterdir()):raise ValueError('use an empty build directory')
     for name,code in modules.items():(out/name).write_text(code)

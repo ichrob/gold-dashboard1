@@ -1,3 +1,4 @@
+import {modelTermsResponse} from '../classic-external/model-terms-route.mjs';
 import {researchInput,liveResearchMarket,observeMembers,morningValuation} from '../classic-external/research-input.mjs';
 import {dispatchClassicTick,classicCronMinute} from './classic-dispatch.mjs';
 
@@ -102,7 +103,8 @@ export default {
       ctx.waitUntil(morningValuation(env,classicCronMinute(scheduledTime),(name,key)=>readExternalStatus(env,name,key,0)));
     if (sharedTick && marketTick && env.CLASSIC_CAMPAIGN_ENABLED==='1') {
       ctx.waitUntil(dispatchClassicTick(env,classicCronMinute(scheduledTime)).then(result=>{
-        console.log('BOB_CLASSIC_TICK',{scheduledTime,status:result.status,slot:result.slot});
+        if(result.modelOnly===true)console.log('BOB_MODEL_PRICE_TICK',{scheduledTime,status:result.status,checked:result.checked,priceCount:result.priceCount,receiptSha:result.receiptSha,priorSha:result.priorSha,goldAt:result.goldAt,fxAt:result.fxAt});
+        else console.log('BOB_CLASSIC_TICK',{scheduledTime,status:result.status,slot:result.slot});
       },error=>{
         console.error('BOB_CLASSIC_TICK',{scheduledTime,status:'blocked',error:error.name});
         throw error;
@@ -125,6 +127,15 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path === '/v1/classic-model-terms') {
+      const u=new URL(request.url);
+      if(env.CLASSIC_MODEL_MODE!=='1'||u.origin!=='https://research.internal'||request.method!=='GET'||
+          typeof env.CLASSIC_RESEARCH_TOKEN!=='string'||env.CLASSIC_RESEARCH_TOKEN.length<32||
+          request.headers.get('Authorization')!=='Bearer '+env.CLASSIC_RESEARCH_TOKEN||
+          (u.search!==''&&u.search!=='?refresh=1'))return new Response(null,{status:404});
+      try{return Response.json(await modelTermsResponse(env.DB,(name,key)=>readExternalStatus(env,name,key,0),u.search==='?refresh=1'),{headers});}
+      catch{return Response.json({scope:'model-price-terms-v1',status:'source-unavailable',realOrders:false,modelOnly:true,executable:false},{status:503,headers});}
+    }
     if (path === '/v1/classic-research-list') {
       if (new URL(request.url).origin!=='https://research.internal'||request.method!=='GET'||
           typeof env.CLASSIC_RESEARCH_TOKEN!=='string'||env.CLASSIC_RESEARCH_TOKEN.length<32||

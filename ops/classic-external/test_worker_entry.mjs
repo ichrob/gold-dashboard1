@@ -11,7 +11,7 @@ import {productFixture,listProduct} from './classic-product-fixture.mjs';
 const dependency=createRequire(resolve(process.env.BOB_CF_TEST_MODULES,'package.json'));
 const {Miniflare}=dependency('miniflare');
 const selector=await readFile(process.argv[2],'utf8');
-const originalFiles=await Promise.all(['worker.mjs','cloudflare-ledger.mjs','cloudflare-warning-review.mjs','classic-input-bridge.mjs','classic-clock.mjs'].map(async path=>({
+const originalFiles=await Promise.all(['worker.mjs','model-price-ledger.mjs','cloudflare-ledger.mjs','cloudflare-warning-review.mjs','classic-input-bridge.mjs','classic-clock.mjs'].map(async path=>({
   type:'ESModule',path,contents:await readFile(new URL(path,import.meta.url),'utf8')})));
 const profiles=['trend800nov','normal1000nov','ema3000nov','noema5000nov',
   'trend1000dec','normal1000dec','early1000dec','early5m1000nov'];

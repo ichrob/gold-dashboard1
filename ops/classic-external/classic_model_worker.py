@@ -31,7 +31,7 @@ MAX_REQUEST = 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 
 
-ROUTES = ("https://model.internal/classic-plan", "https://model.internal/classic-select-inputs")
+ROUTES = ("https://model.internal/classic-plan", "https://model.internal/classic-select-inputs", "https://model.internal/model-price-plan")
 
 
 def version_guard(request, env):
@@ -69,6 +69,9 @@ class ClassicModel(DurableObject):
                 if set(packet) != {"snapshot", "observationJson"}:
                     return Response("envelope", status=400)
                 result = plan(packet["snapshot"], packet["observationJson"])
+            elif str(request.url) == ROUTES[2]:
+                from model_price_plan import plan_model
+                result = plan_model(packet)
             else:
                 if set(packet) != {"now", "classicMarket", "monitoring", "quotes", "issuerFx"}:
                     return Response("envelope", status=400)

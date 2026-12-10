@@ -1,3 +1,4 @@
+import {modelPriceTick,modelCampaign} from './model-price-ledger.mjs';
 import {DurableObject} from 'cloudflare:workers';
 import {classicProductBindingReady,readClassicProductInput,composeClassicPacket} from './classic-input-bridge.mjs';
 import {selectProfiles,evaluate} from './classic-selection.mjs';
@@ -96,6 +97,16 @@ const planWith=(env,snapshot,observationJson)=>callModel(env,'classic-plan',{sna
 export class ClassicLedger extends DurableObject {
   async fetch(request) {
     const url=new URL(request.url);
+    if(url.origin===internalOrigin&&url.pathname==='/v1/model-price-tick'&&request.method==='POST'&&
+       this.env.CLASSIC_MODEL_MODE==='1'&&typeof this.env.CLASSIC_DO_TOKEN==='string'&&this.env.CLASSIC_DO_TOKEN.length>=32&&
+       request.headers.get('X-Bob-Classic-Internal')===this.env.CLASSIC_DO_TOKEN){
+      const b=await request.arrayBuffer();if(b.byteLength>128||b.byteLength<2)return new Response(null,{status:413});
+      try{const v=JSON.parse(new TextDecoder().decode(b));
+        if(Object.keys(v).length!==1)return new Response(null,{status:400});
+        return await modelPriceTick(this.ctx.storage,this.env,v.scheduledTime,p=>callModel(this.env,'model-price-plan',p));
+      }catch(e){console.error('BOB_MODEL_PRICE_FAILED',e.name);return new Response(null,{status:503});}
+    }
+    if(this.env.CLASSIC_MODEL_MODE==='1')return new Response(null,{status:404,headers:noStore});
     if (url.origin!==internalOrigin || url.pathname!=='/v1/tick' || request.method!=='POST' ||
         !this.env.CLASSIC_DO_TOKEN ||
         request.headers.get('X-Bob-Classic-Internal')!==this.env.CLASSIC_DO_TOKEN) {
@@ -158,6 +169,19 @@ export default {
       return env.CLASSIC_RESEARCH_INPUT.fetch('https://research.internal/v1/classic-research-list',
         {method:'GET',redirect:'manual',headers:{Authorization:'Bearer '+env.CLASSIC_RESEARCH_TOKEN}});
     }
+    if(env.CLASSIC_MODEL_MODE==='1'&&env.CLASSIC_ENABLED==='1'&&url.origin==='https://classic.internal'&&
+       url.pathname==='/v1/model-price-tick'&&request.method==='POST'&&
+       typeof env.CLASSIC_DISPATCH_TOKEN==='string'&&env.CLASSIC_DISPATCH_TOKEN.length>=32&&
+       request.headers.get('Authorization')==='Bearer '+env.CLASSIC_DISPATCH_TOKEN){
+      if(!env.CLASSIC_LEDGER||!env.CLASSIC_INPUT||!modelComputeReady(env)||!classicMarketInputVersion(env.CLASSIC_INPUT_VERSION)||
+         !env.CLASSIC_RESEARCH_INPUT||typeof env.CLASSIC_RESEARCH_TOKEN!=='string'||env.CLASSIC_RESEARCH_TOKEN.length<32||
+         typeof env.CLASSIC_DO_TOKEN!=='string'||env.CLASSIC_DO_TOKEN.length<32)return new Response(null,{status:503});
+      const body=await request.arrayBuffer();if(body.byteLength<2||body.byteLength>128)return new Response(null,{status:413});
+      return env.CLASSIC_LEDGER.get(env.CLASSIC_LEDGER.idFromName(modelCampaign)).fetch(
+        new Request(internalOrigin+'/v1/model-price-tick',{method:'POST',headers:{
+          'Content-Type':'application/json','X-Bob-Classic-Internal':env.CLASSIC_DO_TOKEN},body}));
+    }
+    if(env.CLASSIC_MODEL_MODE==='1')return new Response(null,{status:404,headers:noStore});
     if (env.CLASSIC_ENABLED!=='1' || url.origin!=='https://classic.internal' ||
         url.pathname!=='/v1/tick' || request.method!=='POST' ||
         typeof env.CLASSIC_DISPATCH_TOKEN!=='string' || env.CLASSIC_DISPATCH_TOKEN.length<32 ||
