@@ -67,6 +67,13 @@ def classify(goal, api=None):
     ):
         if re.search(pattern, goal, re.I):
             return kind
+    # A request for a correction is explicit even without an imperative.
+    # Run the original intent checks first so reviews of a fix stay reviews.
+    noun = r"(?:eine\s+|die\s+)?fehlerkorrektur"
+    if (re.fullmatch(r"(?:bitte\s+)?" + noun + r"[.!]?", goal.strip(), re.I)
+            or re.search(r"\b(?:gewünscht ist|ich möchte|ich brauche|ich wünsche mir|bitte um)\s+"
+                         + noun + r"\b", goal, re.I)):
+        return "Reparatur"
     if api and api.MODEL:
         kinds = {"Reparatur", "Untersuchung", "Kontrolle", "Entwicklung"}
         answer = api.request_json("http://127.0.0.1:11434/api/chat", {

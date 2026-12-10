@@ -23,6 +23,16 @@ class GoalTests(unittest.TestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
 
+    def test_explicit_correction_request_without_model(self):
+        with patch.object(app, "MODEL", "fixture"), patch.object(app, "request_json",
+                side_effect=AssertionError("explicit intent must not invoke the model")):
+            for goal in ("Beim Öffnen tritt eine Ausnahme auf. Gewünscht ist eine Fehlerkorrektur.",
+                         "Fehlerkorrektur", "Bitte um die Fehlerkorrektur."):
+                self.assertEqual(goals.classify(goal, app), "Reparatur")
+            self.assertEqual(goals.classify("Prüfe die Fehlerkorrektur.", app), "Kontrolle")
+            self.assertEqual(goals.classify("Untersuche die Fehlerkorrektur.", app), "Untersuchung")
+        self.assertEqual(goals.classify("Ich möchte keine Fehlerkorrektur."), "Untersuchung")
+
     def make_due(self):
         with drafts.connection() as db:
             db.execute("UPDATE pending_goals SET retry_after=0")
