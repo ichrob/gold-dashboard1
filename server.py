@@ -1427,6 +1427,7 @@ def build_live_bundle():
                 spot_source, spot_price_as_of = backup_spot['source'], backup_spot['at']
                 spot_error, is_spot = None, True
         if goldprice_price is None:
+            # Never promote technical/futures history to the XAU/USD spot field.
             # A spot-source failure must not discard independently acquired
             # technical histories. Publish a partial bundle with NO spot price
             # or current clock. All existing freshness/entry checks stay closed.
