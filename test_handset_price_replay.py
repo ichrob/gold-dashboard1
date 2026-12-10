@@ -19,7 +19,7 @@ def obs(t,b='9,00',a='9,10',exact=False,currency='EUR'):
                 'Währung':currency,'Handelsplatz':'Example'})
 class Replay(unittest.TestCase):
     def setUp(self):
-        h._issued.clear();h._market.clear()
+        h._issued.clear();h._market.clear();h._fx.clear();h._gold.clear()
         self.previous={}
     def tick(self,t,s,o=None,quote=None,row=None):
         quote=quote or q()
@@ -107,3 +107,31 @@ class Replay(unittest.TestCase):
         self.assertEqual(self.tick(T+40000,spots(T+39000,4002))['bid'],9.2)
         self.tick(T+50000,spots(T+49000,4003),None,row={'state':'terminated'})
         self.assertEqual(self.tick(T+60000,spots(T+59000,4004))['state'],'waiting-for-aligned-screen')
+
+    def test_cross_cycle_original_pair_and_no_clock_relaxation(self):
+        # FX and spot supplied on different cycles. Both originals align
+        # with the handset minute; neither clock is rewritten.
+        s=spots(T+2000,4000)
+        s['xaus']=None
+        self.tick(T+3000,s)
+        s=spots(T+8000,4000)
+        del s['usd_eur_meta']
+        self.tick(T+10000,s,obs(T+9000))
+        self.assertEqual(self.previous['items'][0]['screenPrice']['state'],'waiting-for-market')
+        s=spots(T+25000,4001)
+        s['usd_eur_meta']['fetchedAt']=iso(T+25000)
+        p=self.tick(T+26000,s,obs(T+9000))
+        self.assertEqual(p['state'],'estimated')
+        self.assertEqual(p['anchor']['goldAt'],T+8000)
+        self.assertEqual(p['anchor']['fxAt'],T+2000)
+        self.assertEqual((p['bid'],p['ask']),(9.1,9.2))
+        self.assertIsNone(p['comparison'])
+        self.assertEqual(self.tick(T+100000,{},obs(T+9000))['state'],'waiting-for-market')
+
+    def test_cross_cycle_keeps_skew_and_current_source_gates(self):
+        self.tick(T+3000,spots(T+2000,4000))
+        s=spots(T+25000,4001)
+        s['usd_eur_meta']['fetchedAt']=iso(T+2000)
+        p=self.tick(T+26000,s,obs(T+25000))
+        self.assertEqual(p['state'],'waiting-for-market')
+        self.assertNotIn('bid',p)
