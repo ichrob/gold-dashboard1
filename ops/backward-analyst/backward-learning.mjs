@@ -17,7 +17,7 @@ export default async () => {
   const currentDay=savedDay?.schema===LEARN&&savedDay.day===day?savedDay:{schema:LEARN,day,slots:[],lastHour:null};
   let learningSummary=null;
   const cached=(await q("SELECT payload FROM bob_status_views_v1 WHERE name='backward-analyst' AND key=?",[ring]))[0];
-  if(cached){const c=JSON.parse(cached.payload);if(c.hourKey===key&&c.version===VERSION&&c.status==='evaluated'&&currentDay.lastHour===key&&prevLearning?.hourKey===key)return {status:'already-recorded',hourKey:key,summary:c.summary,learning:prevLearning,reads,writes};}
+  if(cached){const c=JSON.parse(cached.payload);if(c.hourKey===key&&c.version===VERSION&&c.status==='evaluated'&&currentDay.lastHour===key&&prevLearning?.hourKey===key&&currentDay.snapshotVersion===1)return {status:'already-recorded',hourKey:key,summary:c.summary,learning:prevLearning,reads,writes};}
   const head=(await q("SELECT latest,revision,digest FROM bob_candle_d1_head_v1 WHERE source_key='biquote/1m'"))[0];
   const product=(await q("SELECT day,at,state,payload FROM bob_classic_morning_research_v1 WHERE id=1"))[0];
   const iso=t=>Number.isFinite(t)?new Date(t).toISOString():null;
@@ -61,22 +61,27 @@ export default async () => {
     report.productEvidence={listReferenceAt:validList?list.listReferenceAt:null,snapshotAvailableAt:iso(snapshotAt),listed:validList?list.items.length:0,modelEligible:products.length,excluded:validList?list.items.filter(i=>!products.includes(i)).map(i=>({isin:i.isin,state:i.state})):[],completeOriginalList:false};
     // Frozen, non-overlapping 30-minute research opportunities. Never book or alter signals.
     // Every candidate shares an identical slot and pre-observed representative contract per direction.
-    if(raw.length!==4000&&(currentDay.lastHour!==key||prevLearning?.hourKey!==key)){
+    if(raw.length!==4000&&(currentDay.lastHour!==key||prevLearning?.hourKey!==key||currentDay.snapshotVersion!==1)){
+      // Snapshot evidence is recorded on observation, never reconstructed from a later refresh.
+      currentDay.snapshots=Array.isArray(currentDay.snapshots)?currentDay.snapshots:[];currentDay.snapshotVersion=1;
+      if(!currentDay.snapshots.some(x=>x.hourKey===key))currentDay.snapshots.push({hourKey:key,knownAt:now,sourceAt:iso(snapshotAt),products:products.map(p=>({isin:p.isin,basis:p.basis}))});
+      if(currentDay.snapshots.length>14)throw Error('learning snapshot budget');
       const done=new Set(currentDay.slots.map(s=>s.at)); const slots=[];
       for(let at=Math.ceil(start/STEP)*STEP;at+STEP<=end;at+=STEP){
         if(done.has(at))continue;
         const entry=m.get(at), feature=learningSignals.get(at), cs=[];
         for(let j=0;j<30;j++){const c=m.get(at+j*MIN);if(c)cs.push(c)}
         const row={at, sides:{}};
+        const known=currentDay.snapshots.filter(x=>x.knownAt<at).at(-1);
         for(const side of ['LONG','SHORT']){
           const sign=side==='LONG'?1:-1;
           if(!feature||cs.length!==30||!entry){row.sides[side]={state:'source-gap'};continue;}
-          if(!Number.isFinite(snapshotAt)||snapshotAt>=at){row.sides[side]={state:'product-not-yet-known'};continue;}
+          if(!known){row.sides[side]={state:'product-not-yet-known'};continue;}
           // Lexicographic identity selection is fixed before observing any outcome.
-          const product=products.filter(p=>p.basis.direction===side).sort((a,b)=>a.isin.localeCompare(b.isin)).find(p=>{
+          const product=known.products.filter(p=>p.basis.direction===side).sort((a,b)=>a.isin.localeCompare(b.isin)).find(p=>{
             const b=p.basis;
             if(!(sign*(entry.open-b.strike)>0&&sign*(entry.open-b.ko)>0))return false;
-            for(let k=Math.floor(snapshotAt/MIN)*MIN;k<at;k+=MIN){const c=m.get(k);if(!c|| (sign===1?c.low<=b.ko:c.high>=b.ko))return false;}
+            for(let k=Math.floor(known.knownAt/MIN)*MIN;k<at;k+=MIN){const c=m.get(k);if(!c|| (sign===1?c.low<=b.ko:c.high>=b.ko))return false;}
             return true;
           });
           if(!product){row.sides[side]={state:'no-eligible-product'};continue;}
@@ -91,7 +96,7 @@ export default async () => {
             const ko=cs.slice(0,hold).some(hit),exit=ko?0:price(cs[hold-1].close);return {entered:true,net:net(exit,1),stress:net(exit,2),ko};
           });
           if(results.some(r=>r.net===null||r.stress===null)){row.sides[side]={state:'model-size-gap'};continue;}
-          row.sides[side]={state:'paired',isin:product.isin,snapshotAt,firstDigest:entry.digest,lastDigest:cs.at(-1).digest,results};
+          row.sides[side]={state:'paired',isin:product.isin,snapshotAt:known.knownAt,firstDigest:entry.digest,lastDigest:cs.at(-1).digest,results};
         }
         slots.push(row);
       }
@@ -131,7 +136,7 @@ export default async () => {
         const live=currentDay.slots.map(x=>x.sides[side]);
         sides[side]={phase:final?'holdout-complete':frozen?'holdout':'development',developmentDays:dev.length,developmentSlots:dev.reduce((n,x)=>n+x.rows.length,0),holdoutDays:hold.length,holdoutSlots:hold.reduce((n,x)=>n+x.rows.length,0),todayPaired:live.filter(x=>x.state==='paired').length,todayBlocked:live.filter(x=>x.state!=='paired').length,frozen,final};
       }
-      learningSummary={schema:LEARN,hourKey:key,observedAt:iso(now),day,scope:'independent fixed 30-minute research slots; 15/30-minute holds; model-only',candidates:CANDIDATES,baseline:BASE,thresholds:{developmentDays:10,developmentSlots:100,holdoutDays:10,holdoutSlots:100,minimumTrades:30},costs:'0.5% half-spread + 5bp slippage each side, 1 EUR per order; doubled-cost stress; fixed FX; no actual broker quotes',modelOnly:true,realOrders:false,booking:false,renderCalls:0,sides};
+      learningSummary={schema:LEARN,hourKey:key,observedAt:iso(now),day,inputSnapshots:currentDay.snapshots.length,scope:'independent fixed 30-minute research slots; 15/30-minute holds; model-only',candidates:CANDIDATES,baseline:BASE,thresholds:{developmentDays:10,developmentSlots:100,holdoutDays:10,holdoutSlots:100,minimumTrades:30},costs:'0.5% half-spread + 5bp slippage each side, 1 EUR per order; doubled-cost stress; fixed FX; no actual broker quotes',modelOnly:true,realOrders:false,booking:false,renderCalls:0,sides};
       await q("INSERT INTO bob_status_views_v1(name,key,at,payload) VALUES('backward-analyst-learning','latest',?,?) ON CONFLICT(name,key) DO UPDATE SET at=excluded.at,payload=excluded.payload WHERE excluded.at>bob_status_views_v1.at",[now/1000,JSON.stringify(learningSummary)]);
       const back=(await q("SELECT payload FROM bob_status_views_v1 WHERE name='backward-analyst-learning' AND key='latest'"))[0];
       if(back?.payload!==JSON.stringify(learningSummary))throw Error('learning readback mismatch');
