@@ -124,7 +124,19 @@ def offsets(samples):
 def advance(row,q,s,now,last,pool,issued):
     k=contract(row,q,now)
     base=dict(state='missing-contract',researchOnly=True,executable=False)
-    if not k:return base
+    # Transient source failures suppress the estimate, but do not erase a
+    # same-session anchor. A terminal contract never keeps a usable anchor.
+    latent=last.get('_held') or last
+    if not k:
+        if row.get('state') in ('terminated','excluded-factor') or (q or {}).get('terminated'):
+            return base
+        if latent.get('_koDay')==local(now).date().isoformat():
+            return dict(base,_held=latent)
+        held=latent.get('anchor') or {}
+        if held.get('at') and local(held['at']).date()==local(now).date():
+            return dict(base,_held={f:latent[f] for f in ('_key','anchor','comparison','_samples') if f in latent})
+        return base
+    last=latent
     if last.get('_koKey')==k and last.get('_koDay')==local(now).date().isoformat():return last
     if s and intrinsic(k,s)<=0:
         return dict(base,state='barrier-or-strike-reached',_koKey=k,_koDay=local(now).date().isoformat())
@@ -138,6 +150,10 @@ def advance(row,q,s,now,last,pool,issued):
     result=dict(base,_key=k,currency=c,state='waiting-for-aligned-screen',
                 comparison=old.get('comparison'),_samples=samples)
     ob=screen(row.get('handsetObservation') or {},now)
+    if ob and anchor and ob['at']>anchor['at'] and (ob['venue']!=anchor['venue'] or ob['currency']!=c):
+        anchor=None
+        samples=[]
+        result.update(comparison=None,_samples=[])
     if ob and ob['currency']==c and (not anchor or ob['at']>anchor['at']):
         matched=[v for cc,v in pool if cc==c and
                  all(ob['lo']<=v[f]<=ob['hi'] for f in ('goldAt','fxAt')) and intrinsic(k,v)>0]
