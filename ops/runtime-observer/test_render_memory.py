@@ -25,6 +25,20 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual([(s["minutes"],s["median_pct"],s["at_or_above_80"],s["in_40_to_60"]) for s in r["segments"]],[(2,70,1,1),(1,25,0,0)])
         self.assertEqual(r,report(payload(list(reversed(u)),list(reversed(l)))))
 
+    def test_consecutive_threshold_and_target_share_per_segment(self):
+        u = [series((0,40),(1,60),(2,80),(3,81),(4,79),(5,90),(7,85),(8,86))]
+        l = [series(*[(i,100) for i in range(9)])]
+        r = report(payload(u,l), 9)
+        self.assertEqual(r["missing"], [iso(360)])
+        self.assertEqual([(s["at_or_above_80"],s["longest_at_or_above_80_minutes"],
+                           s["in_40_to_60"],s["in_40_to_60_pct"]) for s in r["segments"]],
+                         [(3,2,2,33.3333),(2,2,0,0.0)])
+
+    def test_series_change_breaks_streak_even_without_a_gap(self):
+        r = report(payload([series((0,80),(1,82)),series((2,86))],
+                           [series((0,100),(1,100),(2,100))]),3)
+        self.assertEqual([s["longest_at_or_above_80_minutes"] for s in r["segments"]],[2,1])
+
     def test_limit_change_and_missing_sample_split(self):
         r=report(payload([series((0,0),(1,50),(3,60))],[series((0,100),(1,200),(3,200))]))
         self.assertEqual(r["missing"],[iso(120)])
