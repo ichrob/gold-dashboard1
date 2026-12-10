@@ -29,6 +29,21 @@ USER_STOP""".trim().split(Regex("\\s+")).toSet()
         if (list.length() !in 1..12) return false
         val isins = (0 until list.length()).map { list.opt(it) as? String ?: return false }
         if (isins.distinct().size != isins.size || isins.any { !SeriesEvidence.validIsin(it) }) return false
+        // The importer requires exactly one nonempty field list per requested ISIN.
+        // Older reports without a field plan remain eligible.
+        if (!run.isNull("requestedFields")) {
+            val plan = run.optJSONObject("requestedFields") ?: return false
+            if (plan.length() != isins.size) return false
+            for (isin in isins) {
+                val names = plan.optJSONArray(isin) ?: return false
+                if (names.length() !in 1..SelectiveDetailPlan.fields.size) return false
+                val unique = mutableSetOf<String>()
+                for (index in 0 until names.length()) {
+                    val name = names.opt(index) as? String ?: return false
+                    if (name !in SelectiveDetailPlan.fields || !unique.add(name)) return false
+                }
+            }
+        }
         val results = run.optJSONArray("results") ?: return false
         val seen = mutableSetOf<String>()
         if (results.length() > 12) return false
