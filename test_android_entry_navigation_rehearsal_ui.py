@@ -75,8 +75,35 @@ class ImmediateEntryNavigation(unittest.TestCase):
         )[0]
         self.assertEqual(method.count("if(testOnly) showEntryNavigationStartProblem(reason)"), 2)
         self.assertIn('PhoneDiagnostics.listStatus(app,org.json.JSONObject()', method)
-        self.assertIn("if(LocalPinVault.exists(this))", method)
+        self.assertIn("if(!alreadyLoggedInReadOnly && LocalPinVault.exists(this))", method)
         self.assertIn("ProductReadRequest.start(SystemClock.elapsedRealtime())", method)
+
+    def test_selected_quote_refresh_can_use_existing_login_without_pin(self):
+        activity = source("ProductReadActivity.kt")
+        chooser = activity.split("private fun chooseQuoteRefresh()", 1)[1].split(
+            "private fun requestQuoteRefresh(", 1
+        )[0]
+        self.assertIn('.setNeutralButton("Angemeldet · nur lesen")', chooser)
+        self.assertIn("alreadyLoggedInReadOnly=true", chooser)
+        self.assertIn('.setPositiveButton("Ausgewählte Kurse lesen")', chooser)
+        method = activity.split("private fun requestQuoteRefresh(", 1)[1].split(
+            "private fun startGoldRead()", 1
+        )[0]
+        self.assertIn("alreadyLoggedInReadOnly:Boolean=false", method)
+        self.assertIn("!alreadyLoggedInReadOnly || (!testOnly && formDraft==null)", method)
+        guard = "if(!alreadyLoggedInReadOnly && LocalPinVault.exists(this))"
+        self.assertEqual(method.count("LocalPinVault.load(this)"), 1)
+        self.assertEqual(method.count("PinReadinessProbe.startLocalLogin(secret!!)"), 1)
+        authenticated, existing = method.split(guard, 1)[1].split("} else {", 1)
+        self.assertIn("LocalPinVault.load(this)", authenticated)
+        self.assertIn("PinReadinessProbe.startLocalLogin(secret!!)", authenticated)
+        self.assertNotIn("LocalPinVault.load", existing)
+        self.assertNotIn("PinReadinessProbe.startLocalLogin", existing)
+        self.assertIn("MorningReadRun.beginDiscovered(this,ordered", existing)
+        self.assertIn("ProductReadRequest.start(SystemClock.elapsedRealtime())", existing)
+        self.assertIn('reply.optJSONObject("import")?.optString("stage")=="synced"', method)
+        self.assertIn("SelectiveDetailPlan.parse", method)
+        self.assertIn("Bei Anmeldung stoppt der Leser.", method)
 
     def test_test_selection_always_one_and_reuses_real_owned_list_gate(self):
         activity = source("ProductReadActivity.kt")
