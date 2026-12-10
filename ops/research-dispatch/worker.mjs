@@ -28,6 +28,30 @@ async function deviceAuthorized(request, env, native) {
   } catch { return false; }
 }
 
+// Read-only native research view; no lease, order, provider or Render calls.
+async function backwardAnalystView(env, now) {
+  const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
+  const fail=(status)=>Response.json({status},{status:503,headers});
+  try {
+    const row=await env.DB.prepare("SELECT at,payload FROM bob_status_views_v1 WHERE name='backward-analyst' AND key='latest'").first();
+    if(!row||typeof row.payload!=='string'||row.payload.length>100000)return fail('report-unavailable');
+    const r=JSON.parse(row.payload), at=Date.parse(r.observedAt), end=Date.parse(r.end);
+    if(r.version!=='backward-analyst-v1.0.0'||r.realOrders!==false||r.booking!==false||r.renderCalls!==0||
+       !Number.isFinite(at)||at>now||Math.abs(row.at*1000-at)>1||
+       !Number.isFinite(end)||end>at||!r.summary||!['evaluated','source-gap','candle-gap','product-gap','before-session'].includes(r.status))
+       return fail('report-invalid');
+    const int=(n,max)=>Number.isSafeInteger(n)&&n>=0&&n<=max?n:null;
+    const num=n=>typeof n==='number'&&Number.isFinite(n)?n:null;
+    const codes=['evaluated','candle-gap','product-gap','before-session','source-gap'];
+    const items=r.windows?.find(w=>w.label==='60m')?.items;
+    const windows=Array.isArray(r.windows)?r.windows.slice(0,6).filter(w=>['15m','30m','60m','120m','300m','session'].includes(w.label)&&codes.includes(w.status)).map(w=>({label:w.label,status:w.status,expected:int(w.expected,1000),available:int(w.available,1000),underlyingMovePct:num(w.underlyingMovePct)})):[];
+    const products=Array.isArray(items)?items.slice(0,12).filter(i=>/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i.isin)&&['LONG','SHORT'].includes(i.direction)).map(i=>({isin:i.isin,direction:i.direction,bestScenarioNetEur:num(i.hindsight?.best?.net),worstScenarioNetEur:num(i.hindsight?.worst?.net),causalCount:int(i.causal?.count,1000),causalLosses:int(i.causal?.losses,1000),koDuringWindow:i.hindsight?.koDuringWindow===true})): [];
+    return Response.json({schema:'backward-analyst-handset-v1',status:r.status,observedAt:r.observedAt,end:r.end,stale:now-at>2*3600000,
+      modelOnly:true,realOrders:false,booking:false,listed:int(r.productEvidence?.listed,12),eligible:int(r.summary.eligibleProducts,12),
+      causalCount:int(r.summary.causalObservations,12000),windows,products},{headers});
+  }catch{return fail('report-unavailable')}
+}
+
 const pilotHash = /^[0-9a-f]{64}$/;
 const reportLimit = 65536;
 let cachedSeed;
@@ -136,6 +160,10 @@ export default {
     if (request.method !== 'POST') return new Response(null, {status:405});
     const path = native ? url.pathname.slice(7) : url.pathname;
     const now = Date.now();
+    if (native && path === '/backward-analyst') {
+      if(url.search||request.headers.get('X-Report-Day')||request.headers.get('X-Report-Lease'))return new Response(null,{status:400});
+      return backwardAnalystView(env,now);
+    }
     if (native && (path === '/mode' || path.startsWith('/pilot/')))
       return pilotRequest(request, env, path, now);
     if (path === '/claim' && !researchAdmissionEnabled(env))
