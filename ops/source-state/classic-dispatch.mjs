@@ -17,6 +17,13 @@ export async function dispatchClassicTick(env,scheduledTime) {
       env.CLASSIC_DISPATCH_TOKEN.length<32 ||
       !Number.isSafeInteger(scheduledTime) || scheduledTime<=0) throw Error('classic dispatch unavailable');
   const modeled=env.CLASSIC_MODEL_MODE==='1';
+  // The existing minute collector publishes the newly closed 1m window
+  // asynchronously. Dispatch within that same original minute after its
+  // normal publication window, never accept the previous closed bar.
+  if(modeled){
+    const wait=Math.max(0,scheduledTime+20000-Date.now());
+    if(wait>0&&wait<=20000)await new Promise(resolve=>setTimeout(resolve,wait));
+  }
   const response=await env.CLASSIC_WRITER.fetch('https://classic.internal/v1/'+(modeled?'model-price-tick':'tick'),{
     method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',
       Authorization:'Bearer '+env.CLASSIC_DISPATCH_TOKEN},body:JSON.stringify({scheduledTime})});

@@ -64,6 +64,7 @@ async function currentTerms(storage,env,now) {
 }
 export async function originalFx(now=Date.now,provider=fetch) {
   const r=await provider('https://biquote.io/api/EURUSD',{redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(3000),headers:{Accept:'application/json'}});
+  if(!r.ok)throw Error('fx-http-'+r.status);
   const q=await bounded(r,65536);
   const at=typeof q.lastQuoteAt==='string'&&/Z$|[+-]\d\d:\d\d$/.test(q.lastQuoteAt)?Date.parse(q.lastQuoteAt):NaN;
   if(q.symbol!=='EURUSD'||q.marketState!=='open'||q.stale!==false||q.delayed===true||
@@ -73,6 +74,7 @@ export async function originalFx(now=Date.now,provider=fetch) {
 async function sampleMarket(env, trades, scheduledTime){
   const r=await env.CLASSIC_INPUT.fetch('https://analysis.internal/classic-input',{
     method:'POST',redirect:'manual',headers:classicMarketInputHeaders(env.CLASSIC_INPUT_VERSION),body:JSON.stringify(trades)});
+  if(!r.ok)throw Error('market-http-'+r.status);
   verifyClassicMarketCompute(r,env.CLASSIC_INPUT_VERSION);
   const v=await bounded(r,1048576);
   if(v.scope!=='external-paper-comparison-v1'||v.classicInputStatus!=='policy-confirmed'||
@@ -101,14 +103,19 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
   try{
     const trades={};
     if(state)for(const [p,a] of Object.entries(state.accounts))if(a.position&&!a.position.unresolved)trades[p]=a.position.engine.trade;
-    [sample,fxValue]=await Promise.all([market(env,trades,scheduledTime),fx(clock)]);
+    // Obtain the original FX first so it cannot originate after the market snapshot.
+    fxValue=await fx(clock);sample=await market(env,trades,scheduledTime);
     if(!validClock(sample.classicMarket.dataAt,clock())||!validClock(fxValue.at,clock())||
       Math.abs(sample.classicMarket.dataAt-fxValue.at)>15000||fxValue.at>sample.now){
       // The FX call may complete a few milliseconds after market evaluation.
       // Never move the original clocks; obtain a later pair on the next minute.
-      return reply(scheduledTime,'waiting-input',{},503);
+      return reply(scheduledTime,'waiting-input',{reason:'source-clock-alignment'},503);
     }
-  }catch{return reply(scheduledTime,'waiting-input',{},503);}
+  }catch(e){
+    const allowed=/^(fx|market)-http-[1-5][0-9]{2}$/.test(e?.message)?e.message:
+      ['unconfirmed FX','market packet','market windows','classic market compute unavailable','source size'].includes(e?.message)?e.message:'market-or-fx-unavailable';
+    return reply(scheduledTime,'waiting-input',{reason:allowed},503);
+  }
   const ends=state?Object.fromEntries(Object.entries(state.accounts).map(([p,a])=>[p,a.endAt])):originalClassicEnds(sample.now);
   let plan;
   try{plan=await callModel({state,ends,scheduledTime,sample,terms,fx:fxValue});}

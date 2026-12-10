@@ -103,7 +103,7 @@ export default {
       ctx.waitUntil(morningValuation(env,classicCronMinute(scheduledTime),(name,key)=>readExternalStatus(env,name,key,0)));
     if (sharedTick && marketTick && env.CLASSIC_CAMPAIGN_ENABLED==='1') {
       ctx.waitUntil(dispatchClassicTick(env,classicCronMinute(scheduledTime)).then(result=>{
-        if(result.modelOnly===true)console.log('BOB_MODEL_PRICE_TICK',{scheduledTime,status:result.status,checked:result.checked,priceCount:result.priceCount,receiptSha:result.receiptSha,priorSha:result.priorSha,goldAt:result.goldAt,fxAt:result.fxAt});
+        if(result.modelOnly===true)console.log('BOB_MODEL_PRICE_TICK',{scheduledTime,status:result.status,reason:result.reason,checked:result.checked,priceCount:result.priceCount,receiptSha:result.receiptSha,priorSha:result.priorSha,goldAt:result.goldAt,fxAt:result.fxAt});
         else console.log('BOB_CLASSIC_TICK',{scheduledTime,status:result.status,slot:result.slot});
       },error=>{
         console.error('BOB_CLASSIC_TICK',{scheduledTime,status:'blocked',error:error.name});
