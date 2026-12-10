@@ -9,3 +9,20 @@ export function classicTradingMinute(timestamp){
   return !['Sat','Sun'].includes(parts.weekday) && !dates.has([parts.year,parts.month,parts.day].join('-')) &&
     Number(parts.hour)>=8 && Number(parts.hour)<22;
 }
+
+// The four repeat accounts end at 16:00 Zurich on their twentieth trading
+// day, counting their actual first day. The other four retain their original
+// paper_portfolios December deadline; never extend it on restart.
+export function originalClassicEnds(startAt) {
+  if (!Number.isSafeInteger(startAt) || !classicTradingMinute(startAt-startAt%60000))
+    throw Error('outside classic start window');
+  const fixed=Date.UTC(2026,11,15,15);
+  if(startAt>=fixed || startAt<Date.UTC(2026,11,9))throw Error('expired or unknown cohort');
+  const day=new Date(startAt);day.setUTCHours(15,0,0,0);
+  let remaining=19;
+  while(remaining){day.setUTCDate(day.getUTCDate()+1);
+    if(classicTradingMinute(day.getTime()))remaining--;}
+  const end=day.getTime();
+  return {trend800nov:end,normal1000nov:end,ema3000nov:end,noema5000nov:end,
+    trend1000dec:fixed,normal1000dec:fixed,early1000dec:fixed,early5m1000nov:fixed};
+}

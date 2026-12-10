@@ -1,4 +1,5 @@
-import {dispatchClassicTick} from './classic-dispatch.mjs';
+import {researchInput,liveResearchMarket,observeMembers,morningValuation} from '../classic-external/research-input.mjs';
+import {dispatchClassicTick,classicCronMinute} from './classic-dispatch.mjs';
 
 async function tursoQuery(env,sql,args=[]){
  const host='bob-operations-staging-ichrob.aws-eu-central-1.turso.io';
@@ -97,8 +98,10 @@ export default {
       ctx.waitUntil(capturePaperInput(env,scheduledTime));
     const marketTick = event.cron === '* * * * 1-5' ||
       (sharedTick && [1,2,3,4,5].includes(new Date(scheduledTime).getUTCDay()));
+    if (sharedTick && env.CLASSIC_MORNING_RESEARCH==='1')
+      ctx.waitUntil(morningValuation(env,classicCronMinute(scheduledTime),(name,key)=>readExternalStatus(env,name,key,0)));
     if (sharedTick && marketTick && env.CLASSIC_CAMPAIGN_ENABLED==='1') {
-      ctx.waitUntil(dispatchClassicTick(env,scheduledTime).then(result=>{
+      ctx.waitUntil(dispatchClassicTick(env,classicCronMinute(scheduledTime)).then(result=>{
         console.log('BOB_CLASSIC_TICK',{scheduledTime,status:result.status,slot:result.slot});
       },error=>{
         console.error('BOB_CLASSIC_TICK',{scheduledTime,status:'blocked',error:error.name});
@@ -122,6 +125,20 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path === '/v1/classic-research-list') {
+      if (new URL(request.url).origin!=='https://research.internal'||request.method!=='GET'||
+          typeof env.CLASSIC_RESEARCH_TOKEN!=='string'||env.CLASSIC_RESEARCH_TOKEN.length<32||
+          request.headers.get('Authorization')!=='Bearer '+env.CLASSIC_RESEARCH_TOKEN) return new Response(null,{status:404});
+      try{
+        let result=await researchInput((name,key)=>readExternalStatus(env,name,key,0),liveResearchMarket);
+        if(result.state==='missing-committed-list'){
+          const row=await env.DB.prepare('SELECT digest,payload FROM bob_handset_runs_v1 ORDER BY rowid DESC LIMIT 1').first();
+          result=await observeMembers(row,liveResearchMarket,undefined,Date.now(),Date.now,(name,key)=>readExternalStatus(env,name,key,0));
+        }
+        return Response.json(result,{headers});
+      }
+      catch{return Response.json({state:'research-source-unavailable',realOrders:false},{status:503,headers});}
+    }
     if (path === '/v1/candle-results/fibonacci' && request.method === 'POST' && env.CANDLE_FIB_RESULT_TOKEN &&
         request.headers.get('Authorization') === 'Bearer '+env.CANDLE_FIB_RESULT_TOKEN)
       return fibonacciResults(request,env.DB.withSession('first-primary'));

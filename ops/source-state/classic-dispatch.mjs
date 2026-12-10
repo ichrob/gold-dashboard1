@@ -1,6 +1,13 @@
 import {classicTradingMinute} from '../classic-external/classic-clock.mjs';
 export {classicTradingMinute};
 
+// Cloudflare's scheduled event clock may carry seconds. Use the minute
+// containing that provider timestamp; never mint a slot from wall time.
+export function classicCronMinute(eventTime){
+  if(!Number.isSafeInteger(eventTime)||eventTime<60000)throw Error('invalid provider clock');
+  return eventTime-eventTime%60000;
+}
+
 export async function dispatchClassicTick(env,scheduledTime) {
   if (env.CLASSIC_CAMPAIGN_ENABLED!=='1') return {status:'disabled'};
   if(!Number.isSafeInteger(scheduledTime)||scheduledTime<=0||scheduledTime%60000)
@@ -17,6 +24,9 @@ export async function dispatchClassicTick(env,scheduledTime) {
   let result;
   try { result=JSON.parse(new TextDecoder().decode(raw)); }
   catch { throw Error('classic dispatch response'); }
+  if(response.status===503 && result?.status==='waiting-for-original-products' &&
+     result.campaign==='classic-cloudflare-20261209' && result.scheduledTime===scheduledTime &&
+     result.booked===false && !Object.hasOwn(result,'slot'))return result;
   const firstSlot=Math.floor(scheduledTime/30000);
   if (!response.ok || result.campaign!=='classic-cloudflare-20261209' ||
       !['booked','duplicate'].includes(result.status) ||

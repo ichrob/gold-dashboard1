@@ -1787,7 +1787,8 @@ def _worker(db):
                             # The row predates this transaction's audit write.
                             if saved:
                                 from product_audit_external import submit_committed
-                                submit_committed(saved)
+                                submit_committed(saved, None if fallback_feed else evidence,
+                                                 audit_context.get('auditFeedBinding'), observed_quotes)
                             product_repair_learning.install(saved or {},now)
                         except Exception:
                             product_repair_learning.install({})

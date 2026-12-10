@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {dispatchClassicTick,classicTradingMinute} from './classic-dispatch.mjs';
+import {dispatchClassicTick,classicTradingMinute,classicCronMinute} from './classic-dispatch.mjs';
 const minute=Date.parse('2026-12-09T10:00:00Z');
 
 test('classic dispatch stays off without an explicit opt-in',async()=>{
@@ -46,4 +46,19 @@ test('no classic provider call outside the original Zurich session or cohort clo
     assert.equal(classicTradingMinute(Date.parse(stamp)),true);
   await assert.rejects(dispatchClassicTick(env,minute+1),/clock/);
   assert.equal(calls,0);
+});
+
+test('waiting for original products never issues a slot receipt',async()=>{
+ const packet={campaign:'classic-cloudflare-20261209',scheduledTime:minute,status:'waiting-for-original-products',booked:false};
+ const dispatch=(p)=>dispatchClassicTick({CLASSIC_CAMPAIGN_ENABLED:'1',CLASSIC_DISPATCH_TOKEN:'x'.repeat(32),CLASSIC_WRITER:{fetch:async()=>Response.json(p,{status:503})}},minute);
+ assert.deepEqual(await dispatch(packet),packet);
+ for(const p of [{...packet,slot:1},{...packet,booked:true},{...packet,scheduledTime:minute-60000}])
+   await assert.rejects(dispatch(p));
+});
+
+test('provider seconds preserve the one source minute and reject invalid timestamps',()=>{
+  const t=1796889120000;
+  for(const offset of [0,1,2000,59999])assert.equal(classicCronMinute(t+offset),t);
+  assert.equal(classicCronMinute(t+60000),t+60000);
+  for(const x of [null,NaN,0,123.5,-1])assert.throws(()=>classicCronMinute(x));
 });

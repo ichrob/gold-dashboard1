@@ -1,7 +1,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {classicProductBindingReady,readClassicProductInput,composeClassicPacket} from './classic-input-bridge.mjs';
 import {selectProfiles,evaluate} from './classic-selection.mjs';
-import {classicTradingMinute} from './classic-clock.mjs';
+import {classicTradingMinute,originalClassicEnds} from './classic-clock.mjs';
 import {
   bookClassicObservation,
   classicProfiles,
@@ -24,6 +24,7 @@ function exactProfiles(value) {
 }
 
 export function campaignEnds(raw, startAt) {
+  if (raw === 'original-december-2026-v1') return originalClassicEnds(startAt);
   let ends;
   try { ends=JSON.parse(raw); } catch { throw Error('classic deadlines unavailable'); }
   if (!exactProfiles(ends) || classicProfiles.some(profile=>
@@ -151,13 +152,19 @@ export class ClassicLedger extends DurableObject {
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
+    if (url.origin==='https://classic.internal' && url.pathname==='/v1/research-values' && request.method==='GET' &&
+        typeof env.CLASSIC_RESEARCH_TOKEN==='string' && env.CLASSIC_RESEARCH_TOKEN.length>=32 &&
+        request.headers.get('Authorization')==='Bearer '+env.CLASSIC_RESEARCH_TOKEN && env.CLASSIC_RESEARCH_INPUT) {
+      return env.CLASSIC_RESEARCH_INPUT.fetch('https://research.internal/v1/classic-research-list',
+        {method:'GET',redirect:'manual',headers:{Authorization:'Bearer '+env.CLASSIC_RESEARCH_TOKEN}});
+    }
     if (env.CLASSIC_ENABLED!=='1' || url.origin!=='https://classic.internal' ||
         url.pathname!=='/v1/tick' || request.method!=='POST' ||
         typeof env.CLASSIC_DISPATCH_TOKEN!=='string' || env.CLASSIC_DISPATCH_TOKEN.length<32 ||
         request.headers.get('Authorization')!=='Bearer '+env.CLASSIC_DISPATCH_TOKEN) {
       return new Response(null,{status:404,headers:noStore});
     }
-    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !modelComputeReady(env) || !classicProductBindingReady(env) ||
+    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !modelComputeReady(env) ||
         !classicMarketInputVersion(env.CLASSIC_INPUT_VERSION) ||
         typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION) ||
         typeof env.CLASSIC_DO_TOKEN!=='string' || env.CLASSIC_DO_TOKEN.length<32) {
@@ -165,6 +172,12 @@ export default {
     }
     const body=await request.arrayBuffer();
     if (body.byteLength<2 || body.byteLength>128) return new Response(null,{status:413,headers:noStore});
+    if (!classicProductBindingReady(env)) {
+      let t;try{t=JSON.parse(new TextDecoder().decode(body)).scheduledTime;}catch{}
+      if(!Number.isSafeInteger(t)||t<=0||t%60000!==0)return new Response(null,{status:400,headers:noStore});
+      return Response.json({campaign:classicCampaign,scheduledTime:t,status:'waiting-for-original-products',booked:false},
+        {status:503,headers:noStore});
+    }
     return env.CLASSIC_LEDGER.get(env.CLASSIC_LEDGER.idFromName(classicCampaign)).fetch(
       new Request(internalOrigin+'/v1/tick',{method:'POST',headers:{
         'Content-Type':'application/json','X-Bob-Classic-Internal':env.CLASSIC_DO_TOKEN},body}));
