@@ -11,6 +11,9 @@ ZURICH = ZoneInfo('Europe/Zurich')
 # lose history and therefore miss a comparison. Never reconstruct a forecast.
 _market = deque(maxlen=160)
 _issued = deque(maxlen=960)
+# Keep independently validated original clocks across the existing cycles.
+_fx = deque(maxlen=320)
+_gold = deque(maxlen=160)
 WINDOW = 20 * 60_000
 
 def stamp(s):
@@ -37,25 +40,63 @@ def local(t):
 def fresh(t, now, limit):
     return type(t) in (int,float) and 0 <= now-t <= limit
 
-def markets(spots, now):
+def market_observations(spots, now):
     g, gt = spots.get('xaus'), stamp(spots.get('spot_price_as_of'))
-    if spots.get('is_genuine_xauusd_spot') is not True or spots.get('spot_error') or not pos(g) or not fresh(gt,now,60000):
-        return {}
-    out={}
+    gold = None
+    if (spots.get('is_genuine_xauusd_spot') is True and not spots.get('spot_error')
+            and pos(g) and fresh(gt,now,60000)):
+        gold = dict(gold=g,goldAt=gt)
+    fx=[]
     for c,k in [('EUR','usd_eur_meta'),('CHF','usd_chf_meta')]:
         native=spots.get(k) or {}
         pair=(spots.get('researchFxPairs') or {}).get(c) or {}
         choices=[native]
         if pair.get('researchOnly') is True and pair.get('tradeApproved') is False and pair.get('source') in ('exchangerate.dev','biquote'):
             choices.append(pair)
-        candidates=[]
         for v in choices:
             ft=stamp(v.get('fetchedAt'))
-            if not v.get('error') and pos(v.get('rate')) and fresh(ft,now,60000) and abs(ft-gt)<=15000:
-                candidates.append((ft,v['rate']))
-        if candidates:
-            ft,rate=max(candidates,key=lambda x:x[0])
-            out[c]=dict(gold=g,fx=rate,goldAt=gt,fxAt=ft)
+            if not v.get('error') and pos(v.get('rate')) and fresh(ft,now,60000):
+                fx.append((c,dict(fx=v['rate'],fxAt=ft)))
+    return gold,fx
+
+def markets(spots, now):
+    g,fx=market_observations(spots,now)
+    if not g:return {}
+    out={}
+    for c,v in fx:
+        if abs(v['fxAt']-g['goldAt'])<=15000 and (c not in out or v['fxAt']>out[c]['fxAt']):
+            out[c]=dict(g,**v)
+    return out
+
+def remember_markets(spots,now):
+    """Join only previously observed original timestamps, never invented clocks.
+
+    Cross-cycle joining does not broaden the 15s skew, 60s current freshness,
+    or screen window. No current estimate when the current spot is invalid.
+    """
+    g,fx=market_observations(spots,now)
+    if g and g not in _gold:_gold.append(g)
+    for p in fx:
+        if p not in _fx:_fx.append(p)
+    def add(c,gg,v):
+        if abs(gg['goldAt']-v['fxAt'])<=15000:
+            p=(c,dict(gg,**v))
+            if p not in _market:_market.append(p)
+    # A later receipt may complete an original-time pair, but it cannot create
+    # a prior forecast. advance() compares only already-issued predictions.
+    if g:
+        for c,v in _fx:
+            if fresh(v['fxAt'],now,WINDOW):add(c,g,v)
+    for c,v in fx:
+        for gg in _gold:
+            if fresh(gg['goldAt'],now,WINDOW):add(c,gg,v)
+    out=markets(spots,now)
+    if g:
+        for c,v in _fx:
+            if (c in {cc for cc,_ in fx} and fresh(v['fxAt'],now,60000)
+                    and abs(v['fxAt']-g['goldAt'])<=15000
+                    and (c not in out or v['fxAt']>out[c]['fxAt'])):
+                out[c]=dict(g,**v)
     return out
 
 def screen(obs, now):
@@ -199,9 +240,7 @@ def attach(result,previous,rows,quotes,spots,now):
                     'timeQuality','_rawBid','_rawAsk')} | {'anchor':{k:p['anchor'][k] for k in ('venue','at')}})
     by_id={i['isin']:i for i in (previous.get('items') or [])[:12] if i.get('isin')}
     obs={r['isin']:r for r in rows}
-    latest=markets(spots,now)
-    for c,v in latest.items():
-        if (c,v) not in _market:_market.append((c,v))
+    latest=remember_markets(spots,now)
     pool=[(c,v) for c,v in _market if fresh(v['goldAt'],now,WINDOW)]
     forecasts=[v for v in _issued if fresh(v['issuedAt'],now,WINDOW)]
     for i in result.get('items',[]):
