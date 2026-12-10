@@ -97,3 +97,13 @@ class Replay(unittest.TestCase):
         self.assertNotIn('EUR',h.markets(s,T+60000))
     def test_no_history_no_retroactive_morning_anchor(self):
         self.assertEqual(self.tick(T+900000,spots(T+899000,4000),obs(T+9000))['state'],'waiting-for-aligned-screen')
+    def test_transient_contract_gap_retains_research_anchor_only(self):
+        o=obs(T+9000)
+        self.tick(T+10000,spots(T+8000,4000),o)
+        q2=q();q2['productVerified']=False
+        paused=self.tick(T+30000,spots(T+29000,4001),None,q2)
+        self.assertNotIn('bid',paused)
+        self.assertEqual(paused['state'],'missing-contract')
+        self.assertEqual(self.tick(T+40000,spots(T+39000,4002))['bid'],9.2)
+        self.tick(T+50000,spots(T+49000,4003),None,row={'state':'terminated'})
+        self.assertEqual(self.tick(T+60000,spots(T+59000,4004))['state'],'waiting-for-aligned-screen')
