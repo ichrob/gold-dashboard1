@@ -78,3 +78,15 @@ test('rollback permits one later valid attempt but never a second debit',()=>{
     assert.deepEqual(receipts(db),[slot+1]);
   }finally{db.close();}
 });
+
+import {originalClassicEnds} from './classic-clock.mjs';
+test('original research deadlines follow actual opening, including the four Swiss closure days',()=>{
+  for (const [dec,jan] of [[9,11],[10,12],[11,13],[14,14],[15,15]]) {
+    const e=originalClassicEnds(Date.UTC(2026,11,dec,7,0,30));
+    assert.deepEqual(Object.keys(e).sort(),[...classicProfiles].sort());
+    for (const id of classicProfiles.slice(0,4))assert.equal(e[id],Date.UTC(2027,0,jan,15));
+    for (const id of classicProfiles.slice(4))assert.equal(e[id],Date.UTC(2026,11,15,15));
+  }
+  for(const bad of [Date.UTC(2026,11,12,8),Date.UTC(2026,11,15,15),Date.UTC(2026,11,10,5),NaN])
+    assert.throws(()=>originalClassicEnds(bad));
+});

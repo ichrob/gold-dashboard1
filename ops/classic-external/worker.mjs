@@ -1,7 +1,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {classicProductBindingReady,readClassicProductInput,composeClassicPacket} from './classic-input-bridge.mjs';
 import {selectProfiles,evaluate} from './classic-selection.mjs';
-import {classicTradingMinute} from './classic-clock.mjs';
+import {classicTradingMinute,originalClassicEnds} from './classic-clock.mjs';
 import {
   bookClassicObservation,
   classicProfiles,
@@ -24,6 +24,7 @@ function exactProfiles(value) {
 }
 
 export function campaignEnds(raw, startAt) {
+  if (raw === 'original-december-2026-v1') return originalClassicEnds(startAt);
   let ends;
   try { ends=JSON.parse(raw); } catch { throw Error('classic deadlines unavailable'); }
   if (!exactProfiles(ends) || classicProfiles.some(profile=>
@@ -151,6 +152,12 @@ export class ClassicLedger extends DurableObject {
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
+    if (url.origin==='https://classic.internal' && url.pathname==='/v1/research-values' && request.method==='GET' &&
+        typeof env.CLASSIC_RESEARCH_TOKEN==='string' && env.CLASSIC_RESEARCH_TOKEN.length>=32 &&
+        request.headers.get('Authorization')==='Bearer '+env.CLASSIC_RESEARCH_TOKEN && env.CLASSIC_RESEARCH_INPUT) {
+      return env.CLASSIC_RESEARCH_INPUT.fetch('https://research.internal/v1/classic-research-list',
+        {method:'GET',redirect:'manual',headers:{Authorization:'Bearer '+env.CLASSIC_RESEARCH_TOKEN}});
+    }
     if (env.CLASSIC_ENABLED!=='1' || url.origin!=='https://classic.internal' ||
         url.pathname!=='/v1/tick' || request.method!=='POST' ||
         typeof env.CLASSIC_DISPATCH_TOKEN!=='string' || env.CLASSIC_DISPATCH_TOKEN.length<32 ||

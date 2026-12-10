@@ -335,3 +335,26 @@ real warning, horizon, issuer/KO and resource evidence remains mandatory.
 The service has bounded systemd restart backoff and writes only redacted health,
 start and cycle diagnostics.  Account balances remain inside the private SQLite
 state and must never be copied into public logs or issues.
+
+### Private morning research valuation
+
+The existing Cloudflare scheduler can inspect the latest authenticated handset
+run after 08:00 Zurich. It records at most two research attempts for one batch
+and three per day in one private D1 row. It has no authority to open the ledger.
+Only the identifiers matched by the server to the owner's imported list are
+used. Their observed screen numbers do not enter the calculation. For the
+supported SG EUR spot turbo path, independently dated issuer terms, currency
+treatment, current gold and USD/EUR must pass validation. The result is an
+intrinsic EUR value without a bid, ask, executable price or P&L.
+
+The authenticated research route can also read the original list from the
+existing private audit transfer when its producer includes the exact committed
+feed and matching durable audit fingerprint. Old reports without that field
+remain valid audits and cannot become original product lists. No extra
+PostgreSQL or provider calls are performed by the audit exporter. The normal
+booking path continues to require its own qualified original source.
+
+Set CLASSIC_PROFILE_ENDS to original-december-2026-v1 to apply the original
+policy at the first eligible tick. The four repeats get twenty trading days
+from that tick; the four fixed December policies expire 15 Dec 2026 at 16:00
+Zurich. No expired cohort is silently restarted.
