@@ -1261,18 +1261,40 @@ async function collectFrame(env,frame,memoized,source='biquote',captured=null,ob
       }
     }
     phase='validation';
-    const target=source==='xaus' ? xausTarget(baseline.rows,packet,observed ?? Date.now(),frame) :
-      biquoteTarget(baseline.rows,packet,observed ?? Date.now(),frame);
+    const packetAt=observed ?? Date.now();
+    const target=source==='xaus' ? xausTarget(baseline.rows,packet,packetAt,frame) :
+      biquoteTarget(baseline.rows,packet,packetAt,frame);
     if (verifyOnly) return verifiedReaderReceipt(key,baseline,target);
-    const revision=baseline.head.revision+Number(target.changed.length>0);
+    let revision=baseline.head.revision+Number(target.changed.length>0);
     if (target.changed.length) {
       phase='commit';
       const put=await commitCandleWindow(key,db,env,baseline.head.revision,target.previous,target.final);
       if (!put.ok) {
-        if (put.status===409) phase='commit-conflict';
+        if (put.status===409) {
+          phase='commit-conflict';
+          // A concurrent writer may already have applied this entire packet.
+          // Read its committed memo once. Never replay a stale write.
+          const won=await db.prepare(`SELECT h.revision,h.digest,m.payload FROM bob_candle_d1_head_v1 h
+            JOIN bob_candle_window_memo_v1 m ON m.source_key=h.source_key AND m.revision=h.revision
+            WHERE h.source_key=?`).bind(key).first();
+          if (won && won.revision>baseline.head.revision) {
+            const rows=JSON.parse(won.payload);
+            if (await candleHash('['+rows.join(',')+']')!==won.digest) throw Error('Window memo checksum mismatch');
+            const checked=source==='xaus'?xausTarget(rows,packet,packetAt,frame):biquoteTarget(rows,packet,packetAt,frame);
+            if (!checked.changed.length) {
+              const receipt=verifiedReaderReceipt(key,{head:won,rows},checked);
+              console.log('BOB_CANDLE_ALREADY_COMMITTED',key,receipt.revision);
+              return receipt;
+            }
+          }
+        }
         throw Error('D1 rejected '+key+' delta: '+put.status);
       }
-      const {digest}=await put.json();
+      const committed=await put.json();
+      const {digest}=committed;
+      if (!Number.isSafeInteger(committed.revision) || committed.revision<revision ||
+          digest!==await candleHash(target.final.text)) throw Error('Invalid committed candle head');
+      revision=committed.revision;
       phase='readback';
       for(let i=0;i<target.changed.length;i+=64) {
         const clocks=target.changed.slice(i,i+64);
