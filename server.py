@@ -1427,10 +1427,12 @@ def build_live_bundle():
                 spot_source, spot_price_as_of = backup_spot['source'], backup_spot['at']
                 spot_error, is_spot = None, True
         if goldprice_price is None:
-            # Never promote technical/futures history to the XAU/USD spot field.
-            # A GC=F close is a futures reference, not a spot price, and must not
-            # masquerade as live XAU/USD data when the genuine spot source fails.
-            raise RuntimeError("Kein kostenloser Live-XAU/USD-Spotpreis verfügbar" + (f": {spot_error}" if spot_error else ""))
+            # A spot-source failure must not discard independently acquired
+            # technical histories. Publish a partial bundle with NO spot price
+            # or current clock. All existing freshness/entry checks stay closed.
+            spot_error = spot_error or "Kein aktueller XAU/USD-Spotkurs verfügbar"
+            is_spot = False
+            print("BOB_LIVE_PARTIAL reason=spot-unavailable", flush=True)
 
         bars_15m = aggregate_bars(bars_5m, 15) if bars_5m else []
         bars_30m = aggregate_bars(bars_5m, 30) if bars_5m else []
@@ -1456,8 +1458,8 @@ def build_live_bundle():
             bars_1m = retain_technical_history("1m", [])
         mark_bar_state(bars_1m, 1)
         reference = bars_5m[-1]["close"] if bars_5m else goldprice_price
-        diff = goldprice_price - reference
-        pct = (diff / reference * 100) if reference else 0.0
+        diff = goldprice_price - reference if goldprice_price is not None and reference is not None else None
+        pct = (diff / reference * 100) if diff is not None and reference else None
         points_source = bars_5m if bars_5m else bars_1h
         legacy_points = [
             {"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(b["openTime"] / 1000)), "p": b["close"]}

@@ -150,6 +150,11 @@ def current():
         from xaus_spot import peek
         backup = peek()
         if backup is None:
+            from spot_daily_change import peek_spot
+            standby = peek_spot()
+            if standby is not None:
+                return dict(standby, backupActive=True,
+                    refreshWarning='Haupt- und XAUS-Quelle nicht verfügbar; geprüfte Investing.com-Spotquelle')
             # Cold start: if no checked source exists, wait for the single
             # running provider call rather than starting another request.
             if _lock.locked():
