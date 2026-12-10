@@ -62,10 +62,15 @@ async function currentTerms(storage,env,now) {
   });
   return v.terms;
 }
-export async function originalFx(now=Date.now,provider=fetch) {
-  const r=await provider('https://biquote.io/api/EURUSD',{redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(3000),headers:{Accept:'application/json'}});
-  if(!r.ok)throw Error('fx-http-'+r.status);
-  const q=await bounded(r,65536);
+export async function originalFx(now=Date.now,provider=(url,options)=>fetch(url,options)) {
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+  let q;
+  try{
+    const r=await provider('https://biquote.io/api/EURUSD',{redirect:'manual',signal:controller.signal,
+      headers:{Accept:'application/json','Cache-Control':'no-cache'}});
+    if(!r.ok)throw Error('fx-http-'+r.status);
+    q=await bounded(r,65536);
+  }finally{clearTimeout(timer);}
   const at=typeof q.lastQuoteAt==='string'&&/Z$|[+-]\d\d:\d\d$/.test(q.lastQuoteAt)?Date.parse(q.lastQuoteAt):NaN;
   if(q.symbol!=='EURUSD'||q.marketState!=='open'||q.stale!==false||q.delayed===true||
     !good(q.bid)||!good(q.ask)||q.ask<q.bid||!validClock(at,now()))throw Error('unconfirmed FX');
@@ -99,12 +104,12 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
   let terms;
   try{terms=await currentTerms(storage,env,clock());}
   catch{return reply(scheduledTime,'waiting-terms',{},503);}
-  let sample,fxValue;
+  let sample,fxValue,phase='fx';
   try{
     const trades={};
     if(state)for(const [p,a] of Object.entries(state.accounts))if(a.position&&!a.position.unresolved)trades[p]=a.position.engine.trade;
     // Obtain the original FX first so it cannot originate after the market snapshot.
-    fxValue=await fx(clock);sample=await market(env,trades,scheduledTime);
+    fxValue=await fx(clock);phase='market';sample=await market(env,trades,scheduledTime);
     if(!validClock(sample.classicMarket.dataAt,clock())||!validClock(fxValue.at,clock())||
       Math.abs(sample.classicMarket.dataAt-fxValue.at)>15000||fxValue.at>sample.now){
       // The FX call may complete a few milliseconds after market evaluation.
@@ -113,7 +118,7 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
     }
   }catch(e){
     const allowed=/^(fx|market)-http-[1-5][0-9]{2}$/.test(e?.message)?e.message:
-      ['unconfirmed FX','market packet','market windows','classic market compute unavailable','source size'].includes(e?.message)?e.message:'market-or-fx-unavailable';
+      ['unconfirmed FX','market packet','market windows','classic market compute unavailable','source size'].includes(e?.message)?e.message:phase+'-'+(['AbortError','TimeoutError','TypeError','SyntaxError','RangeError','Error'].includes(e?.name)?e.name:'failure');
     return reply(scheduledTime,'waiting-input',{reason:allowed},503);
   }
   const ends=state?Object.fromEntries(Object.entries(state.accounts).map(([p,a])=>[p,a.endAt])):originalClassicEnds(sample.now);
