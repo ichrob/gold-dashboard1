@@ -108,14 +108,23 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
   try{
     const trades={};
     if(state)for(const [p,a] of Object.entries(state.accounts))if(a.position&&!a.position.unresolved)trades[p]=a.position.engine.trade;
-    // Obtain the original FX first so it cannot originate after the market snapshot.
-    fxValue=await fx(clock);phase='market';sample=await market(env,trades,scheduledTime);
-    if(!validClock(sample.classicMarket.dataAt,clock())||!validClock(fxValue.at,clock())||
-      Math.abs(sample.classicMarket.dataAt-fxValue.at)>15000||fxValue.at>sample.now){
-      // The FX call may complete a few milliseconds after market evaluation.
-      // Never move the original clocks; obtain a later pair on the next minute.
-      return reply(scheduledTime,'waiting-input',{reason:'source-clock-alignment'},503);
+    // The original sources have independent publication cadences. Try at most
+    // two complete source pairs in the SAME provider minute. Never retime a
+    // quote, use stale inputs or materialize a second scheduled identity.
+    let aligned=false;
+    for(let attempt=0;attempt<2;attempt++){
+      if(attempt){
+        if(clock()-scheduledTime>38000)break;
+        await new Promise(resolve=>setTimeout(resolve,6000));
+      }
+      phase='fx';fxValue=await fx(clock);
+      phase='market';sample=await market(env,trades,scheduledTime);
+      aligned=validClock(sample.classicMarket.dataAt,clock())&&validClock(fxValue.at,clock())&&
+        Math.abs(sample.classicMarket.dataAt-fxValue.at)<=15000&&fxValue.at<=sample.now;
+      if(aligned)break;
     }
+    if(!aligned)return reply(scheduledTime,'waiting-input',{reason:'source-clock-alignment',
+      goldAt:sample?.classicMarket?.dataAt,fxAt:fxValue?.at},503);
   }catch(e){
     const allowed=/^(fx|market)-http-[1-5][0-9]{2}$/.test(e?.message)?e.message:
       ['unconfirmed FX','market packet','market windows','classic market compute unavailable','source size'].includes(e?.message)?e.message:phase+'-'+(['AbortError','TimeoutError','TypeError','SyntaxError','RangeError','Error'].includes(e?.name)?e.name:'failure');
