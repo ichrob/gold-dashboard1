@@ -12,7 +12,7 @@ internal object DetailBatchReceiptPolicy {
         return when(stage) {
             "synced", "superseded" -> Decision.UPLOAD
             null -> Decision.DEFER_UNAVAILABLE
-            "fetching", "waiting-memory", "reading" -> if (archived) Decision.DEFER_UNAVAILABLE else Decision.RETRY_LATER
+            "fetching", "waiting-memory", "reading", "images-ready", "stored", "fetch-failed", "read-failed", "store-failed" -> if (archived) Decision.DEFER_UNAVAILABLE else Decision.RETRY_LATER
             else -> Decision.RETRY_LATER
         }
     }

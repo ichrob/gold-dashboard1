@@ -22,7 +22,7 @@ class DetailBatchReceiptPolicyTest {
             DetailBatchReceiptPolicy.decide("not-a-batch",batch,"synced"))
     }
     @Test fun unfinishedArchiveDoesNotBlockOtherDeliveryCandidates() {
-        for(stage in listOf("fetching","waiting-memory","reading")) {
+        for(stage in listOf("fetching","waiting-memory","reading","images-ready","stored","fetch-failed","read-failed","store-failed")) {
             assertEquals(DetailBatchReceiptPolicy.Decision.DEFER_UNAVAILABLE,
                 DetailBatchReceiptPolicy.decide(batch,batch,stage,archived=true))
             assertEquals(DetailBatchReceiptPolicy.Decision.RETRY_LATER,
