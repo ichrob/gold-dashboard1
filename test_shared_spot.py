@@ -33,6 +33,40 @@ class SharedSpotTests(unittest.TestCase):
             self.assertEqual(s.current()['price'],4141.8)
             self.assertTrue(bundle['spots']['is_genuine_xauusd_spot'])
 
+    def test_no_spot_does_not_discard_independent_candles(self):
+        from concurrent.futures import Future
+        import background_push
+        def history(tf):
+            step=server.technical_candles.MINUTES[tf]*60000
+            end=int(time.time()*1000)//step*step
+            return [dict(openTime=end-i*step,open=4100,high=4101,low=4099,close=4100,
+                         instrument='XAU/USD',source='biquote · XAU/USD Broker/MT5',
+                         isOpen=False) for i in range(220,0,-1)]
+        def submit(name,action,*args):
+            f=Future()
+            if name=='spot':
+                f.set_result((None,None,'spot unavailable',None,False,None))
+            elif name=='risk_spot_backup': f.set_result(None)
+            elif name=='fx': f.set_result((None,None,[]))
+            else: f.set_result(history(name))
+            return f
+        with patch.object(server,'_live_cache',None),patch.object(server,'_live_cache_at',0), \
+             patch('live_bundle_workers.submit',side_effect=submit), \
+             patch.object(server,'dmi_hourly_alternative',return_value=[]), \
+             patch('candle_reliability.dmi_archive_candidate',return_value=[]):
+            bundle=server.build_live_bundle()
+        self.assertIsNone(bundle['spots']['xaus'])
+        self.assertIsNone(bundle['spots']['spot_price_as_of'])
+        self.assertFalse(bundle['spots']['is_genuine_xauusd_spot'])
+        self.assertTrue(bundle['spots']['spot_error'])
+        self.assertEqual(bundle['history']['data_state']['status'],'partial')
+        self.assertGreaterEqual(len(bundle['history']['bars_by_tf']['15m']),100)
+        result=background_push._analyze(bundle,{'timeframe':'15m'})
+        self.assertFalse(result['priceFresh'])
+        self.assertIsNone(result['dataAt'])
+        self.assertGreaterEqual(result['analysisSnapshot']['closedInputBars'],100)
+        self.assertNotEqual(result['entryPlanState']['state'],'ready')
+
     def test_bundle_rechecks_near_expiry_with_original_provider_timestamp(self):
         old=(self.now-timedelta(seconds=35)).isoformat()
         newer=(self.now-timedelta(seconds=2)).isoformat()
