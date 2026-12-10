@@ -14,13 +14,18 @@ def parse(payload, now=None):
     now = time.time() if now is None else now
     xau = payload['xau']; state = payload['data_state']
     price = xau['price']
-    if (xau.get('currency') != 'USD' or xau.get('unit') != 'oz'
+    if (xau.get('currency') != 'USD' or xau.get('unit') not in ('oz', 'troy_oz')
             or type(price) not in (int, float) or not math.isfinite(price) or price <= 0
             or price != payload.get('spot_usd_oz') or state.get('status') != 'fresh'
-            or state.get('source') != 'upstream'):
+            or state.get('source') != 'upstream' or payload.get('stale') is True):
         raise ValueError('XAUS identity or original observation not confirmed')
     at = datetime.fromisoformat(state['as_of'].replace('Z', '+00:00'))
     published = datetime.fromisoformat(payload['updated_at'].replace('Z', '+00:00'))
+    # The documented legacy clock, if supplied, must agree with data_state.
+    if 'price_as_of' in payload:
+        legacy = datetime.fromisoformat(payload['price_as_of'].replace('Z', '+00:00'))
+        if legacy.tzinfo is None or legacy != at:
+            raise ValueError('XAUS original clocks conflict')
     if (at.tzinfo is None or published.tzinfo is None
             or not at.timestamp() <= published.timestamp() <= now
             or not 0 <= now-at.timestamp() <= 60):
