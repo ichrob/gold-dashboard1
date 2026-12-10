@@ -38,9 +38,9 @@ async function respond(request,env,selected,evaluate,durable) {
     catch{return empty(400);}
   }
   const fxHeader=request.headers.get('X-Bob-Model-Fx-At');
-  const modelFxAt=fxHeader===null?null:Number(fxHeader);
-  if(fxHeader!==null&&(!selected.classic||request.method!=='POST'||!/^\d{13}$/.test(fxHeader)||
-      !Number.isSafeInteger(modelFxAt)||modelFxAt>Date.now()||Date.now()-modelFxAt>60000))return empty(400);
+  const modelFxAt=fxHeader===null?null:fxHeader.split(',').map(Number);
+  if(fxHeader!==null&&(!selected.classic||request.method!=='POST'||!/^\d{13}(,\d{13}){0,3}$/.test(fxHeader)||
+      new Set(modelFxAt).size!==modelFxAt.length||modelFxAt.some(t=>!Number.isSafeInteger(t)||t>Date.now()||Date.now()-t>60000)))return empty(400);
   try {
     const sample=await paperInput(env.DB.withSession('first-primary'),evaluate,
       {classic:selected.classic,trades,modelFxAt});
@@ -49,6 +49,7 @@ async function respond(request,env,selected,evaluate,durable) {
   } catch(error) {
     // Only fixed original failure codes; never quotes, trades, SQL, or secrets.
     console.warn('BOB_PAPER_MARKET_COMPUTE',{code:codes.has(error?.message)?error.message:'input-unavailable'});
+    if(modelFxAt!==null)return new Response(null,{status:503,headers:{...noStore,'X-Bob-Model-Input-Code':codes.has(error?.message)?error.message:'input-unavailable'}});
     return empty(503);
   }
 }

@@ -22,11 +22,12 @@ function init(storage) {
   return storage.transactionSync(()=>{
     const sql=storage.sql;
     const rows=sql.exec("SELECT name FROM sqlite_schema WHERE type='table'").toArray().map(x=>x.name);
-    if(rows.some(x=>!x.startsWith('_cf_')&&!x.startsWith('sqlite_')&&!['mp_state','mp_receipts','mp_terms','mp_events'].includes(x)))
+    if(rows.some(x=>!x.startsWith('_cf_')&&!x.startsWith('sqlite_')&&!['mp_state','mp_receipts','mp_terms','mp_events','mp_fx'].includes(x)))
       throw Error('model price requires independent ledger');
     sql.exec('CREATE TABLE IF NOT EXISTS mp_state(id INTEGER PRIMARY KEY CHECK(id=1),minute INTEGER NOT NULL,sha TEXT NOT NULL,payload TEXT NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS mp_receipts(minute INTEGER PRIMARY KEY,sha TEXT NOT NULL,prior_sha TEXT,receipt TEXT NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS mp_terms(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL)');
+    sql.exec('CREATE TABLE IF NOT EXISTS mp_fx(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS mp_events(minute INTEGER PRIMARY KEY,payload TEXT NOT NULL)');
     return true;
   });
@@ -76,10 +77,15 @@ export async function originalFx(now=Date.now,provider=(url,options)=>fetch(url,
     !good(q.bid)||!good(q.ask)||q.ask<q.bid||!validClock(at,now()))throw Error('unconfirmed FX');
   return {source:'BiQuote EUR/USD',at,rate:2/(q.bid+q.ask)};
 }
-async function sampleMarket(env, trades, scheduledTime, fxAt){
+async function sampleMarket(env, trades, scheduledTime, fxAts){
   const r=await env.CLASSIC_INPUT.fetch('https://analysis.internal/classic-input',{
-    method:'POST',redirect:'manual',headers:{...classicMarketInputHeaders(env.CLASSIC_INPUT_VERSION),'X-Bob-Model-Fx-At':String(fxAt)},body:JSON.stringify(trades)});
-  if(!r.ok)throw Error('market-http-'+r.status);
+    method:'POST',redirect:'manual',headers:{...classicMarketInputHeaders(env.CLASSIC_INPUT_VERSION),'X-Bob-Model-Fx-At':fxAts.join(',')},body:JSON.stringify(trades)});
+  if(!r.ok){
+    const code=r.headers.get('X-Bob-Model-Input-Code');
+    if(['model-spot-fx-not-aligned','model-fx-clock-invalid','classic-history-stale','classic-history-length','series-digest','classic-policy-unavailable','spot-unavailable','backup-spot-unavailable','signal-unavailable'].includes(code))
+      throw Error('market-code-'+code);
+    throw Error('market-http-'+r.status);
+  }
   verifyClassicMarketCompute(r,env.CLASSIC_INPUT_VERSION);
   const v=await bounded(r,1048576);
   if(v.scope!=='external-paper-comparison-v1'||v.classicInputStatus!=='policy-confirmed'||
@@ -111,16 +117,30 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
     // The original sources have independent publication cadences. Try at most
     // two complete source pairs in the SAME provider minute. Never retime a
     // quote, use stale inputs or materialize a second scheduled identity.
+    const oldFx=first(storage,'SELECT payload FROM mp_fx WHERE id=1');
+    let retained=oldFx?JSON.parse(oldFx.payload):[];
+    if(!Array.isArray(retained)||retained.length>4)throw Error('fx-cache-shape');
     let aligned=false;
     for(let attempt=0;attempt<2;attempt++){
       if(attempt){
         if(clock()-scheduledTime>38000)break;
         await new Promise(resolve=>setTimeout(resolve,6000));
       }
-      phase='fx';fxValue=await fx(clock);
+      phase='fx';const observed=await fx(clock);
+      retained=[observed,...retained].filter((v,i,a)=>v.source==='BiQuote EUR/USD'&&good(v.rate)&&
+        validClock(v.at,clock())&&a.findIndex(x=>x.at===v.at)===i).slice(0,4);
+      // Preserve the actual prior quote clocks; never re-date or use expired
+      // values. A recent prior FX quote can align with a delayed gold source.
+      storage.transactionSync(()=>storage.sql.exec('INSERT INTO mp_fx VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',JSON.stringify(retained)));
+      const candidates=retained.filter(v=>validClock(v.at,clock()));
+      if(!candidates.length)throw Error('unconfirmed FX');
       phase='market';
-      try{sample=await market(env,trades,scheduledTime,fxValue.at);}
-      catch(e){if(attempt===0&&e?.message==='market-http-503'&&clock()-scheduledTime<=38000)continue;throw e;}
+      try{sample=await market(env,trades,scheduledTime,candidates.map(v=>v.at));}
+      catch(e){if(attempt===0&&['market-http-503','market-code-model-spot-fx-not-aligned','market-code-model-fx-clock-invalid'].includes(e?.message)&&clock()-scheduledTime<=38000)continue;throw e;}
+      fxValue=candidates.find(v=>v.at===sample.modelFxAt);
+      // The pinned live market route must return the exact selected source
+      // clock. Unit tests emulate it explicitly, never infer a missing clock.
+      if(!fxValue)throw Error('unconfirmed FX match');
       aligned=validClock(sample.classicMarket.dataAt,clock())&&validClock(fxValue.at,clock())&&
         Math.abs(sample.classicMarket.dataAt-fxValue.at)<=15000&&fxValue.at<=sample.now;
       if(aligned)break;
@@ -128,8 +148,8 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
     if(!aligned)return reply(scheduledTime,'waiting-input',{reason:'source-clock-alignment',
       goldAt:sample?.classicMarket?.dataAt,fxAt:fxValue?.at},503);
   }catch(e){
-    const allowed=/^(fx|market)-http-[1-5][0-9]{2}$/.test(e?.message)?e.message:
-      ['unconfirmed FX','market packet','market windows','classic market compute unavailable','source size'].includes(e?.message)?e.message:phase+'-'+(['AbortError','TimeoutError','TypeError','SyntaxError','RangeError','Error'].includes(e?.name)?e.name:'failure');
+    const allowed=/^(fx|market)-http-[1-5][0-9]{2}$/.test(e?.message)||/^market-code-[a-z-]+$/.test(e?.message)?e.message:
+      ['unconfirmed FX','unconfirmed FX match','market packet','market windows','classic market compute unavailable','source size'].includes(e?.message)?e.message:phase+'-'+(['AbortError','TimeoutError','TypeError','SyntaxError','RangeError','Error'].includes(e?.name)?e.name:'failure');
     return reply(scheduledTime,'waiting-input',{reason:allowed},503);
   }
   const ends=state?Object.fromEntries(Object.entries(state.accounts).map(([p,a])=>[p,a.endAt])):originalClassicEnds(sample.now);

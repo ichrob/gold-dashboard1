@@ -164,8 +164,11 @@ export async function paperInput(db, evaluate, {classic = false, trades, modelFx
   // If the primary expires during evaluation, evaluate again on the fallback's own price.
   let spots, result, now, source, config;
   const aligned = modelFxAt !== null;
-  if(aligned&&(!campaignInput||!Number.isSafeInteger(modelFxAt)||modelFxAt>Date.now()||Date.now()-modelFxAt>60000))
+  const clocks=aligned?(Array.isArray(modelFxAt)?modelFxAt:[modelFxAt]):[];
+  if(aligned&&(!campaignInput||clocks.length<1||clocks.length>4||new Set(clocks).size!==clocks.length||
+      clocks.some(t=>!Number.isSafeInteger(t)||t>Date.now()||Date.now()-t>60000)))
     throw Error('model-fx-clock-invalid');
+  let matchedFxAt=null;
   const candidates=aligned?[[quoteUrl,parsePaperSpot],[secondaryQuoteUrl,parsePaperSpot],[backupUrl,parseBackupSpot]]:
     [[quoteUrl,parsePaperSpot],[backupUrl,parseBackupSpot]];
   for (const [url, parse] of candidates) {
@@ -173,7 +176,12 @@ export async function paperInput(db, evaluate, {classic = false, trades, modelFx
     try {
       quote = await readSpot(url);
       spots = parse(quote,Date.now());
-      if(aligned&&Math.abs(Date.parse(spots.spot_price_as_of)-modelFxAt)>15000)continue;
+      if(aligned){
+        const originalAt=Date.parse(spots.spot_price_as_of),at=Date.now();
+        matchedFxAt=clocks.filter(c=>at-c<=60000&&Math.abs(c-originalAt)<=15000)
+          .sort((a,b)=>Math.abs(a-originalAt)-Math.abs(b-originalAt)||b-a)[0]??null;
+        if(matchedFxAt===null)continue;
+      }
     } catch (error) {
       if (url === backupUrl) throw error;
       continue;
@@ -190,7 +198,7 @@ export async function paperInput(db, evaluate, {classic = false, trades, modelFx
     source = url;
     break;
   }
-  if(aligned&&(!source||Math.abs(Date.parse(spots.spot_price_as_of)-modelFxAt)>15000))throw Error('model-spot-fx-not-aligned');
+  if(aligned&&(!source||matchedFxAt===null||now-matchedFxAt>60000||Math.abs(Date.parse(spots.spot_price_as_of)-matchedFxAt)>15000))throw Error('model-spot-fx-not-aligned');
   checkMarket(result, spots, now);
   const monitoring = {};
   if (campaignInput) {
@@ -223,5 +231,5 @@ export async function paperInput(db, evaluate, {classic = false, trades, modelFx
     result.learningPolicy === learningPolicy.version ? learningPolicy : null;
   return {scope:'external-paper-comparison-v1',now,spots,market,classicMarket:result,
     classicPolicy,classicInputStatus:classicPolicy ? 'policy-confirmed' : 'policy-unavailable',revisions,
-    source,barRows:originals,...(campaignInput ? {monitoring} : {})};
+    source,barRows:originals,...(aligned?{modelFxAt:matchedFxAt}:{}),...(campaignInput ? {monitoring} : {})};
 }
