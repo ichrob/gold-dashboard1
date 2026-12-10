@@ -461,6 +461,30 @@ async function operations(request, db, env, ctx) {
   return Response.json({events,totals:totals.map(r=>r.results[0])},{headers});
 }
 
+// SQLite merges the known stage streams in chronological order. Enumerating
+// other stage names uses one index seek per distinct value. At most one page
+// per unknown stage enters the merge, including historical names or "".
+// The projection, predicates and ordering are constants, never request text.
+export function operationChronology(db, archive, args = []) {
+  const columns = archive ? ['id','received','event'] : ['id','stage','received'];
+  const select = (alias='') => columns.map(c=>alias+c).join(',') +
+    (archive ? '' : ",json_extract("+alias+"event,'$.payload.outcome') outcome");
+  const filter = archive ? ' AND (received,id)>(?,?) AND received<min(?,unixepoch()-604800)' : '';
+  const end = archive ? ' ORDER BY received,id LIMIT 128' : ' ORDER BY received DESC,id DESC LIMIT 64';
+  const known = ["'health'","'push-delivery'","'transport'"];
+  const nameIndex = 'bob_operations_sample';
+  const arms = known.map(s=>'SELECT '+select()+' FROM bob_operations_v1 INDEXED BY '+nameIndex+
+    ' WHERE stage='+s+filter);
+  const stages = 'WITH RECURSIVE stages(s) AS (SELECT min(stage) FROM bob_operations_v1 INDEXED BY '+nameIndex+
+    ' UNION ALL SELECT (SELECT min(stage) FROM bob_operations_v1 INDEXED BY '+nameIndex+
+    ' WHERE stage>stages.s) FROM stages WHERE s IS NOT NULL) ';
+  arms.push('SELECT '+select('e.')+' FROM stages CROSS JOIN bob_operations_v1 e WHERE stages.s NOT IN ('+
+    known.join(',')+') AND e.rowid IN (SELECT rowid FROM bob_operations_v1 INDEXED BY '+nameIndex+
+    ' WHERE stage=stages.s'+filter+end+')');
+  const stmt = db.prepare(stages+arms.join(' UNION ALL ')+end);
+  return archive ? stmt.bind(...arms.flatMap(()=>args)) : stmt;
+}
+
 // Pack expired operational events in a separate KV namespace. Retry by content
 // hash. The archive projection is not a complete independent restore proof.
 async function archiveOperations(db, archive, now) {
@@ -468,11 +492,7 @@ async function archiveOperations(db, archive, now) {
     'SELECT received,event_id,generation FROM bob_operations_archive_cursor_v1 WHERE singleton=1'
   ).first();
   if (!cursor) throw new Error('Operational archive cursor missing');
-  const {results} = await db.prepare(
-    `SELECT id,received,event FROM bob_operations_v1
-     WHERE (received,id)>(?,?) AND received<min(?,unixepoch()-604800)
-     ORDER BY received,id LIMIT 128`
-  ).bind(cursor.received,cursor.event_id,now-604800).all();
+  const {results} = await operationChronology(db,true,[cursor.received,cursor.event_id,now-604800]).all();
   if (!results.length) return;
   const data = JSON.stringify(results);
   const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
@@ -531,7 +551,7 @@ async function ledger(request,db) {
     return output([...rep.results,...del.results.map(r=>({...r,event:JSON.parse(r.event)}))]);
   }
   if (b.op==='diagnosis-sample') {
-    const rows=await db.prepare("SELECT id,stage,received,json_extract(event,'$.payload.outcome') outcome FROM bob_operations_v1 ORDER BY received DESC,id DESC LIMIT 64").all();
+    const rows=await operationChronology(db,false).all();
     return output(rows.results);
   }
   if (b.op==='repair-summary') {
