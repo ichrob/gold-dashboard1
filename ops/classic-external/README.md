@@ -339,8 +339,10 @@ state and must never be copied into public logs or issues.
 ### Private morning research valuation
 
 The existing Cloudflare scheduler can inspect the latest authenticated handset
-run after 08:00 Zurich. It records at most two research attempts for one batch
-and three per day in one private D1 row. It has no authority to open the ledger.
+run after 08:00 Zurich. It records up to two ordinary research attempts per batch. If the second
+found a verified contract but no time-aligned market inputs, an unused
+third daily attempt can be used once for recovery. The total remains capped
+at three per day in one private D1 row. It has no authority to open the ledger.
 Only the identifiers matched by the server to the owner's imported list are
 used. Their observed screen numbers do not enter the calculation. For the
 supported SG EUR spot turbo path, independently dated issuer terms, currency
@@ -358,3 +360,22 @@ Set CLASSIC_PROFILE_ENDS to original-december-2026-v1 to apply the original
 policy at the first eligible tick. The four repeats get twenty trading days
 from that tick; the four fixed December policies expire 15 Dec 2026 at 16:00
 Zurich. No expired cohort is silently restarted.
+
+If only the market clocks are unavailable, the private row retains the
+qualified contracts for fifteen minutes. Up to three market-only checks use
+that row within twenty minutes of the last list check. They do not refresh
+the list or change the daily counters. The older row without contract values
+can revalidate just its eligible identities once. Model values carry their
+original spot and FX clocks and arithmetic inputs. They have no ledger role.
+
+After a partial morning result, the existing five-minute scheduler checks the
+still-unresolved identities at most hourly (up to twelve checks for that
+batch). Late issuer publication can complete an identity without changing
+the source clocks of earlier values. One subsequent market-only attempt can
+use still-valid terms from that check. Confirmed Swiss DOTS CHF observations
+remain outside this EUR research universe. There is no booking authority.
+
+A newer authenticated owner upload has a separate allowance after ordinary
+daily retries have been exhausted (up to three acquisitions, at least thirty
+minutes apart). Its own matched membership and source clocks are mandatory.
+Only a completed result for the still-current digest replaces the old row.

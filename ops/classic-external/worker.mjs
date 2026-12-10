@@ -164,7 +164,7 @@ export default {
         request.headers.get('Authorization')!=='Bearer '+env.CLASSIC_DISPATCH_TOKEN) {
       return new Response(null,{status:404,headers:noStore});
     }
-    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !modelComputeReady(env) || !classicProductBindingReady(env) ||
+    if (!env.CLASSIC_LEDGER || !env.CLASSIC_INPUT || !modelComputeReady(env) ||
         !classicMarketInputVersion(env.CLASSIC_INPUT_VERSION) ||
         typeof env.CLASSIC_MODEL_VERSION!=='string' || !versionPattern.test(env.CLASSIC_MODEL_VERSION) ||
         typeof env.CLASSIC_DO_TOKEN!=='string' || env.CLASSIC_DO_TOKEN.length<32) {
@@ -172,6 +172,12 @@ export default {
     }
     const body=await request.arrayBuffer();
     if (body.byteLength<2 || body.byteLength>128) return new Response(null,{status:413,headers:noStore});
+    if (!classicProductBindingReady(env)) {
+      let t;try{t=JSON.parse(new TextDecoder().decode(body)).scheduledTime;}catch{}
+      if(!Number.isSafeInteger(t)||t<=0||t%60000!==0)return new Response(null,{status:400,headers:noStore});
+      return Response.json({campaign:classicCampaign,scheduledTime:t,status:'waiting-for-original-products',booked:false},
+        {status:503,headers:noStore});
+    }
     return env.CLASSIC_LEDGER.get(env.CLASSIC_LEDGER.idFromName(classicCampaign)).fetch(
       new Request(internalOrigin+'/v1/tick',{method:'POST',headers:{
         'Content-Type':'application/json','X-Bob-Classic-Internal':env.CLASSIC_DO_TOKEN},body}));
