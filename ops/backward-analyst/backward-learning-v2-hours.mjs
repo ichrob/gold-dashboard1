@@ -192,7 +192,7 @@ export default async () => {
   }
   // V2 is a separate preregistered research cohort. Never retune V1 or book trades.
   async function researchV2(){
-    if(priorV2?.hourKey===key&&oldV2?.lastHour===key)return priorV2;
+    if(priorV2?.hourKey===key&&oldV2?.lastHour===key&&priorV2?.operationalEvidence?.schema==='v2-hourly-proof-v1')return priorV2;
     const ARMS=['ema-macd-15','ema-adx-dmi','macd-rsi','bollinger-break','fibonacci-trend','momentum-15','regime-adaptive','ema-macd-delay5','ema-macd-hold30','ema-macd-stop-take'];
     const REGIMES=['uptrend','downtrend','sideways','high-volatility'];
     const data=oldV2?.schema===V2&&oldV2.day===day?oldV2:{schema:V2,day,slots:[],snapshots:[]};
