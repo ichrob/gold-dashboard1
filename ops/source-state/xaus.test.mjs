@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, {xausTarget, xausCollectionFrame, xausTradingWindow, collectCandleSources,
-  candleValidationReason} from './worker.mjs';
+  verifiedReaderReceipt, candleValidationReason} from './worker.mjs';
 const h=3600000, t=24*h, now=t+5*h;
 const p=(ts,open=2)=>({t:ts/1000,o:open,h:5,l:1,c:3});
 const packet=(points,interval='1h')=>({symbol:'xau',label:'Gold (XAU/USD)',currency:'USD',interval,points});
@@ -227,4 +227,14 @@ test('validation diagnostics classify only allowlisted reasons without exposing 
   for (const error of [null,undefined,{message:1},{message:null},{message:{private:true}}])
     assert.equal(candleValidationReason('validation',error),'other');
   assert.equal(candleValidationReason('packet',new Error('Unexpected XAUS series')),undefined);
+});
+
+test('reader acknowledges only the already committed original 4h window',()=>{
+  const data=packet([p(t),p(t+h),p(t+2*h),p(t+3*h),p(t+4*h),p(t+5*h)]);
+  const rows=xausTarget([],data,now,'4h').rows;
+  const baseline={head:{revision:7},rows};
+  const matched=xausTarget(rows,data,now,'4h');
+  assert.equal(verifiedReaderReceipt('xaus/4h',baseline,matched).revision,7);
+  const corrected=packet([p(t,3),...data.points.slice(1)]);
+  assert.throws(()=>verifiedReaderReceipt('xaus/4h',baseline,xausTarget(rows,corrected,now,'4h')));
 });
