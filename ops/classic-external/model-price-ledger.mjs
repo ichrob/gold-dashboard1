@@ -136,7 +136,7 @@ export async function modelPriceTick(storage,env,scheduledTime,callModel,{clock=
       if(!candidates.length)throw Error('unconfirmed FX');
       phase='market';
       try{sample=await market(env,trades,scheduledTime,candidates.map(v=>v.at));}
-      catch(e){if(attempt===0&&['market-http-503','market-code-model-spot-fx-not-aligned','market-code-model-fx-clock-invalid'].includes(e?.message)&&clock()-scheduledTime<=38000)continue;throw e;}
+      catch(e){if(attempt===0&&['market-http-503','market-code-model-spot-fx-not-aligned','market-code-model-fx-clock-invalid','market-code-backup-spot-unavailable','market-code-spot-unavailable'].includes(e?.message)&&clock()-scheduledTime<=38000)continue;throw e;}
       fxValue=candidates.find(v=>v.at===sample.modelFxAt);
       // The pinned live market route must return the exact selected source
       // clock. Unit tests emulate it explicitly, never infer a missing clock.
