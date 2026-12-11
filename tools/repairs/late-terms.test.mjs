@@ -39,5 +39,16 @@ for(const [name,change] of Object.entries({
 })){
  test(name+' leaves slot and account state intact',async()=>{const f=fixture();change(f);assert.equal((await f.run()).status,'no-late-proof');assert.equal(f.daily(),2);assert.equal(f.calls(),0);});
 }
-test('new receipt during issuer read cannot receive or save superseded terms',async()=>{const f=fixture();const run=await f.run(async(...args)=>{const res=await f.observe(...args);f.sql.prepare('insert into bob_handset_runs_v1 values(?,?)').run('0'.repeat(64),'{}');return res});assert.equal(run.status,'list-changed');assert.equal(f.sql.prepare("select json_type(payload,'$.modelTermsRecovery') t from bob_classic_morning_research_v1").get().t,null);});
+test('new receipt during issuer read cannot receive or save superseded terms',async()=>{const f=fixture();const run=await f.run(async(...args)=>{const res=await f.observe(...args);f.sql.prepare('insert into bob_handset_runs_v1 values(?,?)').run('0'.repeat(64),'{}');return res});assert.equal(run.status,'list-changed');assert.equal(f.sql.prepare("select json_type(payload,'$.modelTermsRecovery.terms') t from bob_classic_morning_research_v1").get().t,null);});
 test('failed final issuer verification cannot authorize a model',async()=>{const f=fixture();assert.equal((await f.run(async()=>({items:[]}))).status,'no-eligible-terms');assert.equal((await f.run()).status,'no-late-proof');});
+
+test('complete analysis records still require current independently verified issuer fields',async()=>{
+ const f=fixture();f.item.state='analysis-evidence-complete';assert.equal((await f.run()).status,'terms-ready');
+ const bad=fixture();bad.item.state='analysis-evidence-complete';bad.item.sourceStatusEvidence.issuerVerified=false;
+ assert.equal((await bad.run()).status,'no-late-proof');assert.equal(bad.daily(),2);
+});
+test('attempt count is journaled before supplier read, failed identities cannot be queried twice',async()=>{
+ const f=fixture();await assert.rejects(f.run(async()=>{throw Error('provider timeout')}));
+ const v=JSON.parse(f.sql.prepare('select payload from bob_classic_morning_research_v1').get().payload).modelTermsRecovery;
+ assert.equal(v.used,1);assert.equal(v.claiming,true);assert.equal((await f.run()).status,'no-late-proof');
+});
