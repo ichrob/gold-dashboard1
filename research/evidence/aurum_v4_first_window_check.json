@@ -1,0 +1,48 @@
+{
+  "schema": "aurum-v4-window-check-1",
+  "software": "753a5f626f8108fa7d84304d9ad1da2f30281545",
+  "productionApproval": false,
+  "independentReviewerSignature": null,
+  "startUtc": "2026-12-11T19:15:00.000Z",
+  "storedUtc": "2026-12-11T19:14:06.044Z",
+  "checkpointSha256": "daf68da15cafcf3d398ee625f51576813220ed462148a6dd4c9f348684fd2db7",
+  "minuteProofSha256": "d76631ecc30df627f34c06705fc15346bfc08796e7d45364c8d9677c87b1fc3e",
+  "minutes": 30,
+  "observedUnderlyingReturnBps": -14.031,
+  "hypothesis": {
+    "side": 1,
+    "invalidatedAtMinute": 6,
+    "directionCorrect": false
+  },
+  "selectedPaperPosition": "cash",
+  "baseNetEur": {
+    "aurum": 0,
+    "cash": 0,
+    "bob": null
+  },
+  "bobStatus": "no_precommitted_bob",
+  "stdProxyArmsRecomputed": 10,
+  "stdProxyArmsWithEntry": 6,
+  "originalD1AndR2BarsMatch": true,
+  "modelFeesVerifiedAtBroker": false,
+  "productPreview": {
+    "sourceEndUtc": "2026-12-11T19:35:00.000Z",
+    "inputProofSha256": "e64edb04b599e4a5c5607222a7cf01938bb9402a9a42691ccb02cc15e358dcdb",
+    "listed": 9,
+    "conditionalEur": 7,
+    "exclusions": [
+      "excluded-swiss-dots",
+      "issuer_confirmed_terminated"
+    ]
+  },
+  "tests": {
+    "javascript": 82,
+    "python": 24
+  },
+  "limitations": [
+    "single prospective decision",
+    "no naturally opened selected position",
+    "no precommitted Bob reference for this window",
+    "private research only"
+  ]
+}
