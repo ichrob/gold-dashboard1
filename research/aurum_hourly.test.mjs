@@ -144,7 +144,7 @@ test('analog forecast has no access to outcomes until 20 distinct earlier tradin
 }));
 test('timestamped strategy plan survives restore, scores only once and only after its target',()=>withService(async s=>{
  const r=await hourly(),first=s.last();
- assert.equal(first.observerRevision,3);
+ assert.equal(first.observerRevision,4);
  assert.equal(r.adaptive.plans.length,4);
  assert.ok(r.adaptive.plans.every(([,choice])=>choice===12));
  assert.ok(!Object.keys(first.study.rows).length);

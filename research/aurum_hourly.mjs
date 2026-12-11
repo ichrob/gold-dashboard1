@@ -1,7 +1,7 @@
 // Research-only external entry for #2583. No broker, orders, D1, Render or new timer.
 // Standalone for the existing hourly observer. Remove "export default " for Cloudflare MCP.
 // Bundled sections pinned to research/aurum-external-v1 @ 4cd061d8. See sibling tests.
-export default async () => {
+export default async (options) => {
 'use strict';
 const model='aurum-observed-pilot-1', hour=3600000, maxPages=44;
 const safe={model,action:'WAIT',calibrated:false,productionEligible:false,liveForecastVerified:false,
@@ -643,13 +643,381 @@ function supplementSummary(r,o,extra){
   return {...view,supplement:extra};
 }
 function summary(r,object,status){
-  return {...safe,status,adaptive:studyView(r),quality:quality(r),recovered:r.recovered??null,slot:r.slot,issuedAt:r.issuedAt,sha:object.sha,prior:r.prior,
+  return {...safe,status,v4:r.v4?{version:4,paths:r.v4.study?.paths??0,prospective:r.v4.prospective,skill:r.v4.skill,products:r.v4.study?.products.length??0,priced:r.v4.study?.products.filter(p=>p.modelEur).length??0,context:r.v4.contextStatus,productStatus:r.v4.study?.productStatus,virtualActive:!!(r.v4.prospective&&(r.v4.study?.bestShadow?.d||r.v4.study?.paperProductChoice?.isin)),previous:r.v4.settlement?.status??null}:null,adaptive:studyView(r),quality:quality(r),recovered:r.recovered??null,slot:r.slot,issuedAt:r.issuedAt,sha:object.sha,prior:r.prior,
     archive:r.archive,bytes:object.size,capacity:r.capacity,storedAt:Date.parse(object.last_modified),
     input:r.input,forecast:r.forecast?.paths.length??0,start:r.forecast?.start??null,
     timely:r.forecast?Date.parse(object.last_modified)<r.forecast.start:false,
     replay:r.replay.map(x=>[x.h,x.status,x.arms?.length??0,x.exits?.filter(e=>e.policies).length??0]),
     cohort:r.cohort,missedHours:r.missedHours,training:r.memory.length};
 }
+// BEGIN V4 prospective, 30-minute paper research. Stored once inside the hourly journal.
+const V4_HOLD=30, V4_WAITS=[0,1,3,5,10], V4_TRIALS=768;
+const v4round=x=>Math.round(x*10000)/10000;
+const v4positive=x=>Number.isFinite(x)&&x>0;
+const v4date=t=>new Date(t).toISOString().slice(0,10);
+
+// One indexed product read only when the existing account has free read headroom.
+async function v4ProductRow(now){
+  try{
+    const result=await cloudflare.request({method:'POST',path:'/graphql',body:{
+      query:'query($id:String!,$day:Date!){viewer{accounts(filter:{accountTag:$id}){d1AnalyticsAdaptiveGroups(limit:1,filter:{date:$day}){sum{rowsRead}}}}}',
+      variables:{id:accountId,day:v4date(now)}}});
+    const rows=result.data?.viewer?.accounts?.[0]?.d1AnalyticsAdaptiveGroups?.[0]?.sum?.rowsRead;
+    if(result.errors?.length||!Number.isSafeInteger(rows)||rows<0||rows+2>=3500000)return {reason:'product_quota_unknown_or_high'};
+    const r=await cloudflare.request({method:'POST',path:'/accounts/'+accountId+'/d1/database/d9c090b0-2aef-49e7-bbcc-047645a8338f/query',
+      body:{sql:'SELECT day,at,payload FROM bob_classic_morning_research_v1 WHERE id=1'}});
+    const row=r.result?.[0]?.results?.[0];
+    if(!r.success||typeof row?.payload!=='string'||row.payload.length>100000)return {reason:'product_snapshot_unavailable'};
+    return {row,sha:await hash(row.payload)};
+  }catch{return {reason:'product_snapshot_unavailable'}}
+}
+function v4Products(input,now,spot){
+  const out={snapshot:input?.sha??null,completeList:false,rows:[]};
+  if(!input?.row)return {...out,status:input?.reason??'no_product_input'};
+  try{
+    const row=input.row,p=JSON.parse(row.payload),day=v4date(now),iso=x=>Date.parse(x);
+    if(row.day!==day||!Number.isSafeInteger(row.at)||row.at>now||
+       p.scope!=='handset-membership-model-only'||p.realOrders!==false||p.executable!==false||
+       !(iso(p.listReferenceAt)<=now)||v4date(iso(p.listReferenceAt))!==day||
+       !Array.isArray(p.items)||p.items.length>12||!p.items.every(i=>/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i.isin))||
+       new Set(p.items.map(i=>i.isin)).size!==p.items.length)return {...out,status:'invalid_product_snapshot'};
+    out.completeList=p.completeOriginalList===true;
+    const pair=p.learningLongPair,rc=p.modelTermsRecovery;
+    const fxOK=pair?.schema==='classic-live-long-pair-v1'&&pair.fxSource==='BiQuote EUR/USD'&&
+      SHA.test(pair.receipt)&&pair.receipt===rc?.receipt&&SHA.test(pair.key)&&pair.key===rc.key&&
+      SHA.test(pair.inputSha)&&SHA.test(pair.ledgerSha)&&v4positive(pair.usdEur)&&pair.usdEur<2&&
+      Number.isSafeInteger(pair.fxAt)&&Number.isSafeInteger(pair.observedAt)&&pair.fxAt<=pair.observedAt&&pair.observedAt<=now&&
+      pair.observedAt-pair.fxAt<=MIN&&v4date(pair.fxAt)===day;
+    for(const item of p.items){
+      const skip=reason=>out.rows.push({isin:item.isin,reason});
+      if(/excluded|closed|knocked|terminated/i.test(item.state)){skip(item.state);continue}
+      const r=rc?.terms?.[item.isin],b=item.basis;
+      let t,fx,fxAt;
+      if(item.state==='intrinsic-only'&&item.currency==='EUR'&&item.termsBasis==='dated-issuer'&&item.termsDate===day&&
+         b&&[iso(item.goldAt),iso(item.fxAt),iso(item.fxEffectiveAt)].every(x=>Number.isFinite(x)&&x<=now&&v4date(x)===day)&&
+         Math.max(iso(item.goldAt),iso(item.fxAt),iso(item.fxEffectiveAt))-Math.min(iso(item.goldAt),iso(item.fxAt),iso(item.fxEffectiveAt))<=15000){
+        t=b;fx=b.usdEur;fxAt=iso(item.fxAt);
+      }else if(r?.contractClockVersion===2&&r.currency==='EUR'&&r.underlying==='XAU/USD'&&Number.isSafeInteger(r.checked)&&r.checked<=now&&
+         ((r.termsBasis==='dated-issuer'&&r.termsDate===day&&v4date(r.checked)===day&&(r.validBefore===null||r.validBefore>now+V4_HOLD*MIN))||
+          (r.termsBasis==='fixed-classic-before-maturity'&&Number.isSafeInteger(r.validBefore)&&r.validBefore>now+V4_HOLD*MIN))){
+        t=r;if(fxOK){fx=pair.usdEur;fxAt=pair.fxAt}
+      }
+      if(!t||!['LONG','SHORT'].includes(t.direction)||![t.ko,t.strike,t.ratio].every(v4positive)){skip('contract_terms_unconfirmed');continue}
+      const d=t.direction==='LONG'?1:-1;
+      if(d*(t.ko-t.strike)<0||d*(spot-t.ko)<=0){skip('barrier_or_contract_out_of_range');continue}
+      out.rows.push({isin:item.isin,d,ko:t.ko,strike:t.strike,ratio:t.ratio,fx:v4positive(fx)&&fx<2?fx:null,fxAt:fxAt??null});
+    }
+    return {...out,status:'observed_list'};
+  }catch{return {...out,rows:[],status:'invalid_product_snapshot'}}
+}
+function v4Stats(values){
+  const a=values.slice().sort((x,y)=>x-y),n=a.length,k=Math.max(1,Math.ceil(n*.05));
+  const mean=a.reduce((s,x)=>s+x,0)/n,tail=a.slice(0,k).reduce((s,x)=>s+x,0)/k;
+  return {mean:v4round(mean),tail:v4round(tail),utility:v4round(mean-.5*Math.max(0,-tail))};
+}
+// For each shadow position, stops use OHLC extremes. A close-based revision
+// executes at the next open. The stop never loosens.
+function v4Trade(path,d,wait,risk,terminal=true){
+  if(wait>=path.length)return {net:0,held:0,state:'observing'};
+  if(wait&&d*(path[wait-1].c-1)<=0)return {net:0,held:0,state:'no_entry'};
+  const entry=path[wait].o;let stop=entry*(1-d*risk),best=entry,reverse=false;
+  for(let i=wait;i<path.length;i++){
+    const b=path[i],held=i-wait+1;let exit=null;
+    if(reverse||d*(b.o-stop)<=0)exit=b.o;
+    else if(d*((d>0?b.l:b.h)-stop)<=0)exit=stop;
+    else if(terminal&&i===path.length-1)exit=b.c;
+    if(exit!==null)return {entry,exit,stop,atOpen:reverse||d*(b.o-stop)<=0,net:(d*(exit/entry-1)-.0002*(1+exit/entry))*10000,held};
+    best=d>0?Math.max(best,b.h):Math.min(best,b.l);
+    const next=best-d*risk*entry;
+    stop=d>0?Math.max(stop,next):Math.min(stop,next);
+    reverse=held>=3&&d*(b.c-path[i-2].c)<0&&d*(b.c-entry)<0;
+  }
+  return {state:reverse?'exit_next_open':'holding',held:path.length-wait,stop,entry};
+}
+function v4Review(study,raw){
+  const product=study.paperProductChoice?.isin?study.paperProductChoice:null;
+  const decision=product??study.bestShadow;
+  if(!decision.d)return {status:'no_virtual_position',checked:raw.length};
+  if(!raw.length)return {status:'awaiting_first_bar',checked:0};
+  const entry=raw[0].open;
+  const bars=raw.map(b=>({o:b.open/entry,h:b.high/entry,l:b.low/entry,c:b.close/entry}));
+  const x=v4Trade(bars,decision.d,decision.wait,study.riskFraction,bars.length===V4_HOLD);
+  const max=x.exit!==undefined?decision.wait+x.held:bars.length;
+  if(product){
+    const hit=raw.slice(0,max).findIndex((b,i)=>{const extreme=x.atOpen&&i===max-1?b.open:decision.d>0?b.low:b.high;
+      return decision.d*(extreme-product.ko)<=0});
+    if(hit>=0)return {status:hit<decision.wait||x.state==='no_entry'||decision.d*(raw[decision.wait]?.open-product.ko)<=0?'unavailable_at_entry':'barrier_hit',checked:hit+1};
+  }
+  return {status:x.exit!==undefined?'closed':x.state,checked:raw.length,held:x.held,stop:x.stop===undefined?null:v4round(x.stop*entry)};
+}
+function v4Study(bars,products,regime,seed){
+  const spot=bars.at(-1).close,legs=bars.slice(1).map((b,i)=>{
+    const p=bars[i].close;
+    return [b.open,b.high,b.low,b.close].map(v=>Math.log(v/p));
+  });
+  const drift=legs.reduce((n,r)=>n+r[3],0)/legs.length;
+  const risk=Math.max(.0001,2*state(bars,60).atr/spot);
+  const arms=[1,-1].flatMap(d=>V4_WAITS.map(wait=>({d,wait})));
+  let rng=seed>>>0;
+  const random=()=>((rng=(Math.imul(rng,1664525)+1013904223)>>>0)/4294967296);
+  const scenarios=[],productRuns=products.rows.map(p=>({...p,hits:0,pnl:[],scored:[]}));
+  for(const name of ['observed_blocks','zero_drift','reversed_drift','volatility_shock']){
+    const values=arms.map(()=>[]),durations=arms.map(()=>[]);let up=0,pullUp=0,pullDown=0;
+    for(let n=0;n<V4_TRIALS;n++){
+      let index=0,level=1,low=1,high=1;const path=[];
+      for(let t=0;t<V4_HOLD;t++){
+        if(t%5===0)index=Math.floor(random()*legs.length);
+        const leg=legs[index++%legs.length],scale=name==='volatility_shock'?1.75:1;
+        const shift=name==='zero_drift'?-drift:name==='reversed_drift'?-2*drift:0;
+        // Tilt/scale the entire observed minute, retaining valid OHLC and gaps.
+        const prices=leg.map(v=>level*Math.exp(scale*v+shift));
+        const b={o:prices[0],h:prices[1],l:prices[2],c:prices[3]};
+        if(!prices.every(v4positive))throw Error('v4_invalid_path');
+        path.push(b);level=b.c;low=Math.min(low,b.l);high=Math.max(high,b.h);
+      }
+      if(level>1){up++;if(low<=1-risk/2)pullUp++}
+      if(level<1&&high>=1+risk/2)pullDown++;
+      const trades=arms.map(({d,wait},i)=>{const x=v4Trade(path,d,wait,risk);values[i].push(x.net);if(x.held)durations[i].push(x.held);return x});
+      for(const p of productRuns){
+        if(!p.d)continue;
+        const crossed=price=>p.d*(price*spot-p.ko)<=0;
+        const barrier=path.findIndex(b=>crossed(p.d>0?b.l:b.h));
+        if(name==='observed_blocks')p.hits+=Number(barrier>=0);
+        if(!p.fx)continue;
+        const intrinsic=g=>Math.max(0,p.d*(g*spot-p.strike))*p.ratio*p.fx;
+        V4_WAITS.forEach((wait,j)=>{
+          const outcomes=p.pnl[j]??=[],x=trades[(p.d>0?0:5)+j];
+          if(!x.held||(barrier>=0&&barrier<wait)||crossed(path[wait].o)){outcomes.push(0);return}
+          const ask=intrinsic(x.entry)*1.0055,qty=Math.floor(999/ask),end=wait+x.held-1;
+          if(!Number.isSafeInteger(qty)||qty<1||qty>1000000){outcomes.push(0);return}
+          const knocked=barrier>=0&&(barrier<end||barrier===end&&(!x.atOpen||crossed(path[end].o)));
+          outcomes.push(qty*((knocked?0:intrinsic(x.exit)*.9945)-ask)-2);
+        });
+      }
+    }
+    for(const p of productRuns){if(p.pnl.length){p.scored.push(p.pnl.map(v4Stats));p.pnl=[]}}
+    scenarios.push({name,pUp:up/V4_TRIALS,pPullThenUp:pullUp/V4_TRIALS,pRallyThenDown:pullDown/V4_TRIALS,
+      arms:values.map((a,i)=>({...arms[i],...v4Stats(a),meanHeld:durations[i].length?v4round(durations[i].reduce((s,x)=>s+x,0)/durations[i].length):null}))});
+  }
+  const base=scenarios[0],candidates=base.arms.map((a,i)=>({...a,worstUtility:Math.min(...scenarios.map(s=>s.arms[i].utility))}));
+  const best=candidates.reduce((b,a)=>a.worstUtility>b.worstUtility?a:b,{d:0,wait:null,worstUtility:0,meanHeld:null});
+  let paperProductChoice={isin:null,wait:null,worstUtilityEur:0};
+  for(const p of productRuns){
+    if(p.scored.length!==scenarios.length)continue;
+    for(let i=0;i<V4_WAITS.length;i++){
+      const worst=Math.min(...p.scored.map(row=>row[i].utility));
+      if(worst>paperProductChoice.worstUtilityEur)paperProductChoice={isin:p.isin,d:p.d,wait:V4_WAITS[i],
+        worstUtilityEur:worst,ko:p.ko,strike:p.strike,ratio:p.ratio,fx:p.fx,fxAt:p.fxAt};
+    }
+  }
+  return {version:4,regime,inputSpot:spot,paperProductChoice,minutes:V4_HOLD,seed,paths:V4_TRIALS*scenarios.length,riskFraction:risk,
+    modelUp:base.pUp,pullbackThenRise:base.pPullThenUp,thresholdFraction:risk/2,
+    countercases:scenarios.map(s=>({name:s.name,pUp:s.pUp,bestUtilityBps:Math.max(0,...s.arms.map(a=>a.utility))})),
+    invalidation:{side:base.pUp>.5?1:base.pUp<.5?-1:0,adverseFraction:risk,anchor:'first_target_open'},
+    directionContested:Math.min(...scenarios.map(s=>s.pUp))<=.5&&Math.max(...scenarios.map(s=>s.pUp))>=.5,
+    bestShadow:best,waiting:base.arms.map((a,i)=>({...a,pairedMeanVsNowBps:v4round(a.mean-base.arms[a.d>0?0:5].mean),worstUtilityBps:candidates[i].worstUtility})),
+    noTradeNetBps:0,productSnapshot:products.snapshot,completeList:products.completeList,productStatus:products.status,
+    products:productRuns.map(p=>p.reason?{isin:p.isin,reason:p.reason}:{isin:p.isin,side:p.d,koConditional:p.hits/V4_TRIALS,
+      modelEur:p.scored.length===scenarios.length?p.scored[0].map((v,i)=>({wait:V4_WAITS[i],...v,
+        advantageVsNow:v4round(v.mean-p.scored[0][0].mean),worstUtility:Math.min(...p.scored.map(a=>a[i].utility))})):null,fxAt:p.fxAt,status:'conditional_on_active_model_only'})};
+}
+const V4_FEEDS={
+  usd:['https://www.ecb.europa.eu/','EURUSD'],chf:['https://www.ecb.europa.eu/','EURCHF'],
+  yield10:['https://home.treasury.gov/','US10Y'],fed:['https://www.federalreserve.gov/','FOMC']
+};
+async function v4VerifiedFactors(feed){
+  const result={};
+  for(const k of Object.keys(V4_FEEDS)){
+    const v=feed?.[k];
+    if(!v||!SHA.test(v.digest))continue;
+    if(v.proofType==='official_page_projection'){
+      if(await hash(JSON.stringify([v.url,v.date,v.unit,v.value]))!==v.digest)continue;
+    }else if(v.proofType!==undefined&&v.proofType!=='source_xml')continue;
+    result[k]=v;
+  }
+  return result;
+}
+function v4Context(feed,previous,now){
+  const latest={...(previous??{})},features={},status={};
+  for(const [k,[origin,unit]] of Object.entries(V4_FEEDS)){
+    const v=feed?.[k],old=latest[k];
+    status[k]=old?'no_new_observation':'unavailable';
+    if(!v)continue;
+    const official=typeof v.url==='string'&&v.url.length<450&&v.url.startsWith(origin)&&
+      (k==='fed'?/^https:\/\/www\.federalreserve\.gov\/(feeds\/press_monetary\.xml|newsevents\/pressreleases\/monetary\d{8}[a-z]\d*\.htm)$/.test(v.url):
+       k==='yield10'?v.url.startsWith(origin+'resource-center/data-chart-center/interest-rates/'):
+       v.url.startsWith(origin+'stats/'));
+    const dated=/^\d{4}-\d{2}-\d{2}$/.test(v.date)&&Number.isFinite(Date.parse(v.date))&&v4date(Date.parse(v.date))===v.date;
+    if(!official||!dated||v.unit!==unit||!Number.isSafeInteger(v.seen)||v.seen>now||now-v.seen>60*MIN||
+       v.date>v4date(v.seen)||v.seen-Date.parse(v.date)>7*DAY||!SHA.test(v.digest)||
+       (k==='fed'?!(Number.isSafeInteger(v.value)&&v.value<=v.seen&&v4date(v.value)===v.date):
+        !v4positive(v.value)||v.value>(k==='yield10'?30:10))){status[k]='invalid_or_stale';continue}
+    if(old&&v.date<=old.date){status[k]=v.date===old.date&&v.value===old.value?'unchanged':'older_or_revised';continue}
+    latest[k]={date:v.date,value:v.value,seen:v.seen,url:v.url,digest:v.digest,proofType:v.proofType??'source_xml'};
+    status[k]='observed';
+    if(k==='fed'){if(now-v.value<=60*MIN)features[k]=1}
+    else if(old&&Date.parse(v.date)-Date.parse(old.date)<=7*DAY){
+      const delta=k==='yield10'?(v.value-old.value)*100:(v.value/old.value-1)*10000;
+      if(delta!==0)features[k]=v4round(delta);
+    }
+  }
+  return {latest,features,status};
+}
+function v4Learn(book,prev,bars,timely){
+  if(!prev?.prospective||!prev.study)return null;
+  if(!bars||!timely){book.missing++;return {status:'missing_or_late'}}
+  const start=bars[0].open,actual=(bars.at(-1).close/start-1)*10000;
+  const norm=bars.map(b=>({o:b.open/start,h:b.high/start,l:b.low/start,c:b.close/start}));
+  const s=prev.study,day=v4date(prev.start),p=s.modelUp,truth=Number(actual>0);
+  const key=s.regime,rows=book.phases[key]??=[];
+  if(!rows.some(r=>r.day===day)){
+    rows.push({day,brier:(p-truth)**2,hit:p===.5?.5:Number((p>.5)===Boolean(truth))});
+    if(rows.length>90)rows.shift();
+  }
+  for(const [k,x] of Object.entries(prev.features??{})){
+    const samples=book.factors[k]??=[];
+    if(samples.some(r=>r.day===day))continue;
+    samples.push({day,x,y:v4round(actual)});
+    if(samples.length>90)samples.shift();
+  }
+  const a=s.bestShadow;
+  const compared=s.waiting.map(({d,wait})=>{const r=v4Trade(norm,d,wait,s.riskFraction);return {d,wait,netBps:v4round(r.net),minutes:r.held}});
+  const testedSide=p>.5?1:p<.5?-1:0;
+  const broken=testedSide?bars.findIndex(b=>testedSide*((testedSide>0?b.low:b.high)/start-1)<=-s.riskFraction):-1;
+  return {status:'observed_minute_replay',hypothesis:{side:testedSide,invalidatedAtMinute:broken<0?null:broken+1,
+      directionCorrect:testedSide?testedSide*actual>0:null},minutes:bars.length,actualBps:v4round(actual),brier:(p-truth)**2,
+    review:v4Review(s,bars),selected:a.d?compared.find(x=>x.d===a.d&&x.wait===a.wait):{d:0,netBps:0,minutes:0},compared};
+}
+function v4Skill(book,regime,day){
+  const rows=(book.phases[regime]??[]).filter(r=>r.day<day),n=rows.length;
+  const mean=n?rows.reduce((s,r)=>s+r.brier,0)/n:null;
+  const hit=n?rows.reduce((s,r)=>s+r.hit,0)/n:null,z=1.96;
+  const ci=n>=20?[ -1,1 ].map(d=>v4round((hit+z*z/(2*n)+d*z*Math.sqrt(hit*(1-hit)/n+z*z/(4*n*n)))/(1+z*z/n))):null;
+  return {priorDays:n,hitRateInterval:ci,brier:mean,referenceBrier:.25,status:n<20?'insufficient_days':mean>=.25?'no_skill_vs_reference':'descriptive_advantage',
+    observedHitRate:n>=20?rows.reduce((s,r)=>s+r.hit,0)/n:null,validatedPredictability:null};
+}
+function v4Responses(book){
+  return Object.fromEntries(Object.entries(V4_FEEDS).map(([k])=>{
+    const rows=book.factors[k]??[],n=rows.length;
+    if(n<20)return [k,{days:n,status:'insufficient_paired_dates'}];
+    const avg=a=>a.reduce((s,x)=>s+x,0)/a.length,ys=rows.map(r=>r.y),y=avg(ys);
+    if(k==='fed')return [k,{days:n,status:'descriptive_after_observation',meanGoldBps:v4round(y)}];
+    const x=avg(rows.map(r=>r.x)),den=rows.reduce((s,r)=>s+(r.x-x)**2,0);
+    return [k,{days:n,status:den?'descriptive_after_observation':'no_variation',
+      slope:den?v4round(rows.reduce((s,r)=>s+(r.x-x)*(r.y-y),0)/den):null}];
+  }));
+}
+
+// One immutable live transition for the already published V3 checkpoint on release day.
+function v4Display(v){
+  const s=v?.study;
+  if(!s)return {status:'input_unavailable',action:'WAIT'};
+  const choice=s.paperProductChoice,product=s.products.find(p=>p.isin===choice?.isin);
+  const euro=product?.modelEur?.find(a=>a.wait===choice.wait);
+  const arm=product?s.waiting.find(a=>a.d===choice.d&&a.wait===choice.wait):null;
+  return {label:'Virtuelle Goldanalyse',action:'WAIT',validated:false,horizonMinutes:s.minutes,
+    modelRise:s.modelUp,modelPullbackThenRise:s.pullbackThenRise,priorRegimeDays:v.skill?.priorDays??0,
+    validatedPredictability:null,challengedDirection:s.directionContested,
+    adverseFractionFromTargetOpen:s.invalidation.adverseFraction,modelProduct:choice?.isin??null,
+    modelWaitMinutes:euro?choice.wait:null,modelWaitingAdvantageEur:euro?.advantageVsNow??null,
+    spotProxyMeanHoldingMinutes:arm?.meanHeld??null,position:euro?'conditional_paper_candidate':'cash',
+    productCount:s.products.length,priceable:s.products.filter(p=>p.modelEur).length};
+}
+async function v4LatestView(){
+  await capacity();
+  const checkpoint=(await list())[0];
+  if(!checkpoint)return {status:'no_checkpoint'};
+  const r=await restore(checkpoint),launch=r.v4?null:await v4LaunchReceipt(checkpoint),v=r.v4??launch?.v;
+  return {status:v?'verified_private_view':'v4_not_yet_recorded',checkpoint:launch?.sha??checkpoint.sha,
+    start:v?.start??null,storedAt:launch?.receiptAt??Date.parse(checkpoint.last_modified),view:v4Display(v)};
+}
+const V4_PARENT='bbb77ddd2409e5b8171887d6c62f258d29f363c1d37903b0445c1bd0c85b7ebd';
+const V4_LAUNCH='research/aurum-v4-launch/'+V4_PARENT+'/';
+async function v4LaunchReceipt(parent){
+  if(parent?.sha!==V4_PARENT)return null;
+  const r=await cloudflare.request({method:'GET',path:root,query:{prefix:V4_LAUNCH,per_page:2}});
+  ensure(r.success&&!r.result_info?.is_truncated&&r.result.length<=1,'ambiguous_v4_launch');
+  if(!r.result.length)return null;
+  const o=r.result[0];
+  ensure(o.size>0&&o.size<65536,'v4_launch_size');
+  const blob=await get(o.key),sha=await hash(blob);
+  ensure(blob.length===o.size&&o.key===V4_LAUNCH+sha+'.json.gz','v4_launch_digest');
+  const v=JSON.parse(decode(await zip(blob,true))),receiptAt=Date.parse(o.last_modified);
+  ensure(v.version===4&&v.parent===V4_PARENT&&v.prospective===true&&v.realOrders===false&&v.action==='WAIT'&&
+    v.issuedAt>=Date.parse(parent.last_modified)&&v.issuedAt<parent.hour+hour&&v.start===(Math.floor(v.issuedAt/MIN)+1)*MIN&&
+    v.start+31*MIN<=parent.hour+hour&&Number.isFinite(receiptAt)&&receiptAt>=v.issuedAt-2000,'v4_launch_identity');
+  return {v,receiptAt,sha};
+}
+async function v4Launch(){
+  await capacity();
+  const parent=(await list())[0];
+  if(parent?.sha!==V4_PARENT)return {status:'launch_parent_no_longer_current'};
+  const summary=(r,status)=>({...safe,status,sha:r.sha,storedAt:r.receiptAt,start:r.v.start,timely:r.receiptAt<r.v.start,
+    paths:r.v.study.paths,listed:r.v.study.products.length,priced:r.v.study.products.filter(x=>x.modelEur).length,
+    virtualActive:!!(r.v.study.bestShadow.d||r.v.study.paperProductChoice.isin),productCash:!r.v.study.paperProductChoice.isin,
+    factors:r.v.contextStatus,skill:r.v.skill});
+  const previous=await v4LaunchReceipt(parent);
+  if(previous)return summary(previous,'v4_launch_restored');
+  const prior=await restore(parent);
+  ensure(prior.observerRevision===3&&!prior.v4&&Math.floor(Date.now()/hour)*hour===parent.hour,'ineligible_v4_launch');
+  const calculated=await v4Preview(true);
+  if(!calculated.study)return calculated;
+  const context=v4Context(await v4VerifiedFactors(options?.factors),null,Date.now());
+  const book={phases:{},factors:{},missing:0};
+  const issuedAt=Date.now(),start=(Math.floor(issuedAt/MIN)+1)*MIN;
+  ensure(start+31*MIN<=parent.hour+hour,'launch_too_late');
+  const v={...safe,version:4,parent:parent.sha,issuedAt,start,prospective:true,book,inputProof:calculated.inputProof,
+    inputEnd:calculated.sourceEnd,study:calculated.study,skill:v4Skill(book,calculated.study.regime,v4date(start)),factorLatest:context.latest,
+    features:context.features,contextStatus:context.status};
+  const bytes=await zip(enc.encode(JSON.stringify(v))),sha=await hash(bytes);
+  ensure((await list())[0]?.sha===parent.sha&&!(await v4LaunchReceipt(parent))&&Date.now()<start,'launch_race');
+  await cloudflare.request({method:'PUT',path:root+'/'+V4_LAUNCH+sha+'.json.gz',contentType:'application/octet-stream',body:bytes});
+  const saved=await v4LaunchReceipt(parent);
+  ensure(saved?.sha===sha,'launch_readback');
+  return summary(saved,'v4_launch_recorded');
+}
+async function v4LiveReview(){
+  const now=Date.now();
+  await capacity();
+  const checkpoint=(await list())[0];
+  if(!checkpoint)return {status:'no_checkpoint'};
+  const record=await restore(checkpoint),launch=record.v4?null:await v4LaunchReceipt(checkpoint),v=record.v4??launch?.v;
+  if(!v?.prospective||(launch?.receiptAt??Date.parse(checkpoint.last_modified))>=v.start)return {status:'no_timely_v4_position'};
+  if(!v.study.bestShadow.d&&!v.study.paperProductChoice?.isin)return {status:'no_virtual_position',sha:checkpoint.sha};
+  if(now<v.start||now>v.start+45*MIN)return {status:'outside_review_window',sha:checkpoint.sha};
+  const bytes=await get(src+'head.json');
+  const head=typeof bytes==='string'?JSON.parse(bytes):bytes instanceof Uint8Array?JSON.parse(decode(bytes)):bytes;
+  validateHead(head);
+  const cut=head.after[0];
+  if(cut>now||now-cut>15*MIN)return {status:'delayed_feed',sha:checkpoint.sha};
+  const count=Math.max(0,Math.min(30,Math.floor((cut-v.start)/MIN)-1));
+  if(!count)return {status:'awaiting_first_bar',sha:checkpoint.sha};
+  const w=await readBars(head,v.start),bars=w.window(v.start,count,cut);
+  if(!bars)return {status:'missing_original_minute',sha:checkpoint.sha};
+  return {...v4Review(v.study,bars),sha:checkpoint.sha,proof:await w.proof(bars),asOf:bars.at(-1).openTime+MIN,archiveLagMs:now-cut};
+}
+async function v4Preview(internal=false){
+  const now=Date.now();
+  await capacity();
+  const raw=await get(src+'head.json');
+  const head=typeof raw==='string'?JSON.parse(raw):raw instanceof Uint8Array?JSON.parse(decode(raw)):raw;
+  validateHead(head);
+  const cut=head.after[0],end=Math.floor(cut/MIN)*MIN-2*MIN;
+  if(cut>now||now-cut>15*MIN)return {status:'delayed_feed'};
+  const first=end-60*MIN,w=await readBars(head,first),bars=w.window(first,61,cut);
+  if(!bars||!state(bars,60))return {status:'missing_input'};
+  const proof=await w.proof(bars),products=v4Products(await v4ProductRow(now),now,bars.at(-1).close);
+  const study=v4Study(bars,products,phase(state(bars,60)),parseInt(proof.slice(0,8),16));
+  if(internal)return {study,inputProof:proof,sourceEnd:end};
+  return {...safe,status:'read_only_v4_preview',inputProof:proof,sourceEnd:end,paths:study.paths,
+    listed:study.products.length,withKo:study.products.filter(p=>p.koConditional!==undefined).length,
+    priced:study.products.filter(p=>p.modelEur).length,productStatus:products.status,noTrade:!study.paperProductChoice.isin,
+    caseNames:study.countercases.map(s=>s.name),waits:V4_WAITS};
+}
+if(options?.mode==='view_v4')return v4LatestView();
+if(options?.mode==='launch_v4')return v4Launch();
+if(options?.mode==='preview_v4')return v4Preview();
+if(options?.mode==='review')return v4LiveReview();
 const at=Date.now(),slot=Math.floor(at/hour)*hour,day=Math.floor(slot/DAY);
 const local=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',hour:'2-digit',hourCycle:'h23'}).format(at));
 const open=slot-(local-8)*hour,close=open+14*hour;
@@ -677,6 +1045,9 @@ const starts=[endOpen-60*MIN,...holds.map(h=>slot-(h+63)*MIN)];
 for(const f of [...(prior?.pending??[]),...(prior?.forecast?[prior.forecast]:[])])
   if(f.day===day&&f.paths.some(p=>!p.counted&&f.start+(p.minutes+1)*MIN<=cut))
     starts.push(Math.max(f.start-(f.paths.some(p=>p.plan&&!p.counted&&p.minutes===30)?31:0)*MIN,slot-363*MIN));
+const launch=!same&&!prior?.v4?await v4LaunchReceipt(prev):null;
+const past=prior?.v4??launch?.v;
+if(past?.prospective&&past.start>=open&&past.start+31*MIN<=cut)starts.push(past.start);
 const required=Math.min(...starts);
 const need=delayed.length&&!recovered&&cut>=prior.slot+MIN;
 if(same&&!need)return summary(prior,prev,'already_recorded');
@@ -726,6 +1097,13 @@ const replayed=await replay(w,slot,open,cut);
 const predictions=bars&&end>=open?predict(bars,memory,day):null;
 const stateNow=predictions?state(bars,60):null;
 const regime=predictions?await planPaths(study,predictions.paths,stateNow,day):null;
+const book=past?.book??{phases:{},factors:{},missing:0};
+const settledBars=past?.prospective&&past.start>=open&&past.start+31*MIN<=cut?w.window(past.start,30,cut):null;
+const settlement=v4Learn(book,past,settledBars,!!past&&(launch?.receiptAt??Date.parse(prev.last_modified))<past.start);
+if(settlement?.status==='observed_minute_replay')settlement.proof=await w.proof(settledBars);
+const context=v4Context(await v4VerifiedFactors(options?.factors),past?.factorLatest,Date.now());
+const productSource=predictions?await v4ProductRow(Date.now()):null;
+const v4model=predictions?v4Study(bars,v4Products(productSource,Date.now(),bars.at(-1).close),phase(stateNow),parseInt(input.proof.slice(0,8),16)):null;
 const preflight=(await list())[0];
 ensure(prev?.sha===preflight?.sha,'concurrent_change');
 const issuedAt=Date.now(),start=(Math.floor(issuedAt/MIN)+1)*MIN;
@@ -733,7 +1111,10 @@ ensure(issuedAt<slot+hour&&issuedAt-cut<=16*MIN,'missed_window');
 const paths=predictions?.paths.filter(p=>start+(p.minutes+1)*MIN<=close-hour-15*MIN);
 const forecast=paths?.length?{...predictions,paths,day,start,issuedAt,study:STUDY,regime,
   riskFraction:stateNow.atr/bars[60].close,inputAgeMs:issuedAt-end-MIN,proof:input.proof}:null;
-const rec={...safe,observerRevision:3,study,recovered,byInputAge,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
+const v4={version:4,launchReceipt:launch?.sha??null,start,prospective:!!v4model&&start+31*MIN<=close-hour,
+  inputProof:input.proof??null,book,study:v4model,skill:v4model?v4Skill(book,v4model.regime,v4date(start)):null,
+  factorLatest:context.latest,features:context.features,contextStatus:context.status,reactions:v4Responses(book),settlement};
+const rec={...safe,observerRevision:4,v4,study,recovered,byInputAge,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
   pending:keep,settlements:pending.filter(x=>!keep.includes(x)),memory:memory.slice(-672),cohort,
   missedHours:prior?.missedHours??0,replay:replayed};
 if(prior)rec.missedHours+=Math.max(0,(slot-Math.max(open,prior.slot+hour))/hour);

@@ -1,0 +1,74 @@
+import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('./aurum_hourly.mjs',import.meta.url),'utf8');
+const before=source.slice(0,source.indexOf("if(options?.mode==='review')"));
+const fixture="const accountId='fixture';"+before+"return {v4Study,v4Review,v4Learn,v4Context,v4Products,v4Responses,v4Skill,v4Trade,v4LaunchReceipt,V4_PARENT,V4_LAUNCH};};";
+const core=await (await import('data:text/javascript;base64,'+Buffer.from(fixture).toString('base64'))).default();
+const now=Date.parse('2026-12-11T12:00Z'),day='2026-12-11',minute=60000;
+const bars=Array.from({length:61},(_,i)=>{const open=2000+i/5+Math.sin(i*.6);
+return {open,high:open+1.5,low:open-.4,close:open+.2,openTime:now-(61-i)*minute}});
+const prod={isin:'DE0000000000',d:1,strike:1900,ko:1999,ratio:.1,fx:.93,fxAt:now};
+test('3072 reproducible paths, abstention benchmark, all waits, adverse regimes and product costs',()=>{
+ const ps={rows:[prod,{isin:'DE0000000001',reason:'closed'}],completeList:false};
+ const run=()=>core.v4Study(bars,ps,'MIXED',42),r=run();
+ assert.deepEqual(r,run());assert.equal(r.paths,3072);assert.equal(r.countercases.length,4);
+ assert.equal(r.noTradeNetBps,0);assert.equal(r.waiting.length,10);
+ assert.equal(r.paperProductChoice.worstUtilityEur>=0,true);assert.equal(r.bestShadow.worstUtility>=0,true);
+ assert.deepEqual(r.products[0].modelEur.map(v=>v.wait),[0,1,3,5,10]);assert.ok(r.products[0].koConditional>=0&&r.products[0].koConditional<=1);
+ assert.equal(r.products[0].modelEur[0].advantageVsNow,0);assert.equal(r.products[1].reason,'closed');
+ for(const a of r.waiting){assert.ok(a.tail<=a.mean);if(a.wait===0)assert.equal(a.pairedMeanVsNowBps,0)}
+});
+test('review only uses completed minutes, handles gap stops and a touched product barrier',()=>{
+ const study={bestShadow:{d:1,wait:0},riskFraction:.01};
+ const b=(o,h,l,c)=>({open:o,high:h,low:l,close:c});
+ const first=b(100,100.5,99.5,100);
+ assert.equal(core.v4Review(study,[first]).status,'holding');
+ assert.equal(core.v4Review(study,[first,b(97,100,96,99)]).status,'closed');
+ assert.equal(core.v4Review({...study,bestShadow:{d:0}},[first]).status,'no_virtual_position');
+ assert.equal(core.v4Review({...study,bestShadow:{d:1,wait:3}},[first]).status,'observing');
+ assert.equal(core.v4Review({...study,paperProductChoice:{isin:'x',d:1,wait:0,ko:98}},[first,b(97,100,96,99)]).status,'barrier_hit');
+});
+test('future, conflicting fixes and aged news cannot enter prospective features',()=>{
+ const base={date:day,value:1.08,seen:now,unit:'EURUSD',url:'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml',digest:'b'.repeat(64)};
+ const first=core.v4Context({usd:base},null,now);assert.deepEqual(first.features,{});
+ assert.equal(core.v4Context({usd:{...base,seen:now+1}},null,now).status.usd,'invalid_or_stale');
+ assert.equal(core.v4Context({usd:{...base,value:1.09}},first.latest,now).status.usd,'older_or_revised');
+ const later=core.v4Context({usd:base},{usd:{...base,date:'2026-12-10',value:1.07}},now);
+ assert.ok(later.features.usd>0);assert.equal(first.status.yield10,'unavailable');
+ const fed={...base,unit:'FOMC',url:'https://www.federalreserve.gov/feeds/press_monetary.xml',date:'2026-12-10',value:now-86400000};
+ assert.deepEqual(core.v4Context({fed},null,now).features,{});
+});
+test('late or missing observations do not train, one date per regime and factor, current date excluded',()=>{
+ const book={phases:{},factors:{},missing:0};
+ const old={prospective:true,start:now,features:{usd:5},study:{regime:'MIXED',modelUp:.7,riskFraction:.005,bestShadow:{d:0},waiting:[]}};
+ assert.equal(core.v4Learn(book,old,bars.slice(-30),false).status,'missing_or_late');
+ assert.deepEqual(book.phases,{});core.v4Learn(book,old,bars.slice(-30),true);core.v4Learn(book,old,bars.slice(-30),true);
+ assert.equal(book.phases.MIXED.length,1);assert.equal(book.factors.usd.length,1);
+ assert.equal(core.v4Skill(book,'MIXED',day).priorDays,0);assert.equal(core.v4Responses(book).usd.days,1);
+});
+test('product snapshot rejects future membership, wrong day, duplicate rows and unavailable terms',()=>{
+ const item={state:'issuer-terms-unconfirmed',isin:prod.isin},packet={realOrders:false,executable:false,scope:'handset-membership-model-only',
+   listReferenceAt:new Date(now-minute).toISOString(),items:[item],modelTermsRecovery:{terms:{[prod.isin]:{contractClockVersion:2,
+   termsBasis:'dated-issuer',termsDate:day,validBefore:null,checked:now-minute,direction:'LONG',ratio:.1,ko:1999,strike:1900,currency:'EUR',underlying:'XAU/USD'}}}};
+ const rows=p=>core.v4Products({row:{day,at:now,payload:JSON.stringify(p)}},now,2000);
+ assert.equal(rows(packet).rows[0].fx,null);assert.equal(rows(packet).rows[0].d,1);
+ assert.equal(rows({...packet,items:[item,item]}).status,'invalid_product_snapshot');
+ assert.equal(rows({...packet,listReferenceAt:new Date(now+1).toISOString()}).status,'invalid_product_snapshot');
+ assert.equal(rows({...packet,modelTermsRecovery:null}).rows[0].reason,'contract_terms_unconfirmed');
+});
+
+test('one legacy parent can restore its immutable transition, unrelated hours do no I/O, tamper blocks',async()=>{
+ const parent={sha:core.V4_PARENT,hour:now,last_modified:new Date(now+minute).toISOString()};
+ const issuedAt=now+6*minute+1000,data={version:4,parent:parent.sha,action:'WAIT',realOrders:false,prospective:true,issuedAt,start:now+7*minute};
+ const bytes=gzipSync(JSON.stringify(data)),sha=createHash('sha256').update(bytes).digest('hex'),o={key:core.V4_LAUNCH+sha+'.json.gz',size:bytes.length,last_modified:new Date(issuedAt+500).toISOString()};
+ let n=0;
+ globalThis.cloudflare={request:async x=>{n++;return x.query?{success:true,result:[o]}:bytes}};
+ try{
+  assert.equal(await core.v4LaunchReceipt({sha:'other'}),null);assert.equal(n,0);
+  const got=await core.v4LaunchReceipt(parent);assert.equal(got.sha,sha);assert.deepEqual(got.v,data);
+  bytes[2]^=1;await assert.rejects(core.v4LaunchReceipt(parent),/launch_digest/);
+ }finally{delete globalThis.cloudflare}
+});
