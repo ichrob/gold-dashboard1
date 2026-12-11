@@ -350,6 +350,202 @@ async function settle(f,w,cut){
       benchmark:score(p.benchmark,y),analog:p.analog?score(p.analog,y):null};
   }
 }
+// BEGIN adaptive research v1
+// All plans are committed along with the forecast. The only external action is WAIT.
+const STUDY='aurum-adaptive-1', DAYS_REQUIRED=20;
+const REVIEW_KEY=null; // No independent reviewer enrolled. Never trust a key from an input receipt.
+const REVIEWS=[]; // Only an independently authenticated release can supply these.
+function phase(s){
+  if(s.maturity==='POSSIBLE_EXHAUSTION')return 'EXHAUSTION';
+  if(s.maturity==='DIRECTIONAL')return s.vector[3]>0?'UP':'DOWN';
+  return 'MIXED';
+}
+function opportunities(x){
+  return {missed:Math.max(0,x),avoided:Math.max(0,-x)};
+}
+// Each day has one vote, independent of how many overlapping trials it contains.
+// Row = completed days, mean, M2, today's sum, today's count, completed fills, today fills.
+function addTrial(book,key,value,entered=true){
+  ensure(Number.isFinite(value),'invalid_trial');
+  const r=book.rows[key]??=[0,0,0,0,0,0,0];
+  r[3]+=value;r[4]++;if(entered)r[6]++;
+}
+function startDay(prior,today){
+  const b=prior??{version:STUDY,day:today,rows:{},pairs:{},totals:{},missing:0,legacy:0};
+  ensure(b.version===STUDY&&b.day<=today,'invalid_learning_state');
+  if(b.day<today){
+    for(const r of Object.values(b.rows)){
+      if(!r[4])continue;
+      const x=r[3]/r[4],delta=x-r[1];
+      r[1]+=delta/(++r[0]);r[2]+=delta*(x-r[1]);r[3]=0;r[4]=0;r[5]+=r[6];r[6]=0;
+    }
+    b.day=today;
+  }
+  return b;
+}
+function limits(r){
+  if(!r||r[0]<DAYS_REQUIRED)return null;
+  const radius=2*Math.sqrt(Math.max(0,r[2])/((r[0]-1)*r[0]));
+  return [r[1]-radius,r[1]+radius];
+}
+function decide(book,regime,h){
+  const k=regime+'_'+h+'_';
+  let choice=12,best=0,known=0;
+  const avoid=[],exits=[];
+  for(let i=0;i<12;i++){
+    const r=book.rows[k+i],bounds=limits(r);
+    if(!bounds)continue;
+    known++;
+    if(bounds[1]<0)avoid.push(i);
+    if(bounds[0]>best&&r[5]>=20){choice=i;best=bounds[0]}
+  }
+  for(const side of ['LONG','SHORT']){
+    let chosen='HOLD_FIXED',margin=0;
+    for(const name of POLICIES){
+      const b=limits(book.rows[k+side+name]);
+      if(b&&b[0]>margin){chosen=name;margin=b[0]}
+    }
+    exits.push(chosen);
+  }
+  return {choice,avoid,exits,known,reason:choice!==12?'positive_stress_margin':
+    known===0?'collecting':avoid.length===12?'negative_stress_margin':'uncertain'};
+}
+// All variants have the same future terminal minute. The original hard stop has
+// priority inside ambiguous bars. Conditional fills wait for a closed observation.
+function futureArm(b,risk,a){
+  if(a.side==='NONE')return {entered:false,net:0,stress:0};
+  const d=a.side==='LONG'?1:-1;
+  let j=a.mode==='NOW'?0:Number(a.mode.slice(4));
+  if(a.mode==='PULLBACK'||a.mode==='BREAKOUT'){
+    j=-1;
+    for(let t=0;t<15;t++){
+      const move=d*(b[t].close-b[0].open)/risk;
+      if(a.mode==='PULLBACK'?move<=-.5:move>=.5){j=t+3;break}
+    }
+  }
+  if(j<0||j>=b.length)return {entered:false,net:0,stress:0};
+  const price=b[j].open,stop=price-d*risk,target=price+2*d*risk;
+  ensure(stop>0&&target>0,'invalid_risk');
+  let exit=b.at(-1).close;
+  for(;j<b.length;j++){
+    const hit=stopTarget(b[j],d,stop,target);
+    if(hit){exit=hit.quote;break}
+  }
+  const gross=d*(exit-price)/price*10000,fee=1+exit/price;
+  return {entered:true,net:gross-fee,stress:gross-2*fee};
+}
+// Decompose a relative result. A smaller loss cannot be a missed profit.
+function attribution(reference,actual){
+  const pos=Math.max(0,reference)-Math.max(0,actual);
+  const neg=Math.max(0,-reference)-Math.max(0,-actual);
+  return {missed:Math.max(0,pos),avoided:Math.max(0,neg),extraProfit:Math.max(0,-pos),extraLoss:Math.max(0,-neg)};
+}
+function recordOpportunity(book,key,ref,actual){
+  const x=attribution(ref,actual);
+  const a=book.totals[key]??=[0,0,0,0,0];
+  a[0]++;a[1]+=x.missed;a[2]+=x.avoided;a[3]+=x.extraProfit;a[4]+=x.extraLoss;
+}
+function checkPlan(book,f,p,raw,w,cut){
+  const h=p.minutes,plan=p.plan;
+  const risk=raw[0].open*f.riskFraction;
+  ensure(Number.isFinite(risk)&&risk>0&&risk<raw[0].open/2&&f.study===STUDY,'invalid_plan');
+  const k=f.regime+'_'+h+'_';
+  const outcomes=ACTIONS.map(a=>futureArm(raw,risk,a));
+  const selected=outcomes[plan.choice];
+  for(let i=0;i<12;i++)addTrial(book,k+i,outcomes[i].stress,outcomes[i].entered);
+  const comparisons=[],exitChecks=[];
+  for(const [index,side] of ['LONG','SHORT'].entries()){
+    const base=outcomes[index*6];
+    recordOpportunity(book,k+'vs'+side,base.net,selected.net);
+    comparisons.push({side,vsWait:opportunities(base.net),vsChoice:attribution(base.net,selected.net),stress:attribution(base.stress,selected.stress)});
+    // Reviews evaluate a separate virtual NOW position. Never invent a review
+    // for an already stopped position. Padding consists only of real earlier bars.
+    const pad=Math.max(0,61-h);
+    const b=pad?w.window(f.start-pad*MIN,h+pad,cut):raw;
+    if(!b){exitChecks.push({side,status:'missing_context'});continue}
+    const z=compareExitPolicies(b,{source:SOURCE,asOf:cut,entryIndex:pad,reviewIndex:pad+4,
+      holdMinutes:h,side,risk,costBps:1,slippageBps:1});
+    if(!z.outcomes){exitChecks.push({side,status:z.status});continue}
+    const fixed=z.outcomes.find(u=>u.policy==='HOLD_FIXED').netBps;
+    const deltas=z.outcomes.map(u=>{
+      const d=u.netBps-fixed;
+      addTrial(book,k+side+u.policy,d);
+      return d;
+    });
+    exitChecks.push({side,status:'compared',deltas,chosenDelta:deltas[POLICIES.indexOf(plan.exits[index])]});
+  }
+  recordOpportunity(book,k+'vsWAIT',0,selected.net);
+  return {regime:f.regime,selected,comparisons,exitChecks,
+    excluded:plan.avoid.map(i=>({i,...opportunities(outcomes[i].net)}))};
+}
+// Prequential, matched models only. Freeze a convex combination after 20 distinct
+// dates. Evaluate on 20 subsequent dates, including against the two naive controls.
+function blend(a,b,t){
+  return {p:a.p*(1-t)+b.p*t,median:a.median*(1-t)+b.median*t};
+}
+async function modelPair(book,f,p,x){
+  if(!p.analog||!x.analog||f.study!==STUDY)return;
+  const z=book.pairs[p.minutes]??={train:0,valid:0,last:-1,sum:[0,0],test:[0,0,0,0,0,0,0],
+    chain:'0'.repeat(64),stage:'train'};
+  if(z.last>=f.day||z.valid>=20)return;
+  if(z.train===20&&(f.day<=z.frozenDay||p.trialWeight!==z.weight))return;
+  const a=x.benchmark,b=x.analog;
+  z.last=f.day;
+  z.chain=await hash(JSON.stringify([STUDY,z.chain,p.minutes,f.day,f.issuedAt,f.proof,p.benchmark,p.analog,x.proof,x.y]));
+  if(z.train<20){
+    z.sum[0]+=a.brier;z.sum[1]+=b.brier;
+    if(++z.train===20){
+      z.weight=Math.max(.1,Math.min(.9,(z.sum[0]+.01)/(z.sum[0]+z.sum[1]+.02)));
+      z.frozenDay=book.day;z.stage='validation';
+    }
+    return;
+  }
+  // Validation forecasts must already have carried the frozen weight at issue.
+  const v=blend(p.benchmark,p.analog,z.weight),err=(v.p-Number(x.y>0))**2;
+  const values=[err,a.brier,b.brier,Math.abs(v.median-x.y),a.mae,b.mae,Math.abs(x.y)];
+  values.forEach((x,i)=>z.test[i]+=x);
+  if(++z.valid===20){
+    const [e,ea,eb,m,ma,mb,m0]=z.test;
+    z.stage=e<Math.min(ea,eb,5)&&m<Math.min(ma,mb,m0)?'review_required':'rejected';
+    z.closedDay=book.day;
+    z.evidence=await hash(JSON.stringify([STUDY,p.minutes,z.weight,z.chain,z.sum,z.test,z.closedDay]));
+  }
+}
+async function approved(z,h,today,key=REVIEW_KEY,reviews=REVIEWS){
+  if(!key||z?.stage!=='review_required'||z.valid!==20||z.train!==20||
+     today<=z.closedDay||today>z.closedDay+30)return false;
+  try{
+    const matches=reviews.filter(r=>r.minutes===h&&r.evidence===z.evidence);
+    if(matches.length!==1||!/^[a-f0-9]{128}$/.test(matches[0].signature))return false;
+    const pub=await crypto.subtle.importKey('jwk',key,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+    const msg=JSON.stringify([STUDY,'shadow-only',h,z.weight,z.evidence,z.closedDay]);
+    return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,
+      Uint8Array.from(matches[0].signature.match(/../g),x=>parseInt(x,16)),enc.encode(msg));
+  }catch{return false}
+}
+async function planPaths(book,paths,s,today){
+  const regime=phase(s);
+  for(const p of paths){
+    if(HOLDS.includes(p.minutes))p.plan=decide(book,regime,p.minutes);
+    const pair=book.pairs[p.minutes];
+    if(p.analog&&pair?.weight&&today>pair.frozenDay&&pair.stage==='validation')p.trialWeight=pair.weight;
+    if(p.analog&&await approved(pair,p.minutes,today))
+      p.weighted={...blend(p.benchmark,p.analog,pair.weight),weight:pair.weight,evidence:pair.evidence};
+  }
+  return regime;
+}
+function studyView(r){
+  const b=r.study;
+  if(!b)return null;
+  return {version:b.version,phase:r.forecast?.regime??null,missing:b.missing,
+    trials:Object.entries(b.rows).filter(([k])=>k.endsWith('_0')).reduce((n,[,v])=>n+v[5]+v[6],0),
+    plans:r.forecast?.paths.filter(p=>p.plan).map(p=>[p.minutes,p.plan.choice,p.plan.reason,p.plan.avoid,p.plan.exits])??[],
+    weighted:r.forecast?.paths.filter(p=>p.weighted).map(p=>p.minutes)??[],
+    pairs:Object.entries(b.pairs).map(([h,x])=>[+h,x.train,x.valid,x.stage,x.evidence??null]),
+    pairedBps:b.totals};
+}
+// END adaptive research v1
+
 async function replay(w,slot,open,cut,holds=HOLDS){
   const result=[];
   for(const h of holds){
@@ -369,7 +565,8 @@ async function replay(w,slot,open,cut,holds=HOLDS){
         holdMinutes:h,side,risk:s.atr,costBps:1,slippageBps:1});
       return {side,status:z.status,policies:z.outcomes?.map(({policy,reason,netBps,deltaVsExitNowBps})=>({policy,reason,netBps,deltaVsExitNowBps}))};
     });
-    result.push({h,entry,status:'proxy',proof:await w.proof(b),arms,exits});
+    const vsWait=arms.map(a=>opportunities(a.net));
+    result.push({h,entry,status:'proxy',regime:phase(s),vsWait,proof:await w.proof(b),arms,exits});
   }
   return result;
 }
@@ -446,7 +643,7 @@ function supplementSummary(r,o,extra){
   return {...view,supplement:extra};
 }
 function summary(r,object,status){
-  return {...safe,status,quality:quality(r),recovered:r.recovered??null,slot:r.slot,issuedAt:r.issuedAt,sha:object.sha,prior:r.prior,
+  return {...safe,status,adaptive:studyView(r),quality:quality(r),recovered:r.recovered??null,slot:r.slot,issuedAt:r.issuedAt,sha:object.sha,prior:r.prior,
     archive:r.archive,bytes:object.size,capacity:r.capacity,storedAt:Date.parse(object.last_modified),
     input:r.input,forecast:r.forecast?.paths.length??0,start:r.forecast?.start??null,
     timely:r.forecast?Date.parse(object.last_modified)<r.forecast.start:false,
@@ -479,7 +676,7 @@ const holds=HOLDS.filter(h=>slot-(h+1)*MIN>=open&&slot+MIN<=cut);
 const starts=[endOpen-60*MIN,...holds.map(h=>slot-(h+63)*MIN)];
 for(const f of [...(prior?.pending??[]),...(prior?.forecast?[prior.forecast]:[])])
   if(f.day===day&&f.paths.some(p=>!p.counted&&f.start+(p.minutes+1)*MIN<=cut))
-    starts.push(Math.max(f.start,slot-363*MIN));
+    starts.push(Math.max(f.start-(f.paths.some(p=>p.plan&&!p.counted&&p.minutes===30)?31:0)*MIN,slot-363*MIN));
 const required=Math.min(...starts);
 const need=delayed.length&&!recovered&&cut>=prior.slot+MIN;
 if(same&&!need)return summary(prior,prev,'already_recorded');
@@ -498,7 +695,7 @@ if(prior?.forecast){
   f.late=Date.parse(prev.last_modified)>=f.start;
   pending.push(f);
 }
-const keep=[],byInputAge=prior?.byInputAge??{};
+const keep=[],byInputAge=prior?.byInputAge??{},study=startDay(prior?.study,day);
 for(const f of pending){
   if(!f.late)await settle(f,w,cut);
   for(const [i,p] of f.paths.entries()){
@@ -508,7 +705,14 @@ for(const f of pending){
     p.counted=true;
     const c=cohort[i],x=p.result;
     observeAge(byInputAge,f,i,x);
-    if(x.missing){c.missing++;continue}
+    if(x.missing){c.missing++;if(p.plan)study.missing++;continue}
+    if(p.plan){
+      const raw=w.window(f.start,p.minutes,cut);
+      ensure(raw&&await w.proof(raw)===x.proof,'trial_provenance');
+      x.trial=checkPlan(study,f,p,raw,w,cut);
+    }
+    if(p.weighted)x.weighted={brier:(p.weighted.p-Number(x.y>0))**2,mae:Math.abs(p.weighted.median-x.y)};
+    await modelPair(study,f,p,x);
     c.n++;c.brier+=x.benchmark.brier;c.mae+=x.benchmark.mae;c.flat+=x.maeFlat;c.covered+=Number(x.benchmark.covered);
     const bin=c.bins[Math.min(9,Math.floor(x.benchmark.p*10))];
     bin[0]++;bin[1]+=x.benchmark.p;bin[2]+=Number(x.y>0);
@@ -520,13 +724,16 @@ for(const f of pending){
 }
 const replayed=await replay(w,slot,open,cut);
 const predictions=bars&&end>=open?predict(bars,memory,day):null;
+const stateNow=predictions?state(bars,60):null;
+const regime=predictions?await planPaths(study,predictions.paths,stateNow,day):null;
 const preflight=(await list())[0];
 ensure(prev?.sha===preflight?.sha,'concurrent_change');
 const issuedAt=Date.now(),start=(Math.floor(issuedAt/MIN)+1)*MIN;
 ensure(issuedAt<slot+hour&&issuedAt-cut<=16*MIN,'missed_window');
 const paths=predictions?.paths.filter(p=>start+(p.minutes+1)*MIN<=close-hour-15*MIN);
-const forecast=paths?.length?{...predictions,paths,day,start,issuedAt,inputAgeMs:issuedAt-end-MIN,proof:input.proof}:null;
-const rec={...safe,observerRevision:2,recovered,byInputAge,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
+const forecast=paths?.length?{...predictions,paths,day,start,issuedAt,study:STUDY,regime,
+  riskFraction:stateNow.atr/bars[60].close,inputAgeMs:issuedAt-end-MIN,proof:input.proof}:null;
+const rec={...safe,observerRevision:3,study,recovered,byInputAge,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
   pending:keep,settlements:pending.filter(x=>!keep.includes(x)),memory:memory.slice(-672),cohort,
   missedHours:prior?.missedHours??0,replay:replayed};
 if(prior)rec.missedHours+=Math.max(0,(slot-Math.max(open,prior.slot+hour))/hour);

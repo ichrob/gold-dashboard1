@@ -142,3 +142,31 @@ test('analog forecast has no access to outcomes until 20 distinct earlier tradin
   count++;
  }
 }));
+test('timestamped strategy plan survives restore, scores only once and only after its target',()=>withService(async s=>{
+ const r=await hourly(),first=s.last();
+ assert.equal(first.observerRevision,3);
+ assert.equal(r.adaptive.plans.length,4);
+ assert.ok(r.adaptive.plans.every(([,choice])=>choice===12));
+ assert.ok(!Object.keys(first.study.rows).length);
+ const frozen=first.forecast.paths.find(p=>p.minutes===30);
+ assert.equal(frozen.result,undefined);
+ s.advance(T+H);const next=await hourly(),snap=s.last();
+ const old=snap.pending.find(p=>p.start===first.forecast.start);
+ const trial=old.paths.find(p=>p.minutes===30);
+ assert.deepEqual(trial.plan,frozen.plan);
+ assert.equal(trial.result.trial.comparisons.length,2);
+ assert.equal(trial.result.trial.exitChecks.length,2);
+ assert.equal(trial.result.trial.selected.entered,false);
+ assert.equal(old.paths.find(p=>p.minutes===60).result,undefined);
+ assert.equal(next.adaptive.trials,1);assert.equal(next.adaptive.weighted.length,0);
+ assert.equal((await hourly()).adaptive.trials,1);assert.equal(s.put,2);
+ assert.equal(s.last().prior,r.sha);
+}));
+test('late checkpoints neither train decisions nor report opportunity profits',()=>withService(async s=>{
+ s.late=2*min;await hourly();s.late=0;s.advance(T+H);
+ const n=await hourly();
+ assert.equal(n.adaptive.missing,4);
+ assert.deepEqual(n.adaptive.pairedBps,{});
+ assert.equal(n.adaptive.trials,0);
+ assert.equal(n.action,'WAIT');
+}));
