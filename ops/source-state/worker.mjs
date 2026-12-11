@@ -1136,9 +1136,21 @@ function boundaryPlan(now, enabled) {
 }
 
 async function collectBiQuoteFrames(env, now) {
-  const quoteAt=await scheduledCandleStep(now,'biquote',null,'quote',()=>freshBiQuote(now));
-  if (!quoteAt) return;
   const {limit,advance}=boundaryPlan(now,env.CLASSIC_CAMPAIGN_ENABLED==='1' && env.CLASSIC_MODEL_MODE==='1');
+  const minute=classicCronMinute(now);
+  let quoteAt, slots=limit;
+  const confirm=()=>scheduledCandleStep(now,'biquote',null,'quote',()=>freshBiQuote(now));
+  try { quoteAt=await confirm(); }
+  catch(error) {
+    // Spend one of this close's frame slots, never an additional transfer.
+    // No retry on stale, closed or invalid quotes. Keep the ordinary tick unchanged.
+    const at=Date.now();
+    if (!advance || error?.name!=='TimeoutError' || at<now || at>minute+14000) throw error;
+    slots--;
+    quoteAt=await confirm();
+    if (Date.now()>minute+25000) throw error;
+  }
+  if (!quoteAt) return;
   const heads=()=>scheduledCandleStep(now,'biquote',null,'head',async()=>{
     const db=env.DB.withSession('first-primary');
     const result=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
@@ -1150,13 +1162,13 @@ async function collectBiQuoteFrames(env, now) {
     if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
   };
   const initial=await heads();
-  const first=dueFrames(now,initial).slice(0,limit);
+  const first=dueFrames(now,initial).slice(0,slots);
   await read(first);
-  if (!advance || first.length!==3) return;
-  const minute=classicCronMinute(now);
+  if (!advance || first.length!==slots) return;
   // Only newly closed, previously caught-up native series. No synthetic bars,
   // no second attempt at a frame and no attempt to recover old gaps here.
-  const pending=rows=>['30m','1h','4h'].filter(frame=>{
+  const series=slots===limit ? ['30m','1h','4h'] : ['1m','5m','15m','30m','1h','4h'];
+  const pending=rows=>series.filter(frame=>{
     const step=candleClock[frame]*60000;
     return minute%step===0 && !first.includes(frame) &&
       rows.some(r=>r.source_key==='biquote/'+frame && r.latest===minute-2*step);

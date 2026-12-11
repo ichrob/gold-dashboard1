@@ -16,6 +16,7 @@ function harness(close,opts={}) {
         assert.match(sql,/^SELECT source_key,latest FROM bob_candle_d1_head_v1/);
         return {all:async()=>{
           ++reads;
+          if (reads===1)for(const f of opts.delivered||[]) heads[f]=close-steps[f]*60000;
           if (reads===2) {
             clock+=opts.readDelay||0;
             for (const f of opts.arrived||[]) heads[f]=close-steps[f]*60000;
@@ -31,7 +32,9 @@ function harness(close,opts={}) {
   const ctx={classicTradingMinute,classicCronMinute,candleClock:steps,Date:{now:()=>clock},
     setTimeout:(fn,ms)=>{sleeps.push(ms);clock+=ms+(opts.late||0);fn()},
     scheduledCandleStep:(_,s,f,p,run)=>run(),
-    freshBiQuote:async()=>{++checked;return opts.closed?false:clock-(opts.age||0)},
+    freshBiQuote:async()=>{++checked;
+      if(checked<=(opts.timeouts||0)){clock+=opts.timeoutMs||10000;throw Object.assign(Error('timeout'),{name:'TimeoutError'})}
+      return opts.closed?false:clock-(opts.age||0)},
     collectFrame:async(e,f,m,s,c,o,scheduled)=>{
       assert.equal(e,env);assert.equal(m,true);assert.equal(s,'biquote');
       assert.equal(c,null);assert.equal(o,null);assert.equal(scheduled%60000,2000);
@@ -90,4 +93,28 @@ test('all errors retain failure status and never trigger a second attempt',async
     assert.equal(h.calls.filter(([name])=>name===f).length,1);
     if(f==='1m')assert.equal(h.calls.length,3);
   }
+});
+
+test('one timed-out close quote uses a frame slot, never a third quote or a bypass',async()=>{
+  for(const close of [start,hour]){
+    const h=harness(close,{timeouts:1});await h.tick();
+    assert.equal(h.stats().checked,2);
+    assert.deepEqual(h.calls.map(x=>x[0]),close===hour?['1m','5m','15m','30m']:['1m','5m','15m']);
+    await h.tick(60000);
+    assert.ok(h.stats().checked+h.calls.length<=8);
+  }
+  const fail=harness(start,{timeouts:2});await assert.rejects(fail.tick(),/timeout/);
+  assert.deepEqual(fail.calls,[]);assert.equal(fail.stats().checked,2);
+  const late=harness(hour,{timeouts:1,timeoutMs:15000});await assert.rejects(late.tick(),/timeout/);
+  assert.equal(late.stats().checked,1);
+  const ordinary=harness(start+60000,{timeouts:1});await assert.rejects(ordinary.tick(),/timeout/);
+  assert.equal(ordinary.stats().checked,1);
+  const closed=harness(start,{timeouts:1,closed:true});await closed.tick();assert.deepEqual(closed.calls,[]);
+});
+
+test('a timeout does not suppress slow frames if shared originals already covered fast frames',async()=>{
+  const h=harness(start,{timeouts:1,delivered:['1m','5m','15m']});
+  await h.tick();assert.deepEqual(h.calls,[['30m',12000]]);assert.equal(h.stats().checked,2);
+  const full=harness(hour,{timeouts:1,delivered:['1m','5m','15m','30m','1h']});
+  await full.tick();assert.deepEqual(full.calls,[]);
 });
