@@ -855,14 +855,18 @@ class ProductReadActivity : Activity() {
                         android.widget.Toast.makeText(this,"Höchstens drei Produkte pro Lauf.",android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }.setNegativeButton("Abbrechen",null)
-                .setPositiveButton("Ausgewählte Kurse lesen") { _,_ ->
+                .setNeutralButton("Angemeldet · nur lesen") { _,_ ->
+                    requestQuoteRefresh(saved,names.filterIndexed { i,_ -> checked[i] },alreadyLoggedInReadOnly=true)
+                }.setPositiveButton("Ausgewählte Kurse lesen") { _,_ ->
                     requestQuoteRefresh(saved,names.filterIndexed { i,_ -> checked[i] })
                 }.show()
         }.onFailure { result.text=it.message ?: "Kursauffrischung nicht verfügbar." }
     }
     private fun requestQuoteRefresh(saved:org.json.JSONObject, selected:List<String>,
-                                    testOnly:Boolean=false, formDraft:StopLossPrefillDraft?=null) {
+                                    testOnly:Boolean=false, formDraft:StopLossPrefillDraft?=null,
+                                    alreadyLoggedInReadOnly:Boolean=false) {
         runCatching {
+            check(!alreadyLoggedInReadOnly || (!testOnly && formDraft==null)) { "Nur für die gewöhnliche Produktkurslesung." }
             check(if(testOnly) selected.size==1 else selected.size in 1..3) {
                 if(testOnly) "Navigationstest: genau eine ISIN erforderlich."
                 else "Ein bis drei Produkte auswählen."
@@ -900,7 +904,10 @@ class ProductReadActivity : Activity() {
                         // Owner explicitly chose this refresh/test now; any
                         // already running detail, login or search was blocked.
                         if(PhoneRemote.active()) PhoneRemote.stop(this,"STOPPED")
-                        if(LocalPinVault.exists(this)) {
+                        // The explicit already-logged-in option never loads the PIN or starts
+                        // an authentication probe. It reuses the existing no-PIN product
+                        // reader; protected/login views still stop that reader.
+                        if(!alreadyLoggedInReadOnly && LocalPinVault.exists(this)) {
                             check(PhoneDiagnostics.keypadTestVerified(this) && LocalPinVault.available(this)) { "Lokale PIN-Einrichtung prüfen und Handy entsperren." }
                             secret=LocalPinVault.load(this)
                             LoginToReadHandoff.arm(SystemClock.elapsedRealtime(),detailRefresh=intent)
@@ -913,7 +920,9 @@ class ProductReadActivity : Activity() {
                             ProductReadRequest.start(SystemClock.elapsedRealtime())
                         }
                         result.text=(if(testOnly) "NAVIGATIONSTEST · " else "") +
-                            "${plan.size} ausgewählte Produkte werden gelesen; ${selected.size-plan.size} bestätigte beendete Produkte ausgelassen. Ohne gespeicherte PIN muss DEGIRO angemeldet sein."
+                            "${plan.size} ausgewählte Produkte werden gelesen; ${selected.size-plan.size} bestätigte beendete Produkte ausgelassen. " +
+                            if(alreadyLoggedInReadOnly) "Nur bereits angemeldete DEGIRO-Ansicht; keine PIN-Prüfung. Bei Anmeldung stoppt der Leser."
+                            else "Ohne gespeicherte PIN muss DEGIRO angemeldet sein."
                         startActivity(launch)
                     }.onFailure {
                         if(started) {
