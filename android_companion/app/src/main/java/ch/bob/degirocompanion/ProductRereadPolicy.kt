@@ -138,9 +138,16 @@ internal object ProductRereadPolicy {
         return rows.map { SelectiveDetailPlan.Entry(it.key, it.value) }
     }
 
+    /** A missing display explains only the quote fields. Keep independent
+     * terms visible until each is observed in the confirmed read plan. */
+    fun pending(state: State, row: SelectiveDetailPlan.Entry): List<String> =
+        if (state.observations[row.isin]?.unavailable == true) row.missingFields.filterNot { it in quote }
+        else row.missingFields
+
     fun suggestions(state: State?, batch: String, available: List<String>, now: Long): List<String> {
         if (state == null || state.batch != batch || !current(state, now)) return emptyList()
-        return visible(state, now).orEmpty().map { it.isin }
-            .filter { it in available && state.observations[it]?.unavailable != true }.distinct().take(3)
+        return visible(state, now).orEmpty()
+            .filter { it.isin in available && pending(state, it).isNotEmpty() }
+            .map { it.isin }.distinct().take(3)
     }
 }

@@ -162,4 +162,23 @@ class ProductRereadPolicyTest {
                 .single { it.isin == first }.missingFields.toSet())
         }
     }
+
+    @Test fun noDisplaySuppressesOnlyQuoteFieldsNotIndependentTerms() {
+        val mixed = start.copy(entries = listOf(
+            SelectiveDetailPlan.Entry(first, prices.toList() + listOf("Basispreis", "Bv"))))
+        val silent = read(null, unavailable = true, initial = mixed)
+        fun pending(s: ProductRereadPolicy.State) =
+            ProductRereadPolicy.pending(s, ProductRereadPolicy.visible(s, at)!!.single()).toSet()
+        fun hints(s: ProductRereadPolicy.State) =
+            ProductRereadPolicy.suggestions(s, batch, listOf(first), at)
+        assertEquals(setOf("Basispreis", "Bv"), pending(silent))
+        assertEquals(listOf(first), hints(silent))
+        val partial = ProductRereadPolicy.afterRead(silent, batch, first, setOf("Bv"), emptySet(), true)
+        assertEquals(setOf("Basispreis"), pending(partial))
+        assertEquals(listOf(first), hints(partial))
+        val complete = ProductRereadPolicy.afterRead(partial, batch, first, setOf("Basispreis"), emptySet(), true)
+        assertTrue(pending(complete).isEmpty())
+        assertTrue(hints(complete).isEmpty())
+        assertTrue(complete.observations.getValue(first).unavailable)
+    }
 }

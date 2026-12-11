@@ -109,9 +109,11 @@ internal object ProductRereadMarks {
         if (!ProductRereadPolicy.current(state, now))
             return "Neu einlesen · Feldplan veraltet oder Zeit ungültig ($at Zürich). Neue bestätigte Liste erforderlich."
         val rows = ProductRereadPolicy.visible(state, now) ?: return "Neu einlesen · Feldplan nicht verifizierbar ($at Zürich)."
-        val n = rows.count { state.observations[it.isin]?.unavailable != true }
+        val n = rows.count { ProductRereadPolicy.pending(state, it).isNotEmpty() }
+        val noQuote = rows.count { state.observations[it.isin]?.unavailable == true }
         val title = if (rows.isEmpty()) "Keine offenen Nachlesefelder im gespeicherten Feldplan."
-            else "🟡 Neu einlesen: $n · ohne Kursanzeige: ${rows.size - n}"
+            else if (n == 0) "⚪ Ohne Kursanzeige: $noQuote"
+            else "🟡 Neu einlesen: $n · ohne Kursanzeige insgesamt: $noQuote"
         return title + "\nListe: $at Zürich" +
             rows.joinToString("") { "\n" + describe(state, it, now) } +
             "\nLokaler Lesestand; keine Aussage zur aktuellen Kursfrische, Emittentenprüfung oder Handelsfreigabe."
@@ -120,10 +122,8 @@ internal object ProductRereadMarks {
     private fun describe(state: ProductRereadPolicy.State, row: SelectiveDetailPlan.Entry, now: Long): String {
         val obs = state.observations[row.isin]
         val reason = ProductRereadPolicy.clockReason(obs, now)
-        val fields = row.missingFields.filterNot {
-            obs?.unavailable == true && it in setOf("Geld", "Brief", "Anzeigezeit")
-        }
-        val mark = if (obs?.unavailable == true) "⚪" else "🟡"
+        val fields = ProductRereadPolicy.pending(state, row)
+        val mark = if (fields.isEmpty()) "⚪" else "🟡"
         return listOfNotNull("$mark ${row.isin}", reason,
             fields.takeIf { it.isNotEmpty() }?.joinToString(", ")).joinToString(" · ")
     }
