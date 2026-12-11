@@ -85,8 +85,20 @@ class ProductRereadPolicyTest {
         val onlyClock = ProductRereadPolicy.recorded(result,batch,first,setOf("Anzeigezeit"),
             emptySet(),"ISIN: $first\nErfasst: 2026-12-11T21:01:00Z\nAnzeigezeit (Anzeige ungeprüft): 11/12/2026 22:01",
             limit + 60000)
-        assertEquals(setOf("Geld", "Brief"),
+        // Even after expiry a fresh time alone cannot date the stale pair.
+        assertEquals(at, onlyClock.observations.getValue(first).displayed)
+        assertEquals(prices,
             ProductRereadPolicy.visible(onlyClock, limit + 60000)!!.single { it.isin == first }.missingFields.toSet())
+        val renewedAt = limit + 120000
+        val renewed = ProductRereadPolicy.recorded(onlyClock,batch,first,prices,emptySet(),buildString {
+            appendLine("ISIN: $first")
+            appendLine("Erfasst: 2026-12-11T21:02:00Z")
+            appendLine("Geld (Anzeige ungeprüft): 1,00")
+            appendLine("Brief (Anzeige ungeprüft): 1,01")
+            appendLine("Anzeigezeit (Anzeige ungeprüft): 11/12/2026 22:02")
+        }, renewedAt)
+        assertEquals(renewedAt, renewed.observations.getValue(first).displayed)
+        assertEquals(listOf(second), ProductRereadPolicy.visible(renewed, renewedAt)!!.map { it.isin })
         val old = read("10/12/2026 17:59")
         assertEquals(prices, ProductRereadPolicy.visible(old, at)!!.single { it.isin == first }.missingFields.toSet())
     }
