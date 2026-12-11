@@ -97,6 +97,12 @@ internal object ProductRereadMarks {
     }
 
     fun summary(c: Context, now: Long = System.currentTimeMillis()): String {
+        val report=ProductRereadNotice.latest(c)
+        val marks=planSummary(c,now)
+        return if(report.isBlank()) marks else "$marks\n\n$report"
+    }
+
+    private fun planSummary(c: Context, now: Long): String {
         val state = load(c) ?: return "Neu einlesen · noch kein bestätigter Feldplan gespeichert."
         val at = runCatching { Instant.ofEpochMilli(state.capturedAt).atZone(java.time.ZoneId.of("Europe/Zurich"))
             .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM. HH:mm")) }.getOrDefault("unbekannt")
