@@ -110,3 +110,35 @@ test('missing future minute is explicit and no future score is fabricated',()=>w
   assert.deepEqual(r.cohort.map(c=>c.missing),[1,1,1,1,0,0,0]);
   assert.ok(r.cohort.every(c=>c.n===0));
 }));
+
+import {checkEarlyTargets} from './aurum_hourly_check.mjs';
+test('second computation verifies early outcomes from original R2 pages and external storage time',()=>withService(async s=>{
+ const x=await hourly(),bytes=s.store.get(s.meta[0].key);
+ const a=fixture(T+10*min),head=JSON.parse(a.get(src+'head.json'));
+ const v={bytes,expectedSha:x.sha,storedAt:T,head,loadPage:id=>a.get(src+id+'.json.gz'),asOf:T+10*min};
+ const r=await checkEarlyTargets(v);
+ assert.equal(r.status,'early_reference_only');
+ assert.equal(r.independentAcceptance,false);
+ assert.deepEqual(r.scores.map(z=>z.minutes),[1,5]);
+ for(const bad of [{storedAt:x.start},{expectedSha:'f'.repeat(64)},{asOf:T},{loadPage:()=>new Uint8Array([0])}])
+   assert.equal((await checkEarlyTargets({...v,...bad})).status,'blocked');
+}));
+test('analog forecast has no access to outcomes until 20 distinct earlier trading dates',()=>withService(async s=>{
+ let count=0;
+ // Synthetic calendar; skip weekends, identical state at each day boundary.
+ for(let d=0;count<=20;d++){
+  const t=T+d*24*H;
+  if([0,6].includes(new Date(t).getUTCDay()))continue;
+  s.advance(t);await hourly();
+  const f=s.last().forecast;
+  assert.equal(f.similarDays,count);
+  assert.ok(f.paths.every(p=>count<20?p.analog===null:Number.isFinite(p.analog?.p)));
+  if(count<20){
+   s.advance(t+6*H);
+   const r=await hourly();
+   assert.equal(r.training,count+1);
+   assert.equal(r.cohort[6].n,count+1);
+  }
+  count++;
+ }
+}));
