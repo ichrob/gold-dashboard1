@@ -904,6 +904,7 @@ class ProductReadActivity : Activity() {
                             !ProductReadRequest.active(SystemClock.elapsedRealtime()) && !LoginToReadHandoff.pending(SystemClock.elapsedRealtime())) { "Anderer Lauf aktiv; keine zweite Bedienung gestartet." }
                         val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
                         MorningReadRun.rememberRefreshSource(this,saved.toString())
+                        ProductRereadMarks.confirmRefresh(this, saved.getString("listBatchId"), reply, plan)
                         val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan,formDraft)
                         // A previous idle entry-read or settings session must
                         // not be re-used as an unrelated product-read session.

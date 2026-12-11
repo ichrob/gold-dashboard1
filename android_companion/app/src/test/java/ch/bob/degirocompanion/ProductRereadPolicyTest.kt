@@ -112,4 +112,42 @@ class ProductRereadPolicyTest {
         assertEquals(fixed, read(null, unavailable = true, initial = fixed))
         assertEquals(listOf(second), ProductRereadPolicy.visible(fixed, at+1000)!!.map { it.isin })
     }
+
+    @Test fun validUnmarkedProductRequiresAuthenticatedRefreshOfCurrentList() {
+        val clear = start.copy(entries = emptyList())
+        assertEquals(clear, read("11/12/2026 08:00", initial = clear))
+        assertEquals(clear, ProductRereadPolicy.confirmRefresh(clear, "c".repeat(32), listOf(first), at))
+        assertEquals(clear, ProductRereadPolicy.confirmRefresh(clear, batch, listOf(first, first), at))
+        assertEquals(clear, ProductRereadPolicy.confirmRefresh(clear, batch, listOf("invalid"), at))
+        val other = ProductRereadPolicy.confirmRefresh(clear, batch, listOf(second), at)
+        assertEquals(other, read("11/12/2026 08:00", initial = other))
+        val allowed = ProductRereadPolicy.confirmRefresh(clear, batch, listOf(first), at)
+        assertTrue(ProductRereadPolicy.visible(allowed, at)!!.isEmpty())
+        val observed = read("11/12/2026 08:00", initial = allowed)
+        assertTrue(ProductRereadPolicy.visible(observed, at)!!.isEmpty())
+        val expired = at + 14L * 3600000 + 1
+        assertEquals(listOf(first), ProductRereadPolicy.suggestions(observed, batch, listOf(first), expired))
+        val next = clear.copy(batch = "d".repeat(32), capturedAt = at + 1)
+        assertEquals(next, ProductRereadPolicy.accept(observed, next, at + 1))
+    }
+
+    @Test fun newerClockOrSingleSideDoesNotExtendExistingPairBeforeExpiry() {
+        val saved = read("11/12/2026 08:00")
+        val limit = at + 14L * 3600000
+        for (side in listOf("", "Geld", "Brief")) {
+            val fields = if (side.isEmpty()) setOf("Anzeigezeit") else setOf(side, "Anzeigezeit")
+            val draft = buildString {
+                appendLine("ISIN: $first")
+                appendLine("Erfasst: 2026-12-11T20:59:00Z")
+                appendLine("Anzeigezeit (Anzeige ungeprüft): 11/12/2026 21:59")
+                if (side.isNotEmpty()) appendLine("$side (Anzeige ungeprüft): 1,00")
+            }
+            val updated = ProductRereadPolicy.recorded(saved, batch, first, fields, emptySet(), draft, limit - 60000)
+            assertEquals(at, updated.observations.getValue(first).displayed)
+            assertEquals(limit - 60000, updated.observations.getValue(first).captured)
+            assertEquals(listOf(second), ProductRereadPolicy.visible(updated, limit)!!.map { it.isin })
+            assertEquals(prices, ProductRereadPolicy.visible(updated, limit + 1)!!
+                .single { it.isin == first }.missingFields.toSet())
+        }
+    }
 }

@@ -20,11 +20,13 @@ internal object ProductRereadPolicy {
     data class Observation(val captured: Long, val displayed: Long?, val unavailable: Boolean)
     data class State(val batch: String, val capturedAt: Long,
                      val entries: List<SelectiveDetailPlan.Entry>?,
-                     val observations: Map<String, Observation> = emptyMap())
+                     val observations: Map<String, Observation> = emptyMap(),
+                     val verifiedRefresh: Set<String> = emptySet())
 
     fun valid(state: State): Boolean =
         state.batch.matches(Regex("[a-f0-9]{32}")) && state.capturedAt > 0 &&
-            (state.entries.orEmpty().map { it.isin } + state.observations.keys).distinct().size <= 10 &&
+            (state.entries.orEmpty().map { it.isin } + state.observations.keys + state.verifiedRefresh).distinct().size <= 10 &&
+            state.verifiedRefresh.all { SeriesEvidence.validIsin(it) } &&
             state.observations.all { (id, o) -> SeriesEvidence.validIsin(id) &&
                 o.captured >= state.capturedAt && (o.displayed == null || o.displayed in 1L..o.captured) } &&
             (state.entries == null ||
@@ -65,6 +67,14 @@ internal object ProductRereadPolicy {
         return if (valid(candidate)) candidate else state
     }
 
+    // Server checks selection against non-excluded members of the authenticated
+    // ten-product list and omits confirmed terminal products in refresh_plan.
+    fun confirmRefresh(state: State, batch: String, selected: List<String>, now: Long): State {
+        if (!current(state, now) || state.batch != batch || state.entries == null ||
+            selected.size !in 1..3 || selected.distinct() != selected) return state
+        return state.copy(verifiedRefresh = state.verifiedRefresh + selected).takeIf(::valid) ?: state
+    }
+
     // Compare the broker's displayed minute in local Swiss time as a plausibility
     // check only. Neither capture nor upload time can replace a missing clock.
     private fun displayTime(raw: String?, captured: Long): Long? = runCatching {
@@ -79,7 +89,7 @@ internal object ProductRereadPolicy {
             attempted.isEmpty() || !SelectiveDetailPlan.fields.containsAll(attempted) ||
             !attempted.containsAll(missing) || !SeriesEvidence.validIsin(isin)) return state
         val prior = state.observations[isin]
-        if (state.entries.none { it.isin == isin } && prior == null) return state
+        if (state.entries.none { it.isin == isin } && prior == null && isin !in state.verifiedRefresh) return state
         val lines = draft.lines()
         fun value(prefix: String) = lines.filter { it.startsWith(prefix) }.singleOrNull()
             ?.removePrefix(prefix)?.trim()?.takeIf { it.isNotEmpty() }
@@ -93,13 +103,18 @@ internal object ProductRereadPolicy {
         // Keep previously expired or unavailable sides open unless the new frame
         // contains them. Updating the clock alone must never renew an old pair.
         val previous = state.copy(entries = visible(state, read))
-        val changed = afterRead(previous, batch, isin, attempted, absent, true)
         val time = if ("Anzeigezeit" in missing) null else displayTime(field("Anzeigezeit"), read)
+        val pair = listOf("Geld", "Brief").all { field(it) != null && it !in missing }
+        if ("Anzeigezeit" in attempted && time == null) absent.add("Anzeigezeit")
+        val changed = afterRead(previous, batch, isin, attempted, absent, true)
         val unavailable = field("Geld") == null && field("Brief") == null &&
             field("Kursstatus")?.let { it == "Geld/Brief nicht angezeigt" ||
                 it.startsWith("Ansicht zeigt 'No data available'") } == true
+        // A newer display alone or a single side never extends the previous pair.
+        // Keep its expiry independent from the most recent capture/replay guard.
+        val pairAt = if (pair) time else prior?.displayed
         val result = changed.copy(observations = state.observations +
-            (isin to Observation(read, time, unavailable)))
+            (isin to Observation(read, pairAt, unavailable || (!pair && prior?.unavailable == true))))
         return if (valid(result)) result else state
     }
 

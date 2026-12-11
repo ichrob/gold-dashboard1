@@ -28,7 +28,11 @@ internal object ProductRereadMarks {
             clocks[id] = ProductRereadPolicy.Observation(item.getLong("captured"),
                 if (item.isNull("displayed")) null else item.getLong("displayed"), item.getBoolean("unavailable"))
         }
-        ProductRereadPolicy.State(obj.getString("batch"), obj.getLong("capturedAt"), rows, clocks)
+        val verified = obj.optJSONArray("verifiedRefresh") ?: JSONArray()
+        if (verified.length() > 10) return null
+        val members = (0 until verified.length()).map { verified.getString(it) }.toSet()
+        if (members.size != verified.length()) return null
+        ProductRereadPolicy.State(obj.getString("batch"), obj.getLong("capturedAt"), rows, clocks, members)
             .takeIf(ProductRereadPolicy::valid)
     }.getOrNull()
 
@@ -45,6 +49,7 @@ internal object ProductRereadMarks {
                 .put("displayed", o.displayed ?: JSONObject.NULL).put("unavailable", o.unavailable))
         }
         prefs(c).edit().putString(KEY, JSONObject().put("batch", after.batch).put("observations", details)
+            .put("verifiedRefresh", JSONArray(after.verifiedRefresh.toList()))
             .put("capturedAt", after.capturedAt).put("entries", rows ?: JSONObject.NULL).toString()).apply()
     }
 
@@ -58,6 +63,22 @@ internal object ProductRereadMarks {
             val at = Instant.parse(body.getJSONArray("images").getJSONObject(0).getString("at")).toEpochMilli()
             val before = load(c)
             save(c, before, ProductRereadPolicy.accept(before, ProductRereadPolicy.State(batch, at, plan)))
+        }
+    }
+
+    /** Use only the authenticated refresh reply for the matching full list.
+     * Requested IDs alone and locally detected OCR candidates are insufficient.
+     */
+    @Synchronized
+    fun confirmRefresh(c: Context, batch: String, reply: JSONObject, plan: List<SelectiveDetailPlan.Entry>) {
+        runCatching {
+            val state = load(c) ?: return
+            val receipt = reply.optJSONObject("import") ?: return
+            if (reply.optString("batchId") != batch || receipt.optString("stage") != "synced" ||
+                receipt.optInt("count") != 10) return
+            val ids = plan.map { it.isin }
+            if (SelectiveDetailPlan.validate(plan, ids) == null) return
+            save(c, state, ProductRereadPolicy.confirmRefresh(state, batch, ids, System.currentTimeMillis()))
         }
     }
 
