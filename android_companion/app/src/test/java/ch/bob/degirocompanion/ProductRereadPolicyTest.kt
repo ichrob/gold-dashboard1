@@ -29,11 +29,11 @@ class ProductRereadPolicyTest {
 
     @Test fun newListAndUnknownPlanReplaceOldMarksButOldReceiptCannotRollBack() {
         val unknown = ProductRereadPolicy.State("b".repeat(32),now+1,null)
-        assertEquals(unknown,ProductRereadPolicy.accept(plan,unknown))
-        assertEquals(unknown,ProductRereadPolicy.accept(unknown,plan))
+        assertEquals(unknown,ProductRereadPolicy.accept(plan,unknown,now+1))
+        assertEquals(unknown,ProductRereadPolicy.accept(unknown,plan,now+1))
         assertEquals(emptyList<String>(),ProductRereadPolicy.suggestions(unknown,unknown.batch,listOf(first),now+1))
         val invalid = plan.copy(entries = plan.entries!! + plan.entries[0])
-        assertEquals(plan,ProductRereadPolicy.accept(plan,invalid))
+        assertEquals(plan,ProductRereadPolicy.accept(plan,invalid,now))
     }
 
     @Test fun onlyCurrentMatchingListIsPreselected() {
@@ -41,5 +41,75 @@ class ProductRereadPolicyTest {
         assertEquals(emptyList<String>(),ProductRereadPolicy.suggestions(plan,batch,listOf(first),now+86400001L))
         assertEquals(emptyList<String>(),ProductRereadPolicy.suggestions(plan,"b".repeat(32),listOf(first),now))
         assertEquals(emptyList<String>(),ProductRereadPolicy.suggestions(plan,batch,listOf(first),now-1))
+    }
+
+    private val at = java.time.Instant.parse("2026-12-11T07:00:00Z").toEpochMilli()
+    private val start = plan.copy(capturedAt = at - 1000)
+    private val prices = setOf("Geld", "Brief", "Anzeigezeit")
+    private fun read(display: String?, capture: Long = at, unavailable: Boolean = false,
+                     initial: ProductRereadPolicy.State = start): ProductRereadPolicy.State {
+        val draft = buildString {
+            appendLine("ISIN: $first")
+            appendLine("Erfasst: ${java.time.Instant.ofEpochMilli(capture)}")
+            if (unavailable) appendLine("Kursstatus (Anzeige ungeprüft): Geld/Brief nicht angezeigt")
+            else {
+                appendLine("Geld (Anzeige ungeprüft): 1,00")
+                appendLine("Brief (Anzeige ungeprüft): 1,01")
+            }
+            if (display != null) appendLine("Anzeigezeit (Anzeige ungeprüft): $display")
+        }
+        return ProductRereadPolicy.recorded(initial, batch, first, prices,
+            if (unavailable) prices else emptySet(), draft, at + 1000)
+    }
+
+    @Test fun repeatedReceiptCannotRestoreMarksOrChangeListIdentity() {
+        val result = read("11/12/2026 08:00")
+        assertEquals(listOf(second), result.entries!!.map { it.isin })
+        for (other in listOf(start, start.copy(batch = "c".repeat(32)), start.copy(entries = null),
+            start.copy(capturedAt = at + 10000), start.copy(capturedAt = at))) {
+            assertEquals(result, ProductRereadPolicy.accept(result, other, at))
+        }
+        assertEquals(start, ProductRereadPolicy.accept(start.copy(entries = null), start, at))
+        val fresh = start.copy(batch = "b".repeat(32), capturedAt = at)
+        assertEquals(fresh, ProductRereadPolicy.accept(result, fresh, at))
+    }
+
+    @Test fun displayTimeExpiresIndependentlyOfListAndTerms() {
+        val result = read("11/12/2026 08:00")
+        val limit = at + 14L * 3600000
+        assertEquals(listOf(second), ProductRereadPolicy.visible(result, limit)!!.map { it.isin })
+        val expired = ProductRereadPolicy.visible(result, limit + 1)!!
+        assertEquals(prices, expired.single { it.isin == first }.missingFields.toSet())
+        assertEquals(listOf("KO-Schwelle"), expired.single { it.isin == second }.missingFields)
+        assertEquals(listOf(first), ProductRereadPolicy.suggestions(result, batch, listOf(first), limit + 1))
+        val onlyClock = ProductRereadPolicy.recorded(result,batch,first,setOf("Anzeigezeit"),
+            emptySet(),"ISIN: $first\nErfasst: 2026-12-11T21:01:00Z\nAnzeigezeit (Anzeige ungeprüft): 11/12/2026 22:01",
+            limit + 60000)
+        assertEquals(setOf("Geld", "Brief"),
+            ProductRereadPolicy.visible(onlyClock, limit + 60000)!!.single { it.isin == first }.missingFields.toSet())
+        val old = read("10/12/2026 17:59")
+        assertEquals(prices, ProductRereadPolicy.visible(old, at)!!.single { it.isin == first }.missingFields.toSet())
+    }
+
+    @Test fun missingInvalidOrFutureClockCannotClearTime() {
+        for (raw in listOf(null, "31/02/2026 08:00", "11/12/2026 08:01", "08:00",
+                "25/10/2026 02:30", "29/03/2026 02:30")) {
+            val state = read(raw)
+            assertNull(state.observations.getValue(first).displayed)
+            assertEquals(listOf("Anzeigezeit"),
+                ProductRereadPolicy.visible(state, at)!!.single { it.isin == first }.missingFields)
+        }
+        assertEquals(start, read("11/12/2026 08:00", at + 2000))
+        assertEquals(start, read("11/12/2026 08:00", at - 2000))
+    }
+
+    @Test fun noQuotesIsNotProofOfClosureOrAnAutomaticRetry() {
+        val silent = read(null, unavailable = true)
+        assertTrue(silent.observations.getValue(first).unavailable)
+        assertEquals(listOf(second), ProductRereadPolicy.suggestions(silent,batch,listOf(first,second),at))
+        val fixed = read("11/12/2026 08:00", at+1000, initial = silent)
+        assertFalse(fixed.observations.getValue(first).unavailable)
+        assertEquals(fixed, read(null, unavailable = true, initial = fixed))
+        assertEquals(listOf(second), ProductRereadPolicy.visible(fixed, at+1000)!!.map { it.isin })
     }
 }

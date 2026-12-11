@@ -18,7 +18,17 @@ internal object ProductRereadMarks {
             val ids = (0 until plan.length()).map { plan.getJSONObject(it).getString("isin") }
             SelectiveDetailPlan.parse(plan, ids) ?: return null
         }
-        ProductRereadPolicy.State(obj.getString("batch"), obj.getLong("capturedAt"), rows)
+        val details = obj.getJSONArray("observations")
+        if (details.length() > 10) return null
+        val clocks = linkedMapOf<String, ProductRereadPolicy.Observation>()
+        for (i in 0 until details.length()) {
+            val item = details.getJSONObject(i)
+            val id = item.getString("isin")
+            if (id in clocks) return null
+            clocks[id] = ProductRereadPolicy.Observation(item.getLong("captured"),
+                if (item.isNull("displayed")) null else item.getLong("displayed"), item.getBoolean("unavailable"))
+        }
+        ProductRereadPolicy.State(obj.getString("batch"), obj.getLong("capturedAt"), rows, clocks)
             .takeIf(ProductRereadPolicy::valid)
     }.getOrNull()
 
@@ -29,7 +39,12 @@ internal object ProductRereadMarks {
                 list.forEach { put(JSONObject().put("isin", it.isin).put("missingFields", JSONArray(it.missingFields))) }
             }
         }
-        prefs(c).edit().putString(KEY, JSONObject().put("batch", after.batch)
+        val details = JSONArray()
+        after.observations.forEach { (id, o) ->
+            details.put(JSONObject().put("isin", id).put("captured", o.captured)
+                .put("displayed", o.displayed ?: JSONObject.NULL).put("unavailable", o.unavailable))
+        }
+        prefs(c).edit().putString(KEY, JSONObject().put("batch", after.batch).put("observations", details)
             .put("capturedAt", after.capturedAt).put("entries", rows ?: JSONObject.NULL).toString()).apply()
     }
 
@@ -37,6 +52,7 @@ internal object ProductRereadMarks {
      * The timestamp belongs to the original list image, not the polling time.
      * A malformed plan is unknown, never an empty successful plan.
      */
+    @Synchronized
     fun rememberPlan(c: Context, batch: String, body: JSONObject, plan: List<SelectiveDetailPlan.Entry>?) {
         runCatching {
             val at = Instant.parse(body.getJSONArray("images").getJSONObject(0).getString("at")).toEpochMilli()
@@ -46,6 +62,7 @@ internal object ProductRereadMarks {
     }
 
     /** Called only after the existing local detail result has been durably saved. */
+    @Synchronized
     fun readResult(c: Context, batch: String, isin: String, attempted: List<String>, row: JSONObject) {
         runCatching {
             val before = load(c) ?: return
@@ -53,8 +70,8 @@ internal object ProductRereadMarks {
             val arr = row.getJSONArray("missingFields")
             val missing = (0 until arr.length()).map { arr.getString(it) }.toSet()
             val draft = row.optString("draft")
-            val observed = draft.isNotBlank() && draft.lineSequence().any { it == "ISIN: $isin" }
-            save(c, before, ProductRereadPolicy.afterRead(before, batch, isin, attempted.toSet(), missing, observed))
+            save(c, before, ProductRereadPolicy.recorded(before, batch, isin, attempted.toSet(),
+                missing, draft, System.currentTimeMillis()))
         }
     }
 
@@ -64,12 +81,24 @@ internal object ProductRereadMarks {
             .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM. HH:mm")) }.getOrDefault("unbekannt")
         if (!ProductRereadPolicy.current(state, now))
             return "Neu einlesen · Feldplan veraltet oder Zeit ungültig ($at Zürich). Neue bestätigte Liste erforderlich."
-        val rows = state.entries ?: return "Neu einlesen · Feldplan nicht verifizierbar ($at Zürich)."
+        val rows = ProductRereadPolicy.visible(state, now) ?: return "Neu einlesen · Feldplan nicht verifizierbar ($at Zürich)."
+        val n = rows.count { state.observations[it.isin]?.unavailable != true }
         val title = if (rows.isEmpty()) "Keine offenen Nachlesefelder im gespeicherten Feldplan."
-            else "🟡 Neu einlesen: ${rows.size} Produkte"
+            else "🟡 Neu einlesen: $n · ohne Kursanzeige: ${rows.size - n}"
         return title + "\nListe: $at Zürich" +
-            rows.joinToString("") { "\n🟡 ${it.isin} · fehlt: ${it.missingFields.joinToString(", ")}" } +
+            rows.joinToString("") { "\n" + describe(state, it, now) } +
             "\nLokaler Lesestand; keine Aussage zur aktuellen Kursfrische, Emittentenprüfung oder Handelsfreigabe."
+    }
+
+    private fun describe(state: ProductRereadPolicy.State, row: SelectiveDetailPlan.Entry, now: Long): String {
+        val obs = state.observations[row.isin]
+        val reason = ProductRereadPolicy.clockReason(obs, now)
+        val fields = row.missingFields.filterNot {
+            obs?.unavailable == true && it in setOf("Geld", "Brief", "Anzeigezeit")
+        }
+        val mark = if (obs?.unavailable == true) "⚪" else "🟡"
+        return listOfNotNull("$mark ${row.isin}", reason,
+            fields.takeIf { it.isNotEmpty() }?.joinToString(", ")).joinToString(" · ")
     }
 
     fun suggested(c: Context, batch: String, available: List<String>): List<String> =
@@ -77,8 +106,9 @@ internal object ProductRereadMarks {
 
     fun label(c: Context, batch: String, isin: String): String {
         val state = load(c) ?: return isin
-        if (state.batch != batch || !ProductRereadPolicy.current(state, System.currentTimeMillis())) return isin
-        val row = state.entries?.firstOrNull { it.isin == isin } ?: return isin
-        return "🟡 $isin · ${row.missingFields.joinToString(", ")}"
+        val now = System.currentTimeMillis()
+        if (state.batch != batch || !ProductRereadPolicy.current(state, now)) return isin
+        val row = ProductRereadPolicy.visible(state, now)?.firstOrNull { it.isin == isin } ?: return isin
+        return describe(state, row, now)
     }
 }
