@@ -1,5 +1,5 @@
 import {researchInput,liveResearchMarket,observeMembers,morningValuation} from '../classic-external/research-input.mjs';
-import {dispatchClassicTick,classicCronMinute} from './classic-dispatch.mjs';
+import {dispatchClassicTick,classicCronMinute,classicTradingMinute} from './classic-dispatch.mjs';
 
 async function tursoQuery(env,sql,args=[]){
  const host='bob-operations-staging-ichrob.aws-eu-central-1.turso.io';
@@ -1122,17 +1122,60 @@ export function dueFrames(now, heads, source='biquote') {
   return [due[0],due[1],due[third]];
 }
 
+// Share the existing two consecutive three-frame budgets. Move just the
+// slow closes forward. Keep at least one slot for the following minute and
+// never run more than three transfers at once. The next slot count is
+// deterministic even if this invocation terminates early or a writer races.
+function boundaryPlan(now, enabled) {
+  const minute=classicCronMinute(now), phase=(minute/60000)%30;
+  if (!enabled || phase>1) return {limit:3,advance:0};
+  const close=minute-phase*60000;
+  if (!classicTradingMinute(close)) return {limit:3,advance:0};
+  const moved=close%3600000===0 ? 2 : 1;
+  return phase===0 ? {limit:3,advance:moved} : {limit:3-moved,advance:0};
+}
+
 async function collectBiQuoteFrames(env, now) {
-  if (!await scheduledCandleStep(now,'biquote',null,'quote',()=>freshBiQuote(now))) return;
-  const frames=await scheduledCandleStep(now,'biquote',null,'head',async()=>{
+  const quoteAt=await scheduledCandleStep(now,'biquote',null,'quote',()=>freshBiQuote(now));
+  if (!quoteAt) return;
+  const {limit,advance}=boundaryPlan(now,env.CLASSIC_CAMPAIGN_ENABLED==='1' && env.CLASSIC_MODEL_MODE==='1');
+  const heads=()=>scheduledCandleStep(now,'biquote',null,'head',async()=>{
     const db=env.DB.withSession('first-primary');
-    const heads=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
-    return dueFrames(now,heads.results);
+    const result=await db.prepare("SELECT source_key,latest FROM bob_candle_d1_head_v1 WHERE source_key IN ('biquote/1m','biquote/5m','biquote/15m','biquote/30m','biquote/1h','biquote/4h')").all();
+    return result.results;
   });
-  const pending=frames.map(frame=>collectFrame(env,frame,true,'biquote',null,null,now));
-  const jobs=await Promise.allSettled(pending);
-  const failures=jobs.filter(job=>job.status==='rejected');
-  if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
+  const read=async frames=>{
+    const jobs=await Promise.allSettled(frames.map(frame=>collectFrame(env,frame,true,'biquote',null,null,now)));
+    const failures=jobs.filter(job=>job.status==='rejected');
+    if (failures.length) throw new AggregateError(failures.map(job=>job.reason),'External candle collection failed');
+  };
+  const initial=await heads();
+  const first=dueFrames(now,initial).slice(0,limit);
+  await read(first);
+  if (!advance || first.length!==3) return;
+  const minute=classicCronMinute(now);
+  // Only newly closed, previously caught-up native series. No synthetic bars,
+  // no second attempt at a frame and no attempt to recover old gaps here.
+  const pending=rows=>['30m','1h','4h'].filter(frame=>{
+    const step=candleClock[frame]*60000;
+    return minute%step===0 && !first.includes(frame) &&
+      rows.some(r=>r.source_key==='biquote/'+frame && r.latest===minute-2*step);
+  });
+  const deferred=pending(initial);
+  if (!deferred.length) return;
+  // Leave the regular shared ingestion time to win. Recheck the primary
+  // before consuming any moved slot. Keep the original quote timestamp.
+  const eligible=t=>t>=now && t<=minute+29000 && Number.isSafeInteger(quoteAt) &&
+    t>=quoteAt && t-quoteAt<=60000;
+  const start=Date.now();
+  if (!eligible(start)) return;
+  const wait=minute+24000-start;
+  if (wait>0) await new Promise(resolve=>setTimeout(resolve,wait));
+  if (!eligible(Date.now())) return;
+  const current=await heads();
+  const outstanding=pending(current).filter(frame=>deferred.includes(frame)).slice(0,advance);
+  if (!outstanding.length || !eligible(Date.now())) return;
+  await read(outstanding);
 }
 
 // Keep the backup source independent of the primary provider's HTTP/freshness
@@ -1165,7 +1208,7 @@ async function freshBiQuote(now) {
   const stamp=Date.parse(quote.lastQuoteAt);
   if (quote.symbol!=='XAUUSD'||quote.marketState!=='open'||quote.stale!==false||
       !Number.isFinite(stamp)||stamp>now+60000||Date.now()-stamp>60000) return false;
-  return true;
+  return stamp;
 }
 
 async function xausPacket(frame, requestedRange) {
