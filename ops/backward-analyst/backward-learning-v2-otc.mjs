@@ -212,6 +212,33 @@ export default async () => {
     }
     data.snapshots.sort((a,b)=>a.knownAt-b.knownAt);
     if(data.snapshots.length>16)throw Error('V2 snapshot budget');
+    // A private Classic receipt binds the dated issuer contract to the exact
+    // original spot/FX pair actually used by a committed simulation minute.
+    let longAnchor=null;
+    try{
+      const packet=JSON.parse(product?.payload??'null'),a=packet?.learningLongPair,r=packet?.modelTermsRecovery;
+      const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+      if(product.day===day&&packet.scope==='handset-membership-model-only'&&packet.executable===false&&packet.realOrders===false&&
+         a?.schema==='classic-live-long-pair-v1'&&sha(a.receipt)&&a.receipt===r?.receipt&&sha(a.key)&&a.key===r.key&&
+         sha(a.inputSha)&&sha(a.ledgerSha)&&a.fxSource==='BiQuote EUR/USD'&&num(a.gold)&&num(a.usdEur)&&a.usdEur<2&&
+         ['https://xaus.com/api/v1/spot?compact=1&currency=USD&unit=oz','https://xaus.com/api/v1/spot?compact=1','https://api.gold-api.com/price/XAU','https://api.gold-api.com/price/XAU/USD'].includes(a.goldSource)&&
+         [a.observedAt,a.minute,a.fxAt,a.goldAt].every(Number.isSafeInteger)&&a.minute%MIN===0&&a.observedAt>=a.minute&&
+         a.observedAt<a.minute+MIN&&a.observedAt<=now&&a.minute>=start&&t(packet.listReferenceAt)<=a.observedAt&&
+         [a.fxAt,a.goldAt].every(x=>x<=a.observedAt&&a.observedAt-x<=MIN)&&Math.abs(a.fxAt-a.goldAt)<=15000&&
+         Array.isArray(a.ids)&&a.ids.length===1){
+        const isin=a.ids[0],v=r.terms?.[isin];
+        if(/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)&&packet.items?.some(i=>i.isin===isin&&i.state!=='excluded-swiss-dots')&&
+           v?.contractClockVersion===2&&v.validBefore===null&&v.direction==='LONG'&&v.currency==='EUR'&&v.underlying==='XAU/USD'&&
+           v.termsBasis==='dated-issuer'&&v.termsDate===day&&Number.isSafeInteger(v.checked)&&v.checked>=start&&v.checked<=Math.min(a.fxAt,a.goldAt)&&
+           [v.ko,v.strike,v.ratio].every(num)&&v.ko>=v.strike&&a.gold>v.ko){
+          longAnchor={isin,knownAt:a.observedAt,barrierFrom:v.checked,basis:{direction:'LONG',ko:v.ko,strike:v.strike,ratio:v.ratio,usdEur:a.usdEur,gold:a.gold}};
+        }
+      }
+    }catch{/* Missing or malformed provenance leaves the regular selection in charge. */}
+    const withLong=(known,at)=>{
+      if(!longAnchor||longAnchor.knownAt>=at||known?.products.some(p=>p.isin===longAnchor.isin))return known;
+      return {...known,knownAt:known?.knownAt??longAnchor.knownAt,products:[...(known?.products??[]),longAnchor]};
+    };
     const end2=Math.floor((now-2*MIN)/MIN)*MIN;
     const primary=v2Primary?.rawLength<4000?v2Primary.m:new Map();
     // Owner explicitly allows OTC for product research; this does not alter verified-issuer or trade gates.
@@ -351,7 +378,7 @@ export default async () => {
     };
     // A separate receipt for the currently open slot: proves the ten decision paths
     // on available original data without pretending that exits or completed cases exist.
-    const openAt=Math.floor(end2/STEP)*STEP, openKnown=data.snapshots.filter(x=>x.knownAt<openAt).at(-1);
+    const openAt=Math.floor(end2/STEP)*STEP, openKnown=withLong(data.snapshots.filter(x=>x.knownAt<openAt).at(-1),openAt);
     const openSource=pf.has(openAt)&&primary.has(openAt)?'biquote/1m':af.has(openAt)&&altCausal.has(openAt)?'xaus/1m':null;
     const openSeries=openSource==='biquote/1m'?primary:altCausal, openFeatures=(openSource==='biquote/1m'?pf:af).get(openAt), openC=openSeries.get(openAt);
     const openReceipt={schema:'v2-decision-receipt-v1',observedAt:iso(now),slotStart:iso(openAt),plannedEnd:iso(openAt+STEP),scope:'as-of original historical signal evaluation; open window, not completed outcome',source:openSource,regime:openFeatures?.regime??null,realOrders:false,booking:false,arms:[]};
@@ -360,16 +387,16 @@ export default async () => {
       let eligible=null;
       if(openKnown&&openC&&openFeatures)eligible=openKnown.products.filter(p=>p.basis.direction===side&&/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(p.isin)).sort((a,b)=>Number(isOwnerModel(a))-Number(isOwnerModel(b))||a.isin.localeCompare(b.isin)).find(p=>{
         const b=p.basis;if(isOwnerModel(p)&&(openSource!=='biquote/1m'||p.validUntil<=openAt||p.knownAt>=openAt))return false;if(!(sign*(openC.open-b.strike)>0&&sign*(openC.open-b.ko)>0))return false;
-        for(let k=Math.floor((isOwnerModel(p)?p.anchorAt:openKnown.knownAt)/MIN)*MIN;k<openAt;k+=MIN){const c=openSeries.get(k);if(!c||(sign===1?c.low<=b.ko:c.high>=b.ko))return false;}return true;
+        for(let k=Math.floor((isOwnerModel(p)?p.anchorAt:(p.barrierFrom??openKnown.knownAt))/MIN)*MIN;k<openAt;k+=MIN){const c=openSeries.get(k);if(!c||(sign===1?c.low<=b.ko:c.high>=b.ko))return false;}return true;
       });
       const decisions=openFeatures?armDefs(openFeatures):[];
       const states=ARMS.map((arm,i)=>({arm,signal:decisions[i]?.[0]??null,state:!openFeatures||!openC?'source-gap':!openKnown?'product-not-yet-known':!eligible?'no-eligible-product':decisions[i][0]!==side?'wait':decisions[i][1]?'delay-condition-open':'model-entry-condition'}));
-      openReceipt.arms.push({side,indicatorPathsComputed:decisions.length,eligibleProduct:eligible?.isin??null,modelEvidence:eligible?(isOwnerModel(eligible)?OWNER_MODEL:'issuer-terms-model'):null,productKnownAt:eligible?iso(openKnown.knownAt):null,states});
+      openReceipt.arms.push({side,indicatorPathsComputed:decisions.length,eligibleProduct:eligible?.isin??null,modelEvidence:eligible?(isOwnerModel(eligible)?OWNER_MODEL:'issuer-terms-model'):null,productKnownAt:eligible?iso(eligible.knownAt??openKnown.knownAt):null,states});
     }
 
     for(let at=Math.ceil(start/STEP)*STEP;at+STEP<=end2;at+=STEP){
       const existing=slots.get(at);if(existing&&existing.source!=='gap')continue;
-      const known=data.snapshots.filter(x=>x.knownAt<at).at(-1);
+      const known=withLong(data.snapshots.filter(x=>x.knownAt<at).at(-1),at);
       const source=pf.has(at)&&hasWindow(primary,at)?'biquote/1m':af.has(at)&&hasWindow(altCausal,at)?'xaus/1m':'gap';
       const series=source==='biquote/1m'?primary:altCausal, fs=source==='biquote/1m'?pf:af;
       const f=fs.get(at), row={at,source,regime:f?.regime??null,sides:{}};
@@ -379,7 +406,7 @@ export default async () => {
         const sign=side==='LONG'?1:-1, entry=series.get(at);
         const eligible=known.products.filter(p=>p.basis.direction===side&&/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(p.isin)).filter(p=>{
           const b=p.basis;if(isOwnerModel(p)&&(source!=='biquote/1m'||p.validUntil<at+STEP||p.knownAt>=at))return false;if(!(sign*(entry.open-b.strike)>0&&sign*(entry.open-b.ko)>0))return false;
-          for(let k=Math.floor((isOwnerModel(p)?p.anchorAt:known.knownAt)/MIN)*MIN;k<at;k+=MIN){const c=series.get(k);if(!c||(sign===1?c.low<=b.ko:c.high>=b.ko))return false;}return true;
+          for(let k=Math.floor((isOwnerModel(p)?p.anchorAt:(p.barrierFrom??known.knownAt))/MIN)*MIN;k<at;k+=MIN){const c=series.get(k);if(!c||(sign===1?c.low<=b.ko:c.high>=b.ko))return false;}return true;
         }).sort((a,b)=>Number(isOwnerModel(a))-Number(isOwnerModel(b))||a.isin.localeCompare(b.isin));
         if(!eligible.length){row.sides[side]={state:'no-eligible-product'};continue;}
         const p=eligible[0],b=p.basis,benchmark=model(series,at,b,15);
@@ -398,7 +425,7 @@ export default async () => {
           const near=ranked[0],far=ranked.at(-1),a=model(series,at,near.p.basis,15),z=model(series,at,far.p.basis,15);
           if(a&&z)risk={near:{distancePct:round(100*near.d),leverageProxy:round(near.leverage),...a},far:{distancePct:round(100*far.d),leverageProxy:round(far.leverage),...z}};
         }
-        row.sides[side]={state:'paired',isin:p.isin,modelEvidence:isOwnerModel(p)?OWNER_MODEL:'issuer-terms-model',knownAt:known.knownAt,firstDigest:entry.digest,lastDigest:series.get(at+29*MIN).digest,results,benchmark,risk};
+        row.sides[side]={state:'paired',isin:p.isin,modelEvidence:isOwnerModel(p)?OWNER_MODEL:'issuer-terms-model',knownAt:p.knownAt??known.knownAt,firstDigest:entry.digest,lastDigest:series.get(at+29*MIN).digest,results,benchmark,risk};
       }
       slots.set(at,row);
     }
