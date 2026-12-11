@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import run from './backward-learning-v2-otc.mjs';
 const MIN=60000, LEARN='backward-learning-v1';
 globalThis.accountId='synthetic';
-const state=new Map();let ownerRows=[], ownerUnconfirmed=false, handsetRow=null;let now=0,writes=0, gap=false, future=false, alt='none', gapAt=null, two=true, shockAt=null, shock='', short=false;
+const state=new Map();let bridgeFixture=null;let ownerRows=[], ownerUnconfirmed=false, handsetRow=null;let now=0,writes=0, gap=false, future=false, alt='none', gapAt=null, two=true, shockAt=null, shock='', short=false;
 const dayAt=t=>new Date(t).toISOString().slice(0,10);
 const dayKey=d=>'day-'+(Math.floor(Date.parse(d+'T00:00:00Z')/86400000)%120);
 const k=(name,key)=>name+':'+key;
@@ -20,7 +20,7 @@ else if(sql.includes("name='backward-analyst-learning-v2' AND key='latest'")){le
 else if(sql.includes("name='backward-analyst-learning' AND key IN"))results=[params[0],'latest'].map(key=>({key,payload:state.get(k('learn',key))})).filter(x=>x.payload);
 else if(sql.includes("name='backward-analyst-learning' AND key LIKE"))results=[...state].filter(([a])=>a.startsWith('learn:day-')).map(([a,payload])=>({key:a.slice(6),payload}));
 else if(sql.includes("FROM bob_candle_d1_head"))results=[{latest:Math.floor((now-2*MIN)/MIN)*MIN-MIN,revision:1,digest:'test'}];
-else if(sql.includes("FROM bob_classic_morning"))results=[product()];
+else if(sql.includes("FROM bob_classic_morning"))results=[bridgeFixture??product()];
 else if(sql.includes("FROM bob_candle_d1_revision"))results=rows(...params,sql.includes("source_key='xaus/1m'"));
 else if(sql.startsWith("INSERT INTO")&&sql.includes("'backward-analyst-learning',?,?,?")){state.set(k('learn',params[0]),params[2]);n=1;}
 else if(sql.startsWith("INSERT INTO")&&sql.includes("'backward-analyst-learning','latest'")){state.set(k('learn','latest'),params[1]);n=1;}
@@ -125,3 +125,20 @@ for(const change of ['legacy','duplicate','mixed','shift']){
 }
 now=Date.parse('2026-12-11T08:10:00Z');await run();
 assert.equal(getV2().operationalEvidence.sides.SHORT.consecutiveCompleteHours,0);
+const freshLong=async(mode)=>{
+ state.clear();future=false;gap=false;gapAt=null;alt='none';shockAt=null;ownerRows=[];handsetRow=null;
+ now=Date.parse('2026-12-10T16:58:00Z');
+ const day=dayAt(now),minute=Date.parse('2026-12-10T15:29:00Z'),id='DE000TEST009',key='a'.repeat(64),receipt='b'.repeat(64);
+ const checked=minute-10*MIN,anchor={schema:'classic-live-long-pair-v1',key,receipt,inputSha:key,ledgerSha:receipt,observedAt:minute+35000,minute,gold:3800,goldSource:'https://api.gold-api.com/price/XAU',goldAt:minute+20000,usdEur:.92,fxAt:minute+25000,fxSource:'BiQuote EUR/USD',ids:[id]};
+ const terms={direction:'LONG',currency:'EUR',underlying:'XAU/USD',contractClockVersion:2,ko:3500,strike:3500,ratio:.1,checked,validBefore:null,termsBasis:'dated-issuer',termsDate:day};
+ if(mode==='changed-list')anchor.receipt='0'.repeat(64);
+ if(mode==='late-fx')anchor.fxAt-=30000;
+ if(mode==='barrier'){shock='ko';shockAt=checked+2*MIN;}
+ if(mode==='old-terms')terms.termsDate='2026-12-09';
+ const packet={scope:'handset-membership-model-only',realOrders:false,executable:false,listReferenceAt:new Date(checked-MIN).toISOString(),items:[{isin:id,state:'issuer-terms-unconfirmed'}],modelTermsRecovery:{key,receipt,terms:{[id]:terms}},learningLongPair:anchor};
+ bridgeFixture={day,at:checked,state:'no-eligible-model',payload:JSON.stringify(packet)};
+ await run();const slots=readDay(day).slots.filter(x=>x.sides.LONG.state==='paired');
+ if(mode==='good'){assert.ok(slots.length>0);assert.ok(slots.every(x=>x.at>anchor.observedAt&&x.sides.LONG.knownAt===anchor.observedAt&&x.sides.LONG.results.length===10));}
+ else assert.equal(slots.length,0);
+};
+for(const mode of ['good','changed-list','late-fx','barrier','old-terms'])await freshLong(mode);
