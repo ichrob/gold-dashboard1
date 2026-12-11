@@ -86,7 +86,7 @@ export async function inspectObservedWindow({head,loadPage,asOf,window=61,maxPag
     validateHead(head);
     const last=Math.floor(asOf/MIN)*MIN-2*MIN,first=last-(window-1)*MIN;
     if(first<0||first+MIN<head.start)return blocked('archive_starts_after_required_window');
-    const firstByTime=new Map(),pageDigests=[],seenPages=new Set();
+    const firstByTime=new Map(),ambiguousFirst=new Set(),pageDigests=[],seenPages=new Set();
     let id=head.tip,expected=head.after,rows=0,beforeWindow=false;
     while(id&&pageDigests.length<maxPages){
       if(seenPages.has(id))throw Error('archive_cycle');
@@ -96,9 +96,10 @@ export async function inspectObservedWindow({head,loadPage,asOf,window=61,maxPag
         const r=v.row,t=r.open_time;
         if(t<first||t>last||r.d1_first_seen_ms>asOf)continue;
         const prev=firstByTime.get(t);
-        if(!prev||r.d1_first_seen_ms<prev.row.d1_first_seen_ms)firstByTime.set(t,v);
+        // Pages are traversed newest-first. A tie between later revisions is not a tie at the earliest clock.
+        if(!prev||r.d1_first_seen_ms<prev.row.d1_first_seen_ms){firstByTime.set(t,v);ambiguousFirst.delete(t);}
         else if(r.d1_first_seen_ms===prev.row.d1_first_seen_ms&&r.digest!==prev.row.digest)
-          throw Error('ambiguous_first_observation');
+          ambiguousFirst.add(t);
       }
       expected=page.after;id=page.previous;
       // An earlier receipt cannot precede the opening bar's close. Include
@@ -108,6 +109,7 @@ export async function inspectObservedWindow({head,loadPage,asOf,window=61,maxPag
     if(!beforeWindow)return blocked('archive_window_budget_exhausted',{pages:pageDigests.length,rows});
     const bars=[],originalProofs=[];
     for(let t=first;t<=last;t+=MIN){
+      if(ambiguousFirst.has(t))throw Error('ambiguous_first_observation');
       const v=firstByTime.get(t);
       if(!v||!usable(v))return blocked('missing_or_late_original_minute',{pages:pageDigests.length,rows,
         availableMinutes:bars.length});

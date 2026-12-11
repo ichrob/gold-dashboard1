@@ -81,3 +81,18 @@ test('no later-observed revision can satisfy a missing as-of bar',async()=>{
   assert.equal(r.status,'blocked');
   assert.equal(r.bars,null);
 });
+
+test('tied later revisions on a newer page cannot hide an earlier unambiguous original',async()=>{
+  const rows=bars();rows.push(bar(35,{lag:119999,close:4003.6}),bar(35,{lag:119999,close:4003.7}));
+  const r=await run(rows);
+  assert.equal(r.status,'observed_window_candidate');
+  assert.equal(r.originalProofs[26].originalSha,bar(35).digest);
+});
+
+test('an actual earliest-clock tie still blocks even if later revisions are unambiguous',async()=>{
+  const rows=bars();rows.push(bar(35,{close:4003.6}),bar(35,{lag:119999,close:4003.7}));
+  const r=await run(rows);
+  assert.equal(r.status,'blocked');
+  assert.equal(r.reason,'ambiguous_first_observation');
+  assert.equal(r.bars,null);
+});
