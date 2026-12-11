@@ -81,6 +81,8 @@ test('same capital, fees, adverse gap and intrabar KO, cash and absent Bob are d
  assert.ok(Math.abs(r.netEur-(units*9.3*(.9945-1.0055)-2))<.0001);
  const snap={study:{paperProductChoice:c,riskFraction:.01}};
  const gap=core.v4Compare(snap,raw);assert.equal(gap.deltaVsBobEur,null);assert.equal(gap.cashNetEur,0);
+ assert.equal(gap.costSensitivity[0].feePerOrderEur,.5);assert.equal(gap.costSensitivity[0].bobEur,null);
+ assert.ok(gap.costSensitivity[0].aurumEur>r.netEur);assert.ok(gap.costSensitivity[1].aurumEur<r.netEur);
  snap.reference={status:'original_signal',choice:{isin:null}};
  assert.equal(core.v4Compare(snap,raw).deltaVsBobEur,r.netEur);
  raw[2].low=1998;assert.equal(core.v4NetEur(c,raw,.01).state,'knockout');

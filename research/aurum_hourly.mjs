@@ -940,7 +940,7 @@ function v4FreezeReference(bob,contracts,issuedAt){
   const rows=(contracts?.rows??[]).filter(p=>p.d===bob.d&&v4positive(p.fx)).sort((a,b)=>a.isin.localeCompare(b.isin));
   return rows.length?{...bob,choice:{...rows[0],wait:0}}:{...bob,status:'no_comparable_contract'};
 }
-function v4NetEur(choice,raw,risk){
+function v4NetEur(choice,raw,risk,feePerOrder=1,adjustment=.0055){
   if(!choice)return null;
   if(choice.isin===null)return {netEur:0,state:'cash',units:0,feesEur:0};
   if(![1,-1].includes(choice.d)||!V4_WAITS.includes(choice.wait)||![choice.ko,choice.strike,choice.fx,choice.ratio,risk].every(v4positive))return null;
@@ -950,16 +950,22 @@ function v4NetEur(choice,raw,risk){
   const barrier=raw.findIndex(b=>crossed(choice.d>0?b.low:b.high));
   if(!x.held||barrier>=0&&barrier<wait||crossed(raw[wait].open))return {netEur:0,state:'no_fill',units:0,feesEur:0};
   const intrinsic=g=>Math.max(0,choice.d*(g-choice.strike))*choice.ratio*choice.fx;
-  const ask=intrinsic(origin*x.entry)*1.0055,units=Math.floor(999/ask),end=wait+x.held-1;
+  const ask=intrinsic(origin*x.entry)*(1+adjustment),units=Math.floor((1000-feePerOrder)/ask),end=wait+x.held-1;
   if(!Number.isSafeInteger(units)||units<1||units>1000000)return {netEur:0,state:'no_fill',units:0,feesEur:0};
   const ko=barrier>=0&&(barrier<end||barrier===end&&(!x.atOpen||crossed(raw[end].open)));
-  const bid=ko?0:intrinsic(origin*x.exit)*.9945;
-  return {netEur:v4round(units*(bid-ask)-2),feesEur:2,units,state:ko?'knockout':'closed',entryMinute:wait+1,exitMinute:(ko?barrier:end)+1};
+  const bid=ko?0:intrinsic(origin*x.exit)*(1-adjustment);
+  return {netEur:v4round(units*(bid-ask)-2*feePerOrder),feesEur:2*feePerOrder,units,state:ko?'knockout':'closed',entryMinute:wait+1,exitMinute:(ko?barrier:end)+1};
 }
 function v4Compare(prev,raw){
   const risk=prev.study.riskFraction,aurum=v4NetEur(prev.study.paperProductChoice,raw,risk);
   const ref=prev.reference,bob=ref?.status==='original_signal'?v4NetEur(ref.choice,raw,risk):null;
-  return {protocol:'v4-paired-eur-1',capitalEur:1000,cashNetEur:0,aurum,bob,
+  const costSensitivity=[['CH_SG_BNP_OTC_if_applicable',.5,.0055],['double_execution_adjustment',1,.011]].map(([label,fee,spread])=>{
+    const a=v4NetEur(prev.study.paperProductChoice,raw,risk,fee,spread);
+    const b=ref?.status==='original_signal'?v4NetEur(ref.choice,raw,risk,fee,spread):null;
+    return {label,feePerOrderEur:fee,adjustmentPerSide:spread,aurumEur:a?.netEur??null,bobEur:b?.netEur??null,
+      cashEur:0,pairedDeltaEur:a&&b?v4round(a.netEur-b.netEur):null};
+  });
+  return {protocol:'v4-paired-eur-1',costSensitivity,capitalEur:1000,cashNetEur:0,aurum,bob,
     reference:ref?.status??'no_precommitted_bob',deltaVsCashEur:aurum?.netEur??null,
     deltaVsBobEur:aurum&&bob?v4round(aurum.netEur-bob.netEur):null,brokerCostsVerified:false};
 }
