@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {retainLearningPair} from './classic-learning-pair.mjs';
+const day='2026-12-11',minute=Date.parse(day+'T08:40:00Z'),now=minute+30000,key='a'.repeat(64),hash='b'.repeat(64),id='DE000TEST009';
+const t={checked:minute-60000,ko:3500,strike:3500,ratio:.1,contractClockVersion:2,underlying:'XAU/USD',direction:'LONG',currency:'EUR',validBefore:null,termsBasis:'dated-issuer',termsDate:day};
+const pair={key,isin:id,checked:t.checked,ko:t.ko,strike:t.strike,ratio:t.ratio,gold:3800,usdEur:.92,goldSource:'https://api.gold-api.com/price/XAU',fxSource:'BiQuote EUR/USD'};
+const result={campaign:'classic-model-price-20261210',status:'model-checked',checked:8,modelOnly:true,realOrders:false,scheduledTime:minute,receiptSha:hash,inputSha:key,goldAt:minute+20000,fxAt:minute+18000,learningPair:pair};
+const payload=JSON.stringify({scope:'handset-membership-model-only',executable:false,realOrders:false,items:[{isin:id,state:'issuer-terms-unconfirmed'}],modelTermsRecovery:{receipt:hash,key,terms:{[id]:t}}});
+let writes=0,reads=0;
+const db={withSession:()=>({prepare:()=>({first:async()=>{reads++;return {day,batch:'batch',payload}},bind:(value,...rest)=>({run:async()=>{const a=JSON.parse(value);assert.equal(a.observedAt,now);assert.equal(a.receipt,hash);assert.equal(a.usdEur,pair.usdEur);assert.deepEqual(a.ids,[id]);assert.equal(rest.at(-1),hash);writes++;return {meta:{changes:1}}}})})})};
+await retainLearningPair(db,{...result,status:'waiting-input'},now);
+await retainLearningPair(db,{...result,fxAt:minute-20000},now);
+await retainLearningPair(db,{...result,learningPair:{...pair,goldSource:'unverified'}},now);
+assert.equal(reads,0);await retainLearningPair(db,result,now);assert.equal(writes,1);await retainLearningPair(db,result,now);assert.equal(writes,1);
