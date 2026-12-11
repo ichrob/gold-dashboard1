@@ -11,7 +11,7 @@ function rows(a,b,isAlt=false){if(isAlt&&alt==='none')return [];const out=[];for
 function product(){const at=future?now+MIN:now-90*MIN,day=dayAt(now),t=new Date(at).toISOString();return {day,at,state:'modeled',payload:JSON.stringify({scope:'handset-membership-model-only',realOrders:false,executable:false,listReferenceAt:t,recordedAt:t,items:[{isin:'DE000TEST009',state:'intrinsic-only',currency:'EUR',termsBasis:'dated-issuer',termsDate:day,basis:{direction:'LONG',ko:3500,strike:3500,ratio:.1,usdEur:.92},goldAt:t,fxAt:t,fxEffectiveAt:t},...(two?[{isin:'DE000TEST019',state:'intrinsic-only',currency:'EUR',termsBasis:'dated-issuer',termsDate:day,basis:{direction:'LONG',ko:3700,strike:3700,ratio:.1,usdEur:.92},goldAt:t,fxAt:t,fxEffectiveAt:t}]:[]),...(short?[{isin:'DE000TEST029',state:'intrinsic-only',currency:'EUR',termsBasis:'dated-issuer',termsDate:day,basis:{direction:'SHORT',ko:4500,strike:4500,ratio:.1,usdEur:.92},goldAt:t,fxAt:t,fxEffectiveAt:t}]:[]),...(ownerUnconfirmed?[{isin:'DE000TEST039',state:'issuer-terms-unconfirmed'}]:[])]})}}
 globalThis.cloudflare={request:async({body:{sql,params=[]}})=>{let results=[],n=0;
 if(sql.includes("name='backward-short-handset-evidence'"))results=[...ownerRows];
-else if(sql.includes("FROM bob_handset_runs_v1"))results=handsetRow?[handsetRow]:[];
+else if(sql.includes("FROM bob_handset_runs_v1"))results=Array.isArray(handsetRow)?handsetRow.slice(0,Number(sql.match(/LIMIT (\d+)/)?.[1]??1)):handsetRow?[handsetRow]:[];
 else if(sql.includes("name='backward-analyst-learning-v2' AND key IN"))results=[params[0],'latest'].map(key=>({key,payload:state.get(k('v2',key))})).filter(x=>x.payload);
 else if(sql.includes("name='backward-analyst-learning-v2' AND key LIKE"))results=[...state].filter(([a])=>a.startsWith('v2:day-')).map(([a,payload])=>({key:a.slice(3),payload}));
 else if(sql.startsWith("INSERT INTO")&&sql.includes("'backward-analyst-learning-v2',?,?,?")){state.set(k('v2',params[0]),params[2]);n=1;}
@@ -58,6 +58,35 @@ state.clear();now=Date.parse('2026-12-11T11:10:00Z');ownerRows=[{key:'old-owner'
 const hand={scope:'unverified-app-observations-not-market-inputs',realOrders:false,tradeApproved:false,receivedAt:'2026-12-11T11:07:00Z',originalList:{uploadedAt:'2026-12-11T11:05:00Z'},isins:['DE000TEST039'],results:[{isin:'DE000TEST039',matchedCurrentList:true,observation:{source:'DEGIRO-App',observedAt:'2026-12-11T11:06:20Z',tradeApproved:false,executable:false,fields:{Handelsplatz:'SOCIETE GENERALE OTC','Währung':'EUR','KO-Schwelle':'4100',Basispreis:'4100',Bv:'10',Anzeigezeit:'11/12/2026 12:06',Geld:'27,00',Brief:'27,01'}}}]};
 async function signedHand(x){const payload=JSON.stringify(x),digest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload))).toString('hex');return {digest,payload}}
 handsetRow=await signedHand(hand);await run();assert.equal(getV2().otcModelEvidence.models.length,1);assert.equal(getV2().otcModelEvidence.models[0].anchorSource,'authorized normal DEGIRO handset observation');
+// A later unrelated read must not hide the earlier genuine in-window run.
+const validHandset=handsetRow;
+state.clear();
+handsetRow=[await signedHand({...hand,receivedAt:'2026-12-11T11:08:00Z',isins:[],results:[]}),validHandset];
+await run();
+assert.equal(getV2().otcModelEvidence.models.length,1,'fresh matching handset run hidden by latest unrelated import');
+assert.equal(getV2().otcModelEvidence.models[0].anchorSource,'authorized normal DEGIRO handset observation');
+assert.equal(getV2().otcModelEvidence.models[0].issuerTermsVerified,false);
+assert.equal(getV2().operationalEvidence.allDirectionsVerified,false);
+// Corrupt newest receipt and rejected fresh manual evidence do not suppress a valid earlier source.
+state.clear();
+handsetRow=[{digest:'f'.repeat(64),payload:'{broken json'},validHandset];
+await run();
+assert.equal(getV2().otcModelEvidence.models.length,1);
+state.clear();
+const oldOwnerRows=ownerRows;
+const rejectedRecent={...owner,quoteDisplayedAt:'2026-12-11T11:06:00Z',recordedAt:'2026-12-11T11:07:00Z',tradeApproved:true};
+ownerRows=[{key:'rejected-fresh',at:Date.parse(rejectedRecent.recordedAt)/1000,payload:JSON.stringify(rejectedRecent)},...oldOwnerRows];
+handsetRow=validHandset;
+await run();
+assert.equal(getV2().otcModelEvidence.models.length,1,'an invalid recent screenshot must not suppress a valid normal receipt');
+assert.equal(getV2().otcModelEvidence.models[0].issuerTermsVerified,false);
+ownerRows=oldOwnerRows;
+// A stale original must remain blocked even when a later unrelated receipt exists.
+state.clear();
+handsetRow=[await signedHand({...hand,receivedAt:'2026-12-11T11:08:00Z',isins:[],results:[]}),await signedHand({...hand,receivedAt:'2026-12-11T10:20:00Z'})];
+await run();
+assert.equal(getV2().otcModelEvidence.models.length,0);
+handsetRow=validHandset;
 state.clear();handsetRow={...handsetRow,digest:'0'.repeat(64)};await run();assert.equal(getV2().otcModelEvidence.models.length,0);
 state.clear();hand.results[0].observation.fields['KO-Schwelle']='4090';handsetRow=await signedHand(hand);await run();assert.equal(getV2().otcModelEvidence.models.length,0);
 handsetRow=null;

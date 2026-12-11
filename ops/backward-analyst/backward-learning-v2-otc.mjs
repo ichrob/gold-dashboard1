@@ -218,51 +218,60 @@ export default async () => {
     // A screenshot model is anchored to an independently archived Gold minute, never a made-up issuer/FX quote.
     const ownerEvidence=await q("SELECT key,at,payload FROM bob_status_views_v1 WHERE name='backward-short-handset-evidence' ORDER BY at DESC LIMIT 4");
     data.otcModels=validOwnerModels();
-    // On subsequent days, reuse a genuine normal handset read, not a fabricated screenshot.
-    // The prior owner image is only an identity/terms template; new displayed prices and clocks must come from the actual read.
-    if(!data.otcModels.length&&!ownerEvidence.some(row=>{try{const e=JSON.parse(row.payload);return now-t(e.quoteDisplayedAt)<=30*MIN&&now>=t(e.quoteDisplayedAt)}catch{return false}})){
-      try{
-        const templates=ownerEvidence.map(row=>{try{return JSON.parse(row.payload)}catch{return null}}).filter(e=>e?.schema==='owner-screenshot-short-proof-v1'&&e.source==='user-supplied DEGIRO screenshots'&&e.tradeApproved===false&&e.realOrders===false&&e.contractDisplay?.type==='Gold Turbo Classic Put'&&e.contractDisplay?.direction==='SHORT'&&e.contractDisplay?.venue==='Societe Generale OTC'&&Array.isArray(e.originalEvidence)&&e.originalEvidence.length===2);
-        const row=(await q("SELECT digest,payload FROM bob_handset_runs_v1 ORDER BY rowid DESC LIMIT 1"))[0];
-        if(row&&typeof row.payload==='string'&&row.payload.length<=250000&&/^[a-f0-9]{64}$/.test(row.digest)){
-          const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.payload))),b=>b.toString(16).padStart(2,'0')).join('');
-          const r=JSON.parse(row.payload),rt=t(r.receivedAt),lt=t(r.originalList?.uploadedAt);
-          if(h===row.digest&&r.scope==='unverified-app-observations-not-market-inputs'&&r.realOrders===false&&r.tradeApproved===false&&Array.isArray(r.isins)&&Array.isArray(r.results)&&Number.isFinite(rt)&&rt<=now&&now-rt<=30*MIN&&Number.isFinite(lt)&&lt<=rt&&day===parts(lt).year+'-'+parts(lt).month+'-'+parts(lt).day){
-            const localMinute=new Intl.DateTimeFormat('en-GB',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-            const decimal=x=>typeof x==='string'&&/^\d+(?:[,.]\d+)?$/.test(x)?Number(x.replace(',','.')):NaN;
-            for(const temp of templates){
-              const item=r.results.find(i=>i.isin===temp.isin&&i.matchedCurrentList===true&&r.isins.includes(i.isin)),o=item?.observation,f=o?.fields,obs=t(o?.observedAt);
-              const c=temp.contractDisplay;
-              if(!item||!f||o.source!=='DEGIRO-App'||o.tradeApproved!==false||o.executable!==false||!Number.isFinite(obs)||obs<lt||obs>rt||rt-obs>10*MIN||day!==parts(obs).year+'-'+parts(obs).month+'-'+parts(obs).day||String(f.Handelsplatz).toUpperCase()!=='SOCIETE GENERALE OTC'||f['Währung']!=='EUR'||decimal(f['KO-Schwelle'])!==c.barrierUSD||decimal(f.Basispreis)!==c.strikeUSD||String(f.Bv)!==c.ratioDisplay)continue;
-              const pp=Object.fromEntries(localMinute.formatToParts(obs).map(x=>[x.type,x.value])),display=pp.day+'/'+pp.month+'/'+pp.year+' '+pp.hour+':'+pp.minute;
-              if(f.Anzeigezeit!==display)continue;
-              const bid=decimal(f.Geld),ask=decimal(f.Brief);
-              if(!num(bid)||!num(ask)||ask<bid||(ask-bid)/bid>.02)continue;
-              const evidence={schema:'authorized-handset-short-proof-v1',isin:temp.isin,source:'authorized normal DEGIRO handset observation',quoteDisplayedAt:iso(Math.floor(obs/MIN)*MIN),recordedAt:iso(rt),quoteTimePrecision:'minute',currency:'EUR',bid,ask,contractDisplay:c,originalEvidence:[...temp.originalEvidence,row.digest],scope:'displayed historical observation, research/calibration only',tradeApproved:false,realOrders:false,booking:false};
-              ownerEvidence.push({key:'handset-'+row.digest,at:rt/1000,payload:JSON.stringify(evidence)});
-            }
-          }
-        }
-      }catch{/* missing read is not permission to reconstruct it */}
-    }
     const rejected=[];let ownerList=null;try{ownerList=JSON.parse(product?.payload??'null')}catch{}
-    for(const row of ownerEvidence){
-      if(data.otcModels.some(x=>x.evidenceKey===row.key))continue;
-      let e;try{e=JSON.parse(row.payload)}catch{continue;}
+    const admitOwnerEvidence=row=>{
+      if(data.otcModels.some(x=>x.evidenceKey===row.key))return false;
+      let e;try{e=JSON.parse(row.payload)}catch{return false;}
+      if(data.otcModels.some(x=>x.isin===e?.isin))return false;
       const at=t(e?.quoteDisplayedAt),received=t(e?.recordedAt),c=e?.contractDisplay,bar=primary.get(at);
       const sourceValid=(e?.schema==='owner-screenshot-short-proof-v1'&&e.source==='user-supplied DEGIRO screenshots'&&Array.isArray(e.originalEvidence)&&e.originalEvidence.length===2&&e.originalEvidence.every(x=>typeof x==='string'&&x.startsWith('libfile_')))||(e?.schema==='authorized-handset-short-proof-v1'&&e.source==='authorized normal DEGIRO handset observation'&&Array.isArray(e.originalEvidence)&&e.originalEvidence.length===3&&e.originalEvidence.slice(0,2).every(x=>typeof x==='string'&&x.startsWith('libfile_'))&&/^[a-f0-9]{64}$/.test(e.originalEvidence[2]));
       const valid=sourceValid&&e.scope==='displayed historical observation, research/calibration only'&&e.realOrders===false&&e.tradeApproved===false&&e.booking===false&&e.currency==='EUR'&&c?.type==='Gold Turbo Classic Put'&&c.direction==='SHORT'&&c.venue==='Societe Generale OTC'&&c.ratioDisplay==='10'&&num(c.barrierUSD)&&c.barrierUSD===c.strikeUSD&&/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(e.isin)&&product?.day===day&&ownerList?.items?.some(i=>i.isin===e.isin&&i.state!=='excluded-swiss-dots')&&num(e.bid)&&num(e.ask)&&e.ask>=e.bid&&(e.ask-e.bid)/e.bid<=.02&&e.quoteTimePrecision==='minute'&&Number.isFinite(at)&&at%MIN===0&&Number.isFinite(received)&&received>=at&&received<=now&&Math.abs(received-row.at*1000)<=1&&now-at<=30*MIN&&day===parts(at).year+'-'+parts(at).month+'-'+parts(at).day;
       // No source interpolation or late candle for this anchor; quote minute's range is an uncertainty band, not an exact spot.
-      if(!valid||!bar||bar.seen>now||bar.high>=c.barrierUSD){rejected.push({key:row.key,state:'missing-or-invalid-anchor'});continue;}
+      if(!valid||!bar||bar.seen>now||bar.high>=c.barrierUSD){rejected.push({key:row.key,state:'missing-or-invalid-anchor'});return false;}
       const expiry=/^\d{2}\/\d{2}\/\d{4}$/.test(c.evaluationDateDisplay)?Date.parse(c.evaluationDateDisplay.split('/').reverse().join('-')+'T00:00:00Z'):NaN;
-      if(!(expiry>now)){rejected.push({key:row.key,state:'expiry-unconfirmed'});continue;}
+      if(!(expiry>now)){rejected.push({key:row.key,state:'expiry-unconfirmed'});return false;}
       const midpoint=(e.bid+e.ask)/2,anchorGold=(bar.low+bar.high)/2,ratio=.1,coeff=midpoint/((c.strikeUSD-anchorGold)*ratio);
       const loCoeff=e.bid/((c.strikeUSD-bar.low)*ratio),hiCoeff=e.ask/((c.strikeUSD-bar.high)*ratio);
-      if(![coeff,loCoeff,hiCoeff].every(x=>Number.isFinite(x)&&x>=.65&&x<=1.35)||(hiCoeff-loCoeff)/coeff>.08){rejected.push({key:row.key,state:'anchor-uncertainty-too-high'});continue;}
+      if(![coeff,loCoeff,hiCoeff].every(x=>Number.isFinite(x)&&x>=.65&&x<=1.35)||(hiCoeff-loCoeff)/coeff>.08){rejected.push({key:row.key,state:'anchor-uncertainty-too-high'});return false;}
       const validUntil=Math.min(start+14*HOUR,expiry,at+14*HOUR);
       const m={isin:e.isin,day,evidenceKey:row.key,anchorSource:e.source,knownAt:now,anchorAt:at,validUntil,modelEvidence:OWNER_MODEL,researchOnly:true,realOrders:false,issuerTermsVerified:false,brokerVenueObserved:true,ownerAllowsOtc:true,executionVerified:false,basis:{direction:'SHORT',ko:c.barrierUSD,strike:c.strikeUSD,ratio,usdEur:coeff,gold:anchorGold},calibration:{quoteMinute:iso(at),bid:e.bid,ask:e.ask,anchorGold,anchorLow:bar.low,anchorHigh:bar.high,coefficient:coeff,coefficientLow:loCoeff,coefficientHigh:hiCoeff,goldDigest:bar.digest,firstSeen:iso(bar.seen),scope:'fitted effective coefficient; not observed FX or issuer terms'}};
       data.otcModels.push(m);
       const latest=data.snapshots.at(-1);if(latest&&!latest.products.some(p=>p.isin===m.isin))data.snapshots.push({hourKey:key,knownAt:now,sourceAt:iso(received),products:[...latest.products,m]});
+      return true;
+    };
+    for(const row of ownerEvidence)admitOwnerEvidence(row);
+    // On subsequent days, reuse a genuine normal handset read, not a fabricated screenshot.
+    // The prior owner image is only an identity/terms template; new displayed prices and clocks must come from the actual read.
+    if(!data.otcModels.length){
+      try{
+        const templates=ownerEvidence.map(row=>{try{return JSON.parse(row.payload)}catch{return null}}).filter(e=>e?.schema==='owner-screenshot-short-proof-v1'&&e.source==='user-supplied DEGIRO screenshots'&&e.tradeApproved===false&&e.realOrders===false&&e.contractDisplay?.type==='Gold Turbo Classic Put'&&e.contractDisplay?.direction==='SHORT'&&e.contractDisplay?.venue==='Societe Generale OTC'&&Array.isArray(e.originalEvidence)&&e.originalEvidence.length===2);
+        // One bounded read of existing normal receipts. A later unrelated or malformed run cannot hide an earlier fresh matching receipt.
+        const rows=templates.length?await q("SELECT digest,payload FROM bob_handset_runs_v1 ORDER BY rowid DESC LIMIT 4"):[];
+        for(const row of rows){
+          if(data.otcModels.length)break;
+          try{
+            if(row&&typeof row.payload==='string'&&row.payload.length<=250000&&/^[a-f0-9]{64}$/.test(row.digest)){
+              const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.payload))),b=>b.toString(16).padStart(2,'0')).join('');
+              const r=JSON.parse(row.payload),rt=t(r.receivedAt),lt=t(r.originalList?.uploadedAt);
+              if(h===row.digest&&r.scope==='unverified-app-observations-not-market-inputs'&&r.realOrders===false&&r.tradeApproved===false&&Array.isArray(r.isins)&&Array.isArray(r.results)&&Number.isFinite(rt)&&rt<=now&&now-rt<=30*MIN&&Number.isFinite(lt)&&lt<=rt&&day===parts(lt).year+'-'+parts(lt).month+'-'+parts(lt).day){
+                const localMinute=new Intl.DateTimeFormat('en-GB',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+                const decimal=x=>typeof x==='string'&&/^\d+(?:[,.]\d+)?$/.test(x)?Number(x.replace(',','.')):NaN;
+                for(const temp of templates){
+                  const item=r.results.find(i=>i.isin===temp.isin&&i.matchedCurrentList===true&&r.isins.includes(i.isin)),o=item?.observation,f=o?.fields,obs=t(o?.observedAt);
+                  const c=temp.contractDisplay;
+                  if(!item||!f||o.source!=='DEGIRO-App'||o.tradeApproved!==false||o.executable!==false||!Number.isFinite(obs)||obs<lt||obs>rt||rt-obs>10*MIN||day!==parts(obs).year+'-'+parts(obs).month+'-'+parts(obs).day||String(f.Handelsplatz).toUpperCase()!=='SOCIETE GENERALE OTC'||f['Währung']!=='EUR'||decimal(f['KO-Schwelle'])!==c.barrierUSD||decimal(f.Basispreis)!==c.strikeUSD||String(f.Bv)!==c.ratioDisplay)continue;
+                  const pp=Object.fromEntries(localMinute.formatToParts(obs).map(x=>[x.type,x.value])),display=pp.day+'/'+pp.month+'/'+pp.year+' '+pp.hour+':'+pp.minute;
+                  if(f.Anzeigezeit!==display)continue;
+                  const bid=decimal(f.Geld),ask=decimal(f.Brief);
+                  if(!num(bid)||!num(ask)||ask<bid||(ask-bid)/bid>.02)continue;
+                  const evidence={schema:'authorized-handset-short-proof-v1',isin:temp.isin,source:'authorized normal DEGIRO handset observation',quoteDisplayedAt:iso(Math.floor(obs/MIN)*MIN),recordedAt:iso(rt),quoteTimePrecision:'minute',currency:'EUR',bid,ask,contractDisplay:c,originalEvidence:[...temp.originalEvidence,row.digest],scope:'displayed historical observation, research/calibration only',tradeApproved:false,realOrders:false,booking:false};
+                  if(admitOwnerEvidence({key:'handset-'+row.digest,at:rt/1000,payload:JSON.stringify(evidence)}))break;
+                }
+              }
+            }
+          }catch{/* malformed receipt cannot hide another bounded original */}
+        }
+      }catch{/* missing read is not permission to reconstruct it */}
     }
     data.snapshots.sort((a,b)=>a.knownAt-b.knownAt);
     if(data.snapshots.length>16||data.otcModels.length>4)throw Error('owner-model snapshot budget');
