@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('./aurum_hourly.mjs',import.meta.url),'utf8');
 const before=source.slice(0,source.indexOf("if(options?.mode==='review')"));
-const fixture="const accountId='fixture';"+before+"return {v4Study,v4Review,v4Learn,v4Context,v4Products,v4Responses,v4Skill,v4Trade,v4LaunchReceipt,V4_PARENT,V4_LAUNCH};};";
+const fixture="const accountId='fixture';"+before+"return {v4Study,v4Review,v4Learn,v4Context,v4Products,v4Responses,v4Skill,v4Trade,v4BobSource,v4FreezeReference,v4NetEur,v4Compare,v4Issuer,v4LaunchReceipt,V4_PARENT,V4_LAUNCH};};";
 const core=await (await import('data:text/javascript;base64,'+Buffer.from(fixture).toString('base64'))).default();
 const now=Date.parse('2026-12-11T12:00Z'),day='2026-12-11',minute=60000;
 const bars=Array.from({length:61},(_,i)=>{const open=2000+i/5+Math.sin(i*.6);
@@ -71,4 +71,38 @@ test('one legacy parent can restore its immutable transition, unrelated hours do
   const got=await core.v4LaunchReceipt(parent);assert.equal(got.sha,sha);assert.deepEqual(got.v,data);
   bytes[2]^=1;await assert.rejects(core.v4LaunchReceipt(parent),/launch_digest/);
  }finally{delete globalThis.cloudflare}
+});
+
+test('same capital, fees, adverse gap and intrabar KO, cash and absent Bob are distinct',()=>{
+ const raw=Array.from({length:30},()=>({open:2000,high:2000.1,low:1999.9,close:2000}));
+ const c={...prod,wait:0},r=core.v4NetEur(c,raw,.01);
+ const units=Math.floor(999/(100*.1*.93*1.0055));
+ assert.equal(r.units,units);assert.equal(r.feesEur,2);
+ assert.ok(Math.abs(r.netEur-(units*9.3*(.9945-1.0055)-2))<.0001);
+ const snap={study:{paperProductChoice:c,riskFraction:.01}};
+ const gap=core.v4Compare(snap,raw);assert.equal(gap.deltaVsBobEur,null);assert.equal(gap.cashNetEur,0);
+ snap.reference={status:'original_signal',choice:{isin:null}};
+ assert.equal(core.v4Compare(snap,raw).deltaVsBobEur,r.netEur);
+ raw[2].low=1998;assert.equal(core.v4NetEur(c,raw,.01).state,'knockout');
+ assert.equal(core.v4NetEur({...c,wait:5},raw,.01).units,0);
+});
+test('Bob reference must exist before issue, be unambiguous, recent and carry the production rule',()=>{
+ const r={origin:'background',recordedAt:new Date(now-1000).toISOString(),priceAt:now-2000,price:2000,
+   ruleVersion:'intraday-trend-follow-v7',id:'a'.repeat(64),build:'b'.repeat(40),marketEvaluable:true,startEvidenceStatus:'valid',direction:'LONG'};
+ const get=(records,clock=now)=>core.v4BobSource([{at:now/1000,payload:JSON.stringify({readOnly:true,records})}],clock);
+ const b=get([r]);assert.equal(b.status,'original_signal');
+ assert.equal(core.v4FreezeReference(b,{rows:[prod]},now).choice.isin,prod.isin);
+ assert.equal(core.v4FreezeReference(b,{rows:[prod]},now+121000).status,'bob_signal_expired');
+ assert.notEqual(get([r,{...r,direction:'SHORT'}]).status,'original_signal');
+ assert.notEqual(get([{...r,recordedAt:new Date(now+1).toISOString()}]).status,'original_signal');
+ assert.notEqual(get([r],now+121000).status,'original_signal');
+ assert.equal(get([{...r,direction:'NEUTRAL'}]).d,0);
+});
+test('issuer packet is attached to the exact private list, time and content digests',()=>{
+ const h='a'.repeat(64),r={isin:prod.isin,id:1,day,checked:now,state:'dated_issuer',sourceTimeRaw:day+'T01:00:00',
+  direction:'LONG',ko:1999,strike:1900,ratio:.1,hashes:[h,h]};
+ const read=(rows,snapshot=h,at=now)=>core.v4Issuer({snapshot,rows},{sha:h},at);
+ assert.equal(read([r]).size,1);assert.equal(read([r],'b'.repeat(64)).size,0);
+ assert.equal(read([r,r]).size,0);assert.equal(read([r],h,now+16*minute).size,0);
+ assert.equal(read([{...r,hashes:[]}]).size,0);
 });

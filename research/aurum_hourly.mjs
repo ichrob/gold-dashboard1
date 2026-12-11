@@ -657,21 +657,61 @@ const v4positive=x=>Number.isFinite(x)&&x>0;
 const v4date=t=>new Date(t).toISOString().slice(0,10);
 
 // One indexed product read only when the existing account has free read headroom.
-async function v4ProductRow(now){
+async function v4ProductRow(now,reference=false){
   try{
     const result=await cloudflare.request({method:'POST',path:'/graphql',body:{
       query:'query($id:String!,$day:Date!){viewer{accounts(filter:{accountTag:$id}){d1AnalyticsAdaptiveGroups(limit:1,filter:{date:$day}){sum{rowsRead}}}}}',
       variables:{id:accountId,day:v4date(now)}}});
     const rows=result.data?.viewer?.accounts?.[0]?.d1AnalyticsAdaptiveGroups?.[0]?.sum?.rowsRead;
-    if(result.errors?.length||!Number.isSafeInteger(rows)||rows<0||rows+2>=3500000)return {reason:'product_quota_unknown_or_high'};
+    if(result.errors?.length||!Number.isSafeInteger(rows)||rows<0||rows+25>=3500000)return {reason:'product_quota_unknown_or_high'};
     const r=await cloudflare.request({method:'POST',path:'/accounts/'+accountId+'/d1/database/d9c090b0-2aef-49e7-bbcc-047645a8338f/query',
       body:{sql:'SELECT day,at,payload FROM bob_classic_morning_research_v1 WHERE id=1'}});
     const row=r.result?.[0]?.results?.[0];
     if(!r.success||typeof row?.payload!=='string'||row.payload.length>100000)return {reason:'product_snapshot_unavailable'};
-    return {row,sha:await hash(row.payload)};
+    const out={row,sha:await hash(row.payload)};
+    if(reference){
+      // Index on (name,at DESC) where key!='default'. Do not scan stale history.
+      const query=async(sql,params)=>{const r=await cloudflare.request({method:'POST',path:'/accounts/'+accountId+'/d1/database/d9c090b0-2aef-49e7-bbcc-047645a8338f/query',body:{sql,params}});return r.result?.[0]?.results??[]};
+      try{
+        const cached=(await query("SELECT at,payload FROM bob_window_report WHERE name='product-audit'",[]))[0];
+        if(cached?.at*1000<=now&&typeof cached.payload==='string'&&cached.payload.length<1000000){
+          const a=JSON.parse(cached.payload),membership=JSON.parse(row.payload);
+          if(a.readOnly===true&&Date.parse(a.listUploadedAt)===Date.parse(membership.listReferenceAt)&&Array.isArray(a.items))
+            out.terminal=a.items.filter(x=>x.state==='terminated'&&x.sourceStatusEvidence?.issuerVerified===true&&x.sourceStatusEvidence?.issuerTerminal===true).map(x=>x.isin);
+        }
+      }catch{/* Missing mirror cannot create a product or a terminal claim. */}
+      try{
+        const since=(now-2*MIN)/1000;
+        const rows=await query("SELECT at,payload FROM bob_status_views_v1 WHERE name='signal-history' AND key!='default' AND at>=? AND at<=? ORDER BY at DESC LIMIT 3",[since,now/1000]);
+        const def=await query("SELECT at,payload FROM bob_status_views_v1 WHERE name='signal-history' AND key='default' AND at>=? AND at<=?",[since,now/1000]);
+        out.bob=v4BobSource([...rows,...def],now);
+      }catch{out.bob={status:'bob_read_unavailable'}}
+    }
+    return out;
   }catch{return {reason:'product_snapshot_unavailable'}}
 }
-function v4Products(input,now,spot){
+async function v4Request(){
+  const now=Date.now(),src=await v4ProductRow(now);
+  if(!src.row)return {status:src.reason};
+  const p=JSON.parse(src.row.payload);
+  if(src.row.day!==v4date(now)||!(src.row.at<=now)||p.realOrders!==false||p.executable!==false||
+    p.scope!=='handset-membership-model-only'||!Array.isArray(p.items)||p.items.length>12)return {status:'invalid_membership'};
+  const ids=p.items.filter(x=>!/^excluded/.test(x.state)&&/^DE000(?:F[A-H]|S[JQX])[A-Z0-9]{4}[0-9]$/.test(x.isin)).map(x=>x.isin);
+  return {status:'membership',snapshot:src.sha,ids};
+}
+function v4Issuer(packet,input,now){
+  const out=new Map();
+  if(!input?.sha||packet?.snapshot!==input.sha||!Array.isArray(packet.rows)||packet.rows.length>12)return out;
+  for(const r of packet.rows){
+    if(!r||typeof r.isin!=='string'||out.has(r.isin))return new Map();
+    if(!Number.isSafeInteger(r.checked)||r.checked>now||now-r.checked>15*MIN||r.day!==v4date(now)||
+       !Number.isSafeInteger(r.id)||r.id<1||!Array.isArray(r.hashes)||r.hashes.length!==2||!r.hashes.every(x=>SHA.test(x)))continue;
+    if(r.state==='issuer_inactive_or_barrier'||(r.state==='dated_issuer'&&typeof r.sourceTimeRaw==='string'&&
+       r.sourceTimeRaw.slice(0,10)===r.day&&['LONG','SHORT'].includes(r.direction)&&[r.ko,r.strike,r.ratio].every(v4positive)))out.set(r.isin,r);
+  }
+  return out;
+}
+function v4Products(input,now,spot,packet){
   const out={snapshot:input?.sha??null,completeList:false,rows:[]};
   if(!input?.row)return {...out,status:input?.reason??'no_product_input'};
   try{
@@ -688,12 +728,20 @@ function v4Products(input,now,spot){
       SHA.test(pair.inputSha)&&SHA.test(pair.ledgerSha)&&v4positive(pair.usdEur)&&pair.usdEur<2&&
       Number.isSafeInteger(pair.fxAt)&&Number.isSafeInteger(pair.observedAt)&&pair.fxAt<=pair.observedAt&&pair.observedAt<=now&&
       pair.observedAt-pair.fxAt<=MIN&&v4date(pair.fxAt)===day;
+    const issuer=v4Issuer(packet,input,now);
+    out.issuerProofs={};
     for(const item of p.items){
       const skip=reason=>out.rows.push({isin:item.isin,reason});
+      if(input.terminal?.includes(item.isin)){skip('issuer_confirmed_terminated');continue}
       if(/excluded|closed|knocked|terminated/i.test(item.state)){skip(item.state);continue}
       const r=rc?.terms?.[item.isin],b=item.basis;
       let t,fx,fxAt;
-      if(item.state==='intrinsic-only'&&item.currency==='EUR'&&item.termsBasis==='dated-issuer'&&item.termsDate===day&&
+      const direct=issuer.get(item.isin);
+      if(direct){
+        out.issuerProofs[item.isin]={id:direct.id,hashes:direct.hashes,checked:direct.checked,termsClock:direct.sourceTimeRaw??null,ko:direct.ko??null,strike:direct.strike??null,ratio:direct.ratio??null,direction:direct.direction??null,state:direct.state};
+        if(direct.state==='issuer_inactive_or_barrier'){skip('issuer_inactive_or_barrier');continue}
+        t=direct;if(fxOK){fx=pair.usdEur;fxAt=pair.fxAt}
+      }else if(item.state==='intrinsic-only'&&item.currency==='EUR'&&item.termsBasis==='dated-issuer'&&item.termsDate===day&&
          b&&[iso(item.goldAt),iso(item.fxAt),iso(item.fxEffectiveAt)].every(x=>Number.isFinite(x)&&x<=now&&v4date(x)===day)&&
          Math.max(iso(item.goldAt),iso(item.fxAt),iso(item.fxEffectiveAt))-Math.min(iso(item.goldAt),iso(item.fxAt),iso(item.fxEffectiveAt))<=15000){
         t=b;fx=b.usdEur;fxAt=iso(item.fxAt);
@@ -816,7 +864,7 @@ function v4Study(bars,products,regime,seed){
     invalidation:{side:base.pUp>.5?1:base.pUp<.5?-1:0,adverseFraction:risk,anchor:'first_target_open'},
     directionContested:Math.min(...scenarios.map(s=>s.pUp))<=.5&&Math.max(...scenarios.map(s=>s.pUp))>=.5,
     bestShadow:best,waiting:base.arms.map((a,i)=>({...a,pairedMeanVsNowBps:v4round(a.mean-base.arms[a.d>0?0:5].mean),worstUtilityBps:candidates[i].worstUtility})),
-    noTradeNetBps:0,productSnapshot:products.snapshot,completeList:products.completeList,productStatus:products.status,
+    issuerProofs:products.issuerProofs??{},noTradeNetBps:0,productSnapshot:products.snapshot,completeList:products.completeList,productStatus:products.status,
     products:productRuns.map(p=>p.reason?{isin:p.isin,reason:p.reason}:{isin:p.isin,side:p.d,koConditional:p.hits/V4_TRIALS,
       modelEur:p.scored.length===scenarios.length?p.scored[0].map((v,i)=>({wait:V4_WAITS[i],...v,
         advantageVsNow:v4round(v.mean-p.scored[0][0].mean),worstUtility:Math.min(...p.scored.map(a=>a[i].utility))})):null,fxAt:p.fxAt,status:'conditional_on_active_model_only'})};
@@ -863,6 +911,80 @@ function v4Context(feed,previous,now){
   }
   return {latest,features,status};
 }
+function v4BobSource(rows,now){
+  const candidates=[];
+  for(const report of rows){
+    if(!(report.at*1000<=now&&report.at*1000>=now-2*MIN)||typeof report.payload!=='string'||report.payload.length>524288)continue;
+    const p=JSON.parse(report.payload);
+    if(p.readOnly!==true||!Array.isArray(p.records)||p.records.length>1000)continue;
+    for(const r of p.records){
+      const seen=Date.parse(r.recordedAt);
+      if(r.origin==='background'&&Number.isFinite(seen)&&seen<=report.at*1000&&now-seen<=2*MIN)candidates.push({r,seen});
+    }
+  }
+  candidates.sort((a,b)=>b.seen-a.seen);
+  const c=candidates[0],r=c?.r;
+  if(!r)return {status:'no_contemporaneous_bob_original'};
+  if(candidates.some(a=>a.seen===c.seen&&(a.r.id!==r.id||a.r.direction!==r.direction))||
+     r.ruleVersion!=='intraday-trend-follow-v7'||!SHA.test(r.id)||!/^[a-f0-9]{40}$/.test(r.build)||
+     !['LONG','SHORT','NEUTRAL'].includes(r.direction)||r.marketEvaluable!==true||r.startEvidenceStatus!=='valid'||
+     !Number.isSafeInteger(r.priceAt)||r.priceAt>c.seen||now-r.priceAt>2*MIN||!v4positive(r.price))
+    return {status:'bob_original_not_eligible'};
+  return {status:'original_signal',at:c.seen,id:r.id,build:r.build,d:r.direction==='LONG'?1:r.direction==='SHORT'?-1:0};
+}
+function v4FreezeReference(bob,contracts,issuedAt){
+  if(bob?.status!=='original_signal')return {status:bob?.status??'no_contemporaneous_bob_original'};
+  if(issuedAt<bob.at||issuedAt-bob.at>2*MIN)return {status:'bob_signal_expired'};
+  if(!bob.d)return {...bob,choice:{isin:null}};
+  // Fixed, outcome-blind mapping for the standardized signal comparison.
+  const rows=(contracts?.rows??[]).filter(p=>p.d===bob.d&&v4positive(p.fx)).sort((a,b)=>a.isin.localeCompare(b.isin));
+  return rows.length?{...bob,choice:{...rows[0],wait:0}}:{...bob,status:'no_comparable_contract'};
+}
+function v4NetEur(choice,raw,risk){
+  if(!choice)return null;
+  if(choice.isin===null)return {netEur:0,state:'cash',units:0,feesEur:0};
+  if(![1,-1].includes(choice.d)||!V4_WAITS.includes(choice.wait)||![choice.ko,choice.strike,choice.fx,choice.ratio,risk].every(v4positive))return null;
+  const origin=raw[0].open,bars=raw.map(b=>({o:b.open/origin,h:b.high/origin,l:b.low/origin,c:b.close/origin}));
+  const x=v4Trade(bars,choice.d,choice.wait,risk),wait=choice.wait;
+  const crossed=price=>choice.d*(price-choice.ko)<=0;
+  const barrier=raw.findIndex(b=>crossed(choice.d>0?b.low:b.high));
+  if(!x.held||barrier>=0&&barrier<wait||crossed(raw[wait].open))return {netEur:0,state:'no_fill',units:0,feesEur:0};
+  const intrinsic=g=>Math.max(0,choice.d*(g-choice.strike))*choice.ratio*choice.fx;
+  const ask=intrinsic(origin*x.entry)*1.0055,units=Math.floor(999/ask),end=wait+x.held-1;
+  if(!Number.isSafeInteger(units)||units<1||units>1000000)return {netEur:0,state:'no_fill',units:0,feesEur:0};
+  const ko=barrier>=0&&(barrier<end||barrier===end&&(!x.atOpen||crossed(raw[end].open)));
+  const bid=ko?0:intrinsic(origin*x.exit)*.9945;
+  return {netEur:v4round(units*(bid-ask)-2),feesEur:2,units,state:ko?'knockout':'closed',entryMinute:wait+1,exitMinute:(ko?barrier:end)+1};
+}
+function v4Compare(prev,raw){
+  const risk=prev.study.riskFraction,aurum=v4NetEur(prev.study.paperProductChoice,raw,risk);
+  const ref=prev.reference,bob=ref?.status==='original_signal'?v4NetEur(ref.choice,raw,risk):null;
+  return {protocol:'v4-paired-eur-1',capitalEur:1000,cashNetEur:0,aurum,bob,
+    reference:ref?.status??'no_precommitted_bob',deltaVsCashEur:aurum?.netEur??null,
+    deltaVsBobEur:aurum&&bob?v4round(aurum.netEur-bob.netEur):null,brokerCostsVerified:false};
+}
+async function v4Acceptance(){
+  await capacity();
+  const latest=(await list())[0];
+  if(!latest)return {status:'no_checkpoint'};
+  const record=await restore(latest),launch=record.v4?null:await v4LaunchReceipt(latest),v=record.v4??launch?.v;
+  const receipt=launch?.receiptAt??Date.parse(latest.last_modified);
+  if(!v)return {status:'no_v4'};
+  const last=v.settlement??null;
+  if(!v.prospective)return {status:'no_new_window',last};
+  if(receipt>=v.start)return {status:'late_original',last};
+  const raw=await get(src+'head.json'),head=raw instanceof Uint8Array?JSON.parse(decode(raw)):typeof raw==='string'?JSON.parse(raw):raw;
+  validateHead(head);
+  const cut=head.after[0],now=Date.now();
+  if(cut>now||cut<v.start+31*MIN||now<v.start+31*MIN)return {status:'awaiting_originals',start:v.start,through:cut,last};
+  if(cut-v.start>6*hour)return {status:'outside_read_budget',last};
+  const w=await readBars(head,v.start),bars=w.window(v.start,30,cut);
+  if(!bars)return {status:'missing_originals',last};
+  const settlement=v4Learn({phases:{},factors:{},missing:0},v,bars,true);
+  return {status:'verified_replay',start:v.start,committedAt:receipt,checkpoint:launch?.sha??latest.sha,proof:await w.proof(bars),
+    minutes:bars.length,comparison:settlement.comparison,virtualAlternatives:settlement.compared,review:settlement.review,hypothesis:settlement.hypothesis,actualBps:settlement.actualBps};
+}
+
 function v4Learn(book,prev,bars,timely){
   if(!prev?.prospective||!prev.study)return null;
   if(!bars||!timely){book.missing++;return {status:'missing_or_late'}}
@@ -884,7 +1006,12 @@ function v4Learn(book,prev,bars,timely){
   const compared=s.waiting.map(({d,wait})=>{const r=v4Trade(norm,d,wait,s.riskFraction);return {d,wait,netBps:v4round(r.net),minutes:r.held}});
   const testedSide=p>.5?1:p<.5?-1:0;
   const broken=testedSide?bars.findIndex(b=>testedSide*((testedSide>0?b.low:b.high)/start-1)<=-s.riskFraction):-1;
-  return {status:'observed_minute_replay',hypothesis:{side:testedSide,invalidatedAtMinute:broken<0?null:broken+1,
+  const comparison=v4Compare(prev,bars);
+  const totals=book.comparison??={windows:0,aurumCashPairs:0,bobPairs:0,aurumNetVsCash:0,aurumNetVsBob:0,bobMissing:0};
+  totals.windows++;
+  if(comparison.deltaVsCashEur!==null){totals.aurumCashPairs++;totals.aurumNetVsCash+=comparison.deltaVsCashEur}
+  if(comparison.deltaVsBobEur!==null){totals.bobPairs++;totals.aurumNetVsBob+=comparison.deltaVsBobEur}else totals.bobMissing++;
+  return {status:'observed_minute_replay',comparison,hypothesis:{side:testedSide,invalidatedAtMinute:broken<0?null:broken+1,
       directionCorrect:testedSide?testedSide*actual>0:null},minutes:bars.length,actualBps:v4round(actual),brier:(p-truth)**2,
     review:v4Review(s,bars),selected:a.d?compared.find(x=>x.d===a.d&&x.wait===a.wait):{d:0,netBps:0,minutes:0},compared};
 }
@@ -1006,14 +1133,16 @@ async function v4Preview(internal=false){
   if(cut>now||now-cut>15*MIN)return {status:'delayed_feed'};
   const first=end-60*MIN,w=await readBars(head,first),bars=w.window(first,61,cut);
   if(!bars||!state(bars,60))return {status:'missing_input'};
-  const proof=await w.proof(bars),products=v4Products(await v4ProductRow(now),now,bars.at(-1).close);
+  const source=await v4ProductRow(now,true),proof=await w.proof(bars),products=v4Products(source,now,bars.at(-1).close,options?.issuer);
   const study=v4Study(bars,products,phase(state(bars,60)),parseInt(proof.slice(0,8),16));
   if(internal)return {study,inputProof:proof,sourceEnd:end};
   return {...safe,status:'read_only_v4_preview',inputProof:proof,sourceEnd:end,paths:study.paths,
     listed:study.products.length,withKo:study.products.filter(p=>p.koConditional!==undefined).length,
     priced:study.products.filter(p=>p.modelEur).length,productStatus:products.status,noTrade:!study.paperProductChoice.isin,
-    caseNames:study.countercases.map(s=>s.name),waits:V4_WAITS};
+    reference:source.bob?.status??'unavailable',exclusions:study.products.filter(p=>p.reason).map(p=>p.reason),caseNames:study.countercases.map(s=>s.name),waits:V4_WAITS};
 }
+if(options?.mode==='product_request')return v4Request();
+if(options?.mode==='acceptance')return v4Acceptance();
 if(options?.mode==='view_v4')return v4LatestView();
 if(options?.mode==='launch_v4')return v4Launch();
 if(options?.mode==='preview_v4')return v4Preview();
@@ -1102,8 +1231,9 @@ const settledBars=past?.prospective&&past.start>=open&&past.start+31*MIN<=cut?w.
 const settlement=v4Learn(book,past,settledBars,!!past&&(launch?.receiptAt??Date.parse(prev.last_modified))<past.start);
 if(settlement?.status==='observed_minute_replay')settlement.proof=await w.proof(settledBars);
 const context=v4Context(await v4VerifiedFactors(options?.factors),past?.factorLatest,Date.now());
-const productSource=predictions?await v4ProductRow(Date.now()):null;
-const v4model=predictions?v4Study(bars,v4Products(productSource,Date.now(),bars.at(-1).close),phase(stateNow),parseInt(input.proof.slice(0,8),16)):null;
+const productSource=predictions?await v4ProductRow(Date.now(),true):null;
+const contracts=predictions?v4Products(productSource,Date.now(),bars.at(-1).close,options?.issuer):null;
+const v4model=predictions?v4Study(bars,contracts,phase(stateNow),parseInt(input.proof.slice(0,8),16)):null;
 const preflight=(await list())[0];
 ensure(prev?.sha===preflight?.sha,'concurrent_change');
 const issuedAt=Date.now(),start=(Math.floor(issuedAt/MIN)+1)*MIN;
@@ -1111,7 +1241,7 @@ ensure(issuedAt<slot+hour&&issuedAt-cut<=16*MIN,'missed_window');
 const paths=predictions?.paths.filter(p=>start+(p.minutes+1)*MIN<=close-hour-15*MIN);
 const forecast=paths?.length?{...predictions,paths,day,start,issuedAt,study:STUDY,regime,
   riskFraction:stateNow.atr/bars[60].close,inputAgeMs:issuedAt-end-MIN,proof:input.proof}:null;
-const v4={version:4,launchReceipt:launch?.sha??null,start,prospective:!!v4model&&start+31*MIN<=close-hour,
+const v4={version:4,reference:v4FreezeReference(productSource?.bob,contracts,issuedAt),launchReceipt:launch?.sha??null,start,prospective:!!v4model&&start+31*MIN<=close-hour,
   inputProof:input.proof??null,book,study:v4model,skill:v4model?v4Skill(book,v4model.regime,v4date(start)):null,
   factorLatest:context.latest,features:context.features,contextStatus:context.status,reactions:v4Responses(book),settlement};
 const rec={...safe,observerRevision:4,v4,study,recovered,byInputAge,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
