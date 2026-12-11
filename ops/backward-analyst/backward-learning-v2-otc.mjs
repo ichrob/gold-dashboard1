@@ -309,7 +309,6 @@ export default async () => {
     };
     const pf=features(primary);
     const slots=new Map(data.slots.map(x=>[x.at,x]));
-    const prePaired=Object.fromEntries(['LONG','SHORT'].map(side=>[side,new Set(data.slots.filter(x=>x.sides[side]?.state==='paired').map(x=>x.at))]));
     const hasWindow=(series,at)=>{for(let j=0;j<30;j++)if(!series.has(at+j*MIN))return false;return true};
     const missingLast=[];for(let at=Math.max(start,end2-60*MIN);at<end2;at+=MIN)if(!primary.has(at))missingLast.push(at);
     // Query existing independent archival provider only when primary continuity has a gap.
@@ -405,14 +404,24 @@ export default async () => {
     }
     data.slots=[...slots.values()].sort((a,b)=>a.at-b.at);data.lastHour=key;data.recovery=recovery;data.openReceipt=openReceipt;
     // Same-hour migration/repair may improve a receipt, but never create duplicate hourly evidence.
-    const hourEpoch=Math.floor(now/HOUR), hourStart=hourEpoch*HOUR;
+    const hourEpoch=Math.floor(now/HOUR);
     const oldHours=Array.isArray(data.hourReceipts)?data.hourReceipts:[];
-    const hourProof={hourEpoch,hourKey:key,observedAt:iso(now),source:openReceipt.source,regime:openReceipt.regime,recoveryMissing:recovery.primaryMissing60m,unresolved:recovery.unresolved,sides:{}};
+    const hourProof={fullPair:true,hourEpoch,hourKey:key,observedAt:iso(now),source:openReceipt.source,regime:openReceipt.regime,recoveryMissing:recovery.primaryMissing60m,unresolved:recovery.unresolved,sides:{}};
     for(const side of ['LONG','SHORT']){
-      const d=openReceipt.arms.find(x=>x.side===side),closed=data.slots.filter(x=>x.at>=hourStart-HOUR&&x.at+STEP<=end2&&x.sides[side]?.state==='paired'&&!prePaired[side].has(x.at)&&x.sides[side].results?.length===ARMS.length&&x.sides[side].results.every(r=>Number.isFinite(r.n)&&Number.isFinite(r.s)&&[0,1].includes(r.e)));
-      const previous=oldHours.find(x=>x.hourEpoch===hourEpoch)?.sides?.[side];
-      const modelClosedTimes=[...new Set([...(previous?.modelClosedTimes??previous?.closedTimes??[]),...closed.map(x=>x.at)])].sort((a,b)=>a-b).slice(-4);
-      const closedTimes=[...new Set([...(previous?.closedTimes??[]),...closed.filter(x=>!isOwnerModel(x.sides[side])).map(x=>x.at)])].sort((a,b)=>a-b).slice(-4);
+      const d=openReceipt.arms.find(x=>x.side===side);
+      // Exactly two adjacent, completed half-hours. Never carry a partial receipt forward.
+      const expected=[openAt-HOUR,openAt-STEP];
+      const closed=expected.map(at=>slots.get(at)?.sides?.[side]);
+      const complete=expected.every((at,i)=>{
+        const x=closed[i];
+        return at>=start&&at+STEP<=end2&&x?.state==='paired'&&
+          Number.isSafeInteger(x.knownAt)&&x.knownAt>=start&&x.knownAt<at&&
+          x.modelEvidence===d?.modelEvidence&&[OWNER_MODEL,'issuer-terms-model'].includes(x.modelEvidence)&&
+          Array.isArray(x.results)&&x.results.length===ARMS.length&&
+          x.results.every(r=>Number.isFinite(r?.n)&&Number.isFinite(r?.s)&&[0,1].includes(r?.e));
+      });
+      const modelClosedTimes=complete?expected:[];
+      const closedTimes=complete&&d.modelEvidence==='issuer-terms-model'?expected:[];
       const indicators=d?.indicatorPathsComputed??0, researchProductKnown=typeof d?.eligibleProduct==='string', productKnown=researchProductKnown&&d.modelEvidence!==OWNER_MODEL;
       hourProof.sides[side]={indicators,productKnown,researchProductKnown,modelEvidence:d?.modelEvidence??null,modelClosedTimes,researchStatus:indicators===ARMS.length&&researchProductKnown&&modelClosedTimes.length>0&&recovery.unresolved===0?'complete':!researchProductKnown?'product-gap':'waiting-slot',closedTimes,allArms:closedTimes.length>0?ARMS.length:0,
         status:indicators===ARMS.length&&productKnown&&closedTimes.length>0&&recovery.unresolved===0?'complete':indicators!==ARMS.length||recovery.unresolved>0?'source-gap':!productKnown?'product-gap':'waiting-slot'};
@@ -421,9 +430,20 @@ export default async () => {
     if(data.hourReceipts.length>14)throw Error('hour proof budget');
     const operationalEvidence={schema:'v2-hourly-proof-v1',requiredConsecutiveHours:3,observedAt:iso(now),hoursRecorded:data.hourReceipts.length,sides:{}};
     for(const side of ['LONG','SHORT']){
-      let streak=0,last=hourEpoch;
-      for(const h of [...data.hourReceipts].reverse()){if(h.hourEpoch!==last||h.sides?.[side]?.status!=='complete')break;streak++;last--;}
-      let modelStreak=0,modelLast=hourEpoch;for(const h of [...data.hourReceipts].reverse()){if(h.hourEpoch!==modelLast||!['complete'].includes(h.sides?.[side]?.researchStatus??h.sides?.[side]?.status))break;modelStreak++;modelLast--;}
+      const count=model=>{
+        let n=0;
+        for(const h of [...data.hourReceipts].reverse()){
+          const receipt=h.sides?.[side],times=model?receipt?.modelClosedTimes:receipt?.closedTimes;
+          const end=openAt-n*HOUR;
+          if(h.hourEpoch!==hourEpoch-n||h.fullPair!==true||
+             (model?receipt?.researchStatus:receipt?.status)!=='complete'||
+             receipt.modelEvidence!==hourProof.sides[side].modelEvidence||
+             times?.length!==2||times[0]!==end-HOUR||times[1]!==end-STEP)break;
+          n++;
+        }
+        return n;
+      };
+      const streak=count(false),modelStreak=count(true);
       operationalEvidence.sides[side]={current:hourProof.sides[side],consecutiveCompleteHours:streak,status:streak>=3?'three-hour-verified':'not-yet-verified',researchModelConsecutiveHours:modelStreak,researchModelStatus:modelStreak>=3?'three-hour-model-verified':'not-yet-verified'};
     }
     operationalEvidence.allDirectionsVerified=Object.values(operationalEvidence.sides).every(x=>x.status==='three-hour-verified');

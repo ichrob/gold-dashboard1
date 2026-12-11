@@ -101,3 +101,27 @@ for(const d of dates('2027-01-05',5))v2Day(d,[1,-2,100,100,100,100,100,100,100,1
 now=Date.parse('2027-01-11T15:58:00Z');await run();c=getV2().cohorts['LONG/uptrend'];assert.equal(c.drift.status,'degraded');
 now=Date.parse('2027-01-12T15:58:00Z');await run();c=getV2().cohorts['LONG/uptrend'];assert.equal(c.phase,'development');assert.equal(c.cycleStart,'2027-01-12');assert.equal(c.history.length,1);assert.equal(c.devSlots,0);
 console.log('PASS V2: independent slots, all ten arms, eight regimes/sides, source fallback, late quarantine, interpolation noncausal, freeze/holdout, drift and fresh cycle, zero orders.');
+
+// At 16:10 only 15:30 could use the 15:28 anchor. Never count 15:00.
+ownerRows=[];handsetRow=null;ownerUnconfirmed=false;short=true;
+await initialize();now=Date.parse('2026-12-10T16:10:00Z');await run();
+assert.equal(getV2().operationalEvidence.sides.SHORT.consecutiveCompleteHours,0,'late first anchor');
+assert.equal(getV2().operationalEvidence.sides.SHORT.researchModelConsecutiveHours,0);
+for(const missing of ['15:35','16:05']){
+  await initialize();gapAt=Date.parse('2026-12-10T'+missing+':00Z');await run();
+  assert.equal(getV2().operationalEvidence.sides.SHORT.consecutiveCompleteHours,0);
+}
+for(const change of ['legacy','duplicate','mixed','shift']){
+  await initialize();await run();
+  const date='2026-12-10',day=readDay(date),h=day.hourReceipts.at(-1),side=h.sides.SHORT;
+  assert.equal(side.closedTimes.length,2);
+  if(change==='legacy')delete h.fullPair;
+  if(change==='duplicate')side.closedTimes[1]=side.closedTimes[0];
+  if(change==='mixed')side.modelEvidence='owner-screenshot-otc-model';
+  if(change==='shift')side.closedTimes=side.closedTimes.map(t=>t+30*MIN);
+  state.set(k('v2',dayKey(date)),JSON.stringify(day));
+  now=Date.parse('2026-12-10T17:58:00Z');await run();
+  assert.equal(getV2().operationalEvidence.sides.SHORT.consecutiveCompleteHours,1,change);
+}
+now=Date.parse('2026-12-11T08:10:00Z');await run();
+assert.equal(getV2().operationalEvidence.sides.SHORT.consecutiveCompleteHours,0);
