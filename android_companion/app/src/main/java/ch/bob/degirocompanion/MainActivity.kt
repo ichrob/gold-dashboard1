@@ -54,12 +54,14 @@ class MainActivity : Activity() {
     private var navigateHandy: ((String, String?) -> Unit)? = null
     private var handyPage = "Start"
     private var homeLocalStatus: TextView? = null
+    private var productRereadStatus: TextView? = null
 
     private fun showHandyPage(page: String, group: String? = null) {
         navigateHandy?.invoke(page, group)
     }
 
     private fun refreshHomeStatus() {
+        if (handyPage == "Produkte") productRereadStatus?.text = ProductRereadMarks.summary(this)
         val reader = if (ProductReadDiagnostics.connected) "verbunden" else "nicht verbunden"
         val workflow = if (WorkflowService.instance != null) "verbunden" else "nicht verbunden"
         val activity = if (MorningReadRun.running || GoldSearchRun.running) "Produktlesen aktiv"
@@ -237,6 +239,7 @@ class MainActivity : Activity() {
         label("Deine wichtigsten Funktionen", home)
         section = products
         label("Produkte und DEGIRO-Leser")
+        productRereadStatus = label(ProductRereadMarks.summary(this), products).apply { setTextIsSelectable(true) }
         button("Goldprodukte direkt öffnen") { quickOpen(PhoneTask.OPEN_PRODUCTS) }
         
         // Reuse the ALREADY INSTALLED, signed Bob-Handy accessibility

@@ -59,6 +59,7 @@ class ProductReadActivity : Activity() {
         }
     }
     private lateinit var result: TextView
+    private lateinit var rereadMarks: TextView
     /** Never overwritten by the once-per-second read-status refresh. */
     private lateinit var readerSetup: Button
     private lateinit var startFeedback: TextView
@@ -142,6 +143,8 @@ class ProductReadActivity : Activity() {
         button("Prüfung stoppen") { requestStopConfirmation() }
         result=TextView(this).apply { textSize=18f;setTextIsSelectable(true) }
         container.addView(result)
+        rereadMarks = TextView(this).apply { textSize=16f; setTextIsSelectable(true) }
+        container.addView(rereadMarks)
         container.addView(TextView(this).apply { tag = "pin_probe_status"; text = PinReadinessProbe.message; textSize = 18f })
         container.addView(TextView(this).apply { text="Morgenliste: Gold suchen, Hebelprodukte öffnen, Tastatur schließen, bis zu vier Listenbilder der zehn Top Ergebnisse mit Scrollen aufnehmen und an Bob übertragen. Android 14 oder neuer erforderlich." })
         container.addView(TextView(this).apply { text="Ein Start: DEGIRO öffnen, bekannte Fingerabdruck-Hinweise falls möglich schließen und eine sicher eingerichtete PIN einmal nur lokal eingeben. Erst wenn die Marktseite bestätigt ist, Gold und Hebelprodukte suchen, zehn Listenplätze übergeben und anhand des von Bob bestätigten Feldplans ausschließlich noch fehlende Produktangaben nachlesen. Ohne lokal eingerichtete PIN muss DEGIRO bereits angemeldet sein. Kein wiederholter PIN-Versuch. Bei unbekannter Login-Seite, Sperrbildschirm oder Orderansicht wird gestoppt. Die Kontokopfzeile wird bei Bildern ausgeschnitten. Bereits gespeicherte Originalbelege bleiben erhalten; ein fehlerhafter Lauf überschreibt keine gültige Liste. Handy entsperrt lassen, während des Laufs nicht bedienen. STOPP beendet den Ablauf. Keine Orders und keine automatische Handelsfreigabe." })
@@ -846,9 +849,12 @@ class ProductReadActivity : Activity() {
             val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Zuerst eine Goldliste einlesen."))
             val ids=saved.getJSONArray("isins")
             val names=(0 until ids.length()).map { ids.getString(it) }.toTypedArray()
-            val checked=BooleanArray(names.size)
+            val batch=saved.getString("listBatchId")
+            val suggested=ProductRereadMarks.suggested(this,batch,names.toList())
+            val checked=BooleanArray(names.size) { names[it] in suggested }
+            val labels=names.map { ProductRereadMarks.label(this,batch,it) }.toTypedArray()
             AlertDialog.Builder(this).setTitle("Produktkurse gezielt auffrischen")
-                .setMultiChoiceItems(names,checked) { dialog,which,value ->
+                .setMultiChoiceItems(labels,checked) { dialog,which,value ->
                     if(value && checked.count { it }>3) {
                         checked[which]=false
                         (dialog as AlertDialog).listView.setItemChecked(which,false)
@@ -898,6 +904,7 @@ class ProductReadActivity : Activity() {
                             !ProductReadRequest.active(SystemClock.elapsedRealtime()) && !LoginToReadHandoff.pending(SystemClock.elapsedRealtime())) { "Anderer Lauf aktiv; keine zweite Bedienung gestartet." }
                         val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
                         MorningReadRun.rememberRefreshSource(this,saved.toString())
+                        ProductRereadMarks.confirmRefresh(this, saved.getString("listBatchId"), reply, plan)
                         val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan,formDraft)
                         // A previous idle entry-read or settings session must
                         // not be re-used as an unrelated product-read session.
@@ -1257,6 +1264,7 @@ class ProductReadActivity : Activity() {
                 it.resolveInfo.serviceInfo.name == ProductReadService::class.java.name }
     }
     private fun refresh() {
+        rereadMarks.text=ProductRereadMarks.summary(this)
         window.decorView.findViewWithTag<TextView>("pin_probe_status")?.text = PinReadinessProbe.message
         displayedRequestActive = ProductReadRequest.active(SystemClock.elapsedRealtime())
         val value = ProductReadSession.get(SystemClock.elapsedRealtime())

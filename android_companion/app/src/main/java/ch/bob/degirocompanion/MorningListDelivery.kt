@@ -192,6 +192,7 @@ internal object MorningListDelivery {
                         val ids=response.optJSONArray("detailIsins")
                         val values=if(ids==null) null else (0 until ids.length()).map { ids.optString(it) }
                         val plan=values?.let { SelectiveDetailPlan.parse(response.optJSONArray("detailPlan"),it) }
+                        ProductRereadMarks.rememberPlan(c,batch,body,plan)
                         if(PhoneRemote.active() && PhoneRemote.sessionId()==session && plan!=null && plan.isNotEmpty()) {
                             status(c,"✅ Goldliste: 10 Produkte bei Bob bestätigt. Fehlende Felder von " +
                                 plan.size + " Produkten werden jetzt gezielt in DEGIRO nachgelesen.")

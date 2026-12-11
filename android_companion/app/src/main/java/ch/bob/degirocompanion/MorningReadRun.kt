@@ -18,6 +18,8 @@ internal object MorningReadRun {
     var attempt = 1; private set
     var backSteps = 0
     private var started = 0L
+    // Only the existing authenticated Gold-list detail handoff opts in. Never a new broker session.
+    private var automaticReread = false
     val target: String get() = data?.getJSONArray("isins")?.optString(index).orEmpty()
     val count: Int get() = data?.getJSONArray("isins")?.length() ?: 0
     fun currentSnapshot(): String? = data?.toString()
@@ -206,6 +208,7 @@ internal object MorningReadRun {
         val values = all.take(limit)
         check(all.all { SeriesEvidence.validIsin(it) } && all.toSet().size == all.size)
         GoldSearchRun.clear()
+        automaticReread=false
         data = JSONObject().put("batchId", nonce).put("listUploadedAt", at).put("requestedCount", limit)
             .put("appVersionCode",c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("revision",0).put("isins", JSONArray(values)).put("results", JSONArray()).put("events", JSONArray())
@@ -246,8 +249,14 @@ internal object MorningReadRun {
         if(requested!=null) data!!.put("requestedFields",JSONObject().apply {
             values.forEach { put(it,JSONArray(requested.getValue(it))) }
         })
+        // Explicitly scoped to the confirmed daily Gold list, not signal-entry,
+        // order-form rehearsals, unverified research or manual refresh sessions.
+        automaticReread=listBatchId!=null && requested!=null && originalListAt==null &&
+            requestBatchId==null && !researchOnly
         index=0;attempt=1;reading=false;backSteps=0;started=SystemClock.elapsedRealtime()
         persist(c, newRun=true)
+        if(automaticReread) check(prefs(c).edit().putString("automaticRereadBatch",
+            data!!.getString("batchId")).commit()) { "Nachlesestatus konnte nicht gespeichert werden." }
         running=true
         PhoneDiagnostics.queue(c)
     }
@@ -274,8 +283,12 @@ internal object MorningReadRun {
             (0 until requested.length()).map { requested.getString(it) }
             else listOf("Geld","Brief","Anzeigezeit","Hebel","KO-Schwelle","Basispreis","Bv")
         val missing=required.filterNot { draft.contains("$it (Anzeige ungeprüft): ") }
+        val explicitNoQuote=draft.lineSequence().any {
+            it == "Kursstatus (Anzeige ungeprüft): Geld/Brief nicht angezeigt" ||
+                (automaticReread && it == "Kursstatus (Anzeige ungeprüft): Ansicht zeigt 'No data available'; kein beschriftetes Geld/Brief-Paar sichtbar")
+        }
         val finalCode=if(draft.isNotEmpty()) (if(missing.isEmpty()) "COMPLETE"
-            else if(draft.lineSequence().any { it == "Kursstatus (Anzeige ungeprüft): Geld/Brief nicht angezeigt" } &&
+            else if(explicitNoQuote &&
                 !draft.contains("Geld (Anzeige ungeprüft): ") && !draft.contains("Brief (Anzeige ungeprüft): ")) "QUOTES_UNAVAILABLE"
             else "PARTIAL") else code
         val results=data!!.getJSONArray("results")
@@ -296,12 +309,23 @@ internal object MorningReadRun {
             else prior.put("attempts",attempt)
         }
         event(c,finalCode)
-        ProductDetailDelivery.streamCurrent(c)
-        if(!researchOnlyActive() && MorningReadRetryPolicy.retry(finalCode,draft.isNotEmpty(),missing,attempt)) {
+        if(importedListRun()) savedResult()?.let { row ->
+            ProductRereadMarks.readResult(c,data!!.getString("listBatchId"),target,required,row)
+        }
+        val retry=!researchOnlyActive() && MorningReadRetryPolicy.retry(finalCode,draft.isNotEmpty(),
+            missing,attempt,automaticReread)
+        // During the new bounded retry keep the first original in the durable
+        // outbox; do not add an intermediate upload to the ordinary final stream.
+        if(!automaticReread || !retry) ProductDetailDelivery.streamCurrent(c)
+        if(retry) {
             attempt++; reading=false;backSteps=0;return true
         }
         index++;skipCompleted();attempt=(savedResult()?.optInt("attempts") ?: 0)+1;reading=false;backSteps=0
-        if(index>=count) { running=false;return false }
+        if(index>=count) {
+            running=false
+            if(automaticReread) publishRereadReport(c, interrupted=false)
+            return false
+        }
         return true
     }
     private fun savedResult(): JSONObject? {
@@ -313,7 +337,7 @@ internal object MorningReadRun {
             val row=savedResult() ?: break
             val missing=row.optJSONArray("missingFields") ?: JSONArray()
             if(data?.optBoolean("researchOnly")!=true && MorningReadRetryPolicy.retry(row.optString("code"),row.optString("draft").isNotEmpty(),
-                    (0 until missing.length()).map { missing.optString(it) },row.optInt("attempts"))) break
+                    (0 until missing.length()).map { missing.optString(it) },row.optInt("attempts"),automaticReread)) break
             index++
         }
     }
@@ -345,6 +369,8 @@ internal object MorningReadRun {
             ?: error("Kein fortsetzbarer aktueller Lauf. Bitte Gold-Produkte suchen und auslesen starten. Ältere Übertragungsberichte bleiben erhalten.")
         val saved=JSONObject(raw)
         check(System.currentTimeMillis()-Instant.parse(saved.getString("listUploadedAt")).toEpochMilli() in 0..86400000) { "Liste abgelaufen. Ergebnisse zuerst übertragen und neue Liste holen." }
+        automaticReread=prefs(c).getString("automaticRereadBatch",null)==saved.optString("batchId") &&
+            saved.has("requestedFields") && !saved.optBoolean("researchOnly",false)
         data=saved;index=0;skipCompleted()
         check(index<count) { "Keine weiteren Leseversuche offen. Gespeicherte Ergebnisse an Bob übertragen." }
         GoldSearchRun.clear()
@@ -359,7 +385,29 @@ internal object MorningReadRun {
         val wasRunning=running
         try { if(running) runCatching { event(c,code) } } finally { running=false;reading=false }
         PhoneDiagnostics.queue(c)
+        if(wasRunning && automaticReread) publishRereadReport(c, interrupted=true)
         if(wasRunning && code!="USER_STOP") onStopped?.invoke()
+    }
+    /** Use only the durably stored run, not a partially updated in-memory draft.
+     * A notification is a local reading report, never source or trading approval. */
+    private fun publishRereadReport(c: Context, interrupted: Boolean) {
+        runCatching {
+            val current=data ?: return
+            val saved=JSONObject(prefs(c).getString(RunOutbox.CURRENT,null) ?: return)
+            val batch=current.getString("batchId")
+            if(saved.optString("batchId")!=batch || prefs(c).getString("automaticRereadBatch",null)!=batch) return
+            val ids=saved.getJSONArray("isins")
+            val planned=(0 until ids.length()).map { ids.getString(it) }
+            val rows=saved.getJSONArray("results")
+            val results=(0 until rows.length()).map { i ->
+                val row=rows.getJSONObject(i)
+                val missing=row.getJSONArray("missingFields")
+                ProductRereadReportPolicy.Row(row.getString("isin"),row.getString("code"),
+                    row.getInt("attempts"),(0 until missing.length()).map { missing.getString(it) })
+            }
+            val report=ProductRereadReportPolicy.report(planned,results,interrupted) ?: return
+            ProductRereadNotice.publish(c,batch,saved.optInt("resumeCount"),report)
+        }
     }
     fun acknowledge(c: Context, batchId: String, revision: Int): Boolean {
         val before=entries(c)
