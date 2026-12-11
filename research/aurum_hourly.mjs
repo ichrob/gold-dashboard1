@@ -234,7 +234,7 @@ const met=await cloudflare.request({path:"/graphql",method:"POST",body:{query:'q
   const {ops,storage}=met.data.viewer.accounts[0];
   ensure(ops.length>0&&ops.length<100&&storage.length===1&&storage[0].dimensions.bucketName==='bob-private-archive','metrics_incomplete');
   const count=ops.reduce((s,x)=>s+x.sum.requests,0),s=storage[0].max,total=s.payloadSize+s.metadataSize;
-  ensure(Number.isSafeInteger(count)&&count>0&&count+55<700000&&Number.isSafeInteger(total)&&total>0&&total+524288<7000000000,'quota');
+  ensure(Number.isSafeInteger(count)&&count>0&&count+72<700000&&Number.isSafeInteger(total)&&total>0&&total+524288<7000000000,'quota');
   return {count,total};
 }
 const root="/accounts/"+accountId+"/r2/buckets/bob-private-archive/objects";
@@ -262,12 +262,13 @@ async function restore(obj){
     Date.parse(obj.last_modified)>=rec.issuedAt-2000,'checkpoint_identity');
   return rec;
 }
-async function readBars(head,first){
+async function readBars(head,required,first=required){
   validateHead(head);
   let id=head.tip,cursorAt=head.after,bytes=0,rows=0;
   const seen=new Set(),byTime=new Map(),ties=new Set();
   while(id&&cursorAt[0]>=first+MIN){
-    ensure(!seen.has(id)&&seen.size<maxPages,'archive_limit');
+    if(seen.size>=maxPages&&cursorAt[0]<required+MIN&&(first===required||seen.size>=50))break;
+    ensure(!seen.has(id)&&(seen.size<maxPages||cursorAt[0]<required+MIN),'archive_limit');
     seen.add(id);
     const data=await get(src+id+'.json.gz');
     bytes+=data.length;ensure(bytes<=1048576,'archive_budget');
@@ -281,8 +282,10 @@ async function readBars(head,first){
     }
     id=page.previous;cursorAt=page.after;
   }
-  ensure(first+MIN>=head.start,'archive_start');
+  ensure(required+MIN>=head.start,'archive_start');
+  const complete=start=>start>=first&&start+MIN>=head.start&&(!id||cursorAt[0]<start+MIN);
   function window(start,n,cut){
+    if(!complete(start))return null;
     const bars=[];
     for(let t=start;t<start+n*MIN;t+=MIN){
       const v=byTime.get(t);
@@ -298,7 +301,7 @@ async function readBars(head,first){
     const v=byTime.get(b.openTime);
     return {openTime:b.openTime,availableAt:b.availableAt,originalSha:v.row.digest,pageSha:v.page};
   })));
-  return {window,proof,stats:{bytes,pages:seen.size,rows,head:head.tip,seenAt:head.after[0]}};
+  return {window,proof,complete,contains:key=>seen.has(key),stats:{bytes,pages:seen.size,rows,head:head.tip,seenAt:head.after[0]}};
 }
 // Independent experimental benchmark: 256 circular 5-minute block resamples of
 // the last 60 centered log returns. No fitted drift or retrospective tuning.
@@ -347,9 +350,9 @@ async function settle(f,w,cut){
       benchmark:score(p.benchmark,y),analog:p.analog?score(p.analog,y):null};
   }
 }
-async function replay(w,slot,open,cut){
+async function replay(w,slot,open,cut,holds=HOLDS){
   const result=[];
-  for(const h of HOLDS){
+  for(const h of holds){
     const entry=slot-h*MIN;
     if(entry-MIN<open||slot+MIN>cut){result.push({h,status:entry-MIN<open?'outside_session':'not_mature'});continue}
     const b=w.window(entry-63*MIN,h+63,cut);
@@ -370,8 +373,80 @@ async function replay(w,slot,open,cut){
   }
   return result;
 }
+// A delayed comparison is an immutable supplement bound to the original hour.
+// It cannot contain a new forecast, advance the cohort or update an account.
+const pendingHolds=r=>r?.replay?.filter(x=>x.status==='not_mature').map(x=>x.h)??[];
+const table=xs=>xs.map(x=>[x.h,x.status,x.arms?.length??0,x.exits?.filter(e=>e.policies).length??0]);
+const recoveryPath=obj=>'research/aurum-replay-recovery-1/'+obj.sha+'/';
+async function loadSupplement(obj,r){
+  const path=recoveryPath(obj);
+  const q=await cloudflare.request({method:'GET',path:root,query:{prefix:path,per_page:2}});
+  ensure(q.success&&Array.isArray(q.result)&&q.result.length<=1&&!q.result_info?.is_truncated,'ambiguous_supplement');
+  if(!q.result.length)return null;
+  const o=q.result[0];
+  ensure(o.key.startsWith(path)&&/^[0-9a-f]{64}\.json\.gz$/.test(o.key.slice(path.length))&&
+    o.storage_class==='Standard'&&o.size>0&&o.size<65536,'invalid_supplement_object');
+  const bytes=await get(o.key),sha=await hash(bytes);
+  ensure(bytes instanceof Uint8Array&&bytes.length===o.size&&o.key===path+sha+'.json.gz','supplement_digest');
+  const v=JSON.parse(decode(await zip(bytes,true)));
+  ensure(v.kind==='late_replay_1'&&v.model===model&&v.parent===obj.sha&&v.slot===r.slot&&
+    v.action==='WAIT'&&v.productionEligible===false&&v.realOrders===false&&
+    v.archive.seenAt>=r.slot+MIN&&v.archive.seenAt<=v.recordedAt&&v.recordedAt>=r.issuedAt&&
+    v.recordedAt<=Date.parse(o.last_modified)+2000&&
+    !Object.hasOwn(v,'forecast')&&!Object.hasOwn(v,'cohort')&&
+    JSON.stringify(v.replay.map(x=>x.h))===JSON.stringify(pendingHolds(r))&&
+    v.replay.every(x=>['flat','missing'].includes(x.status)||
+      x.status==='proxy'&&x.arms.length===ACTIONS.length&&SHA.test(x.proof)),'supplement_identity');
+  return {sha,parent:v.parent,slot:v.slot,storedAt:Date.parse(o.last_modified),replay:table(v.replay)};
+}
+async function recover(obj,r,w,cut,open){
+  const wanted=pendingHolds(r);
+  if(!wanted.length||cut<r.slot+MIN)return null;
+  if(!w.contains(r.archive.head))return {slot:r.slot,status:'unlinked_archive'};
+  const start=r.slot-(Math.max(...wanted)+63)*MIN;
+  if(!w.complete(start))return {slot:r.slot,status:'recovery_budget'};
+  const replayed=await replay(w,r.slot,open,cut,wanted);
+  ensure(replayed.every(x=>['proxy','flat','missing'].includes(x.status)),'invalid_recovery');
+  const v={...safe,kind:'late_replay_1',parent:obj.sha,slot:r.slot,recordedAt:Date.now(),archive:w.stats,replay:replayed};
+  const bytes=await zip(enc.encode(JSON.stringify(v,(_,x)=>{
+    ensure(typeof x!=='number'||Number.isFinite(x),'nonfinite_recovery');return x;
+  })));
+  const digest=await hash(bytes);
+  ensure(bytes.length<65536&&(await list())[0]?.sha===obj.sha,'recovery_race');
+  const existing=await loadSupplement(obj,r);
+  if(existing)return existing;
+  await cloudflare.request({method:'PUT',path:root+'/'+recoveryPath(obj)+digest+'.json.gz',
+    contentType:'application/octet-stream',body:bytes});
+  const proof=await loadSupplement(obj,r);
+  ensure(proof?.sha===digest,'recovery_readback');
+  return proof;
+}
+// Starting at revision 2, separate error by age of the latest closing price.
+// Never infer an old forecast's age from a later observation.
+function observeAge(groups,f,i,x){
+  if(!Number.isFinite(f.inputAgeMs)||f.inputAgeMs<0)return;
+  const key=f.inputAgeMs<=5*MIN?'through5m':f.inputAgeMs<=10*MIN?'through10m':'over10m';
+  const row=groups[key]??=HORIZONS.map(minutes=>({minutes,n:0,missing:0,brierDelta:0,maeDelta:0}));
+  const a=row[i];
+  if(x.missing){a.missing++;return}
+  a.n++;a.brierDelta+=x.benchmark.brier-.25;a.maeDelta+=x.benchmark.mae-x.maeFlat;
+}
+function quality(r){
+  return {sourceAgeSeconds:r.input?.minutes?Math.round((r.issuedAt-r.input.end-MIN)/1000):null,
+    archiveLagSeconds:Math.round((r.issuedAt-r.archive.seenAt)/1000),
+    byInputAge:r.byInputAge??{},openHolds:pendingHolds(r),remainingTargets:[...r.pending,...(r.forecast?[r.forecast]:[])]
+      .reduce((n,f)=>n+f.paths.filter(p=>!p.counted).length,0),
+    horizons:r.cohort.map(c=>({minutes:c.minutes,n:c.n,missing:c.missing,
+      brierVsHalf:c.n?c.brier/c.n-.25:null,maeVsFlat:c.n?(c.mae-c.flat)/c.n:null,
+      coverage:c.n?c.covered/c.n:null,analogN:c.analogN}))};
+}
+function supplementSummary(r,o,extra){
+  const view=summary(r,o,'already_recorded');
+  if(extra?.sha)view.quality.openHolds=[];
+  return {...view,supplement:extra};
+}
 function summary(r,object,status){
-  return {...safe,status,slot:r.slot,issuedAt:r.issuedAt,sha:object.sha,prior:r.prior,
+  return {...safe,status,quality:quality(r),recovered:r.recovered??null,slot:r.slot,issuedAt:r.issuedAt,sha:object.sha,prior:r.prior,
     archive:r.archive,bytes:object.size,capacity:r.capacity,storedAt:Date.parse(object.last_modified),
     input:r.input,forecast:r.forecast?.paths.length??0,start:r.forecast?.start??null,
     timely:r.forecast?Date.parse(object.last_modified)<r.forecast.start:false,
@@ -386,14 +461,32 @@ const budget=await capacity(),priorObjects=await list(),prev=priorObjects[0];
 const prior=prev?await restore(prev):null;
 if(prior){
   ensure(prior.slot<=slot&&prior.prior===(priorObjects[1]?.sha??null),'chain_broken');
-  if(prior.slot===slot)return summary(prior,prev,'already_recorded');
+  if(prior.slot===slot&&!pendingHolds(prior).length)return summary(prior,prev,'already_recorded');
 }
+const same=prior?.slot===slot;
+const delayed=prior&&prior.slot>=open&&slot-prior.slot<=hour?pendingHolds(prior):[];
+let recovered=delayed.length?await loadSupplement(prev,prior):null;
+if(same&&recovered)return supplementSummary(prior,prev,recovered);
 const raw=await get(src+'head.json');
 const head=typeof raw==='string'?JSON.parse(raw):raw instanceof Uint8Array?JSON.parse(decode(raw)):raw;
 validateHead(head);
 const cut=head.after[0];
 ensure(cut<=at&&at-cut<=15*MIN,'archive_stale');
-const w=await readBars(head,slot-363*MIN);
+// Read only eligible session windows and unscored forecasts. Never truncate a
+// mandatory window to make a delayed comparison fit.
+const endOpen=Math.floor(cut/MIN)*MIN-2*MIN;
+const holds=HOLDS.filter(h=>slot-(h+1)*MIN>=open&&slot+MIN<=cut);
+const starts=[endOpen-60*MIN,...holds.map(h=>slot-(h+63)*MIN)];
+for(const f of [...(prior?.pending??[]),...(prior?.forecast?[prior.forecast]:[])])
+  if(f.day===day&&f.paths.some(p=>!p.counted&&f.start+(p.minutes+1)*MIN<=cut))
+    starts.push(Math.max(f.start,slot-363*MIN));
+const required=Math.min(...starts);
+const need=delayed.length&&!recovered&&cut>=prior.slot+MIN;
+if(same&&!need)return summary(prior,prev,'already_recorded');
+const first=need?Math.min(required,prior.slot-(Math.max(...delayed)+63)*MIN):required;
+const w=await readBars(head,required,first);
+if(need)recovered=await recover(prev,prior,w,cut,open);
+if(same)return supplementSummary(prior,prev,recovered);
 const end=Math.floor(cut/MIN)*MIN-2*MIN;
 const bars=w.window(end-60*MIN,61,cut);
 const input=bars?{minutes:61,proof:await w.proof(bars),end}:{minutes:0,reason:'missing_or_conflicted'};
@@ -405,7 +498,7 @@ if(prior?.forecast){
   f.late=Date.parse(prev.last_modified)>=f.start;
   pending.push(f);
 }
-const keep=[];
+const keep=[],byInputAge=prior?.byInputAge??{};
 for(const f of pending){
   if(!f.late)await settle(f,w,cut);
   for(const [i,p] of f.paths.entries()){
@@ -414,6 +507,7 @@ for(const f of pending){
     if(!p.result)continue;
     p.counted=true;
     const c=cohort[i],x=p.result;
+    observeAge(byInputAge,f,i,x);
     if(x.missing){c.missing++;continue}
     c.n++;c.brier+=x.benchmark.brier;c.mae+=x.benchmark.mae;c.flat+=x.maeFlat;c.covered+=Number(x.benchmark.covered);
     const bin=c.bins[Math.min(9,Math.floor(x.benchmark.p*10))];
@@ -431,8 +525,8 @@ ensure(prev?.sha===preflight?.sha,'concurrent_change');
 const issuedAt=Date.now(),start=(Math.floor(issuedAt/MIN)+1)*MIN;
 ensure(issuedAt<slot+hour&&issuedAt-cut<=16*MIN,'missed_window');
 const paths=predictions?.paths.filter(p=>start+(p.minutes+1)*MIN<=close-hour-15*MIN);
-const forecast=paths?.length?{...predictions,paths,day,start,issuedAt,proof:input.proof}:null;
-const rec={...safe,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
+const forecast=paths?.length?{...predictions,paths,day,start,issuedAt,inputAgeMs:issuedAt-end-MIN,proof:input.proof}:null;
+const rec={...safe,observerRevision:2,recovered,byInputAge,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
   pending:keep,settlements:pending.filter(x=>!keep.includes(x)),memory:memory.slice(-672),cohort,
   missedHours:prior?.missedHours??0,replay:replayed};
 if(prior)rec.missedHours+=Math.max(0,(slot-Math.max(open,prior.slot+hour))/hour);
