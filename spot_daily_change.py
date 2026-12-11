@@ -1,4 +1,4 @@
-"""Display-only change against Investing.com's explicit XAU/USD previous close."""
+"""Shared Investing.com XAU/USD page: previous close and strictly checked standby spot."""
 import json
 import math
 import re
@@ -14,6 +14,8 @@ _lock = threading.Lock()
 _thread = None
 _reference = None
 _successful_at = None
+_spot_quote = None
+_last_standby_demand = float("-inf")
 
 
 class SourceStale(ValueError):
@@ -44,14 +46,25 @@ def parse(body, now=None):
         raise ValueError('Spot-Vergleichskurs oder Quellenzeit ungültig')
     if now-at > 300:
         raise SourceStale('Spot-Quelle liefert vorübergehend keinen aktuellen Stand')
-    return dict(previousClose=quote['lastClose'], observedAt=at,
-                source='Investing.com · XAU/USD', sourceUrl=URL)
+    result = dict(previousClose=quote['lastClose'], observedAt=at,
+                  source='Investing.com · XAU/USD', sourceUrl=URL)
+    # The previous-close observation alone does not establish a live quote.
+    # Admit only the identified currency instrument's original LAST price,
+    # explicitly open and non-delayed, never its previous close or CFD.
+    if (positive(quote.get('last')) and base.get('isOpen') is True
+            and quote.get('isDelayed') is False and 0 <= now-at <= 60):
+        result['spotQuote'] = dict(price=quote['last'],
+            at=datetime.fromtimestamp(at, timezone.utc).isoformat(),
+            source='Investing.com · XAU/USD Spot', sourceUrl=URL,
+            underlying='XAU/USD', instrument='XAU/USD', observed=True,
+            proxyKind='investing-spot')
+    return result
 
 
 def refresh():
     global _successful_at
-    global _reference
-    request = Request(URL+'?_bob_ts='+str(int(time.time()//60)), headers={'User-Agent':'Mozilla/5.0 (Bob spot change)', 'Cache-Control':'no-cache'})
+    global _reference, _spot_quote
+    request = Request(URL+'?_bob_ts='+str(int(time.time()//30)), headers={'User-Agent':'Mozilla/5.0 (Bob spot change)', 'Cache-Control':'no-cache'})
     with urlopen(request, timeout=6) as response:
         if response.url.split('?',1)[0] != URL:
             raise ValueError('Unerwartete Spot-Weiterleitung')
@@ -59,12 +72,36 @@ def refresh():
         if len(body)>2000000:
             raise ValueError('Spot-Seite zu groß')
         reference = parse(body.decode('utf-8'))
+    spot = reference.pop("spotQuote", None)
     with _lock:
         if _reference and reference['observedAt'] < _reference['observedAt']:
             raise ValueError('Spot-Vergleichszeit rückläufig')
+        if (spot and _spot_quote and
+                (spot['at'] < _spot_quote['at'] or
+                 (spot['at'] == _spot_quote['at'] and spot['price'] != _spot_quote['price']))):
+            _spot_quote = None
+            raise ValueError('Investing spot clock regressed or conflicts')
         _reference = reference
+        _spot_quote = spot
         _successful_at = time.time()
+    print('BOB_SPOT_STANDBY state='+('verified' if spot else 'not-admitted'), flush=True)
     print('BOB_SPOT_CHANGE reference_checked source_at='+datetime.fromtimestamp(reference['observedAt'],timezone.utc).isoformat()+' previous_close='+str(reference['previousClose']), flush=True)
+
+
+def peek_spot(now=None):
+    """Read the existing worker's verified spot, with no extra network request."""
+    global _last_standby_demand
+    now = time.time() if now is None else now
+    _last_standby_demand = time.monotonic()
+    with _lock:
+        quote = dict(_spot_quote) if _spot_quote else None
+    if quote and 0 <= now-datetime.fromisoformat(quote['at']).timestamp() <= 60:
+        return quote
+    return None
+
+
+def standby_demand_active():
+    return time.monotonic()-_last_standby_demand <= 90
 
 
 def change(price, at, now=None):
@@ -105,6 +142,10 @@ def _run():
             print('BOB_SPOT_CHANGE source_stale', flush=True)
         except Exception as exc:print('BOB_SPOT_CHANGE error='+type(exc).__name__,flush=True)
         interval = 60 if background_push.degiro_session() != 'night' else background_push.degiro_poll_seconds()
+        # Reuse the existing worker, not another thread or request path.
+        # Only an active primary+first-backup outage needs the 30s cadence.
+        if standby_demand_active() and background_push.degiro_session() != 'night':
+            interval = 30
         threading.Event().wait(max(1,interval-(time.monotonic()-started)))
 
 

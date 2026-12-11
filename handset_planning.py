@@ -206,6 +206,10 @@ def tick(conn, evidence, quotes, market, bundle, now):
         input=json.dumps(request, allow_nan=False), text=True, capture_output=True,
         timeout=6, check=True, priority=2)
     result = json.loads(proc.stdout)
+    import handset_price_replay
+    # Use the completion clock so the existing evaluation cannot backdate a forecast.
+    handset_price_replay.attach(result,old,rows,comparison_quotes,request['spots'],
+                                max(now, int(time.time()*1000)))
     from handset_entry_check import assess
     for item in result.get('items', []):
         item['preEntryCheck'] = assess(item, now)
@@ -317,6 +321,8 @@ def model_plan_audit(conn, now=None):
                 freshAtRead=clock_within(fx_at,60000),
                 modelOnly=True, tradeApproved=False)
         rows.append(dict(isin=isin, direction=item.get('direction'),
+            screenPrice=({k:v for k,v in (source.get('screenPrice') or {}).items()
+                          if not k.startswith('_')} if current and not terminated and not excluded else None),
             status=status,mode=mode if status=='modeled-reference' else None,
             currency=source.get('modelCurrency') if display_ready else None,
             modelStop=source['modelStop'] if display_ready else None,
@@ -337,6 +343,9 @@ def model_plan_audit(conn, now=None):
         observedInput=sum(x['status']=='observed-input-reference' for x in rows),
         blocked=sum(x['status'] in ('unavailable','not-current') for x in rows),
         excluded=sum(x['status'] in ('excluded-factor','terminated') for x in rows),
+        screenPriceVersion=1,
+        screenPricesEstimated=sum((x.get('screenPrice') or {}).get('state')=='estimated' for x in rows),
+        screenPriceComparisons=sum(bool((x.get('screenPrice') or {}).get('comparison')) for x in rows),
         goldReferences=sum(x['goldReference']['state']=='available' for x in rows),
         goldOnly=sum(x['goldReference']['state']=='available' and
             x['status']=='unavailable' for x in rows),

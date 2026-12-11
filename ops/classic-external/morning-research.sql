@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS bob_classic_morning_research_v1 (
+  id INTEGER PRIMARY KEY CHECK(id=1), day TEXT NOT NULL, batch TEXT NOT NULL,
+  at INTEGER NOT NULL, attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 2),
+  daily INTEGER NOT NULL CHECK(daily BETWEEN 1 AND 3), state TEXT NOT NULL, payload TEXT
+)

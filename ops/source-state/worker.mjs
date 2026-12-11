@@ -1,4 +1,5 @@
-import {dispatchClassicTick} from './classic-dispatch.mjs';
+import {researchInput,liveResearchMarket,observeMembers,morningValuation} from '../classic-external/research-input.mjs';
+import {dispatchClassicTick,classicCronMinute} from './classic-dispatch.mjs';
 
 async function tursoQuery(env,sql,args=[]){
  const host='bob-operations-staging-ichrob.aws-eu-central-1.turso.io';
@@ -97,8 +98,10 @@ export default {
       ctx.waitUntil(capturePaperInput(env,scheduledTime));
     const marketTick = event.cron === '* * * * 1-5' ||
       (sharedTick && [1,2,3,4,5].includes(new Date(scheduledTime).getUTCDay()));
+    if (sharedTick && env.CLASSIC_MORNING_RESEARCH==='1')
+      ctx.waitUntil(morningValuation(env,classicCronMinute(scheduledTime),(name,key)=>readExternalStatus(env,name,key,0)));
     if (sharedTick && marketTick && env.CLASSIC_CAMPAIGN_ENABLED==='1') {
-      ctx.waitUntil(dispatchClassicTick(env,scheduledTime).then(result=>{
+      ctx.waitUntil(dispatchClassicTick(env,classicCronMinute(scheduledTime)).then(result=>{
         console.log('BOB_CLASSIC_TICK',{scheduledTime,status:result.status,slot:result.slot});
       },error=>{
         console.error('BOB_CLASSIC_TICK',{scheduledTime,status:'blocked',error:error.name});
@@ -122,6 +125,20 @@ export default {
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path === '/v1/classic-research-list') {
+      if (new URL(request.url).origin!=='https://research.internal'||request.method!=='GET'||
+          typeof env.CLASSIC_RESEARCH_TOKEN!=='string'||env.CLASSIC_RESEARCH_TOKEN.length<32||
+          request.headers.get('Authorization')!=='Bearer '+env.CLASSIC_RESEARCH_TOKEN) return new Response(null,{status:404});
+      try{
+        let result=await researchInput((name,key)=>readExternalStatus(env,name,key,0),liveResearchMarket);
+        if(result.state==='missing-committed-list'){
+          const row=await env.DB.prepare('SELECT digest,payload FROM bob_handset_runs_v1 ORDER BY rowid DESC LIMIT 1').first();
+          result=await observeMembers(row,liveResearchMarket,undefined,Date.now(),Date.now,(name,key)=>readExternalStatus(env,name,key,0));
+        }
+        return Response.json(result,{headers});
+      }
+      catch{return Response.json({state:'research-source-unavailable',realOrders:false},{status:503,headers});}
+    }
     if (path === '/v1/candle-results/fibonacci' && request.method === 'POST' && env.CANDLE_FIB_RESULT_TOKEN &&
         request.headers.get('Authorization') === 'Bearer '+env.CANDLE_FIB_RESULT_TOKEN)
       return fibonacciResults(request,env.DB.withSession('first-primary'));
@@ -169,7 +186,8 @@ export default {
         const packet = source === 'xaus' ? await xausPacket(frame, range) :
           await biquoteJson('/ohlc?interval='+frame+'&limit=1000');
         const observed = Date.now();
-        const receipt = await collectFrame(env,frame,true,source,packet,observed);
+        const verifyOnly = env.CANDLE_SINGLE_WRITER === '1';
+        const receipt = await collectFrame(env,frame,true,source,packet,observed,null,verifyOnly);
         return Response.json({packet,observed,receipt},{headers:{...headers,'Cache-Control':'no-store'}});
       } catch {
         return reply(503);
@@ -1204,7 +1222,14 @@ export async function saveCandleMemo(db,key,revision,rows) {
     .bind(key,revision,JSON.stringify(rows)).run();
 }
 
-async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null,scheduledTime=null) {
+export function verifiedReaderReceipt(key,baseline,target) {
+  if (!Number.isSafeInteger(baseline.head.revision) || baseline.head.revision < 1 || target.changed.length ||
+      baseline.rows.length !== target.rows.length || !target.rows.every((row,i)=>row===baseline.rows[i]))
+    throw Error('Original packet not yet committed');
+  return {sourceKey:key,revision:baseline.head.revision,changed:0,latest:target.final.latest};
+}
+
+async function collectFrame(env,frame,memoized,source='biquote',captured=null,observed=null,scheduledTime=null,verifyOnly=false) {
   let phase='packet';
   try {
     const packet=captured ?? (source==='xaus' ? await xausPacket(frame) : await biquoteJson('/ohlc?interval='+frame+'&limit=1000'));
@@ -1236,17 +1261,40 @@ async function collectFrame(env,frame,memoized,source='biquote',captured=null,ob
       }
     }
     phase='validation';
-    const target=source==='xaus' ? xausTarget(baseline.rows,packet,observed ?? Date.now(),frame) :
-      biquoteTarget(baseline.rows,packet,observed ?? Date.now(),frame);
-    const revision=baseline.head.revision+Number(target.changed.length>0);
+    const packetAt=observed ?? Date.now();
+    const target=source==='xaus' ? xausTarget(baseline.rows,packet,packetAt,frame) :
+      biquoteTarget(baseline.rows,packet,packetAt,frame);
+    if (verifyOnly) return verifiedReaderReceipt(key,baseline,target);
+    let revision=baseline.head.revision+Number(target.changed.length>0);
     if (target.changed.length) {
       phase='commit';
       const put=await commitCandleWindow(key,db,env,baseline.head.revision,target.previous,target.final);
       if (!put.ok) {
-        if (put.status===409) phase='commit-conflict';
+        if (put.status===409) {
+          phase='commit-conflict';
+          // A concurrent writer may already have applied this entire packet.
+          // Read its committed memo once. Never replay a stale write.
+          const won=await db.prepare(`SELECT h.revision,h.digest,m.payload FROM bob_candle_d1_head_v1 h
+            JOIN bob_candle_window_memo_v1 m ON m.source_key=h.source_key AND m.revision=h.revision
+            WHERE h.source_key=?`).bind(key).first();
+          if (won && won.revision>baseline.head.revision) {
+            const rows=JSON.parse(won.payload);
+            if (await candleHash('['+rows.join(',')+']')!==won.digest) throw Error('Window memo checksum mismatch');
+            const checked=source==='xaus'?xausTarget(rows,packet,packetAt,frame):biquoteTarget(rows,packet,packetAt,frame);
+            if (!checked.changed.length) {
+              const receipt=verifiedReaderReceipt(key,{head:won,rows},checked);
+              console.log('BOB_CANDLE_ALREADY_COMMITTED',key,receipt.revision);
+              return receipt;
+            }
+          }
+        }
         throw Error('D1 rejected '+key+' delta: '+put.status);
       }
-      const {digest}=await put.json();
+      const committed=await put.json();
+      const {digest}=committed;
+      if (!Number.isSafeInteger(committed.revision) || committed.revision<revision ||
+          digest!==await candleHash(target.final.text)) throw Error('Invalid committed candle head');
+      revision=committed.revision;
       phase='readback';
       for(let i=0;i<target.changed.length;i+=64) {
         const clocks=target.changed.slice(i,i+64);

@@ -540,6 +540,19 @@ function showServerPlanning(panel,data){
      'Referenzstopp '+fmt(x.modelStop,4)+(Number.isFinite(x.modelTarget)?' · Referenzziel '+fmt(x.modelTarget,4):'')+
      ' '+(x.modelCurrency||x.currency||'Währung offen')+' · ': 'Referenzstopp/-ziel nicht berechenbar · ')+
      (x.modelWarning||'')+' · '+(x.reasons||[]).join(' · '))+
+   (x.screenPrice?'\n  DEGIRO-Preisvergleich · '+(x.screenPrice.state==='estimated'?
+     'Schätzung Geld '+fmt(x.screenPrice.bid,4)+' / Brief '+fmt(x.screenPrice.ask,4)+' '+x.screenPrice.currency+
+     ' · '+new Date(x.screenPrice.issuedAt).toLocaleTimeString('de-CH',{timeZone:'Europe/Zurich'})+' Zürich'+
+     (x.screenPrice.timeQuality==='unconfirmed-display-minute'?' · Anzeige nur minutengenau, Zeitzone unbestätigt':' · datierte Anzeige')+
+     (x.screenPrice.adjusted?' · validierte Korrektur':' · ohne Korrektur'):
+     ({'waiting-for-market':'wartet auf zeitlich passende Gold- und Devisenkurse',
+       'missing-contract':'passende Produktbedingungen fehlen',
+       'barrier-or-strike-reached':'KO- oder Basispreisschwelle erreicht',
+       'waiting-for-aligned-screen':'kein zeitlich zugeordnetes Geld-/Briefpaar'}[x.screenPrice.state]||'offen'))+
+     (x.screenPrice.comparison?' · letzter Vergleich '+new Date(x.screenPrice.comparison.at).toLocaleTimeString('de-CH',{timeZone:'Europe/Zurich'})+
+       ' Zürich · Anzeige minus frühere Schätzung (Hundertstel '+x.screenPrice.comparison.currency+') · Geld '+
+       fmt(x.screenPrice.comparison.bidErrorCents,2)+' / Brief '+fmt(x.screenPrice.comparison.askErrorCents,2)+
+       (x.screenPrice.comparison.quality==='approximate-minute'?' · nur Minutenvergleich':' · datiertes Zeitfenster'):' · noch kein Folgeabgleich'):'')+
    (x.goldReference?.state==='available'?
      '\n  GOLD-Referenz (USD/oz, kein Produktkurs) · Einstieg '+
      fmt(x.goldReference.entry,2)+' · Stopp '+fmt(x.goldReference.stop,2)+

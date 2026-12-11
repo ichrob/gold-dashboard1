@@ -357,6 +357,48 @@ class MainActivity : Activity() {
             startActivity(Intent(this, WorkflowActivity::class.java))
         }
         button("Fehlerdiagnose direkt öffnen") { quickOpen(PhoneTask.OPEN_PROBLEMS) }
+        // Owner-configured private Page; no network work until an explicit tap.
+        val centralPagePrefs = getSharedPreferences("bob_private_error_page_v1", MODE_PRIVATE)
+        fun configureErrorPage() {
+            val input = EditText(this).apply {
+                hint = "https://chatgpt.com/space/page_…"
+                setSingleLine(true)
+                setText(centralPagePrefs.getString("url", "").orEmpty())
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            }
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("Private Fehlerzentrale einrichten")
+                .setMessage("Füge den Link zu deiner persönlichen Bob Fehlerübersicht ein. Er bleibt lokal auf diesem Gerät. Die Anmeldung erfolgt nur bei ChatGPT.")
+                .setView(input)
+                .setPositiveButton("Speichern", null)
+                .setNegativeButton("Abbrechen", null)
+                .setNeutralButton("Link entfernen") { _, _ ->
+                    centralPagePrefs.edit().remove("url").apply()
+                }.create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val url = PrivateErrorPageLink.validated(input.text.toString())
+                    if (url == null) input.error = "Nur ein vollständiger HTTPS-Link zu einer privaten ChatGPT Page."
+                    else {
+                        centralPagePrefs.edit().putString("url", url).apply()
+                        dialog.dismiss()
+                    }
+                }
+            }
+            dialog.show()
+        }
+        button("Zentrale Fehlerübersicht öffnen") {
+            val url = PrivateErrorPageLink.validated(centralPagePrefs.getString("url", "").orEmpty())
+            if (url == null) configureErrorPage()
+            else runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+            }.onFailure {
+                AlertDialog.Builder(this).setMessage("Fehlerzentrale konnte nicht geöffnet werden.")
+                    .setPositiveButton("OK", null).show()
+            }
+        }
+        button("Link zur Fehlerzentrale einrichten / ändern") { configureErrorPage() }
+
         section = products
         button("DEGIRO-Leser · Einrichtung und Einzelprüfungen") {
             startActivity(Intent(this, ProductReadActivity::class.java))
@@ -413,6 +455,7 @@ class MainActivity : Activity() {
         section = group("Forschung und Simulationen")
         button("Simulationen direkt öffnen") { quickOpen(PhoneTask.OPEN_SIMULATION) }
         button("Forschung direkt öffnen") { quickOpen(PhoneTask.OPEN_RESEARCH) }
+        button("Bob Rückwärtsanalyst · Forschungsbericht") { BackwardAnalystView.show(this) }
         val researchScheduleStatus = label(NativeResearchSchedule.status(this))
         button("Forschung · nativen Hintergrundtest starten") {
             AlertDialog.Builder(this).setTitle("Nativer Forschungsplaner: Test aktivieren?")

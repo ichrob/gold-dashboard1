@@ -30,6 +30,48 @@ class SpotChangeTests(unittest.TestCase):
         i=self.instrument();i['isFuture']=True
         with self.assertRaises(ValueError):self.parse(i)
 
+    def test_standby_requires_original_last_open_nondelayed_spot(self):
+        i=self.instrument()
+        i['base']['isOpen']=True
+        i['price'].update(last=4100,isDelayed=False)
+        q=self.parse(i)['spotQuote']
+        self.assertEqual(q['price'],4100)
+        self.assertNotEqual(q['price'],i['price']['lastClose'])
+        self.assertEqual(q['at'],datetime.fromtimestamp(NOW,timezone.utc).isoformat())
+        for field,value in [('last',None),('last',True),('last',float('nan')),('isDelayed',True),('isDelayed',None),
+                            ('lastUpdateTime',str(int((NOW-61)*1000)))]:
+            changed={**i,'price':{**i['price'],field:value}}
+            self.assertNotIn('spotQuote',self.parse(changed))
+        self.assertNotIn('spotQuote',self.parse({**i,'base':{**i['base'],'isOpen':False}}))
+        with patch.object(s,'_spot_quote',q),patch.object(s,'_last_standby_demand',float('-inf')):
+            self.assertEqual(s.peek_spot(NOW+60),q)
+            self.assertIsNone(s.peek_spot(NOW+60.001))
+            self.assertIsNone(s.peek_spot(NOW-1))
+            self.assertTrue(s.standby_demand_active())
+
+    def test_shared_spot_uses_third_source_only_after_two_failures(self):
+        import spot_data, xaus_spot
+        i=self.instrument()
+        i['base']['isOpen']=True
+        i['price'].update(last=4100,isDelayed=False)
+        standby=self.parse(i)['spotQuote']
+        with patch.object(spot_data,'primary',side_effect=ValueError('unavailable')), \
+             patch.object(xaus_spot,'peek',return_value=None), \
+             patch.object(s,'peek_spot',return_value=standby) as peek:
+            q=spot_data.current()
+            self.assertEqual(q['source'],'Investing.com · XAU/USD Spot')
+            self.assertEqual(q['proxyKind'],'investing-spot')
+            self.assertEqual(q['at'],standby['at'])
+            self.assertTrue(q['backupActive'])
+            peek.assert_called_once()
+        with patch.object(spot_data,'primary',return_value={'price':4200}),patch.object(s,'peek_spot') as peek:
+            self.assertEqual(spot_data.current()['price'],4200)
+            peek.assert_not_called()
+        with patch.object(spot_data,'primary',side_effect=ValueError('unavailable')), \
+             patch.object(xaus_spot,'peek',return_value={'price':4050}),patch.object(s,'peek_spot') as peek:
+            self.assertEqual(spot_data.current()['price'],4050)
+            peek.assert_not_called()
+
     def test_stale_verified_source_is_not_logged_as_service_error(self):
         waits=[]
         event=Mock()
