@@ -26,5 +26,35 @@
   "originalAnchorMinute": 1797020100000,
   "entriesSinceCampaignStart": 0,
   "accountStartAt": 1796910261883,
-  "countsForProspectivePairs": false
+  "countsForProspectivePairs": false,
+  "scannerSourceAudit": {
+    "source": "Turso bob_current_status_v2 / signal-history",
+    "checkpointStoredUtc": "2026-12-11T19:14:06.044Z",
+    "eligibleAgeSeconds": 120,
+    "eligibleRecordsObserved": 0,
+    "firstFollowingOriginal": {
+      "recordedUtc": "2026-12-11T19:14:08.933102Z",
+      "id": "cb59bba5c42f69666879df6d56b71f64baf9f641f6c0abb3f7f186e02c4f5037",
+      "rule": "intraday-trend-follow-v7",
+      "build": "71a4fa84b5e55f68bcbc57efd424a7003724a291",
+      "origin": "background",
+      "direction": "NEUTRAL",
+      "marketEvaluable": true,
+      "startEvidenceStatus": "valid",
+      "reportStampUtcToSecond": "2026-12-11T19:54:26Z"
+    },
+    "sameWindowLaterNeutralOriginalsUtc": [
+      "2026-12-11T19:14:39.619029Z",
+      "2026-12-11T19:15:09.416566Z",
+      "2026-12-11T19:15:37.617896Z"
+    ],
+    "otherStatusSourcesWithReportInCheckedRange": [],
+    "otherSourcesChecked": [
+      "bob_status_views_v1",
+      "bob_live_status_v1",
+      "bob_next_status_views_v1",
+      "bob_next_journal_status_snapshots_v1 (completed slices)"
+    ],
+    "comparison": "no_scanner_pair_before_commit"
+  }
 }
