@@ -18,11 +18,11 @@
         ],
         "model-terms-route.mjs": [
           "312d67c09c97f36308d77137931888423ff1b4027482fc8286426a98fd719ac8",
-          "e4bd16424ef2fee7029fbfa39bd0daf18427a5b494d4030508bd1c1fb463b653"
+          "96c58c089b85189b632fbc43de626ea4b07a462025e3ecd324dd90dc84d2ba25"
         ],
         "research-input.mjs": [
           "b7d8da16666dc30776d989c7170613c7441f7fccf348ed12ceb020fb52acb33b",
-          "b7d8da16666dc30776d989c7170613c7441f7fccf348ed12ceb020fb52acb33b"
+          "3530e29364b60183783845885feab5623650688fecad8a0391ca66ab7b78e0bd"
         ]
       }
     },
@@ -32,7 +32,7 @@
       "modules": {
         "model-price-ledger.mjs": [
           "a2466fa57d1d426d54a98f7cf0b58d5cea6379bc3371e791076c65130603b62b",
-          "7740a1093c26046b9f3c1f1d54626dab237e6b2bbed11b2f4c6d52a462693804"
+          "5e058d0fa08746e039e60940a932aec2b2b72bc95e3eee5c823532bd70ad52cf"
         ],
         "worker.mjs": [
           "9768d60bf69bbdb644437d3442f973d897bf635e20939d2f4888f451de74070b",
@@ -62,6 +62,14 @@
     }
   ],
   "changes": {
+    "research-input.mjs": [
+      {
+        "start": 150,
+        "end": 151,
+        "old": "  if(item?.isin!==id||item.direction!==side||!['issuer-evidence-complete','incomplete'].includes(item.state)||\n",
+        "new": "  if(item?.isin!==id||item.direction!==side||!['issuer-evidence-complete','analysis-evidence-complete','incomplete'].includes(item.state)||\n"
+      }
+    ],
     "worker.mjs": [
       {
         "start": 185,
@@ -81,7 +89,7 @@
         "start": 18,
         "end": 18,
         "old": "",
-        "new": "// Share the unused third morning-research attempt with the existing paper\n// writer. Reserve it atomically only after a newer independent audit agrees.\nexport async function reserveLateCheck(db,read,row,list,now){\n  const packet=JSON.parse(row.payload),original=packet.originalList;\n  const morning=await db.prepare(\"SELECT at,payload,daily FROM bob_classic_morning_research_v1 WHERE id=1 AND day=? AND batch=? AND daily IN (2,3) AND attempts=2 AND state='no-eligible-model'\").bind(day.format(now),original.batchId).first();\n  if(!morning||!Number.isSafeInteger(morning.at)||now-morning.at<3600000)return {reason:'morning-slot-unavailable'};\n  const previous=JSON.parse(morning.payload);\n  if(morning.daily===3){\n    const saved=previous?.modelTermsRecovery;\n    if(saved?.key===list.key&&saved?.receipt===row.digest&&saved?.terms&&\n       Object.keys(saved.terms).length&&Object.keys(saved.terms).every(id=>list.ids.includes(id)))return {terms:saved.terms};\n    return {reason:'morning-slot-used'};\n  }\n  if(previous.listReferenceAt!==original.uploadedAt||previous.scope!=='handset-membership-model-only'||previous.realOrders!==false||\n     previous.executable!==false||!previous.items?.some(i=>i.state==='issuer-terms-unconfirmed')||\n     previous.items.some(i=>i.state==='missing-current-gold-or-fx'))return {reason:'morning-record-ineligible'};\n  const cache=new Map();\n  const cachedRead=async(name,key)=>{\n    if(!cache.has(key))cache.set(key,await read(name,key));\n    return cache.get(key);\n  };\n  const audit=await auditItems(cachedRead,original.uploadedAt,now);\n  const ids=audit.filter(item=>{\n    if(!list.ids.includes(item.isin)||item.issuerVenue==='Swiss DOTS (CHF)'||\n       !previous.items.some(i=>i.isin===item.isin&&i.state==='issuer-terms-unconfirmed'))return false;\n    const f=item.fieldRecovery,issuer=f?.observations?.issuer?.value,ratio=f?.observations?.ratio?.value;\n    if(!['BNP Paribas','Société Générale'].includes(issuer)||!(ratio>0)||\n       !(Date.parse(f.checkedAt)>morning.at)||!staticAudit(item,item.isin,issuer,item.direction,ratio,now))return false;\n    if(issuer==='Société Générale')return true;\n    const today=day.format(now).split('-').reverse().join('.');\n    return ['ko','strike'].every(k=>{const v=item.timeEvidence?.terms?.[k];return v?.sourceField==='dated-terms-row'&&\n      v.conditionVerified===true&&!v.conflict&&v.dateText===today&&v.sourceTimeRaw===today&&v.value>0;});\n  }).map(i=>i.isin);\n  if(!ids.length)return {reason:audit.length?'no-new-contract-proof':'current-audit-unavailable'};\n  const held=await db.prepare(\"UPDATE bob_classic_morning_research_v1 SET daily=3 WHERE id=1 AND day=? AND batch=? AND at=? AND daily=2 AND attempts=2 AND state='no-eligible-model' AND payload=? AND (SELECT digest FROM bob_handset_runs_v1 ORDER BY rowid DESC LIMIT 1)=?\")\n    .bind(day.format(now),original.batchId,morning.at,morning.payload,row.digest).run();\n  if(held.meta?.changes!==1)return {reason:'list-or-budget-changed'};\n  const save=terms=>db.prepare(\"UPDATE bob_classic_morning_research_v1 SET payload=json_set(payload,'$.modelTermsRecovery',json(?)) WHERE id=1 AND day=? AND batch=? AND at=? AND daily=3 AND payload=? AND (SELECT digest FROM bob_handset_runs_v1 ORDER BY rowid DESC LIMIT 1)=?\")\n    .bind(JSON.stringify({key:list.key,receipt:row.digest,terms}),day.format(now),original.batchId,morning.at,morning.payload,row.digest).run();\n  return {read:cachedRead,ids,save};\n}\n"
+        "new": "// Share the unused third morning-research attempt with the existing paper\n// writer. Reserve it atomically only after a newer independent audit agrees.\nexport async function reserveLateCheck(db,read,row,list,now){\n  const packet=JSON.parse(row.payload),original=packet.originalList;\n  const morning=await db.prepare(\"SELECT at,payload,daily FROM bob_classic_morning_research_v1 WHERE id=1 AND day=? AND batch=? AND daily IN (2,3) AND attempts=2 AND state='no-eligible-model'\").bind(day.format(now),original.batchId).first();\n  if(!morning||!Number.isSafeInteger(morning.at)||now-morning.at<3600000)return {reason:'morning-slot-unavailable'};\n  const previous=JSON.parse(morning.payload);\n  const saved=previous?.modelTermsRecovery;\n  let used=0,attempted=[];\n  if(morning.daily===3){\n    if(saved?.key===list.key&&saved?.receipt===row.digest&&saved?.terms&&\n       Object.keys(saved.terms).length&&Object.keys(saved.terms).every(id=>list.ids.includes(id)))return {terms:saved.terms};\n    if(saved?.key!==list.key||saved.receipt!==row.digest||!Number.isSafeInteger(saved.used)||\n       saved.used<1||saved.used>=list.ids.length||!Array.isArray(saved.attempted)||saved.attempted.length>saved.used||\n       saved.attempted.some(id=>!list.ids.includes(id))||saved.claiming===true)return {reason:'morning-slot-used'};\n    used=saved.used;attempted=saved.attempted;\n  }\n  if(previous.listReferenceAt!==original.uploadedAt||previous.scope!=='handset-membership-model-only'||previous.realOrders!==false||\n     previous.executable!==false||!previous.items?.some(i=>i.state==='issuer-terms-unconfirmed')||\n     previous.items.some(i=>i.state==='missing-current-gold-or-fx'))return {reason:'morning-record-ineligible'};\n  const cache=new Map();\n  const cachedRead=async(name,key)=>{\n    if(!cache.has(key))cache.set(key,await read(name,key));\n    return cache.get(key);\n  };\n  const audit=await auditItems(cachedRead,original.uploadedAt,now);\n  const ids=audit.filter(item=>{\n    if(!list.ids.includes(item.isin)||attempted.includes(item.isin)||item.issuerVenue==='Swiss DOTS (CHF)'||\n       !previous.items.some(i=>i.isin===item.isin&&i.state==='issuer-terms-unconfirmed'))return false;\n    const f=item.fieldRecovery,issuer=f?.observations?.issuer?.value,ratio=f?.observations?.ratio?.value;\n    if(!['BNP Paribas','Société Générale'].includes(issuer)||!(ratio>0)||\n       !(Date.parse(f.checkedAt)>morning.at)||!staticAudit(item,item.isin,issuer,item.direction,ratio,now))return false;\n    if(issuer==='Société Générale')return true;\n    const today=day.format(now).split('-').reverse().join('.');\n    return ['ko','strike'].every(k=>{const v=item.timeEvidence?.terms?.[k];return v?.sourceField==='dated-terms-row'&&\n      v.conditionVerified===true&&!v.conflict&&v.dateText===today&&v.sourceTimeRaw===today&&v.value>0;});\n  }).map(i=>i.isin).slice(0,list.ids.length-used);\n  if(!ids.length)return {reason:audit.length?'no-new-contract-proof':'current-audit-unavailable'};\n  const reservation={key:list.key,receipt:row.digest,used:used+ids.length,attempted:[...attempted,...ids],claiming:true};\n  const locked=JSON.stringify({...previous,modelTermsRecovery:reservation});\n  const guard=\" WHERE id=1 AND day=? AND batch=? AND at=? AND attempts=2 AND state='no-eligible-model' AND payload=? AND (SELECT digest FROM bob_handset_runs_v1 ORDER BY rowid DESC LIMIT 1)=?\";\n  const bind=(payload)=>[day.format(now),original.batchId,morning.at,payload,row.digest];\n  const held=await db.prepare(\"UPDATE bob_classic_morning_research_v1 SET daily=3,payload=?\"+guard+\" AND daily=?\")\n    .bind(locked,...bind(morning.payload),morning.daily).run();\n  if(held.meta?.changes!==1)return {reason:'list-or-budget-changed'};\n  const save=terms=>db.prepare(\"UPDATE bob_classic_morning_research_v1 SET payload=?\"+guard+\" AND daily=3\")\n    .bind(JSON.stringify({...previous,modelTermsRecovery:{...reservation,claiming:false,terms}}),...bind(locked)).run();\n  return {read:cachedRead,ids,save};\n}\n"
       },
       {
         "start": 29,
@@ -107,13 +115,13 @@
         "start": 80,
         "end": 81,
         "old": "  if((old.attempts||0)>=3||(old.at&&now-old.at<10*60000)){if(hasBridge)return bridge;throw Error('bounded terms refresh');}\n",
-        "new": "  const recovery=(old.attempts||0)>=3;\n  const waitMs=recovery?30*60000:10*60000;\n  if(old.at&&now-old.at<waitMs){if(hasBridge)return bridge;throw Error('bounded terms refresh');}\n  if(recovery&&hasBridge)return bridge;\n"
+        "new": "  const recovery=(old.attempts||0)>=3;\n  const waitMs=recovery?30*60000:10*60000;\n  const verifyUpdatedReader=recovery&&old.recoveryVersion!==2&&!old.terms;\n  if(!verifyUpdatedReader&&old.at&&now-old.at<waitMs){if(hasBridge)return bridge;throw Error('bounded terms refresh');}\n  if(recovery&&hasBridge)return bridge;\n"
       },
       {
         "start": 83,
         "end": 84,
         "old": "  const claim={day:head.day,listDigest:head.listDigest,attempts:(old.attempts||0)+1,at:now,...(hasBridge?{previousTerms:bridge}:{})};\n",
-        "new": "  const claim={day:head.day,listDigest:head.listDigest,attempts:recovery?old.attempts:(old.attempts||0)+1,at:now,...(hasBridge?{previousTerms:bridge}:{})};\n"
+        "new": "  const claim={day:head.day,recoveryVersion:2,listDigest:head.listDigest,attempts:recovery?old.attempts:(old.attempts||0)+1,at:now,...(hasBridge?{previousTerms:bridge}:{})};\n"
       },
       {
         "start": 85,
