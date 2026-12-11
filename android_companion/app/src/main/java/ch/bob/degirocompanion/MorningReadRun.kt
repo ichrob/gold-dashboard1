@@ -296,6 +296,9 @@ internal object MorningReadRun {
             else prior.put("attempts",attempt)
         }
         event(c,finalCode)
+        if(importedListRun()) savedResult()?.let { row ->
+            ProductRereadMarks.readResult(c,data!!.getString("listBatchId"),target,required,row)
+        }
         ProductDetailDelivery.streamCurrent(c)
         if(!researchOnlyActive() && MorningReadRetryPolicy.retry(finalCode,draft.isNotEmpty(),missing,attempt)) {
             attempt++; reading=false;backSteps=0;return true
