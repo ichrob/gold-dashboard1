@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('./aurum_hourly.mjs',import.meta.url),'utf8');
 const before=source.slice(0,source.indexOf("if(options?.mode==='review')"));
-const fixture="const accountId='fixture';"+before+"return {v4Study,v4Review,v4Learn,v4Context,v4Products,v4Responses,v4Skill,v4Trade,v4BobSource,v4FreezeReference,v4NetEur,v4Compare,v4Issuer,v4LaunchReceipt,V4_PARENT,V4_LAUNCH};};";
+const fixture="const accountId='fixture';"+before+"return {classicPeriod,CLASSIC_PROFILES,v4Study,v4Review,v4Learn,v4Context,v4Products,v4Responses,v4Skill,v4Trade,v4BobSource,v4FreezeReference,v4NetEur,v4Compare,v4Issuer,v4LaunchReceipt,V4_PARENT,V4_LAUNCH};};";
 const core=await (await import('data:text/javascript;base64,'+Buffer.from(fixture).toString('base64'))).default();
 const now=Date.parse('2026-12-11T12:00Z'),day='2026-12-11',minute=60000;
 const bars=Array.from({length:61},(_,i)=>{const open=2000+i/5+Math.sin(i*.6);
@@ -107,4 +107,37 @@ test('issuer packet is attached to the exact private list, time and content dige
  assert.equal(read([r]).size,1);assert.equal(read([r],'b'.repeat(64)).size,0);
  assert.equal(read([r,r]).size,0);assert.equal(read([r],h,now+16*minute).size,0);
  assert.equal(read([{...r,hashes:[]}]).size,0);
+});
+
+test('original account cash flows, partial exits, zero, open positions and broken receipts',async()=>{
+ const h=s=>createHash('sha256').update(s).digest('hex'),start=now-30*minute;
+ const anchor={profile:'normal1000dec',campaign:'classic-model-price-20261210',minute:start-minute,
+   startAt:start-3*minute,checkedAt:start-1000,status:'verified_flat',cash:1000,sha:h('anchor')};
+ const empty=Object.fromEntries(core.CLASSIC_PROFILES.map(x=>[x,[]]));
+ const entry={kind:'model-entry',caseId:h('position'),isin:prod.isin,modelOnly:true,executable:false,units:5,costModelEur:1.05,modelEntryPrice:20};
+ const exit={...entry,kind:'model-target',modelExitPrice:22};
+ let rows,events;
+ function set(fills){
+   events=[];rows=Array.from({length:30},(_,i)=>{
+     const t=start+i*minute,sha=h(String(i)),prior=i?h(String(i-1)):anchor.sha;
+     const ev=fills[i],packet=ev?{...empty,normal1000dec:[{...ev,at:t+5000}]}:empty,raw=JSON.stringify(packet);
+     if(ev)events.push([t,raw]);
+     return [t,sha,prior,JSON.stringify({receiptSha:sha,priorSha:prior,checked:8,priceCount:2,goldAt:t+1000,fxAt:t,inputSha:h('input'),eventSha:h(raw)})];
+   });
+ }
+ globalThis.cloudflare={request:async({path})=>path==='/graphql'?{data:{viewer:{accounts:[{usage:[{sum:{rowsRead:2500}}],calls:[{sum:{requests:120}}]}]}}}:({result:{results:[rows,events].map(rows=>({rows,meta:{rows_written:0}}))}})};
+ const score=a=>core.classicPeriod(start,a??anchor,0);
+ try{
+   set({1:entry,3:{...exit,units:2,costModelEur:1.022},4:{...exit,units:3,costModelEur:1.033}});
+   const actual=await score();assert.equal(actual.netEur,6.895);assert.equal(actual.aurumMinusBobPer1000Eur,-6.895);
+   assert.equal(actual.fills,3);assert.equal((await score({...anchor,cash:2000})).netPer1000Eur,3.4475);
+   events.pop();assert.equal((await score()).netEur,null);
+   set({1:entry});assert.equal((await score()).status,'position_open_at_end');
+   set({});assert.equal((await score()).netEur,0);rows[15][2]=h('foreign state');assert.equal((await score()).netEur,null);
+   set({});rows.splice(4,1);assert.equal((await score()).netEur,null);
+   set({});const later={...anchor,minute:start+29*minute,sha:rows.at(-1)[1],entries:0,fees:0};
+   assert.equal((await core.classicPeriod(start,later,0,true)).scope,'retrospective_account');
+   assert.equal((await core.classicPeriod(start,{...later,entries:1},0,true)).netEur,null);
+   assert.equal((await score({...anchor,checkedAt:start})).netEur,null);
+ }finally{delete globalThis.cloudflare}
 });

@@ -1,0 +1,30 @@
+{
+  "schema": "aurum-v4-original-bob-account-1",
+  "windowStartUtc": "2026-12-11T19:15:00.000Z",
+  "windowEndExclusiveUtc": "2026-12-11T19:45:00.000Z",
+  "aurumCheckpoint": "daf68da15cafcf3d398ee625f51576813220ed462148a6dd4c9f348684fd2db7",
+  "originalMinutesProof": "d76631ecc30df627f34c06705fc15346bfc08796e7d45364c8d9677c87b1fc3e",
+  "aurumNetEur": 0,
+  "cashNetEur": 0,
+  "scannerSignalPair": null,
+  "account": {
+    "status": "verified_flat_to_flat",
+    "scope": "retrospective_account",
+    "profile": "normal1000dec",
+    "minutes": 30,
+    "firstSha": "303f0d13f3e2d7ac933b19430d905a4f2aaabc58cc1122ea52a7f15bb6d5a256",
+    "lastSha": "c4ddcce9fc4bf0e3d165e5febdf8d0588bf1f54df20ec5db39da9e9517666ec1",
+    "anchorSha": "2f3408f1ad2a80c05859418e54760d16e15a13090af635f785b8da1e0e70dc82",
+    "openingCapitalEur": 1000,
+    "fills": 0,
+    "explicitFeesAndSlippageEur": 0,
+    "netEur": 0,
+    "netPer1000Eur": 0,
+    "aurumMinusBobPer1000Eur": 0
+  },
+  "checkedAt": 1797020121738,
+  "originalAnchorMinute": 1797020100000,
+  "entriesSinceCampaignStart": 0,
+  "accountStartAt": 1796910261883,
+  "countsForProspectivePairs": false
+}

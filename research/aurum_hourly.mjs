@@ -969,6 +969,96 @@ function v4Compare(prev,raw){
     reference:ref?.status??'no_precommitted_bob',deltaVsCashEur:aurum?.netEur??null,
     deltaVsBobEur:aurum&&bob?v4round(aurum.netEur-bob.netEur):null,brokerCostsVerified:false};
 }
+// Original Bob model-account ledger, shared read-only. Select the profile before outcomes.
+const CLASSIC_PROFILE='normal1000dec',CLASSIC_CAMPAIGN='classic-model-price-20261210';
+const CLASSIC_PROFILES=['trend800nov','normal1000nov','ema3000nov','noema5000nov','trend1000dec',CLASSIC_PROFILE,'early1000dec','early5m1000nov'];
+let classicQuotaOk=false;
+async function classicCapacity(){
+  if(classicQuotaOk)return;
+  const now=new Date(),query='query($id:String!,$from:Time!,$to:Time!){viewer{accounts(filter:{accountTag:$id}){usage:durableObjectsPeriodicGroups(limit:1,filter:{datetime_geq:$from,datetime_leq:$to}){sum{rowsRead}} calls:durableObjectsInvocationsAdaptiveGroups(limit:1,filter:{datetime_geq:$from,datetime_leq:$to}){sum{requests}}}}}';
+  const r=await cloudflare.request({method:'POST',path:'/graphql',body:{query,variables:{id:accountId,from:now.toISOString().slice(0,10)+'T00:00:00Z',to:now.toISOString()}}});
+  const a=r.data?.viewer?.accounts?.[0],reads=a?.usage?.[0]?.sum?.rowsRead,calls=a?.calls?.[0]?.sum?.requests;
+  ensure(!r.errors?.length&&Number.isSafeInteger(reads)&&reads>=0&&reads+512<3500000&&Number.isSafeInteger(calls)&&calls>=0&&calls+4<70000,'bob_free_capacity');
+  classicQuotaOk=true;
+}
+async function classicRead(queries){
+  await classicCapacity();
+  const response=await cloudflare.request({method:'POST',path:'/accounts/'+accountId+'/workers/durable_objects/namespaces/8c6bd9657e3340ef91ff73eb705b8193/query/v2',
+    body:{durable_object_name:CLASSIC_CAMPAIGN,jurisdiction:'none',queries}});
+  const results=response.result?.results;
+  ensure(response.success!==false&&results?.length===queries.length&&results.every(x=>x.meta?.rows_written===0&&Array.isArray(x.rows)),'bob_original_read');
+  return results.map(x=>x.rows);
+}
+async function classicAnchor(){
+  try{
+    const [rows]=await classicRead([{sql:'SELECT s.minute,s.sha,s.payload,r.receipt FROM mp_state s JOIN mp_receipts r ON r.minute=s.minute WHERE s.id=1'}]);
+    ensure(rows.length===1,'bob_anchor_absent');
+    const [minute,sha,payload,receipt]=rows[0],r=JSON.parse(receipt),s=JSON.parse(payload),a=s.accounts?.[CLASSIC_PROFILE],cost=s.costAssumptions;
+    const now=Date.now();
+    ensure(payload.length<200000&&SHA.test(sha)&&await hash(payload)===sha&&r.receiptSha===sha&&r.checked===8&&r.priceCount>0&&
+      minute%MIN===0&&now-minute<2*MIN&&s.lastMinute===minute&&s.campaign===CLASSIC_CAMPAIGN&&s.version==='intrinsic-paper-v1'&&s.modelOnly===true&&s.realOrders===false&&
+      a?.profile===CLASSIC_PROFILE&&a.initialCapital===1000&&a.day===v4date(minute)&&a.checkedAt>=minute&&a.checkedAt<minute+MIN&&a.checkedAt<=now&&
+      a.lastGoldAt===r.goldAt&&a.lastGoldAt<=a.checkedAt&&a.checkedAt-a.lastGoldAt<2*MIN&&a.endAt>a.checkedAt&&
+      cost?.halfSpread===.005&&cost.slippagePerSide===.0005&&cost.feePerOrderEur===1,'bob_anchor_invalid');
+    if(a.position!==null||a.unknown!==0||!v4positive(a.cash)||a.cash!==a.equity)return {status:'open_or_unresolved'};
+    ensure(Number.isSafeInteger(a.entries)&&a.entries>=0&&a.entries===a.exits&&Number.isSafeInteger(s.startAt)&&s.startAt<=minute,'bob_account_invalid');
+    return {status:'verified_flat',profile:CLASSIC_PROFILE,campaign:CLASSIC_CAMPAIGN,minute,sha,checkedAt:a.checkedAt,startAt:s.startAt,
+      cash:a.cash,entries:a.entries,fees:a.fees};
+  }catch{return {status:'bob_anchor_unavailable'}}
+}
+async function classicPeriod(start,opening,aurum,retrospective=false){
+  const fail=status=>({status,profile:CLASSIC_PROFILE,netEur:null});
+  try{
+    if(opening?.status!=='verified_flat')return fail(opening?.status??'no_opening_anchor');
+    const last=start+29*MIN;
+    const first=retrospective?start:opening.minute+MIN,until=retrospective?opening.minute:last;
+    ensure(start%MIN===0&&opening.profile===CLASSIC_PROFILE&&opening.campaign===CLASSIC_CAMPAIGN&&opening.startAt<=start&&
+      (retrospective?opening.entries===0&&opening.cash===1000&&opening.fees===0&&opening.minute>=last:
+       opening.checkedAt<start&&opening.minute<start&&start-opening.minute<=3*MIN)&&
+      until-first<=120*MIN&&Date.now()>=last+MIN,'bob_boundary_unverified');
+    const params=[first,until];
+    const [receipts,payloads]=await classicRead([
+      {sql:'SELECT minute,sha,prior_sha,receipt FROM mp_receipts WHERE minute>=? AND minute<=? ORDER BY minute',params},
+      {sql:'SELECT minute,payload FROM mp_events WHERE minute>=? AND minute<=? ORDER BY minute',params}]);
+    const length=(until-first)/MIN+1;
+    ensure(receipts.length===length&&payloads.length<=length,'bob_receipt_gap');
+    const byMinute=new Map(payloads),empty=await hash(JSON.stringify(Object.fromEntries(CLASSIC_PROFILES.map(p=>[p,[]]))));
+    const positions=new Map();let cashDelta=0,fees=0,fills=0,previous=retrospective?null:opening.sha,firstSha,lastSha;
+    for(const [i,[t,sha,prior,raw]] of receipts.entries()){
+      const r=JSON.parse(raw);
+      ensure(t===first+i*MIN&&SHA.test(sha)&&SHA.test(prior)&&(!previous||previous===prior)&&r.receiptSha===sha&&r.priorSha===prior&&
+        r.checked===8&&r.priceCount>0&&SHA.test(r.inputSha)&&Number.isSafeInteger(r.goldAt)&&r.goldAt>=t-MIN&&r.goldAt<t+MIN&&
+        Number.isSafeInteger(r.fxAt)&&r.fxAt>=t-2*MIN&&r.fxAt<t+MIN,'bob_receipt_invalid');
+      previous=sha;if(t===start)firstSha=sha;if(t===last)lastSha=sha;
+      const payload=byMinute.get(t);
+      if(payload===undefined){ensure(r.eventSha===empty,'bob_missing_event');continue}
+      ensure(typeof payload==='string'&&payload.length<200000&&await hash(payload)===r.eventSha,'bob_event_digest');
+      const events=JSON.parse(payload)[CLASSIC_PROFILE];ensure(Array.isArray(events),'bob_event_shape');
+      for(const e of events){
+        ensure(!retrospective&&t>=start&&t<=last&&e.at>=t&&e.at<t+MIN&&e.modelOnly===true&&e.executable===false&&
+          SHA.test(e.caseId)&&typeof e.isin==='string'&&Number.isSafeInteger(e.units)&&e.units>0&&Number.isFinite(e.costModelEur)&&e.costModelEur>=1,'bob_event_ineligible');
+        const pos=positions.get(e.caseId);
+        if(e.kind==='model-entry'){
+          ensure(!pos&&positions.size===0&&v4positive(e.modelEntryPrice),'bob_entry_invalid');
+          positions.set(e.caseId,{isin:e.isin,units:e.units});cashDelta-=e.units*e.modelEntryPrice;
+        }else{
+          ensure(pos&&pos.isin===e.isin&&e.units<=pos.units&&v4positive(e.modelExitPrice),'bob_exit_unverified');
+          cashDelta+=e.units*e.modelExitPrice;pos.units-=e.units;if(!pos.units)positions.delete(e.caseId);
+        }
+        const price=e.kind==='model-entry'?e.modelEntryPrice:e.modelExitPrice;
+        ensure(Math.abs(e.costModelEur-(1+e.units*price*.0005))<.000001,'bob_fee_mismatch');
+        cashDelta-=e.costModelEur;fees+=e.costModelEur;fills++;
+      }
+    }
+    ensure(firstSha&&lastSha&&(!retrospective||previous===opening.sha),'bob_terminal_digest');
+    if(positions.size)return fail('position_open_at_end');
+    const net=v4round(cashDelta),normalized=v4round(cashDelta*1000/opening.cash);
+    return {status:'verified_flat_to_flat',scope:retrospective?'retrospective_account':'predeclared_account',profile:CLASSIC_PROFILE,
+      minutes:30,firstSha,lastSha,anchorSha:opening.sha,openingCapitalEur:opening.cash,fills,explicitFeesAndSlippageEur:v4round(fees),netEur:net,
+      netPer1000Eur:normalized,aurumMinusBobPer1000Eur:Number.isFinite(aurum)?v4round(aurum-normalized):null};
+  }catch{return fail('incomplete_or_conflicting_bob_evidence')}
+}
+
 async function v4Acceptance(){
   await capacity();
   const latest=(await list())[0];
@@ -987,7 +1077,9 @@ async function v4Acceptance(){
   const w=await readBars(head,v.start),bars=w.window(v.start,30,cut);
   if(!bars)return {status:'missing_originals',last};
   const settlement=v4Learn({phases:{},factors:{},missing:0},v,bars,true);
-  return {status:'verified_replay',start:v.start,committedAt:receipt,checkpoint:launch?.sha??latest.sha,proof:await w.proof(bars),
+  const anchor=v.classicReference??await classicAnchor();
+  const bobAccount=await classicPeriod(v.start,anchor,settlement.comparison.aurum?.netEur,!v.classicReference);
+  return {status:'verified_replay',bobAccount,start:v.start,committedAt:receipt,checkpoint:launch?.sha??latest.sha,proof:await w.proof(bars),
     minutes:bars.length,comparison:settlement.comparison,virtualAlternatives:settlement.compared,review:settlement.review,hypothesis:settlement.hypothesis,actualBps:settlement.actualBps};
 }
 
@@ -1062,7 +1154,8 @@ async function v4LatestView(){
   if(!checkpoint)return {status:'no_checkpoint'};
   const r=await restore(checkpoint),launch=r.v4?null:await v4LaunchReceipt(checkpoint),v=r.v4??launch?.v;
   return {status:v?'verified_private_view':'v4_not_yet_recorded',checkpoint:launch?.sha??checkpoint.sha,
-    start:v?.start??null,storedAt:launch?.receiptAt??Date.parse(checkpoint.last_modified),view:v4Display(v)};
+    start:v?.start??null,storedAt:launch?.receiptAt??Date.parse(checkpoint.last_modified),view:v4Display(v),
+    lastBobAccount:v?.settlement?.bobAccount??null,bobAccountHistory:v?.book?.classicComparison??null};
 }
 const V4_PARENT='bbb77ddd2409e5b8171887d6c62f258d29f363c1d37903b0445c1bd0c85b7ebd';
 const V4_LAUNCH='research/aurum-v4-launch/'+V4_PARENT+'/';
@@ -1235,11 +1328,23 @@ const regime=predictions?await planPaths(study,predictions.paths,stateNow,day):n
 const book=past?.book??{phases:{},factors:{},missing:0};
 const settledBars=past?.prospective&&past.start>=open&&past.start+31*MIN<=cut?w.window(past.start,30,cut):null;
 const settlement=v4Learn(book,past,settledBars,!!past&&(launch?.receiptAt??Date.parse(prev.last_modified))<past.start);
-if(settlement?.status==='observed_minute_replay')settlement.proof=await w.proof(settledBars);
+if(settlement?.status==='observed_minute_replay'){
+  settlement.proof=await w.proof(settledBars);
+  const anchor=past.classicReference??await classicAnchor();
+  settlement.bobAccount=await classicPeriod(past.start,anchor,settlement.comparison.aurum?.netEur,!past.classicReference);
+  const totals=book.classicComparison??={prospectiveWindows:0,paired:0,missing:0,retrospective:0,sumDeltaPer1000Eur:0};
+  if(past.classicReference){
+    totals.prospectiveWindows++;
+    if(Number.isFinite(settlement.bobAccount.aurumMinusBobPer1000Eur)){
+      totals.paired++;totals.sumDeltaPer1000Eur=v4round(totals.sumDeltaPer1000Eur+settlement.bobAccount.aurumMinusBobPer1000Eur);
+    }else totals.missing++;
+  }else if(settlement.bobAccount.status==='verified_flat_to_flat')totals.retrospective++;
+}
 const context=v4Context(await v4VerifiedFactors(options?.factors),past?.factorLatest,Date.now());
 const productSource=predictions?await v4ProductRow(Date.now(),true):null;
 const contracts=predictions?v4Products(productSource,Date.now(),bars.at(-1).close,options?.issuer):null;
 const v4model=predictions?v4Study(bars,contracts,phase(stateNow),parseInt(input.proof.slice(0,8),16)):null;
+const classicReference=v4model&&Date.now()+31*MIN<=close-hour?await classicAnchor():{status:'outside_comparison_window'};
 const preflight=(await list())[0];
 ensure(prev?.sha===preflight?.sha,'concurrent_change');
 const issuedAt=Date.now(),start=(Math.floor(issuedAt/MIN)+1)*MIN;
@@ -1247,7 +1352,7 @@ ensure(issuedAt<slot+hour&&issuedAt-cut<=16*MIN,'missed_window');
 const paths=predictions?.paths.filter(p=>start+(p.minutes+1)*MIN<=close-hour-15*MIN);
 const forecast=paths?.length?{...predictions,paths,day,start,issuedAt,study:STUDY,regime,
   riskFraction:stateNow.atr/bars[60].close,inputAgeMs:issuedAt-end-MIN,proof:input.proof}:null;
-const v4={version:4,reference:v4FreezeReference(productSource?.bob,contracts,issuedAt),launchReceipt:launch?.sha??null,start,prospective:!!v4model&&start+31*MIN<=close-hour,
+const v4={version:4,classicReference,reference:v4FreezeReference(productSource?.bob,contracts,issuedAt),launchReceipt:launch?.sha??null,start,prospective:!!v4model&&start+31*MIN<=close-hour,
   inputProof:input.proof??null,book,study:v4model,skill:v4model?v4Skill(book,v4model.regime,v4date(start)):null,
   factorLatest:context.latest,features:context.features,contextStatus:context.status,reactions:v4Responses(book),settlement};
 const rec={...safe,observerRevision:4,v4,study,recovered,byInputAge,slot,issuedAt,prior:prev?.sha??null,capacity:budget,archive:w.stats,input,forecast,
