@@ -1,0 +1,69 @@
+{
+  "newModule": {
+    "learning-pair.mjs": "classic-learning-pair.mjs"
+  },
+  "releases": [
+    {
+      "worker": "bob-source-state",
+      "base": "7268e1a3-ca1d-4915-8a8b-bc2ab46fc70b",
+      "module": "worker.mjs",
+      "active": "43bf5871-8097-4879-8cd8-41b4ee7baeb9",
+      "oldHash": "9dde9ae7058b5616747640510cea189af5ffe4c1bdce16a4e6a9817f5c05235c",
+      "newHash": "3eea1448e843f68279b5d1004b05e93ef51106a135b6b5f59ea1b6f6613eddc1",
+      "changes": [
+        {
+          "i": 50,
+          "j": 50,
+          "a": "",
+          "b": "import {retainLearningPair} from './learning-pair.mjs';\n"
+        },
+        {
+          "i": 157,
+          "j": 157,
+          "a": "",
+          "b": "        if(result.learningPair){try{await retainLearningPair(env.DB,result)}catch(e){console.warn('BOB_LEARNING_PAIR',{status:'unavailable',error:e.name})}}\n"
+        }
+      ]
+    },
+    {
+      "worker": "bob-classic-paper",
+      "base": "9cfdc511-b18b-4a74-a39e-913c7c70204c",
+      "module": "model-price-ledger.mjs",
+      "active": "a2d38fc4-00f9-4197-b0ac-16e4aedcecfd",
+      "oldHash": "5e058d0fa08746e039e60940a932aec2b2b72bc95e3eee5c823532bd70ad52cf",
+      "newHash": "940c3b6cd0f8814575def0477aa45381d764ac1ae8230b14c664b391c7b31ac3",
+      "changes": [
+        {
+          "i": 71,
+          "j": 72,
+          "a": "async function currentTerms(storage,env,now) {\n",
+          "b": "async function currentTerms(storage,env,now,origin) {\n"
+        },
+        {
+          "i": 73,
+          "j": 73,
+          "a": "",
+          "b": "  if(head.status==='list-ready')origin.key=head.listDigest;\n"
+        },
+        {
+          "i": 165,
+          "j": 167,
+          "a": "  let terms;\n  try{terms=await currentTerms(storage,env,clock());}\n",
+          "b": "  let terms;const origin={};\n  try{terms=await currentTerms(storage,env,clock(),origin);}\n"
+        },
+        {
+          "i": 257,
+          "j": 258,
+          "a": "    try{commit();return reply(scheduledTime,'model-checked',summary);}catch(e){\n",
+          "b": "    try{commit();}catch(e){\n"
+        },
+        {
+          "i": 274,
+          "j": 274,
+          "a": "",
+          "b": "    const long=Object.entries(terms).find(([,t])=>t?.direction==='LONG'&&t.termsBasis==='dated-issuer'&&\n      t.termsDate===day.format(scheduledTime)&&t.validBefore===null&&sample.classicMarket.price>t.ko);\n    const spot=sample.spots;\n    if(origin.key&&long&&spot?.is_genuine_xauusd_spot===true&&spot.estimated===false&&spot.xaus_is_spot===true&&\n       spot.xaus===sample.classicMarket.price&&Date.parse(spot.spot_price_as_of)===summary.goldAt){\n      const [isin,t]=long;\n      summary.learningPair={key:origin.key,isin,checked:t.checked,ko:t.ko,strike:t.strike,ratio:t.ratio,\n        gold:spot.xaus,goldSource:sample.source,usdEur:fxValue.rate,fxSource:fxValue.source};\n    }\n    return reply(scheduledTime,'model-checked',summary);\n"
+        }
+      ]
+    }
+  ]
+}
