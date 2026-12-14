@@ -67,6 +67,32 @@ const {createAuditReadPool}=require('./bob_audit_read_pool.js');
  await recovering.read();
  assert.deepEqual(recoveringContext.BobProductAuditReport,sample);
  assert.equal(recovering.state().phase,'ready');
+ // Real HTTP 200 may still be a login page, truncated JSON, or bad schema.
+ const invalid={BobSession:{expired:()=>false},fetch:async()=>({
+   ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>{throw SyntaxError('private payload fragment');}
+ })};
+ const classified=createAuditReadPool(invalid,{retryMs:0});
+ await assert.rejects(classified.read(),/Antwort ungültig/);
+ assert.equal(classified.state().error,'Prüfbericht-Antwort ungültig');
+ assert(!classified.state().error.includes('private payload'));
+ invalid.fetch=async()=>({ok:true,status:200,json:async()=>({status:'ok',items:[]})});
+ await assert.rejects(classified.read(),/Datenformat/);
+ invalid.fetch=async()=>({ok:true,status:200,redirected:true,url:'https://bob.test/login',json:async()=>sample});
+ await assert.rejects(classified.read(),/Anmeldung/);
+ assert.equal(classified.state().phase,'auth');
+ invalid.fetch=async()=>({ok:true,status:200,headers:{get:()=> 'text/html'},json:async()=>sample});
+ await assert.rejects(classified.read(),/Antwort ungültig/);
+ invalid.fetch=async()=>{throw Error('network failure');};
+ await assert.rejects(classified.read(),/Netzwerkverbindung/);
+ const timing={fetch:(_path,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted'))))};
+ const timed=createAuditReadPool(timing,{timeoutMs:100,retryMs:0});
+ await assert.rejects(timed.read(),/Zeitlimit/);
+ assert.equal(timed.state().error,'Zeitlimit beim Berichtabruf');
+ assert.equal(timing.BobProductAuditReport,null);
+ invalid.fetch=async()=>({ok:true,status:200,headers:{get:()=> 'application/json; charset=utf-8'},json:async()=>sample});
+ await classified.read();
+ assert.equal(classified.state().phase,'ready');
+ assert.equal(invalid.BobProductAuditReport.lastCheckedAt,sample.lastCheckedAt);
  const server=fs.readFileSync('server.py','utf8');
  const all=fs.readFileSync('degiro_all_products.js','utf8');
  const overview=fs.readFileSync('bob_unified_workspace.js','utf8');

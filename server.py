@@ -50,6 +50,7 @@ import ocr_assets
 import product_quotes
 import browserless_public_research
 import product_enrich_admission
+import product_audit_web_transport
 import future_chart
 import market_cards
 import candle_shadow
@@ -72,7 +73,7 @@ PUSH_SERVICE_TOKEN = os.environ.get("PUSH_SERVICE_TOKEN", "")
 SIGNAL_WORKER_TOKEN = os.environ.get("SIGNAL_WORKER_TOKEN", "")
 
 
-def read_private_report_for_mcp(path, query=None):
+def read_private_report_for_mcp(path, query=None, *, timeout=8):
     """Fetch the existing internal report without adding a public database port."""
     if path not in ("/product-audit", "/diagnostics", "/simulation-status", "/comparison-status", "/trade-status", "/research-status", "/candidate-proofs", "/signal-history", "/push-delivery-history", "/storage-health", "/risk-paper", "/android-read-status", "/android-diagnostic-status"):
         raise ValueError("Unknown report")
@@ -95,7 +96,7 @@ def read_private_report_for_mcp(path, query=None):
     compressed = path == '/simulation-status'
     if compressed:
         request.add_header('Accept-Encoding', 'gzip')
-    with urlopen(request, timeout=8) as response:
+    with urlopen(request, timeout=timeout) as response:
         if compressed:
             from json_response import read_http_body
             body = read_http_body(response, 2 * 1024 * 1024)
@@ -131,8 +132,10 @@ def android_diagnostic_rpc(payload, remote=False):
     with urlopen(request,timeout=35 if workflow else 8) as response:return json.loads(response.read(32768 if workflow else 8200000))
 
 
-def read_private_product_audit_for_mcp():
-    return read_private_report_for_mcp('/product-audit')
+def read_private_product_audit_for_mcp(*, timeout=8):
+    if timeout == 8:
+        return read_private_report_for_mcp('/product-audit')
+    return read_private_report_for_mcp('/product-audit', timeout=timeout)
 
 
 def read_research_diagnostics_for_mcp():
@@ -1978,21 +1981,43 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/degiro/audit":
             # Private proxy; the push service owns the active screenshot list.
             # Never call the issuer or DEGIRO from an interactive status GET.
+            started = time.monotonic()
+            encoding = None
             try:
-                result = read_private_product_audit_for_mcp()
-                body = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                # The browser's deadline exceeds the bounded scanner relay.
+                # Multiple views share one upstream read, never a cached report.
+                from json_response import accepts_gzip
+                plain, packed = product_audit_web_transport.read(
+                    lambda: read_private_product_audit_for_mcp(timeout=18))
+                if packed is not None and accepts_gzip(self.headers.get("Accept-Encoding", "")):
+                    body, encoding = packed, "gzip"
+                else:
+                    body = plain
                 status = 200
-            except (OSError, ValueError, RuntimeError, HTTPError, URLError, TimeoutError):
+            except (OSError, ValueError, RuntimeError, HTTPError, URLError, TimeoutError) as exc:
                 status = 503
+                print("BOB_AUDIT_RELAY unavailable=%s elapsed_ms=%d" %
+                      (type(exc).__name__, int((time.monotonic()-started)*1000)), flush=True)
                 body = json.dumps({"status": "unavailable", "items": [],
                     "reason": "Privater Produktprüfbericht momentan nicht erreichbar"},
                     ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Accept-Encoding")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
+            if status == 503:
+                self.send_header("Retry-After", "15")
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (OSError, TimeoutError) as exc:
+                # Fixed diagnostic stage only; never include report contents.
+                print("BOB_AUDIT_RELAY write_failed=%s elapsed_ms=%d" %
+                      (type(exc).__name__, int((time.monotonic()-started)*1000)), flush=True)
             return
 
         if path == "/api/degiro/candidates":
