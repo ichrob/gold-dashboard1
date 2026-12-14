@@ -77,6 +77,47 @@ const {chromium}=require('playwright'),fs=require('fs'),assert=require('node:ass
   assert.equal(await page.locator('#bobFeeProfile').inputValue(),'unknown');
   assert.equal(writes,2);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  // A temporary upstream 503 must recover while the market is ABWARTEN,
+  // without a second user tap, broker interaction or a new page load.
+  const recovery=await browser.newPage({viewport:{width:360,height:800}});
+  const recoveryErrors=[],outside=[];
+  recovery.on('pageerror',e=>recoveryErrors.push(e.message));
+  let reportRequests=0;
+  await recovery.clock.install({time:new Date()});
+  const origin='https://bob-recovery.test';
+  await recovery.route('**/*',async route=>{
+   const u=new URL(route.request().url());
+   if(u.origin!==origin){outside.push(u.href);return route.abort();}
+   if(u.pathname==='/')return route.fulfill({contentType:'text/html',
+    body:'<meta name="viewport" content="width=device-width"><div id="dgTop3Out"></div>'});
+   if(u.pathname==='/api/degiro/audit'){
+    reportRequests++;
+    if(reportRequests===1)return route.fulfill({status:503,json:{status:'unavailable',items:[]}});
+    const now=await recovery.evaluate(()=>Date.now());
+    return route.fulfill({json:{status:'ok',lastCheckedAt:new Date(now-1000).toISOString(),
+     listUploadedAt:new Date(now-60000).toISOString(),
+     items:[{isin:'DE000FG14AV8',direction:'LONG',state:'analysis-evidence-complete'}]}});
+   }
+   if(route.request().method()==='POST')return route.fulfill({json:{ok:true,revision:0,config:null,result:null}});
+   return route.fulfill({status:404,body:'Not found'});
+  });
+  await recovery.goto(origin+'/');
+  await recovery.addScriptTag({content:fs.readFileSync('bob_audit_read_pool.js','utf8')});
+  await recovery.addScriptTag({content:fs.readFileSync('manual_ranking_order.js','utf8')});
+  await recovery.evaluate(()=>window.BobManualTop3.render({approved:false,direction:'WAIT'},[],{}));
+  const recoveryStatus=recovery.locator('[data-sub-euro-status]');
+  await recoveryStatus.filter({hasText:/503.*Automatischer erneuter Abruf/}).waitFor();
+  assert.equal(reportRequests,1);
+  await recovery.clock.fastForward(31000);
+  await recoveryStatus.filter({hasText:/Produktbericht geladen.*1 Produkt/}).waitFor();
+  assert.equal(reportRequests,2,'One shared recovery request, not one per view');
+  assert((await recovery.locator('[data-manual-top3-status]').innerText()).includes('ABWARTEN'));
+  assert.equal(await recovery.evaluate(()=>window.BobProductAuditReport.items.length),1);
+  assert.equal(await recovery.locator('[data-copy-quantity]').isVisible(),false);
+  assert.deepEqual(recoveryErrors,[]);
+  assert.deepEqual(outside,[]);
+  await recovery.close();
+
   assert.deepEqual(errors,[]);
   console.log('360px handset planning: explicit zero fees, save/reload, concurrent edit rejection, no silent writes, no overflow passed');
  }finally{await browser.close();}
