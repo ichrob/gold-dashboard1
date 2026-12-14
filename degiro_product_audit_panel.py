@@ -493,10 +493,18 @@ PANEL = r'''<section id="bobProductAudit" class="card">
     })();
    latestReport=report;
    window.BobProductAuditReport=report;
-   window.BobManualTop3?.refreshHandset?.();
-   window.BobDegiro?.refreshVenueAssessment?.();
-   if(!byId('bobProductAuditItems')?.contains(document.activeElement))render(report);
-  }catch(_){latestReport=null;window.BobProductAuditReport=null;render({status:'unavailable',items:[]});window.BobManualTop3?.refreshHandset?.();}
+   // A rendering exception is not an HTTP/report failure. One panel must
+   // never erase a valid shared report for all the other product views.
+   try{window.BobManualTop3?.refreshHandset?.();}catch(_){console.warn('Bob: Budgetdarstellung fehlgeschlagen');}
+   try{window.BobDegiro?.refreshVenueAssessment?.();}catch(_){console.warn('Bob: Handelsplatzdarstellung fehlgeschlagen');}
+   try{if(!byId('bobProductAuditItems')?.contains(document.activeElement))render(report);}
+   catch(_){console.warn('Bob: Produktbericht-Darstellung fehlgeschlagen');}
+  }catch(_){
+   latestReport=null;
+   if(!window.BobProductAuditReadPool?.read)window.BobProductAuditReport=null;
+   try{render({status:'unavailable',items:[]});}catch(_){console.warn('Bob: Produktbericht-Fehlerdarstellung fehlgeschlagen');}
+   try{window.BobManualTop3?.refreshHandset?.();}catch(_){console.warn('Bob: Budgetdarstellung fehlgeschlagen');}
+  }
   finally{clearTimeout(timer);busy=false;}
  }
  function init(){mount();

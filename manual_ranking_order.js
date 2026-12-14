@@ -673,6 +673,16 @@ function ensurePanel(){
   '</details>'+
   '<p class="small">Preisfolge: Originalquelle → Ersatzquelle → Berechnung. Die Berechnung ist kein verbindliches DEGIRO-Limit. Ein Schutzstopp ist eine getrennte VERKAUF-Order nach tatsächlichem Kauf; Stop- und KO-Gaps können höhere Verluste verursachen. Stückzahlen sind Planwerte, keine Brokerbestätigung.</p>';
  anchor.insertAdjacentElement('beforebegin',panel);
+ // The report is independent of the current market recommendation. Reuse the
+ // common read pool and only retry missing/stale reports while visible.
+ const visible=()=>panel.isConnected&&!document.hidden&&panel.getClientRects().length>0;
+ const updateReport=()=>{if(session.last&&visible())refreshSubEuroTest(panel,session.last);};
+ root.BobProductAuditReadPool?.subscribe?.(updateReport);
+ root.setInterval?.(()=>{
+  const report=root.BobProductAuditReport;
+  if(!report||!fresh(report.lastCheckedAt,Date.now(),120000))updateReport();
+ },30000);
+ document.addEventListener('visibilitychange',updateReport);
  const buyCap=panel.querySelector('[data-buy-cap]');
  const capKey='bob.buyCapEUR.v1';
  try{buyCap.value=root.localStorage.getItem(capKey)??'50,00';}catch(_){}
@@ -858,7 +868,7 @@ function savedListPresent(report,now){
  return Number.isFinite(uploaded)&&uploaded>0&&uploaded<=now;
 }
 function lowestPreviewQuote(snapshot,now,report){
- if(!savedListPresent(report,now)||!fresh(report?.lastCheckedAt,now,120000))return null;
+ if(!['ok','partial'].includes(report?.status)||!savedListPresent(report,now)||!fresh(report?.lastCheckedAt,now,120000))return null;
  let best=null;
  for(const item of report.items||[]){
   if(!validSide(item.direction)||['terminated','excluded-factor'].includes(item.state)||item.handsetObservation?.terminalAtAudit)continue;
@@ -971,7 +981,7 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   root.location.href=trader;
   return true;
  }
- async function refreshReport(){
+ async function refreshReport(force=true){
   if(panel.dataset.previewLoading==='yes')return;
   panel.dataset.budgetReadAt=String(Date.now());
   panel.dataset.previewLoading='yes';
@@ -979,7 +989,7 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
   feedback.textContent='';
   status.textContent='Budgetlauf läuft. Aktuellen Produktbericht abrufen …';
   let updated=null;
-  try{updated=await root.BobProductAuditReadPool.read({force:true});}
+  try{updated=await root.BobProductAuditReadPool.read({force});}
   catch(_){/* The result below reports the failed read. */}
   finally{delete panel.dataset.previewLoading;}
   if(updated){
@@ -988,28 +998,38 @@ function refreshSubEuroTest(panel,snapshot,report=root.BobProductAuditReport){
    root.BobProductAuditReport=updated;
   }
   refreshSubEuroTest(panel,session.last||snapshot,updated);
-  if(!updated)status.textContent='Budgetlauf gestoppt. Produktbericht nicht erreichbar. Briefkurs erneut aktualisieren.';
 
  }
  refresh.onclick=()=>{
   if(!openBudgetTest(session.last||snapshot,root.BobProductAuditReport||report))void refreshReport();
  };
- if(!quote&&canRefresh&&!cost.blocked&&now-Number(panel.dataset.budgetReadAt||0)>60000){
-  void refreshReport();
+ const readState=root.BobProductAuditReadPool?.state?.();
+ const needsReport=!report||!fresh(report.lastCheckedAt,now,120000);
+ const reportText=report?
+  'Produktbericht geladen · '+(Array.isArray(report.items)?report.items.length:0)+(report.items?.length===1?' Produkt':' Produkte')+' · Originalstand '+seenAt(report.lastCheckedAt)+'. ':
+  readState?.phase==='loading'?'Produktbericht wird geladen … ':
+  readState?.phase==='auth'?'Anmeldung abgelaufen. ':
+  readState?.phase==='failed'?
+   (readState.error||'Produktbericht nicht erreichbar')+'. Automatischer erneuter Abruf. '+
+   (readState.lastReport?'Letzter bestätigter Stand '+seenAt(readState.lastReport.checkedAt)+' (historisch, keine Kaufberechnung). ':''):
+  canRefresh?'Produktbericht wird automatisch geladen. ':'Produktbericht-Abruf nicht verfügbar. ';
+ if(needsReport&&canRefresh&&!document.hidden&&panel.getClientRects().length>0&&!root.BobSession?.expired?.()&&
+     now>=Number(readState?.retryAt||0)&&now-Number(panel.dataset.budgetReadAt||0)>=30000){
+  void refreshReport(false);
   return;
  }
 
  if(cost.blocked){
   button.disabled=true;button.onclick=null;button.textContent='Ordervorschau';
-  status.textContent=cost.blocked;return;
+  status.textContent=reportText+cost.blocked;return;
  }
  button.disabled=!quote&&!root.BobProductAuditReadPool?.read;
  button.textContent=quote?'Ordervorschau mit 1 Stück testen':'Briefkurs für Ordervorschau aktualisieren';
- status.textContent=quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+'). '+cost.note:
-  !report?'Produktbericht noch nicht geladen.':
+ status.textContent=reportText+(quote?quote.direction+' · '+quote.isin+' · Brief '+fmt(quote.ask,4)+' EUR um '+seenAt(quote.askAt)+' ('+quote.source+'). '+cost.note:
+  !report?'Noch keine aktuellen Preise verfügbar.':
   !savedListPresent(report,now)?'Bestätigte DEGIRO-Liste mit gültigem Listenstand fehlt.':
-  !fresh(report.lastCheckedAt,now,120000)?'Produktbericht älter als zwei Minuten oder Zeit unbestätigt.':
-  'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.';
+  !['ok','partial'].includes(report.status)||!fresh(report.lastCheckedAt,now,120000)?'Produktbericht veraltet oder ursprüngliche Zeit unbestätigt. Keine Kaufberechnung.':
+  'Kein gültiger EUR-Briefkurs der letzten 90 Sekunden für die eingelesenen Produkte.');
  button.onclick=async ()=>{
   if(!quote){await refreshReport();return;}
   const current=root.BobProductAuditReport;

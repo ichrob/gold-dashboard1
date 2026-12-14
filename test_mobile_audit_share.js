@@ -37,7 +37,7 @@ const unavailable=isolated.build({status:'unavailable',items:[]});
 assert(unavailable.includes('Prüfstatus: unavailable'));
 for(const needle of ['id="bobAuditShareChatGPT"','DEGIRO Goldhebelprodukte Probleme',
                      'navigator.share({title:','navigator.clipboard.writeText(value)',
-                     "latestReport=null;window.BobProductAuditReport=null;render({status:'unavailable'","credentials:'same-origin'",
+                     "if(!window.BobProductAuditReadPool?.read)window.BobProductAuditReport=null","credentials:'same-origin'",
                      "byId('bobAuditShareChatGPT')?.addEventListener('click',shareMobileAudit)"])
  assert(panel.includes(needle),needle);
 assert(!panel.includes('window.open('),'Avoid opening an external URL with ISINs in query strings');
@@ -90,6 +90,32 @@ async function checkHandoff(){
  console.log('Handoff behavior: visible text, clipboard success/denied/missing, stable snapshot, native share and cancellation passed');
 }
 checkHandoff().catch(error=>{console.error(error);process.exitCode=1});
+async function checkReportRefresh(){
+ const report={status:'ok',items:[],lastCheckedAt:'2026-12-14T12:00:00Z'};
+ const view={BobSession:{expired:()=>false},BobProductAuditReport:null,
+  BobProductAuditReadPool:{read:async()=>report},
+  BobManualTop3:{refreshHandset(){throw Error('synthetic budget presentation failure');}},
+  BobDegiro:{refreshVenueAssessment(){throw Error('synthetic venue presentation failure');}}};
+ const ctx={window:view,latestReport:null,document:{activeElement:null},byId:()=>null,
+  render(){throw Error('synthetic product presentation failure');},
+  AbortController,setTimeout,clearTimeout,console:{warn(){}},fetch:async()=>{throw Error('offline');}};
+ vm.createContext(ctx);
+ vm.runInContext(panel.slice(panel.indexOf(' let busy=false;'),panel.indexOf(' function init(){mount();'))+
+  ';globalThis.refreshReport=refresh;',ctx);
+ await ctx.refreshReport();
+ assert.strictEqual(view.BobProductAuditReport,report,'A successful read survives three independent view failures');
+ assert.strictEqual(ctx.latestReport,report);
+ view.BobProductAuditReadPool.read=async()=>{view.BobProductAuditReport=null;throw Error('503')};
+ await ctx.refreshReport();
+ assert.strictEqual(view.BobProductAuditReport,null,'The failed shared read leaves no actionable report');
+ assert.strictEqual(ctx.latestReport,null);
+ delete view.BobProductAuditReadPool;
+ view.BobProductAuditReport=report;
+ await ctx.refreshReport();
+ assert.strictEqual(view.BobProductAuditReport,null,'Fallback HTTP failure clears previous actionable data');
+ console.log('Product report: network and rendering failures isolated, no old report retained on failed read');
+}
+checkReportRefresh().catch(error=>{console.error(error);process.exitCode=1});
 
 const discrepancy=isolated.merge({status:'ok',items:[{isin:'TEST',state:'analysis-evidence-complete',missing:[],needsKiHelp:false}]},[{isin:'TEST',labels:'Kurszeit',messages:['Prüfung offen']}]);
 assert.strictEqual(discrepancy.items[0].cardDiscrepancy,true);
