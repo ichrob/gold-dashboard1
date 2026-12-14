@@ -12,8 +12,8 @@ class LegacyStatusScopeTests(unittest.TestCase):
         brief=bob_diagnostics.simulation_runtime_brief({"status":"observed","paper":paper})
         self.assertEqual(brief["paper"]["state"],"paused")
         self.assertEqual(brief["paper"]["pauseReason"],"owner-storage-pause")
-        self.assertEqual(brief["heartbeatSource"],"stored-local-postgresql-controls")
-        self.assertEqual(brief["externalCampaignStatus"],"not-reported-by-this-local-heartbeat")
+        self.assertIn("Local PostgreSQL controls only",brief["note"])
+        self.assertIn("external campaign not reported",brief["note"])
         self.assertFalse(brief["freshMarketInputsVerified"])
         with patch.object(improvement_status.background_push,"degiro_session",return_value="trading"):
             card=improvement_status.summarize({},paper,[],1797262701000)["cards"][2]
@@ -26,7 +26,7 @@ class LegacyStatusScopeTests(unittest.TestCase):
         paper={"state":"paused","accountsChecked":8,"accountsTotal":8}
         brief=bob_diagnostics.simulation_runtime_brief({"status":"observed","paper":paper})
         self.assertNotIn("pauseReason",brief["paper"])
-        self.assertNotIn("externalCampaignStatus",brief)
+        self.assertNotIn("external campaign not reported",brief["note"])
         with patch.object(improvement_status.background_push,"degiro_session",return_value="trading"):
             card=improvement_status.summarize({},paper,[],1797262701000)["cards"][2]
         self.assertIn("Ursache",card["detail"])
