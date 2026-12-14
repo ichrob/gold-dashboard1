@@ -19,11 +19,18 @@ const bindOld="const bind=(payload)=>[day.format(now),original.batchId,morning.a
 const bindNew="const bind=(payload)=>[day.format(now),original.batchId,morning.at,payload,headReceipt];";
 const callOld="await reserveLateCheck(db,read,row,list,now):null";
 const callNew="await reserveLateCheck(db,read,row,list,now,headReceipt):null";
+// A spent recovery may only continue on its original captured head. A legacy
+// proof without headReceipt is tied to its own receipt, never an invalid value.
+// Completed, verified terms may still be read on the same validated list key
+// and provenance; that path never calls observe, reserves, or rebinds the proof.
+const resumeOld="  if(morning.daily===3){\n    if(saved?.key===list.key&&saved?.receipt===row.digest&&saved?.terms&&\n       Object.keys(saved.terms).length&&Object.keys(saved.terms).every(id=>list.ids.includes(id)))return {terms:saved.terms};\n    if(saved?.key!==list.key||saved.receipt!==row.digest||!Number.isSafeInteger(saved.used)||";
+const resumeNew="  if(morning.daily===3){\n    const savedHead=Object.hasOwn(saved??{},'headReceipt')?saved.headReceipt:saved?.receipt;\n    if(typeof savedHead!=='string'||!/^[a-f0-9]{64}$/.test(savedHead))return {reason:'morning-slot-used'};\n    if(saved?.key===list.key&&saved?.receipt===row.digest&&saved.claiming!==true&&saved?.terms&&\n       Object.keys(saved.terms).length&&Object.keys(saved.terms).every(id=>list.ids.includes(id)))return {terms:saved.terms};\n    if(savedHead!==headReceipt||saved?.key!==list.key||saved.receipt!==row.digest||!Number.isSafeInteger(saved.used)||";
+
 export function patchModelOwnerList(source){
   if(typeof source!=="string"||createHash("sha256").update(source).digest("hex")!==EXPECTED)throw Error("live version changed; rebase and review required");
-  for(const key of [anchor,oldFirst,oldLast,reserveSignature,reservationOld,bindOld,callOld])if(source.split(key).length!==2)throw Error("patch anchor mismatch");
+  for(const key of [anchor,oldFirst,oldLast,reserveSignature,reservationOld,bindOld,callOld,resumeOld])if(source.split(key).length!==2)throw Error("patch anchor mismatch");
   return source.replace(anchor,helper+anchor).replace(oldFirst,newFirst).replace(oldLast,newLast)
-    .replace(reserveSignature,reserveNew).replace(reservationOld,reservationNew).replace(bindOld,bindNew).replace(callOld,callNew);
+    .replace(reserveSignature,reserveNew).replace(reservationOld,reservationNew).replace(bindOld,bindNew).replace(callOld,callNew).replace(resumeOld,resumeNew);
 }
 export const expectedSourceSha=EXPECTED;
 
