@@ -6,7 +6,7 @@
 'use strict';
 function createAuditReadPool(context, options={}){
  const expiryMs=Number.isFinite(options.cacheMs)?Math.min(Math.max(options.cacheMs,0),5000):3000;
- const timeoutMs=Number.isFinite(options.timeoutMs)?Math.min(Math.max(options.timeoutMs,100),12000):10000;
+ const timeoutMs=Number.isFinite(options.timeoutMs)?Math.min(Math.max(options.timeoutMs,100),30000):25000;
  const retryMs=Number.isFinite(options.retryMs)?Math.min(Math.max(options.retryMs,0),30000):15000;
  let cached=null,cacheAt=0,flight=null,retryAt=0,lastError=null;
  let phase='idle',lastReport=null;
@@ -18,11 +18,15 @@ function createAuditReadPool(context, options={}){
  const copy=source=>JSON.parse(JSON.stringify(source));
  function clear(){cached=null;cacheAt=0;context.BobProductAuditReport=null;}
  function failure(error){
-  clear();phase=context.BobSession?.expired?.()===true?'auth':'failed';
+  clear();
   const message=String(error?.message||'');
-  lastError=/^Prüfbericht HTTP [1-5][0-9]{2}$/.test(message)?message:
-   message==='Originalzeit des Prüfberichts unbestätigt'?message:
-   phase==='auth'?'Anmeldung abgelaufen':'Prüfbericht momentan nicht erreichbar';
+  phase=context.BobSession?.expired?.()===true||message==='Anmeldung abgelaufen'?'auth':'failed';
+  const known=['Originalzeit des Prüfberichts unbestätigt','Prüfbericht-Antwort ungültig',
+   'Prüfbericht-Datenformat nicht bestätigt','Zeitlimit beim Berichtabruf',
+   'Netzwerkverbindung zum Prüfbericht unterbrochen','Der Berichtabruf ist nicht verfügbar'];
+  lastError=phase==='auth'?'Anmeldung abgelaufen':
+   /^Prüfbericht HTTP [1-5][0-9]{2}$/.test(message)||known.includes(message)?message:
+   'Prüfbericht momentan nicht erreichbar';
   if(phase==='auth')lastReport=null;
   retryAt=Date.now()+retryMs;announce();
  }
@@ -32,19 +36,26 @@ function createAuditReadPool(context, options={}){
   try{
    if(typeof context.fetch!=='function')throw Error('Der Berichtabruf ist nicht verfügbar');
    counters.network++;
-   const response=await context.fetch('/api/degiro/audit',{
+   let response;
+   try{response=await context.fetch('/api/degiro/audit',{
     credentials:'same-origin',cache:'no-store',signal:ctl.signal
-   });
+   });}catch(_){throw Error(ctl.signal.aborted?'Zeitlimit beim Berichtabruf':'Netzwerkverbindung zum Prüfbericht unterbrochen');}
+   if(response.status===401||response.status===403||
+       (response.redirected&&/\/login(?:[?#]|$)/.test(response.url||'')))throw Error('Anmeldung abgelaufen');
    if(!response.ok)throw Error('Prüfbericht HTTP '+response.status);
-   const body=await response.json();
+   const contentType=response.headers?.get?.('content-type');
+   if(contentType&&!/^application\/json(?:\s*;|$)/i.test(contentType))throw Error('Prüfbericht-Antwort ungültig');
+   let body;
+   try{body=await response.json();}catch(_){throw Error(ctl.signal.aborted?'Zeitlimit beim Berichtabruf':'Prüfbericht-Antwort ungültig');}
    if(!body||!['ok','partial','stale'].includes(body.status)||
       !Array.isArray(body.items)||body.items.length>500||
       typeof body.lastCheckedAt!=='string')
-    throw Error('Privater Prüfbericht ungültig oder nicht verfügbar');
+    throw Error('Prüfbericht-Datenformat nicht bestätigt');
    // Only a strict original source timestamp; never set or renew checkedAt.
    const time=Date.parse(body.lastCheckedAt);
    if(!/(?:Z|[+-]\d{2}:\d{2})$/i.test(body.lastCheckedAt)||
       !Number.isFinite(time)||time>Date.now())throw Error('Originalzeit des Prüfberichts unbestätigt');
+   if(ctl.signal.aborted)throw Error('Zeitlimit beim Berichtabruf');
    if(context.BobSession?.expired?.()===true)throw Error('Anmeldung abgelaufen');
    cached=copy(body);cacheAt=Date.now();
    // Publish once for all readers, even when an individual view cannot render.
