@@ -17,6 +17,26 @@ class LoginDialogPolicyTest {
         assertNull(LoginDialogPolicy.identify(true, false, true, setOf("Abbrechen"), true))
         assertNull(LoginDialogPolicy.identify(true, false, true, offer + "Cancel", true))
     }
+    @Test fun portfolioPromotionCannotBeMistakenForMarketsAndOnlyMatchesAfterPin() {
+        val promo = setOf(LoginDialogPolicy.PROMO_TITLE + " 📈", LoginDialogPolicy.PROMO_CTA)
+        val markets = setOf("Märkte", "News", "Terminkalender", "Indizes", "Mit Namen, ISIN oder Symbol suchen")
+        assertTrue(LoginDialogPolicy.verifiedMarkets(markets, true))
+        assertFalse(LoginDialogPolicy.verifiedMarkets(markets + promo, true))
+        for (marker in promo) {
+            assertFalse(LoginDialogPolicy.verifiedMarkets(markets + marker, true))
+            assertNull(LoginDialogPolicy.identify(true, false, true, promo - marker, true))
+        }
+        assertEquals(LoginDialogPolicy.Kind.PORTFOLIO_PROMO,
+            LoginDialogPolicy.identify(true, false, true, promo, true))
+        assertNull(LoginDialogPolicy.identify(true, false, true, promo, false))
+        assertNull(LoginDialogPolicy.identify(false, true, true, promo, true))
+        assertNull(LoginDialogPolicy.identify(true, false, false, promo, true))
+        for (unsafe in listOf("Order bestätigen", "Bestätigen", "PassCode", "Abbrechen", LoginDialogPolicy.OFFER))
+            assertNull(LoginDialogPolicy.identify(true, false, true, promo + unsafe, true))
+        assertNull(LoginDialogPolicy.identify(true, false, true, setOf("X"), true))
+        assertFalse(LoginDialogPolicy.PROMO_CTA in LoginDialogPolicy.promoCloseLabels)
+        assertFalse("Bestätigen" in LoginDialogPolicy.promoCloseLabels)
+    }
     @Test fun fingerprintRequiresSystemOwnershipAndDegiroAssociation() {
         assertEquals(LoginDialogPolicy.Kind.FINGERPRINT, LoginDialogPolicy.identify(false, true, true, fingerprint, false))
         assertNull(LoginDialogPolicy.identify(false, false, true, fingerprint, false))
