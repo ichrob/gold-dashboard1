@@ -371,23 +371,26 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
     # SG's verified factor response intentionally has no live quote/term fields.
     # Accept its existing productType spelling as well as the canonical type;
     # an excluded factor is not fifteen independent missing-data incidents.
-    # One exact, immutable issuer identification also excludes a factor even
+    # Exact public issuer identification also excludes a factor even
     # when the ordinary quote adapter cannot parse the future-based instrument.
     # BNP's official product details: derivate.bnpparibas.com/product-details/DE000PU0D101/
     # This is identity/type evidence ONLY, never a fresh bid/ask or KO record.
-    official_factor = isin == 'DE000PU0D101'
+    sg_factor = isin == 'DE000FG9V0X8'
+    official_factor = sg_factor or isin == 'DE000PU0D101'
     list_factor = (confirmed_list_factor is True
                    and _confirmed_constant_leverage_label(product))
     issuer_factor = verified and 'FACTOR' in (metadata.get('type'), metadata.get('productType'))
     if issuer_factor or official_factor or list_factor:
         return dict(isin=isin, direction=direction, state='excluded-factor', excluded=True,
             missing=['factor'], messages=[CODES['factor']],
-            source=('BNP Paribas · offizieller Faktor-15-Produktnachweis' if official_factor
+            source=('Société Générale · offizieller Faktor-12-Produktnachweis' if sg_factor
+                    else 'BNP Paribas · offizieller Faktor-15-Produktnachweis' if official_factor
                     else 'DEGIRO-Goldliste · Constant Leverage (Originalzeile)'
                     if list_factor else str(quote.get('source') or 'Emittent')[:80]),
             sourceStatusEvidence=dict(issuerVerified=verified, issuerProductType='FACTOR',
                 issuerStatus=metadata.get('status'),
-                officialReference=('https://derivate.bnpparibas.com/product-details/DE000PU0D101/'
+                officialReference=('https://www.sg-zertifikate.de/product-details/fg9v0x' if sg_factor
+                    else 'https://derivate.bnpparibas.com/product-details/DE000PU0D101/'
                     if official_factor else None)),
             timeEvidence=dict(missing=[], leverageBasis='unavailable', terms={}),
             quoteSourceAt=None, leverageSourceAt=None, issuerLeverageObservation=None,
