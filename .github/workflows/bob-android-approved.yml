@@ -15,7 +15,7 @@ permissions:
   contents: write
 jobs:
   prepare:
-    if: github.actor == 'ichrob' && github.triggering_actor == 'ichrob' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: github.triggering_actor == github.actor && ((github.actor == 'ichrob' && github.actor_id == '334265115') || (github.actor == 'bob-entwickler-start-fjgxbzex[bot]' && github.actor_id == '362824144')) && github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
