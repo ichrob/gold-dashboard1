@@ -11,7 +11,7 @@ internal object MorningListArchiveRetention {
     private val confirmedName = Regex("^morning-list-received-[a-f0-9]{32}\\.json$")
 
     fun archiveOriginal(pending: java.io.File, target: java.io.File) {
-        val destination = if (target.exists()) {
+        val destination = if (target.exists() || java.io.File(target.parentFile, target.name + ".gz").exists()) {
             java.io.File(target.parentFile, "morning-list-previous-" + java.util.UUID.randomUUID() + ".json")
         } else target
         java.nio.file.Files.move(pending.toPath(), destination.toPath())

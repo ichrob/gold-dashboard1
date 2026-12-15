@@ -235,3 +235,31 @@ Server-Signalkette ohne Produktivwrites. Ein grüner Emulator oder
 synthetischer Server-Test **ersetzt nicht** die echte Samsung-Abnahme
 des Suchfelds, ISIN-Eingabe, Seitenlesens und Rückwegs. Während
 des physischen Tests das Samsung **entsperrt** lassen.
+
+
+## Verlustfreie lokale Verdichtung alter bestätigter Goldlisten (15.12.2026)
+
+Bob Handy prüft beim Öffnen der App bzw. bei ruhender Leseansicht ältere
+bestätigte lokale Original-JSON-Dateien. Die neuesten drei bestätigten
+Listen bleiben unkomprimiert; ausstehende, abgelehnte, doppelte/Legacy-
+Aufnahmen und Checkpoints werden nicht verändert. Die Arbeit ist auf eine
+kurze, niedrig priorisierte lokale Ausführung beschränkt und bricht bei
+einem neuen Leselauf möglichst früh ab.
+
+Eine ältere bestätigte Datei wird nur dann durch ihr kleineres privates
+GZIP-Archiv ersetzt, wenn dieses vollständig geschrieben, synchronisiert,
+aus dem endgültigen Dateipfad wieder gelesen und bis EOF bytegenau mit dem
+Original verglichen wurde. Ein vorhandenes abweichendes/defektes Archiv,
+ein Abbruch oder fehlender Speicher lässt die Originaldatei unverändert.
+Das Archiv enthält die vollständigen ursprünglichen JSON-Bytes und kann
+durch GZIP-Dekompression wiederhergestellt werden. Es bleiben keine
+bewusst verworfenen Bild- oder Textbestandteile zurück.
+
+Die Anzeige unterscheidet lokale komprimierte Archive und weiterhin
+ausstehende **unabhängige externe** Wiederherstellungsnachweise. Die
+lokale Verdichtung ist kein externes Backup und gibt niemals die
+endgültige Entfernung des komprimierten Originals frei. Keine neue
+Netzwerkverbindung, keine Render-/Cloud-Schreiblast, kein Termux, keine
+Änderung der Server-Produktliste, der Simulationen oder der Detailprotokolle.
+Die Geräteabnahme erfordert eine signierte APK und den tatsächlichen
+Wiederherstellungs-/Speicherstatus auf dem Samsung.

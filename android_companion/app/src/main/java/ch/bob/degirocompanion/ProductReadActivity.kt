@@ -47,6 +47,7 @@ class ProductReadActivity : Activity() {
     private var pendingGoalQuery: String? = null
     private val capabilityActions = mutableMapOf<String, () -> Unit>()
     private var displayedRequestActive = false
+    private var displayedListDelivery = ""
     private var reviewAutoReturn: WorkflowReviewGoals.AutoReturn? = null
     // Tracks only our own request to open Samsung settings. The Android back
     // stack itself belongs to Samsung and cannot be closed by Bob.
@@ -54,7 +55,10 @@ class ProductReadActivity : Activity() {
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusTick = object : Runnable {
         override fun run() {
-            if (PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running || displayedRequestActive != ProductReadRequest.active(SystemClock.elapsedRealtime())) refresh()
+            MorningListDelivery.requestLocalCompaction(this@ProductReadActivity)
+            if (PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running ||
+                displayedRequestActive != ProductReadRequest.active(SystemClock.elapsedRealtime()) ||
+                displayedListDelivery != MorningListDelivery.status(this@ProductReadActivity)) refresh()
             if (!checkReviewAutoReturn()) statusHandler.postDelayed(this, 1000)
         }
     }
@@ -1270,6 +1274,7 @@ class ProductReadActivity : Activity() {
         val value = ProductReadSession.get(SystemClock.elapsedRealtime())
         primary.text=if(PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running) "Läuft · DEGIRO öffnen" else "Bob starten"
         val delivery=MorningListDelivery.status(this)
+        displayedListDelivery=delivery
         val current=when {
             GoldSearchRun.running -> "Goldsuche läuft · vollständige Gold-Hebelproduktliste mit zehn Einträgen prüfen"
             MorningReadRun.running -> delivery+"\n\nFehlende Produktangaben lesen: "+MorningReadRun.summary()

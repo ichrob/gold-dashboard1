@@ -169,6 +169,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        MorningListDelivery.requestLocalCompaction(this)
         refreshHomeStatus()
         if (!localEscrowOpening) termuxCheckLabel?.text = TermuxBridge.displayStatus(this)
         workModeStatus?.text = BobWorkMode.status(this)
