@@ -36,6 +36,14 @@ class HandsetClientTest(unittest.TestCase):
             canonical="\n".join(("bob-handset-list-transport-v1","POST","/v1/archive",h["X-Bob-Request-Time"],
                                   h["X-Bob-Request-Nonce"],hashlib.sha256(manifest).hexdigest(),"-")).encode()
             key.verify(un64(h["X-Bob-Request-Signature"]),canonical,padding.PKCS1v15(),hashes.SHA256())
+            restore=dict(line.split(":",1) for line in (root/"restore.headers").read_text().splitlines())
+            self.assertEqual(set(restore),set(h)|{"X-Bob-Object-Version"})
+            self.assertEqual(restore["X-Bob-Manifest"],h["X-Bob-Manifest"])
+            self.assertEqual(restore["X-Bob-Object-Version"],"synthetic-version")
+            rcanon="\n".join(("bob-handset-list-transport-v1","POST","/v1/restore-proof",
+                restore["X-Bob-Request-Time"],restore["X-Bob-Request-Nonce"],
+                hashlib.sha256(manifest).hexdigest(),restore["X-Bob-Object-Version"])).encode()
+            key.verify(un64(restore["X-Bob-Request-Signature"]),rcanon,padding.PKCS1v15(),hashes.SHA256())
             self.assertEqual(manifest.decode().splitlines()[1],"d"*32)
             self.assertEqual(manifest.decode().splitlines()[9],hashlib.sha256((root/"cipher.bin").read_bytes()).hexdigest())
 
