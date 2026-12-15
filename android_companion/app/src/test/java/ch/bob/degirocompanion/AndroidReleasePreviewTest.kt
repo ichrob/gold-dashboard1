@@ -13,4 +13,11 @@ class AndroidReleasePreviewTest {
         assertNull(StopLossPrefillSession.current(1L))
         assertTrue(StopLossPrefillSession.status.contains("keine Order bestätigt"))
     }
+
+    @Test fun missingPreviewRemainsUnconfirmed() {
+        StopLossPrefillSession.finish("VORSCHAU_NICHT_ERREICHT")
+        assertEquals(StopLossPrefillPolicy.Stage.DONE, StopLossPrefillSession.stage)
+        assertNull(StopLossPrefillSession.current(1L))
+        assertTrue(StopLossPrefillSession.status.contains("nicht nachgewiesen"))
+    }
 }
