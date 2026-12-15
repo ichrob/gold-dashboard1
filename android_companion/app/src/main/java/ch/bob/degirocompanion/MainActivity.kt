@@ -350,7 +350,7 @@ class MainActivity : Activity() {
         section = developer
         label("Aufträge, Entwicklung und Testberichte")
         button("Bob Entwickler · Arbeitszentrale öffnen") {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://entwickler.robsimon.workers.dev/"))) }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://bob-entwickler.robsimon.workers.dev/"))) }
                 .onFailure { AlertDialog.Builder(this).setMessage("Bob Entwickler konnte nicht geöffnet werden.").setPositiveButton("OK", null).show() }
         }
         button("Mit Gemini an Bob arbeiten") {
