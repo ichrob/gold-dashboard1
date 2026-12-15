@@ -8,6 +8,7 @@ import java.nio.file.*;
 import java.security.*;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Private, append-only staging/attempt journal. No network, no deletion,
@@ -95,6 +96,22 @@ final class HandsetArchiveAttemptJournal {
         Path source=HandsetArchiveCandidatePolicy.candidate(lists,batch,protection,now)
                 .orElseThrow(()->new GeneralSecurityException("archive-protected-or-unconfirmed"));
         require(Files.size(source)<=MAX_GZIP,"archive-gzip-over-recovery-limit");
+        // Reject oversize decompression before creating a staged cipher.
+        try(InputStream in=new GZIPInputStream(Files.newInputStream(source,LinkOption.NOFOLLOW_LINKS))){
+            byte[] chunk=new byte[32768];long size=0;int n;
+            while((n=in.read(chunk))!=-1){size+=n;require(size<=MAX_RAW,"archive-raw-over-recovery-limit");}
+            require(size>0,"archive-empty-original");
+        }
+        // One unfinished local stage per device, including ambiguous writes.
+        // Never grow local disk usage by staging another list while one awaits recovery.
+        try(DirectoryStream<Path> entries=Files.newDirectoryStream(root)){
+            for(Path entry:entries){
+                require(Files.isDirectory(entry,LinkOption.NOFOLLOW_LINKS)
+                        &&Files.isRegularFile(entry.resolve("staging.removed"),LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.exists(entry.resolve("archive.cipher"),LinkOption.NOFOLLOW_LINKS),
+                        "archive-unfinished-staging");
+            }
+        }
         Files.createDirectory(dir);forceDirectory(root);
         HandsetListArchiveEnvelope.Envelope env=HandsetArchiveCandidatePolicy.prepare(
                 lists,batch,protection,now,encryption,device,signer,ciphertext());
@@ -197,6 +214,11 @@ final class HandsetArchiveAttemptJournal {
         writeNew(p,observed);
     }
 
+    // The orchestrator uses this exact sealed identity only under the lifecycle monitor.
+    HandsetListArchiveEnvelope.Envelope sealedEnvelope(PublicKey device)throws IOException,GeneralSecurityException{
+        return load(device);
+    }
+
     /** Only the independently signed proof may later authorize cleanup;
      * a recorded transport version can only construct a recovery request. */
     HandsetArchiveRequest.Request recoveryRequest(PublicKey device,HandsetListArchiveEnvelope.Signer signer,long now)
@@ -207,5 +229,56 @@ final class HandsetArchiveAttemptJournal {
         require(observed.startsWith(prefix),"archive-version-identity");
         String version=observed.substring(prefix.length());
         return HandsetArchiveRequest.restoreProof(load(device),device,signer,now,version);
+    }
+    /**
+     * Called only by the non-network cleanup transaction after a durable
+     * REMOVED result. The original exact gzip is gone, independent signed
+     * proof is durable, and the cipher has been reverified. A failure or
+     * interruption preserves all receipt/attempt evidence; do not retry
+     * removal automatically from an ambiguous state.
+     */
+    void finishAfterCleanup(Path lists,PublicKey device,PublicKey receiptPin,
+                HandsetArchiveResponse.Proof proof,long now,HandsetArchiveCleanup.Outcome outcome)
+            throws IOException,GeneralSecurityException{
+        checkDirectory();
+        require(outcome==HandsetArchiveCleanup.Outcome.REMOVED,"archive-cleanup-not-durable");
+        require(!Files.exists(lists.resolve("morning-list-confirmed-"+batch+".json.gz"),LinkOption.NOFOLLOW_LINKS)
+                &&!Files.exists(lists.resolve("morning-list-confirmed-"+batch+".json"),LinkOption.NOFOLLOW_LINKS),
+                "archive-original-still-present");
+        HandsetListArchiveEnvelope.Envelope env=load(device);
+        require(proof!=null,"archive-staging-no-proof");
+        byte[] manifest=HandsetListArchiveEnvelope.manifestBytes(env.manifest);
+        byte[] receipt=HandsetListArchiveEnvelope.receiptBytes(proof.receipt);
+        require(HandsetListArchiveEnvelope.keyId(receiptPin).equals(proof.receipt.get("receiptKeyId"))
+                &&!HandsetListArchiveEnvelope.keyId(receiptPin).equals(env.manifest.get("deviceKeyId"))
+                &&!HandsetListArchiveEnvelope.keyId(receiptPin).equals(env.manifest.get("encryptionKeyId")),
+                "archive-staging-receipt-key");
+        Signature verifier=Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(receiptPin);verifier.update(receipt);
+        require(verifier.verify(unb64(proof.signature)),"archive-staging-receipt-signature");
+        String manifestSha=hex(MessageDigest.getInstance("SHA-256").digest(manifest));
+        require(manifestSha.equals(proof.receipt.get("manifestSha256")),"archive-staging-manifest");
+        for(String key:new String[]{"sourceSha256","sourceBytes","gzipSha256","gzipBytes","ciphertextSha256","ciphertextBytes","encryptionKeyId"})
+            require(Objects.equals(String.valueOf(env.manifest.get(key)),String.valueOf(proof.receipt.get(key))),
+                    "archive-staging-receipt-binding");
+        long at=((Number)proof.receipt.get("restoreAtMs")).longValue();
+        require(at<=now&&now-at<=600_000L,"archive-staging-receipt-stale");
+        String observed=ascii(bounded(dir.resolve("observed.record")));
+        String expected=RECORD+"\n"+manifestSha+"\n"+proof.receipt.get("objectKey")+"\n"
+                +env.manifest.get("ciphertextBytes")+"\n"+proof.receipt.get("objectVersion");
+        require(observed.equals(expected),"archive-staging-version-conflict");
+        byte[] evidence=bytes(String.join("\n","bob-handset-cleanup-evidence-v1",b64(manifest),
+                env.signature,b64(receipt),proof.signature));
+        Path catalog=lists.resolve("morning-list-external-receipts");
+        Path receiptFile=catalog.resolve(hex(MessageDigest.getInstance("SHA-256").digest(evidence))+".receipt");
+        require(Files.isDirectory(catalog,LinkOption.NOFOLLOW_LINKS)&&Files.isRegularFile(receiptFile,LinkOption.NOFOLLOW_LINKS)
+                &&Files.size(receiptFile)==evidence.length&&MessageDigest.isEqual(Files.readAllBytes(receiptFile),evidence),
+                "archive-staging-durable-receipt-missing");
+        try(FileChannel f=FileChannel.open(receiptFile,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)){f.force(true);}
+        forceDirectory(catalog);forceDirectory(lists);
+        // Only our own cipher duplicate. No wildcard, no external data, no
+        // other local archive or journal removal.
+        Files.delete(ciphertext());forceDirectory(dir);
+        writeNew(dir.resolve("staging.removed"),bytes(RECORD+"\n"+env.manifest.get("ciphertextSha256")));
     }
 }

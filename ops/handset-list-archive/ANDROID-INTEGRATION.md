@@ -58,3 +58,53 @@ all fallback inventory. Do not infer the complete protection snapshot from it,
 local filename order, absence of fallback, or a successful list import.
 No extra Render request/deploy, key enrollment, endpoint, transfer or deletion
 has been enabled in this draft.
+
+
+## Owner-authenticated, bounded transaction and storage reclamation (draft)
+
+The device now has a verifier for a distinct, already pinned independent owner
+signer. Each single-use random challenge and exact action/batch binds the
+approved HTTPS origin, separately pinned device/encryption/receipt key IDs,
+actual installed APK version, complete active/fallback inventory, observation
+and expiry (at most 120 s), and literal evidence claims. Most importantly the
+issuer MUST provide an exclusive authoritative retention lease preventing that
+batch from becoming active or fallback until expiry. A status receipt, idle
+observation, mock, or signed statement with no verified underlying facts is not
+an issuer/lease. No owner key, real issuer or enrollment has been provisioned.
+The transport and cleanup grants are separate; use of a verified grant is
+one controller action in-process, never a reusable automatic permission.
+
+The Android transaction controller uses the actual compactor monitor and a
+single process lane, checks actual local idle/installed-version state and
+candidate protections, and runs signed HTTP outside that lifecycle monitor.
+One durable upload intent is followed only by status after ambiguity; restore
+checks separate pinned receipt signature and version, and a distinct cleanup
+grant supplies fresh owner/retention authorization to the exact cleanup
+transaction. No runtime wiring or scheduler calls this controller yet; it must
+be invoked off the UI thread and real idle/foreground latency and filesystem
+fsync must be verified before activation. A synthetic recipient test reads
+only a copied ciphertext, independently unwraps/decrypts/checks gzip/raw
+bytes and signs a receipt, simulates timeout after storage, reconciles exact
+version and reclaims only the fixture's older original plus its local staged
+cipher. The remote synthetic copy, three newest lists, separate protected
+fallback, journals and signed receipt stay intact. This is NOT an actual
+Samsung or provider restore.
+
+A storage issue was also corrected: retaining the full local staged cipher
+after removal of the redundant gzip would erase the space benefit. Stage
+allocation is now at most one unfinished batch, with an 8 MiB inflated limit
+checked before creating ciphertext. After verified durable gzip unlink only,
+the controller re-verifies the exact cipher and receipt, provider version,
+receipt freshness, key separation and already fsync'd exact cleanup receipt
+journal, then removes only its own redundant cipher and persists a small
+completion marker. Any crash/uncertainty retains evidence and blocks another
+stage pending review; do not silently claim that space was reclaimed. No
+external archive, Drive file, unconfirmed list, logs or simulations are removed.
+
+Remaining live blockers: protected independent owner/escrow custody and actual
+provisioning; authoritative complete current Active/Fallback inventory plus
+exclusive retention lease (existing status route is not sufficient); account-
+wide all-writer R2/D1 quota coverage; runtime idle/installed version integration,
+actual versioned private device upload/restore/catalog and latency/durability
+proof; legacy received originals remain unqualified until genuine historic
+batch receipt. Keep this draft unmerged and inactive until these are addressed.
