@@ -119,10 +119,10 @@ def check_active_terminal(db, tid, snapshot, quote_fetch):
 def tick(db,bundle,quote_fetch=None,lookup=None):
     import real_trade_journal as journal
     from product_quotes import get_quote
-    from trade_reference import lookup as reference_lookup
-    # Current issuer observations use the existing timestamp-checked live path
-    # with historical fallback; a delayed minute archive alone can block start.
-    quote_fetch=quote_fetch or get_quote;lookup=lookup or reference_lookup
+    from trade_reference import bundle_lookup
+    # Reuse the already collected original-clock bundle; no extra live I/O.
+    quote_fetch=quote_fetch or get_quote
+    lookup=lookup or (lambda when,currency:bundle_lookup(when,currency,bundle.get('spots')))
     _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat())
     with db() as conn:
         active=conn.execute('SELECT id,snapshot FROM bob_real_trades WHERE active=TRUE ORDER BY opened_at LIMIT 1').fetchone()
