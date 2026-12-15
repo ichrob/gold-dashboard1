@@ -373,6 +373,13 @@ def simulation_runtime_brief(paper):
         'note':'Durable account checks are not verified signal quality, product '
                'fills, profit or complete historical test coverage.'
     }
+    # Preserve the existing response budget. The local-owner pause is not
+    # the external ledger status; reuse the note instead of adding duplicate
+    # top-level fields to every heartbeat (including degraded heartbeats).
+    reason = health.get('pauseReason')
+    if state == 'paused' and reason == 'owner-storage-pause':
+        projection['paper']['pauseReason'] = reason
+        projection['note'] = 'Local PostgreSQL controls only; external campaign not reported.'
     # Optional attribution must not consume the core heartbeat budget when
     # older push builds or a fresh process have no observation yet.
     attribution = fields(admission, ('activeReportClass','activeReportAgeSeconds',

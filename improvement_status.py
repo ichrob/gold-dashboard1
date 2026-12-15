@@ -35,9 +35,13 @@ def summarize(report, paper, rows, now):
              else 'Aktuelle Erfassung oder vollständige Produktnachweise noch offen.'),
         dict(key='tests',label='Tests auswertbar',state='open' if missing else 'ok' if counts['evaluated'] else 'waiting',
              detail=f"{counts['evaluated']} auswertbar · {counts['pending']} noch nicht fällig · {missing} ohne vollständigen Nachweis. Letzte {len(rows)} Entscheidungen, je 15/60/240 Minuten."),
-        dict(key='simulation',label='Simulation aktiv',state=paper.get('state','unavailable'),
-             detail='Planmässig pausiert; kein Nachweis eines aktuellen Handelsdurchlaufs.' if paper.get('state')=='paused'
-             else f"{paper.get('accountsChecked',0)}/{paper.get('accountsTotal',5)} Konten mit gespeichertem Prüfzeitpunkt. Status bestätigt nur den Ablauf, keine Gewinne."),
+        dict(key='simulation',label='Lokale Render-Simulationskonten',state=paper.get('state','unavailable'),
+             detail='Lokaler Kontenbestand auf Besitzerauftrag pausiert. Dieser Status sagt nichts über die externe Cloudflare-Modellkampagne aus; deren aktuelle Kontrollen und Buchungen sind gesondert zu prüfen.'
+             if paper.get('state')=='paused' and paper.get('pauseReason')=='owner-storage-pause'
+             else 'Lokale Konten ausserhalb des Handelsfensters pausiert; kein aktueller externer Simulationsnachweis.'
+             if paper.get('state')=='paused' and paper.get('pauseReason')=='outside-user-trading-window-not-broker-market-closed'
+             else 'Lokale Konten pausiert; Ursache und externer Status nicht bestätigt.' if paper.get('state')=='paused'
+             else f"{paper.get('accountsChecked',0)}/{paper.get('accountsTotal',5)} lokale Konten mit gespeichertem Prüfzeitpunkt. Externe Konten und Gewinne nicht bestätigt."),
         dict(key='improvement',label='Verbesserung nachgewiesen',state='candidate' if (report.get('assessment') or {}).get('code')=='benefit' else 'waiting',
              detail='Signalvorteil im untersuchten Vergleich; Produkt-Nettonutzen muss gesondert bestätigt werden.' if (report.get('assessment') or {}).get('code')=='benefit'
              else 'Noch kein belastbarer Verbesserungsnachweis; Auswertung läuft.')]
