@@ -54,15 +54,24 @@ async function limited(url,headers={}){
 }
 // Preserve each original observation. The two XAUS representations can have
 // different upstream clocks even though both explicitly identify USD/oz.
+const biUrl='https://biquote.io/api/XAUUSD';
+export function biSpot(q,now){
+  const at=Date.parse(q?.lastQuoteAt);
+  if(q?.symbol!=='XAUUSD'||q.marketState!=='open'||q.stale!==false||
+     (q.delayed!==undefined&&q.delayed!==false)||!Number.isFinite(q.bid)||!Number.isFinite(q.ask)||
+     q.bid<=0||q.ask<q.bid||!Number.isFinite(q.bid+q.ask)||!/(?:Z|[+-]\d\d:\d\d)$/.test(q.lastQuoteAt)||!(at<=now&&now-at<=60000))throw Error('spot-unavailable');
+  return {xaus:(q.bid+q.ask)/2,spot_price_as_of:q.lastQuoteAt,xaus_is_spot:true,is_genuine_xauusd_spot:true,estimated:false,quoteBasis:'BiQuote XAUUSD bid/ask midpoint'};
+}
 export async function liveResearchMarket(provider=limited,now=Date.now,sleep=(t)=>new Promise(r=>setTimeout(r,t)),rounds=5,evidence=null){
-  const urls=['https://xaus.com/api/v1/spot?compact=1&currency=USD&unit=oz','https://xaus.com/api/v1/spot?compact=1','https://biquote.io/api/EURUSD',
+  const urls=[biUrl,'https://xaus.com/api/v1/spot?compact=1&currency=USD&unit=oz','https://biquote.io/api/EURUSD',
     'https://api.exchangerate.dev/v1/latest/USD?symbols=EUR,CHF','https://api.gold-api.com/price/XAU'];
   const start=now(),spots=[],rates=[];
   for(let i=0;i<rounds&&i<8;i++){
     if(i){if(now()-start>(rounds>5?74000:40000))break;await sleep(rounds>5?10000:7500)}
     const [g1,g2,q,f,backup]=await Promise.all((i?urls.slice(0,3):urls).map(url=>Promise.resolve().then(()=>provider(url)).catch(()=>null)));
     const n=now();
-    for(const g of [g1,g2]){
+    try{const b=biSpot(g1,n);spots.push([b.xaus,b.spot_price_as_of,'BiQuote XAU/USD midpoint']);}catch{}
+    for(const g of [g2]){
       const a=clock(g?.data_state?.as_of),p=clock(g?.updated_at);
       if(g?.stale===true||g?.data_state?.status!=='fresh'||g.data_state.source!=='upstream'||g.xau?.currency!=='USD'||
         !['troy_oz','oz'].includes(g.xau?.unit)||!positive(g.xau.price)||g.xau.price!==g.spot_usd_oz||!fresh(a,n,60000)||!(a<=p&&p<=n)||
@@ -76,7 +85,7 @@ export async function liveResearchMarket(provider=limited,now=Date.now,sleep=(t)
     if(q?.symbol==='EURUSD'&&q.marketState==='open'&&q.stale===false&&q.delayed!==true&&positive(q.bid)&&positive(q.ask)&&q.ask>=q.bid&&fresh(clock(q.lastQuoteAt),n,60000))
       rates.push([2/(q.bid+q.ask),q.lastQuoteAt,q.lastQuoteAt,'BiQuote EUR/USD']);
     if(evidence)Object.assign(evidence,{round:i+1,observedAt:n,
-      goldSourceAt:[g1?.data_state?.as_of,g2?.data_state?.as_of].map(x=>Number.isFinite(clock(x))?x:null),
+      goldSourceAt:[g1?.lastQuoteAt,g2?.data_state?.as_of].map(x=>Number.isFinite(clock(x))?x:null),
       fxSourceAt:Number.isFinite(clock(q?.lastQuoteAt))?q.lastQuoteAt:null,
       acceptedSpot:spots.length,acceptedFx:rates.length});
     const pairs=[];
@@ -86,7 +95,7 @@ export async function liveResearchMarket(provider=limited,now=Date.now,sleep=(t)
          !rates.some(f=>f[3]===fxSource&&clock(f[2])===times[2]&&f[0]!==fx))
         pairs.push({gold,goldAt,goldSource,fx,fxAt,fxEffectiveAt,fxSource,receivedAt:n});
     }
-    if(pairs.length)return pairs.sort((a,b)=>Math.min(clock(b.goldAt),clock(b.fxEffectiveAt))-Math.min(clock(a.goldAt),clock(a.fxEffectiveAt)))[0];
+    if(pairs.length)return pairs.sort((a,b)=>Number(b.goldSource.startsWith("BiQuote"))-Number(a.goldSource.startsWith("BiQuote"))||Math.min(clock(b.goldAt),clock(b.fxEffectiveAt))-Math.min(clock(a.goldAt),clock(a.fxEffectiveAt)))[0];
   }
   return null;
 }
@@ -97,14 +106,36 @@ const listId=s=>{
 };
 // A device read may cover a subset. Use only its server-matched identifiers,
 // never its unverified display numbers, and never call it the canonical feed.
-export async function memberIds(row,n){
+export async function memberIds(row,n,{listOnly=false}={}){
   if(!row||typeof row.payload!=='string'||row.payload.length>250000||await hash(row.payload)!==row.digest)return [];
-  const r=JSON.parse(row.payload),ids=r.isins,ts=clock(r.originalList?.uploadedAt),rt=clock(r.receivedAt);
-  if(r.scope!=='unverified-app-observations-not-market-inputs'||r.tradeApproved!==false||r.realOrders!==false||
+  let r;try{r=JSON.parse(row.payload)}catch{return []}
+  const ids=r?.isins,ts=clock(r?.originalList?.uploadedAt),rt=clock(r?.receivedAt);
+  const maxAge=14*3600000;
+  // Classic's carried universe is membership only. It must have been recorded
+  // promptly against the original import; issuer terms and prices are checked
+  // on the current session below. Other callers still require a fresh upload.
+  const validClock=listOnly?Number.isFinite(rt)&&rt<=n&&fresh(ts,rt,maxAge):
+    fresh(ts,n,maxAge)&&fresh(rt,n,maxAge)&&rt>=ts&&day.format(ts)===day.format(n);
+  if(r?.scope!=='unverified-app-observations-not-market-inputs'||r.tradeApproved!==false||r.realOrders!==false||
     !/^[a-f0-9]{32}$/.test(r.originalList?.batchId)||!Array.isArray(ids)||ids.length<1||ids.length>12||
-    !fresh(ts,n,14*3600000)||day.format(ts)!==day.format(n)||!fresh(rt,n,14*3600000)||rt<ts||
-    !Array.isArray(r.results)||!ids.every(listId)||new Set(ids).size!==ids.length)return [];
-  return ids.filter(i=>r.results.some(v=>v.isin===i&&v.matchedCurrentList===true));
+    !validClock||!Array.isArray(r.results)||!ids.every(listId)||new Set(ids).size!==ids.length)return [];
+  return ids.filter(i=>r.results.some(v=>v?.isin===i&&v.matchedCurrentList===true));
+}
+// Compare issuer clocks without assigning a timezone to an unzoned field.
+// For a civil timestamp with no offset, use the whole possible UTC interval.
+function sgClock(raw,dateAllowed=false){
+  if(typeof raw!=='string')return null;
+  const a=/^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,7}))?(Z|[+-]\d{2}:\d{2})?)?$/.exec(raw);
+  if(!a||(!a[2]&&!dateAllowed))return null;
+  const civil=a[1]+'T'+(a[2]||'00')+':'+(a[3]||'00')+':'+(a[4]||'00')+'.'+(a[5]||'').padEnd(3,'0').slice(0,3)+'Z';
+  const t=Date.parse(civil);
+  if(!Number.isFinite(t)||new Date(t).toISOString()!==civil)return null;
+  const up=Number(/[1-9]/.test((a[5]||'').slice(3)));
+  if(!a[6])return {first:t-14*3600000,last:t+12*3600000+up,date:a[1]};
+  const z=a[6],hh=z==='Z'?0:Number(z.slice(1,3)),mm=z==='Z'?0:Number(z.slice(4));
+  if(z==='-00:00'||mm>59||hh>14||(hh===14&&mm))return null;
+  const exact=t-(z[0]==='-'?-1:1)*(60*hh+mm)*60000;
+  return {first:exact,last:exact+up,date:day.format(exact)};
 }
 export function sgTerms(p,rows,isin,n,item=null){
   if(!listId(isin)||p?.Isin!==isin||!Number.isSafeInteger(p.Id)||p.Id<1||p.ExchangeCode!=='CBDE'||![1,65].includes(p.Status)||
@@ -121,16 +152,18 @@ export function sgTerms(p,rows,isin,n,item=null){
   const confirmed=fixed&&staticAudit(item,isin,'Société Générale',side,1/r.Value,n)&&
     item.fieldRecovery.observations.ko?.value===b.Value&&item.fieldRecovery.observations.strike?.value===s.Value;
   if((!flags.length&&!confirmed)||flags.some(x=>!['false','0','nein','no'].includes(String(x).trim().toLowerCase())))return null;
-  if(!confirmed&&(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.test(v('StrikeBarrierUpdateTime')||'')||v('StrikeBarrierUpdateTime').slice(0,10)!==day.format(n)))return null;
-  if(p.MaturityDate==null){if(!/Open-End|Unlimited/i.test(String(v('ClassificationName')||'')))return null}
-  else if(typeof p.MaturityDate!=='string'||!/^\d{4}-\d\d-\d\d/.test(p.MaturityDate)||p.MaturityDate.slice(0,10)<day.format(n))return null;
+  if(!confirmed){const updated=sgClock(v('StrikeBarrierUpdateTime'));
+    if(!updated||updated.date!==day.format(n)||updated.last>n)return null;}
+  const end=p.MaturityDate==null?null:sgClock(p.MaturityDate,true);
+  if(p.MaturityDate==null){if(!/Open-End|Unlimited/i.test(String(v('ClassificationName')||'')))return null;}
+  else if(!end||end.first<=n)return null;
   if(dir==='Call'?b.Value<s.Value:b.Value>s.Value)return null;
-  return {direction:side,ratio:1/r.Value,strike:s.Value,ko:b.Value,termsBasis:confirmed?'fixed-classic-before-maturity':'dated-issuer',termsDate:confirmed?null:day.format(n)};
+  return {contractClockVersion:2,validBefore:end?.first??null,direction:side,ratio:1/r.Value,strike:s.Value,ko:b.Value,termsBasis:confirmed?'fixed-classic-before-maturity':'dated-issuer',termsDate:confirmed?null:day.format(n)};
 }
 // Only independently sourced observations in the existing private, verified report.
 export function staticAudit(item,id,issuer,side,ratio,n){
   const f=item?.fieldRecovery,url='https://www.comdirect.de/inf/zertifikate/'+id;
-  if(item?.isin!==id||item.direction!==side||!['issuer-evidence-complete','incomplete'].includes(item.state)||
+  if(item?.isin!==id||item.direction!==side||!['issuer-evidence-complete','analysis-evidence-complete','incomplete'].includes(item.state)||
      item.sourceStatusEvidence?.issuerStatus!==1||item.sourceStatusEvidence.issuerTerminal!==false||item.sourceStatusEvidence.issuerVerified!==true||
      f?.isin!==id||f.source!==url||!['active','conflict'].includes(f.state)||f.inactive!==false||!fresh(clock(f.checkedAt),n,3600000)||
      !Array.isArray(f.unresolvedConflicts)||f.unresolvedConflicts.length||!Array.isArray(f.conflicts))return false;
@@ -151,7 +184,7 @@ export function bnpTerms(data,item,id,n){
   const date=day.format(n).split('-').reverse().join('.'),url='https://derivate.bnpparibas.com/product-details/'+id+'/';
   for(const [k,v] of [['ko',f.knockOutAbsolute],['strike',f.strikeAbsolute]]){const t=item.timeEvidence?.terms?.[k];
     if(t?.source!==url||t.sourceField!=='dated-terms-row'||t.conditionVerified!==true||t.conflict||t.dateText!==date||t.sourceTimeRaw!==date||t.value!==v||!fresh(clock(t.reviewedAt),n,3600000))return null;}
-  return {direction:side,ratio:f.ratio,strike:f.strikeAbsolute,ko:f.knockOutAbsolute,termsBasis:'dated-issuer',termsDate:day.format(n)};
+  return {contractClockVersion:2,validBefore:null,direction:side,ratio:f.ratio,strike:f.strikeAbsolute,ko:f.knockOutAbsolute,termsBasis:'dated-issuer',termsDate:day.format(n)};
 }
 export async function auditItems(read,listAt,n){
   if(!read)return [];
@@ -164,8 +197,8 @@ export async function auditItems(read,listAt,n){
     return a.status==='ok'&&clock(a.listUploadedAt)===clock(listAt)&&clock(a.lastCheckedAt)===at&&Array.isArray(a.items)&&a.items.length<=12&&new Set(a.items.map(i=>i.isin)).size===a.items.length?a.items:[];
   }catch{return []}
 }
-export async function observeMembers(row,marketFn=liveResearchMarket,provider=limited,n=Date.now(),now=Date.now,read=null,only=null){
-  const ids=await memberIds(row,n),base=nope('missing-owned-read');
+export async function observeMembers(row,marketFn=liveResearchMarket,provider=limited,n=Date.now(),now=Date.now,read=null,only=null,membership={}){
+  const ids=await memberIds(row,n,membership),base=nope('missing-owned-read');
   if(!ids.length)return base;
   const at=JSON.parse(row.payload).originalList.uploadedAt;
   const base2={...base,scope:'handset-membership-model-only',listReferenceAt:at,completeOriginalList:false};
@@ -190,7 +223,7 @@ export async function observeMembers(row,marketFn=liveResearchMarket,provider=li
   return {...base2,termSnapshotVersion:1,state:items.some(r=>r.state==='intrinsic-only')?'modeled':'no-eligible-model',items};
 }
 export function researchValue(isin,m,market,t){
-  if(!listId(isin)||!Number.isSafeInteger(m?.checked)||!fresh(m.checked,t,15*60000)||day.format(m.checked)!==day.format(t)||
+  if(!listId(isin)||m?.contractClockVersion!==2||(m.validBefore!==null&&(!Number.isSafeInteger(m.validBefore)||m.validBefore<=t))||!Number.isSafeInteger(m?.checked)||!fresh(m.checked,t,15*60000)||day.format(m.checked)!==day.format(t)||
      ![m.ratio,m.ko,m.strike].every(positive)||!['LONG','SHORT'].includes(m.direction)||
      !['fixed-classic-before-maturity','dated-issuer'].includes(m.termsBasis)||
      (m.termsBasis==='dated-issuer'&&m.termsDate!==day.format(t)))return {isin,state:'issuer-terms-unconfirmed'};
