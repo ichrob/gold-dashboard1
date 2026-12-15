@@ -263,3 +263,19 @@ Netzwerkverbindung, keine Render-/Cloud-Schreiblast, kein Termux, keine
 Änderung der Server-Produktliste, der Simulationen oder der Detailprotokolle.
 Die Geräteabnahme erfordert eine signierte APK und den tatsächlichen
 Wiederherstellungs-/Speicherstatus auf dem Samsung.
+
+
+**Abgrenzung:** Der frühere Name `morning-list-received-*` konnte auch für
+endgültig abgelehnte oder überholte Aufnahmen entstehen. Er allein ist kein
+Bestätigungsnachweis. Nur exakt batchgebundene `synced`-Quittungen mit zehn
+Produkten erzeugen zukünftig `morning-list-confirmed-*`. Ablehnungen und
+`superseded` bleiben getrennt. Historische received-Originale und bereits
+bytegenau komprimierte GZIP-Archive werden nicht gelöscht, umbenannt oder weiter
+komprimiert, solange der ursprüngliche Bestätigungsnachweis fehlt. Die neuesten
+drei explizit bestätigten Listen (inklusive Zeitstempel-Gleichständen) bleiben
+immer geschützt; bei unklaren Zeitstempeln wird nicht komprimiert. Eine
+Kollision mit einer historischen Version desselben Batchs bleibt separat
+lokal gespeichert. Anzeige: getrennte Anzahl historischer und neuer
+Bestätigungsfälle; kein neuer Telemetrie-Feldversand an den bestehenden
+strikt validierenden Empfänger. Lokale Anzeige ist kein entfernt beobachteter
+Wiederherstellungsnachweis. Externer Restore und Löschung bleiben gesperrt.

@@ -7,10 +7,13 @@ scheduled job or deletion is activated by these files.
 
 ## Protocol and independent evidence
 
-1. Start with an older confirmed private `morning-list-received-<batch>.json.gz`
+1. Start with an older confirmed private `morning-list-confirmed-<batch>.json.gz`
    file after local compaction. The current/fallback list, newest three
    confirmed lists, pending/unconfirmed/legacy originals and individual detail
-   protocols are outside this route. The reference Java implementation
+   protocols are outside this route. Historical morning-list-received names
+   were also assigned for server-rejected/superseded captures and are blocked
+   until independently reconciled to the exact original and a successful
+   ten-row receipt. A name alone is never permission for final deletion. The reference Java implementation
    streams the original GZIP representation to recover byte count and SHA-256
    of the exact JSON, including all captured images, local recognition and
    metadata. It separately fingerprints the gzip bytes.

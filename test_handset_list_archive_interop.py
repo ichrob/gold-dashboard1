@@ -32,13 +32,17 @@ class InteropTest(unittest.TestCase):
                     serialization.Encoding.DER,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
             raw=json.dumps({"batchId":"a"*32,"images":[{"original":"abcde"*50000}],"extra":"€"},
                            ensure_ascii=False,separators=(",",":")).encode()
-            source=root/("morning-list-received-"+"a"*32+".json.gz")
+            source=root/("morning-list-confirmed-"+"a"*32+".json.gz")
             source.write_bytes(gzip.compress(raw,mtime=0))
             def java(*args,ok=True):
                 result=subprocess.run(["java","-cp",str(out),
                        "ch.bob.degirocompanion.HandsetArchiveInterop",*map(str,args)],
                        capture_output=True,text=True,timeout=20)
                 self.assertEqual(result.returncode==0,ok,result.stderr)
+            legacy=root/("morning-list-received-"+"a"*32+".json.gz")
+            source.rename(legacy)
+            java("seal",root,legacy,ok=False)  # Ambiguous legacy names must not authorize an upload.
+            legacy.rename(source)
             java("seal",root)
             vals=(root/"manifest").read_text().split("\n")
             m={k:int(v) if k.endswith("Bytes") else v for k,v in zip(p.MANIFEST_FIELDS,vals)}
