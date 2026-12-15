@@ -27,6 +27,21 @@ class MorningListArchiveRetentionTest {
         }
     }
 
+    @Test fun existingCompressedBatchNeverOverwrittenByReusedBatchId() {
+        val dir = java.nio.file.Files.createTempDirectory("compressed-list-retention").toFile()
+        try {
+            val pending = java.io.File(dir, "morning-list-pending.json")
+            val archive = java.io.File(dir, received('a'))
+            val compressed = java.io.File(dir, archive.name + ".gz")
+            compressed.writeBytes(byteArrayOf(1, 2, 3))
+            pending.writeBytes(byteArrayOf(4, 5, 6))
+            MorningListArchiveRetention.archiveOriginal(pending, archive)
+            assertFalse(archive.exists())
+            assertArrayEquals(byteArrayOf(1, 2, 3), compressed.readBytes())
+            assertArrayEquals(byteArrayOf(4, 5, 6), dir.listFiles()!!.single { it != compressed }.readBytes())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun onlyAuthenticatedReceiptNamesEnterBackupReview() {
         val candidates = listOf(
             MorningListArchiveRetention.Entry(old('a'), now - 30L * 86400000),

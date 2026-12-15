@@ -18,6 +18,12 @@ internal object MorningListDelivery {
     private const val CAPTURE_REVISION = 12
     private val handler=Handler(Looper.getMainLooper())
     private val network=Executors.newSingleThreadExecutor()
+    private val archiveExecutor=Executors.newSingleThreadExecutor { work ->
+        Thread(work,"Bob-List-Compaction").apply { priority=Thread.MIN_PRIORITY }
+    }
+    private val archiveBusy=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val archiveAbort=java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var nextArchiveAttempt=0L
     private var generation=0
     private var screenLease:PowerManager.WakeLock?=null
     var waiting=false
@@ -75,11 +81,44 @@ internal object MorningListDelivery {
         runCatching { File(c.filesDir,".nomedia").createNewFile() }
     }
     private fun reviewReceivedHistory(c:Context) {
-        val candidates=c.filesDir.listFiles() ?: return
-        val entries=candidates.filter { it.isFile && MorningListArchiveRetention.isConfirmedName(it.name) }
-            .map { MorningListArchiveRetention.Entry(it.name,it.lastModified()) }
-        val count=MorningListArchiveRetention.forBackupReview(entries,System.currentTimeMillis()).size
-        prefs(c).edit().putInt("archiveReviewCount",count).apply()
+        runCatching {
+            val review=MorningListArchiveCompactor.review(c.filesDir,System.currentTimeMillis())
+            prefs(c).edit().putInt("archiveReviewCount",review.externalReview)
+                .putInt("archiveCompactedCount",review.compacted)
+                .putInt("archiveCompactEligible",review.eligible).apply()
+        }
+    }
+
+    /** Only local, lossless compaction. No remote access or permanent archive deletion. */
+    fun requestLocalCompaction(c:Context) {
+        if(waiting || PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running || PinReadinessProbe.running) {
+            archiveAbort.set(true)
+            return
+        }
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(now<nextArchiveAttempt || !archiveBusy.compareAndSet(false,true)) return
+        archiveAbort.set(false)
+        nextArchiveAttempt=now+30_000L
+        val context=c.applicationContext
+        archiveExecutor.execute {
+            var saved=0L
+            try {
+                val deadline=android.os.SystemClock.elapsedRealtime()+12_000L
+                saved=MorningListArchiveCompactor.compact(context.filesDir,System.currentTimeMillis(),12) {
+                    archiveAbort.get() || android.os.SystemClock.elapsedRealtime()>=deadline
+                }
+                if(saved>0) {
+                    val p=prefs(context)
+                    p.edit().putLong("archiveLastLocalSavings",saved).apply()
+                }
+            } catch (_:Exception) {
+                // An uncertain result never authorizes removal of an original.
+            } finally {
+                reviewReceivedHistory(context)
+                nextArchiveAttempt=android.os.SystemClock.elapsedRealtime()+(if(saved>0) 30_000L else 300_000L)
+                archiveBusy.set(false)
+            }
+        }
     }
     private fun archivePending(c:Context,body:JSONObject,batch:String,prefix:String) {
         require(batch.matches(Regex("[a-f0-9]{32}")))
@@ -106,11 +145,20 @@ internal object MorningListDelivery {
         val values=prefs(c)
         val count=values.getInt("archiveReviewCount",0)
         val delivery=values.getString("status","").orEmpty()
-        return if(count>0) "$delivery · $count Archive warten auf einen unabhängigen Wiederherstellungsnachweis." else delivery
+        val compacted=values.getInt("archiveCompactedCount",0)
+        val eligible=values.getInt("archiveCompactEligible",0)
+        val saved=values.getLong("archiveLastLocalSavings",0L)
+        val parts=mutableListOf(delivery)
+        if(compacted>0) parts.add("$compacted kompakte lokale Archive (Originalinhalt erhalten).")
+        if(eligible>0) parts.add("$eligible ältere unkomprimierte Kopien warten auf lokale Prüfung.")
+        if(saved>0) parts.add("Letzter lokaler Speichergewinn: ${saved/1024} KiB.")
+        if(count>0) parts.add("$count Archive warten weiterhin auf einen unabhängigen externen Wiederherstellungsnachweis.")
+        return parts.filter { it.isNotBlank() }.joinToString(" · ")
     }
     private fun status(c:Context,text:String) { prefs(c).edit().putString("status",text).apply() }
     fun cancel() { generation++;waiting=false }
     fun save(c:Context,body:JSONObject) {
+        archiveAbort.set(true)
         keepEvidencePrivate(c)
         val f=file(c);val stream=f.startWrite()
         try { stream.write(JSONObject(body.toString()).put("localRecognitionRevision",CAPTURE_REVISION).toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream) }
