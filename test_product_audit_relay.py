@@ -31,7 +31,8 @@ class RelayTests(unittest.TestCase):
     def test_browser_route_uses_same_reader(self):
         source=pathlib.Path('server.py').read_text()
         route=source.split('if path == "/api/degiro/audit":',1)[1].split('if path == "/api/mtf":',1)[0]
-        self.assertIn('lambda: read_private_product_audit_for_mcp(timeout=18)',route)
+        self.assertIn('lambda: read_private_product_audit_for_mcp(',route)
+        self.assertIn('timeout=product_audit_web_transport.UPSTREAM_SECONDS)',route)
         self.assertIn('product_audit_web_transport.read(',route)
         self.assertIn('self.send_header("Content-Length", str(len(body)))',route)
         self.assertIn('self.send_header("Retry-After", "15")',route)

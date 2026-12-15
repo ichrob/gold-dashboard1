@@ -103,7 +103,19 @@ class ProductAuditWebTransportTests(unittest.TestCase):
             else:
                 self.assertNotIn('Content-Encoding', handler.response_headers)
             self.assertEqual(json.loads(raw), report)
-        self.assertEqual(calls, [18, 18])
+        self.assertEqual(calls, [26, 26])
+        self.assertGreater(transport.WAIT_SECONDS, transport.UPSTREAM_SECONDS)
+        # A measured slow, successful upstream response outlasted the former
+        # 18-second browser relay budget. Emulate its latency without sleeping.
+        def slow_success(*, timeout):
+            if timeout < 21:
+                raise TimeoutError('synthetic late response')
+            return report
+        scope['read_private_product_audit_for_mcp'] = slow_success
+        handler = Handler('gzip')
+        scope['serve'](handler)
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(json.loads(gzip.decompress(handler.wfile.getvalue())), report)
         def failed(**_):
             raise TimeoutError('fixture private message')
         scope['read_private_product_audit_for_mcp'] = failed

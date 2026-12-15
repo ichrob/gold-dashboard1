@@ -93,6 +93,15 @@ const {createAuditReadPool}=require('./bob_audit_read_pool.js');
  await classified.read();
  assert.equal(classified.state().phase,'ready');
  assert.equal(invalid.BobProductAuditReport.lastCheckedAt,sample.lastCheckedAt);
+ // Assert the default browser budget leaves margin after the bounded shared relay.
+ const originalTimer=global.setTimeout;
+ let browserDeadline;
+ try {
+  global.setTimeout=(fn,delay)=>{browserDeadline=delay;return originalTimer(fn,delay);};
+  const deadlinePool=createAuditReadPool({fetch:async()=>({ok:true,json:async()=>sample})});
+  await deadlinePool.read();
+ } finally {global.setTimeout=originalTimer;}
+ assert.equal(browserDeadline,35000);
  const server=fs.readFileSync('server.py','utf8');
  const all=fs.readFileSync('degiro_all_products.js','utf8');
  const overview=fs.readFileSync('bob_unified_workspace.js','utf8');

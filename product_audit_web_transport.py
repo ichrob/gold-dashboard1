@@ -9,7 +9,10 @@ import threading
 from concurrent.futures import Future
 
 MAX_FOLLOWERS = 6
-WAIT_SECONDS = 22
+# Bounded browser-only relay deadline. The push admission gate remains unchanged.
+# Leave followers time for the same owner to finish serializing the report.
+UPSTREAM_SECONDS = 26
+WAIT_SECONDS = 30
 MAX_BYTES = 2 * 1024 * 1024
 _lock = threading.Lock()
 _flight = None
