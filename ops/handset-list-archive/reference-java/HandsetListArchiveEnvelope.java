@@ -85,7 +85,7 @@ final class HandsetListArchiveEnvelope {
         require(unb64(m.get("iv"),12).length==12&&unb64(m.get("wrappedKey"),1024).length>=256,"manifest-crypto");
         return lines(m,MANIFEST).getBytes(StandardCharsets.US_ASCII);
     }
-    private static byte[] receiptBytes(Map<String,Object> r) throws GeneralSecurityException {
+    static byte[] receiptBytes(Map<String,Object> r) throws GeneralSecurityException {
         fields(r,FIELDS);
         require(RECEIPT.equals(r.get("version"))&&matches(r.get("objectVersion"),OBJECT_VERSION),"receipt-identity");
         for(String k:new String[]{"manifestSha256","sourceSha256","gzipSha256","ciphertextSha256","encryptionKeyId","receiptKeyId"})
