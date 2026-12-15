@@ -34,6 +34,7 @@ function fixture(){
   const ids=new Set(), calls=[],objects=new Map();
   const env={HANDSET_ARCHIVE_ENABLED:'1',HANDSET_KEY_CUSTODY_VERIFIED:'1',HANDSET_R2_PRIVATE_STANDARD_VERIFIED:'1',
     HANDSET_D1_HEADROOM_UNTIL_MS:String(Date.now()+120_000),
+    HANDSET_R2_LOCK_UNTIL_MS:String(Date.now()+120_000),
     HANDSET_DEVICE_PUBLIC_KEY:Buffer.from(dd).toString('base64'),
     HANDSET_RECEIPT_PUBLIC_KEY:Buffer.from(rd).toString('base64'),HANDSET_ENCRYPTION_KEY_ID:eid,
     BUDGET:{allowed:true,prepare(sql){
@@ -66,6 +67,9 @@ test('locked environment and stale D1 admission cannot touch R2 or D1',async()=>
   assert.equal((await transport.fetch(await req('/v1/archive'),f.env)).status,503);
   f.env.HANDSET_ARCHIVE_ENABLED='1';f.env.HANDSET_D1_HEADROOM_UNTIL_MS=String(Date.now()-1);
   assert.equal((await transport.fetch(await req('/v1/archive'),f.env)).status,503);
+  f.env.HANDSET_D1_HEADROOM_UNTIL_MS=String(Date.now()+120_000);
+  f.env.HANDSET_R2_LOCK_UNTIL_MS=String(Date.now()-1);
+  assert.equal((await transport.fetch(await req('/v1/archive'),f.env)).status,503);
   assert.deepEqual(f.calls,[]);
 });
 test('bad device, stale replay timestamp or modified ciphertext denied before reservation',async()=>{
@@ -77,7 +81,7 @@ test('bad device, stale replay timestamp or modified ciphertext denied before re
 test('live admission denial is before R2 put',async()=>{
   const f=fixture();f.env.BUDGET.allowed=false;
   assert.equal((await transport.fetch(await req('/v1/archive'),f.env)).status,503);
-  assert.deepEqual(f.calls,[['reserve','handset-w-'+mh,80,1,0]]);
+  assert.deepEqual(f.calls,[['reserve','handset-w-'+mh,80+8192,1,0]]);
 });
 test('immutable write receipt, distinct status/recovery reads, no deletion permission',async()=>{
   const f=fixture();
@@ -115,4 +119,43 @@ test('status nonce replay cannot spend second read and there is no delete route'
   assert.equal((await transport.fetch(await req('/v1/status',o),f.env)).status,503);
   assert.equal(f.calls.filter(x=>x[0]==='head').length,1);
   assert.equal((await transport.fetch(new Request('https://example.invalid/v1/archive',{method:'DELETE'}),f.env)).status,404);
+});
+
+async function catalogRequest(o={}){
+  const stamp=String(o.stamp??Date.now()),nonce=o.nonce??(++nextNonce).toString(16).padStart(32,'0'),
+    version=o.version??null,cipher=o.digest??digest;
+  const signature=await sign(o.signer??restore,enc.encode(['bob-handset-list-transport-v1','POST','/v1/catalog',stamp,nonce,cipher,version||'-'].join('\n')));
+  const headers={'X-Bob-Request-Time':stamp,'X-Bob-Request-Nonce':nonce,'X-Bob-Ciphertext-Sha256':cipher,'X-Bob-Request-Signature':signature};
+  if(version!==null)headers['X-Bob-Object-Version']=version;
+  return new Request('https://example.invalid/v1/catalog',{method:'POST',headers});
+}
+test('self-contained immutable archive can recover manifest and wrapped key without a handset',async()=>{
+  const f=fixture();const a=await transport.fetch(await req('/v1/archive'),f.env);assert.equal(a.status,200);
+  assert.equal(f.objects.get(key).customMetadata.manifest,b64u(manifest));
+  assert.equal(f.objects.get(key).customMetadata.manifestSignature,manifestSig);
+  const request=await catalogRequest({nonce:'e'.repeat(32)}),replay=request.clone();
+  const c=await transport.fetch(request,f.env);assert.equal(c.status,200);
+  const r=await c.json();assert.deepEqual(r,{manifest:b64u(manifest),manifestSignature:manifestSig,manifestSha256:mh,
+    objectKey:key,objectVersion:'version-123',externalRestoreVerified:false,deletionPermitted:false});
+  assert.equal((await transport.fetch(replay,f.env)).status,503);
+  assert.equal(f.calls.filter(x=>x[0]==='head').length,1);
+  assert.equal((await transport.fetch(await req('/v1/recover'),f.env)).status,200);
+  assert.equal(f.calls.filter(x=>x[0]==='put').length,1);
+});
+test('catalog requires distinct recovery authorization, exact version, and authentic retained metadata',async()=>{
+  const f=fixture();await transport.fetch(await req('/v1/archive'),f.env);
+  assert.equal((await transport.fetch(await catalogRequest({signer:device}),f.env)).status,403);
+  assert.equal(f.calls.filter(x=>x[0]==='head').length,0);
+  assert.equal((await transport.fetch(await catalogRequest({version:'not-the-version'}),f.env)).status,409);
+  const o=f.objects.get(key);o.customMetadata.manifestSignature=b64u(new Uint8Array(256));
+  assert.equal((await transport.fetch(await catalogRequest(),f.env)).status,409);
+  assert.equal((await transport.fetch(await req('/v1/status'),f.env)).status,404);
+  assert.equal((await transport.fetch(await req('/v1/recover'),f.env)).status,409);
+});
+test('missing recovery manifest never yields a write acknowledgement or status',async()=>{
+  const f=fixture(),put=f.env.ARCHIVE.put;
+  f.env.ARCHIVE.put=async(...args)=>{const o=await put(...args);delete o.customMetadata.manifest;return o;};
+  assert.equal((await transport.fetch(await req('/v1/archive'),f.env)).status,409);
+  assert.equal((await transport.fetch(await req('/v1/status'),f.env)).status,404);
+  assert.equal((await transport.fetch(await catalogRequest(),f.env)).status,409);
 });

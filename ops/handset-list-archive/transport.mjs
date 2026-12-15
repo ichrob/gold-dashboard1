@@ -6,7 +6,7 @@ const VERSION='bob-handset-list-archive-v1';
 const REQUEST='bob-handset-list-transport-v1';
 const PREFIX='bob-handset-list/v1/';
 const MAX_RAW=64*1024*1024, MAX_GZIP=16*1024*1024-16;
-const MAX_CIPHER=MAX_GZIP+16;
+const MAX_CIPHER=MAX_GZIP+16, METADATA_RESERVE=8192;
 const fields=['version','batchId','sourceSha256','sourceBytes','gzipSha256','gzipBytes',
   'encryptionKeyId','iv','wrappedKey','ciphertextSha256','ciphertextBytes','deviceKeyId'];
 const hashRE=/^[0-9a-f]{64}$/, batchRE=/^[0-9a-f]{32}$/, versionRE=/^[A-Za-z0-9_-]{1,128}$/;
@@ -51,12 +51,13 @@ export function parseManifest(raw){
   return m;
 }
 async function authenticate(request,env,path,now){
-  const raw=binary(request.headers.get('X-Bob-Manifest'),4096),m=parseManifest(raw);
+  const manifest=request.headers.get('X-Bob-Manifest'),signature=request.headers.get('X-Bob-Manifest-Signature');
+  const raw=binary(manifest,4096),m=parseManifest(raw);
   const device=await signingKey(env.HANDSET_DEVICE_PUBLIC_KEY);
   const recovery=await signingKey(env.HANDSET_RECEIPT_PUBLIC_KEY);
   require(m.deviceKeyId===device.id&&m.encryptionKeyId===env.HANDSET_ENCRYPTION_KEY_ID&&
           device.id!==recovery.id&&device.id!==m.encryptionKeyId&&recovery.id!==m.encryptionKeyId);
-  require(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',device.key,binary(request.headers.get('X-Bob-Manifest-Signature'),1024),raw));
+  require(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',device.key,binary(signature,1024),raw));
   const mh=await digest(raw);
   const timestamp=request.headers.get('X-Bob-Request-Time'),stamp=decimal(timestamp,1,10**14);
   require(Math.abs(now-stamp)<=60_000);
@@ -66,7 +67,7 @@ async function authenticate(request,env,path,now){
   const canonical=[REQUEST,'POST',path,timestamp,nonce,mh,objectVersion||'-'].join('\n');
   const caller=path==='/v1/recover'?recovery:device;
   require(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',caller.key,binary(request.headers.get('X-Bob-Request-Signature'),1024),enc.encode(canonical)));
-  return {m,mh,nonce,objectVersion,key:PREFIX+m.ciphertextSha256};
+  return {m,mh,nonce,objectVersion,manifest,signature,key:PREFIX+m.ciphertextSha256};
 }
 async function readExact(request,length){
   const declared=request.headers.get('Content-Length');
@@ -84,10 +85,41 @@ async function readExact(request,length){
     require(at===length);return out;
   } finally {if(!done)try{await reader.cancel()}catch{};reader.releaseLock()}
 }
-function validObject(o,m,mh){
+function validObject(o,m,mh,manifest,signature){
   return o&&o.storageClass==='Standard'&&typeof o.version==='string'&&versionRE.test(o.version)&&o.size===m.ciphertextBytes&&
       o.customMetadata?.manifestSha256===mh&&o.customMetadata?.ciphertextSha256===m.ciphertextSha256&&
+      o.customMetadata?.manifest===manifest&&o.customMetadata?.manifestSignature===signature&&
       o.checksums?.sha256 instanceof ArrayBuffer&&hex(o.checksums.sha256)===m.ciphertextSha256;
+}
+// Independent recovery-key-authenticated catalog read. No live handset or
+// manifest is required; the immutable object carries the original signed
+// wrapping metadata. Only previously enrolled device keys are trusted.
+async function catalogIdentity(request,env,now){
+  const version=request.headers.get('X-Bob-Object-Version'),cipher=request.headers.get('X-Bob-Ciphertext-Sha256'),
+    stamp=request.headers.get('X-Bob-Request-Time'),nonce=request.headers.get('X-Bob-Request-Nonce');
+  require(typeof cipher==='string'&&hashRE.test(cipher)&&typeof nonce==='string'&&batchRE.test(nonce)&&
+    (version===null||versionRE.test(version))&&Math.abs(now-decimal(stamp,1,10**14))<=60000);
+  require(request.body===null||request.headers.get('Content-Length')==='0');
+  const recovery=await signingKey(env.HANDSET_RECEIPT_PUBLIC_KEY),device=await signingKey(env.HANDSET_DEVICE_PUBLIC_KEY);
+  require(recovery.id!==device.id&&recovery.id!==env.HANDSET_ENCRYPTION_KEY_ID&&device.id!==env.HANDSET_ENCRYPTION_KEY_ID);
+  const msg=enc.encode([REQUEST,'POST','/v1/catalog',stamp,nonce,cipher,version||'-'].join('\n'));
+  require(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',recovery.key,binary(request.headers.get('X-Bob-Request-Signature'),1024),msg));
+  return {version,cipher,nonce,key:PREFIX+cipher,device};
+}
+async function catalog(request,env){
+  let a;
+  try{a=await catalogIdentity(request,env,Date.now());}catch{return fail(403,'request-not-authorized')}
+  if(!await reserveR2Budget(env.BUDGET,'handset-c-'+a.nonce,{bytes:0,classA:0,classB:1}))return fail(503,'budget-denied');
+  try{
+    const o=await env.ARCHIVE.head(a.key),md=o?.customMetadata;
+    const raw=binary(md?.manifest,4096),m=parseManifest(raw),mh=await digest(raw);
+    require(m.ciphertextSha256===a.cipher&&m.deviceKeyId===a.device.id&&
+      m.encryptionKeyId===env.HANDSET_ENCRYPTION_KEY_ID&&(!a.version||o.version===a.version)&&
+      validObject(o,m,mh,md.manifest,md.manifestSignature));
+    require(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',a.device.key,binary(md.manifestSignature,1024),raw));
+    return Response.json({manifest:md.manifest,manifestSignature:md.manifestSignature,
+      manifestSha256:mh,objectKey:a.key,objectVersion:o.version,externalRestoreVerified:false,deletionPermitted:false},{headers});
+  }catch{return fail(409,'catalog-unconfirmed')}
 }
 function uploadReceipt(a,version){
   return Response.json({manifestSha256:a.mh,objectKey:a.key,objectVersion:version,
@@ -96,17 +128,19 @@ function uploadReceipt(a,version){
 export default {
   async fetch(request,env){
     const path=new URL(request.url).pathname;
-    if(request.method!=='POST'||!['/v1/archive','/v1/status','/v1/recover'].includes(path)||new URL(request.url).search)
+    if(request.method!=='POST'||!['/v1/archive','/v1/status','/v1/recover','/v1/catalog'].includes(path)||new URL(request.url).search)
       return fail(404,'not-found');
     // These are protected operator gates, not request inputs. Do not enable
     // until private Standard R2, separate key custody and independent coverage
     // have been verified; D1 independently rejects any uncovered/stale budget.
-    const d1Until=Number(env.HANDSET_D1_HEADROOM_UNTIL_MS);
+    const d1Until=Number(env.HANDSET_D1_HEADROOM_UNTIL_MS),lockUntil=Number(env.HANDSET_R2_LOCK_UNTIL_MS);
     const now=Date.now();
     if(!Number.isSafeInteger(d1Until)||d1Until<now||d1Until-now>300_000||
+       !Number.isSafeInteger(lockUntil)||lockUntil<now||lockUntil-now>300_000||
        env.HANDSET_ARCHIVE_ENABLED!=='1'||env.HANDSET_KEY_CUSTODY_VERIFIED!=='1'||
        env.HANDSET_R2_PRIVATE_STANDARD_VERIFIED!=='1'||!env.ARCHIVE||!env.BUDGET)
       return fail(503,'archive-locked');
+    if(path==='/v1/catalog')return catalog(request,env);
     let a,body;
     try {
       a=await authenticate(request,env,path,Date.now());
@@ -119,7 +153,7 @@ export default {
     // must be reconciled through a separately signed, separately reserved HEAD.
     const id=path==='/v1/archive'?'handset-w-'+a.mh:
              (path==='/v1/status'?'handset-s-':'handset-r-')+a.nonce;
-    const budget=path==='/v1/archive'?{bytes:a.m.ciphertextBytes,classA:1,classB:0}:
+    const budget=path==='/v1/archive'?{bytes:a.m.ciphertextBytes+METADATA_RESERVE,classA:1,classB:0}:
                                       {bytes:0,classA:0,classB:1};
     if(!await reserveR2Budget(env.BUDGET,id,budget))return fail(503,'budget-denied');
     try {
@@ -127,20 +161,20 @@ export default {
         // R2 conditional create, no overwrite or delete route. The provider
         // validates the ciphertext digest. Never treat a conflict as success.
         const stored=await env.ARCHIVE.put(a.key,body,{onlyIf:{etagDoesNotMatch:'*'},
-          sha256:Uint8Array.from(a.m.ciphertextSha256.match(/../g),s=>parseInt(s,16)).buffer,storageClass:'Standard',customMetadata:{manifestSha256:a.mh,ciphertextSha256:a.m.ciphertextSha256}});
-        if(!validObject(stored,a.m,a.mh))return fail(409,'write-unconfirmed-reconcile');
+          sha256:Uint8Array.from(a.m.ciphertextSha256.match(/../g),s=>parseInt(s,16)).buffer,storageClass:'Standard',customMetadata:{manifestSha256:a.mh,ciphertextSha256:a.m.ciphertextSha256,manifest:a.manifest,manifestSignature:a.signature}});
+        if(!validObject(stored,a.m,a.mh,a.manifest,a.signature))return fail(409,'write-unconfirmed-reconcile');
         return uploadReceipt(a,stored.version);
       }
       if(path==='/v1/status'){
         const stored=await env.ARCHIVE.head(a.key);
-        if(!validObject(stored,a.m,a.mh))return fail(404,'archive-version-unconfirmed');
+        if(!validObject(stored,a.m,a.mh,a.manifest,a.signature))return fail(404,'archive-version-unconfirmed');
         return uploadReceipt(a,stored.version);
       }
       // Separate recovery caller and reservation. Never return a different
       // version or a decrypted byte; independent recovery checks entire
       // ciphertext and original gzip/JSON during actual restore.
       const stored=await env.ARCHIVE.get(a.key);
-      if(!validObject(stored,a.m,a.mh)||stored.version!==a.objectVersion||!stored.body)
+      if(!validObject(stored,a.m,a.mh,a.manifest,a.signature)||stored.version!==a.objectVersion||!stored.body)
         return fail(409,'archive-version-unconfirmed');
       return new Response(stored.body,{headers:{...headers,'Content-Type':'application/octet-stream',
         'Content-Length':String(a.m.ciphertextBytes),'X-Bob-Object-Version':stored.version,
