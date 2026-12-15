@@ -1988,7 +1988,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Multiple views share one upstream read, never a cached report.
                 from json_response import accepts_gzip
                 plain, packed = product_audit_web_transport.read(
-                    lambda: read_private_product_audit_for_mcp(timeout=18))
+                    lambda: read_private_product_audit_for_mcp(
+                        timeout=product_audit_web_transport.UPSTREAM_SECONDS))
                 if packed is not None and accepts_gzip(self.headers.get("Accept-Encoding", "")):
                     body, encoding = packed, "gzip"
                 else:

@@ -6,7 +6,7 @@
 'use strict';
 function createAuditReadPool(context, options={}){
  const expiryMs=Number.isFinite(options.cacheMs)?Math.min(Math.max(options.cacheMs,0),5000):3000;
- const timeoutMs=Number.isFinite(options.timeoutMs)?Math.min(Math.max(options.timeoutMs,100),30000):25000;
+ const timeoutMs=Number.isFinite(options.timeoutMs)?Math.min(Math.max(options.timeoutMs,100),40000):35000;
  const retryMs=Number.isFinite(options.retryMs)?Math.min(Math.max(options.retryMs,0),30000):15000;
  let cached=null,cacheAt=0,flight=null,retryAt=0,lastError=null;
  let phase='idle',lastReport=null;
