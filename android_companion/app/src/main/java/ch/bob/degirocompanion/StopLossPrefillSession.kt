@@ -95,7 +95,7 @@ internal object StopLossPrefillSession {
         armedAt = 0L
         stage = StopLossPrefillPolicy.Stage.DONE
         status = when(code) {
-            "VORSCHAU_SICHTBAR" -> "DEGIRO zeigt die Orderbestätigung. Vorschautest abgeschlossen."
+            "VORSCHAU_SICHTBAR" -> "Ordervorschau sichtbar. Bob hat keine Order bestätigt. Bitte alle Angaben in DEGIRO prüfen."
             "VORSCHAU_NICHT_ERREICHT" -> "DEGIRO-Ordervorschau nicht nachgewiesen. Bitte den Bildschirm prüfen."
             "KEYBOARD_STILL_VISIBLE", "KEYBOARD_CONTEXT_UNVERIFIED", "KEYBOARD_HIDE_REJECTED" -> "Formular geprüft; Tastatur konnte nicht sicher ausgeblendet werden. Keine Order ausgelöst."
             "VORBEREITET" -> "Geprüft: ${completed?.isin} · ${completed?.quantity} Stück · ${completed?.stopText} EUR. Preis und Stückzahl stimmen mit dem Entwurf überein."
