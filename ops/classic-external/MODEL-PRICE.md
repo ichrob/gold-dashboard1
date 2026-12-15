@@ -23,8 +23,13 @@ cap modeled stop losses at the remaining daily allowance. No new entries
 on a missing signal, stale term, spot or FX; unknown KO crossings/gaps remain
 unresolved rather than claiming an actual issuer event, zero recovery or fill.
 
-Source-state must retain the deployed contract clock v2 issuer validator
-and the authenticated current owner-list workflow. The narrow read route
+Source-state retains the deployed contract clock v2 issuer validator.
+The eight virtual profiles share the most recent complete authenticated DEGIRO
+membership until a newer complete original import arrives. Membership has no
+calendar rollover, but does not carry quote, KO or issuer-term freshness.
+Partial or targeted rereads cannot replace a wider verified original list.
+Apply model-owner-list-index.sql once to the existing source-state D1 before
+activating the updated modules. Do not create a second writer or cron. The narrow read route
 requires the existing private token. Fresh terms are acquired at most 3
 times per date per persistent ledger, with >=10 minute spacing; one
 successful current list is reused until a new revision/day. No extra list
