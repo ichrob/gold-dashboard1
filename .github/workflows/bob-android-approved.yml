@@ -13,7 +13,6 @@ on:
         description: SHA256 des freigegebenen Diffs
 permissions:
   contents: write
-  pull-requests: write
 jobs:
   prepare:
     if: github.actor == 'ichrob' && github.triggering_actor == 'ichrob' && github.ref == 'refs/heads/main' && github.run_attempt == 1
@@ -21,12 +20,11 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
-      - name: Nur freigegebene Kotlin-Dateien als PR vorbereiten
+      - name: Nur freigegebene Kotlin-Dateien als Zweig vorbereiten
         env:
           BASE: ${{ inputs.base }}
           PATCH: ${{ inputs.patch }}
           DIGEST: ${{ inputs.digest }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           test "$BASE" = "$GITHUB_SHA"
@@ -46,4 +44,4 @@ jobs:
           branch="bob/android-$GITHUB_RUN_ID"
           git -c user.name=github-actions -c user.email=github-actions[bot]@users.noreply.github.com commit -m "Bob Android $DIGEST"
           git push origin "HEAD:refs/heads/$branch"
-          gh pr create --base main --head "$branch" --title "Bob Android $GITHUB_RUN_ID" --body "Freigegebener Diff $DIGEST auf $BASE. Tests vor Übernahme prüfen."
+          printf '### Änderung zum Prüfen\n[Pull Request öffnen](https://github.com/ichrob/gold-dashboard1/compare/main...%s?expand=1)\n\nSHA256: %s\n' "$branch" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
