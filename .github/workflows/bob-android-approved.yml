@@ -111,7 +111,7 @@ jobs:
     permissions:
       contents: write
       actions: write
-    timeout-minutes: 4
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,3 +132,16 @@ jobs:
           git push --force-with-lease="refs/heads/main:$GITHUB_SHA" origin "$CANDIDATE:refs/heads/main"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$CANDIDATE"
           gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
+          api="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          for i in {1..135}; do
+            list="$(gh api -X GET "$api" -f branch=main -f event=workflow_dispatch -f head_sha="$CANDIDATE")"
+            rows="$(jq --arg sha "$CANDIDATE" '[.workflow_runs[]|select(.head_sha==$sha and .actor.login=="github-actions[bot]" and .run_attempt==1)]' <<<"$list")"
+            if [[ "$(jq length <<<"$rows")" == 1 && "$(jq -r '.[0].status' <<<"$rows")" == completed ]]; then
+              jq -e '.[0].conclusion=="success"' <<<"$rows" >/dev/null
+              test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$CANDIDATE"
+              gh workflow run android-stable-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f ci_run_id="$(jq -r '.[0].id' <<<"$rows")" -f promotion_id="$GITHUB_RUN_ID"
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
