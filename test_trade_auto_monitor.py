@@ -65,8 +65,9 @@ class ServerActivationTests(AutoMonitorTests):
   @contextmanager
   def db():yield c
   market=dict(ready=True,priceFresh=True,monitorPlan=dict(direction='LONG',entry=4000,stop=3980,target=4040))
-  with patch.object(w,'eligible_purchase',return_value=True),patch.object(w,'import_purchase',return_value={'tradeId':pending['tradeId']}),patch.object(a.curve,'calculate',return_value={'fxRate':.9}),patch.object(a.bp,'analyze',return_value=market),patch('real_trade_journal.handle') as save,patch('real_trade_journal.event'),patch('real_trade_journal.sync_devices'):
-   a.tick(db,{},quote_fetch=lambda _:self.quote(),lookup=self.lookup)
+  with patch.object(w,'eligible_purchase',return_value=True),patch.object(w,'import_purchase',return_value={'tradeId':pending['tradeId']}),patch.object(a.curve,'calculate',return_value={'fxRate':.9}),patch.object(a.bp,'analyze',return_value=market),patch('real_trade_journal.handle') as save,patch('real_trade_journal.event'),patch('real_trade_journal.sync_devices'),patch('trade_reference.lookup',side_effect=self.lookup) as reference,patch('trade_reference.historical_lookup',side_effect=AssertionError('must use the live-aware reference route')):
+   a.tick(db,{},quote_fetch=lambda _:self.quote())
+  reference.assert_called_once_with(self.quote()['bidAt'],'EUR')
   trade=save.call_args.args[2]['trade']
   self.assertTrue(trade['active']);self.assertEqual(trade['product']['entry'],10)
   self.assertEqual(trade['stop'],3980);self.assertEqual(trade['purchase'],pending['purchase'])
