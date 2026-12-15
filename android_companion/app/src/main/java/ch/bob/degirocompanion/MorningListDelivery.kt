@@ -85,7 +85,9 @@ internal object MorningListDelivery {
             val review=MorningListArchiveCompactor.review(c.filesDir,System.currentTimeMillis())
             prefs(c).edit().putInt("archiveReviewCount",review.externalReview)
                 .putInt("archiveCompactedCount",review.compacted)
-                .putInt("archiveCompactEligible",review.eligible).apply()
+                .putInt("archiveCompactEligible",review.eligible)
+                .putInt("archiveLegacyUnknown",review.legacyUnknown)
+                .putLong("archiveGzipBytes",review.gzipBytes).apply()
         }
     }
 
@@ -122,7 +124,7 @@ internal object MorningListDelivery {
     }
     private fun archivePending(c:Context,body:JSONObject,batch:String,prefix:String) {
         require(batch.matches(Regex("[a-f0-9]{32}")))
-        val safePrefix=if(body.optBoolean("serverReceived",false)) "received" else prefix
+        val safePrefix=MorningListArchiveRetention.prefix(prefix,body.optBoolean("serverReceived",false))
         val outbox=file(c)
         outbox.openRead().use { } // Recover an interrupted AtomicFile write first.
         val target=File(c.filesDir,"morning-list-"+safePrefix+"-"+batch+".json")
@@ -131,7 +133,7 @@ internal object MorningListDelivery {
         cancel()
         reviewReceivedHistory(c)
     }
-    private fun finishArchive(c:Context,body:JSONObject,batch:String,prefix:String="received"):Boolean {
+    private fun finishArchive(c:Context,body:JSONObject,batch:String,prefix:String):Boolean {
         return runCatching { archivePending(c,body,batch,prefix) }.isSuccess.also { saved ->
             if(!saved) {
                 waiting=false
@@ -148,11 +150,13 @@ internal object MorningListDelivery {
         val compacted=values.getInt("archiveCompactedCount",0)
         val eligible=values.getInt("archiveCompactEligible",0)
         val saved=values.getLong("archiveLastLocalSavings",0L)
+        val legacy=values.getInt("archiveLegacyUnknown",0)
         val parts=mutableListOf(delivery)
-        if(compacted>0) parts.add("$compacted kompakte lokale Archive (Originalinhalt erhalten).")
+        if(compacted>0) parts.add("$compacted kompakte lokale Archive (${values.getLong("archiveGzipBytes",0L)/1024} KiB; Originalinhalt erhalten).")
         if(eligible>0) parts.add("$eligible ältere unkomprimierte Kopien warten auf lokale Prüfung.")
         if(saved>0) parts.add("Letzter lokaler Speichergewinn: ${saved/1024} KiB.")
-        if(count>0) parts.add("$count Archive warten weiterhin auf einen unabhängigen externen Wiederherstellungsnachweis.")
+        if(count>0) parts.add("$count bestätigte ältere Archive warten auf einen unabhängigen externen Wiederherstellungsnachweis.")
+        if(legacy>0) parts.add("$legacy frühere Archive bleiben lokal geschützt, bis ihre ursprüngliche Listenbestätigung eindeutig geprüft ist.")
         return parts.filter { it.isNotBlank() }.joinToString(" · ")
     }
     private fun status(c:Context,text:String) { prefs(c).edit().putString("status",text).apply() }
@@ -236,7 +240,7 @@ internal object MorningListDelivery {
                     }
                     val response=result.getOrNull();val receipt=response?.optJSONObject("import")
                     if(response?.optString("batchId")==batch && receipt?.optString("stage")=="synced" && receipt.optInt("count")==10) {
-                        if(!finishArchive(c,body,batch)) return@post
+                        if(!finishArchive(c,body,batch,"confirmed")) return@post
                         val ids=response.optJSONArray("detailIsins")
                         val values=if(ids==null) null else (0 until ids.length()).map { ids.optString(it) }
                         val plan=values?.let { SelectiveDetailPlan.parse(response.optJSONArray("detailPlan"),it) }
@@ -413,8 +417,8 @@ internal object MorningListDelivery {
                                 handler.postDelayed({poll(attempt+1,uploaded||response!=null)},5000)
                             }
                         }
-                    } else if(receipt?.optString("stage")=="superseded") {
-                        if(!finishArchive(c,body,batch)) return@post
+                    } else if(response?.optString("batchId")==batch && receipt?.optString("stage")=="superseded") {
+                        if(!finishArchive(c,body,batch,"superseded")) return@post
                         status(c,"Neuere Liste bereits in Bob gespeichert; alte Aufnahme bleibt historisch.")
                         PhoneRemote.stop(c,"COMPLETE")
                     } else if(MorningListFallbackPolicy.pollingFinished(attempt,

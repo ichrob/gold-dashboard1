@@ -22,8 +22,9 @@ public final class HandsetArchiveInterop {
         return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(p)));
     }
     public static void main(String[] args)throws Exception{
-        Path dir=Paths.get(args[1]),src=dir.resolve("morning-list-received-"+"a".repeat(32)+".json.gz");
+        Path dir=Paths.get(args[1]),src=dir.resolve("morning-list-confirmed-"+"a".repeat(32)+".json.gz");
         if("seal".equals(args[0])){
+            if(args.length==3) src=Paths.get(args[2]); // Test-only rejected-path probes.
             PrivateKey device=KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(dir.resolve("device-private.der"))));
             HandsetListArchiveEnvelope.Envelope result=HandsetListArchiveEnvelope.seal(src,"a".repeat(32),
                 pub(dir.resolve("recovery-public.der")),pub(dir.resolve("device-public.der")),

@@ -124,7 +124,7 @@ final class HandsetListArchiveEnvelope {
     static Envelope seal(Path source,String batch,PublicKey encryptionKey,PublicKey devicePublic,
                          Signer signer,Path destination) throws IOException,GeneralSecurityException {
         require(matches(batch,BATCH),"batch-id");
-        require(source.getFileName().toString().equals("morning-list-received-"+batch+".json.gz"),"not-confirmed-gzip-name");
+        require(source.getFileName().toString().equals("morning-list-confirmed-"+batch+".json.gz"),"not-confirmed-gzip-name");
         require(!Files.exists(destination,LinkOption.NOFOLLOW_LINKS),"destination-exists");
         require(!keyId(encryptionKey).equals(keyId(devicePublic)),"keys-not-separated");
         FileTime before=Files.getLastModifiedTime(source,LinkOption.NOFOLLOW_LINKS);
@@ -187,7 +187,7 @@ final class HandsetListArchiveEnvelope {
             require(((Number)manifest.get(k)).longValue()==((Number)receipt.get(k)).longValue(),"restore-length");
         long at=((Number)receipt.get("restoreAtMs")).longValue();
         require(nowMs>=at&&nowMs-at<=MAX_RECEIPT_AGE,"restore-receipt-stale");
-        require(stillLocal.getFileName().toString().equals("morning-list-received-"+manifest.get("batchId")+".json.gz"),"wrong-local-archive");
+        require(stillLocal.getFileName().toString().equals("morning-list-confirmed-"+manifest.get("batchId")+".json.gz"),"wrong-local-archive");
         Fingerprint gz=gzipFingerprint(stillLocal),raw=rawFingerprint(stillLocal);
         require(gz.sha.equals(manifest.get("gzipSha256"))&&gz.bytes==((Number)manifest.get("gzipBytes")).longValue()
                 &&raw.sha.equals(manifest.get("sourceSha256"))&&raw.bytes==((Number)manifest.get("sourceBytes")).longValue(),"local-copy-changed");

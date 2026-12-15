@@ -11,7 +11,7 @@ import java.util.zip.GZIPOutputStream;
 
 public class MorningListArchiveCompactorTest {
     private static final long NOW=1_800_000_000_000L;
-    private static String name(char c) { char[] chars=new char[32]; Arrays.fill(chars,c); return "morning-list-received-"+new String(chars)+".json"; }
+    private static String name(char c) { char[] chars=new char[32]; Arrays.fill(chars,c); return "morning-list-confirmed-"+new String(chars)+".json"; }
     private static byte[] data() { byte[] data=new byte[160_000]; for(int i=0;i<data.length;i++) data[i]=(byte)(i%53); return data; }
     private static Path source(Path dir,char c,int hours) throws IOException {
         Path p=Files.write(dir.resolve(name(c)),data()); Files.setLastModifiedTime(p,FileTime.fromMillis(NOW-hours*3600000L)); return p;
@@ -27,7 +27,8 @@ public class MorningListArchiveCompactorTest {
             Path pending=Files.write(dir.resolve("morning-list-pending.json"),data());
             Path checkpoint=Files.write(dir.resolve("morning-list-checkpoint.json"),data());
             Path rejected=Files.write(dir.resolve("morning-list-previous-"+name('f').substring(22)),data());
-            Path unknown=source(dir,'f',-2);
+            Path unknown=Files.write(dir.resolve(name('f').replace("confirmed","received")),data());
+            Files.setLastModifiedTime(unknown,FileTime.fromMillis(NOW+7200000L));
             long saved=MorningListArchiveCompactor.compact(dir.toFile(),NOW,12,()->false);
             assertTrue(saved>0); assertTrue(Files.exists(a)); assertTrue(Files.exists(b)); assertTrue(Files.exists(c));
             assertTrue(Files.exists(pending)); assertTrue(Files.exists(checkpoint)); assertTrue(Files.exists(rejected)); assertTrue(Files.exists(unknown));
@@ -36,6 +37,32 @@ public class MorningListArchiveCompactorTest {
             assertEquals(2,review.externalReview); assertEquals(2,review.compacted); assertEquals(0,review.eligible);
             assertEquals(0,MorningListArchiveCompactor.compact(dir.toFile(),NOW,12,()->false));
         } finally { cleanup(dir); }
+    }
+    @Test public void mixedLegacyCannotDisplaceLatestConfirmedOrBeCompacted() throws Exception {
+        Path dir=Files.createTempDirectory("bob-list-confirmation");
+        try {
+            Path a=source(dir,'a',5),b=source(dir,'b',6),c=source(dir,'c',7),d=source(dir,'d',8);
+            Path legacy=Files.write(dir.resolve(name('e').replace("confirmed","received")),data());
+            Files.setLastModifiedTime(legacy,FileTime.fromMillis(NOW-3600000L));
+            assertTrue(MorningListArchiveCompactor.compact(dir.toFile(),NOW,12,()->false)>0);
+            assertTrue(Files.exists(a)); assertTrue(Files.exists(b)); assertTrue(Files.exists(c));
+            assertArrayEquals(data(),Files.readAllBytes(legacy)); assertFalse(Files.exists(gzip(legacy)));
+            assertFalse(Files.exists(d)); assertTrue(Files.exists(gzip(d)));
+            MorningListArchiveCompactor.Review review=MorningListArchiveCompactor.review(dir.toFile(),NOW);
+            assertEquals(1,review.legacyUnknown);assertEquals(1,review.externalReview);
+        } finally {cleanup(dir);}
+    }
+    @Test public void confirmedTimestampUncertaintyAndCutoffTiesFailClosed() throws Exception {
+        Path dir=Files.createTempDirectory("bob-list-time");
+        try {
+            source(dir,'a',0);source(dir,'b',1);Path c=source(dir,'c',2),d=source(dir,'d',2);
+            assertEquals(0,MorningListArchiveCompactor.compact(dir.toFile(),NOW,12,()->false));
+            assertTrue(Files.exists(c));assertTrue(Files.exists(d));
+            Path unknown=source(dir,'e',-1);
+            Path older=source(dir,'f',10);
+            assertEquals(0,MorningListArchiveCompactor.compact(dir.toFile(),NOW,12,()->false));
+            assertTrue(Files.exists(older));assertTrue(Files.exists(unknown));
+        } finally {cleanup(dir);}
     }
     @Test public void corruptOrDifferentArchiveNeverRemovesOriginal() throws Exception {
         Path dir=Files.createTempDirectory("bob-list-test");

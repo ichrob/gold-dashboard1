@@ -12,18 +12,18 @@ import java.util.zip.GZIPOutputStream;
 
 /** Private, reversible local compaction. Never an off-device backup or permission to delete an archive. */
 final class MorningListArchiveCompactor {
-    private static final Pattern RAW = Pattern.compile("^morning-list-received-[a-f0-9]{32}\\.json$");
-    private static final long WEEK = 7L * 24 * 60 * 60 * 1000;
+    private static final Pattern RAW = Pattern.compile("^morning-list-(confirmed|received)-[a-f0-9]{32}\\.json$");
+    private static final Pattern CONFIRMED = Pattern.compile("^morning-list-confirmed-[a-f0-9]{32}\\.json$");
     private static final long MAX_BYTES = 64L * 1024 * 1024;
     private static final int BUFFER = 32 * 1024;
     private static final int KEEP = 3;
 
     static final class Review {
-        final int externalReview, compacted, eligible;
+        final int externalReview, compacted, eligible, legacyUnknown;
         final long gzipBytes;
-        Review(int externalReview, int compacted, int eligible, long gzipBytes) {
+        Review(int externalReview, int compacted, int eligible, int legacyUnknown, long gzipBytes) {
             this.externalReview = externalReview; this.compacted = compacted;
-            this.eligible = eligible; this.gzipBytes = gzipBytes;
+            this.eligible = eligible; this.legacyUnknown=legacyUnknown; this.gzipBytes = gzipBytes;
         }
     }
     private static final class Entry {
@@ -53,29 +53,43 @@ final class MorningListArchiveCompactor {
         List<Entry> entries=new ArrayList<>();
         for (String name:names) {
             Entry e=new Entry(dir,name,now);
-            if (e.time>0) entries.add(e); // uncertain/future timestamps never justify compaction
+            entries.add(e); // retain uncertainty in inventory; fail closed for confirmed compaction
         }
         entries.sort(Comparator.comparingLong((Entry e)->e.time).reversed().thenComparing(e->e.name));
         return entries;
     }
+    /** Strictly older than the third explicit confirmation. Ties or an
+     * uncertain confirmation timestamp never justify compaction. */
+    private static long confirmedCutoff(List<Entry> entries) {
+        int count=0; long cutoff=0;
+        for(Entry e:entries) if(CONFIRMED.matcher(e.name).matches()) {
+            if(e.time<=0) return 0;
+            if(++count==KEEP) cutoff=e.time;
+        }
+        return cutoff;
+    }
     static Review review(File directory,long now) throws IOException {
         List<Entry> entries=inventory(directory.toPath(),now);
-        int external=0, compacted=0, eligible=0; long bytes=0;
-        for (int i=0;i<entries.size();i++) {
-            Entry e=entries.get(i);
-            if (i>=KEEP || now-e.time>WEEK) external++;
+        int external=0, compacted=0, eligible=0, legacy=0; long bytes=0;
+        long cutoff=confirmedCutoff(entries);
+        for (Entry e:entries) {
             if (!e.hasRaw && e.hasGzip) { compacted++; bytes+=Files.size(e.gzip); }
-            if (i>=KEEP && e.hasRaw) eligible++;
+            if (!CONFIRMED.matcher(e.name).matches()) { legacy++; continue; }
+            if (cutoff>0 && e.time<cutoff) { external++; if(e.hasRaw) eligible++; }
         }
-        return new Review(external,compacted,eligible,bytes);
+        return new Review(external,compacted,eligible,legacy,bytes);
     }
     /** Bounded work; the latest three, outbox, checkpoints and unconfirmed files are untouched. */
     static synchronized long compact(File directory,long now,int maxAttempts,BooleanSupplier abort) throws IOException {
         List<Entry> entries=inventory(directory.toPath(),now);
-        long saved=0; int attempts=0;
-        for (int i=KEEP;i<entries.size() && attempts<maxAttempts && !abort.getAsBoolean();i++) {
-            Entry e=entries.get(i);
-            if (!e.hasRaw) continue;
+        long saved=0; int attempts=0; long cutoff=confirmedCutoff(entries);
+        if(cutoff<=0) return 0;
+        for (Entry e:entries) {
+            if(attempts>=maxAttempts || abort.getAsBoolean()) break;
+            // Legacy receipt names never prove explicit list acceptance.
+            // Count only confirmed names so mixed legacy entries cannot push
+            // one of the three latest confirmed lists into compaction.
+            if (!CONFIRMED.matcher(e.name).matches() || e.time>=cutoff || !e.hasRaw) continue;
             attempts++;
             try { saved+=compactOne(e,abort); }
             catch (IOException | RuntimeException ignored) { /* keep original, try again later */ }
