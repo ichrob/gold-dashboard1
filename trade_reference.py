@@ -132,3 +132,48 @@ def lookup(raw,currency="EUR"):
     result=historical_lookup(raw) if currency=='EUR' else historical_lookup(raw,currency=currency)
     if not result.get('available') and live_reason:result['reason']+=' '+live_reason
     return result
+
+def bundle_lookup(raw, currency="EUR", spots=None, now=None):
+    """Autostart: reuse the scanner's already validated original-clock snapshot.
+
+    No spot/FX provider call here. The FX source clock in shared_fx_snapshot
+    is the older of the effective and update clocks. receivedAt separately
+    bounds the newest possible source time; include it conservatively in
+    the skew gate, never present it as an original quote time.
+    """
+    if currency not in ('EUR','CHF'):raise ValueError('Produktwährung muss EUR oder CHF sein')
+    now=time.time() if now is None else now
+    start,end=screenshot_interval(raw)
+    if start>now:raise ValueError('Kurszeit liegt in der Zukunft')
+    try:
+        s=spots or {}
+        m=s.get('usd_chf_meta' if currency=='CHF' else 'usd_eur_meta') or {}
+        rate=s.get('usd_chf' if currency=='CHF' else 'usd_eur')
+        if (s.get('is_genuine_xauusd_spot') is not True or s.get('xaus_is_spot') is not True
+                or s.get('spot_source_type')!='XAU/USD spot' or s.get('spot_error')
+                or s.get('estimated') is True or not positive(s.get('xaus'))
+                or not isinstance(s.get('primary'),str) or not s['primary'].strip()
+                or m.get('error') or m.get('indicative') is not True
+                or not positive(rate) or not positive(m.get('rate')) or rate!=m['rate']
+                or not isinstance(m.get('source'),str) or not m['source'].strip()):
+            raise ValueError('Originaler gemeinsamer Gold-/FX-Eingang fehlt')
+        def stamp(value):
+            dt=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+            if dt.tzinfo is None:raise ValueError('Quellenzeitzone fehlt')
+            return dt.timestamp()
+        gt=stamp(s.get('spot_price_as_of'));ft=stamp(m.get('sourceAt'))
+        fetched=stamp(m.get('fetchedAt'));received=stamp(m.get('receivedAt'))
+        times=[start,end,gt,ft,received]
+        if (fetched!=ft or not ft<=received<=now or not 0<=now-gt<=60
+                or any(t>now or now-t>90 for t in times) or max(times)-min(times)>90):
+            raise ValueError('Gemeinsame Originalreferenz außerhalb der Zeitgrenze')
+        iso=lambda t:datetime.fromtimestamp(t,timezone.utc).isoformat()
+        return dict(available=True,isEstimate=True,isExchangeRealtime=False,
+                    originalTime=raw,currency=currency,goldReference=s['xaus'],fxReference=rate,
+                    goldAt=iso(gt),fxSourceAt=iso(ft),fxReceivedAt=iso(received),
+                    maxSkewSeconds=round(max(times)-min(times),3),
+                    goldSource=s['primary'],fxSource=m['source'],sourceBasis='shared-market-bundle',
+                    note='Gemeinsame datierte Modellreferenz; FX-Quellzeit konservative Untergrenze, Empfangszeit nur obere Schranke; kein ausführbarer Produktkurs.')
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        # Same historical lookup and cache as before this change.
+        return historical_lookup(raw,currency)
