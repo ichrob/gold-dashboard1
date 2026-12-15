@@ -6,10 +6,10 @@ const end=panel.indexOf('  // Visible warning',start);
 assert(start>0&&end>start);
 function element(){return {children:[],dataset:{},style:{},textContent:'',
  append(...nodes){this.children.push(...nodes);},replaceChildren(){this.children=[];},querySelectorAll(){return [];}};}
-function render(receipt,reconciliation,comparison,status='ok',stage=null){
+function render(receipt,reconciliation,comparison,status='ok',stage=null,brokerDisplayQuote=null){
  const root=element();
  const context={byId:()=>root,document:{createElement:element},safe:String,fmt:String,
-  leverageObservationLabel:()=>'',good:status==='ok',r:{status,handsetReconciliation:reconciliation},items:[{isin:'DE000FD0S0G4',state:'incomplete',handsetReconciliation:comparison,sourceStatusEvidence:{sgLastFailureStage:stage},
+  leverageObservationLabel:()=>'',good:status==='ok',r:{status,handsetReconciliation:reconciliation},items:[{isin:'DE000FD0S0G4',state:'incomplete',brokerDisplayQuote,handsetReconciliation:comparison,sourceStatusEvidence:{sgLastFailureStage:stage},
    handsetObservation:{code:'COMPLETE',observedAt:'2026-10-28T10:59:00Z',fields:{Geld:'13,06',Brief:'13,07'},missingFields:[],latestReadReceipt:receipt}}]};
  vm.runInNewContext(panel.slice(start,end),context);
  const row=root.children[1];return [root.children[0].textContent,...row.children.map(x=>x.textContent)].join('\n');
@@ -45,3 +45,10 @@ assert(futureReport.includes('Gold Future Dec 2026 · separat erfassen; nicht f�
 assert(futureReport.includes('Offene unabhängige Feldnachweise: 2'));
 assert(futureReport.includes('SG-Abruf fehlgeschlagen bei: Produkteigenschaften / Basiswert'));
 assert(!render(receipt,reconciliation,future,'stale','properties').includes('SG-Abruf fehlgeschlagen bei:'));
+const displayProof={isin:'DE000FD0S0G4',kind:'degiro-display-observation',historicalOnly:true,
+ tradeApproved:false,current:false,bid:13.06,ask:13.07,currency:'EUR',venue:'Example OTC',displayedTime:'28/10/2026 11:59'};
+const withProof=render(receipt,reconciliation,comparison,'ok',null,displayProof);
+assert(withProof.includes('DEGIRO-Kursanzeige-Nachweis: Geld 13.06 / Brief 13.07 EUR'));
+assert(withProof.includes('kein unabhängiger Emittenten- oder Ausführungsnachweis'));
+assert(withProof.includes('Offene unabhängige Nachweise: 4'));
+assert(!render(receipt,reconciliation,comparison,'ok',null,{...displayProof,tradeApproved:true}).includes('DEGIRO-Kursanzeige-Nachweis:'));
