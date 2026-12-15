@@ -66,3 +66,74 @@ test('list consumes Class A, close burns unused quota',async()=>{
   await r.list({limit:1});r.close();await assert.rejects(r.get('a'),/r2-budget-denied/);
   assert.deepEqual(f.calls,[['list']]);assert.equal(f.reserved.length,1);
 });
+
+// Mock the documented FixedLengthStream contract in Node, not a claim of
+// the real provider runtime. Cloudflare enforces this length in production.
+class TestFixedLengthStream {
+  constructor(length){
+    let seen=0;
+    const tx=new TransformStream({
+      transform(chunk,controller){
+        seen+=chunk.byteLength;
+        if(seen>length)throw new Error('length overflow');
+        controller.enqueue(chunk);
+      },
+      flush(){if(seen!==length)throw new Error('length underflow');},
+    });
+    this.readable=tx.readable;this.writable=tx.writable;
+  }
+}
+const streamOf=arr=>new ReadableStream({start(c){c.enqueue(Uint8Array.from(arr));c.close();}});
+test('fixed length is admitted once and preserves all streamed bytes',async()=>{
+  globalThis.FixedLengthStream=TestFixedLengthStream;
+  try{
+    const f=fixture(),r=await openR2Batch(f.env,'ARCHIVE','stream-ok',{bytes:3,classA:1,classB:0});
+    f.env.ARCHIVE.put=async(key,value,opts)=>{
+      assert.equal(opts.storageClass,'Standard');
+      const data=new Uint8Array(await new Response(value).arrayBuffer());
+      assert.deepEqual([...data],[1,2,3]);return {key,size:data.length};
+    };
+    assert.deepEqual(await r.putFixedLength('x',streamOf([1,2,3]),3),{key:'x',size:3});
+    await assert.rejects(r.putFixedLength('y',streamOf([1]),1),/r2-budget-denied/);
+    assert.equal(f.reserved.length,1);
+  }finally{delete globalThis.FixedLengthStream;}
+});
+test('short and oversized streams fail, and ambiguity burns capacity',async()=>{
+  globalThis.FixedLengthStream=TestFixedLengthStream;
+  try{
+    for(const arr of [[1],[1,2,3,4]]){
+      const f=fixture(),r=await openR2Batch(f.env,'ARCHIVE','stream-bad',{bytes:3,classA:1,classB:0});
+      f.env.ARCHIVE.put=async(key,value)=>({key,size:(await new Response(value).arrayBuffer()).byteLength});
+      await assert.rejects(r.putFixedLength('x',streamOf(arr),3),/length/);
+      await assert.rejects(r.put('y','a'),/r2-budget-denied/);
+    }
+  }finally{delete globalThis.FixedLengthStream;}
+});
+test('conditional rejection terminates a non-consumed stream',async()=>{
+  globalThis.FixedLengthStream=TestFixedLengthStream;
+  try{
+    const f=fixture(),r=await openR2Batch(f.env,'ARCHIVE','stream-null',{bytes:3,classA:1,classB:0});
+    f.env.ARCHIVE.put=async()=>null;
+    assert.equal(await r.putFixedLength('x',streamOf([1,2,3]),3),null);
+    await assert.rejects(r.put('y','a'),/r2-budget-denied/);
+  }finally{delete globalThis.FixedLengthStream;}
+});
+test('provider error terminates an unread stream; no retry',async()=>{
+  globalThis.FixedLengthStream=TestFixedLengthStream;
+  try{
+    const f=fixture(),r=await openR2Batch(f.env,'ARCHIVE','stream-error',{bytes:3,classA:1,classB:0});
+    f.env.ARCHIVE.put=async()=>{throw new Error('provider failure')};
+    await assert.rejects(r.putFixedLength('x',streamOf([1,2,3]),3),/provider failure/);
+    await assert.rejects(r.put('y','a'),/r2-budget-denied/);
+  }finally{delete globalThis.FixedLengthStream;}
+});
+test('no runtime support, resizable buffers and stream beyond budget are denied',async()=>{
+  const f=fixture(),r=await openR2Batch(f.env,'ARCHIVE','stream-deny',{bytes:3,classA:1,classB:0});
+  await assert.rejects(r.putFixedLength('x',streamOf([1]),1),/r2-budget-denied/);
+  await assert.rejects(r.put('x',new ArrayBuffer(1,{maxByteLength:10})),/r2-budget-denied/);
+  await assert.rejects(r.put('x',new Uint8Array(new ArrayBuffer(1,{maxByteLength:10}))),/r2-budget-denied/);
+  globalThis.FixedLengthStream=TestFixedLengthStream;
+  try{await assert.rejects(r.putFixedLength('x',streamOf([1,2,3,4]),4),/r2-budget-denied/);}
+  finally{delete globalThis.FixedLengthStream;}
+  assert.equal(f.calls.length,0);
+});

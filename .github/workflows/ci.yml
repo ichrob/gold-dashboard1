@@ -124,7 +124,7 @@ jobs:
       - name: R2 budget local D1 runtime (no remote resources)
         run: |
           # Existing pinned Wrangler toolchain, ephemeral in-memory Miniflare only.
-          npm exec --yes --package=wrangler@4.158.0 -- sh -ec 'WRANGLER_DIR="$(dirname "$(dirname "$(realpath "$(command -v wrangler)")")")" BOB_R2_LOCAL_D1=1 node ops/r2-budget/local-d1.test.mjs'
+          npm exec --yes --package=wrangler@4.158.0 -- sh -ec 'WRANGLER_DIR="$(dirname "$(dirname "$(realpath "$(command -v wrangler)")")")"; export WRANGLER_DIR BOB_R2_LOCAL_D1=1; node ops/r2-budget/local-d1.test.mjs; node ops/r2-budget/local-stream.test.mjs'
 
       - name: Cloudflare Worker offline source-map and safety build proof
         run: |
