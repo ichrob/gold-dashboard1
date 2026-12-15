@@ -470,20 +470,27 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     model_trade = settings.get('trade') or {}
     if calculation['plan'] and calculation['plan'].get('tradeId') != model_trade.get('tradeId'):
         calculation['plan'] = None
-    if calculation['plan']:
-        plan = calculation['plan']
-        plan['computedAt'] = now
-        existing = state.get('trade') or {}
-        stop = existing.get('stop') if existing.get('tradeId') == model_trade.get('tradeId') else model_trade.get('stop')
-        if positive(stop):
-            plan['stop'] = (max if model_trade['dir']=='LONG' else min)(plan['stop'], stop)
-    if snapshot and model_trade:
-        reference = snapshot['price']
-        sign = 1 if model_trade['dir'] == 'LONG' else -1
-        calculation.update(stopDistance=sign*(reference-model_trade['stop']),
-                           targetDistance=sign*(model_trade['target']-reference) if positive(model_trade.get('target')) else None,
-                           productEstimate=product_price(model_trade.get('product'), reference))
-    state['continuedCalculation'] = calculation
+    def finish():
+        # Project the final monitor state into the readback. A trail or a
+        # concurrent journal update may have changed the stop during this tick.
+        monitored = state.get('trade') or {}
+        levels = monitored if monitored.get('tradeId') == model_trade.get('tradeId') else model_trade
+        if calculation['plan']:
+            plan = calculation['plan']
+            plan['computedAt'] = now
+            if positive(levels.get('stop')):
+                plan['stop'] = levels['stop']
+            if positive(levels.get('target')):
+                plan['target'] = levels['target']
+        if snapshot and model_trade:
+            reference = snapshot['price']
+            sign = 1 if model_trade['dir'] == 'LONG' else -1
+            stop, target = levels.get('stop'), levels.get('target')
+            calculation.update(stopDistance=sign*(reference-stop) if positive(stop) else None,
+                               targetDistance=sign*(target-reference) if positive(target) else None,
+                               productEstimate=product_price(model_trade.get('product'), reference))
+        state['continuedCalculation'] = calculation
+        return state, present_events(events, settings, market)
     channel = 'trade' if trade_enabled and settings.get('trade') else 'general'
     # Market closure does not produce a stale/recovery push. On reopening,
     # freshness is checked as usual and a persistent outage still alerts.
@@ -704,7 +711,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     t = settings.get('trade') if trade_enabled else None
     if not t:
         state.pop('trade', None)
-        return state, present_events(events, settings, market)
+        return finish()
     # Learned filters govern new entries only; preserve reversal/exit monitoring.
     direction = market.get('baseDirection', direction) if healthy else 'NEUTRAL'
     old = state.get('trade', {})
@@ -722,7 +729,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
         old['intradayEndDate'] = session['date']
         events[-1]['tag'] = 'bob-intraday-end-' + t['tradeId']
     if market_closed or not market.get('priceFresh') or not positive(market.get('price')):
-        return state, present_events(events, settings, market)
+        return finish()
     p, stop, entry, risk = market['price'], old['stop'], t['entry'], t['initialRisk']
     personal, model = t.get('personalRisk'), t.get('product')
     # Shared KO proximity guard for Bob's real-position advisory push, not
@@ -792,7 +799,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     elif healthy and direction == t['dir']:
         old['opposite'] = None
     if reached or not healthy:
-        return state, present_events(events, settings, market)
+        return finish()
     if model and not old.get('initialPlanSent') and product_price(model, stop) is not None and product_price(model, old.get('target')) is not None:
         add('initial-stop', 'TRADE-PLAN · Stop und Ziel', f"Stop: {level_text(t,stop)} · Ziel: {level_text(t,old['target'])}. Initialer Überwachungsplan; bei DEGIRO selbst eintragen.")
         old['initialPlanSent'] = True
@@ -857,7 +864,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     if weak and r>=1 and product_in_profit and not old.get('weak'):
         add('profit-weak', 'TRADE-WARNUNG · Gewinn schützen', f"{t['dir']} · Aktueller Modell-Stop {level_text(t,old['stop'])}. Momentum schwächer bei {r:.1f}R (Goldplan). Stop/Position prüfen.")
     old['weak'] = weak and r>=1 and product_in_profit
-    return state, present_events(events, settings, market)
+    return finish()
 
 
 
