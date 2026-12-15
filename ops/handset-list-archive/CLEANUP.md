@@ -44,3 +44,12 @@ This is neither a real provider transaction nor permission or evidence to
 delete a Samsung file. Actual lifecycle lock + trusted owner snapshot,
 privately enrolled key custody, production transport/restore and the
 signed installed Android build must be accepted first.
+
+## Actual Android rollout dependency
+
+The application integration is tracked separately in #2674. Before release,
+compile the exact protocol classes in the Android build, establish protected
+scoped device enrollment, and persist each signed envelope and upload attempt
+before using the HTTPS wire. A lost response must reconcile the exact stored
+version instead of resealing. This reference PR does not change the currently
+installed Stable APK and must not cause an Android release.

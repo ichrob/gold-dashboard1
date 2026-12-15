@@ -17,3 +17,16 @@ coordinate the actual shared lifecycle lock, prove live provider budget/lock
 and independent recovery-key custody, and verify the installed signed app and
 one real exact-byte restore. A mock or code compilation is not acceptance.
 Do not publish this draft as a Stable update merely to claim progress.
+
+
+## Durable staging and reconciliation
+
+The application draft also includes an append-only per-batch attempt journal.
+It forces the exact sealed manifest/signature and ciphertext before returning
+one upload request, and forces intent before handing that request to the wire.
+After that point any restart or ambiguous response is status-only for precisely
+the same cipher/object key. Torn records, changed bytes or protected sources
+fail closed; no automatic reset or re-seal. Observed versions cannot authorize
+deletion. Tests use only synthetic archives and isolated temporary paths.
+Directory fsync and the actual owner lock/private path still require Android
+runtime acceptance; no app scheduler or network call uses this class yet.
