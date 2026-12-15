@@ -185,9 +185,9 @@ final class HandsetArchiveAttemptJournal {
      * version, forever distinct from actual recovery and deletion authority.
      * Re-create the expected identity; never persist an unrelated response. */
     void observeVersion(PublicKey device,HandsetListArchiveEnvelope.Signer signer,long now,
-                        Map<String,Object> authenticatedResponse)throws IOException,GeneralSecurityException {
+                        byte[] authenticatedResponse)throws IOException,GeneralSecurityException {
         HandsetArchiveRequest.Request expected=reconcile(device,signer,now);
-        String version=expected.observedVersion(authenticatedResponse);
+        String version=HandsetArchiveResponse.observedVersion(expected,authenticatedResponse);
         byte[] observed=bytes(ascii(identity(expected))+"\n"+version);
         Path p=dir.resolve("observed.record");
         if(Files.exists(p,LinkOption.NOFOLLOW_LINKS)){

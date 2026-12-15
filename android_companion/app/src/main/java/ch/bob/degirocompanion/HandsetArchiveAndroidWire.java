@@ -13,7 +13,7 @@ import javax.net.ssl.HttpsURLConnection;
  * durable attempt recovery are integrated. This class never deletes data.
  */
 final class HandsetArchiveAndroidWire {
-    private static final int MAX_RESPONSE=32768, BUFFER=32768;
+    private static final int MAX_RESPONSE=HandsetArchiveResponse.MAX_BYTES, BUFFER=32768;
     private static final long MAX_CIPHER=4L*1024*1024+16;
 
     static URI origin(String value) throws GeneralSecurityException {

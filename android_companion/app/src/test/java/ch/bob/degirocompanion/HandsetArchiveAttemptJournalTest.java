@@ -72,6 +72,12 @@ public class HandsetArchiveAttemptJournalTest {
         m.put("externalRestoreVerified",false);m.put("deletionPermitted",false);return m;
     }
 
+    private static byte[] wire(Map<String,Object> response){
+        StringJoiner join=new StringJoiner(",","{","}");
+        response.forEach((key,value)->join.add("\""+key+"\":"+(value instanceof String?"\""+value+"\"":value.toString())));
+        return join.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
     @Test public void restartAfterIntentUsesOnlyExactStatusThenVersionBoundRecovery()throws Exception{
         try(Fixture f=new Fixture()){
             HandsetArchiveAttemptJournal j=f.open();
@@ -92,12 +98,15 @@ public class HandsetArchiveAttemptJournalTest {
                 assertNotEquals(upload.headers.get("X-Bob-Request-Nonce"),status.headers.get("X-Bob-Request-Nonce"));
                 rejected(()->resumed.recoveryRequest(f.device.getPublic(),f.signer,NOW+1));
                 Map<String,Object> misleading=response(status,"v1");misleading.put("deletionPermitted",true);
-                rejected(()->resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,misleading));
+                rejected(()->resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,wire(misleading)));
                 Map<String,Object> wrong=response(status,"v1");wrong.put("objectKey","other");
-                rejected(()->resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,wrong));
-                resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,response(status,"provider-version"));
-                resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,response(status,"provider-version"));
-                rejected(()->resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,response(status,"different-version")));
+                rejected(()->resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,wire(wrong)));
+                String duplicate=new String(wire(response(status,"provider-version")),StandardCharsets.US_ASCII)
+                    .replace("\"deletionPermitted\":false","\"deletionPermitted\":false,\"deletionPermitted\":false");
+                rejected(()->resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,duplicate.getBytes(StandardCharsets.US_ASCII)));
+                resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,wire(response(status,"provider-version")));
+                resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,wire(response(status,"provider-version")));
+                rejected(()->resumed.observeVersion(f.device.getPublic(),f.signer,NOW+1,wire(response(status,"different-version"))));
                 HandsetArchiveRequest.Request restore=f.open().recoveryRequest(f.device.getPublic(),f.signer,NOW+2);
                 assertEquals("/v1/restore-proof",restore.path);
                 assertEquals("provider-version",restore.headers.get("X-Bob-Object-Version"));assertEquals(upload.manifestSha,restore.manifestSha);
