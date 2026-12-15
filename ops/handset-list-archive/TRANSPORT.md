@@ -61,3 +61,27 @@ upload alone. The current seven synthetic transport tests do not establish
 any of those live production prerequisites.
 
 Run: `node --test ops/handset-list-archive/transport.test.mjs`.
+
+## Durable recovery metadata and provider retention
+The immutable ciphertext object itself contains the exact canonical manifest
+and original device signature in its custom metadata, in the same conditional
+PUT: recovery no longer depends on a manifest retained only on the Samsung.
+The budget conservatively reserves 8,192 extra bytes for all metadata; the
+actual complete canonical values must be observed on PUT, HEAD and GET or
+confirmation fails closed. No second object/write is needed. A separate
+receipt-key-signed POST /v1/catalog restores the manifest and provider version
+from a single reserved HEAD, without any device-supplied manifest. Its request
+uses the same domain and timestamp/nonce structure, with the exact ciphertext
+SHA-256 (X-Bob-Ciphertext-Sha256) in place of the manifest SHA and the expected
+object version or "-" in the final field. It never provides deletion permission.
+The authorized recovery environment must obtain the digest from the private
+R2 inventory, preserve previously enrolled public-key trust pins independently
+of the handset, and verify the metadata before a separate reserved GET.
+The Python catalog helper validates canonical bytes, signature, key, version and
+digest. A missing or altered recovery manifest is not a restorable archive.
+
+The transport also requires HANDSET_R2_LOCK_UNTIL_MS, a fresh (<5 minute)
+protected operator attestation for the exact archive prefix's indefinite R2
+bucket lock; it is not supplied by a client. Provider-side bucket lock is
+independent of application conditional PUT. Automatic refresh and durable
+key backup must be implemented and verified before live activation.

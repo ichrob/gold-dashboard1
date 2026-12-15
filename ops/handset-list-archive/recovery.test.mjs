@@ -37,7 +37,7 @@ async function req(f,path,o={}){
 async function setup(f){
   const calls=[],ids=new Set(),objects=new Map();
   const e={HANDSET_ARCHIVE_ENABLED:'1',HANDSET_KEY_CUSTODY_VERIFIED:'1',HANDSET_R2_PRIVATE_STANDARD_VERIFIED:'1',
-    HANDSET_D1_HEADROOM_UNTIL_MS:String(Date.now()+120000),HANDSET_DEVICE_PUBLIC_KEY:b64(dd),
+    HANDSET_D1_HEADROOM_UNTIL_MS:String(Date.now()+120000),HANDSET_R2_LOCK_UNTIL_MS:String(Date.now()+120000),HANDSET_DEVICE_PUBLIC_KEY:b64(dd),
     HANDSET_RECEIPT_PUBLIC_KEY:b64(rd),HANDSET_ENCRYPTION_KEY_ID:wid,
     BUDGET:{prepare(){return {bind(id,n,bytes,a,b){return{all:async()=>{
       calls.push(['reserve',id,bytes,a,b]);if(ids.has(id))return {success:false};ids.add(id);
