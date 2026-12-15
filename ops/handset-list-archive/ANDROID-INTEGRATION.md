@@ -129,3 +129,44 @@ never valid across restart. An independently verified restore result is also
 bounded by elapsed time before cleanup; an expired proof must be restored
 again, rather than resurrected using the wall clock. No new issuer, enrollment,
 runtime scheduler, release or production activation.
+
+### Actual Android local activity/installed-version adapter (inactive)
+
+A process-local atomic activity fence now invalidates on existing explicit
+foreground phone/session/reading/search/PIN/form-preview/read-only/workflow
+starts, and before existing list save/resume/archive. This does not change
+broker decisions, gestures, order protections, session budgets or start/STOP
+behavior: the only new effect at those entries is invalidating archive work.
+The ordinary lossless local compactor's cancellation callback also observes
+the fence, and its admission uses the broader non-mutating foreground-state
+check. A cancellation invalidated during admission cannot be overwritten by a
+new archive attempt. No foreground entry waits for the archive monitor here.
+
+The actual LocalState adapter captures the installed version via Android
+PackageManager (stable applicationId only) and a fresh main-thread
+observation of the concrete states, including pending/expired sessions,
+pending trade verification, local form navigation and workflow sessions.
+It gives a bounded, in-memory elapsedRealtime permit to an off-main worker.
+The permit is cancelled by foreground starts; idle requires a non-interactive,
+keyguard/device-locked device and repeats the live local screen check. No
+calls to mutating session `active()` helpers, package-manager query or network
+callback under the list filesystem monitor. Local power/keyguard state calls
+are local system-service queries; real latency and fsync still need device
+acceptance. The idle permit is not an authoritative retention lease, and a
+running trade/read must never be preempted to archive. Existing service/app
+entries are main-thread-oriented; audit all future entrypoints, process
+boundaries and actual latency before enabling. A foreground start after the
+last idle check cannot allow a protected batch to be unlinked: the independent
+exclusive retention lease and the list mutation monitor are still mandatory.
+No controller caller, owner trust/enrollment provider, network or scheduler
+has been enabled. Lab and unit tests are negative/fixture tests only.
+
+The Android lab now includes an offline device test for the non-stable APK
+denial and actual GoldSearchRun foreground-entry invalidation without
+starting any service, navigation, order or network operation. Three pure
+Java tests cover epoch-CAS race, elapsed expiry and foreground invalidation
+without waiting for the lifecycle monitor. Local Java methods have passed;
+the Android Gradle build and instrumentation must still pass for this exact
+head. This must not be reported as actual Samsung acceptance.
+
+Any failed runtime idle check (including an observed wake/unlock, UI-thread use or a clock/permit failure) permanently cancels that particular permit, even if the screen locks again. This is not a guarantee that an unobserved short wake cannot occur between checks; the retention lease and lifecycle mutation monitor remain the actual deletion protections.

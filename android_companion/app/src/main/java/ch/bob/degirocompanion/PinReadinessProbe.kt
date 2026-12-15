@@ -52,6 +52,7 @@ internal object PinReadinessProbe {
     fun start(confirmedEmptyExercise: Boolean = false) = startInternal(confirmedEmptyExercise, null)
     fun startLocalLogin(pin: ByteArray) = startInternal(false, pin)
     private fun startInternal(confirmedEmptyExercise: Boolean, pin: ByteArray?) {
+        HandsetArchiveActivityFence.invalidate()
         check(!running) { "PIN-Test läuft bereits." }
         check(onStart != null && (pin == null || onLoginTouch != null)) { "Lesedienst zuerst verbinden." }
         login?.abort()

@@ -4,6 +4,7 @@ package ch.bob.degirocompanion
 internal object StopLossPrefillSession {
     private var draft: StopLossPrefillDraft? = null
     private var navigationDraft:Pair<String,StopLossPrefillDraft>?=null
+    internal fun archiveBlocked()=draft!=null || navigationDraft!=null
     var onReport: ((org.json.JSONObject)->Unit)? = null
     private var id=""
     private var buy=false
@@ -40,6 +41,7 @@ internal object StopLossPrefillSession {
     fun sideClick(result:String) { click=result;report(stage.name,result) }
     fun waitingForForm(now:Long)=stage==StopLossPrefillPolicy.Stage.VERIFY_FORM && now<verifyUntil
     fun bindRead(value:StopLossPrefillDraft) {
+        HandsetArchiveActivityFence.invalidate()
         val run=org.json.JSONObject(requireNotNull(MorningReadRun.currentSnapshot()))
         navigationDraft=run.getString("batchId") to value
         begin(value)
@@ -62,6 +64,7 @@ internal object StopLossPrefillSession {
         private set
 
     fun arm(value: StopLossPrefillDraft, nowElapsed: Long) {
+        HandsetArchiveActivityFence.invalidate()
         if(id.isEmpty()) begin(value)
         draft = value
         expiresAt = nowElapsed + 120_000L
