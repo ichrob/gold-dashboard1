@@ -118,6 +118,7 @@ jobs:
         run: |
           python -m unittest discover -s ops/r2-budget -p 'test_*.py'
           node ops/r2-budget/reserve.test.mjs
+          node --test ops/handset-list-archive/transport.test.mjs
 
       - name: R2 budget local D1 runtime (no remote resources)
         run: |
