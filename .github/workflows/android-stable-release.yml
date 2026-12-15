@@ -300,6 +300,7 @@ jobs:
     # developer workflow never receives this key and cannot publish this app.
     if: >-
       github.repository == 'ichrob/gold-dashboard1' &&
+      !inputs.promotion_id &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'workflow_run' &&
