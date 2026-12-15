@@ -27,13 +27,15 @@ concurrency:
 
 jobs:
   signed-release:
-    # workflow_run receives repository-write access, so only successful PUSH
-    # CI on main may use it. PR, manual-CI and scheduled CI events are excluded.
+    # Normal push CI or verified Bob Android promotion followed by exact main CI.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'workflow_run' &&
-        github.event.workflow_run.event == 'push' &&
+        (github.event.workflow_run.event == 'push' ||
+         (github.event.workflow_run.event == 'workflow_dispatch' &&
+          github.event.workflow_run.actor.login == 'github-actions[bot]' &&
+          github.event.workflow_run.run_attempt == 1)) &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_sha == github.sha))
@@ -74,7 +76,28 @@ jobs:
             [[ "$BOB_MANUAL_CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || { echo "::error::Invalid CI run ID"; exit 1; }
             run_id="$BOB_MANUAL_CI_RUN_ID"
           fi
-          if [[ -n "$run_id" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" && "$(jq -r '.workflow_run.event' "$GITHUB_EVENT_PATH")" == "workflow_dispatch" ]]; then
+            # Only the bot's main CI for the exact tested, already-promoted commit.
+            api="repos/$GITHUB_REPOSITORY/actions/runs"
+            test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+            subject="$(git show -s --format=%s HEAD)"
+            [[ "$subject" =~ ^Bob\ Android\ [0-9a-f]{64}\ via\ ([0-9]+)\ \[skip\ render\]$ ]]
+            promotion="${BASH_REMATCH[1]}"
+            parent="$(git show -s --format=%P HEAD)"
+            gh api "$api/$run_id" | jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and
+              .head_repository.full_name==$repo and .repository.full_name==$repo and .run_attempt==1 and
+              .path==".github/workflows/ci.yml" and .actor.login=="github-actions[bot]" and .conclusion=="success"' >/dev/null
+            gh api "$api/$run_id/jobs" | jq -e 'any(.jobs[]; .name=="Validate Bob" and .conclusion=="success")' >/dev/null
+            gh api "$api/$promotion" | jq -e --arg sha "$parent" --arg repo "$GITHUB_REPOSITORY" '
+              .head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and
+              .repository.full_name==$repo and .head_repository.full_name==$repo and .run_attempt==1 and
+              .path==".github/workflows/bob-android-approved.yml" and .conclusion=="success" and
+              (.actor.id==334265115 or .actor.id==362824144)' >/dev/null
+            gh api "$api/$promotion/jobs" | jq -e '
+              [.jobs[]|select(.conclusion=="success")|.name]|sort==["prepare","promote","verify"]' >/dev/null
+            test "$(git ls-remote origin "refs/heads/bob/android-$promotion" | cut -f1)" = "$GITHUB_SHA"
+          elif [[ -n "$run_id" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
               jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
                 .head_sha == $sha and .head_branch == "main" and .event == "push" and
