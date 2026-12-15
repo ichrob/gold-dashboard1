@@ -1538,6 +1538,7 @@ class Handler(BaseHTTPRequestHandler):
                     print('BOB_PUSH_RECEIPT persist_error='+type(exc).__name__, flush=True)
                     send_json(self, 503, {'stored': False, 'error': 'Receipt not saved'})
                     return
+                self.push_delivery_written = True
                 send_json(self, 200, {'stored': True, 'androidDisplayVerified': False})
                 return
             if path == '/diagnostic-history':

@@ -25,8 +25,9 @@ function validReceipt(details, receiptState) {
 function receiptKey(receipt) {
   return '/__bob_pending_push_receipt__/' + receipt.receiptId + '/' + receipt.receiptState;
 }
-const RECEIPT_REQUEST_MS = 5000;
+const RECEIPT_REQUEST_MS = 8000;
 const RECEIPT_FLUSH_MS = 8000;
+const RECEIPT_REPORT_MS = 13000;
 const receiptRequests = new Map();
 let receiptFlush = null;
 
@@ -63,8 +64,10 @@ async function trimReceiptCache(cache) {
   }
 }
 
-function flushQueuedReceipts(cache = null, skipKey = null) {
+function flushQueuedReceipts(cache = null, skipKey = null, budget = RECEIPT_FLUSH_MS) {
   if (receiptFlush) return receiptFlush;
+  if (budget <= 0) return Promise.resolve();
+  const deadline = Date.now() + Math.min(budget, RECEIPT_FLUSH_MS);
   const work = (async () => {
     try {
       cache = cache || await caches.open(RECEIPT_CACHE);
@@ -72,7 +75,6 @@ function flushQueuedReceipts(cache = null, skipKey = null) {
       // The direct attempt already handled this claim in the current wake.
       const keys = (await cache.keys()).filter(key => new URL(key.url).pathname !== skipKey);
       if (!keys.length) return;
-      const deadline = Date.now() + RECEIPT_FLUSH_MS;
       // Keep signed payloads in their original queue. Only the last visited
       // path is saved, so a worker restart or deletion of that item is safe.
       const ordered = keys.sort((a,b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
@@ -118,6 +120,7 @@ async function reportPushReceipt(details, receiptState) {
     await cache.put(receiptKey(receipt), new Response(JSON.stringify(receipt)));
     await trimReceiptCache(cache);
   } catch (_) { /* Still try the network without claiming persistence. */ }
+  const deadline = Date.now() + RECEIPT_REPORT_MS;
   const outcome = await persistReceipt(receipt);
   if (outcome === 'retry') return; // outage/202: no immediate backlog retry
   if (cache) {
@@ -127,7 +130,7 @@ async function reportPushReceipt(details, receiptState) {
     }
     // A claim-specific 400 is not a service outage. Keep it unconfirmed,
     // exclude its current attempt and give other claims a bounded turn.
-    await flushQueuedReceipts(cache, key);
+    await flushQueuedReceipts(cache, key, deadline - Date.now());
   }
 }
 

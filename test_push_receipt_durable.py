@@ -1,10 +1,12 @@
 """A browser acknowledgment must be committed before we claim it is stored."""
+import io
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, MagicMock, patch
 
 import push_server
 import push_receipt
+import operational_journal
 
 class DurableReceiptEndpointTests(unittest.TestCase):
     def setUp(self):
@@ -61,6 +63,38 @@ class DurableReceiptEndpointTests(unittest.TestCase):
             push_server.Handler.do_POST(self.handler)
             db.assert_not_called()
         self.assertEqual(answers,[400])
+
+    def test_only_persisted_receipt_invalidates_history_for_same_filter(self):
+        views = push_server.status_views
+        args = {'offset': 0}
+        previous = {'push-delivery-history': {'at': 100, 'report': {'records': []}}}
+        claim = {**self.proof, "receiptState": "show-resolved"}
+        bad_claim = {**claim, "receiptProof": "0" * 64}
+        for payload, store, status in (
+            (bad_claim, True, 400),
+            (claim, OSError("storage offline"), 503),
+            (claim, True, 200),
+        ):
+            with self.subTest(status=status):
+                handler = SimpleNamespace(
+                    path="/device-receipt", command="POST", headers={}, wfile=io.BytesIO(),
+                    send_response=Mock(), send_header=Mock(), end_headers=Mock(),
+                )
+                # Keep the old result within its normal TTL.
+                with patch.object(views, "_changed", {}), \
+                     patch.object(views, "time", SimpleNamespace(time=lambda: 120)), \
+                     patch.object(views, "rpc", return_value=previous), \
+                     patch.object(push_server, "PUSH_SERVICE_TOKEN", self.secret), \
+                     patch.object(push_server, "json_body", return_value=payload), \
+                     patch.object(operational_journal, "store",
+                                  side_effect=store if isinstance(store, Exception) else None,
+                                  return_value=store), \
+                     patch("json_egress_counter.record_response"):
+                    self.assertIn("push-delivery-history", views.lookup([views.describe("push-delivery-history", args)]))
+                    push_server.Handler.do_POST(handler)
+                    handler.send_response.assert_called_once_with(status)
+                    cached = views.lookup([views.describe("push-delivery-history", args)])
+                    self.assertEqual("push-delivery-history" in cached, status != 200)
 
 if __name__ == "__main__":
     unittest.main()
