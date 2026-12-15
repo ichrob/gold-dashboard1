@@ -729,6 +729,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
         old['intradayEndDate'] = session['date']
         events[-1]['tag'] = 'bob-intraday-end-' + t['tradeId']
     if market_closed or not market.get('priceFresh') or not positive(market.get('price')):
+        old.pop('stopClearPending', None)
         return finish()
     p, stop, entry, risk = market['price'], old['stop'], t['entry'], t['initialRisk']
     personal, model = t.get('personalRisk'), t.get('product')
@@ -779,15 +780,24 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     reached = p<=stop if long else p>=stop
     near = max((market.get('atr') or 0)*.25, 1)
     phase = 'hit' if reached else 'near' if abs(p-stop)<=near else 'clear'
-    send_hit = reached and not old.get('stopHitSent')
-    send_near = phase == 'near' and phase != old.get('stopPhase') and now-old.get('stopNearAt', -300000) >= 300000 and not old.get('stopHitSent')
+    original_stop_quote = positive(market_at) and 0 <= now-market_at <= 60000
+    new_stop_quote = original_stop_quote and market_at > old.get('stopDecisionAt', 0)
+    # Preserve the legacy first warning. After rearming, a cached/backdated
+    # quote cannot start another episode or consume its near transition.
+    eligible_stop_quote = not old.get('stopRearmed') or new_stop_quote
+    armed = not old.get('stopHitSent') and eligible_stop_quote
+    send_hit = reached and armed
+    send_near = phase == 'near' and phase != old.get('stopPhase') and now-old.get('stopNearAt', -300000) >= 300000 and armed
     if send_hit or send_near:
         add('stop-'+phase, 'TRADE-WARNUNG · '+('Stop erreicht' if reached else 'Stop wird knapp'), f"{t['dir']} · Modell-Stop {level_text(t,stop)}. Position prüfen.")
         if reached:
             old['stopHitSent'] = True
         else:
             old['stopNearAt'] = now
-    old['stopPhase'] = phase
+    if eligible_stop_quote:
+        old['stopPhase'] = phase
+    if new_stop_quote and (old.get('stopHitSent') or old.get('stopRearmed')):
+        old['stopDecisionAt'] = market_at
     target = old.get('target')
     target_hit = positive(target) and (p>=target if long else p<=target)
     if target_hit and not old.get('targetSent'):
@@ -799,6 +809,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     elif healthy and direction == t['dir']:
         old['opposite'] = None
     if reached or not healthy:
+        old.pop('stopClearPending', None)
         return finish()
     if model and not old.get('initialPlanSent') and product_price(model, stop) is not None and product_price(model, old.get('target')) is not None:
         add('initial-stop', 'TRADE-PLAN · Stop und Ziel', f"Stop: {level_text(t,stop)} · Ziel: {level_text(t,old['target'])}. Initialer Überwachungsplan; bei DEGIRO selbst eintragen.")
@@ -825,6 +836,28 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     old.setdefault('notifiedStop', stop)
     if abs(desired-stop)>.0001:
         old['stop'] = desired
+    # Rearm silently on two distinct, fresh original quotes beyond the
+    # hysteresis band and against the same final stop. A moved stop begins a
+    # new confirmation. State lives in the existing per-trade checkpoint.
+    clear_distance = p-old['stop'] if long else old['stop']-p
+    if not old.get('stopHitSent') or not original_stop_quote or clear_distance <= 2*near:
+        old.pop('stopClearPending', None)
+    else:
+        pending = old.get('stopClearPending')
+        if pending and (pending['stop'] != old['stop']
+                        or not 0 <= now-pending['since'] <= 90000
+                        or not 0 <= market_at-pending['dataAt'] <= 90000):
+            pending = None
+            old.pop('stopClearPending', None)
+        if new_stop_quote:
+            if pending is None:
+                old['stopClearPending'] = {'stop': old['stop'], 'since': now,
+                                           'dataAt': market_at}
+            elif 25000 <= market_at-pending['dataAt'] <= 90000 and now-pending['since'] >= 25000:
+                old.pop('stopClearPending', None)
+                old['stopHitSent'] = False
+                old['stopRearmed'] = True
+                old['stopPhase'] = 'clear'
     # Extend only after the old objective is reached and a new closed bar confirms continuation.
     candidate = market.get('suggestedTarget')
     bar = market.get('analysisBarAt')
