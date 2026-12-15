@@ -1262,6 +1262,63 @@ _HANDSET_SCREEN_FIELDS = {
 }
 
 
+def broker_display_quote(item, now_ms):
+    """Separate DEGIRO display proof from independently dated issuer evidence.
+
+    Only project an existing list-bound, validated handset observation. The
+    displayed minute has no confirmed timezone, and capture/receipt clocks are
+    not quote clocks. This object is never an input to the ranking or order gate.
+    """
+    if (item.get('state') in ('terminated', 'excluded-factor') or
+            not isinstance(item.get('isin'), str) or not valid_isin(item['isin'])):
+        return None
+    observation = item.get('handsetObservation') or {}
+    if (not isinstance(observation, dict) or observation.get('researchOnly') is not True or
+            observation.get('historicalOnly') is not True or
+            observation.get('tradeApproved') is not False or
+            observation.get('executionConfirmed') is not False or
+            observation.get('sourceTime') is not None or
+            observation.get('code') not in ('COMPLETE', 'PARTIAL') or
+            observation.get('quoteQuality')):
+        return None
+    fields = observation.get('fields') or {}
+    if not isinstance(fields, dict):
+        return None
+    currency = fields.get('Währung')
+    if currency not in ('EUR', 'CHF') or item.get('nativeCurrency') not in (None, '', currency):
+        return None
+    def number(value):
+        return float(value.replace(',', '.')) if isinstance(value, str) and re.fullmatch(r'\d{1,9}(?:[,.]\d{1,4})?', value) else None
+    bid, ask = number(fields.get('Geld')), number(fields.get('Brief'))
+    if not (_positive(bid) and _positive(ask) and ask >= bid):
+        return None
+    displayed = fields.get('Anzeigezeit')
+    if not isinstance(displayed, str) or not re.fullmatch(r'\d{2}/\d{2}/\d{4} \d{2}:\d{2}', displayed):
+        return None
+    try:
+        datetime.strptime(displayed, '%d/%m/%Y %H:%M')
+    except ValueError:
+        return None
+    observed, received = observation.get('observedAt'), observation.get('receivedAt')
+    if not (_recent(observed, now_ms, 86_400_000) and _recent(received, now_ms, 86_400_000)):
+        return None
+    if _time_ms(observed) > _time_ms(received):
+        return None
+    venue = fields.get('Handelsplatz')
+    if not isinstance(venue, str) or not re.fullmatch(r'[\w ./-]{2,48}', venue):
+        return None
+    evidence = item.get('brokerVenueEvidence') or {}
+    expected = evidence.get('venue') if isinstance(evidence, dict) else None
+    if isinstance(expected, str) and expected.casefold() != venue.casefold():
+        return None
+    return dict(isin=item['isin'], kind='degiro-display-observation',
+                source='DEGIRO-App', bid=bid, ask=ask, currency=currency, venue=venue,
+                displayedTime=displayed, displayTimePrecision='minute', displayTimezone=None,
+                observedAt=observed, receivedAt=received, sourceTime=None,
+                historicalOnly=True, researchOnly=True, current=False,
+                executionConfirmed=False, tradeApproved=False, rankingsEligible=False)
+
+
 def handset_reconciliation(item):
     """Project a targeted, read-only follow-up without promoting screen data."""
     observation = item.get("handsetObservation") or {}
@@ -1394,6 +1451,12 @@ def read(conn, now_ms=None, *, source_context=None):
             ]
             report['handsetResearchOnly'] = True
             report['handsetReadCount'] = len(handset)
+            # Read-only projection of the very same observations; no additional
+            # DB or provider request, and no change to the independent audit.
+            for item in report['items']:
+                proof = broker_display_quote(item, now_ms)
+                if proof is not None:
+                    item['brokerDisplayQuote'] = proof
         # Count only current, non-excluded, non-terminal rows. Keep legacy
         # handsetReadCount intact for callers that use historical observations.
         eligible = [item for item in report.get('items', [])
@@ -1464,4 +1527,5 @@ def public_help_codes(report):
         if missing & {"identity", "list-identity", "direction", "underlying", "currency", "strike", "ratio", "maturity"}:
             codes.add("product-terms-evidence-missing")
     return sorted(codes & PUBLIC_HELP_CODES)
+
 

@@ -119,7 +119,9 @@ class ProductAuditTests(unittest.TestCase):
                       'researchOnly':True,'verified':False,'tradeApproved':False,
                       'sourceTime':None,'executionConfirmed':False},
             active:{'code':'PARTIAL','fields':{'Geld':'35,47','Brief':'35,48',
-                      'Währung':'EUR'},'researchOnly':True,'verified':False,
+                      'Währung':'EUR','Handelsplatz':'Example OTC','Anzeigezeit':'13/10/2026 09:04'},
+                      'observedAt':iso(NOW-40_000),'receivedAt':iso(NOW-30_000),
+                      'researchOnly':True,'verified':False,
                       'tradeApproved':False,'sourceTime':None,'executionConfirmed':False},
             factor:{'code':'COMPLETE','fields':{'Geld':'99,00'},
                     'researchOnly':True,'tradeApproved':False},
@@ -142,6 +144,12 @@ class ProductAuditTests(unittest.TestCase):
         self.assertTrue(byisin[active]['handsetObservation']['historicalOnly'])
         self.assertFalse(byisin[active]['handsetObservation']['terminalAtAudit'])
         self.assertNotIn('handsetObservation',byisin[factor])
+        self.assertEqual(byisin[active]['brokerDisplayQuote']['bid'],35.47)
+        self.assertFalse(byisin[active]['brokerDisplayQuote']['current'])
+        self.assertEqual(byisin[active]['missing'],original_active['missing'])
+        self.assertNotIn('brokerDisplayQuote',byisin[factor])
+        self.assertNotIn('brokerDisplayQuote',ended)
+        self.assertNotIn('brokerDisplayQuote',original_active)
         self.assertEqual(report['handsetReadCount'],3)
         self.assertEqual(report['handsetReconciliation']['eligible'],1)
         self.assertEqual(report['handsetReconciliation']['readerComplete'],0)
@@ -205,6 +213,44 @@ class ProductAuditTests(unittest.TestCase):
         self.assertEqual(result['readerState'],'partial-or-failed')
         self.assertEqual(result['visibleButUnverified'],['quote','leverage','ko'])
         self.assertEqual(audit.handset_reconciliation({'missing':[]})['readerState'],'not-observed')
+
+    def test_broker_display_quote_is_separate_historical_evidence(self):
+        from copy import deepcopy
+        item = dict(isin=ISIN, state='incomplete', nativeCurrency='EUR',
+                    missing=['quote','quote-time','leverage','market-status'],
+                    quoteSourceAt=None, tradeApproved=False,
+                    brokerVenueEvidence=dict(venue='Societe Generale OTC'),
+                    handsetObservation=dict(code='COMPLETE', researchOnly=True,
+                        historicalOnly=True, tradeApproved=False, executionConfirmed=False,
+                        sourceTime=None, observedAt=iso(NOW-40_000), receivedAt=iso(NOW-30_000),
+                        fields={'Geld':'13,06','Brief':'13,07','Währung':'EUR',
+                                'Handelsplatz':'SOCIETE GENERALE OTC','Anzeigezeit':'13/10/2026 09:04'}))
+        original = deepcopy(item)
+        proof = audit.broker_display_quote(item,NOW)
+        self.assertEqual((proof['isin'],proof['bid'],proof['ask']), (ISIN,13.06,13.07))
+        self.assertEqual(proof['displayedTime'],'13/10/2026 09:04')
+        self.assertEqual(proof['observedAt'],item['handsetObservation']['observedAt'])
+        self.assertIsNone(proof['sourceTime'])
+        self.assertIsNone(proof['displayTimezone'])
+        for key in ('tradeApproved','executionConfirmed','rankingsEligible','current'):
+            self.assertFalse(proof[key])
+        self.assertTrue(proof['historicalOnly'])
+        self.assertEqual(item,original)
+        for changed in [dict(state='terminated'),dict(state='excluded-factor'),dict(nativeCurrency='CHF'),
+                        dict(brokerVenueEvidence={'venue':'Different venue'}),dict(isin=None)]:
+            self.assertIsNone(audit.broker_display_quote(dict(item,**changed),NOW))
+        for key,value in [('Brief','12,99'),('Geld','0'),('Anzeigezeit','13/10/2026 25:04'),
+                          ('Währung',None),('Handelsplatz',None)]:
+            invalid = deepcopy(item)
+            invalid['handsetObservation']['fields'][key] = value
+            self.assertIsNone(audit.broker_display_quote(invalid,NOW))
+        for key,value in [('quoteQuality',{'code':'EXTREME_DISPLAY_SPREAD'}),
+                          ('code','INVALID_QUOTES'),('tradeApproved',True),
+                          ('sourceTime',iso(NOW)),('observedAt',iso(NOW+1)),
+                          ('receivedAt',iso(NOW-86_400_001))]:
+            invalid = deepcopy(item)
+            invalid['handsetObservation'][key] = value
+            self.assertIsNone(audit.broker_display_quote(invalid,NOW))
 
     def test_optional_handset_timeout_leaves_price_study_transaction_usable(self):
         from contextlib import contextmanager
