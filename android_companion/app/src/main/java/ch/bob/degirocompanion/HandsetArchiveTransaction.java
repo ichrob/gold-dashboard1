@@ -19,6 +19,7 @@ import java.util.concurrent.locks.ReentrantLock;
 final class HandsetArchiveTransaction {
     interface LocalState {
         long now();
+        long elapsed(); // Android SystemClock.elapsedRealtime(), includes suspend
         long installedVersion();
         boolean idle(); // authoritative local session/capture guards, no network
     }
@@ -29,14 +30,15 @@ final class HandsetArchiveTransaction {
     static final class Recovery {
         private final HandsetArchiveRequest.Request request;
         private final HandsetArchiveResponse.Proof proof;
-        private Recovery(HandsetArchiveRequest.Request request,HandsetArchiveResponse.Proof proof){
-            this.request=request;this.proof=proof;
+        private final long observedElapsed;
+        private Recovery(HandsetArchiveRequest.Request request,HandsetArchiveResponse.Proof proof,long elapsed){
+            this.request=request;this.proof=proof;this.observedElapsed=elapsed;
         }
     }
     enum CleanupResult { RETAINED, REMOVED, REMOVAL_DURABILITY_UNKNOWN, REMOVED_STAGING_RETAINED_OR_UNCERTAIN }
     private static final ReentrantLock LANE=new ReentrantLock();
     private final Path lists,root;
-    private final PublicKey device,encryption,receipt;
+    private final PublicKey owner,device,encryption,receipt;
     private final HandsetListArchiveEnvelope.Signer signer;
     private final URI origin;
     private final LocalState local;
@@ -45,18 +47,21 @@ final class HandsetArchiveTransaction {
 
     /** filesDir must be the app-private owner files directory; pins must come
      * from protected enrollment, never from a grant or a wire response. */
-    HandsetArchiveTransaction(Path filesDir,URI approvedOrigin,PublicKey device,PublicKey encryption,PublicKey receipt,
+    HandsetArchiveTransaction(Path filesDir,URI approvedOrigin,PublicKey owner,PublicKey device,PublicKey encryption,PublicKey receipt,
                 HandsetListArchiveEnvelope.Signer signer,LocalState local)throws GeneralSecurityException{
-        this(filesDir,approvedOrigin,device,encryption,receipt,signer,local,HandsetArchiveAndroidWire::post);
+        this(filesDir,approvedOrigin,owner,device,encryption,receipt,signer,local,HandsetArchiveAndroidWire::post);
     }
-    HandsetArchiveTransaction(Path filesDir,URI approvedOrigin,PublicKey device,PublicKey encryption,PublicKey receipt,
+    HandsetArchiveTransaction(Path filesDir,URI approvedOrigin,PublicKey owner,PublicKey device,PublicKey encryption,PublicKey receipt,
                 HandsetListArchiveEnvelope.Signer signer,LocalState local,Wire wire)throws GeneralSecurityException{
-        require(filesDir!=null&&approvedOrigin!=null&&device!=null&&encryption!=null&&receipt!=null&&signer!=null
+        require(filesDir!=null&&approvedOrigin!=null&&owner!=null&&device!=null&&encryption!=null&&receipt!=null&&signer!=null
                 &&local!=null&&wire!=null,"archive-controller-unprovisioned");
         require(Files.isDirectory(filesDir,LinkOption.NOFOLLOW_LINKS),"archive-controller-directory");
         lists=filesDir;root=lists.resolve("morning-list-external-attempts");
         origin=HandsetArchiveAndroidWire.origin(approvedOrigin.toASCIIString());
-        this.device=device;this.encryption=encryption;this.receipt=receipt;this.signer=signer;this.local=local;this.wire=wire;
+        require(new java.util.HashSet<>(java.util.Arrays.asList(HandsetListArchiveEnvelope.keyId(owner),HandsetListArchiveEnvelope.keyId(device),
+                HandsetListArchiveEnvelope.keyId(encryption),HandsetListArchiveEnvelope.keyId(receipt))).size()==4,
+                "archive-controller-key-separation");
+        this.owner=owner;this.device=device;this.encryption=encryption;this.receipt=receipt;this.signer=signer;this.local=local;this.wire=wire;
     }
     private void enter()throws GeneralSecurityException{
         require(!Thread.holdsLock(lock),"archive-controller-called-under-lifecycle-lock");
@@ -65,15 +70,16 @@ final class HandsetArchiveTransaction {
     private HandsetArchiveCandidatePolicy.Protection authorize(HandsetArchiveOwnerGrant.Grant grant,
                     HandsetArchiveOwnerGrant.Action action,String batch)throws GeneralSecurityException{
         require(grant!=null&&origin.equals(grant.origin)&&local.installedVersion()==grant.installedVersion
+                &&HandsetListArchiveEnvelope.keyId(owner).equals(grant.ownerId)
                 &&HandsetListArchiveEnvelope.keyId(device).equals(grant.deviceId)
                 &&HandsetListArchiveEnvelope.keyId(encryption).equals(grant.encryptionId)
                 &&HandsetListArchiveEnvelope.keyId(receipt).equals(grant.receiptId),"archive-controller-grant-binding");
-        return grant.protection(action,batch,local.now(),local.idle());
+        return grant.protection(action,batch,local.now(),local.elapsed(),local.idle());
     }
     private void claim(HandsetArchiveOwnerGrant.Grant grant,HandsetArchiveOwnerGrant.Action action,String batch)
             throws GeneralSecurityException{
         authorize(grant,action,batch);
-        grant.claim(action,batch,local.now(),local.idle());
+        grant.claim(action,batch,local.now(),local.elapsed(),local.idle());
     }
     private void eligible(String batch,HandsetArchiveCandidatePolicy.Protection protection)throws IOException,GeneralSecurityException {
         require(HandsetArchiveCandidatePolicy.candidate(lists,batch,protection,local.now()).isPresent(),"archive-controller-protected");
@@ -138,7 +144,7 @@ final class HandsetArchiveTransaction {
             synchronized(lock){
                 eligible(batch,authorize(grant,HandsetArchiveOwnerGrant.Action.RESTORE,batch));
                 HandsetArchiveResponse.Proof proof=HandsetArchiveResponse.recoveryProof(r,raw,receipt,local.now());
-                return new Recovery(r,proof);
+                return new Recovery(r,proof,local.elapsed());
             }
         }finally{LANE.unlock();}
     }
@@ -148,7 +154,9 @@ final class HandsetArchiveTransaction {
         try{synchronized(lock){
             claim(grant,HandsetArchiveOwnerGrant.Action.CLEANUP,batch);
             eligible(batch,authorize(grant,HandsetArchiveOwnerGrant.Action.CLEANUP,batch));
-            require(recovered!=null,"archive-controller-missing-recovery");
+            long elapsed=local.elapsed();
+            require(recovered!=null&&recovered.observedElapsed>=0&&elapsed>=recovered.observedElapsed
+                    &&elapsed-recovered.observedElapsed<=600_000L,"archive-controller-missing-or-expired-recovery");
             HandsetArchiveAttemptJournal j=journal(batch);
             HandsetArchiveListGuard guard=new HandsetArchiveListGuard(grant,batch);
             HandsetArchiveRequest.Request expected=j.recoveryRequest(device,signer,local.now());
@@ -181,8 +189,9 @@ final class HandsetArchiveTransaction {
         HandsetArchiveListGuard(HandsetArchiveOwnerGrant.Grant grant,String batch){this.grant=grant;this.batch=batch;}
         @Override public HandsetArchiveCleanup.Gate current()throws GeneralSecurityException{
             authorize(grant,HandsetArchiveOwnerGrant.Action.CLEANUP,batch);
-            return grant.cleanupGate(batch,local.now(),local.idle());
+            return grant.cleanupGate(batch,local.now(),local.elapsed(),local.idle());
         }
     }
     private static void require(boolean ok,String code)throws GeneralSecurityException{if(!ok)throw new GeneralSecurityException(code);}
 }
+

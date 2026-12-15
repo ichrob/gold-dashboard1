@@ -108,3 +108,24 @@ wide all-writer R2/D1 quota coverage; runtime idle/installed version integration
 actual versioned private device upload/restore/catalog and latency/durability
 proof; legacy received originals remain unqualified until genuine historic
 batch receipt. Keep this draft unmerged and inactive until these are addressed.
+
+### Owner pin and monotonic lease hardening
+
+The transaction itself now requires the independently provisioned owner public
+key, and compares its fingerprint against the verified grant on every action.
+A grant validly signed by a different caller-supplied owner, even with all
+other three key pins matching, is rejected. All four pins must be distinct.
+
+For the future runtime, supply the actual wall time plus Android
+`SystemClock.elapsedRealtime()` (includes deep sleep, not uptimeMillis) for
+challenge creation, grant verification and every action/recheck. The issuer
+must observe current protected state and lease only **after** the fresh
+challenge; the device rejects pre-challenge observation, stale challenges,
+monotonic rollback, backwards wall time, and expiration by either clock.
+Remaining validity is bounded by the smaller of signed wall expiry and the
+signed lease duration measured conservatively from challenge creation, so a
+frozen/rolled-back wall clock cannot extend the lease. This is in-memory only,
+never valid across restart. An independently verified restore result is also
+bounded by elapsed time before cleanup; an expired proof must be restored
+again, rather than resurrected using the wall clock. No new issuer, enrollment,
+runtime scheduler, release or production activation.

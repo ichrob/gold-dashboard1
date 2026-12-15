@@ -41,7 +41,7 @@ public class HandsetArchiveTransactionTest {
         final HandsetArchiveTransaction transaction;
         byte[] remote;String storedManifest,storedSha,storedObject;
         int uploads,statuses,restores;
-        long now=NOW;boolean idle=true;
+        long now=NOW,elapsed=10_000L;boolean idle=true;
         Fixture()throws Exception{
             for(int n=1;n<=5;n++){
                 String batch=String.format(Locale.ROOT,"%032x",n);
@@ -56,15 +56,18 @@ public class HandsetArchiveTransactionTest {
             HandsetListArchiveEnvelope.Signer signer=message->{
                 Signature s=Signature.getInstance("SHA256withRSA");s.initSign(keys.device.getPrivate());s.update(message);return s.sign();
             };
-            transaction=new HandsetArchiveTransaction(lists,ORIGIN,keys.device.getPublic(),keys.encryption.getPublic(),
+            transaction=new HandsetArchiveTransaction(lists,ORIGIN,keys.owner.getPublic(),keys.device.getPublic(),keys.encryption.getPublic(),
                 keys.receipt.getPublic(),signer,new HandsetArchiveTransaction.LocalState(){
-                    public long now(){return now;}public long installedVersion(){return 11756L;}
+                    public long now(){return now;}public long elapsed(){return elapsed;}public long installedVersion(){return 11756L;}
                     public boolean idle(){return idle;}
                 },this::wire);
         }
         HandsetArchiveOwnerGrant.Grant grant(HandsetArchiveOwnerGrant.Action action,String batch)throws Exception{
-            HandsetArchiveOwnerGrant.Challenge c=HandsetArchiveOwnerGrant.challenge(batch,action);
-            return keys.verify(c,keys.fields(c));
+            HandsetArchiveOwnerGrant.Challenge c=HandsetArchiveOwnerGrant.challenge(batch,action,now,elapsed);
+            byte[] bytes=keys.bytes(keys.fields(c));
+            return HandsetArchiveOwnerGrant.verify(c,bytes,keys.signature(bytes,keys.owner.getPrivate()),
+                keys.owner.getPublic(),keys.device.getPublic(),keys.encryption.getPublic(),keys.receipt.getPublic(),
+                ORIGIN,11756L,now,elapsed);
         }
         byte[] wire(URI origin,HandsetArchiveRequest.Request req,Path cipher)throws IOException,GeneralSecurityException {
             assertEquals(false,Thread.holdsLock(MorningListArchiveCompactor.lifecycleLock()));
@@ -117,6 +120,19 @@ public class HandsetArchiveTransactionTest {
             try(java.util.stream.Stream<Path> s=Files.walk(lists)){for(Path p:(Iterable<Path>)s.sorted(Comparator.reverseOrder())::iterator)Files.deleteIfExists(p);}
         }
     }
+    @Test public void wrongOwnerPinCannotStageEvenWithMatchingOtherKeys()throws Exception{
+        try(Fixture f=new Fixture()){
+            var c=HandsetArchiveOwnerGrant.challenge(OLD,HandsetArchiveOwnerGrant.Action.STAGE,f.now,f.elapsed);
+            String[] fields=f.keys.fields(c);fields[5]=HandsetListArchiveEnvelope.keyId(f.keys.other.getPublic());
+            byte[] bytes=f.keys.bytes(fields);
+            var grant=HandsetArchiveOwnerGrant.verify(c,bytes,f.keys.signature(bytes,f.keys.other.getPrivate()),
+                f.keys.other.getPublic(),f.keys.device.getPublic(),f.keys.encryption.getPublic(),f.keys.receipt.getPublic(),
+                ORIGIN,11756L,f.now,f.elapsed);
+            reject(()->f.transaction.stage(OLD,grant));
+            assertEquals(false,Files.exists(f.cipher()));
+            assertArrayEquals(f.exact,Files.readAllBytes(f.original));
+        }
+    }
     @Test public void boundedFullPathWithTimeoutRestoreAndScopedStorageReclamation()throws Exception{
         try(Fixture f=new Fixture()){
             HandsetArchiveTransaction t=f.transaction;HandsetArchiveOwnerGrant.Action stage=HandsetArchiveOwnerGrant.Action.STAGE;
@@ -135,8 +151,12 @@ public class HandsetArchiveTransactionTest {
             f.idle=false;
             reject(()->t.cleanup(OLD,f.grant(HandsetArchiveOwnerGrant.Action.CLEANUP,OLD),recovered));
             f.idle=true;assertEquals(true,Files.isRegularFile(f.cipher()));
+            f.elapsed+=600_001L; // clock frozen, old recovery must still expire
+            reject(()->t.cleanup(OLD,f.grant(HandsetArchiveOwnerGrant.Action.CLEANUP,OLD),recovered));
+            assertArrayEquals(f.exact,Files.readAllBytes(f.original));
+            HandsetArchiveTransaction.Recovery fresh=t.recover(OLD,f.grant(HandsetArchiveOwnerGrant.Action.RESTORE,OLD));
             assertEquals(HandsetArchiveTransaction.CleanupResult.REMOVED,
-                t.cleanup(OLD,f.grant(HandsetArchiveOwnerGrant.Action.CLEANUP,OLD),recovered));
+                t.cleanup(OLD,f.grant(HandsetArchiveOwnerGrant.Action.CLEANUP,OLD),fresh));
             assertEquals(false,Files.exists(f.original));assertEquals(false,Files.exists(f.cipher()));
             assertEquals(true,Files.isRegularFile(f.cipher().resolveSibling("staging.removed")));
             try(java.util.stream.Stream<Path> paths=Files.list(f.lists.resolve("morning-list-external-receipts"))){assertEquals(1,paths.count());}
@@ -152,3 +172,4 @@ public class HandsetArchiveTransactionTest {
         }
     }
 }
+

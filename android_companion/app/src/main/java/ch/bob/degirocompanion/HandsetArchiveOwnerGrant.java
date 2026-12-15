@@ -26,53 +26,57 @@ final class HandsetArchiveOwnerGrant {
     /** One in-memory, single-use challenge per exact operation. Never persisted. */
     static final class Challenge {
         final String nonce,batch;
+        final long issuedWall,issuedElapsed;
         final Action action;
         private boolean used=false;
-        private Challenge(String nonce,String batch,Action action){this.nonce=nonce;this.batch=batch;this.action=action;}
+        private Challenge(String nonce,String batch,Action action,long wall,long elapsed){this.nonce=nonce;this.batch=batch;this.action=action;issuedWall=wall;issuedElapsed=elapsed;}
         private synchronized void consume()throws GeneralSecurityException{
             require(!used,"archive-grant-challenge-used");used=true;
         }
     }
-    static Challenge challenge(String batch,Action action)throws GeneralSecurityException{
-        require(batch!=null&&BATCH.matcher(batch).matches()&&action!=null,"archive-grant-request");
+    static Challenge challenge(String batch,Action action,long wall,long elapsed)throws GeneralSecurityException{
+        require(batch!=null&&BATCH.matcher(batch).matches()&&action!=null&&wall>0&&elapsed>=0,"archive-grant-request");
         byte[] bytes=new byte[16];new SecureRandom().nextBytes(bytes);
         StringBuilder nonce=new StringBuilder(32);
         for(byte b:bytes)nonce.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
-        return new Challenge(nonce.toString(),batch,action);
+        return new Challenge(nonce.toString(),batch,action,wall,elapsed);
     }
     static final class Grant {
         final String batch;
         final Action action;
         final URI origin;
         final long installedVersion,observedAt,validUntil;
-        final String deviceId,encryptionId,receiptId;
+        final String ownerId,deviceId,encryptionId,receiptId;
+        private final long verifiedWall,verifiedElapsed,elapsedDeadline;
         private final HandsetArchiveCandidatePolicy.Protection protection;
         private boolean claimed=false;
         /** One bounded controller call per verified grant; later in-call
          * safety rechecks do not consume a second grant. */
-        synchronized void claim(Action purpose,String selected,long now,boolean idle)throws GeneralSecurityException{
-            require(!claimed&&validFor(purpose,selected,now,idle),"archive-grant-already-claimed-or-stale");
+        synchronized void claim(Action purpose,String selected,long now,long elapsed,boolean idle)throws GeneralSecurityException{
+            require(!claimed&&validFor(purpose,selected,now,elapsed,idle),"archive-grant-already-claimed-or-stale");
             claimed=true;
         }
-        private Grant(Challenge c,URI origin,long installed,long observed,long until,String device,String encryption,
-                      String receipt,HandsetArchiveCandidatePolicy.Protection p){
+        private Grant(Challenge c,URI origin,long installed,long observed,long until,String owner,String device,String encryption,
+                      String receipt,HandsetArchiveCandidatePolicy.Protection p,long now,long elapsed,long deadline){
             batch=c.batch;action=c.action;this.origin=origin;installedVersion=installed;observedAt=observed;validUntil=until;
-            deviceId=device;encryptionId=encryption;receiptId=receipt;protection=p;
+            ownerId=owner;deviceId=device;encryptionId=encryption;receiptId=receipt;protection=p;
+            verifiedWall=now;verifiedElapsed=elapsed;elapsedDeadline=deadline;
         }
-        boolean validFor(Action purpose,String selected,long now,boolean localIdle){
-            return localIdle&&purpose==action&&batch.equals(selected)&&now>=observedAt&&now<validUntil
+        boolean validFor(Action purpose,String selected,long now,long elapsed,boolean localIdle){
+            return localIdle&&purpose==action&&batch.equals(selected)&&now>=verifiedWall&&now>=observedAt&&now<validUntil
+                    &&elapsed>=verifiedElapsed&&elapsed<elapsedDeadline
                     &&protection.valid(now)&&!protection.protects(batch);
         }
-        HandsetArchiveCandidatePolicy.Protection protection(Action purpose,String selected,long now,boolean localIdle)
+        HandsetArchiveCandidatePolicy.Protection protection(Action purpose,String selected,long now,long elapsed,boolean localIdle)
                 throws GeneralSecurityException {
-            require(validFor(purpose,selected,now,localIdle),"archive-grant-invalid-or-stale");
+            require(validFor(purpose,selected,now,elapsed,localIdle),"archive-grant-invalid-or-stale");
             return protection;
         }
         /** Only the independently signed CLEANUP grant, not a transfer grant,
          * may provide a cleanup gate. Caller still verifies original bytes and
          * the receipt separately in the shared lifecycle transaction. */
-        HandsetArchiveCleanup.Gate cleanupGate(String selected,long now,boolean localIdle)throws GeneralSecurityException{
-            return new HandsetArchiveCleanup.Gate(protection(Action.CLEANUP,selected,now,localIdle),
+        HandsetArchiveCleanup.Gate cleanupGate(String selected,long now,long elapsed,boolean localIdle)throws GeneralSecurityException{
+            return new HandsetArchiveCleanup.Gate(protection(Action.CLEANUP,selected,now,elapsed,localIdle),
                     validUntil,true,true,true,true,true,true);
         }
     }
@@ -89,9 +93,11 @@ final class HandsetArchiveOwnerGrant {
      */
     static Grant verify(Challenge challenge,byte[] canonical,String signature,PublicKey pinnedOwner,
                         PublicKey enrolledDevice,PublicKey enrolledEncryption,PublicKey enrolledReceipt,
-                        URI approvedOrigin,long actualInstalledVersion,long now)throws GeneralSecurityException {
+                        URI approvedOrigin,long actualInstalledVersion,long now,long elapsed)throws GeneralSecurityException {
         require(challenge!=null,"archive-grant-challenge");
         challenge.consume();
+        require(elapsed>=challenge.issuedElapsed&&elapsed-challenge.issuedElapsed<TTL,
+                "archive-grant-challenge-expired");
         require(canonical!=null&&canonical.length>0&&canonical.length<=MAX_GRANT_BYTES&&now>0,
                 "archive-grant-size-or-clock");
         for(byte b:canonical)require(b>=0,"archive-grant-not-ascii");
@@ -109,7 +115,7 @@ final class HandsetArchiveOwnerGrant {
         verifySignature(canonical,signature,pinnedOwner);
         long installed=integer(f[9]),observed=integer(f[10]),until=integer(f[11]);
         require(actualInstalledVersion>0&&installed==actualInstalledVersion,"archive-grant-installed-version");
-        require(observed<=now&&now-observed<=TTL&&until>now&&until>observed&&until-observed<=TTL,
+        require(observed>=challenge.issuedWall&&observed<=now&&now-observed<=TTL&&until>now&&until>observed&&until-observed<=TTL,
                 "archive-grant-stale");
         require(BATCH.matcher(f[12]).matches(),"archive-grant-active");
         Set<String> fallbacks=new LinkedHashSet<>();
@@ -126,7 +132,14 @@ final class HandsetArchiveOwnerGrant {
         HandsetArchiveCandidatePolicy.Protection p=new HandsetArchiveCandidatePolicy.Protection(f[12],fallbacks,observed,true,true);
         require(p.valid(now)&&!p.protects(challenge.batch),"archive-grant-protected-batch");
         require(Arrays.equals(canonical,String.join("\n",f).getBytes(StandardCharsets.US_ASCII)),"archive-grant-canonical");
-        return new Grant(challenge,origin,installed,observed,until,device,encryption,receipt,p);
+        // Signed duration starts no earlier than the challenge, which was
+        // created before the owner was asked. A wall-clock rollback must not
+        // extend the owner's exclusive lease, including across device sleep.
+        long sinceChallenge=elapsed-challenge.issuedElapsed;
+        long remaining=Math.min(until-now,until-observed-sinceChallenge);
+        require(remaining>0&&elapsed<=Long.MAX_VALUE-remaining,"archive-grant-monotonic-expired");
+        return new Grant(challenge,origin,installed,observed,until,owner,device,encryption,receipt,p,
+                now,elapsed,elapsed+remaining);
     }
     private static long integer(String s)throws GeneralSecurityException{
         require(INTEGER.matcher(s).matches(),"archive-grant-number");
@@ -146,3 +159,4 @@ final class HandsetArchiveOwnerGrant {
     }
     private HandsetArchiveOwnerGrant(){}
 }
+
