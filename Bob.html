@@ -3792,9 +3792,10 @@ function dmiAdjacent(a,b,step){
 }
 // Research-only exact OHLC aggregation. Never use snapshots, interpolation,
  // partially closed buckets, duplicated slots, futures or mixed providers.
-function dmiExactHourly(rows,step,now){
- const hour=3600000,groups=new Map(),out=[];
- if(!Array.isArray(rows)||hour%step!==0)return out;
+function dmiExactHourly(rows,step,now,hour=3600000){
+ const groups=new Map(),out=[];
+ if(!Array.isArray(rows)||!Number.isSafeInteger(step)||step<=0||
+    ![300000,900000,3600000].includes(hour)||step>=hour||hour%step!==0)return out;
  for(const bar of rows.slice(-2000)){
   if(!bar||!Number.isSafeInteger(bar.openTime)||bar.openTime<=0)continue;
   const at=Math.floor(bar.openTime/hour)*hour;
@@ -3900,7 +3901,41 @@ function dmiContext(bundle,now=Date.now()){
  for(const [tf,step] of Object.entries(steps)){
   const native=dmiFrame(bars[tf],step,now);
   frames[tf]=native;
-  if(tf!=='1h'||native.available)continue;
+  if(native.available)continue;
+  if(tf!=='1h'){
+   // Recover only genuinely absent parent slots within the existing same-source
+   // series. Do not bridge a session break, override an open/invalid parent,
+   // mix feeds, or manufacture OHLC from incomplete lower-timeframe data.
+   const boundary=native.boundary,parent=bars[tf];
+   if(!boundary||boundary.missingIntervals<1||boundary.previousSource!==boundary.nextSource||
+      !Array.isArray(parent)||parent.some(x=>x&&x.openTime>boundary.previousOpenAt&&x.openTime<boundary.nextOpenAt))continue;
+   for(const [lower,lowerStep] of (tf==='15m'?[['5m',300000],['1m',60000]]:[['1m',60000]])){
+    const children=bars[lower];
+    if(!Array.isArray(children)||children.length<31*step/lowerStep)continue;
+    const derived=dmiExactHourly(children,lowerStep,now,step);
+    const candidate=dmiFrame(derived,step,now);
+    const start=candidate.barAt-(candidate.confirmedClosedBars-1)*step;
+    if(!candidate.available||candidate.barAt<(native.lastOriginalBarAt??0)||
+       candidate.inputSource!==boundary.nextSource||start>boundary.previousOpenAt)continue;
+    // Preserve native originals; only use exact aggregates for absent slots.
+    // An explicitly invalid/conflicting native parent is not a missing slot.
+    const existing=new Map();let conflict=false;
+    for(const x of parent){
+     if(!x||x.openTime<start||x.openTime>candidate.barAt)continue;
+     if(existing.has(x.openTime)||x.isOpen!==false||x.providerIsOpen||x.estimated||
+        x.source!==candidate.inputSource||x.instrument!=='XAU/USD'){conflict=true;break;}
+     existing.set(x.openTime,x);
+    }
+    if(conflict)continue;
+    const merged=derived.filter(x=>x.openTime>=start).map(x=>existing.get(x.openTime)||x);
+    const recovered=dmiFrame(merged,step,now);
+    if(!recovered.available)continue;
+    frames[tf]={...recovered,inputKind:'derived-complete-ohlc',derivedFrom:lower,
+     nativeConfirmedClosedBars:native.confirmedClosedBars,nativeBoundary:boundary,recoveryCalculatedAt:now};
+    break;
+   }
+   continue;
+  }
   // Try a complete alternate original series before exact lower-TF OHLC.
   // Never splice an alternate provider into a native hourly series.
   const alternative=dmiFrame(history.dmi_hourly_alternative,step,now);
