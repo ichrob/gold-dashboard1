@@ -1,0 +1,49 @@
+name: Bob Entwickler Android – freigegebene Änderung vorbereiten
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        required: true
+        description: Geprüfter main Commit (40 Zeichen)
+      patch:
+        required: true
+        description: Freigegebener Git Diff in Base64
+      digest:
+        required: true
+        description: SHA256 des freigegebenen Diffs
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  prepare:
+    if: github.actor == 'ichrob' && github.triggering_actor == 'ichrob' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nur freigegebene Kotlin-Dateien als PR vorbereiten
+        env:
+          BASE: ${{ inputs.base }}
+          PATCH: ${{ inputs.patch }}
+          DIGEST: ${{ inputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$BASE" = "$GITHUB_SHA"
+          test "$BASE" = "$(git rev-parse HEAD)"
+          printf '%s' "$PATCH" | base64 -d > "$RUNNER_TEMP/change.diff"
+          test "$(sha256sum "$RUNNER_TEMP/change.diff" | cut -d' ' -f1)" = "$DIGEST"
+          git apply --cached "$RUNNER_TEMP/change.diff"
+          python3 - <<'PY'
+          import subprocess,re
+          paths=subprocess.check_output(['git','diff','--cached','--no-renames','--name-only','-z']).split(b'\0')[:-1]
+          if not 1 <= len(paths) <= 12: raise SystemExit(1)
+          for p in paths:
+              if not re.fullmatch(rb'android_companion/app/src/(main|test)/java/ch/bob/degirocompanion/[A-Za-z0-9_]+\.kt',p): raise SystemExit(1)
+              if not subprocess.check_output(['git','ls-files','-s','--',p]).startswith(b'100644 '): raise SystemExit(1)
+          PY
+          git diff --cached --check
+          branch="bob/android-$GITHUB_RUN_ID"
+          git -c user.name=github-actions -c user.email=github-actions[bot]@users.noreply.github.com commit -m "Bob Android $DIGEST"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --title "Bob Android $GITHUB_RUN_ID" --body "Freigegebener Diff $DIGEST auf $BASE. Tests vor Übernahme prüfen."
