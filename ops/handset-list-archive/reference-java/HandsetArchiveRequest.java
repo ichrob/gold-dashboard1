@@ -24,6 +24,7 @@ final class HandsetArchiveRequest {
         // A response is not a restore receipt. Validate the exact version,
         // object key and manifest, including the two hard false safety fields.
         String observedVersion(Map<String,Object> response)throws GeneralSecurityException{
+            require(!"/v1/restore-proof".equals(path));
             require(response!=null&&response.keySet().equals(new HashSet<>(Arrays.asList(
                     "manifestSha256","objectKey","objectVersion","externalRestoreVerified","deletionPermitted"))));
             require(manifestSha.equals(response.get("manifestSha256"))&&objectKey.equals(response.get("objectKey"))
@@ -40,6 +41,20 @@ final class HandsetArchiveRequest {
     static Request deviceForTest(String path,HandsetListArchiveEnvelope.Envelope envelope,PublicKey device,
                         HandsetListArchiveEnvelope.Signer signer,long now,String nonce)throws GeneralSecurityException{
         require("/v1/archive".equals(path)||"/v1/status".equals(path));
+        return create(path,null,envelope,device,signer,now,nonce);
+    }
+    static Request restoreProof(HandsetListArchiveEnvelope.Envelope envelope,PublicKey device,
+                        HandsetListArchiveEnvelope.Signer signer,long now,String version)throws GeneralSecurityException{
+        byte[] random=new byte[16];new SecureRandom().nextBytes(random);
+        return restoreProofForTest(envelope,device,signer,now,version,hex(random));
+    }
+    static Request restoreProofForTest(HandsetListArchiveEnvelope.Envelope envelope,PublicKey device,
+                        HandsetListArchiveEnvelope.Signer signer,long now,String version,String nonce)throws GeneralSecurityException{
+        require(version!=null&&VERSION.matcher(version).matches());
+        return create("/v1/restore-proof",version,envelope,device,signer,now,nonce);
+    }
+    private static Request create(String path,String version,HandsetListArchiveEnvelope.Envelope envelope,PublicKey device,
+                        HandsetListArchiveEnvelope.Signer signer,long now,String nonce)throws GeneralSecurityException{
         require(now>0&&now<=100_000_000_000_000L&&nonce!=null&&NONCE.matcher(nonce).matches());
         require(envelope!=null&&signer!=null&&HandsetListArchiveEnvelope.keyId(device).equals(envelope.manifest.get("deviceKeyId")));
         byte[] manifest=HandsetListArchiveEnvelope.manifestBytes(envelope.manifest);
@@ -48,7 +63,7 @@ final class HandsetArchiveRequest {
         require(b64(oldSig).equals(envelope.signature));
         verify(device,manifest,oldSig);
         String sha=hex(MessageDigest.getInstance("SHA-256").digest(manifest));
-        byte[] canonical=String.join("\n",DOMAIN,"POST",path,Long.toString(now),nonce,sha,"-").getBytes(StandardCharsets.UTF_8);
+        byte[] canonical=String.join("\n",DOMAIN,"POST",path,Long.toString(now),nonce,sha,version==null?"-":version).getBytes(StandardCharsets.UTF_8);
         byte[] signed=signer.sign(canonical);
         verify(device,canonical,signed);
         Map<String,String> headers=new LinkedHashMap<>();
@@ -57,6 +72,7 @@ final class HandsetArchiveRequest {
         headers.put("X-Bob-Request-Time",Long.toString(now));
         headers.put("X-Bob-Request-Nonce",nonce);
         headers.put("X-Bob-Request-Signature",b64(signed));
+        if(version!=null)headers.put("X-Bob-Object-Version",version);
         return new Request(path,sha,"bob-handset-list/v1/"+envelope.manifest.get("ciphertextSha256"),
                     ((Number)envelope.manifest.get("ciphertextBytes")).longValue(),headers);
     }

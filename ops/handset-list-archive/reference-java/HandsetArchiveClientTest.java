@@ -67,11 +67,17 @@ public final class HandsetArchiveClientTest {
         ack.put("manifestSha256",request.manifestSha);ack.put("objectKey",request.objectKey);
         ack.put("objectVersion","synthetic-version");ack.put("externalRestoreVerified",false);ack.put("deletionPermitted",false);
         check("synthetic-version".equals(request.observedVersion(ack)));
+        var proof=HandsetArchiveRequest.restoreProofForTest(envelope,device.getPublic(),signer,NOW,request.observedVersion(ack),batch('b'));
+        check("synthetic-version".equals(proof.headers.get("X-Bob-Object-Version")));
+        fail(()->proof.observedVersion(ack));
+        fail(()->HandsetArchiveRequest.restoreProofForTest(envelope,device.getPublic(),signer,NOW,"bad version",batch('b')));
         ack.put("deletionPermitted",true);fail(()->request.observedVersion(ack));
         ack.put("deletionPermitted",false);ack.put("objectVersion","bad version");fail(()->request.observedVersion(ack));
         Files.write(dir.resolve("device-public.der"),device.getPublic().getEncoded());
         List<String> rows=new ArrayList<>();request.headers.forEach((key,value)->rows.add(key+":"+value));
         Files.write(dir.resolve("request.headers"),rows,StandardCharsets.UTF_8);
+        rows.clear();proof.headers.forEach((key,value)->rows.add(key+":"+value));
+        Files.write(dir.resolve("restore.headers"),rows,StandardCharsets.UTF_8);
         check(Files.exists(named(dir,'d'))); // no local deletion path
     }
 }

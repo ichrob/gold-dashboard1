@@ -120,6 +120,7 @@ jobs:
           node ops/r2-budget/reserve.test.mjs
           node --test ops/r2-budget/batch.test.mjs
           node --test ops/handset-list-archive/transport.test.mjs
+          node --test ops/handset-list-archive/recovery.test.mjs
 
       - name: R2 budget local D1 runtime (no remote resources)
         run: |
