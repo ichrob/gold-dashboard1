@@ -2,6 +2,11 @@ name: Bob Entwickler Android – freigegebene Änderung vorbereiten
 on:
   workflow_dispatch:
     inputs:
+      security_recipe:
+        description: 'Only the exact fixed order-audit-v1 protection improvement'
+        type: string
+        required: false
+        default: ''
       promote:
         description: 'Exakten öffentlichen Diff nach bestandenen Tests in main übernehmen und signierte APK bauen'
         type: boolean
@@ -36,6 +41,8 @@ jobs:
           BASE: ${{ inputs.base }}
           PATCH: ${{ inputs.patch }}
           DIGEST: ${{ inputs.digest }}
+          SECURITY_RECIPE: ${{ inputs.security_recipe }}
+          PROMOTE: ${{ inputs.promote }}
         run: |
           set -eu
           test "$BASE" = "$GITHUB_SHA"
@@ -51,6 +58,11 @@ jobs:
               if not re.fullmatch(rb'android_companion/app/src/(main|test)/java/ch/bob/degirocompanion/[A-Za-z0-9_]+\.kt',p): raise SystemExit(1)
               if not subprocess.check_output(['git','ls-files','-s','--',p]).startswith(b'100644 '): raise SystemExit(1)
           PY
+          if [ -n "$SECURITY_RECIPE" ]; then
+            test "$SECURITY_RECIPE" = order-audit-v1
+            test "$PROMOTE" = true
+            python3 ops/ci/verify-order-audit-recipe.py
+          fi
           git diff --cached --check
           branch="bob/android-$GITHUB_RUN_ID"
           git -c user.name=github-actions -c user.email=github-actions[bot]@users.noreply.github.com commit -m "Bob Android $DIGEST via $GITHUB_RUN_ID [skip render]"
@@ -145,3 +157,4 @@ jobs:
             sleep 15
           done
           exit 1
+
