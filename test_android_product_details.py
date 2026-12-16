@@ -111,6 +111,29 @@ class DetailsTest(unittest.TestCase):
         audit['lastCheckedAt']=datetime.fromtimestamp(now-14*3600-1,timezone.utc).isoformat()
         self.assertEqual(a.reader_terminal_isins(db,products,now),set())
 
+    def test_new_dated_official_bnp_knockout_is_not_scheduled_for_read(self):
+        from public_product_terms import get_product, TERMINAL
+        ended='DE000BY8XE44'
+        other='DE000FE2JJ20'
+        now=datetime(2026,12,16,13,0,tzinfo=timezone.utc).timestamp()
+        with patch('public_product_terms.open_public_page') as external:
+            record=get_product(ended)
+            external.assert_not_called()
+        self.assertEqual(TERMINAL[ended]['confirmedOn'],'2026-12-16')
+        self.assertEqual(record['metadata']['ko'],3652.1276)
+        self.assertEqual(record['terminalEvidence']['originalEventDate'],'2026-12-16')
+        self.assertFalse(record['eligible'])
+        self.assertFalse(record['terminalEvidence']['tradeApproved'])
+        self.assertNotIn('bid',record)
+        self.assertNotIn('ask',record)
+        rows=[dict(isin=ended),dict(isin=other)]
+        products=[dict(isin=ended),dict(isin=other)]
+        self.assertEqual([x['isin'] for x in a.detail_plan(rows,products,now)],[other])
+        self.assertEqual(a.refresh_plan(rows,products,[ended,other]),
+                         [dict(isin=other,missingFields=['Geld','Brief','Anzeigezeit','Hebel'])])
+        products[0]['quote']=dict(isin=ended,productVerified=True,metadata={'status':1})
+        self.assertIn(ended,[x['isin'] for x in a.detail_plan(rows,products,now)])
+
     def test_list_status_uses_server_audit_not_screenshot_quote_metadata(self):
         active='DE000FE2JJ20'
         audit=dict(lastCheckedAt=datetime.fromtimestamp(NOW-60,timezone.utc).isoformat(),
