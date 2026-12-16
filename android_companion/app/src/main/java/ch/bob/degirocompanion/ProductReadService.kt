@@ -2252,7 +2252,9 @@ class ProductReadService : AccessibilityService() {
         // A pixel-identical reframe cannot independently prove a missing
         // tenth product. Retain the originals and submit them honestly
         // instead of wasting server OCR on a replayed footer.
-        if(listGapReframeSent && listImages.length() in 2..3 &&
+        val fourthReframe=listGapReframeSent && listImages.length()==3
+        val thirdReframe=listGapReframeSent && listImages.length()==2
+        if((fourthReframe || thirdReframe) &&
             (0 until listImages.length()).any { i ->
                 listImages.getJSONObject(i).optString("png")==image.optString("png")
             }) {
@@ -2399,7 +2401,8 @@ class ProductReadService : AccessibilityService() {
             // a short distance inside the SAME independently verified Gold
             // result list to expose a clipped boundary row. One attempt only.
             // Never send a gesture on an unverified window, form or launcher.
-            if(footerFirst && (listImages.length()==3 || earlyGapReframe) && !listGapReframeAttempted) {
+            val fourthGapReframe=footerFirst && listImages.length()==3 && !listGapReframeAttempted
+            if(fourthGapReframe || (footerFirst && earlyGapReframe && !listGapReframeAttempted)) {
                 listGapReframeAttempted=true
                 val backward=nodes.indices.filter { i ->
                     val n=nodes[i];val d=descriptions[i]
