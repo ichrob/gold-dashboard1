@@ -2249,10 +2249,12 @@ class ProductReadService : AccessibilityService() {
             ProductReadRequest.cancel()
             return
         }
-        // A fourth pixel-identical image cannot independently prove a missing
-        // tenth product. Retain the three originals and submit them honestly
+        // A pixel-identical reframe cannot independently prove a missing
+        // tenth product. Retain the originals and submit them honestly
         // instead of wasting server OCR on a replayed footer.
-        if(listGapReframeSent && listImages.length()==3 &&
+        val fourthReframe=listGapReframeSent && listImages.length()==3
+        val thirdReframe=listGapReframeSent && listImages.length()==2
+        if((fourthReframe || thirdReframe) &&
             (0 until listImages.length()).any { i ->
                 listImages.getJSONObject(i).optString("png")==image.optString("png")
             }) {
@@ -2348,6 +2350,14 @@ class ProductReadService : AccessibilityService() {
                 // no alternate gesture, no synthetic row or extra upload.
             }
         }
+        // A verified footer after just two originals can hide a skipped
+        // boundary row. Even if the prior scroll reported success, prefer
+        // the existing one-shot short reframe over premature partial upload.
+        val earlyGapReframe=root.windowId==listWindowId &&
+            root.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+            MorningListEndPolicy.needsEarlyGapReframe(descriptions,listImages.length(),
+                listSeenIds,action.isins,action,listGapReframeAttempted)
+        if(earlyGapReframe) listScrolled=false
         var footerRecapture=false
         if(listImages.length()>0 && !listScrolled &&
             action.isins.all { it in listSeenIds }) {
@@ -2359,7 +2369,8 @@ class ProductReadService : AccessibilityService() {
             // bounded verified-footer recapture over scrolling the same rows.
             // This is never a click or an authorization of a product/order.
             val footerFirst=root.windowId==listWindowId &&
-                (MorningListEndPolicy.needsFooterRecapture(descriptions,listImages.length(),
+                (earlyGapReframe ||
+                 MorningListEndPolicy.needsFooterRecapture(descriptions,listImages.length(),
                     listSeenIds,action.isins,action) ||
                  MorningListEndPolicy.needsUncoveredFooterCapture(descriptions,listImages.length(),
                     listSeenIds,listCoveredIds,action.isins,action))
@@ -2390,7 +2401,8 @@ class ProductReadService : AccessibilityService() {
             // a short distance inside the SAME independently verified Gold
             // result list to expose a clipped boundary row. One attempt only.
             // Never send a gesture on an unverified window, form or launcher.
-            if(footerFirst && listImages.length()==3 && !listGapReframeAttempted) {
+            val fourthGapReframe=footerFirst && listImages.length()==3 && !listGapReframeAttempted
+            if(fourthGapReframe || (footerFirst && earlyGapReframe && !listGapReframeAttempted)) {
                 listGapReframeAttempted=true
                 val backward=nodes.indices.filter { i ->
                     val n=nodes[i];val d=descriptions[i]
@@ -2471,8 +2483,13 @@ class ProductReadService : AccessibilityService() {
                             ProductReadDiagnostics.Outcome.LIST_GAP_REFRAME_REJECTED)
                     }
                 }
-                // If no bounded gesture is possible, retain the original
-                // fourth-photo path and its strict ten-row server validation.
+                // If an early reframe cannot safely move, submit the existing
+                // originals honestly instead of capturing the same footer.
+                // The original fourth-photo path remains unchanged.
+                if(earlyGapReframe) {
+                    deliverMorningList(listGeneration)
+                    return
+                }
             }
             val candidates=if(footerFirst) emptyList() else nodes.indices.filter { i ->
                 val n=nodes[i]; val d=descriptions[i]

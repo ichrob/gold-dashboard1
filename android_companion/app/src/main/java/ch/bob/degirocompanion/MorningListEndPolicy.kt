@@ -25,6 +25,20 @@ internal object MorningListEndPolicy {
         hasVerifiedFooter(nodes) &&
         !nodes.any { it.password || it.sensitive || it.editable }
 
+    /** A full-page Gold list can reach its verified footer in just two
+     * photos while a boundary row is missing (16 Dec 2026). Try the existing
+     * short, guarded backward reframe ONCE before submitting partial evidence.
+     * Keep the strict original end gate and reject private/order/input surfaces.
+     * This is only a navigation decision; the server still requires ten rows. */
+    fun needsEarlyGapReframe(nodes: List<MorningReadPolicy.Node>,
+                             capturedImages: Int, seen: Set<String>,
+                             current: List<String>, action: MorningReadPolicy.Action,
+                             attempted: Boolean): Boolean =
+        !attempted && capturedImages==2 &&
+        maySubmitAtEnd(nodes,capturedImages,seen,current,action) &&
+        fourthPhotoSurfaceGate(nodes)==FourthPhotoGate.ALLOWED &&
+        safeFooterProtection(nodes)
+
     /** App text is capture coverage only when it passes the same complete-row
      * contract (heading, single identity, issuer/venue/currency footer) as the
      * local OCR parser. Matching identities alone must not suppress an edge image. */
