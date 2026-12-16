@@ -2357,7 +2357,19 @@ class ProductReadService : AccessibilityService() {
             root.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
             MorningListEndPolicy.needsEarlyGapReframe(descriptions,listImages.length(),
                 listSeenIds,action.isins,action,listGapReframeAttempted)
-        if(earlyGapReframe) listScrolled=false
+        // One specific observed gap: two originals, first four semantic
+        // rows and second five disjoint identities. The WebView may reject
+        // its next advertised forward scroll before publishing a footer.
+        // Only reuse the existing guarded reframe from the captured page;
+        // this does not grant permission to submit at an unverified end.
+        val disjointGapReframe=root.windowId==listWindowId &&
+            root.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+            listImages.length()==2 && action.isins==listFirstIds &&
+            listImages.getJSONObject(0).has("appText") &&
+            listImages.getJSONObject(1).has("localOcr") &&
+            MorningListEndPolicy.needsDisjointPageReframe(descriptions,listImages.length(),
+                listSeenIds,listCoveredIds,action.isins,action,listGapReframeAttempted)
+        if(earlyGapReframe || disjointGapReframe) listScrolled=false
         var footerRecapture=false
         if(listImages.length()>0 && !listScrolled &&
             action.isins.all { it in listSeenIds }) {
@@ -2402,7 +2414,8 @@ class ProductReadService : AccessibilityService() {
             // result list to expose a clipped boundary row. One attempt only.
             // Never send a gesture on an unverified window, form or launcher.
             val fourthGapReframe=footerFirst && listImages.length()==3 && !listGapReframeAttempted
-            if(fourthGapReframe || (footerFirst && earlyGapReframe && !listGapReframeAttempted)) {
+            if(fourthGapReframe || (footerFirst && earlyGapReframe && !listGapReframeAttempted) ||
+                (disjointGapReframe && !listGapReframeAttempted)) {
                 listGapReframeAttempted=true
                 val backward=nodes.indices.filter { i ->
                     val n=nodes[i];val d=descriptions[i]
