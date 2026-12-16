@@ -24,6 +24,12 @@ internal object MorningListRegions {
     fun stable(before:List<Anchor>?,after:List<Anchor>?,expected:List<String>,height:Int):List<Anchor>? =
         before?.takeIf { it==after && bands(it,expected,height)!=null }
 
+    /** One bounded retry after an accepted semantic scroll with no verified movement.
+     * A changed or unavailable anchor is inconclusive, never a reason to retry. */
+    fun mayRetryStationaryScroll(before:List<Anchor>?,after:List<Anchor>?,
+                                 expected:List<String>,height:Int,elapsedMs:Long,alreadyRetried:Boolean):Boolean =
+        !alreadyRetried && elapsedMs in 2000L..8000L && stable(before,after,expected,height)!=null
+
     private fun validExpected(expected:List<String>,height:Int)=height in 200..5000 && expected.size in 1..6 &&
         expected.distinct()==expected && expected.all { SeriesEvidence.validIsin(it) }
 
