@@ -66,7 +66,7 @@ class MainActivity : Activity() {
         val workflow = if (WorkflowService.instance != null) "verbunden" else "nicht verbunden"
         val activity = if (MorningReadRun.running || GoldSearchRun.running) "Produktlesen aktiv"
             else if (WorkflowService.instance?.hasActiveSession() == true) "Auftrag aktiv" else "Kein aktiver Leselauf erkannt"
-        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader · Auftragsdienst: $workflow\nServerstatus nicht live geprüft."
+        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader · Auftragsdienst: $workflow\nServerstatus nicht live geprüft." + BobUiBridgeActivity.statusSuffix(this)
     }
     private lateinit var chatShareStatus: TextView
     private val remoteAudit by lazy { RemoteAuditStore(this) }
