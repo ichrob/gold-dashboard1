@@ -129,7 +129,7 @@ internal class OrderReviewGate(
 
     @Synchronized fun prepare(r: OrderReviewRequest, o: OrderReviewObservation, dryRun: Boolean = true): Result {
         cancel()
-        val now=elapsed()
+        val now=try { elapsed() } catch (_: Exception) { log(r,o,null,"BLOCKED","CLOCK_ERROR"); return Result("CLOCK_ERROR") }
         val error=check(r,o,now)
         if(error!=null) {
             log(r,o,null,"BLOCKED",error)
@@ -146,7 +146,7 @@ internal class OrderReviewGate(
     /** Invoke only from the owner's explicit local Go control, never from a remote intent or draft. */
     @Synchronized fun approve(snapshotId: String, snapshotHash: String): Boolean {
         val s=pending ?: return false
-        val now=elapsed()
+        val now=try { elapsed() } catch (_: Exception) { cancel(); log(s.request,s.observation,s.id,"BLOCKED","CLOCK_ERROR"); return false }
         if(approvedAt!=null || now !in s.observation.readAtElapsedMs until s.expiresAtElapsedMs ||
             s.id!=snapshotId || s.hash!=snapshotHash) {
             log(s.request,s.observation,s.id,"BLOCKED","INVALID_GO"); cancel(); return false
@@ -161,7 +161,7 @@ internal class OrderReviewGate(
         val s=pending ?: return Result("NO_SNAPSHOT")
         val go=approvedAt
         cancel()
-        val now=elapsed()
+        val now=try { elapsed() } catch (_: Exception) { log(s.request,fresh,s.id,"BLOCKED","CLOCK_ERROR"); return Result("CLOCK_ERROR") }
         val error=when {
             go==null -> "NO_OWNER_GO"
             now !in s.observation.readAtElapsedMs until s.expiresAtElapsedMs -> "SNAPSHOT_EXPIRED"
