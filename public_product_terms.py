@@ -41,6 +41,11 @@ TERMINAL={
     sourceUrl='https://derivate.bnpparibas.com/product-details/DE000PJ77NE7/',
     eventDateText='19.11.2026', direction='LONG',
     ko=3717.4396,strike=3717.4396,ratio=.1),
+ 'DE000BY8XE44':dict(status='knocked_out',confirmedOn='2026-12-16',
+    source='BNP Paribas · offizielle Produktseite',
+    sourceUrl='https://derivate.bnpparibas.com/product-details/DE000BY8XE44/',
+    eventDateText='16.12.2026', direction='LONG',
+    ko=3652.1276,strike=3652.1276,ratio=.1),
 }
 
 def plain(html):
