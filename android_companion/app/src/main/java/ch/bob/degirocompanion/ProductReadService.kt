@@ -120,6 +120,13 @@ class ProductReadService : AccessibilityService() {
     private var listBusy = false
     private var listScrolled = false
     private var listScrollTries = 0
+    private var listScrollRecoveryUsed = false
+    private var listScrollStartedAt = 0L
+    private var listScrollFrame: Rect? = null
+    private var listScrollOriginalAnchors: List<MorningListRegions.Anchor>? = null
+    private fun resetStationaryScrollRecovery() {
+        listScrollRecoveryUsed=false;listScrollStartedAt=0L;listScrollFrame=null;listScrollOriginalAnchors=null
+    }
     // Once per owner-started Gold list: make the fourth photo cover a new
     // observed viewport instead of repeating the identical verified footer.
     private var listGapReframeSent = false
@@ -143,6 +150,7 @@ class ProductReadService : AccessibilityService() {
         listGenericTurboFallback=false;listGoldPreviewConfirmed=false
         listVerifiedPreviewFallback=false;listGenericTurboBackAt=0L
         listBusy=false; listScrolled=false; listScrollTries=0; listGapReframeSent=false; listGapReframeAttempted=false
+        resetStationaryScrollRecovery()
         listFirstIds=emptyList(); listSeenIds.clear(); listCoveredIds.clear(); listCropTop=null; listWindowId=null; while(listImages.length()>0) listImages.remove(0)
         listBatch=java.util.UUID.randomUUID().toString().replace("-","")
     }
@@ -2264,6 +2272,7 @@ class ProductReadService : AccessibilityService() {
         listFirstIds=ids;listSeenIds.addAll(ids)
         listCoveredIds.addAll(capturedRowCoverage(image,ids))
         listScrolled=false;listScrollTries=0
+        resetStationaryScrollRecovery()
         saveListCheckpoint()
         if(listSeenIds.size==10 && listCoveredIds.size==10) deliverMorningList(generation)
         else if(listImages.length()>=4) {
@@ -2318,6 +2327,27 @@ class ProductReadService : AccessibilityService() {
         fun fail(code:String) { lastNavigationIssue=code;ProductReadRequest.cancel() }
         if(android.os.Build.VERSION.SDK_INT<34) { fail("LIST_CAPTURE_ANDROID_VERSION");return }
         if(!PhoneRemote.active() || !GoldSearchRun.running || keyboardVisible()) return
+        // A semantic scroll can be accepted without moving the list. Retry
+        // at most once per captured page, only when the same product anchors
+        // are still at the same physical positions in the original window.
+        // Never infer progress from the accepted action or bypass capture gates.
+        if(listScrolled && !listScrollRecoveryUsed && !listGapReframeSent &&
+            listImages.length()>0 && root.windowId==listWindowId &&
+            root.packageName?.toString()==ProductScreenEvidence.PACKAGE && action.isins==listFirstIds &&
+            !MorningListEndPolicy.maySubmitAtEnd(descriptions,listImages.length(),listSeenIds,action.isins,action)) {
+            val frame=Rect();root.getBoundsInScreen(frame)
+            val crop=listCropTop
+            if(crop!=null && frame==listScrollFrame && listScrollStartedAt>0L &&
+                MorningListRegions.mayRetryStationaryScroll(listScrollOriginalAnchors,
+                    morningListAnchors(nodes,descriptions,action.isins,root.windowId,frame,crop),
+                    action.isins,frame.height()-crop,SystemClock.elapsedRealtime()-listScrollStartedAt,
+                    listScrollRecoveryUsed)) {
+                listScrollRecoveryUsed=true
+                listScrolled=false;listScrollTries=0
+                // Fall through to the existing verified target selection;
+                // no alternate gesture, no synthetic row or extra upload.
+            }
+        }
         var footerRecapture=false
         if(listImages.length()>0 && !listScrolled &&
             action.isins.all { it in listSeenIds }) {
@@ -2485,6 +2515,13 @@ class ProductReadService : AccessibilityService() {
             } else {
                 if(++listScrollTries>2) { fail("LIST_SCROLL_NO_PROGRESS");return }
                 lastNavigation=SystemClock.elapsedRealtime()
+                listScrollStartedAt=lastNavigation
+                val frame=Rect();root.getBoundsInScreen(frame)
+                listScrollFrame=frame
+                listScrollOriginalAnchors=listCropTop?.let { crop ->
+                    if(root.windowId==listWindowId) morningListAnchors(nodes,descriptions,action.isins,root.windowId,frame,crop)
+                    else null
+                }
                 listScrolled=nodes[chosen].performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                 if(listScrolled) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_SCROLL_SENT)
                 if(!listScrolled) fail("LIST_SCROLL_REJECTED")
