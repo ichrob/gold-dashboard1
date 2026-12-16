@@ -39,6 +39,22 @@ class MorningListRegionsTest {
         assertNull(MorningListRegions.bands(anchors.dropLast(1),ids,1000))
     }
 
+    @Test fun acceptedScrollWithoutMovementAllowsOnlyOneBoundedRetry() {
+        val anchors=MorningListRegions.anchors(candidates(),ids,1000)!!
+        fun retry(after:List<MorningListRegions.Anchor>?,elapsed:Long=2000L,used:Boolean=false,
+                  before:List<MorningListRegions.Anchor>?=anchors,expected:List<String> = ids)=
+            MorningListRegions.mayRetryStationaryScroll(before,after,expected,1000,elapsed,used)
+        assertTrue(retry(anchors))
+        assertTrue(retry(anchors,8000L))
+        assertFalse(retry(anchors,1999L))
+        assertFalse(retry(anchors,8001L))
+        assertFalse(retry(anchors,used=true))
+        assertFalse(retry(null))
+        assertFalse(retry(anchors,before=null))
+        assertFalse(retry(anchors.map { it.copy(top=it.top-25,bottom=it.bottom-25) }))
+        assertFalse(retry(anchors,expected=ids.reversed()))
+    }
+
     @Test fun appAnchorsRemoveTheOcrSeedDependencyButCannotReplaceOpticalIdentityEvidence() {
         val id=ids.first()
         val optical=listOf(MorningOcrLayout.Line("SG Gold Turbo BEST Open-End Call BAR 4000 BP 4000 Bv 10 |",10,100,600,120),
