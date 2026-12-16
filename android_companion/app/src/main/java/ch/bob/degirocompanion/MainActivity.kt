@@ -345,6 +345,7 @@ class MainActivity : Activity() {
             backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF247245.toInt())
             setTextColor(android.graphics.Color.WHITE)
         }
+        button("Bob Handy · V19 Depot und Forschung") { NativePortfolioView.show(this) }
         button("Bob direkt öffnen") { quickOpen(PhoneTask.OPEN_BOB) }
         button("🎤 Bob zuhören lassen – einmal tippen") { openSpeechRecognizer() }
         section = developer
