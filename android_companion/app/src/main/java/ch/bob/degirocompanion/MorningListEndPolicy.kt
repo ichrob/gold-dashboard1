@@ -39,6 +39,27 @@ internal object MorningListEndPolicy {
         fourthPhotoSurfaceGate(nodes)==FourthPhotoGate.ALLOWED &&
         safeFooterProtection(nodes)
 
+    /** A two-original batch with four complete app-text identities and
+     * five entirely different visible identities has no overlap. Samsung
+     * can skip a clipped boundary row, then advertise a forward scroll
+     * which it rejects before exposing the footer in accessibility.
+     * Reuse the existing short reframe only in this exact nine-label
+     * read-only Gold-list case; never infer a footer or accept ten rows. */
+    fun needsDisjointPageReframe(nodes: List<MorningReadPolicy.Node>,
+                                capturedImages: Int, seen: Set<String>,
+                                covered: Set<String>, current: List<String>,
+                                action: MorningReadPolicy.Action,
+                                attempted: Boolean): Boolean =
+        !attempted && capturedImages==2 && seen.size==9 &&
+        covered.size==4 && current.size==5 && current.distinct()==current &&
+        seen.all(SeriesEvidence::validIsin) &&
+        current.none { it in covered } && seen==covered+current &&
+        action.kind==MorningReadPolicy.Kind.COLLECT && action.isins==current &&
+        nodes.count { it.text.trim().equals("Hebelprodukte",true) }==1 &&
+        !nodes.any { it.editable || it.containsInput || it.password || it.sensitive } &&
+        fourthPhotoSurfaceGate(nodes)==FourthPhotoGate.ALLOWED &&
+        safeFooterProtection(nodes)
+
     /** App text is capture coverage only when it passes the same complete-row
      * contract (heading, single identity, issuer/venue/currency footer) as the
      * local OCR parser. Matching identities alone must not suppress an edge image. */
