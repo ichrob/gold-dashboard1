@@ -15,12 +15,18 @@ internal data class WorkflowSecurityPreferences(
 internal object WorkflowSecuritySettings {
     private const val PREFS = "workflow_security_owner_v1"
 
-    fun load(context: Context): WorkflowSecurityPreferences {
+    fun loadBase(context: Context): WorkflowSecurityPreferences {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return WorkflowSecurityPreferences(
             readOnlyWorkflows = p.getBoolean("readOnlyWorkflows", false),
             offlineAiOnly = p.getBoolean("offlineAiOnly", false)
         )
+    }
+
+    // Owner V25 can only add a restriction; the original preference remains independently effective.
+    fun load(context: Context): WorkflowSecurityPreferences {
+        val base = loadBase(context)
+        return base.copy(offlineAiOnly = base.offlineAiOnly || BobSecurityV25Store.localAiOnly(context))
     }
 
     fun save(context: Context, value: WorkflowSecurityPreferences): Boolean =

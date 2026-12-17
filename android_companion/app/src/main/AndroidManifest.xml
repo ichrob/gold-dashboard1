@@ -35,6 +35,7 @@
         <!-- Local-only result for the fixed non-secret Termux help test. -->
         <receiver android:name=".TermuxCheckResultReceiver" android:exported="false" />
         <!-- Explicit signed companion handshake; only a display preference is writable. -->
+        <activity android:name=".BobOwnerV25Activity" android:exported="true" android:excludeFromRecents="true" />
         <activity android:name=".BobUiBridgeActivity" android:exported="true" android:excludeFromRecents="true">
             <intent-filter><action android:name="ch.bob.securitycontrol.DISPLAY_V1" /></intent-filter>
             <intent-filter><action android:name="ch.bob.owner.DISPLAY_V2" /></intent-filter>

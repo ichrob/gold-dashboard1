@@ -19,6 +19,7 @@ class SyntheticOrderSideActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BobSecurityV25Store.practiceLocked(this)) { finish(); return }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 32, 28, 32)
@@ -67,7 +68,13 @@ class SyntheticOrderSideActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (BobSecurityV25Store.practiceLocked(this)) finish()
+    }
+
     private fun showDemoForm(side: String) {
+        if (BobSecurityV25Store.practiceLocked(this)) { finish(); return }
         form.removeAllViews()
         fun row(label: String) {
             form.addView(TextView(this).apply {
