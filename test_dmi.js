@@ -47,6 +47,11 @@ for(const mutate of [
  const invalid=JSON.parse(frozenSubhour);mutate(invalid.history.bars_by_tf['5m']);
  assert.equal(ctx.dmiContext(invalid,now).frames['15m'].available,false);
 }
+// Corrupted off-grid native slots are not absent parent candles.
+// Exact child data must never silently discard an explicitly malformed original.
+const offGridParent=JSON.parse(frozenSubhour);
+offGridParent.history.bars_by_tf['15m'][80].openTime+=1000;
+assert.equal(ctx.dmiContext(offGridParent,now).frames['15m'].available,false);
 assert.equal(JSON.stringify(bundle),frozenSubhour);
 const fiveGap=JSON.parse(JSON.stringify(bundle));
 fiveGap.history.bars_by_tf['5m'].splice(90,1);

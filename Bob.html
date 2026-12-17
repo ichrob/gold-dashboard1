@@ -3922,7 +3922,8 @@ function dmiContext(bundle,now=Date.now()){
     const existing=new Map();let conflict=false;
     for(const x of parent){
      if(!x||x.openTime<start||x.openTime>candidate.barAt)continue;
-     if(existing.has(x.openTime)||x.isOpen!==false||x.providerIsOpen||x.estimated||
+     if(!Number.isSafeInteger(x.openTime)||x.openTime%step!==0||
+        existing.has(x.openTime)||x.isOpen!==false||x.providerIsOpen||x.estimated||
         x.source!==candidate.inputSource||x.instrument!=='XAU/USD'){conflict=true;break;}
      existing.set(x.openTime,x);
     }
