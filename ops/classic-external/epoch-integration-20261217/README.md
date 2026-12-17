@@ -1,0 +1,68 @@
+# Isolated epoch cutover review — 17 Dec 2026
+
+Owner requested 18 Dec 08:00 Europe/Zurich (07:00 UTC). Candidate only; do not enable production before cost and all family acceptance gates. Source baseline: bob-classic-paper bd3b2c68-abc5-456f-ab63-2539fc627919; bob-classic-model 0568f66a-e7b9-4c59-bbf1-3e637dd77949; bob-source-state 981ea670-dfc4-418d-94f8-10c3d99f4157. Retrieve the exact active modules via Cloudflare content/v2 into active/<worker>/<module>; retrieve all 36 original model modules into full-model/. Text normalization: one terminal LF as fetched in local review. Compare hashes below. The generator modifies local copies only and asserts exact match counts. Do not upload an incomplete module set.
+
+Run from this directory:
+```sh
+python build_epoch_integration.py
+cp candidate/bob-classic-model/model_price_plan.py full-model/model_price_plan_candidate.py
+(cd full-model && python -m unittest -v test_epoch_real_engine)
+node --test test_epoch_integration.mjs
+```
+Local results 9/9 original Python model tests and 3/3 JS+original Python+SQLite integration tests, with synthetic source data, no production receipts. Tests cover legacy equality, separate genesis, original capital and flat positions/counters, lastGoldAt, old/new explicit handshake, replay, real simulated entry/exit/fee logic, stale FX, gap and KO unresolved without synthetic exit, distinct trade IDs, persistence after reopening SQLite, 3 chained receipts and raw SHA. Fixed first-minute startAt > lastMinute regression for the new epoch only. Retain old named DO and history, no synthetic closures.
+
+Release gates: central current billing receipt and full cost-protected access, actual current-version source and all family isolated booking candidate checks; deploy backward-compatible model first only after gates, update model version pin to exact actual deployed model, ensure all unchanged modules and bindings including secrets remain inherited; validate writer/source coordinated flags and campaign-specific DO identity, then activate once at natural tick after 07:00 UTC. On error stop new writes safely; don't re-enable legacy writes after new genesis. Exact receipt, real source data, all expected family/account checks, repeated fresh ticks and next-day check required. No added provider calls, scheduler, Render, Termux or DEGIRO modifications. EMA and Aurum are not covered by these local Classic tests. Missing Billing Read token in currently connected billing worker was not recreated, no credentials shared. No live changes.
+
+## Baseline normalized SHA256
+```
+659729f834db19eb7d3393cfda5f7370116a15a56f8392617e69c414d1b34084  active/bob-classic-model/classic_model_worker.py
+b7e8105e05b95db8d9cc2c33fb5660df6a57699c7fa11223eb3ef952fecc6eca  active/bob-classic-model/model_price_plan.py
+551a3fc276963288f48cab8691a9dca87c15d38a11b87ace58a097cb7e0d1cf1  active/bob-classic-paper/classic-clock.mjs
+92ca9d31156bd0c371e56a45af3af7b437e83780aa68f343a889966f502df911  active/bob-classic-paper/classic-input-bridge.mjs
+bd2f44bf582fa8672a88c9da370dd38fee44c0724a82805565571d4d9a1a1885  active/bob-classic-paper/cloudflare-ledger.mjs
+bb5c752cc80e368b4964176bffcfe9e1286d1bb6e9f5ed13f58a51af3ed1f801  active/bob-classic-paper/cloudflare-warning-review.mjs
+b95303b3a702f05aa086ebcf9240eb2d84d8b4e9e0d70f3c7972a17050968a35  active/bob-classic-paper/ema-original.mjs
+24a6e5fa15511e2f279154cbb8e1d73da4ad455235b5f5c4f26d09201896a0ad  active/bob-classic-paper/model-price-ledger.mjs
+78694fdcac598f432ad0c54954e8d4e3c1ffcb2a945b2928a21087051b8c915c  active/bob-classic-paper/worker.mjs
+551a3fc276963288f48cab8691a9dca87c15d38a11b87ace58a097cb7e0d1cf1  active/bob-source-state/classic-clock.mjs
+99f85d800092a56022be2fe032d13cb9da1f411a46f6d8c8a1911ff8538ee3fb  active/bob-source-state/classic-dispatch.mjs
+b95303b3a702f05aa086ebcf9240eb2d84d8b4e9e0d70f3c7972a17050968a35  active/bob-source-state/ema-original.mjs
+628f9fe9b4a5c33e454190ec5d974e31102fc8c5d50b32fe90ee852429fa4c2e  active/bob-source-state/learning-pair.mjs
+7abf212aab0847fa435bbc33094e474782f8f4216c5db804fab882a17fe2d2c7  active/bob-source-state/worker.mjs
+18e3bb1b97883a29bec966db68dcb8fe45fb8dd468fe8c924830e4a838364626  full-model/bob_classic_isolated_background_push.py
+eb437468366ecdde93f55587e5e1e36add6f74aaf3d3097e8edf0ae981bbba7c  full-model/bob_classic_isolated_comdirect_quotes.py
+419c622595b6377910ae4859ed49c6a93e7ddb6ec8ba2fbc68b5a21407207ba3  full-model/bob_classic_isolated_decision_evidence.py
+bd2015c302af2313d8f22827e149d4caccb8361d780e548824cb85d672fee1e3  full-model/bob_classic_isolated_degiro_execution_research.py
+1aef7e085b033053dfee227039c6e8e8c0c6cbceee7179b2f9437f1859736ff2  full-model/bob_classic_isolated_early_warning_external_review.py
+6c564e6c7cabfb8b0d93092c1e57357b220ca94cae070c8d2f5245bb40aee8b8  full-model/bob_classic_isolated_early_warning_spot_study.py
+b2feded0176a84e71476ff863b1a6450be04a447982990b8ee9281b5597b79d8  full-model/bob_classic_isolated_ko_protection.py
+d71d5bec543cf3094bc92ee48fc78f9695f15c9edb7961f6676ca4aa13fc24d6  full-model/bob_classic_isolated_market_session_calendar.py
+c22b1a7305eb95cc1c54b0f56e4d60a4a2313ab4f5fa61fd1e29171cab37ce3f  full-model/bob_classic_isolated_paper_classic_accounts.py
+6fc6293432a7315d775dfa8a2adc0480699d46e0a9bf593e771590c310ded873  full-model/bob_classic_isolated_paper_classic_cloudflare.py
+d10761af8d93a55b46d17ad7170f46e4282a7a1c5cfcb93123fea99493113b3e  full-model/bob_classic_isolated_paper_classic_warning_review.py
+500254bb838be2f9ac8897e94612e1184425d2f10c74d89a963775aff38ce436  full-model/bob_classic_isolated_paper_classic_writer.py
+ca1b789b6aff0b3d129cb193803d5190c99b45e19b064e65e391886200cefb6f  full-model/bob_classic_isolated_paper_costs.py
+b97692be7041d79bcf6f3939a09236a64da8252d68b1e98d0928c778c79e2a6c  full-model/bob_classic_isolated_paper_entry_review.py
+3578e8b69e05edd79d6e1aff0d995358ef00e597dc0897308b785c89205ecb8e  full-model/bob_classic_isolated_paper_evidence_chain.py
+dd9bf00f937219bd98cd099d2c2c012e4887ecc95ae7b02f9954c627350826d2  full-model/bob_classic_isolated_paper_execution_overlay.py
+df5a3e2301ad768a87a8693f4c68cc97b1cd9d78cfd5c8e06b78fc6c4ca18527  full-model/bob_classic_isolated_paper_forward_validation.py
+29e8fe9bc31b48e0a58c8c3eae718e3bd19e11a8086c9d22b1a9292b2896b080  full-model/bob_classic_isolated_paper_ko_guard.py
+ddbf2e7cbb9739f7e17ae770fb569c2e1d01a7a9e8c8649ee6811bb4a9e3e7db  full-model/bob_classic_isolated_paper_ledger_costs.py
+5f4975baf7dafeae502a9ba749c1134fc523b3369900820e53f8b0e30d3ca390  full-model/bob_classic_isolated_paper_portfolios.py
+8ca5936880b519b8280007cc5ff7ff116598e3d3fbba354cf403ae68bce6d7ca  full-model/bob_classic_isolated_paper_profit_summary.py
+c296841896ccd5b3fc97b40488628ffd5be7f52a9a0e1fd81cc06d9c1f5e15b7  full-model/bob_classic_isolated_paper_reflection.py
+1544033124b7948f2fd79f610980a41daa1cd45c43c76a1298876fb9353b0f07  full-model/bob_classic_isolated_paper_research_transition.py
+321a1554a64b08af95ee84fba47457e8b58e578d97c00607418fd1792b824e9d  full-model/bob_classic_isolated_paper_shadow_studies.py
+3f017b1c807e42e8caa3a5502e4b285bf02e510fba608cac9d7e755b4a7e573c  full-model/bob_classic_isolated_paper_simulation.py
+064623a87cb2e2bb7aaad5d15ee71dae4ede90f32f30e2165900b884e7aeeba4  full-model/bob_classic_isolated_paper_stop_study.py
+266a46b6c1a6696e0f4ef89b73bb09a812985800bb75d7e7202d5ad78b36ad99  full-model/bob_classic_isolated_product_quotes.py
+78eeec9f1b29e08fe6e299bbf1fe2c607f89414cae92165edcbfac75d99e44a8  full-model/bob_classic_isolated_sg_chf.py
+8bde690e7b327b68e32bc2e0d6254a5b74769902fbfe35f8bb16647471f123a3  full-model/bob_classic_isolated_sg_quotes.py
+5b54ab52efa44c547ddad4226c4aba6cbd7ce16d41ce0f152d3f56aba3758864  full-model/bob_classic_isolated_simulation_estimates.py
+f03c26103cd33d345c5dbaa5c7ee3658044240d396ef9a5c230c6108e9a390d8  full-model/bob_classic_isolated_stop_target_audit.py
+9dbbb6a357f4ef46443ad7a43c198e6078702693256939c549f6e7e8af380b25  full-model/bob_classic_isolated_swissquote_quotes.py
+4cc0dae806323aa02e0765e171403179d33c7dfd463158211ee6d4563c559952  full-model/bob_classic_isolated_trend_follow.py
+659729f834db19eb7d3393cfda5f7370116a15a56f8392617e69c414d1b34084  full-model/classic_model_worker.py
+747c50c2165188ca548cd0b730f6abf9a4ad714258e535155e8f169135af8c04  full-model/classic_private_plan.py
+b7e8105e05b95db8d9cc2c33fb5660df6a57699c7fa11223eb3ef952fecc6eca  full-model/model_price_plan.py
+```
