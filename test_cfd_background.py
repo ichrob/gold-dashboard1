@@ -9,7 +9,11 @@ import investing_card as c
 
 class CfdBackgroundTests(unittest.TestCase):
     def setUp(self):
-        self.quote = dict(price=4171.75, at=datetime.now(timezone.utc).isoformat(),
+        # Open-market fixtures must not inherit the real CI runner's weekend clock.
+        now = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        clock = patch.object(c.time, 'time', return_value=now.timestamp())
+        clock.start(); self.addCleanup(clock.stop)
+        self.quote = dict(price=4171.75, at=now.isoformat(),
                           realtimeCfd=True, isExchangeRealtime=False, kind='cfd')
         for name, value in (('_cached', None), ('_last_observed', None), ('_next_fetch', 0), ('_health', {'state':'starting','lastCheckedAt':None,'sourceAt':None,'providerMarketOpen':None})):
             p=patch.object(c,name,value);p.start();self.addCleanup(p.stop)
@@ -90,6 +94,16 @@ class CfdBackgroundTests(unittest.TestCase):
             self.assertFalse(q['realtimeCfd'])
             self.assertEqual(q['at'],self.quote['at'])
             self.assertEqual(c.health()['state'],'stale')
+
+    def test_actual_weekend_close_keeps_near_close_original(self):
+        now = datetime(2026, 12, 11, 22, 1, tzinfo=timezone.utc).timestamp()
+        quote = {**self.quote, 'at': datetime.fromtimestamp(now-60, timezone.utc).isoformat()}
+        with patch.object(c.time, 'time', return_value=now), \
+             patch.object(c, '_fetch', return_value=quote):
+            c.collect_once()
+            self.assertEqual(c.health()['state'], 'closed')
+            self.assertEqual(c.health()['sourceAt'], quote['at'])
+            self.assertFalse(c.fetch()['realtimeCfd'])
 
     def test_provider_close_is_healthy_only_while_source_checks_continue(self):
         now=datetime(2026,10,15,21,30,tzinfo=timezone.utc).timestamp()
