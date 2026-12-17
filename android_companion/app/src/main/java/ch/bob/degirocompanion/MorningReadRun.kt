@@ -194,6 +194,7 @@ internal object MorningReadRun {
         return nonce
     }
     fun begin(c: Context, nonce: String, payload: String) {
+        HandsetArchiveActivityFence.invalidate()
         val p = prefs(c)
         check(nonce.matches(Regex("[a-f0-9]{32}")) && nonce == p.getString("challenge", null) &&
             System.currentTimeMillis()-p.getLong("challengeAt",0) in 0..600000) { "Listenübergabe abgelaufen. In Bob Handy neu starten." }
@@ -222,6 +223,7 @@ internal object MorningReadRun {
                         requested: Map<String, List<String>>? = null, originalListAt: String? = null,
                         requestBatchId: String? = null,
                         researchOnly: Boolean = false) {
+        HandsetArchiveActivityFence.invalidate()
         check(!running) { "Listenlauf läuft bereits." }
         check(values.size in 1..12 && values.distinct()==values && values.all { SeriesEvidence.validIsin(it) })
         if(researchOnly) check(values.size in 1..10 && listBatchId==null &&
@@ -363,6 +365,7 @@ internal object MorningReadRun {
         return true
     }
     fun resume(c: Context) {
+        HandsetArchiveActivityFence.invalidate()
         check(!running) { "Listenlauf läuft bereits." }
         val before=entries(c)
         val raw=RunOutbox.resumable(before)

@@ -26,6 +26,7 @@ internal object BobTradeDimMode {
     private var lease: PowerManager.WakeLock? = null
     private var label = "Trade-Lesemodus aus."
     val running get() = active
+    internal fun archiveBlocked()=active || checking
     val status get() = label
 
     /** Only a freshly verified, owner-armed real trade can roll a read-only
@@ -81,6 +82,7 @@ internal object BobTradeDimMode {
     }
 
     fun start(context: Context, onStatus: (String) -> Unit) {
+        HandsetArchiveActivityFence.invalidate()
         if(active || checking) {
             onStatus(label)
             return

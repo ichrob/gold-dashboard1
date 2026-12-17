@@ -79,6 +79,10 @@ final class MorningListArchiveCompactor {
         }
         return new Review(external,compacted,eligible,legacy,bytes);
     }
+    /** Shared monitor for the actual outbox/confirmed-file mutations and future
+     * archive stage/cleanup. static synchronized compact() uses this exact
+     * monitor. No network may be called while it is held. */
+    static Object lifecycleLock() { return MorningListArchiveCompactor.class; }
     /** Bounded work; the latest three, outbox, checkpoints and unconfirmed files are untouched. */
     static synchronized long compact(File directory,long now,int maxAttempts,BooleanSupplier abort) throws IOException {
         List<Entry> entries=inventory(directory.toPath(),now);
