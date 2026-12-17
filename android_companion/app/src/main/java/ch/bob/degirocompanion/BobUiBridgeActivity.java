@@ -18,7 +18,7 @@ public final class BobUiBridgeActivity extends Activity {
  private static final String PREF="bob_display_bridge_v1", REV="revision", SHOW="show_refresh_timestamp";
  private static SharedPreferences prefs(Context c){return c.getSharedPreferences(PREF,Context.MODE_PRIVATE);}
  public static String statusSuffix(Context c){
-  return prefs(c).getBoolean(SHOW,false)?"\nAnzeige aktualisiert: "+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date()):"";
+  return prefs(c).getBoolean(SHOW,false)?"\nAnzeige aktualisiert: "+BobDisplayV2.timestamp(c):"";
  }
  @SuppressWarnings("deprecation") private boolean trusted(){
   if(!CLIENT.equals(getCallingPackage())||!BobUiProtocol.ACTION.equals(getIntent().getAction()))return false;
@@ -33,6 +33,7 @@ public final class BobUiBridgeActivity extends Activity {
  }
  @Override public void onCreate(Bundle b){
   super.onCreate(b);setResult(RESULT_CANCELED);
+  if(BobDisplayV2Protocol.ACTION.equals(getIntent().getAction())){BobDisplayV2.handle(this);return;}
   try{
    if(!trusted()){finish();return;}
    BobUiProtocol.Message m=BobUiProtocol.parse(getIntent().getStringExtra(BobUiProtocol.EXTRA));

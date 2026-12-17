@@ -13,6 +13,7 @@
     <!-- Limited visibility for verifying the owner of an accessible biometric cancel dialog. -->
     <queries>
         <package android:name="ch.robert.bobsecuritycontrol" />
+        <package android:name="ch.robert.bobowner151" />
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
         <package android:name="nl.degiro.trader" />
         <package android:name="com.termux" />
@@ -36,6 +37,7 @@
         <!-- Explicit signed companion handshake; only a display preference is writable. -->
         <activity android:name=".BobUiBridgeActivity" android:exported="true" android:excludeFromRecents="true">
             <intent-filter><action android:name="ch.bob.securitycontrol.DISPLAY_V1" /></intent-filter>
+            <intent-filter><action android:name="ch.bob.owner.DISPLAY_V2" /></intent-filter>
         </activity>
         <activity android:name=".LocalPinActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity android:name=".WorkflowSelfTestActivity" android:exported="false" />
