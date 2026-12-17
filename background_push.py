@@ -189,6 +189,47 @@ def daily_gold_rollover_pause(now_ms, analysis_bar_at, data_at):
             0 <= now_ms - data_at <= 90000)
 
 
+def daily_gold_reopening_wait(now_ms, market, previous):
+    """Only the first not-yet-due 15m close after a corroborated rollover.
+
+    This is a notification classification, never a fresh technical analysis.
+    Require the same original pre-close BiQuote candle, healthy pre-pause
+    evidence, fresh independent spot, and strictly 15m freshness warnings.
+    A missing source clock, new outage, other timeframe or open trade must
+    stay on the ordinary alert path.
+    """
+    eastern = ZoneInfo('America/New_York')
+    local = datetime.fromtimestamp(now_ms / 1000, eastern)
+    if local.weekday() > 3 or local.hour != 18 or local.minute >= 15:
+        return False
+    if previous.get('dataStatus') not in ('rollover', 'reopening') or previous.get('rolloverPrecloseHealthy') is not True:
+        return False
+    if previous.get('announcedHealthy') is not True:
+        return False
+    preclose = int(datetime.combine(local.date(), clock_time(17), tzinfo=eastern).timestamp() * 1000) - 900000
+    snapshot = market.get('analysisSnapshot') or {}
+    prior = (previous.get('lastAnalysis') or {}).get('analysisSnapshot') or {}
+    if not isinstance(snapshot, dict) or not isinstance(prior, dict):
+        return False
+    if not (snapshot.get('timeframe') == prior.get('timeframe') == '15m'
+            and snapshot.get('inputSource') == prior.get('inputSource') == 'biquote · XAU/USD Broker/MT5'
+            and snapshot.get('lastInputOpenTime') == prior.get('lastInputOpenTime') == market.get('analysisBarAt') == preclose):
+        return False
+    if (market.get('session') or {}).get('entryAllowed') is not False:
+        return False
+    if market.get('priceFresh') is not True or market.get('analysisError') is True or market.get('ready') is True:
+        return False
+    stamp = market.get('dataAt')
+    if not positive(stamp) or not 0 <= now_ms-stamp <= 90000:
+        return False
+    warnings = market.get('analysisWarnings')
+    if not isinstance(warnings, list) or len(warnings) != 2 or not all(isinstance(w, str) for w in warnings):
+        return False
+    a, b = 'Technikhistorie: veraltet – Stand: ', '15m: veraltet – Stand: '
+    technical = next((w[len(a):] for w in warnings if w.startswith(a)), None)
+    timeframe = next((w[len(b):] for w in warnings if w.startswith(b)), None)
+    return bool(technical and technical == timeframe)
+
 def positive(value):
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
 
@@ -457,6 +498,8 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
                      and daily_gold_rollover_pause(now, market.get('analysisBarAt'), last_data_at)
                      and (previous_state.get('dataStatus') == 'rollover' or
                           previous_state.get('announcedHealthy', True) is not False))
+    reopening_wait = (general and not settings.get('trade') and not raw_healthy
+                     and daily_gold_reopening_wait(now, market, previous_state))
     # Keep computing with the last usable observations, without renewing their clocks.
     snapshot = state.get('lastAnalysis') or {}
     if positive(market.get('price')) and positive(market.get('dataAt')) and market['dataAt'] <= now:
@@ -491,15 +534,31 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
         state['announcedHealthy'] = True
         state.pop('healthPending', None)
         state['dataStatus'] = 'closed'
+        state.pop('rolloverPrecloseHealthy', None)
     elif routine_pause:
         if previous_state.get('dataStatus') != 'rollover':
+            # A process starting during the pause lacks prior healthy proof.
+            prior = (previous_state.get('lastAnalysis') or {}).get('analysisSnapshot') or {}
+            state['rolloverPrecloseHealthy'] = bool(previous_state.get('healthy') is True
+                and previous_state.get('announcedHealthy') is True
+                and isinstance(prior, dict)
+                and prior.get('timeframe') == '15m'
+                and prior.get('inputSource') == 'biquote · XAU/USD Broker/MT5'
+                and prior.get('lastInputOpenTime') == market.get('analysisBarAt'))
             audit('data-rollover', 'suppressed',
                   'Reguläre XAU/USD-Kerzenpause; frischer Spot-Nachweis, keine Push-Aktion')
         state['announcedHealthy'] = True
         state.pop('healthPending', None)
         state['dataStatus'] = 'rollover'
+    elif reopening_wait:
+        if previous_state.get('dataStatus') != 'reopening':
+            audit('data-reopening', 'suppressed', 'Erste reguläre 15m-Schlusskerze noch nicht fällig; Analyse bleibt veraltet')
+        state['announcedHealthy'] = True
+        state.pop('healthPending', None)
+        state['dataStatus'] = 'reopening'
     else:
-        if previous_state.get('dataStatus') in ('closed', 'rollover') and healthy:
+        state.pop('rolloverPrecloseHealthy', None)
+        if previous_state.get('dataStatus') in ('closed', 'rollover', 'reopening') and healthy:
             state['announcedHealthy'] = True
             state.pop('healthPending', None)
         # Notification debounce never makes unhealthy data eligible for analysis.

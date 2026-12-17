@@ -83,6 +83,77 @@ class DailyGoldRolloverPushTests(unittest.TestCase):
             self.assertEqual('data-unavailable' in kinds(events), expected)
         self.assertEqual(state['dataStatus'], 'unavailable')
 
+    def test_first_15m_close_waits_without_refreshing_stale_analysis(self):
+        snapshot = {'timeframe': '15m', 'inputSource': 'biquote · XAU/USD Broker/MT5',
+                    'lastInputOpenTime': self.bar}
+        market = {**self.market, 'analysisSnapshot': snapshot}
+        preclose = at(2026, 11, 12, 22, 59, 30)
+        state, _ = self.advance({}, preclose, {**market, 'dataAt': preclose})
+        self.assertTrue(state['healthy'])
+        before = at(2026, 11, 12, 23, 25)
+        stale = {**market, 'ready': False, 'dataAt': before,
+                 'analysisWarnings': ['Technikhistorie: veraltet – Stand: 12.11.2026, 22:45:00 (Zürich)',
+                                      '15m: veraltet – Stand: 12.11.2026, 22:45:00 (Zürich)']}
+        state, _ = self.advance(state, before, stale)
+        self.assertTrue(state['rolloverPrecloseHealthy'])
+        frozen = json.dumps(state)
+        for minute in (0, 6, 14):
+            now = at(2026, 11, 13, 0, minute, 1)
+            state, events = self.advance(state, now, {**stale, 'dataAt': now})
+            self.assertNotIn('data-unavailable', kinds(events))
+            self.assertEqual(state['dataStatus'], 'reopening')
+            self.assertFalse(state['healthy'])
+            self.assertTrue(state['continuedCalculation']['stale'])
+            self.assertEqual(state['continuedCalculation']['analysisBarAt'], self.bar)
+        # At the first expected close the standard failure debounce resumes.
+        first_close = at(2026, 11, 13, 0, 15)
+        for offset, expected in ((0, False), (30000, False), (60000, True)):
+            now = first_close + offset
+            state, events = self.advance(state, now, {**stale, 'dataAt': now})
+            self.assertEqual('data-unavailable' in kinds(events), expected)
+        self.assertEqual(state['dataStatus'], 'unavailable')
+        # Any other issue before the first close remains a genuine incident.
+        now = at(2026, 11, 13, 0, 6)
+        for change in ({'priceFresh': False}, {'analysisError': True},
+                       {'analysisWarnings': stale['analysisWarnings'] + ['5m: veraltet']},
+                       {'analysisSnapshot': {**snapshot, 'inputSource': 'XAUS · datierte XAU/USD-Historie'}},
+                       {'analysisSnapshot': {**snapshot, 'lastInputOpenTime': self.bar-900000}},
+                       {'session': {'entryAllowed': True}}):
+            with self.subTest(change=change):
+                pending = json.loads(frozen)
+                for offset in (0, 30000, 60000):
+                    pending, events = self.advance(pending, now+offset,
+                        {**stale, 'dataAt': now+offset, **change})
+                self.assertIn('data-unavailable', kinds(events))
+        missing_proof = json.loads(frozen)
+        missing_proof.pop('rolloverPrecloseHealthy')
+        self.assertFalse(b.daily_gold_reopening_wait(now, {**stale, 'dataAt': now}, missing_proof))
+        # An active trade never uses the waiting path, even if push is disabled for it.
+        settings = b.config({'trade': {'active': True, 'tradeId': 'reopen',
+            'instrument': 'XAU/USD', 'dir': 'LONG', 'entry': 100, 'stop': 90,
+            'initialRisk': 10, 'target': 150}})
+        pending, _ = self.advance(json.loads(frozen), now,
+            {**stale, 'dataAt': now}, settings=settings)
+        self.assertEqual(pending['dataStatus'], 'unavailable')
+
+    def test_reopening_clock_is_new_york_based(self):
+        for year, month, day, hour in ((2026, 3, 18, 23), (2026, 10, 29, 23),
+                                      (2026, 11, 12, 24)):
+            with self.subTest(month=month, day=day):
+                close = at(year, month, day, hour-1)
+                now = close+3600000+6*60000
+                bar = close-900000
+                snapshot = {'timeframe':'15m','inputSource':'biquote · XAU/USD Broker/MT5',
+                            'lastInputOpenTime':bar}
+                previous = {'dataStatus':'rollover','rolloverPrecloseHealthy':True,
+                            'announcedHealthy':True,'lastAnalysis':{'analysisSnapshot':snapshot}}
+                market = {**self.market,'ready':False,'analysisBarAt':bar,'analysisSnapshot':snapshot,
+                          'dataAt':now,'analysisWarnings':['Technikhistorie: veraltet – Stand: x',
+                                                          '15m: veraltet – Stand: x']}
+                self.assertTrue(b.daily_gold_reopening_wait(now, market, previous))
+                later = close+3600000+15*60000
+                self.assertFalse(b.daily_gold_reopening_wait(later, {**market,'dataAt':later}, previous))
+
     def test_preexisting_outage_is_not_hidden_by_rollover(self):
         start = at(2026, 11, 12, 22, 40)
         failed = {**self.market, 'ready': False, 'dataAt': start,
