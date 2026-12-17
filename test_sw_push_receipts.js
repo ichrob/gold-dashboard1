@@ -19,6 +19,12 @@ class FakeCache {
 }
 async function main() {
   const listeners = {}, cachesMap = new Map(), requests = [], notifications = [];
+  const timeouts = [];
+  const baseTime = Date.now();
+  let elapsed = 0;
+  class ReceiptClock extends Date {
+    static now() { return baseTime + elapsed; }
+  }
   let rejectPrefix = false;
   let status = 503, beforeReceipt, hang = false, rejectedId = null;
   const caches = {
@@ -62,9 +68,10 @@ async function main() {
   };
   const boot = () => vm.runInNewContext(fs.readFileSync("sw.js","utf8"), {
     self, clients, caches, fetch, Response:FakeResponse,
-    URL, Date, Promise, Number, String, JSON, Boolean, console,
+    URL, Date:ReceiptClock, Promise, Number, String, JSON, Boolean, console,
     AbortController, clearTimeout, setTimeout: (fn, ms) => {
-      assert(ms > 0 && ms <= 5000);
+      assert(ms > 0 && ms <= 8000);
+      timeouts.push(ms);
       return setTimeout(fn, hang ? 0 : ms);
     }
   }, {filename:"sw.js"});
@@ -209,6 +216,22 @@ async function main() {
   rejectPrefix=false;
   listeners.activate({waitUntil(p){activateWait=p;}});
   await activateWait;
+
+  // A slow durable reply may use more than the old five-second request
+  // allowance. The remaining backlog time still ends at the same wake limit.
+  const pendingClaim = {receiptId:"e".repeat(32), receiptExpiry:proof.receiptExpiry,
+    receiptProof:proof.receiptProof, receiptState:"show-resolved"};
+  await queue.put("/__bob_pending_push_receipt__/"+pendingClaim.receiptId+"/show-resolved",
+    new FakeResponse(JSON.stringify(pendingClaim)));
+  beforeReceipt = async () => {
+    if (requests.at(-1).receiptId === proof.receiptId) elapsed += 7000;
+  };
+  const timerStart = timeouts.length;
+  listeners.push({data:{json:()=>({data:proof})},waitUntil(p){pushWait=p;}});
+  await pushWait;
+  assert.deepEqual(timeouts.slice(timerStart), [8000, 6000]);
+  assert.equal((await queue.keys()).length, 0);
+  beforeReceipt = null;
 
   // Expired proof cannot be retroactively turned into a receipt.
   const prev=requests.length;

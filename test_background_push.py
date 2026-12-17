@@ -229,6 +229,72 @@ class BackgroundRules(unittest.TestCase):
         self.assertEqual(b.advance(s,self.settings,m,False,True)[1],[])
         s,_=b.advance(s,self.settings,self.market,False,True)
         self.assertNotIn('stop-hit',self.kinds(b.advance(s,self.settings,m,False,True)[1]))
+    def test_stop_rearms_after_two_original_clear_quotes_on_both_sides(self):
+        source_start = self.market['dataAt']
+        for side, sign in (('LONG', 1), ('SHORT', -1)):
+            with self.subTest(side=side):
+                settings = copy.deepcopy(self.settings)
+                # The persisted monitor has already tightened the stop to 1R.
+                settings['trade'].update(dir=side, stop=100-10*sign, target=100+50*sign)
+                stop = 100+10*sign
+                state = {'trade': {**settings['trade'], 'stop': stop, 'stage': 2}}
+
+                def tick(state, seconds, distance, *, source_seconds=None, **market_changes):
+                    source_seconds = seconds if source_seconds is None else source_seconds
+                    market = {**self.market, 'price': stop+sign*distance, 'direction': side,
+                              'mtf': side, 'dataAt': source_start+source_seconds*1000,
+                              'continuedPlan': {'tradeId': 'a', 'stop': settings['trade']['stop']},
+                              **market_changes}
+                    next_state, events = b.advance(state, settings, market, False, True,
+                                                   now=source_start+seconds*1000, log=False)
+                    return next_state, [kind for kind in self.kinds(events) if kind.startswith('stop-')]
+
+                state, events = tick(state, 0, -1)
+                self.assertEqual(events, ['stop-hit'])
+                self.assertEqual(state['continuedCalculation']['stopDistance'], -1)
+                self.assertEqual(state['continuedCalculation']['plan']['stop'], stop)
+                state, events = tick(state, 30, 1.5)
+                self.assertEqual(events, [])  # Outside the near band alone is not enough.
+                self.assertNotIn('stopClearPending', state['trade'])
+                state, _ = tick(state, 60, 4)
+                state, _ = tick(state, 90, 4, source_seconds=60)
+                self.assertTrue(state['trade']['stopHitSent'])
+                state, _ = tick(state, 120, 4, dataAt=None, priceFresh=False)
+                self.assertNotIn('stopClearPending', state['trade'])
+                state, _ = tick(state, 150, 4)
+                self.assertTrue(state['trade']['stopHitSent'])
+                state = json.loads(json.dumps(state))  # Existing durable state after a restart.
+                state, events = tick(state, 180, 4)
+                self.assertEqual(events, [])
+                self.assertFalse(state['trade']['stopHitSent'])
+                state, events = tick(state, 205, -1, source_seconds=180)
+                self.assertEqual(events, [])
+                state, events = tick(state, 210, .5)
+                self.assertEqual(events, ['stop-near'])
+                accepted, events = tick(state, 240, -1)
+                self.assertEqual(events, ['stop-hit'])
+                _, retry = tick(state, 242, -1, source_seconds=240)
+                self.assertEqual(retry, ['stop-hit'])  # No persisted checkpoint on failure.
+                _, repeat = tick(accepted, 270, -1)
+                self.assertEqual(repeat, [])
+
+    def test_stop_rearm_restarts_on_model_stop_change_and_does_not_survive_trade_close(self):
+        now = self.market['dataAt']
+        settings = copy.deepcopy(self.settings)
+        state = {'trade': {**settings['trade'], 'stage': 2, 'stopHitSent': True}}
+        market = {**self.market, 'price': 97}
+        state, _ = b.advance(state, settings, market, False, True, now=now, log=False)
+        self.assertEqual(state['trade']['stopClearPending']['stop'], 90)
+        settings['trade']['stop'] = 91  # Existing journal reconciled a tighter model stop.
+        market['dataAt'] = now+30000
+        state, _ = b.advance(state, settings, market, False, True, now=market['dataAt'], log=False)
+        self.assertTrue(state['trade']['stopHitSent'])
+        self.assertEqual(state['trade']['stopClearPending']['stop'], 91)
+        market['dataAt'] = now+60000
+        state, events = b.advance(state, settings, market, False, False, now=market['dataAt'], log=False)
+        self.assertNotIn('trade', state)
+        self.assertEqual(events, [])
+
     def test_short_stop_and_target(self):
         self.settings['trade'].update(dir='SHORT',stop=110,target=70)
         _,e=b.advance({},self.settings,{**self.market,'price':111},False,True)
@@ -240,6 +306,44 @@ class BackgroundRules(unittest.TestCase):
         self.assertEqual(s['trade']['stop'],110);self.assertIn('profit-protection',self.kinds(e))
         s,e=b.advance(s,self.settings,{**self.market,'price':121},False,True)
         self.assertEqual(s['trade']['stop'],110);self.assertEqual(e,[])
+    def test_finished_trailing_readback_matches_plan_and_alarm_in_both_directions(self):
+        now=1800000000000
+        for side,sign in (('LONG',1),('SHORT',-1)):
+            with self.subTest(side=side):
+                config=copy.deepcopy(self.settings)
+                config['trade'].update(dir=side,stop=100-10*sign,target=100+50*sign)
+                spot=100+11*sign
+                market={**self.market,'direction':side,'mtf':side,'price':spot,
+                        'continuedPlan':{'tradeId':'a','stop':100-10*sign,'target':100+50*sign}}
+                state,events=b.advance({},config,market,False,True,now=now,log=False)
+                view=state['continuedCalculation']
+                self.assertEqual(state['trade']['stop'],100)
+                self.assertEqual(view['plan']['stop'],state['trade']['stop'])
+                self.assertEqual(view['stopDistance'],sign*(view['price']-view['plan']['stop']))
+                self.assertIn('profit-protection',self.kinds(events))
+                next_market={**market,'dataAt':now+30000}
+                # A concurrent write can leave the stored settings on the original stop.
+                # Neither distance nor alarm deduplication may regress in the next tick.
+                later,events=b.advance(state,config,next_market,False,True,now=now+30000,log=False)
+                view=later['continuedCalculation']
+                self.assertEqual(view['plan']['stop'],later['trade']['stop'])
+                self.assertEqual(view['stopDistance'],11)
+                self.assertNotIn('profit-protection',self.kinds(events))
+
+    def test_stale_early_return_keeps_original_clock_and_final_tighter_stop(self):
+        now=1800000000000
+        config=copy.deepcopy(self.settings)
+        market={**self.market,'continuedPlan':{'tradeId':'a','stop':90,'target':150}}
+        state,_=b.advance({},config,market,False,True,now=now,log=False)
+        config['trade']['stop']=102
+        later,_=b.advance(state,config,{'ready':False,'priceFresh':False},
+                           False,True,now=now+30000,log=False)
+        cal=later['continuedCalculation']
+        self.assertTrue(cal['stale'])
+        self.assertEqual(cal['dataAt'],now)
+        self.assertEqual(cal['plan']['stop'],102)
+        self.assertEqual(cal['stopDistance'],3)
+
     def test_reversal_and_weak_profit(self):
         s,e=b.advance({},self.settings,{**self.market,'price':111,'direction':'SHORT','mtf':'SHORT','score':20},False,True)
         self.assertIn('reversal',self.kinds(e));self.assertIn('profit-weak',self.kinds(e))

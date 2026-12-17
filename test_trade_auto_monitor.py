@@ -65,8 +65,9 @@ class ServerActivationTests(AutoMonitorTests):
   @contextmanager
   def db():yield c
   market=dict(ready=True,priceFresh=True,monitorPlan=dict(direction='LONG',entry=4000,stop=3980,target=4040))
-  with patch.object(w,'eligible_purchase',return_value=True),patch.object(w,'import_purchase',return_value={'tradeId':pending['tradeId']}),patch.object(a.curve,'calculate',return_value={'fxRate':.9}),patch.object(a.bp,'analyze',return_value=market),patch('real_trade_journal.handle') as save,patch('real_trade_journal.event'),patch('real_trade_journal.sync_devices'):
-   a.tick(db,{},quote_fetch=lambda _:self.quote(),lookup=self.lookup)
+  with patch.object(w,'eligible_purchase',return_value=True),patch.object(w,'import_purchase',return_value={'tradeId':pending['tradeId']}),patch.object(a.curve,'calculate',return_value={'fxRate':.9}),patch.object(a.bp,'analyze',return_value=market),patch('real_trade_journal.handle') as save,patch('real_trade_journal.event'),patch('real_trade_journal.sync_devices'),patch('trade_reference.bundle_lookup',side_effect=lambda when,currency,spots:self.lookup(when,currency)) as reference,patch('trade_reference.historical_lookup',side_effect=AssertionError('must use the live-aware reference route')):
+   a.tick(db,{},quote_fetch=lambda _:self.quote())
+  reference.assert_called_once_with(self.quote()['bidAt'],'EUR',None)
   trade=save.call_args.args[2]['trade']
   self.assertTrue(trade['active']);self.assertEqual(trade['product']['entry'],10)
   self.assertEqual(trade['stop'],3980);self.assertEqual(trade['purchase'],pending['purchase'])
@@ -132,3 +133,33 @@ class TerminalTradeTests(unittest.TestCase):
    self.assertFalse(a.check_active_terminal(Mock(),'trade-1',
     {'product':self.product},fetch))
   self.assertEqual(fetch.call_count,2)
+
+class BundleReferenceTests(unittest.TestCase):
+ def setUp(self):
+  from datetime import datetime,timezone,timedelta
+  self.now=datetime(2026,10,14,11,0,30,tzinfo=timezone.utc)
+  self.raw=(self.now-timedelta(seconds=20)).isoformat()
+  self.spots=dict(xaus=4000,xaus_is_spot=True,is_genuine_xauusd_spot=True,
+    spot_source_type='XAU/USD spot',primary='original spot',spot_price_as_of=self.raw,
+    spot_error=None,usd_eur=.9,usd_eur_meta=dict(rate=.9,indicative=True,error=None,
+      source='dated FX',sourceAt=self.raw,fetchedAt=self.raw,receivedAt=self.now.isoformat()))
+ def test_reuses_bundle_without_provider_io(self):
+  import trade_reference as r
+  with patch('trade_reference.historical_lookup',side_effect=AssertionError('no fallback required')),patch('sg_quotes.market_input',side_effect=AssertionError('no extra provider request')):
+   value=r.bundle_lookup(self.raw,'EUR',self.spots,now=self.now.timestamp())
+  self.assertTrue(value['available']);self.assertEqual(value['fxReference'],.9)
+  self.assertEqual(value['sourceBasis'],'shared-market-bundle')
+  self.assertFalse(value['isExchangeRealtime'])
+ def test_invalid_or_missing_bundle_preserves_historical_gate(self):
+  import trade_reference as r
+  from copy import deepcopy
+  from datetime import timedelta
+  cases=[None,{**self.spots,'xaus_is_spot':False},
+     {**self.spots,'spot_price_as_of':(self.now-timedelta(seconds=91)).isoformat()},
+     {**self.spots,'usd_eur_meta':{**self.spots['usd_eur_meta'],'sourceAt':None}},
+     {**self.spots,'usd_eur_meta':{**self.spots['usd_eur_meta'],'error':'stale'}},
+     {**self.spots,'usd_eur_meta':{**self.spots['usd_eur_meta'],'receivedAt':(self.now+timedelta(seconds=1)).isoformat()}}]
+  for candidate in cases:
+   with self.subTest(candidate=candidate),patch('trade_reference.historical_lookup',return_value={'available':False}) as historic,patch('sg_quotes.market_input',side_effect=AssertionError('no extra provider request')):
+    self.assertFalse(r.bundle_lookup(self.raw,'EUR',candidate,now=self.now.timestamp())['available'])
+    historic.assert_called_once_with(self.raw,'EUR')
