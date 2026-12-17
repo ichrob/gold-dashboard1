@@ -53,13 +53,31 @@ def bnp_model(result, now):
     fields = result.get('comdirectFieldsBackup') or {}
     obs = fields.get('observations') or {}
     if (fields.get('isin') != isin or fields.get('inactive')
-            or fields.get('state') not in ('active', 'conflict') or set(fields.get('conflicts') or []) - {'type'}
+            or fields.get('state') not in ('active', 'conflict')
             or fields.get('source') != 'https://www.comdirect.de/inf/zertifikate/'+isin
             or obs.get('quanto', {}).get('value') is not False
             or obs.get('issuer', {}).get('value') != 'BNP Paribas'
             or any(obs.get(k, {}).get('value') != m[k]
                    for k in ('ratio', 'direction', 'currency', 'underlying'))):
         return None
+    # A raw portal disagreement remains evidence. Permit only the exact
+    # dated issuer KO/strike precedence already established by the source
+    # reconciler, and revalidate it at the current clock without mutating it.
+    conflicts = set(fields.get('conflicts') or []) - {'type'}
+    if conflicts:
+        if (not conflicts <= {'ko', 'strike'}
+                or not isinstance(fields.get('unresolvedConflicts'), list)
+                or set(fields['unresolvedConflicts']) - {'type'}
+                or not isinstance(fields.get('sourceDecisions'), dict)):
+            return None
+        from comdirect_fields import source_decisions
+        checked = dict(fields)
+        source_decisions(result, checked, isin, now)
+        for key in conflicts:
+            decision = checked['sourceDecisions'].get(key, {})
+            if (decision.get('state') != 'dated-issuer-selected'
+                    or fields['sourceDecisions'].get(key) != decision):
+                return None
     try:
         if not 0 <= (now-utc(fields['checkedAt'])).total_seconds() <= 86400:
             return None
