@@ -1,0 +1,46 @@
+name: Bob Handy display V3 isolated build
+on:
+  push:
+    branches: [bob/handy-display-v3-test-20261217]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+          cache-disabled: true
+      - name: Android SDK 35
+        run: |
+          set -eu
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Compile Bob Handy and run all app unit tests (no upload or secrets)
+        run: bash ops/ci/retry-maven-central.sh gradle -p android_companion :app:assembleDebug :app:testDebugUnitTest --no-daemon --stacktrace
+      - name: Check exact debug-only identity and permissions
+        run: |
+          set -eu
+          apk=android_companion/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='ch.bob.degirocompanion.stable.voicetest'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk"
+          test -f android_companion/app/build/test-results/testDebugUnitTest/TEST-ch.bob.degirocompanion.BobDisplayV3ProtocolTest.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          p=Path('android_companion/app/build/test-results/testDebugUnitTest/TEST-ch.bob.degirocompanion.BobDisplayV3ProtocolTest.xml')
+          x=ET.parse(p).getroot()
+          assert int(x.attrib['tests']) == 5
+          assert int(x.attrib['failures']) == int(x.attrib['errors']) == int(x.attrib['skipped']) == 0
+          print('V3 protocol unit tests verified: 5 passed.')
+          PY
