@@ -4,35 +4,18 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
-import android.content.pm.Signature;
-import android.os.Build;
 import android.os.Bundle;
-import java.security.MessageDigest;
 
 /** Explicit, user-confirmed write to a display-only preference, no broker/service access. */
 public final class BobUiBridgeActivity extends Activity {
- private static final String CLIENT="ch.robert.bobsecuritycontrol";
- private static final String PIN="e75fba2aadad12df267d4d9f72ef1cdf0a39e852093ff0c7e9eb88db2c04d81c";
  private static final String PREF="bob_display_bridge_v1", REV="revision", SHOW="show_refresh_timestamp";
  private static SharedPreferences prefs(Context c){return c.getSharedPreferences(PREF,Context.MODE_PRIVATE);}
  public static String statusSuffix(Context c){
   return prefs(c).getBoolean(SHOW,false)?"\nAnzeige aktualisiert: "+BobDisplayV2.timestamp(c):"";
  }
- @SuppressWarnings("deprecation") private boolean trusted(){
-  if(!CLIENT.equals(getCallingPackage())||!BobUiProtocol.ACTION.equals(getIntent().getAction()))return false;
-  try{
-   PackageInfo p=getPackageManager().getPackageInfo(CLIENT,Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES);
-   Signature[] sig=Build.VERSION.SDK_INT>=28?p.signingInfo.getApkContentsSigners():p.signatures;
-   if(sig==null||sig.length!=1)return false;
-   byte[] bytes=MessageDigest.getInstance("SHA-256").digest(sig[0].toByteArray());
-   StringBuilder h=new StringBuilder();for(byte b:bytes)h.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
-   return PIN.equals(h.toString());
-  }catch(Exception e){return false;}
- }
+ private boolean trusted(){return OwnerBridgeTrust.trusted(this,BobUiProtocol.ACTION);}
  @Override public void onCreate(Bundle b){
-  super.onCreate(b);setResult(RESULT_CANCELED);
+  super.onCreate(b);setResult(RESULT_CANCELED);if(b!=null||getIntent()==null){finish();return;}
   if(BobDisplayV3Protocol.ACTION.equals(getIntent().getAction())){BobDisplayV3.handle(this);return;}
   if(BobDisplayV2Protocol.ACTION.equals(getIntent().getAction())){BobDisplayV2.handle(this);return;}
   try{

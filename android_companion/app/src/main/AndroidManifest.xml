@@ -14,6 +14,7 @@
     <queries>
         <package android:name="ch.robert.bobsecuritycontrol" />
         <package android:name="ch.robert.bobowner151" />
+        <package android:name="ch.robert.bobowner26" />
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
         <package android:name="nl.degiro.trader" />
         <package android:name="com.termux" />
