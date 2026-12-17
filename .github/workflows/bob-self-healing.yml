@@ -33,12 +33,12 @@ concurrency:
 
 jobs:
   monitor:
-    # One Android-only release. Keep scheduled/manual checks and other deployments intact.
+    # Two explicitly audited Android-only releases. Keep scheduled/manual checks and other deployments intact.
     if: >-
-      (github.event_name != 'push' || github.event.head_commit.message != 'Bob Handy Display V2 a92310871f08 [skip render]') &&
+      (github.event_name != 'push' || (github.event.head_commit.message != 'Bob Handy Display V2 a92310871f08 [skip render]' && github.event.head_commit.message != 'Bob Handy Display V3 status layout 20261217 [skip render]')) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_commit.message != 'Bob Handy Display V2 a92310871f08 [skip render]'))
+        (github.event.workflow_run.head_commit.message != 'Bob Handy Display V2 a92310871f08 [skip render]' && github.event.workflow_run.head_commit.message != 'Bob Handy Display V3 status layout 20261217 [skip render]')))
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:

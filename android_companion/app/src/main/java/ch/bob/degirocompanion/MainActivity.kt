@@ -67,7 +67,9 @@ class MainActivity : Activity() {
         val activity = if (MorningReadRun.running || GoldSearchRun.running) "Produktlesen aktiv"
             else if (WorkflowService.instance?.hasActiveSession() == true) "Auftrag aktiv" else "Kein aktiver Leselauf erkannt"
         homeLocalStatus?.textSize = BobDisplayV2.textSize(this)
-        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader · Auftragsdienst: $workflow\nServerstatus nicht live geprüft." + BobUiBridgeActivity.statusSuffix(this)
+        homeLocalStatus?.setTypeface(null, if (BobDisplayV3.strong(this)) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        val separator = if (BobDisplayV3.separateLines(this)) "\n" else " · "
+        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader${separator}Auftragsdienst: $workflow\nServerstatus nicht live geprüft." + BobUiBridgeActivity.statusSuffix(this)
     }
     private lateinit var chatShareStatus: TextView
     private val remoteAudit by lazy { RemoteAuditStore(this) }

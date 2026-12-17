@@ -38,6 +38,7 @@
         <activity android:name=".BobUiBridgeActivity" android:exported="true" android:excludeFromRecents="true">
             <intent-filter><action android:name="ch.bob.securitycontrol.DISPLAY_V1" /></intent-filter>
             <intent-filter><action android:name="ch.bob.owner.DISPLAY_V2" /></intent-filter>
+            <intent-filter><action android:name="ch.bob.owner.DISPLAY_V3" /></intent-filter>
         </activity>
         <activity android:name=".LocalPinActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity android:name=".WorkflowSelfTestActivity" android:exported="false" />

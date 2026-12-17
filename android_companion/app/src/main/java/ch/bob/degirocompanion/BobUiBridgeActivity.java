@@ -33,6 +33,7 @@ public final class BobUiBridgeActivity extends Activity {
  }
  @Override public void onCreate(Bundle b){
   super.onCreate(b);setResult(RESULT_CANCELED);
+  if(BobDisplayV3Protocol.ACTION.equals(getIntent().getAction())){BobDisplayV3.handle(this);return;}
   if(BobDisplayV2Protocol.ACTION.equals(getIntent().getAction())){BobDisplayV2.handle(this);return;}
   try{
    if(!trusted()){finish();return;}
