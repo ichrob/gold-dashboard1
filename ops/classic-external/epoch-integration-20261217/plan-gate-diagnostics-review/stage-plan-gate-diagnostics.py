@@ -1,5 +1,6 @@
 """Review-only staging against the exact deployed Classic modules.
 
+Hashes bind the raw module bodies extracted from Content-Disposition multipart parts (delimiter CRLF excluded). No implicit newline normalization.
 Adds bounded, fixed diagnostic codes; never changes the original validity
 predicate, stored account state, events, entry/exit decisions or scheduler.
 Run only on local copies. No provider requests, credentials or deployments.
@@ -8,9 +9,9 @@ import argparse
 import hashlib
 from pathlib import Path
 
-MODEL_SHA = "b7e8105e05b95db8d9cc2c33fb5660df6a57699c7fa11223eb3ef952fecc6eca"
-VALIDATOR_SHA = "f03c26103cd33d345c5dbaa5c7ee3658044240d396ef9a5c230c6108e9a390d8"
-LEDGER_SHA = "24a6e5fa15511e2f279154cbb8e1d73da4ad455235b5f5c4f26d09201896a0ad"
+MODEL_SHA = "993caad953dc2f81e7b4f8e6803d91298c1eecafd7385d947206fcd9d4f9aa52"
+VALIDATOR_SHA = "7317b6e2688878114b8fdaee6e4e1234e7d60ba891fc4cc1adf44827bb109b40"
+LEDGER_SHA = "9f9dca0bc05e96ff3cf698e2db3599b0aecfe2d32be1fd8a44031d1196808213"
 
 CLASSIFIER = '''
 def _invalid_plan_detail(plan):
