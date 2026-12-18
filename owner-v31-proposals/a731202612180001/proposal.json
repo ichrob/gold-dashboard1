@@ -1,0 +1,26 @@
+{
+  "schema": "bob-owner-v31-proposal",
+  "id": "a731202612180001",
+  "base": "3d214467290fe318e326eb1d9d081288a7ebec27",
+  "synthetic": true,
+  "description": "Isolierter V31 Schreibtest – nur synthetischer Datentest, keine produktive Integration",
+  "tests": [
+    {
+      "function": "begrenze",
+      "args": [
+        -1,
+        0,
+        10
+      ],
+      "expected": 0
+    },
+    {
+      "function": "prozent",
+      "args": [
+        200,
+        5
+      ],
+      "expected": 10
+    }
+  ]
+}
