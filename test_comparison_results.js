@@ -12,3 +12,5 @@ t=comparisonText({phase:'exploration',episodes:150},p);assert.match(t.conclusion
 p.difference={cases:0,meanEur:null};assert.match(comparisonText({},p).conclusion,/Kein Ergebnisvergleich/);
 assert.match(comparisonText(null,null).conclusion,/keine vergleichbaren/);
 console.log('Comparison results: exploration, insufficiency, zero and no automatic winner verified');
+
+// V40: isolated review transport test; no runtime behavior change.
