@@ -1,3 +1,6 @@
+test_denial_unavailable_and_no_other_scope (test_bob_consumer.ConsumerTests.test_denial_unavailable_and_no_other_scope) ... ok
+test_metadata_scoped_and_bounded (test_bob_consumer.ConsumerTests.test_metadata_scoped_and_bounded) ... ok
+test_virtual_scope (test_bob_consumer.ConsumerTests.test_virtual_scope) ... ok
 test_native_request_wire (test_java_interop.TestJavaInterop.test_native_request_wire) ... ok
 test_altered_digest_and_reused_draft (test_owner_policy_v44.TestV44.test_altered_digest_and_reused_draft) ... ok
 test_approved_revision_readback_restore_and_log (test_owner_policy_v44.TestV44.test_approved_revision_readback_restore_and_log) ... ok
@@ -13,6 +16,6 @@ test_wrong_key_and_unsigned (test_owner_policy_v44.TestV44.test_wrong_key_and_un
 test_wsgi_integration_and_tls (test_owner_policy_v44.TestV44.test_wsgi_integration_and_tls) ... ok
 
 ----------------------------------------------------------------------
-Ran 13 tests in 2.116s
+Ran 16 tests in 1.827s
 
 OK

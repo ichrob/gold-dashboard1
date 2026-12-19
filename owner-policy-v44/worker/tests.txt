@@ -1,0 +1,18 @@
+✔ 108 combinations x 10 checks (5.307756ms)
+✔ signed preview, apply, readback, restore, chained journal (22.425436ms)
+✔ replay, wrong key, stale timestamp, audience and unknown action (4.281975ms)
+✔ forbidden fields and tampered digest (2.911172ms)
+✔ concurrent apply only one winner; consumed and stale draft rejected (3.74951ms)
+✔ transaction failure and journal tampering fail closed (3.366321ms)
+✔ read role denies metadata and duplicate fields rejected (2.743038ms)
+✔ public deployment locked; no call into storage without enrollment (5.339404ms)
+✔ edge route verifies signature before storage; actual DO interface round trip (2.615274ms)
+✔ Bob separate reader: policy limit, metadata, no owner access or live order (5.553808ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 185.751739

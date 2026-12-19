@@ -16,3 +16,6 @@ Stand 19.12.2026. V43 Build 4301 bleibt unverändert installiert. Diese Quelle i
 5. Originalsignierte V44-APK erst nach echtem Android-Build, Regression und persönlicher Freigabe testen und ausliefern. Die separate V43 Signaturfreigabe wird dafür nicht wiederverwendet.
 
 Kein Deployment, keine Kosten, keine Änderungen an Main, Render, Termux oder DEGIRO in diesem Prüfkandidaten.
+
+## Fortsetzung: Worker-Bereitstellung, 19.12.2026
+Der dedizierte Cloudflare-Workers-Free-Endpunkt ist live (siehe worker/DEPLOYMENT.md); beide geschützten Pfade bleiben bis zur vertrauenswürdigen Registrierung gesperrt. Getrennte Leserolle für Bob und nativer V44-Ansichtskandidat ergänzt. 16 Python/Java-Interop-Tests, 10 Worker-Testgruppen, sowie 226 Controller- und 13 UI-Fixture-Regressionen bestanden. Die produktive Kopplung zum bestehenden Bob, Android-Build/Originalsignierung und reale Samsung-Abnahme bleiben offen; kein Main-Push oder Render-Deploy.
