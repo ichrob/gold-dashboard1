@@ -125,6 +125,12 @@ def normalize(doc, feed):
                "sourceKind":"user-supplied-product-screenshot",
                "historyOnly":True,"verified":False,"tradeApproved":False,
                "executionConfirmed":False,"currentMarketStatusConfirmed":False}
+        kind = p.get("productTypeShown")
+        if kind is not None:
+            if kind not in ("Turbo BEST Open-End Put","Turbo BEST Open-End Call",
+                            "Unlimited Short","Unlimited Long"):
+                raise ValueError("Unbekannter Produktkopf.")
+            row["productTypeShown"] = kind
         e = p.get("historicalPublicIssuerEvidence")
         if e is not None:
             check_keys(e, ISSUER_KEYS)

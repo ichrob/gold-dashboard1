@@ -46,6 +46,12 @@ class HistoryTests(unittest.TestCase):
         self.assertFalse(record["products"][0]["executionConfirmed"])
         self.assertEqual(record["products"][0]["brokerScreenEvidence"]["quoteDisplayTimeOriginal"],"01/01/2025 12:00")
         self.assertIsNone(record["products"][0]["brokerScreenEvidence"]["displayTimezone"])
+    def test_preserve_known_product_type(self):
+        d=fixture();d["products"][0]["productTypeShown"]="Unlimited Short"
+        _,r=m.normalize(d,FEED)
+        self.assertEqual(r["products"][0]["productTypeShown"],"Unlimited Short")
+        d["products"][0]["productTypeShown"]="Unknown personal annotation"
+        with self.assertRaises(ValueError):m.normalize(d,FEED)
     def test_partial_quote_no_invention(self):
         d=fixture();s=d["products"][0]["brokerScreenEvidence"]
         s.update(bid=None,ask=None,quoteDisplayTimeOriginal=None)
