@@ -1697,8 +1697,6 @@ class Handler(BaseHTTPRequestHandler):
         return bob_auth.authenticated(self.headers, USER, PASSWORD)
 
     def do_GET(self):
-        if __import__("product_evidence_history").serve(self, urlparse(self.path).path):
-            return
         if __import__("archive_public").route(self):
             return
         if bob_zentrale.route(self, USER, PASSWORD):
@@ -1713,6 +1711,8 @@ class Handler(BaseHTTPRequestHandler):
         if bob_recovery.route(self, USER):
             return
         path = urlparse(self.path).path
+        if __import__("product_evidence_history").serve(self, path):
+            return
         if path == "/.well-known/assetlinks.json":
             # Android must fetch verified public signature metadata with no Bob
             # login, browser redirect or exposed private credentials.
