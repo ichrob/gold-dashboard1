@@ -54,7 +54,7 @@ def sg_on_demand_candidate(isin):
     return (isinstance(isin, str) and len(isin) == 12 and valid_isin(isin)
             and (isin in SG_EUR_DEGIRO_CANDIDATES
                 or isin in SG_CH_DISCOVERY_PRODUCTS
-                or isin.startswith(('DE000FB', 'DE000FC', 'DE000FD', 'DE000FE', 'DE000FG', 'DE000SJ', 'DE000SQ'))))
+                or isin.startswith(('DE000FB', 'DE000FC', 'DE000FD', 'DE000FE', 'DE000FG', 'DE000FH', 'DE000SJ', 'DE000SQ'))))
 
 
 def sg_market(isin):

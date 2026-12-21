@@ -23,6 +23,41 @@ class XausSpotTests(unittest.TestCase):
             d=payload();d['data_state'][field]=value
             with self.assertRaises(ValueError):x.parse(d,NOW)
 
+    def test_documented_troy_ounce_and_original_clocks(self):
+        d=payload()
+        d['xau']['unit']='troy_oz'
+        d['stale']=False
+        d['price_as_of']=STAMP
+        q=x.parse(d,NOW)
+        self.assertEqual(q['at'],STAMP)
+        self.assertEqual(q['price'],4000.)
+        self.assertTrue(q['observed'])
+        for changes in (
+            {'stale':True},
+            {'price_as_of':datetime.fromtimestamp(NOW-6,timezone.utc).isoformat()},
+            {'price_as_of':'2026-10-29T15:00:00'},
+            {'updated_at':datetime.fromtimestamp(NOW+1,timezone.utc).isoformat()},
+            {'spot_usd_oz':3999.},
+        ):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                x.parse(dict(d,**changes),NOW)
+
+    def test_documented_backup_reaches_shared_spot_without_new_primary_call(self):
+        import spot_data
+        d=payload()
+        d['xau']['unit']='troy_oz'
+        with patch.object(x,'_quote',None),patch.object(x,'_attempted',float('-inf')), \
+             patch.object(x,'_retry_at',0),patch.object(x.time,'time',return_value=NOW), \
+             patch.object(x.time,'monotonic',return_value=100), \
+             patch.object(spot_data,'primary',side_effect=ValueError('primary unavailable')) as primary:
+            request=lambda *args,**kw:d
+            self.assertIsNotNone(x.current(request))
+            seen=spot_data.current()
+            self.assertEqual(seen['at'],STAMP)
+            self.assertEqual(seen['source'],'XAUS · XAU/USD Spot')
+            self.assertTrue(seen['backupActive'])
+            primary.assert_called_once()
+
     def test_cache_and_rate_limit(self):
         import product_quotes
         from urllib.error import HTTPError
