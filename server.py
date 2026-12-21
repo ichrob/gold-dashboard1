@@ -1697,6 +1697,8 @@ class Handler(BaseHTTPRequestHandler):
         return bob_auth.authenticated(self.headers, USER, PASSWORD)
 
     def do_GET(self):
+        if __import__("product_evidence_history").serve(self, urlparse(self.path).path):
+            return
         if __import__("archive_public").route(self):
             return
         if bob_zentrale.route(self, USER, PASSWORD):
@@ -2925,7 +2927,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
-        if path in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access") and not worker_ok and (not self.authenticated()):
+        if path in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/product-evidence-history", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access") and not worker_ok and (not self.authenticated()):
             self.send_response(401)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -2939,7 +2941,7 @@ class Handler(BaseHTTPRequestHandler):
             if not bob_auth.same_origin(self.headers):
                 bob_auth.send(self, 403)
                 return
-        if path in ("/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations"):
+        if path in ("/api/product-evidence-history", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations"):
             # Only an authenticated user in this site's own UI can submit a
             # candidate image observation. A worker token is insufficient.
             if not self.authenticated():
@@ -2949,7 +2951,7 @@ class Handler(BaseHTTPRequestHandler):
                 bob_auth.send(self, 403)
                 return
         path = urlparse(self.path).path
-        if path not in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access", "/api/push/device-receipt"):
+        if path not in ("/api/improvement/read", "/api/research/video-evidence", "/api/ranking-learning/control", "/api/precision-learning/control", "/api/degiro/venue", "/api/product-evidence-history", "/api/degiro/candidate-proof", "/api/degiro/list-correction", "/api/degiro/android-observations", "/api/rule-learning/read", "/api/rule-learning/rollback", "/api/real-trades/read", "/api/real-trades/write", "/api/real-trades/curve", "/api/real-trades/risk", "/api/real-trades/confirm-sale", "/api/audit/read", "/api/audit/write", "/api/trade-email/read", "/api/push/test-background", "/api/push/selection", "/api/push/send", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/preferences", "/api/push/phone-access", "/api/push/device-receipt"):
             self.send_response(404)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -2975,6 +2977,7 @@ class Handler(BaseHTTPRequestHandler):
             relay_path = {
                 "/api/research/video-evidence": "/research-video/evidence",
                 "/api/degiro/venue": "/broker-venue/write",
+                "/api/product-evidence-history": "/product-evidence-history",
                 "/api/degiro/candidate-proof": "/candidate-proof/write",
                 "/api/degiro/list-correction": "/list-correction",
                 "/api/degiro/android-observations": "/android-observations",
