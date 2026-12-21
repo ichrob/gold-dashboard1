@@ -123,4 +123,31 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(r["products"][0]["historicalPublicIssuerEvidence"]["displayDateTimeOriginal"],"01.01.2025 12:00:01")
         self.assertFalse(r["products"][0]["historicalPublicIssuerEvidence"]["liveVerification"])
 
+class HistoryDatabaseTests(unittest.TestCase):
+    def test_postgres_roundtrip_and_isolation(self):
+        import os
+        import uuid
+        url=os.environ.get("BOB_TEST_DATABASE_URL")
+        if not url:self.skipTest("CI PostgreSQL not configured")
+        import psycopg
+        with psycopg.connect(url) as conn:
+            try:
+                schema="history_evidence_"+uuid.uuid4().hex
+                conn.execute("CREATE SCHEMA "+schema)
+                conn.execute("SET LOCAL search_path TO "+schema)
+                m.init(conn)
+                conn.execute("CREATE TABLE bob_paper_products(id INT PRIMARY KEY,payload JSONB)")
+                conn.execute("INSERT INTO bob_paper_products VALUES (1,%s::jsonb)",(json.dumps(FEED),))
+                d=fixture()
+                first=m.handle(conn,{"action":"save","document":d})
+                second=m.handle(conn,{"action":"save","document":d})
+                self.assertEqual(first["digest"],second["digest"])
+                self.assertEqual(conn.execute("SELECT count(*) FROM bob_product_evidence_history_v1").fetchone()[0],1)
+                found=m.handle(conn,{"action":"read","digest":first["digest"]})
+                self.assertTrue(found["found"])
+                self.assertFalse(found["record"]["tradeApproved"])
+                self.assertEqual(conn.execute("SELECT payload FROM bob_paper_products").fetchone()[0],FEED)
+            finally:
+                conn.rollback()
+
 if __name__=="__main__":unittest.main()
