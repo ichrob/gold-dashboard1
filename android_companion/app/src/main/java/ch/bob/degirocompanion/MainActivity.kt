@@ -54,17 +54,22 @@ class MainActivity : Activity() {
     private var navigateHandy: ((String, String?) -> Unit)? = null
     private var handyPage = "Start"
     private var homeLocalStatus: TextView? = null
+    private var productRereadStatus: TextView? = null
 
     private fun showHandyPage(page: String, group: String? = null) {
         navigateHandy?.invoke(page, group)
     }
 
     private fun refreshHomeStatus() {
+        if (handyPage == "Produkte") productRereadStatus?.text = ProductRereadMarks.summary(this)
         val reader = if (ProductReadDiagnostics.connected) "verbunden" else "nicht verbunden"
         val workflow = if (WorkflowService.instance != null) "verbunden" else "nicht verbunden"
         val activity = if (MorningReadRun.running || GoldSearchRun.running) "Produktlesen aktiv"
             else if (WorkflowService.instance?.hasActiveSession() == true) "Auftrag aktiv" else "Kein aktiver Leselauf erkannt"
-        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader · Auftragsdienst: $workflow\nServerstatus nicht live geprüft."
+        homeLocalStatus?.textSize = BobDisplayV2.textSize(this)
+        homeLocalStatus?.setTypeface(null, if (BobDisplayV3.strong(this)) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        val separator = if (BobDisplayV3.separateLines(this)) "\n" else " · "
+        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader${separator}Auftragsdienst: $workflow\nServerstatus nicht live geprüft." + BobUiBridgeActivity.statusSuffix(this)
     }
     private lateinit var chatShareStatus: TextView
     private val remoteAudit by lazy { RemoteAuditStore(this) }
@@ -167,6 +172,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        MorningListDelivery.requestLocalCompaction(this)
         refreshHomeStatus()
         if (!localEscrowOpening) termuxCheckLabel?.text = TermuxBridge.displayStatus(this)
         workModeStatus?.text = BobWorkMode.status(this)
@@ -237,6 +243,7 @@ class MainActivity : Activity() {
         label("Deine wichtigsten Funktionen", home)
         section = products
         label("Produkte und DEGIRO-Leser")
+        productRereadStatus = label(ProductRereadMarks.summary(this), products).apply { setTextIsSelectable(true) }
         button("Goldprodukte direkt öffnen") { quickOpen(PhoneTask.OPEN_PRODUCTS) }
         
         // Reuse the ALREADY INSTALLED, signed Bob-Handy accessibility
@@ -341,12 +348,13 @@ class MainActivity : Activity() {
             backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF247245.toInt())
             setTextColor(android.graphics.Color.WHITE)
         }
+        button("Bob Handy · V19 Depot und Forschung") { NativePortfolioView.show(this) }
         button("Bob direkt öffnen") { quickOpen(PhoneTask.OPEN_BOB) }
         button("🎤 Bob zuhören lassen – einmal tippen") { openSpeechRecognizer() }
         section = developer
         label("Aufträge, Entwicklung und Testberichte")
         button("Bob Entwickler · Arbeitszentrale öffnen") {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://entwickler.robsimon.workers.dev/"))) }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://bob-entwickler.robsimon.workers.dev/"))) }
                 .onFailure { AlertDialog.Builder(this).setMessage("Bob Entwickler konnte nicht geöffnet werden.").setPositiveButton("OK", null).show() }
         }
         button("Mit Gemini an Bob arbeiten") {

@@ -18,6 +18,11 @@ internal class OrderReviewLab(private val activity: Activity) {
 
     fun open() {
         close()
+        if (BobSecurityV25Store.practiceLocked(activity)) {
+            AlertDialog.Builder(activity).setMessage("Das künstliche Orderlabor ist durch die optionale Owner-Einstellung gesperrt. Echtgeldschutz unverändert.")
+                .setPositiveButton("Schließen", null).show()
+            return
+        }
         val request = OrderReviewRequest(
             UUID.randomUUID().toString(),
             OrderReviewValues("DE000FB1KRE4","BUY",3,"LIMIT",1300,1300,"EUR","DAY","XSTU",100,4000,10000,0),
@@ -69,6 +74,7 @@ internal class OrderReviewLab(private val activity: Activity) {
         val action = panel.getButton(AlertDialog.BUTTON_POSITIVE)
         var pending: OrderReviewGate.Snapshot? = null
         action.setOnClickListener {
+            if (BobSecurityV25Store.practiceLocked(activity)) { gate.cancel(); panel.dismiss(); return@setOnClickListener }
             val snapshot = pending
             if (snapshot == null) {
                 val result = gate.prepare(request, observe(), dryRun = true)
@@ -84,7 +90,9 @@ internal class OrderReviewLab(private val activity: Activity) {
                 } else {
                     action.isEnabled = false
                     action.postDelayed({
-                        if (panel.isShowing) {
+                        if (panel.isShowing && BobSecurityV25Store.practiceLocked(activity)) {
+                            gate.cancel(); panel.dismiss()
+                        } else if (panel.isShowing) {
                             val result = gate.consume(observe()).code
                             status.text = if (result == "DRY_RUN_NO_CLICK") "Trockenlauf bestanden · 0 Orders"
                                 else "Gesperrt · $result"

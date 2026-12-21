@@ -110,6 +110,27 @@ class OrderReviewGateTest {
         assertEquals(1,ledger.reserved.size)
     }
 
+    @Test fun unavailableClockDiscardsApprovalAndBlocksHandoff() {
+        var failClock = false
+        val protected = OrderReviewGate(ledger, { if (failClock) error("clock unavailable"); now }, { now })
+        failClock = true
+        assertEquals("CLOCK_ERROR",protected.prepare(request,screen(),false).code)
+        failClock = false
+        val first = requireNotNull(protected.prepare(request,screen(),false).snapshot)
+        failClock = true
+        assertFalse(protected.approve(first.id,first.hash))
+        failClock = false
+        assertEquals("NO_SNAPSHOT",protected.consume(screen()).code)
+        val second = requireNotNull(protected.prepare(request,screen(),false).snapshot)
+        assertTrue(protected.approve(second.id,second.hash))
+        now++
+        failClock = true
+        assertEquals("CLOCK_ERROR",protected.consume(screen()).code)
+        failClock = false
+        assertEquals("NO_SNAPSHOT",protected.consume(screen()).code)
+        assertTrue(ledger.reserved.isEmpty())
+    }
+
     @Test fun auditFailureBlocksAndConsumesApproval() {
         ledger.failAudit=true
         assertEquals("AUDIT_FAILED",gate.prepare(request,screen()).code)

@@ -26,7 +26,43 @@ assert.equal(gapFrame.boundary.reason,'unconfirmed-session-gap');
 assert.equal(gapFrame.boundary.previousSource,'biquote · XAU/USD Broker/MT5');
 assert.equal(gapFrame.boundary.nextSource,'biquote · XAU/USD Broker/MT5');
 bundle.history.bars_by_tf['5m'].push({...rows(300000).at(-1),openTime:now,close:99999,isOpen:true});assert.equal(JSON.stringify(ctx.dmiContext(bundle,now)),baseline);
-bundle.history.bars_by_tf['15m'].splice(90,1);assert.equal(ctx.dmiContext(bundle,now).available,false);
+bundle.history.bars_by_tf['15m'].splice(90,1);
+const subhour=ctx.dmiContext(bundle,now).frames['15m'];
+assert.equal(subhour.available,true);
+assert.equal(subhour.inputKind,'derived-complete-ohlc');
+assert.equal(subhour.derivedFrom,'5m');
+assert.equal(subhour.nativeConfirmedClosedBars,9);
+const noChildren=JSON.parse(JSON.stringify(bundle));delete noChildren.history.bars_by_tf['5m'];
+assert.equal(ctx.dmiContext(noChildren,now).frames['15m'].available,false);
+const frozenSubhour=JSON.stringify(bundle);
+const boundary=subhour.nativeBoundary;
+for(const mutate of [
+ a=>a.splice(a.findIndex(b=>b.openTime===boundary.previousOpenAt+900000),1),
+ a=>a.push({...a.find(b=>b.openTime===boundary.previousOpenAt+900000)}),
+ a=>a.find(b=>b.openTime===boundary.previousOpenAt+900000).providerIsOpen=true,
+ a=>a.find(b=>b.openTime===boundary.previousOpenAt+900000).estimated=true,
+ a=>a.find(b=>b.openTime===boundary.previousOpenAt+900000).source='XAUS · datierte XAU/USD-Historie',
+ a=>a.find(b=>b.openTime===boundary.previousOpenAt+900000).instrument='GC=F'
+]){
+ const invalid=JSON.parse(frozenSubhour);mutate(invalid.history.bars_by_tf['5m']);
+ assert.equal(ctx.dmiContext(invalid,now).frames['15m'].available,false);
+}
+// Corrupted off-grid native slots are not absent parent candles.
+// Exact child data must never silently discard an explicitly malformed original.
+const offGridParent=JSON.parse(frozenSubhour);
+offGridParent.history.bars_by_tf['15m'][80].openTime+=1000;
+assert.equal(ctx.dmiContext(offGridParent,now).frames['15m'].available,false);
+assert.equal(JSON.stringify(bundle),frozenSubhour);
+const fiveGap=JSON.parse(JSON.stringify(bundle));
+fiveGap.history.bars_by_tf['5m'].splice(90,1);
+const minuteEnd=Math.floor(now/60000)*60000;
+fiveGap.history.bars_by_tf['1m']=Array.from({length:1000},(_,i)=>{
+ const price=2000+i;
+ return {openTime:minuteEnd-(1000-i)*60000,open:price,close:price,high:price+1,low:price-1,instrument:'XAU/USD',source:'biquote · XAU/USD Broker/MT5',isOpen:false};
+});
+const recovered5=ctx.dmiContext(fiveGap,now).frames['5m'];
+assert.equal(recovered5.available,true);
+assert.equal(recovered5.derivedFrom,'1m');
 assert.equal(ctx.dmiContext(bundle,now+7200000).available,false);
 const unlike=JSON.parse(JSON.stringify(bundle));
 unlike.history.bars_by_tf['1h'].at(-8).source='XAUS · datierte XAU/USD-Historie';

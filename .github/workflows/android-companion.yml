@@ -8,6 +8,8 @@ on:
       - "testdata/owner_product_evidence_v1.json"
       - "testdata/owner_cloudflare_config_v1.json"
       - ".github/workflows/android-companion.yml"
+      - ".github/workflows/bob-android-approved.yml"
+      - "ops/ci/verify-order-audit-recipe.py"
   workflow_dispatch:
 
 permissions:
@@ -21,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: JDK 17
         uses: actions/setup-java@v4
         with:
@@ -41,6 +45,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+      - name: Test fixed Echtgeldschutz candidate on isolated PR runner
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git diff --name-only HEAD^1 HEAD | grep -Eq '^(ops/ci/verify-order-audit-recipe.py|.github/workflows/bob-android-approved.yml)$'; then exit 0; fi
+          python3 ops/ci/verify-order-audit-recipe.py --self-test
+          gate=android_companion/app/src/main/java/ch/bob/degirocompanion/OrderReviewGate.kt
+          test=android_companion/app/src/test/java/ch/bob/degirocompanion/OrderReviewGateTest.kt
+          trap 'git restore -- "$gate" "$test"' EXIT
+          python3 ops/ci/verify-order-audit-recipe.py --apply-fixture
+          gradle -p android_companion :app:testDebugUnitTest --tests 'ch.bob.degirocompanion.OrderReviewGateTest' --no-daemon --stacktrace
       - name: Assemble app and UI test APKs
         run: bash ops/ci/retry-maven-central.sh gradle -p android_companion :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :zentrale:testDebugUnitTest :zentrale:assembleDebug --no-daemon --stacktrace
       - name: Verify parallel test identity and final merged APK permissions
@@ -159,3 +175,4 @@ jobs:
             android_companion/app/build/reports/androidTests/
             android_companion/app/build/outputs/androidTest-results/
           retention-days: 7
+

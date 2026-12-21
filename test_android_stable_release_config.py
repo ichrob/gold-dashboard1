@@ -99,8 +99,14 @@ class AndroidStableReleaseTests(unittest.TestCase):
         self.assertEqual(base.get('cleartextTrafficPermitted'),'false')
         self.assertEqual(len(base.find('trust-anchors')),0)
         domains=root.findall('domain-config')
-        self.assertEqual(len(domains),2)
-        loopback = domains[1]
+        self.assertEqual(len(domains),3)
+        portfolio = domains[1]
+        self.assertEqual(portfolio.get('cleartextTrafficPermitted'), 'false')
+        self.assertEqual(portfolio.find('domain').text, 'bob-entwickler.robsimon.workers.dev')
+        self.assertEqual(portfolio.find('domain').get('includeSubdomains'), 'false')
+        self.assertEqual(portfolio.find('trust-anchors/certificates').get('src'), 'system')
+        self.assertEqual(len(portfolio.find('trust-anchors')),1)
+        loopback = domains[2]
         self.assertEqual(loopback.get('cleartextTrafficPermitted'), 'true')
         self.assertEqual(loopback.find('domain').text, '127.0.0.1')
         self.assertEqual(loopback.find('domain').get('includeSubdomains'), 'false')

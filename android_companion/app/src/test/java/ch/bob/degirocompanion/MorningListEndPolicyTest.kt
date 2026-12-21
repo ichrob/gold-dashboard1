@@ -29,6 +29,70 @@ class MorningListEndPolicyTest {
             action().isins,MorningReadPolicy.Action(MorningReadPolicy.Kind.BLOCK,code="PROTECTED_ORDER_CONFIRM")))
     }
 
+    @Test fun twoOriginalsAtVerifiedFooterPreferOneGuardedGapReframe() {
+        val all=ids+listOf("DE000SQ02JQ6","DE000FG8K0P8","DE000FG77MY4")
+        val visible=action().isins
+        for(count in 5..9) {
+            val seen=all.take(count).toSet()
+            assertTrue(MorningListEndPolicy.needsEarlyGapReframe(
+                page(),2,seen,visible,action(),false))
+            assertFalse(MorningListEndPolicy.needsEarlyGapReframe(
+                page(),2,seen,visible,action(),true))
+        }
+        val seen=all.toSet()
+        for (photos in listOf(0,1,3,4)) {
+            assertFalse(MorningListEndPolicy.needsEarlyGapReframe(
+                page(),photos,seen,visible,action(),false))
+        }
+        assertFalse(MorningListEndPolicy.needsEarlyGapReframe(
+            page().dropLast(1),2,seen,visible,action(),false))
+        assertFalse(MorningListEndPolicy.needsEarlyGapReframe(
+            page(),2,seen,listOf(ids[0],ids[0]),action(),false))
+        for(extra in listOf(MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Limitpreis"),MorningReadPolicy.Node("Kontostand"),
+            MorningReadPolicy.Node("Order platzieren"),
+            MorningReadPolicy.Node("",password=true),
+            MorningReadPolicy.Node("Gold",editable=true,id="search"))) {
+            assertFalse(MorningListEndPolicy.needsEarlyGapReframe(
+                page(extra),2,seen,visible,action(),false))
+        }
+        assertFalse(MorningListEndPolicy.needsEarlyGapReframe(
+            page(),2,seen,visible,
+            MorningReadPolicy.Action(MorningReadPolicy.Kind.BLOCK),false))
+    }
+
+    @Test fun disjointFourAndFiveRowsRequestOneReframeWithoutClaimingFooter() {
+        val all=ids+listOf("DE000SQ02JQ6","DE000FG8K0P8","DE000FG77MY4")
+        val covered=all.take(4).toSet()
+        val visible=all.drop(4)
+        val seen=all.toSet()
+        val collect=MorningReadPolicy.Action(MorningReadPolicy.Kind.COLLECT,isins=visible)
+        val list=listOf(MorningReadPolicy.Node("Hebelprodukte",selected=true))+
+            visible.map { MorningReadPolicy.Node("Gold Unlimited | $it") }
+        assertTrue(MorningListEndPolicy.needsDisjointPageReframe(
+            list,2,seen,covered,visible,collect,false))
+        // The new navigation decision never makes a partial upload valid.
+        assertFalse(MorningListEndPolicy.maySubmitAtEnd(list,2,seen,visible,collect))
+        assertFalse(MorningListEndPolicy.needsDisjointPageReframe(
+            list,2,seen,covered,visible,collect,true))
+        assertFalse(MorningListEndPolicy.needsDisjointPageReframe(
+            list,3,seen,covered,visible,collect,false))
+        assertFalse(MorningListEndPolicy.needsDisjointPageReframe(
+            list,2,seen,covered+visible.first(),visible,collect,false))
+        assertFalse(MorningListEndPolicy.needsDisjointPageReframe(
+            list,2,seen,covered,visible,
+            MorningReadPolicy.Action(MorningReadPolicy.Kind.BLOCK,code="PROTECTED_ORDER_CONFIRM"),false))
+        for(extra in listOf(MorningReadPolicy.Node("Order bestätigen"),
+            MorningReadPolicy.Node("Stückzahl"),MorningReadPolicy.Node("Kontostand"),
+            MorningReadPolicy.Node("",containsInput=true),
+            MorningReadPolicy.Node("",password=true),
+            MorningReadPolicy.Node("Gold",editable=true,id="search"),
+            MorningReadPolicy.Node("Hebelprodukte"))) {
+            assertFalse(MorningListEndPolicy.needsDisjointPageReframe(
+                list+extra,2,seen,covered,visible,collect,false))
+        }
+    }
+
     @Test fun missingFooterOrOrderFormCannotAuthorizeIncompleteUpload() {
         val withoutFooter=page().dropLast(1)
         assertFalse(MorningListEndPolicy.maySubmitAtEnd(withoutFooter,3,ids.toSet(),action().isins,action()))

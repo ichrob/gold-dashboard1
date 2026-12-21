@@ -944,7 +944,7 @@ class WorkflowService : AccessibilityService() {
             healthSource = "CACHE"
             message = "Automatisch: bestätigter gespeicherter Ablauf · keine KI nötig"; return
         }
-        if (!autoCloud) { finish("Lokal kein passender Ablauf; KI-Hilfe für diese App ist ausgeschaltet"); return }
+        if (!autoCloud || !WorkflowSecuritySettings.permitsCloud(WorkflowSecuritySettings.load(this))) { finish("Lokal kein passender Ablauf; KI-Hilfe für diese App ist ausgeschaltet"); return }
         val nodes = WorkflowAuto.context(frame)
         if (nodes.isEmpty()) { finish("Keine freigegebenen Such-/Filterelemente erkannt; Details manuell prüfen"); return }
         val app = selected; val goal = recipeGoal; val token = generation

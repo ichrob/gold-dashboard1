@@ -2,17 +2,25 @@ package ch.bob.degirocompanion
 
 /** Only known negative actions; a cancel label alone never authorizes a click. */
 internal object LoginDialogPolicy {
-    enum class Kind { FINGERPRINT, NOTICE, OFFER }
+    enum class Kind { FINGERPRINT, NOTICE, OFFER, PORTFOLIO_PROMO }
     const val NOTICE = "Bitte geben Sie Ihren PassCode ein, um TouchID / FaceID einzurichten"
     const val OFFER = "TouchID / FaceID aktivieren"
     const val BODY = "Wenn Face/Touch ID aktiviert ist, können Sie sich mit Face/Touch ID anmelden."
+    const val PROMO_TITLE = "Neu: Verfolge die Wertentwicklung deines Portfolios"
+    const val PROMO_CTA = "Jetzt ansehen"
+    val promoCloseLabels = setOf("X", "x", "×", "✕", "Schließen", "Close")
+    fun promoTitle(label: CharSequence?): Boolean = normalize(label).removeSuffix("📈").trim() == PROMO_TITLE
+    fun promoPresent(labels: Set<String>): Boolean = labels.any(::promoTitle) || PROMO_CTA in labels
+    fun promoConfirmed(labels: Set<String>): Boolean = labels.any(::promoTitle) && PROMO_CTA in labels &&
+        labels.none { it in setOf("PassCode", "Order bestätigen", "Bestätigen", "Abbrechen", "Cancel", "Biometric",
+            "Haben Sie Ihren Code vergessen?", "Forgot your passcode?", "Forgot your code?", NOTICE, OFFER) || LocalWorkflow.biometricWord.containsMatchIn(it) }
     /** The actual DEGIRO Markets view keeps the heading and search visible,
      * while bottom tabs can disappear from Android's accessibility tree.
      * Require independent market context, an isolated product-search prompt,
      * and no PIN, biometric, popup or order markers. A PIN dispatch alone is
      * never evidence that login succeeded. */
     fun modalEvidence(labels: Set<String>): Boolean {
-        if (labels.any(LocalWorkflow.biometricWord::containsMatchIn)) return true
+        if (promoPresent(labels) || labels.any(LocalWorkflow.biometricWord::containsMatchIn)) return true
         val dismiss = labels.any { it in setOf("Abbrechen","Cancel","Schließen") }
         val forgot = labels.any { it in setOf("Haben Sie Ihren Code vergessen?","Forgot your passcode?","Forgot your code?") }
         return (forgot && "PassCode" in labels) || (NOTICE in labels && "Schließen" in labels) ||
@@ -30,6 +38,8 @@ internal object LoginDialogPolicy {
     fun normalize(value: CharSequence?) = value?.toString()?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
     fun identify(degiro: Boolean, trustedSystem: Boolean, associated: Boolean,
         labels: Set<String>, afterEntry: Boolean, owner: LoginDialogCheck.Owner? = null): Kind? {
+        // Never let a visible promotion be mistaken for an authenticated Markets page or another dialog.
+        if (promoPresent(labels)) return if (degiro && associated && afterEntry && promoConfirmed(labels)) Kind.PORTFOLIO_PROMO else null
         val cancel = labels.count { it == "Abbrechen" || it == "Cancel" } == 1
         val kinds = mutableListOf<Kind>()
         if (degiro && !afterEntry && NOTICE in labels && "Schließen" in labels) kinds += Kind.NOTICE

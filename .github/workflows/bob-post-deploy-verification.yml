@@ -30,7 +30,12 @@ jobs:
         id: observation
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -m tools.bob_post_deploy_check --github-actions
+        run: |
+          if test -f android_companion/app/src/main/java/ch/bob/degirocompanion/BobDisplayV2.java; then
+            PYTHONPATH=. python ops/runtime-observer/handy_display_v2_release.py --github-actions
+          else
+            python -m tools.bob_post_deploy_check --github-actions
+          fi
       - uses: actions/setup-node@v4
         if: steps.observation.outputs.state == 'verified'
         with:
