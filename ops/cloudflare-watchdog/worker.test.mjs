@@ -22,6 +22,19 @@ function fixture(options = {}) {
       return options.postStatus === 204 ? new Response(null, { status: 204 })
         : Response.json({ workflow_run_id: 123 }, { status: options.postStatus || 200 });
     }
+    if (url.includes('/jobs?')) {
+      if (options.jobError) return new Response('', {status:403});
+      if (options.jobMalformed) return Response.json({total_count:2,jobs:[]});
+      const step = name => ({name,conclusion:'success'});
+      const monitor = {name:'monitor',status:'completed',
+        conclusion: options.guardOnly ? 'skipped' : 'success',
+        steps: options.missingStep ? [] : [
+          step('Record bounded, idempotent KI handoff for verified open issues'),
+          step('Probe both Render services and file a sanitized KI help issue')]};
+      return Response.json({total_count:2, jobs:[monitor,
+        {name:'publication-guard',status:'completed',
+         conclusion:options.guardOnly?'success':'skipped'}]});
+    }
     if (!url.includes('/runs?')) return Response.json({ id: WORKFLOW, state: options.disabled ? 'disabled_manually' : 'active' });
     assert.equal(new URL(url).searchParams.get('status'),null);
     assert.equal(new URL(url).searchParams.get('per_page'),'50');
@@ -85,6 +98,20 @@ test('recent success suppresses fallback', async () => {
   assert.equal((await tick(f.env, f.storage, now, now, f.request)).state, 'recent_success');
   assert.equal(f.posts().length, 0);
 });
+for (const scenario of [
+  {guardOnly:true,expected:'recent_guard_only_deferred'},
+  {jobError:true,expected:'recent_success_unverified'},
+  {jobMalformed:true,expected:'recent_success_unverified'},
+  {missingStep:true,expected:'recent_success_unverified'},
+]) {
+  test('recent non-monitor result is never proof or extra dispatch: '+scenario.expected, async () => {
+    const f=fixture({recent:true,...scenario});
+    assert.equal((await tick(f.env,f.storage,now,now,f.request)).state,scenario.expected);
+    assert.equal(f.posts().length,0);
+    assert.equal(f.calls.filter(x=>x.url.includes('/jobs?')).length,1);
+    assert.equal(f.data.has('attempt'),false);
+  });
+}
 test('dry run does not mutate dispatch ledger or start a run', async () => {
   const f = fixture(); f.env.ENABLED = 'false'; f.env.DRY_RUN = 'true';
   assert.equal((await tick(f.env, f.storage, now, now, f.request)).state, 'dry_run_would_dispatch');

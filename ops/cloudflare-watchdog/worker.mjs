@@ -90,9 +90,9 @@ export async function tick(env, storage, scheduledTime, now = Date.now(), reques
   // Redirects are never followed automatically with a bearer token:
   // Cloudflare may throw before returning HTTP when mode='error'.
   // In manual mode any 3xx is rejected as an ordinary non-2xx response.
-  async function get(suffix) {
+  async function get(suffix, base = BASE) {
     let response;
-    try { response = await request(BASE + suffix, { headers, signal, redirect: 'manual' }); }
+    try { response = await request(base + suffix, { headers, signal, redirect: 'manual' }); }
     catch (error) { throw new Error(safeTransportCode(error)); }
     if (!response || typeof response.ok !== 'boolean') throw new Error('github_response_shape');
     if (!response.ok) throw new Error(`github_read_${response.status}`);
@@ -127,7 +127,40 @@ export async function tick(env, storage, scheduledTime, now = Date.now(), reques
       else recentNonSuccess = true;
     }
   }
-  if (latestSuccessful !== null) return { state: 'recent_success', run_id: latestSuccessful };
+  if (latestSuccessful !== null) {
+    // A successful publication guard is not proof of the monitor. Retain the
+    // existing cooldown in every case, including an unavailable job read.
+    // This bounded read is GitHub-only and cannot trigger a Render probe.
+    let jobs;
+    try {
+      jobs = await get('/' + latestSuccessful + '/jobs?per_page=50',
+        'https://api.github.com/repos/' + REPO + '/actions/runs');
+    } catch {
+      return { state: 'recent_success_unverified', run_id: latestSuccessful };
+    }
+    if (!jobs || !Number.isSafeInteger(jobs.total_count) || jobs.total_count < 1
+        || jobs.total_count > 50 || !Array.isArray(jobs.jobs)
+        || jobs.jobs.length !== jobs.total_count
+        || jobs.jobs.some(j => !j || typeof j.name !== 'string'
+          || j.status !== 'completed' || typeof j.conclusion !== 'string')) {
+      return { state: 'recent_success_unverified', run_id: latestSuccessful };
+    }
+    const monitors = jobs.jobs.filter(j => j.name === 'monitor');
+    const guard = jobs.jobs.filter(j => j.name === 'publication-guard');
+    if (monitors.length === 1 && monitors[0].conclusion === 'success'
+        && Array.isArray(monitors[0].steps)
+        && monitors[0].steps.some(s => s.name === 'Record bounded, idempotent KI handoff for verified open issues'
+            && s.conclusion === 'success')
+        && monitors[0].steps.some(s => s.name === 'Probe both Render services and file a sanitized KI help issue'
+            && s.conclusion === 'success')) {
+      return { state: 'recent_success', run_id: latestSuccessful };
+    }
+    if (monitors.length === 1 && monitors[0].conclusion === 'skipped'
+        && guard.length === 1 && guard[0].conclusion === 'success') {
+      return { state: 'recent_guard_only_deferred', run_id: latestSuccessful };
+    }
+    return { state: 'recent_success_unverified', run_id: latestSuccessful };
+  }
   // A recent failed/skipped/cancelled run must not lead to an immediate
   // second dispatch while GitHub's result indexes are settling.
   if (recentNonSuccess) return { state: 'recent_run_deferred' };
