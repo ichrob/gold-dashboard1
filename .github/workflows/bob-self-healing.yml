@@ -33,11 +33,11 @@ concurrency:
 
 jobs:
   publication-guard:
-    # One audited GitHub-only release; no Render, broker, provider or DB access.
+    # Two explicitly audited GitHub-only releases; no Render, broker, provider or DB access.
     # A mismatch fails visibly and never suppresses scheduled/manual monitoring.
     if: >-
-      (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]')) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]'))
+      (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]') || startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]'))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && (startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]') || startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -53,7 +53,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git show -s --format=%s HEAD)" = 'Bob KI-Handoff #2656 GitHub-only [skip render]'
+          case "$(git show -s --format=%s HEAD)" in
+            'Bob KI-Handoff #2656 GitHub-only [skip render]'|'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]') ;;
+            *) exit 1 ;;
+          esac
           test "$(git show -s --format=%P HEAD | wc -w)" -eq 1
           diff -u <(printf '%s\n' '.github/workflows/bob-self-healing.yml' 'bob_ai_coordination.py' 'test_bob_ai_coordination.py' 'test_self_healing_workflow.py' | LC_ALL=C sort) <(git diff --name-only --no-renames HEAD^ HEAD | LC_ALL=C sort)
           echo 'BOB_2656_GITHUB_ONLY_SCOPE_VERIFIED'

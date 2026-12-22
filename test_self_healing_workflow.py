@@ -29,9 +29,10 @@ class SelfHealingWorkflowTriggerTests(unittest.TestCase):
         )
         guard, monitor = workflow.split("  monitor:", 1)
         title = "Bob KI-Handoff #2656 GitHub-only [skip render]"
-        self.assertIn("github.event_name == 'push' && startsWith", guard)
+        self.assertIn("github.event_name == 'push' && (startsWith", guard)
         self.assertIn("github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'", guard)
         self.assertEqual(guard.count(title), 3)
+        self.assertEqual(guard.count("Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]"), 3)
         self.assertIn("fetch-depth: 2", guard)
         self.assertIn("persist-credentials: false", guard)
         self.assertNotIn("onrender.com", guard)
@@ -56,7 +57,7 @@ class SelfHealingWorkflowTriggerTests(unittest.TestCase):
             "test_bob_ai_coordination.py",
             "test_self_healing_workflow.py",
         ]
-        for bad in (None, "extra", "wrong-title", "missing"):
+        for bad in (None, "extra", "wrong-title", "missing", "diagnostics"):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
                 def git(*args):
                     return subprocess.run(["git", *args], cwd=tmp, check=True,
@@ -71,11 +72,12 @@ class SelfHealingWorkflowTriggerTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("synthetic", encoding="utf-8")
                 git("add", ".")
-                git("commit", "-qm", title + " extra" if bad == "wrong-title" else title)
+                git("commit", "-qm", title + " extra" if bad == "wrong-title" else
+                    "Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]" if bad == "diagnostics" else title)
                 result = subprocess.run(["bash", "-c", shell], cwd=tmp,
                                         capture_output=True, text=True)
-                self.assertEqual(result.returncode == 0, bad is None)
-                self.assertEqual("BOB_2656_GITHUB_ONLY_SCOPE_VERIFIED" in result.stdout, bad is None)
+                self.assertEqual(result.returncode == 0, bad in (None, "diagnostics"))
+                self.assertEqual("BOB_2656_GITHUB_ONLY_SCOPE_VERIFIED" in result.stdout, bad in (None, "diagnostics"))
 
 
 if __name__ == "__main__":

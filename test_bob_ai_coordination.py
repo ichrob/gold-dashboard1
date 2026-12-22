@@ -206,7 +206,58 @@ class CoordinationTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as stopped:
                 c.main()
         self.assertEqual(stopped.exception.code, 1)
-        self.assertEqual(output.getvalue(), "Bob AI handoffs partial: created=2 blocked=1\n")
+        self.assertEqual(output.getvalue(), "Bob AI handoffs partial: created=2 blocked=1\n"
+                         "Bob AI handoff diagnostic: stage=comment-read code=comment-list-too-large\n")
+
+    def test_diagnostics_are_stage_specific_and_never_leak_raw_exceptions(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from urllib.error import HTTPError, URLError
+        private = "PRIVATE_TEST_SENTINEL"
+        for stage, exc, expected in (
+            ("inventory", HTTPError("https://example.invalid/" + private, 403, private, {}, None), "http-403"),
+            ("comment-read", HTTPError("https://example.invalid/" + private, 429, private, {}, None), "http-429"),
+            ("comment-write", URLError(TimeoutError(private)), "timeout"),
+            ("inventory", ValueError("Issue-Suche unvollständig"), "search-incomplete"),
+            ("comment-read", ValueError(private), "invalid-data"),
+            ("comment-write", RuntimeError(private), "unexpected"),
+        ):
+            with self.subTest(stage=stage, expected=expected):
+                def failure(**kwargs):
+                    kwargs["report_stage"](stage)
+                    raise exc
+                output = StringIO()
+                with patch.object(c, "coordinate", side_effect=failure), redirect_stderr(output):
+                    with self.assertRaises(SystemExit) as stopped:
+                        c.main()
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertIn("stage=" + stage + " code=" + expected, output.getvalue())
+                self.assertNotIn(private, output.getvalue())
+
+    def test_stage_reporting_does_not_add_requests_or_change_result(self):
+        rows = [issue("push-unhealthy", 5)]
+        for fail_at in (None, "inventory", "comment-read", "comment-write"):
+            stages, calls = [], []
+            def inventory(**kwargs):
+                if fail_at == "inventory":
+                    raise ValueError("Issue-Suche unvollständig")
+                return rows
+            def requester(method, path, **kwargs):
+                calls.append(method)
+                if method == "GET" and fail_at == "comment-read":
+                    raise ValueError("invalid-comment-list")
+                if method == "POST" and fail_at == "comment-write":
+                    raise RuntimeError("synthetic")
+                return [] if method == "GET" else {}
+            with patch.object(c, "open_issue_rows", side_effect=inventory):
+                if fail_at:
+                    with self.assertRaises(Exception):
+                        c.coordinate(token="x", repo=c.REPO, requester=requester, report_stage=stages.append)
+                    self.assertEqual(stages[-1], fail_at)
+                else:
+                    self.assertEqual(c.coordinate(token="x", repo=c.REPO, requester=requester, report_stage=stages.append), 1)
+            self.assertEqual(calls, {"inventory": [], "comment-read": ["GET"],
+                                    "comment-write": ["GET", "POST"], None: ["GET", "POST"]}[fail_at])
 
 
 if __name__ == "__main__":
