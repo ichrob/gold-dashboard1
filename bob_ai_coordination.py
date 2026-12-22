@@ -158,20 +158,39 @@ def trusted_handoff_exists(*, number, code, token, repo, requester):
     raise ValueError("GitHub response too large")
 
 
+class HandoffCoverageError(ValueError):
+    """Only bounded comment-history failures; other errors remain fatal."""
+    def __init__(self, added, blocked):
+        self.added = added
+        self.blocked = tuple(blocked)
+        super().__init__(self.blocked[0][1])
+
+
 def coordinate(*, token, repo, requester=github_request, limit=MAX_PER_RUN):
     if not token or repo != REPO or type(limit) is not int or not 1 <= limit <= MAX_PER_RUN:
         raise ValueError("configuration-denied")
     cases = verified_cases(open_issue_rows(token=token, repo=repo, requester=requester))
     added = 0
+    blocked = []
     for number, code in cases:
         if added >= limit:
             break
-        if trusted_handoff_exists(number=number, code=code, token=token,
-                                  repo=repo, requester=requester):
+        try:
+            if trusted_handoff_exists(number=number, code=code, token=token,
+                                      repo=repo, requester=requester):
+                continue
+        except ValueError as exc:
+            if str(exc) not in ("comment-list-too-large", "GitHub response too large"):
+                raise
+            # A partial history is never proof of absence. Isolate this case
+            # without publishing a duplicate or starving the remaining cases.
+            blocked.append((number, str(exc)))
             continue
         requester("POST", f"/issues/{number}/comments", token=token, repo=repo,
                   data={"body": handoff(code, number)})
         added += 1
+    if blocked:
+        raise HandoffCoverageError(added, blocked)
     return added
 
 
@@ -180,6 +199,11 @@ def main():
         count = coordinate(token=os.environ.get("GITHUB_TOKEN"),
                            repo=os.environ.get("GITHUB_REPOSITORY"))
         print("Bob AI handoffs created: " + str(count))
+    except HandoffCoverageError as exc:
+        print("Bob AI handoffs partial: created=" + str(exc.added)
+              + " blocked=" + str(len(exc.blocked)), file=sys.stderr)
+        # Still a degraded run; never present partial coverage as recovery.
+        sys.exit(1)
     except Exception:
         # No raw headers, tokens, private diagnostic text or exception dumps.
         print("Bob AI handoff unavailable (watchdog remains independent).", file=sys.stderr)
