@@ -153,6 +153,61 @@ class CoordinationTests(unittest.TestCase):
                 issue("scanner-unreachable", 10, title="unexpected text")]
         self.assertEqual(c.verified_cases(rows), [(1, "scanner-unreachable")])
 
+    def test_long_history_does_not_starve_later_cases(self):
+        rows = [issue("product-quote-evidence-missing", 1),
+                issue("push-unhealthy", 2), issue("scanner-unreachable", 3)]
+        comments = {1: [{"body": "evidence", "user": {"login": "ichrob"}}] * 855}
+        posts = []
+        def requester(method, path, *, token, repo, data=None):
+            number = int(path.split("/")[2])
+            if method == "GET":
+                return comment_page(path, comments.get(number, []))
+            posts.append(number)
+            comments.setdefault(number, []).append({
+                "body": data["body"], "user": {"login": "github-actions[bot]"}})
+            return {}
+        with patch.object(c, "open_issue_rows", return_value=rows):
+            with self.assertRaises(c.HandoffCoverageError) as partial:
+                c.coordinate(token="x", repo=c.REPO, requester=requester)
+            self.assertEqual(partial.exception.added, 2)
+            self.assertEqual(partial.exception.blocked, ((1, "comment-list-too-large"),))
+            self.assertEqual(posts, [2, 3])
+            with self.assertRaises(c.HandoffCoverageError) as retry:
+                c.coordinate(token="x", repo=c.REPO, requester=requester)
+            self.assertEqual(retry.exception.added, 0)
+            self.assertEqual(posts, [2, 3])
+
+    def test_oversized_response_isolated_but_unexpected_error_fatal(self):
+        rows = [issue("product-quote-evidence-missing", 1),
+                issue("push-unhealthy", 2)]
+        for error, expected in (("GitHub response too large", [2]),
+                                ("invalid-comment-list", [])):
+            with self.subTest(error=error):
+                posts = []
+                def requester(method, path, *, token, repo, data=None):
+                    number = int(path.split("/")[2])
+                    if method == "GET":
+                        if number == 1:
+                            raise ValueError(error)
+                        return []
+                    posts.append(number)
+                    return {}
+                with patch.object(c, "open_issue_rows", return_value=rows):
+                    with self.assertRaisesRegex(ValueError, error):
+                        c.coordinate(token="x", repo=c.REPO, requester=requester)
+                self.assertEqual(posts, expected)
+
+    def test_partial_cli_keeps_nonzero_and_sanitized_counts(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        output = StringIO()
+        with patch.object(c, "coordinate", side_effect=c.HandoffCoverageError(
+                2, [(1, "comment-list-too-large")])), redirect_stderr(output):
+            with self.assertRaises(SystemExit) as stopped:
+                c.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(output.getvalue(), "Bob AI handoffs partial: created=2 blocked=1\n")
+
 
 if __name__ == "__main__":
     unittest.main()
