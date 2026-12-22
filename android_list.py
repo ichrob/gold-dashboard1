@@ -80,9 +80,18 @@ def reader_terminal_isins(conn, products, now):
             and proof.get('terminalKind')=='knocked_out'
             and proof.get('terminalDate')==official.get('confirmedOn')
             and proof.get('terminalSourceUrl')==official.get('sourceUrl'))
+        # BNP's own exact verified product record can report terminal status
+        # dynamically, without an SG raw bitmask or a pre-enrolled KO date.
+        # This is only a bounded reader-scheduling decision, never proof of
+        # the cause/date of termination or an execution/approval claim.
+        dynamic_bnp_terminal=(item.get('source')=='BNP Paribas · offizielle Produktdaten'
+            and item.get('identityEvidence')=='source-matched'
+            and proof.get('issuerQuoteFailureProvider')=='BNP'
+            and proof.get('secondaryInactive') is False
+            and raw is None)
         if (item.get('state')!='terminated' or proof.get('issuerVerified') is not True
                 or proof.get('issuerTerminal') is not True or type(proof.get('issuerStatus')) is not int
-                or proof['issuerStatus']!=2 or not (raw_terminal or exact_issuer_knockout)):
+                or proof['issuerStatus']!=2 or not (raw_terminal or exact_issuer_knockout or dynamic_bnp_terminal)):
             continue
         q=by_id[isin].get('quote')
         if isinstance(q,dict) and q.get('productVerified') is True:
