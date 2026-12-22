@@ -32,9 +32,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  publication-guard:
+    # One audited GitHub-only release; no Render, broker, provider or DB access.
+    # A mismatch fails visibly and never suppresses scheduled/manual monitoring.
+    if: >-
+      (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]')) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact publication revision
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify GitHub-only squash scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git show -s --format=%s HEAD)" = 'Bob KI-Handoff #2656 GitHub-only [skip render]'
+          test "$(git show -s --format=%P HEAD | wc -w)" -eq 1
+          diff -u <(printf '%s\n' '.github/workflows/bob-self-healing.yml' 'bob_ai_coordination.py' 'test_bob_ai_coordination.py' 'test_self_healing_workflow.py' | LC_ALL=C sort) <(git diff --name-only --no-renames HEAD^ HEAD | LC_ALL=C sort)
+          echo 'BOB_2656_GITHUB_ONLY_SCOPE_VERIFIED'
   monitor:
+    needs: publication-guard
     # Explicitly audited Android-only releases. Keep scheduled/manual checks and other deployments intact.
     if: >-
+      always() && !cancelled() && needs.publication-guard.result == 'skipped' &&
       (github.event_name != 'push' || (github.event.head_commit.message != 'Bob Handy Display V2 a92310871f08 [skip render]' && github.event.head_commit.message != 'Bob Handy Display V3 status layout 20261217 [skip render]' && github.event.head_commit.message != 'Bob Handy V26 pinned local connection 20261217 [skip render]')) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
