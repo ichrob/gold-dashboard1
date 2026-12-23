@@ -10,6 +10,15 @@ import android.widget.Toast
 class BudgetLaunchActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (intent.action == "ch.bob.zwei.LOCAL_BUDGET_V1") {
+            if (state != null || callingPackage != "ch.bob.zwei.hilfe" ||
+                intent.data != null || intent.getStringExtra("case") != "500/1/407") {
+                finish()
+                return
+            }
+            runLocalBudget()
+            return
+        }
         if (state != null || intent.action != Intent.ACTION_VIEW ||
             intent.dataString != "bobhandy://open-degiro") {
             finish()
@@ -42,5 +51,45 @@ class BudgetLaunchActivity : Activity() {
         } finally {
             finish()
         }
+    }
+
+    private fun runLocalBudget() {
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+        }
+        val lines = listOf("Bob Handy · Offline-Test", "Testprodukt · Keine Order",
+            "Budget 5,00 EUR", "Stückzahl 1", "Limit 4,07 EUR", "Rest vor Gebühren 0,93 EUR")
+        val fields = lines.map { label ->
+            android.widget.TextView(this).apply {
+                text = label
+                textSize = 18f
+                root.addView(this)
+            }
+        }
+        val button = android.widget.Button(this).apply {
+            text = "Bestätigen"
+            isEnabled = false
+            root.addView(this)
+        }
+        setContentView(root)
+        var automatic = false
+        button.setOnClickListener {
+            if (automatic && hasWindowFocus() && !isFinishing && !isDestroyed &&
+                button.isShown && button.text.toString() == "Bestätigen" &&
+                fields.indices.all { fields[it].text.toString() == lines[it] }) {
+                setResult(RESULT_OK, Intent().putExtra("outcome", "LOCAL_CLICK_OK"))
+            }
+            finish()
+        }
+        root.postDelayed({
+            if (!isFinishing && !isDestroyed && hasWindowFocus() && button.isShown) {
+                automatic = true
+                button.isEnabled = true
+                button.performClick()
+                automatic = false
+            }
+            if (!isFinishing && !isDestroyed) finish()
+        }, 1600L)
     }
 }
