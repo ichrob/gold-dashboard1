@@ -58,6 +58,51 @@ class StopLossMockOrderDeviceTest {
         }
     }
 
+    @Test fun offlineBudgetDisplaysRecognitionPressAndVerifiedSingleClickBeforeReturning() {
+        ActivityScenario.launchActivityForResult(StopLossMockOrderActivity::class.java).use { scenario ->
+            val phases = linkedSetOf<String>()
+            var pressVisible = false
+            var successDisabled = false
+            lateinit var button: android.widget.Button
+            lateinit var status: android.widget.TextView
+            scenario.onActivity { activity ->
+                LocalBudgetTestScreen.show(activity)
+                val root = activity.findViewById<android.widget.FrameLayout>(android.R.id.content)
+                    .getChildAt(0) as android.widget.LinearLayout
+                button = (0 until root.childCount).map { root.getChildAt(it) }
+                    .filterIsInstance<android.widget.Button>().single()
+                status = root.getChildAt(root.childCount - 1) as android.widget.TextView
+                assertEquals("Bestätigen", button.text.toString())
+            }
+            val until = android.os.SystemClock.elapsedRealtime() + 6000L
+            while (android.os.SystemClock.elapsedRealtime() < until) {
+                instrumentation.runOnMainSync {
+                    val message = status.text.toString()
+                    phases.add(message)
+                    if (message == "Bestätigen wird gedrückt …") {
+                        pressVisible = button.isShown && button.scaleX < 1f &&
+                            button.scaleY < 1f
+                    }
+                    if (message == "Testklick bestätigt · 0 Orders") {
+                        successDisabled = button.isShown && !button.isEnabled
+                    }
+                }
+                if (successDisabled) break
+                android.os.SystemClock.sleep(25L)
+            }
+            assertTrue(phases.contains("Bestätigen erkannt und sichtbar."))
+            assertTrue("No visible pressed state", pressVisible)
+            assertTrue("No verified visible local success", successDisabled)
+            val result = scenario.result
+            assertEquals(android.app.Activity.RESULT_OK, result.resultCode)
+            val data = result.resultData!!
+            assertEquals("LOCAL_CLICK_OK", data.getStringExtra("outcome"))
+            assertEquals("Bestätigen", data.getStringExtra("observed_label"))
+            assertEquals(1, data.getIntExtra("click_count", -1))
+            assertTrue(data.getBooleanExtra("local_only", false))
+        }
+    }
+
     @Test fun writesAndVerifiesCalculatedModelValuesOnActualMockViews() {
         exercise("HAPPY_PATH","12,43")
     }
