@@ -10,6 +10,14 @@ import android.widget.Toast
 class BudgetLaunchActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (intent.action == OwnerOfflineBudgetProtocol.ACTION) {
+            // This signed native caller may only run the fixed local fixture.
+            // No broker launch, accessibility action, remote command or order path.
+            setResult(RESULT_CANCELED)
+            val id = acceptOwnerOfflineTest(state)
+            if (id == null) finish() else runLocalBudget(id)
+            return
+        }
         if (intent.action == "ch.bob.zwei.LOCAL_BUDGET_V1") {
             if (state != null || callingPackage != "ch.bob.zwei.hilfe" ||
                 intent.data != null || intent.getStringExtra("case") != "500/1/407") {
@@ -53,7 +61,24 @@ class BudgetLaunchActivity : Activity() {
         }
     }
 
-    private fun runLocalBudget() {
+    private fun acceptOwnerOfflineTest(state: Bundle?): String? {
+        if (state != null || intent.data != null || intent.type != null || intent.clipData != null ||
+            !OwnerBridgeTrust.trusted(this, OwnerOfflineBudgetProtocol.ACTION)) return null
+        return try {
+            val keys = intent.extras?.keySet() ?: return null
+            if (keys != setOf(OwnerOfflineBudgetProtocol.CASE, OwnerOfflineBudgetProtocol.ID, OwnerOfflineBudgetProtocol.ISSUED)) return null
+            val id = intent.getStringExtra(OwnerOfflineBudgetProtocol.ID) ?: return null
+            val issued = intent.getLongExtra(OwnerOfflineBudgetProtocol.ISSUED, 0L)
+            val prefs = getSharedPreferences("owner_offline_budget_receipts_v1", MODE_PRIVATE)
+            if (!OwnerOfflineBudgetProtocol.valid(intent.getStringExtra(OwnerOfflineBudgetProtocol.CASE),
+                    id, issued, System.currentTimeMillis(), prefs.getLong("last_issued", 0L))) return null
+            // Persist consumption before any local View click; Android runs this activity on its main thread.
+            if (!prefs.edit().putLong("last_issued", issued).commit()) return null
+            id
+        } catch (_: RuntimeException) { null }
+    }
+
+    private fun runLocalBudget(approvalId: String? = null) {
         val root = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
@@ -142,11 +167,13 @@ class BudgetLaunchActivity : Activity() {
             val dispatched = try { button.performClick() } finally { automatic = false }
             if (LocalBudgetClickPolicy.isVerified(dispatched, clickCount, status.text.toString() == success)
                 && !button.isEnabled && fixtureMatches()) {
-                setResult(RESULT_OK, Intent()
+                val receipt = Intent()
                     .putExtra("outcome", "LOCAL_CLICK_OK")
                     .putExtra("observed_label", "Bestätigen")
                     .putExtra("click_count", clickCount)
-                    .putExtra("local_only", true))
+                    .putExtra("local_only", true)
+                if (approvalId != null) receipt.putExtra(OwnerOfflineBudgetProtocol.ID, approvalId)
+                setResult(RESULT_OK, receipt)
                 finish()
             } else {
                 button.isEnabled = false
