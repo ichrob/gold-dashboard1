@@ -48,7 +48,7 @@ def product_reference(quote, receipt, lookup):
     c=quote.get('conditions') or {}
     p=dict(isin=isin,currency=currency,direction=m.get('direction') or model.get('direction'),
       entry=receipt['priceEur'],quantity=receipt['quantity'],bid=q['bid'],referenceAt=when,
-      source=str(q.get('source') or quote.get('source') or 'Emittentenreferenz')+' · historische Gold/FX-Zuordnung',
+      source=str(q.get('source') or quote.get('source') or 'Emittentenreferenz')+' · zeitlich abgeglichene Gold/FX-Zuordnung',
       goldReference=ref.get('goldReference'),fxReference=ref.get('fxReference'),fxScenario=ref.get('fxReference'),
       referenceConfirmed=True,simpleSpotTurbo=True)
     for k in ('ratio','strike','ko'):
@@ -119,8 +119,10 @@ def check_active_terminal(db, tid, snapshot, quote_fetch):
 def tick(db,bundle,quote_fetch=None,lookup=None):
     import real_trade_journal as journal
     from product_quotes import get_quote
-    from trade_reference import historical_lookup
-    quote_fetch=quote_fetch or get_quote;lookup=lookup or historical_lookup
+    from trade_reference import bundle_lookup
+    # Reuse the already collected original-clock bundle; no extra live I/O.
+    quote_fetch=quote_fetch or get_quote
+    lookup=lookup or (lambda when,currency:bundle_lookup(when,currency,bundle.get('spots')))
     _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat())
     with db() as conn:
         active=conn.execute('SELECT id,snapshot FROM bob_real_trades WHERE active=TRUE ORDER BY opened_at LIMIT 1').fetchone()
