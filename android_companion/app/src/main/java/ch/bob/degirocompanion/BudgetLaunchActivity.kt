@@ -69,27 +69,90 @@ class BudgetLaunchActivity : Activity() {
         }
         val button = android.widget.Button(this).apply {
             text = "Bestätigen"
+            isAllCaps = false
             isEnabled = false
+            root.addView(this)
+        }
+        val status = android.widget.TextView(this).apply {
+            text = "Offline-Test: Bestätigen wird gesucht."
             root.addView(this)
         }
         setContentView(root)
         var automatic = false
+        var clickCount = 0
+        val success = "Testklick bestätigt · 0 Orders"
+        fun active() = hasWindowFocus() && !isFinishing && !isDestroyed &&
+            root.isAttachedToWindow && root.isShown
+        fun fixtureMatches() = fields.indices.all { fields[it].text.toString() == lines[it] }
+
         button.setOnClickListener {
-            if (automatic && hasWindowFocus() && !isFinishing && !isDestroyed &&
-                button.isShown && button.text.toString() == "Bestätigen" &&
-                fields.indices.all { fields[it].text.toString() == lines[it] }) {
-                setResult(RESULT_OK, Intent().putExtra("outcome", "LOCAL_CLICK_OK"))
+            if (automatic && active() && clickCount == 0 &&
+                button.isShown && button.text.toString() == "Bestätigen" && fixtureMatches()) {
+                clickCount++
+                button.isEnabled = false
+                status.text = success
             }
+        }
+
+        // Read and locate only the fixed, locally constructed offline screen.
+        // No accessibility service, external window, gesture, or order path.
+        fun collectButtons(view: android.view.View, into: MutableList<android.widget.Button>) {
+            if (view is android.widget.Button) into.add(view)
+            if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) collectButtons(view.getChildAt(i), into)
+            }
+        }
+        fun observe(view: android.widget.Button): LocalBudgetClickPolicy.Candidate {
+            val rect = android.graphics.Rect()
+            val visible = view.isAttachedToWindow && view.isShown && view.alpha > 0f &&
+                view.getGlobalVisibleRect(rect) && !rect.isEmpty
+            return LocalBudgetClickPolicy.Candidate(
+                view.text.toString(), visible, view.isEnabled, view.isClickable && view.hasOnClickListeners()
+            )
+        }
+        fun fail(code: String) {
+            status.text = "Offline-Test angehalten: $code"
+            setResult(RESULT_CANCELED, Intent().putExtra("outcome", code))
             finish()
         }
-        root.postDelayed({
-            if (!isFinishing && !isDestroyed && hasWindowFocus() && button.isShown) {
-                automatic = true
-                button.isEnabled = true
-                button.performClick()
-                automatic = false
+        fun attempt(remaining: Int) {
+            if (isFinishing || isDestroyed) return
+            if (!active()) {
+                if (remaining > 0) root.postDelayed({ attempt(remaining - 1) }, 150L)
+                else fail("LOCAL_WINDOW_NOT_READY")
+                return
             }
-            if (!isFinishing && !isDestroyed) finish()
-        }, 1600L)
+            if (!fixtureMatches()) {
+                fail("LOCAL_FIXTURE_CHANGED")
+                return
+            }
+            button.isEnabled = true
+            val candidates = mutableListOf<android.widget.Button>()
+            collectButtons(root, candidates)
+            val index = LocalBudgetClickPolicy.select(candidates.map(::observe))
+            val target = candidates.getOrNull(index)
+            // Even a different matching local View is not the synthetic test button.
+            if (target !== button) {
+                button.isEnabled = false
+                fail("LOCAL_CONFIRM_NOT_UNIQUE_VISIBLE")
+                return
+            }
+            status.text = "Bestätigen erkannt und sichtbar."
+            automatic = true
+            val dispatched = try { button.performClick() } finally { automatic = false }
+            if (LocalBudgetClickPolicy.isVerified(dispatched, clickCount, status.text.toString() == success)
+                && !button.isEnabled && fixtureMatches()) {
+                setResult(RESULT_OK, Intent()
+                    .putExtra("outcome", "LOCAL_CLICK_OK")
+                    .putExtra("observed_label", "Bestätigen")
+                    .putExtra("click_count", clickCount)
+                    .putExtra("local_only", true))
+                finish()
+            } else {
+                button.isEnabled = false
+                fail("LOCAL_CLICK_NOT_VERIFIED")
+            }
+        }
+        root.postDelayed({ attempt(4) }, 1600L)
     }
 }
