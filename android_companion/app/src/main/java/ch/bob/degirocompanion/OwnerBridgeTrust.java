@@ -18,7 +18,7 @@ final class OwnerBridgeTrust {
  static String pin(String pkg,String action){
   boolean display1=BobUiProtocol.ACTION.equals(action);
   boolean other=BobDisplayV2Protocol.ACTION.equals(action)||BobDisplayV3Protocol.ACTION.equals(action)||BobSecurityV25Protocol.ACTION.equals(action);
-  if(V26.equals(pkg)&&(display1||other))return PIN26;
+  if(V26.equals(pkg)&&(display1||other||OwnerOfflineBudgetProtocol.ACTION.equals(action)))return PIN26;
   if(V25.equals(pkg)&&other)return PIN25;
   if(SECURITY.equals(pkg)&&display1)return PIN_SECURITY;
   return null;
