@@ -73,6 +73,8 @@ class B2Usage:
     storage_bytes_upper: int
     daily_download_bytes_remaining: int
     monthly_free_download_bytes_remaining: int
+    daily_class_b_requests_remaining: int
+    daily_class_c_requests_remaining: int
     account_wide_verified: bool
     zero_cost_caps_verified: bool
     class_d_disabled_verified: bool
@@ -108,7 +110,8 @@ def admission(usage, account_scope, now, *, upload_bytes, download_bytes):
             usage.external_free_execution_verified)):
         return "free-coverage-unconfirmed"
     values = (usage.storage_bytes_upper, usage.daily_download_bytes_remaining,
-              usage.monthly_free_download_bytes_remaining, upload_bytes, download_bytes)
+              usage.monthly_free_download_bytes_remaining, usage.daily_class_b_requests_remaining,
+              usage.daily_class_c_requests_remaining, upload_bytes, download_bytes)
     if any(type(v) is not int or not 0 <= v <= 10**15 for v in values):
         return "invalid-usage"
     if not 0 < download_bytes <= MAX_ARCHIVE_BYTES or upload_bytes not in (0, download_bytes):
@@ -119,6 +122,11 @@ def admission(usage, account_scope, now, *, upload_bytes, download_bytes):
     if download_bytes > min(MAX_DAILY_DOWNLOAD, usage.daily_download_bytes_remaining,
                             usage.monthly_free_download_bytes_remaining):
         return "download-cap"
+    # Both modes reserve a GetObject and a GetBucketAcl. Publication can
+    # also ListObjectVersions, even if readback reuses an existing object.
+    if (usage.daily_class_b_requests_remaining < 1
+            or usage.daily_class_c_requests_remaining < (2 if upload_bytes else 1)):
+        return "request-cap"
     return "allowed"
 
 
@@ -145,7 +153,8 @@ def reserve(execute, usage, account_scope, reservation_id, original_sha, *,
     expiry = int((observed + MAX_RECEIPT_AGE).timestamp())
     # A read-only claim has no publish identity, and still consumes download
     # reserve. A publish claim is unique for its original content across all
-    # categories handled by this ledger.
+    # categories handled by this ledger. Count the worst-case requests for
+    # every retained claim, including those with ambiguous provider outcomes.
     sql = """INSERT INTO bob_b2_budget_claim_v1
         (reservation_id, account_scope, original_sha, observed_epoch,
          reserved_epoch, upload_bytes, download_bytes)
@@ -157,6 +166,9 @@ def reserve(execute, usage, account_scope, reservation_id, original_sha, *,
           AND NOT EXISTS (SELECT 1 FROM bob_b2_budget_claim_v1 WHERE account_scope<>?)
           AND COALESCE((SELECT SUM(upload_bytes) FROM bob_b2_budget_claim_v1),0) + ? <= ?
           AND COALESCE((SELECT SUM(download_bytes) FROM bob_b2_budget_claim_v1),0) + ? <= ?
+          AND (SELECT COUNT(*) FROM bob_b2_budget_claim_v1) + 1 <= ?
+          AND COALESCE((SELECT SUM(CASE WHEN upload_bytes > 0 THEN 2 ELSE 1 END)
+                        FROM bob_b2_budget_claim_v1),0) + ? <= ?
         ON CONFLICT DO NOTHING
         RETURNING reservation_id"""
     params = (reservation_id, account_scope, original_sha if upload_bytes else None,
@@ -164,7 +176,9 @@ def reserve(execute, usage, account_scope, reservation_id, original_sha, *,
               observed.date().isoformat(), account_scope, upload_bytes,
               STORAGE_LIMIT - usage.storage_bytes_upper, download_bytes,
               min(MAX_DAILY_DOWNLOAD, usage.daily_download_bytes_remaining,
-                  usage.monthly_free_download_bytes_remaining))
+                  usage.monthly_free_download_bytes_remaining),
+              usage.daily_class_b_requests_remaining, 2 if upload_bytes else 1,
+              usage.daily_class_c_requests_remaining)
     # history_turso_index.execute only supports str/int bind parameters.
     # SQL NULL for a read-only claim is explicit, not an untyped libSQL value.
     if upload_bytes == 0:

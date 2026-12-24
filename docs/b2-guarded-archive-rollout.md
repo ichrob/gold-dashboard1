@@ -27,8 +27,9 @@ verified the guarded replacement under the acceptance conditions below.
 The owner's existing private, free external execution environment must have
 affirmative, current evidence of B2 storage including older/hidden versions,
 pending uploads and all other account activity; effective zero-cost account
-caps; daily and monthly free download allowance; no chargeable Class-D event
-notification activity; and all producers' participation in a single ledger.
+caps; daily and monthly free download allowance; remaining daily Class B and
+C request capacity under the account's effective caps; no chargeable Class D
+event notification activity; and all producers' participation in a single ledger.
 Backblaze pricing/limits must be re-verified before changing this policy.
 The code has no provider billing connection and does not infer a hard cap
 from a generic plan label or from one bucket's listing.
@@ -58,9 +59,14 @@ Both receipts must be at most five minutes old, on the current UTC day.
 Optional transfers are bounded to 16 MiB compressed / 128 MiB original per
 attempt, 8 GB total account storage (7 GB warning target), no more than the
 verified daily and monthly download reserves, and at most 1 GB daily
-download budget. An atomic durable claim precedes the transfer and reserves
-the worst case upload/readback. Old/ambiguous claims are retained and count
-conservatively even when a later provider receipt might include them.
+download budget. The same atomic claim reserves one Class B GetObject and
+one Class C GetBucketAcl per attempt. Publication reserves a second Class C
+request for ListObjectVersions. Backblaze lists these classes in its
+[transaction pricing reference](https://www.backblaze.com/cloud-storage/transaction-pricing).
+The owner reports the remaining request capacity after accounting for
+provider reporting delay. Every retained claim counts against both limits,
+including claims from previous days or attempts with ambiguous outcomes.
+The existing ledger stores the transfer type through its upload byte count.
 Explicit operator reconciliation needs verified account/transfer coverage
 and no in-flight requests; this patch implements no automatic reset.
 

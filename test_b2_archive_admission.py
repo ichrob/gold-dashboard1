@@ -27,8 +27,9 @@ class BudgetTests(unittest.TestCase):
     def setUp(self):
         self.scope = "fixture"
         self.now = datetime.now(timezone.utc)
-        self.usage = b2.B2Usage(self.scope, self.now, 500_000, 1000, 1000,
-                                True, True, True, True, True)
+        self.usage = b2.B2Usage(
+            self.scope, self.now, 500_000, 1000, 1000, 50, 50,
+            True, True, True, True, True)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.database = Path(self.directory.name) / "isolated.sqlite"
@@ -78,9 +79,10 @@ class BudgetTests(unittest.TestCase):
     def test_receipt_exact_fields(self):
         data = {**self.usage.__dict__, "observed_at": self.usage.observed_at.isoformat()}
         self.assertEqual(b2.B2Usage.from_json(json.dumps(data).encode()), self.usage)
-        data.pop("all_writers_covered")
-        with self.assertRaises(ValueError):
-            b2.B2Usage.from_json(json.dumps(data).encode())
+        for field in ("all_writers_covered", "daily_class_b_requests_remaining",
+                      "daily_class_c_requests_remaining"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                b2.B2Usage.from_json(json.dumps({k: v for k, v in data.items() if k != field}).encode())
         with self.assertRaises(ValueError):
             b2.B2Usage.from_json(b'{"account_scope":"a","account_scope":"b"}')
 
@@ -107,6 +109,34 @@ class BudgetTests(unittest.TestCase):
                          "reserved")
         self.assertEqual(self.claim("read2", upload=0, download=60, usage=quota),
                          "reservation-denied")
+
+    def test_request_reserve_is_required_before_touching_ledger(self):
+        for b, c, upload, expected in ((0, 2, 100, "request-cap"),
+                                       (1, 1, 100, "request-cap"),
+                                       (1, 0, 0, "request-cap"),
+                                       (True, 2, 0, "invalid-usage"),
+                                       (1, -1, 0, "invalid-usage")):
+            with self.subTest(b=b, c=c, upload=upload):
+                usage = replace(self.usage, daily_class_b_requests_remaining=b,
+                                daily_class_c_requests_remaining=c)
+                executor = Mock()
+                self.assertEqual(b2.reserve(executor, usage, self.scope, "attempt", "a"*64,
+                                            upload_bytes=upload, download_bytes=100), expected)
+                executor.assert_not_called()
+
+    def test_class_b_contention_stops_at_provider_reserve(self):
+        quota = replace(self.usage, daily_class_b_requests_remaining=1)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims = [pool.submit(self.claim, name, upload=0, usage=quota)
+                      for name in ("first", "second")]
+        self.assertEqual(sorted(claim.result() for claim in claims),
+                         ["reservation-denied", "reserved"])
+
+    def test_class_c_budget_is_shared_by_publish_and_restore(self):
+        quota = replace(self.usage, daily_class_c_requests_remaining=3)
+        self.assertEqual(self.claim("publish", usage=quota), "reserved")
+        self.assertEqual(self.claim("read", upload=0, usage=quota), "reserved")
+        self.assertEqual(self.claim("next", upload=0, usage=quota), "reservation-denied")
 
     def test_missing_ledger_scope_does_not_self_provision(self):
         with sqlite3.connect(self.database) as db:
