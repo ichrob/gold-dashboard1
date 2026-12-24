@@ -14,6 +14,7 @@ import product_push
 import phone_access_handoff
 import fibonacci_monitor
 import background_push
+import trade_holiday_review
 import idle_work_schedule as idle_work
 import background_handoff
 import bob_session_store
@@ -989,6 +990,7 @@ def run_background(bundle, *, collector_observation=None):
         rows = conn.execute("SELECT id, subscription, general_enabled, trade_enabled, active_trade, background_config, background_state, selection_evidence, product_selection FROM subscriptions WHERE (general_enabled=TRUE OR (trade_enabled=TRUE AND active_trade=TRUE)) AND background_config IS NOT NULL FOR UPDATE SKIP LOCKED").fetchall()
         for sid, sub, general, trade, active, settings, previous, evidence, selection in rows:
             paused_trade = trade and active and not background_push.trade_monitor_open()
+            paused_requested=settings.get('trade') if paused_trade else None
             if paused_trade:
                 if not general:
                     continue
@@ -1007,8 +1009,8 @@ def run_background(bundle, *, collector_observation=None):
             except Exception as exc:
                 print('BOB_AUDIT write_failed='+type(exc).__name__,flush=True)
             state, events = background_push.advance(previous, settings, market, general, trade and active)
-            if paused_trade and previous and 'trade' in previous:
-                state['trade'] = previous['trade']
+            if paused_trade:
+                state=trade_holiday_review.pause_state(state,previous,paused_requested,int(time.time()*1000))
             linked=settings.get('journalTradeId')
             if trade and active and linked and (previous or {}).get('journalConnected')!=linked+':v2':
                 events.append({'title':'BOB · Trade-Push verbunden',
@@ -1018,12 +1020,24 @@ def run_background(bundle, *, collector_observation=None):
                 state['journalConnected']=linked+':v2'
             delivered = True
             message = None
+            partial_accepted=trade_holiday_review.accepted_groups(previous,int(time.time()*1000))
+            accepted_this_cycle=False
             if events:
                 # Keep risk opt-out/expiry independent of established stop warnings.
                 # A partial failure never consumes either durable checkpoint.
                 groups = background_push.notification_batches(events)
                 for group in groups:
                     message = background_push.compose_events(group)
+                    group_key=trade_holiday_review.group_key(message,group)
+                    if group_key in partial_accepted:
+                        # A prior partial cycle already reached the provider
+                        # with this exact semantic message. No new device claim.
+                        history=state.setdefault('pushHistory',[])
+                        history.append({'at':int(time.time()*1000),'kind':'delivery',
+                            'outcome':'previous-provider-accepted',
+                            'events':[e['data']['eventKind'] for e in group]})
+                        del history[:-50]
+                        continue
                     if linked:message['data']['journalManaged']=True
                     message['data']['traceId'] = market.get('traceId')
                     message['data']['decisionId'] = market.get('decisionId')
@@ -1041,6 +1055,8 @@ def run_background(bundle, *, collector_observation=None):
                     try:
                         webpush(subscription_info=sub,data=json.dumps(message,separators=(',',':')),vapid_private_key=vapid(conn),vapid_claims={'sub':VAPID_SUBJECT},ttl=max(1,min(180,int(remaining/1000))))
                         sent += 1
+                        accepted_this_cycle=True
+                        trade_holiday_review.remember_accepted(partial_accepted,group_key,int(time.time()*1000),message['data'].get('expiresAt'))
                         history = state.setdefault('pushHistory', [])
                         history.append({'at': int(time.time()*1000), 'kind': 'delivery',
                                         'outcome': 'provider-accepted',
@@ -1074,8 +1090,14 @@ def run_background(bundle, *, collector_observation=None):
                 except Exception as exc:
                     print('BOB_REAL_TRADE push_log_failed='+type(exc).__name__,flush=True)
             if delivered:
+                state.pop('partialPushAccepted',None)
                 state['checkedAt']=int(time.time()*1000)
                 conn.execute('UPDATE subscriptions SET background_state=%s::jsonb WHERE id=%s',(json.dumps(state),sid))
+            elif accepted_this_cycle and partial_accepted:
+                # Persist ONLY exact accepted-group evidence; preserve old
+                # trade/risk checkpoints so the rejected group can retry.
+                retry_state={**(previous or {}),'partialPushAccepted':partial_accepted}
+                conn.execute('UPDATE subscriptions SET background_state=%s::jsonb WHERE id=%s',(json.dumps(retry_state),sid))
             if general and evidence and background_push.degiro_entry_allowed():
                 try:
                     checked=product_push.evaluate({**evidence,'capturedAt':int(time.time()*1000),'bundle':bundle,'context':market.get('context',{'direction':'NEUTRAL'})},
@@ -2497,3 +2519,4 @@ if __name__ == "__main__":
     import handset_list_worker
     threading.Thread(target=handset_list_worker.loop,args=(db,),name="bob-handset-list",daemon=True).start()
     BobHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+

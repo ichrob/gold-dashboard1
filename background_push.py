@@ -9,6 +9,7 @@ import evaluator_runtime
 import ko_protection
 import trade_protection_observation
 import trade_protection_context
+import trade_holiday_review
 import time
 from pathlib import Path
 
@@ -356,6 +357,13 @@ def analyze(bundle, settings, *, priority=None, collector_observation=None):
     if trade.get('active') is True:
         result['observedProductQuote']=trade_protection_observation.read(
             trade.get('tradeId'),trade.get('product'),int(time.time()*1000))
+        if result['observedProductQuote'] is None:
+            try:
+                if trade_monitor_open():
+                    import snaptrade_bridge
+                    result['observedProductQuote']=snaptrade_bridge.cached_holding_pair(trade.get('product'),int(time.time()*1000))
+            except Exception:
+                pass  # Optional existing cache; never block Gold/KO monitoring.
         try:
             result['tradeTrendEvidence']=trade_protection_context.trend(bundle,trade.get('dir'),int(time.time()*1000))
         except (TypeError,ValueError,AttributeError,ArithmeticError):
@@ -506,6 +514,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
         if fx_at is not None:
             model['fxScenario'] = fx['rate']
     state = copy.deepcopy(previous or {})
+    state.pop('tradePause',None)
     if not general and not trade_enabled:
         state.pop('signalPending',None)
         state.pop('scenarioPending',None)
@@ -595,8 +604,13 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
             previous_evidence=state.get('productProfitEvidence') or {}
             if previous_evidence.get('tradeId')!=actual.get('tradeId'):
                 previous_evidence={}
-            observed=trade_protection_observation.evidence(actual['product'],
-                market.get('observedProductQuote'),previous_evidence,now)
+            pair=market.get('observedProductQuote')
+            # A fallback must not reset a dedicated same-source peak every
+            # time the normal 120s poll's 90s freshness window closes.
+            if (isinstance(pair,dict) and pair.get('holdingObservation') is True
+                and previous_evidence.get('source') and previous_evidence['source']!=pair.get('source')):
+                pair=None
+            observed=trade_protection_observation.evidence(actual['product'],pair,previous_evidence,now)
             if observed is not None:
                 state['productProfitEvidence']={**observed,'tradeId':actual['tradeId']}
                 if observed.get('givebackAlert') and healthy and trade_monitor_open(now):
@@ -861,7 +875,12 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     old['stop'] = max(old['stop'], t['stop']) if t['dir']=='LONG' else min(old['stop'], t['stop'])
     old['product'] = t.get('product')
     if positive(t.get('target')):
-        old['target'] = (max if t['dir']=='LONG' else min)(old.get('target') or t['target'], t['target'])
+        prior_target=old.get('target')
+        old['target'] = (max if t['dir']=='LONG' else min)(prior_target or t['target'], t['target'])
+        if positive(prior_target) and old['target']!=prior_target:
+            # A genuinely extended plan has a different target crossing.
+            # A stale/less protective client cannot reset the checkpoint.
+            old['targetSent']=False
     state['trade'] = old
     session = market.get('session') or {}
     if session.get('closeReminder') and session.get('date') and old.get('intradayEndDate') != session['date']:

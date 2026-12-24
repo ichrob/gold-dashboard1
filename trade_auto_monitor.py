@@ -123,11 +123,11 @@ def tick(db,bundle,quote_fetch=None,lookup=None):
     from product_quotes import get_quote
     from trade_reference import historical_lookup
     quote_fetch=quote_fetch or get_quote;lookup=lookup or historical_lookup
-    _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat(),candidateCount=None,coverage='single-confirmed-purchase-not-full-depot')
+    _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat(),candidateCount=None,coverage='single-auto-activation-not-full-depot',activeJournalCount=None)
     with db() as conn:
-        active=conn.execute('SELECT id,snapshot FROM bob_real_trades WHERE active=TRUE ORDER BY opened_at LIMIT 1').fetchone()
+        active=conn.execute('SELECT id,snapshot,count(*) OVER() FROM bob_real_trades WHERE active=TRUE ORDER BY opened_at LIMIT 1').fetchone()
     if active:
-        _state.update(status='active',message='Aktiver Trade im Journal registriert; aktuelle Beobachtungen separat prüfen.')
+        _state.update(status='active',activeJournalCount=active[2],message='Aktive Journal-Trades registriert; primärer Originalkursabruf und vorhandene Depotbeobachtungen separat prüfen.')
         check_active_terminal(db,active[0],active[1],quote_fetch)
         return
     with db() as conn:

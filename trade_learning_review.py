@@ -86,6 +86,9 @@ def review(conn, snapshot):
     if not stops:
         out['lessons'].append('Kein auswertbarer Stopp-Verlauf im gehaltenen Zeitraum gespeichert.')
     out['findings'] = findings(rows, start, end, direction, out)
+    # Same bounded, already loaded original observation rows; no additional SQL.
+    import trade_holiday_review
+    out['protectionReplay']=trade_holiday_review.replay(rows,snapshot,(start,end))
     if not out['lessons']:
         out['lessons'].append('Abrechnung und Verlauf vorhanden; dieser Einzeltrade belegt noch keine bessere Handelsregel.')
     return out

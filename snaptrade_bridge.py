@@ -1093,6 +1093,11 @@ def refresh():
 def status():
     with _LOCK:
         result = copy.deepcopy(_STATE)
+        # SETUP_REQUIRED is the process's initial code, even after a valid
+        # encrypted configuration is restored on a closed market day.
+        from background_push import trade_monitor_open
+        result['initialProviderReadPaused']=bool(_CONFIG and result.get('code')=='SETUP_REQUIRED'
+            and result.get('checkedAt') is None and not trade_monitor_open())
         result.update(configured=bool(_CONFIG), running=bool(_THREAD and _THREAD.is_alive()),
                       intervalSeconds=INTERVAL if time.monotonic() < _INTERACTIVE_UNTIL else holding_monitor_interval(result.get('snapshot')),
                       nextCheckSeconds=max(0, math.ceil(_NEXT - time.monotonic())),
@@ -1135,6 +1140,18 @@ def status():
         return result
 
 
+def cached_holding_pair(product, now):
+    from trade_holiday_review import existing_holding_pair
+    if not _LOCK.acquire(blocking=False):
+        return None
+    try:
+        if _STATE.get('code')!='READ_OK':
+            return None
+        return existing_holding_pair(product,_STATE.get('snapshot'),now)
+    finally:
+        _LOCK.release()
+
+
 def cached_stop_comparison(product, model_stop, now):
     # Read only the existing in-process, owner-scoped snapshot. No API request,
     # extra polling, copy of private holdings, or inference of live coverage.
@@ -1169,6 +1186,7 @@ def diagnostics():
         encryption_ready = False
     return {key: value[key] for key in ('code', 'configured', 'running', 'fresh', 'intervalSeconds', 'readOnly', 'realOrders', 'liveQuotes', 'coverageVerified')} | {
         'checkedAt': value.get('checkedAt'), 'encryptionReady': encryption_ready,
+        'initialProviderReadPaused': value.get('initialProviderReadPaused',False),
         'connectionWatch': value.get('connectionWatch'),
         'evidenceGaps': [{k: a.get('evidenceQuality',{}).get(k) for k in (
             'orderRows','positiveFills','noPositiveFill','filledQuantityMissing',

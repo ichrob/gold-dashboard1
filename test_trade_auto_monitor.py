@@ -37,12 +37,13 @@ class AutoMonitorTests(unittest.TestCase):
     with self.assertRaises(ValueError):a.product_reference(q,self.receipt(),self.lookup)
  def test_active_trade_checks_terminal_without_starting_new_trade(self):
   c=Mock();snapshot={'product':{'isin':'DE000FG309G0','currency':'EUR'}}
-  c.execute.return_value.fetchone.return_value=('test-trade',snapshot)
+  c.execute.return_value.fetchone.return_value=('test-trade',snapshot,2)
   db=Mock();db.return_value.__enter__=Mock(return_value=c);db.return_value.__exit__=Mock(return_value=False)
   fetch=Mock()
   with patch.object(a,'check_active_terminal') as check:
    a.tick(db,{},quote_fetch=fetch)
   check.assert_called_once_with(db,'test-trade',snapshot,fetch)
+  self.assertEqual(a.status()['activeJournalCount'],2)
   fetch.assert_not_called()
  def test_delay_is_not_backdated(self):
   out=a.timing(dict(purchase=dict(executedLocal='14.10.2026 13:00:00'),monitorStartedAt='2026-10-14T11:00:30Z'))
