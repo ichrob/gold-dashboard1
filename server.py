@@ -519,6 +519,15 @@ HTML = HTML.replace(b"</body>", degiro_product_audit_panel.PANEL.encode("utf-8")
 HTML = HTML.replace(b"</body>", browserless_public_research.PANEL.encode("utf-8")+b"</body>")
 # Standalone presentation shell (separate from the legacy monolith).
 HTML = HTML.replace(b"</body>", b'<script src="/bob_unified_workspace.js"></script></body>')
+# Only this public, code-only asset (never trade data) is compressed once.
+def _packed_trade_journal():
+    import gzip
+    try:
+        return gzip.compress((BASE_DIR / "real_trade_journal.js").read_bytes(), compresslevel=6, mtime=0)
+    except OSError:
+        return None
+
+REAL_TRADE_JOURNAL_GZIP = _packed_trade_journal()
 SW = SW_PATH.read_bytes() if SW_PATH.exists() else None
 MANIFEST = MANIFEST_PATH.read_bytes() if MANIFEST_PATH.exists() else None
 ICON = ICON_PATH.read_bytes() if ICON_PATH.exists() else None
@@ -2196,10 +2205,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/real_trade_journal.js":
             try:
-                body = (BASE_DIR / "real_trade_journal.js").read_bytes()
+                # V3 is client-only. Compress the static asset once at startup
+                # (not during any request) to reduce the usual browser wire size.
+                from json_response import accepts_gzip
+                packed = REAL_TRADE_JOURNAL_GZIP is not None and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+                body = REAL_TRADE_JOURNAL_GZIP if packed else (BASE_DIR / "real_trade_journal.js").read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/javascript; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Content-Length", str(len(body)))
+                if packed:
+                    self.send_header("Content-Encoding", "gzip")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(body)

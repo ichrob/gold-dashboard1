@@ -11,6 +11,30 @@ import trade_holiday_review
 import trade_portfolio_alerts
 import trade_protection_observation
 
+def cached_stop_view(item, stored, quote, now):
+    """Expose only the existing cached comparison; no provider or SQL reads."""
+    product = item.get('snapshot', {}).get('product')
+    ident = trade_protection_observation.identity(product)
+    trade = stored.get('trade') or {}
+    view = stored.get('cachedStopReview') or {}
+    retrieved = view.get('retrievedAt')
+    at = quote.get('dataAt')
+    if (not ident or item.get('active') is not True or trade.get('tradeId') != item.get('id')
+            or trade_protection_observation.identity(trade.get('product')) != ident
+            or quote.get('identity') != ident or quote.get('tradeId') != item.get('id')
+            or quote.get('status') != 'observed-gross-only' or quote.get('brokerVerified') is not False
+            or not background_push.positive(at) or not 0 <= now-at <= 90000
+            or view.get('status') != 'cached-unverified-stop-comparison'
+            or view.get('brokerVerified') is not False or view.get('activeStopVerified') is not False
+            or view.get('currency') != ident[2] or not background_push.positive(view.get('cachedStop'))
+            or not background_push.positive(view.get('modelStop')) or not background_push.positive(retrieved)
+            or not 0 <= now-retrieved <= 21600000):
+        return None
+    return {**{k:view[k] for k in ('status','brokerVerified','activeStopVerified','currency',
+                                   'cachedStop','modelStop','retrievedAt')},
+            'productQuoteAt':at}
+
+
 def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_real_trades (
       id TEXT PRIMARY KEY, opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -339,6 +363,8 @@ def handle(conn,action,payload):
                     and 0<=now_ms-quote['dataAt']<=90000):
                     item['observedProductProtection']={k:quote.get(k) for k in (
                         'bid','ask','dataAt','profitGross','peakGross','givebackGross','source','brokerVerified')}
+                    cached=cached_stop_view(item,stored,quote,now_ms)
+                    if cached is not None:item['cachedStopReview']=cached
         devices=conn.execute("SELECT trade_enabled,active_trade,background_config FROM subscriptions").fetchall()
         for item in result['trades']:
             item['pushDevices']=sum(1 for enabled,active,cfg in devices if enabled and active and
