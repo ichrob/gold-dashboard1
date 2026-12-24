@@ -155,6 +155,19 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(decide({**data, "observed_at": (self.now-timedelta(minutes=6)).isoformat()}),
                          "source-inventory-stale")
 
+    def test_legacy_snapshot_cannot_contact_provider(self):
+        snapshot = Path(self.directory.name) / "snapshot.sql"
+        snapshot.write_text("unused snapshot")
+        argv = ["verify_archive.py", str(snapshot), "--bucket", "fixture"]
+        provider = Mock()
+        with patch.dict(sys.modules, {"boto3": provider, "botocore.config": Mock()}), \
+                patch.object(sys, "argv", argv), patch("sys.stderr", new_callable=io.StringIO) as error:
+            with self.assertRaises(SystemExit) as stopped:
+                verify_archive.main()
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("Snapshot publication requires a guarded quota receipt", error.getvalue())
+        provider.client.assert_not_called()
+
     def test_existing_cli_guarded_publication_and_independent_restore(self):
         folder = Path(self.directory.name)
         root = Path(EXTERNAL).parent

@@ -186,6 +186,8 @@ def main():
             args.guarded_proof_file is not None and args.restore_sha256 is not None
             and args.version_id is None):
         parser.error("Guarded transfer requires receipt, claim ID and result file, with a snapshot or pinned restore")
+    if args.snapshot is not None and args.guarded_proof_file is None:
+        parser.error("Snapshot publication requires a guarded quota receipt and shared reservation")
     if bool(args.guarded_source_proof_file) != bool(args.guarded_proof_file and not args.restore_sha256):
         parser.error("Guarded publication requires an exact source and cross-provider inventory proof")
     if args.version_id is not None and (args.restore_sha256 is None or not args.version_id.strip() or args.version_id == "null"):
@@ -198,7 +200,6 @@ def main():
         parser.error("Compressed receipt requires --version-id")
     import boto3
     from botocore.config import Config
-    from botocore.exceptions import ClientError
     if args.restore_sha256 is not None:
         if (args.snapshot or not re.fullmatch("[a-f0-9]{64}", args.restore_sha256)
                 or args.source_bytes is None or args.source_bytes <= 0):
@@ -211,20 +212,16 @@ def main():
     else:
         if not args.snapshot or args.source_bytes is not None:
             parser.error("Supply a snapshot or --restore-sha256 with --source-bytes")
-        if args.guarded_proof_file is not None:
-            from b2_archive_admission import MAX_SOURCE_BYTES
-            if not 0 < args.snapshot.stat().st_size <= MAX_SOURCE_BYTES:
-                parser.error("Guarded archive exceeds the bounded source size")
-            with args.snapshot.open("rb") as handle:
-                source = handle.read(MAX_SOURCE_BYTES + 1)
-            if not 0 < len(source) <= MAX_SOURCE_BYTES:
-                parser.error("Guarded archive exceeds the bounded source size")
-        else:
-            source = args.snapshot.read_bytes()
+        from b2_archive_admission import MAX_SOURCE_BYTES
+        if not 0 < args.snapshot.stat().st_size <= MAX_SOURCE_BYTES:
+            parser.error("Guarded archive exceeds the bounded source size")
+        with args.snapshot.open("rb") as handle:
+            source = handle.read(MAX_SOURCE_BYTES + 1)
+        if not 0 < len(source) <= MAX_SOURCE_BYTES:
+            parser.error("Guarded archive exceeds the bounded source size")
         digest, size = hashlib.sha256(source).hexdigest(), len(source)
         with tempfile.TemporaryDirectory() as before:
-            counts = restore(source, before, require_compact=(
-                args.guarded_proof_file is not None or args.require_compact))
+            counts = restore(source, before, require_compact=True)
     key = f"bob/operations/{digest}.sql.gz"
     if args.guarded_proof_file is not None:
         # The new path is explicit; do not silently move the existing archive
@@ -300,28 +297,14 @@ def main():
                           **({"config": Config(retries={"total_max_attempts": 1})}
                              if args.version_id is not None else {}))
     location = {"Bucket": args.bucket, "Key": key}
-    if args.restore_sha256 is not None:
-        if args.version_id is not None:
-            counts = restore_version(client, location, args.version_id, digest, size,
-                                     gzip_digest=args.gzip_sha256, gzip_size=args.gzip_bytes,
-                                     reserve_proof=os.environ.get("JOURNAL_FREE_RESERVE"))
-            print(key, "pinned-version-verified", counts)
-        else:
-            print(key, "current-version-only", verify_download(client.get_object(**location), digest, size, require_compact=True))
-        return
-    try:
-        download = client.get_object(**location)
-    except ClientError as error:
-        if (error.response["ResponseMetadata"]["HTTPStatusCode"] != 404
-                or error.response.get("Error", {}).get("Code") not in {"NoSuchKey", "404", "NotFound"}):
-            raise
-        client.put_object(**location, Body=gzip.compress(source, mtime=0),
-                          ContentType="application/gzip", ServerSideEncryption="AES256")
-        download = client.get_object(**location)
-    del source
-    if verify_download(download, digest, size, require_compact=args.require_compact) != counts:
-        raise ValueError("Restored table counts differ")
-    print(key, counts)
+    if args.version_id is not None:
+        counts = restore_version(client, location, args.version_id, digest, size,
+                                 gzip_digest=args.gzip_sha256, gzip_size=args.gzip_bytes,
+                                 reserve_proof=os.environ.get("JOURNAL_FREE_RESERVE"))
+        print(key, "pinned-version-verified", counts)
+    else:
+        print(key, "current-version-only",
+              verify_download(client.get_object(**location), digest, size, require_compact=True))
 
 
 if __name__ == "__main__":

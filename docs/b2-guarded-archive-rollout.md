@@ -1,10 +1,10 @@
 # Backblaze B2: optional guarded archive integration
 
-This is an opt-in extension of the existing journal archive command. It does
-not start a service, a new writer, a cron job, an Aiven task, or a Render build.
-It does not change the legacy archive invocation or the active simulation
-ledger. Do not switch the existing archive owner to this option until the
-following production acceptance conditions are satisfied.
+This draft changes the existing journal archive command so new snapshots
+require guarded publication. Existing restore commands remain available.
+The draft starts no service, cron job, Aiven task, or Render build. Keep the
+current backup path in service until its existing owner has configured and
+verified the guarded replacement under the acceptance conditions below.
 
 ## Authority and placement
 
@@ -66,7 +66,7 @@ and no in-flight requests; this patch implements no automatic reset.
 
 ## Use the existing archive owner
 
-The existing `verify_archive.py` has an optional guarded mode. In addition to
+Snapshot publication through `verify_archive.py` requires guarded mode. In addition to
 the current source snapshot and bucket options, pass:
 
 * `--guarded-proof-file`: private current account quota receipt.
