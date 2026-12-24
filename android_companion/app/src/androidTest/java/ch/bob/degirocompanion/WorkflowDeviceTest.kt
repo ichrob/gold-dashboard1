@@ -1157,6 +1157,25 @@ class WorkflowDeviceTest {
         assertFalse(LocalWorkflow.allowedApp(context.packageName))
         main { assertFalse(WorkflowService.instance!!.begin(context.packageName,null)) }
     }
+    @Test fun biometricFixtureOneOwnedCrossAppClickAfterSyntheticPermit() {
+        // Device CI exercises the real accessibility service, NOT the real biometric sensor.
+        val id = java.util.UUID.randomUUID().toString()
+        val prefs = context.getSharedPreferences(BiometricFixtureSession.PREFS,0)
+        assertTrue(prefs.edit().clear().commit())
+        assertTrue(BiometricFixtureSession.isTrustedFixture(context))
+        val grant = BiometricFixturePermit.fromBiometricResult(id,SystemClock.elapsedRealtime(),true)!!
+        main { assertTrue(WorkflowService.instance!!.startBiometricFixture(grant)) }
+        context.startActivity(Intent().setClassName(app,app + ".MainActivity")
+            .putExtra("mode",BiometricFixturePermit.MODE).putExtra(BiometricFixturePermit.EXTRA_ID,id)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        await("Cross-app fixture single click missing") {
+            prefs.getString("runId",null) == id && prefs.getString("state",null) == "PASSED"
+        }
+        assertEquals(1,prefs.getInt("clicks",0))
+        assertTrue(prefs.getBoolean("destinationVerified",false))
+        assertTrue(prefs.getBoolean("biometricVerified",false))
+        main { assertFalse(WorkflowService.instance!!.startBiometricFixture(grant)) }
+    }
     @Test fun stopBeforeAppLaunchInvalidatesPendingAutomation() {
         main {
             assertTrue(WorkflowService.instance!!.beginAutomatic(app,goal,false))
