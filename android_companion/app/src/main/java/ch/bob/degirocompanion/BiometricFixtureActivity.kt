@@ -70,7 +70,7 @@ class BiometricFixtureActivity : Activity() {
         if (WorkflowService.instance == null) {
             status.text = "Auftrags-Bedienungshilfe einschalten. Kein Klick."; return
         }
-        if (!WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) {
+        if (BobSecurityV25Store.practiceLocked(this) || !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this))) {
             status.text = "Nur-Lesen-Regel aktiv. Kein Klick."; return
         }
         val manager = getSystemService(BiometricManager::class.java)
