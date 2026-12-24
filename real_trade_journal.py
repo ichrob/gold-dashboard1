@@ -6,6 +6,8 @@ import background_push
 import product_trade_history
 import trade_risk_review
 import trade_completion_notice
+import trade_protection_context
+import trade_protection_observation
 
 def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS bob_real_trades (
@@ -253,7 +255,12 @@ def handle(conn,action,payload):
             if (old.get('product') or {}).get('currency','EUR')!=(t.get('product') or {}).get('currency','EUR') or old.get('dir')!=t.get('dir') or any((old.get('product') or {}).get(k)!=(t.get('product') or {}).get(k) for k in ('isin','entry','quantity')):
                 raise ValueError('Überwachung passt nicht zum gespeicherten Kauf')
             snapshot['purchase']=old.get('purchase')
+            # Bind acquisition cost to the exact activated receipt identity.
+            # Never trust a newly submitted cost identity from an active device.
+            snapshot['purchaseIdentity']=trade_protection_observation.identity(snapshot.get('product'))
         if previous and previous[1].get('purchase'):snapshot['purchase']=previous[1]['purchase']
+        if previous and previous[1].get('purchaseIdentity'):
+            snapshot['purchaseIdentity']=previous[1]['purchaseIdentity']
         if previous and previous[1].get('terminalEvidence'):
             for key in ('terminalEvidence','closureSource','monitoringStatus','closedAt'):
                 snapshot[key]=previous[1].get(key)
@@ -315,7 +322,7 @@ def handle(conn,action,payload):
 
 def observe(conn,bundle):
     # Runs independently of notification permission, including with the app closed.
-    for tid,settings,state in conn.execute('SELECT id,settings,state FROM bob_real_trades WHERE active=TRUE FOR UPDATE').fetchall():
+    for tid,settings,state,snapshot in conn.execute('SELECT id,settings,state,snapshot FROM bob_real_trades WHERE active=TRUE FOR UPDATE').fetchall():
         now=int(time.time()*1000)
         if now-state.get('journalCheckedAt',0)<25000:continue
         try:
@@ -328,12 +335,30 @@ def observe(conn,bundle):
             evidence['planAfter']=next_state.get('trade');evidence['recommendations']=events
             if next_state.get('productProfitEvidence') is not None:
                 evidence['productProfitEvidence']=next_state['productProfitEvidence']
+                try:
+                    costs=trade_protection_context.acquisition_view(snapshot,next_state['productProfitEvidence'],market,state.get('acquisitionEvidence'),int(time.time()*1000))
+                    next_state['acquisitionEvidence']=trade_protection_context.preserve_acquisition_peak(costs,state.get('acquisitionEvidence'),snapshot)
+                except (TypeError,ValueError,AttributeError,ArithmeticError):
+                    next_state['acquisitionEvidence']={'status':'acquisition-evidence-unavailable','brokerVerified':False,'netProfitCHF':None}
+                evidence['acquisitionEvidence']=next_state['acquisitionEvidence']
+            else:
+                next_state.pop('acquisitionEvidence',None)
+            evidence['tradeTrendEvidence']=next_state.get('tradeTrendEvidence')
             model=(settings.get('trade') or {}).get('product')
             point=product_trade_history.calculate(model,bundle.get('spots'))
             if point:
                 stop=(evidence.get('planAfter') or {}).get('stop')
                 product_stop=background_push.product_price({**model,'fxScenario':point['fxRate']},stop)
                 evidence['productEvidence']={**point,'stop':product_stop,'provenance':'contemporaneous-model-not-broker'}
+                # Compare cached broker observation, not an order mutation.
+                try:
+                    import snaptrade_bridge
+                    next_state['cachedStopReview']=snaptrade_bridge.cached_stop_comparison(model,product_stop,int(time.time()*1000))
+                except Exception:
+                    next_state['cachedStopReview']={'status':'cached-stop-review-unavailable','brokerVerified':False,'activeStopVerified':False}
+            else:
+                next_state.pop('cachedStopReview',None)
+            evidence['cachedStopReview']=next_state.get('cachedStopReview')
 
             evidence['delivery']='Nur protokolliert; tatsächlicher Push-Versand wird separat erfasst'
             event(conn,tid,'observation',evidence,str(now))

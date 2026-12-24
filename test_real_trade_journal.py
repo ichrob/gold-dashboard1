@@ -19,7 +19,7 @@ class JournalTests(unittest.TestCase):
   saved=json.loads(c.execute.call_args_list[1].args[1][2]);self.assertEqual(saved['actualExecution']['netEUR'],8)
   self.assertFalse(saved['active'])
  def test_observes_without_push_subscription_and_keeps_recommendations(self):
-  c=self.conn();settings={'trade':self.trade()};c.execute.return_value.fetchall.return_value=[('real-1',settings,{})]
+  c=self.conn();settings={'trade':self.trade()};c.execute.return_value.fetchall.return_value=[('real-1',settings,{},self.trade())]
   with patch.object(j.background_push,'analyze',return_value={'price':101,'dataAt':1}),patch.object(j.background_push,'advance',return_value=({'trade':{'stop':95}},[{'title':'STOP'}])) as advance,patch.object(j,'event') as event:
    j.observe(c,{})
    self.assertEqual(advance.call_args.args[-2:],(False,True))
@@ -68,6 +68,7 @@ class AutomaticMonitoringTests(JournalTests):
   insert=next(call for call in c.execute.call_args_list if 'INSERT INTO bob_real_trades' in call.args[0])
   saved=json.loads(insert.args[1][2])
   self.assertTrue(saved['active']);self.assertEqual(saved['purchase'],old['purchase'])
+  self.assertEqual(saved['purchaseIdentity'],['DE000AA00000','SHORT','EUR',9.73,2])
  def test_purchase_cannot_start_different_position(self):
   old=PurchaseTests().purchase();t=self.monitored(old);t['product']['quantity']=3
   with self.assertRaises(ValueError):j.handle(self.conn((False,old)),'write',{'trade':t})

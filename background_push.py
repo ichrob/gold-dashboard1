@@ -8,6 +8,7 @@ import subprocess
 import evaluator_runtime
 import ko_protection
 import trade_protection_observation
+import trade_protection_context
 import time
 from pathlib import Path
 
@@ -355,6 +356,10 @@ def analyze(bundle, settings, *, priority=None, collector_observation=None):
     if trade.get('active') is True:
         result['observedProductQuote']=trade_protection_observation.read(
             trade.get('tradeId'),trade.get('product'),int(time.time()*1000))
+        try:
+            result['tradeTrendEvidence']=trade_protection_context.trend(bundle,trade.get('dir'),int(time.time()*1000))
+        except (TypeError,ValueError,AttributeError,ArithmeticError):
+            result['tradeTrendEvidence']={'phase':'insufficient-evidence','comparisonOnly':True,'affectsApproval':False}
     return result
 
 
@@ -508,6 +513,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
         state.pop('trade', None)
         state.pop('continuedCalculation', None)
         state.pop('productProfitEvidence', None)
+        state.pop('tradeTrendEvidence', None)
         return state, []
     events = []
     risk = market.get('risk')
@@ -593,10 +599,21 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
                 market.get('observedProductQuote'),previous_evidence,now)
             if observed is not None:
                 state['productProfitEvidence']={**observed,'tradeId':actual['tradeId']}
+                if observed.get('givebackAlert') and healthy and trade_monitor_open(now):
+                    add('product-giveback', 'TRADE-HINWEIS · Beobachteter Gewinnrückgang',
+                        'Originaler Anbieter-Geldkurs: beobachteter Bruttogewinn unter dem bisherigen Höchststand. '
+                        'Aktuellen DEGIRO-Kurs, Kosten und vorhandenen Stop selbst prüfen. Keine Netto- oder Ausführungsbestätigung.')
+                    events[-1]['data']['productQuoteAt']=observed.get('dataAt')
+                elif observed.get('givebackAlert'):
+                    state['productProfitEvidence'].update(givebackAlert=False,warnedPeakAt=previous_evidence.get('warnedPeakAt'))
             else:
                 state.pop('productProfitEvidence',None)
         else:
             state.pop('productProfitEvidence',None)
+        if trade_enabled and requested.get('active') and actual.get('tradeId')==requested.get('tradeId'):
+            state['tradeTrendEvidence']=market.get('tradeTrendEvidence') or {'phase':'insufficient-evidence','comparisonOnly':True,'affectsApproval':False}
+        else:
+            state.pop('tradeTrendEvidence',None)
         return state, present_events(events, settings, market)
     channel = 'trade' if trade_enabled and settings.get('trade') else 'general'
     # Market closure does not produce a stale/recovery push. On reopening,
@@ -1021,12 +1038,12 @@ def notification_batches(events):
 def compose_events(events):
     """Urgent action first; advisory plans never compete with an exit warning."""
     priority = {'ko-hit': 0, 'stop-hit': 1, 'personal-risk': 2, 'reversal': 3,
-                'risk-exit': 3, 'data-unavailable': 4, 'stop-near': 5, 'product-profit-gap': 5, 'target-extension': 6, 'target': 7,
+                'risk-exit': 3, 'data-unavailable': 4, 'stop-near': 5, 'product-profit-gap': 5, 'product-giveback': 5, 'target-extension': 6, 'target': 7,
                 'signal-change': 7, 'market-scenario': 7}
     ordered = sorted(events, key=lambda e: priority.get(e['data']['eventKind'], 8))
     message = copy.deepcopy(ordered[0])
     urgent = ordered[0]['data']['eventKind'] in ('ko-hit', 'stop-hit', 'reversal', 'risk-exit')
-    advisory = {'target', 'target-extension', 'trailing-stop', 'profit-protection', 'profit-weak', 'product-profit-gap', 'signal-change', 'market-scenario', 'initial-stop', 'risk-warning', 'risk-confirmed'}
+    advisory = {'target', 'target-extension', 'trailing-stop', 'profit-protection', 'profit-weak', 'product-profit-gap', 'product-giveback', 'signal-change', 'market-scenario', 'initial-stop', 'risk-warning', 'risk-confirmed'}
     visible = [e for e in ordered if not urgent or e['data']['eventKind'] not in advisory]
     message['body'] = ' | '.join(e['body'] for e in visible)
     message['data']['events'] = [e['data']['eventKind'] for e in ordered]

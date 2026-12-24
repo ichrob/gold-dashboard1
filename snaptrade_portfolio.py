@@ -95,6 +95,11 @@ def journal_rows(data, category, number, text):
                     securityCurrency=text(security_currency,3), securityKind=text(security_type,32),
                     optionType=text(row.get('option_type'),40), fxRate=number(row.get('fx_rate')),
                     externalReference=identity(row['external_reference_id']) if row.get('external_reference_id') else None)
+        if category == 'orders':
+            # Keep explicit requested/canceled quantities separate from fills.
+            # Never infer the quantity still protected by an order.
+            item['placedQuantity'] = number(row.get('total_quantity'))
+            item['canceledQuantity'] = number(row.get('canceled_quantity'))
         result.append(item)
     return result
 
