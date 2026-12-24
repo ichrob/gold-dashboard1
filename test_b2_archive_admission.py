@@ -198,6 +198,21 @@ class BudgetTests(unittest.TestCase):
         self.assertIn("Snapshot publication requires a guarded quota receipt", error.getvalue())
         provider.client.assert_not_called()
 
+    def test_unpinned_or_invalid_version_restore_cannot_contact_provider(self):
+        common = ["verify_archive.py", "--bucket", "fixture",
+                  "--restore-sha256", "a" * 64, "--source-bytes", "64"]
+        for version in (None, "", "null", " fixture-version"):
+            with self.subTest(version=version):
+                argv = common if version is None else common + ["--version-id", version]
+                provider = Mock()
+                with patch.dict(sys.modules, {"boto3": provider, "botocore.config": Mock()}), \
+                        patch.object(sys, "argv", argv), patch("sys.stderr", new_callable=io.StringIO) as error:
+                    with self.assertRaises(SystemExit) as stopped:
+                        verify_archive.main()
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("--version-id", error.getvalue())
+                provider.client.assert_not_called()
+
     def test_existing_cli_guarded_publication_and_independent_restore(self):
         folder = Path(self.directory.name)
         root = Path(EXTERNAL).parent
@@ -256,6 +271,14 @@ class BudgetTests(unittest.TestCase):
                 verify_archive.main()
             with patch.object(sys, "argv", pinned):
                 verify_archive.main()
+            existing = ["verify_archive.py", "--bucket", "fixture",
+                        "--restore-sha256", digest, "--source-bytes", str(len(source)),
+                        "--version-id", "fixture-version",
+                        "--gzip-sha256", hashlib.sha256(payload).hexdigest(),
+                        "--gzip-bytes", str(len(payload))]
+            with patch.object(sys, "argv", existing), patch.dict(os.environ, {
+                    "JOURNAL_FREE_RESERVE": f"{self.now.isoformat()},100000,100000"}):
+                verify_archive.main()
         self.assertEqual((folder / "receipt.json").stat().st_mode & 0o777, 0o600)
         receipt = json.loads((folder / "receipt.json").read_text())
         restored = json.loads((folder / "restore.json").read_text())
@@ -265,7 +288,9 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(receipt["created"])
         self.assertFalse(restored["created"])
         client.put_object.assert_called_once()
-        self.assertEqual(client.get_object.call_count, 2)
+        self.assertEqual(client.get_object.call_count, 3)
+        self.assertTrue(all(call.kwargs["VersionId"] == "fixture-version"
+                            for call in client.get_object.call_args_list))
 
 
 class ReceiptTests(unittest.TestCase):

@@ -118,7 +118,8 @@ def require_download_reserve(proof, now, gzip_size):
 
 def restore_version(client, location, version_id, digest, size, *, gzip_digest, gzip_size, reserve_proof):
     """Read only the recorded version and check both independent byte receipts."""
-    if not isinstance(version_id, str) or not version_id.strip() or version_id.strip() == "null":
+    if (not isinstance(version_id, str) or not version_id.strip()
+            or version_id != version_id.strip() or version_id == "null"):
         raise ValueError("An immutable archive version is required")
     if (not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
             or type(size) is not int or size <= 0
@@ -190,7 +191,10 @@ def main():
         parser.error("Snapshot publication requires a guarded quota receipt and shared reservation")
     if bool(args.guarded_source_proof_file) != bool(args.guarded_proof_file and not args.restore_sha256):
         parser.error("Guarded publication requires an exact source and cross-provider inventory proof")
-    if args.version_id is not None and (args.restore_sha256 is None or not args.version_id.strip() or args.version_id == "null"):
+    if args.restore_sha256 is not None and args.version_id is None:
+        parser.error("Restore requires --version-id and the independent compressed receipt")
+    if args.version_id is not None and (args.restore_sha256 is None or not args.version_id.strip()
+            or args.version_id != args.version_id.strip() or args.version_id == "null"):
         parser.error("--version-id requires restore-only mode and an immutable version")
     if args.version_id is not None:
         if (not args.gzip_sha256 or not re.fullmatch("[a-f0-9]{64}", args.gzip_sha256)
@@ -294,17 +298,12 @@ def main():
                           region_name=os.environ["B2_REGION"],
                           aws_access_key_id=os.environ["B2_KEY_ID"],
                           aws_secret_access_key=os.environ["B2_APPLICATION_KEY"],
-                          **({"config": Config(retries={"total_max_attempts": 1})}
-                             if args.version_id is not None else {}))
+                          config=Config(retries={"total_max_attempts": 1}))
     location = {"Bucket": args.bucket, "Key": key}
-    if args.version_id is not None:
-        counts = restore_version(client, location, args.version_id, digest, size,
-                                 gzip_digest=args.gzip_sha256, gzip_size=args.gzip_bytes,
-                                 reserve_proof=os.environ.get("JOURNAL_FREE_RESERVE"))
-        print(key, "pinned-version-verified", counts)
-    else:
-        print(key, "current-version-only",
-              verify_download(client.get_object(**location), digest, size, require_compact=True))
+    counts = restore_version(client, location, args.version_id, digest, size,
+                             gzip_digest=args.gzip_sha256, gzip_size=args.gzip_bytes,
+                             reserve_proof=os.environ.get("JOURNAL_FREE_RESERVE"))
+    print(key, "pinned-version-verified", counts)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # Backblaze B2: optional guarded archive integration
 
 This draft changes the existing journal archive command so new snapshots
-require guarded publication. Existing restore commands remain available.
+require guarded publication and restores require a pinned version.
 The draft starts no service, cron job, Aiven task, or Render build. Keep the
 current backup path in service until its existing owner has configured and
 verified the guarded replacement under the acceptance conditions below.
@@ -86,7 +86,9 @@ the current source snapshot and bucket options, pass:
 For independent restore use the existing pinned restore options
 (`--restore-sha256`, `--source-bytes`, `--version-id`,
 `--gzip-sha256`, `--gzip-bytes`) plus the quota, reservation and result
-options, without source-decision file. Never fallback to a newer version.
+options, without source-decision file. The existing manual restore accepts
+the same pinned identity with a fresh `JOURNAL_FREE_RESERVE` before the
+provider request. Only the guarded path makes a shared atomic reservation.
 
 The guarded publisher and pinned restore require all six journal tables.
 The guard rechecks applicable receipts before every provider request.
