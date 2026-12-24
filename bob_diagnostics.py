@@ -1819,10 +1819,13 @@ ANALYSIS = shape('ready','priceFresh','dataAt','analysisBarAt','price','directio
                 for tf in ('5m','15m','1h')},
         partialHourModel=shape('available','version','modelOnly','tradeApproved','source','derivedFrom','exactDerivedHours','estimatedHours','missingChildSlots','firstHourAt','lastHourAt','lastOriginalChildAt','calculatedAt','assumption','sensitivityStable','reason',
             scenarios=[shape('multiplier','adx','plusDI','minusDI','direction')])),continuedPlan=PLAN)
-PRODUCT_PROFIT_EVIDENCE = shape('status','source','dataAt','profitGross','peakGross','peakAt','givebackGross','netProfit','netPeak','netStatus','brokerVerified','modelStopChanged')
+PRODUCT_PROFIT_EVIDENCE = shape('status','source','dataAt','profitGross','peakGross','peakAt','givebackGross','givebackState','declines','givebackAlert','netProfit','netPeak','netStatus','brokerVerified','modelStopChanged')
+ACQUISITION_EVIDENCE=shape('status','quoteAt','fxAt','beforeSaleCostsCHF','peakBeforeSaleCostsCHF','givebackBeforeSaleCostsCHF','breakEvenBeforeSaleCostsProduct','spreadCHF','netProfitCHF','brokerVerified','saleCostsKnown','purchaseEvidence','netStatus')
+TRADE_TREND_EVIDENCE=shape('phase','comparisonOnly','affectsApproval','reversalConfirmed',frames={tf:shape('available','direction','source','closeAt','count','derivedFrom') for tf in ('1m','5m','15m','30m')})
+CACHED_STOP_REVIEW=shape('status','brokerVerified','activeStopVerified','modelStop','cachedStop','difference','originalStatusAt','coverageVerified','ordersPlaced','orderType','retrievedAt','positionsSourceAt','currency')
 STATE = shape('healthy','dataStatus','direction','mtf','journalCheckedAt',lastAnalysis=ANALYSIS,
     continuedCalculation=shape('available','stale','marketClosed','computedAt','dataAt','price','score','analysisBarAt','stopDistance','targetDistance','targetStatus','productEstimate',plan=PLAN),
-    productProfitEvidence=PRODUCT_PROFIT_EVIDENCE,
+    productProfitEvidence=PRODUCT_PROFIT_EVIDENCE,acquisitionEvidence=ACQUISITION_EVIDENCE,tradeTrendEvidence=TRADE_TREND_EVIDENCE,cachedStopReview=CACHED_STOP_REVIEW,
     trade=shape('dir','entry','stop','target','initialRisk'),
     pushHistory=[shape('at','kind','outcome','reason',events=[None])])
 _analysis_lock = threading.Lock()
@@ -1866,7 +1869,7 @@ def stored_details(conn, trades_only=False):
         'tradeMonitoring':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'active',active,'direction',snapshot->'dir','product',snapshot->'product','state',state) FROM bob_real_trades ORDER BY updated_at DESC LIMIT 10",
             shape('updatedAt','active','direction',product=shape('isin','currency','entry'),state=STATE)),
         'tradeEvents':lambda:rows("SELECT jsonb_build_object('at',recorded_at,'kind',kind,'evidence',payload) FROM bob_real_trade_events ORDER BY seq DESC LIMIT 20",
-            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS,productProfitEvidence=PRODUCT_PROFIT_EVIDENCE))),
+            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS,productProfitEvidence=PRODUCT_PROFIT_EVIDENCE,acquisitionEvidence=ACQUISITION_EVIDENCE,tradeTrendEvidence=TRADE_TREND_EVIDENCE,cachedStopReview=CACHED_STOP_REVIEW))),
         'pushObservations':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'generalEnabled',general_enabled,'tradeEnabled',trade_enabled,'activeTrade',active_trade,'state',background_state) FROM subscriptions ORDER BY updated_at DESC LIMIT 10",
             shape('updatedAt','generalEnabled','tradeEnabled','activeTrade',state=STATE)),
     }

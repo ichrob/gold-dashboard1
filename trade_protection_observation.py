@@ -141,7 +141,8 @@ def evidence(product, pair, previous, now):
         peakGross=previous.get('peakGross'), peakAt=previous.get('peakAt'),
         givebackGross=None, netProfit=None, netPeak=None,
         netStatus='unknown-total-costs-and-execution', brokerVerified=False,
-        modelStopChanged=False)
+        modelStopChanged=False, givebackState='unknown', declines=previous.get('declines',0), givebackAlert=False,
+        lastObservedGross=previous.get('lastObservedGross'), warnedPeakAt=previous.get('warnedPeakAt'))
     if not isinstance(pair, dict) or pair.get('identity') != ident:
         return out
     at = pair.get('dataAt')
@@ -152,7 +153,7 @@ def evidence(product, pair, previous, now):
         return out
     # Different venue/source or changed position meaning: start a new observed series.
     if previous.get('source') != pair['source']:
-        out.update(peakGross=None, peakAt=None)
+        out.update(peakGross=None, peakAt=None, warnedPeakAt=None, declines=0, lastObservedGross=None)
     elif positive(previous.get('lastObservedAt')):
         if at < previous['lastObservedAt'] or (at == previous['lastObservedAt'] and pair['bid'] != previous.get('lastBid')):
             return dict(out, status='conflicting-or-older-original-clock',
@@ -163,7 +164,27 @@ def evidence(product, pair, previous, now):
     peak = out['peakGross']
     if type(peak) not in (int,float) or not math.isfinite(peak) or gross > peak:
         out.update(peakGross=gross, peakAt=at)
+    # Same quote repeated by the 30-second evaluation is not new evidence.
+    # The normal 120s quote poll can leave a 30s freshness gap. Keep
+    # original-clock history without qualifying stale values as current.
+    # A gap longer than 180s restarts the decline sequence.
+    distinct = previous.get('source') == pair['source'] and positive(previous.get('lastObservedAt')) and at > previous['lastObservedAt']
+    contiguous = distinct and at-previous['lastObservedAt'] <= 180000
+    out['declines']=0
+    if distinct and contiguous and positive(previous.get('lastBid')) and pair['bid'] < previous['lastBid']:
+        prior_declines=previous.get('declines')
+        out['declines'] = min(2, prior_declines+1) if type(prior_declines) is int and 0<=prior_declines<=2 else 1
+    elif previous.get('source')==pair['source'] and at==previous.get('lastObservedAt'):
+        out['declines']=previous.get('declines',0)
+    if out['peakGross'] > 0 and gross < out['peakGross']:
+        out['givebackState']='observed-giveback'
+        crossed = contiguous and positive(previous.get('lastObservedGross')) and gross<=0
+        if (crossed or (distinct and out['declines']>=2)) and out['warnedPeakAt']!=out['peakAt']:
+            out['givebackAlert']=True
+            out['warnedPeakAt']=out['peakAt']
+    else:
+        out['givebackState']='no-observed-positive-peak-giveback'
     out.update(status='observed-gross-only', source=pair['source'], dataAt=at,
         lastObservedAt=at,lastBid=pair['bid'],bid=pair['bid'],ask=pair['ask'],
-        profitGross=gross,givebackGross=max(0.,out['peakGross']-gross))
+        profitGross=gross,lastObservedGross=gross,givebackGross=max(0.,out['peakGross']-gross))
     return out

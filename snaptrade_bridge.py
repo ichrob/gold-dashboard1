@@ -1135,6 +1135,20 @@ def status():
         return result
 
 
+def cached_stop_comparison(product, model_stop, now):
+    # Read only the existing in-process, owner-scoped snapshot. No API request,
+    # extra polling, copy of private holdings, or inference of live coverage.
+    import trade_protection_context
+    if not _LOCK.acquire(blocking=False):
+        return {'status':'cached-stop-review-busy','brokerVerified':False,'activeStopVerified':False}
+    try:
+        snapshot = _STATE.get('snapshot') or {}
+        accounts = snapshot.get('accounts') if _STATE.get('code')=='READ_OK' and snapshot.get('completeConnections') else []
+        return trade_protection_context.cached_stop_review(product,model_stop,accounts,now)
+    finally:
+        _LOCK.release()
+
+
 def historical_gold_candidates():
     """A separate limited, private research view, not the active product list."""
     with _LOCK:
