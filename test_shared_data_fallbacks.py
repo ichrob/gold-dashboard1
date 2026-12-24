@@ -39,12 +39,23 @@ class SharedFallbackTests(unittest.TestCase):
             peek.assert_not_called()
         for seconds in (61, -10):
             with patch.object(spot_data, 'primary', side_effect=ValueError('offline')), \
-                 patch.object(xaus_spot, '_quote', dict(price=4100, at=(self.now-timedelta(seconds=seconds)).isoformat())):
+                 patch.object(xaus_spot, '_quote', dict(price=4100, at=(self.now-timedelta(seconds=seconds)).isoformat())), \
+                 patch('spot_daily_change.peek_spot', return_value=None):
                 with self.assertRaises(ValueError): spot_data.current()
 
     def test_backup_read_never_waits_for_inflight_refresh(self):
-        with xaus_spot._lock:
+        # Test both explicit cache states, independent of previous tests or
+        # a real worker warming its fallback during the full test suite.
+        q = dict(price=4100., at=self.at, source='XAUS · XAU/USD Spot',
+                 observed=True, instrument='XAU/USD')
+        with xaus_spot._lock, patch.object(xaus_spot, '_quote', None):
             self.assertIsNone(xaus_spot.peek())
+        with xaus_spot._lock, patch.object(xaus_spot, '_quote', q):
+            observed=xaus_spot.peek()
+            self.assertEqual(observed,q)
+            self.assertIsNot(observed,q)
+            observed['price']=1
+            self.assertEqual(xaus_spot.peek(),q)
 
     def test_fx_shared_with_models_and_original_time_reaches_legacy_consumers(self):
         data = dict(result='success', base='USD', rates={'EUR':.9,'CHF':.8},
@@ -130,3 +141,4 @@ class SharedFallbackTests(unittest.TestCase):
             with patch.object(fx_data, '_standby', dict(data,
                     data_updated_at=(self.now-timedelta(seconds=91)).isoformat())):
                 self.assertIsNone(fx_data.peek_backup(self.now))
+
