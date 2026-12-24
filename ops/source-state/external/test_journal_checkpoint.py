@@ -53,14 +53,38 @@ class CheckpointTests(unittest.TestCase):
             j.free_reserve("2026-12-02T23:59:00Z,999999,999999",
                            datetime(2026,12,3,0,1,tzinfo=timezone.utc))
 
+    def test_expired_reserve_stops_before_acl_head_or_first_list(self):
+        for checks, completed in ((0, []), (1, ["get_bucket_acl"]),
+                                  (2, ["get_bucket_acl", "head_object"])):
+            with self.subTest(checks=checks):
+                self.client.reset_mock()
+                recheck = Mock(side_effect=[j.GZIP_BYTES]*checks + [ValueError("expired")])
+                with self.assertRaisesRegex(ValueError, "expired"):
+                    j.archive(self.client, self.reader, j.GZIP_BYTES,
+                              allow_new=True, recheck_reserve=recheck)
+                self.assertEqual([call[0] for call in self.client.method_calls], completed)
+                self.reader.assert_not_called()
+
+    def test_expired_native_reserve_stops_before_bucket_list(self):
+        auth = {"apiInfo": {"storageApi": {"apiUrl": "https://api003.backblazeb2.com"}},
+                "accountId": "fixture", "authorizationToken": "fixture"}
+        recheck = Mock(side_effect=[j.GZIP_BYTES, ValueError("expired")])
+        with patch.object(j, "native_authorization", return_value=auth) as authorize, \
+                patch.object(j, "scope_status", return_value={"regionMatches": True}), \
+                patch.object(j, "build_opener") as opener:
+            with self.assertRaisesRegex(ValueError, "expired"):
+                j.verify_native_private_bucket(recheck)
+        authorize.assert_called_once_with()
+        opener.assert_not_called()
+
     def test_expired_reserve_after_source_read_stops_before_upload(self):
         with patch.object(j, "build", return_value=b"same"):
-            recheck = Mock(side_effect=ValueError("expired"))
+            recheck = Mock(side_effect=[j.GZIP_BYTES]*3 + [ValueError("expired")])
             with self.assertRaises(ValueError):
                 j.archive(self.client, self.reader, j.GZIP_BYTES,
                           allow_new=True, recheck_reserve=recheck)
         self.reader.assert_called_once()
-        recheck.assert_called_once()
+        self.assertEqual(recheck.call_count, 4)
         self.client.put_object.assert_not_called()
         self.client.get_object.assert_not_called()
 
@@ -69,7 +93,7 @@ class CheckpointTests(unittest.TestCase):
         self.client.head_object.return_value = {
             "VersionId":"existing", "ContentLength":j.GZIP_BYTES,
             "ServerSideEncryption":"AES256"}
-        recheck = Mock(side_effect=ValueError("expired"))
+        recheck = Mock(side_effect=[0, 0, ValueError("expired")])
         with self.assertRaises(ValueError):
             j.archive(self.client, self.reader, 0, allow_new=False,
                       recheck_reserve=recheck)
@@ -78,7 +102,7 @@ class CheckpointTests(unittest.TestCase):
         self.client.get_object.assert_not_called()
 
     def test_expired_after_claim_stops_before_put(self):
-        recheck = Mock(side_effect=[j.GZIP_BYTES, ValueError("expired")])
+        recheck = Mock(side_effect=[j.GZIP_BYTES]*5 + [ValueError("expired")])
         with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload") as claim:
             with self.assertRaisesRegex(ValueError, "expired"):
                 j.archive(self.client, self.reader, j.GZIP_BYTES,
@@ -89,7 +113,7 @@ class CheckpointTests(unittest.TestCase):
         self.client.get_object.assert_not_called()
 
     def test_expired_reserve_after_put_stops_download_without_retry(self):
-        recheck = Mock(side_effect=[j.GZIP_BYTES, j.GZIP_BYTES, ValueError("expired")])
+        recheck = Mock(side_effect=[j.GZIP_BYTES]*6 + [ValueError("expired")])
         with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload"):
             with self.assertRaises(ValueError):
                 j.archive(self.client, self.reader, j.GZIP_BYTES,
@@ -118,7 +142,8 @@ class CheckpointTests(unittest.TestCase):
         with patch.object(j, "verify_native_private_bucket", side_effect=ValueError) as check:
             with self.assertRaises(ValueError):
                 j.archive(self.client, self.reader, 999999, allow_new=True)
-        check.assert_called_once_with()
+        check.assert_called_once()
+        self.assertTrue(callable(check.call_args.args[0]))
         self.client.head_object.assert_not_called()
         self.client.put_object.assert_not_called()
 
