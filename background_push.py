@@ -10,6 +10,7 @@ import ko_protection
 import trade_protection_observation
 import trade_protection_context
 import trade_holiday_review
+import trade_exit_quality
 import time
 from pathlib import Path
 
@@ -523,6 +524,8 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
         if fx_at is not None:
             model['fxScenario'] = fx['rate']
     state = copy.deepcopy(previous or {})
+    # A missing/closed observation must not relabel the previous review.
+    prior_exit=state.pop('exitProtectionEvidence',None)
     state.pop('tradePause',None)
     if not general and not trade_enabled:
         state.pop('signalPending',None)
@@ -984,6 +987,20 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     candidate = market.get('suggestedStop')
     if positive(candidate) and (candidate<p if long else candidate>p):
         desired = max(desired,candidate) if long else min(desired,candidate)
+    exit_review=trade_exit_quality.unavailable()
+    if t.get('active') and trade_monitor_open(now):
+        try:
+            exit_review=trade_exit_quality.assess(t,market,prior_exit,now)
+        except (TypeError,ValueError,AttributeError,ArithmeticError):
+            pass
+    state['exitProtectionEvidence']=exit_review
+    adaptive=exit_review.get('candidateGoldStop')
+    if positive(adaptive) and (adaptive<p if long else adaptive>p):
+        tightened=max(desired,adaptive) if long else min(desired,adaptive)
+        if tightened!=desired:
+            desired=tightened
+            exit_review['modelStopChanged']=True
+    exit_review['modelStopGold']=desired
     notified_stop = old.get('notifiedStop', stop)
     change = abs(desired-notified_stop)
     minimum = max((market.get('atr') or 0)*.25, risk*.1, .01)
@@ -1031,9 +1048,23 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     estimated_now=product_price(t.get('product'),p)
     product_in_profit=not t.get('product') or (estimated_now is not None and estimated_now>t['product']['entry'])
     weak = not trend_intact and (main_trend.get('phase') == 'WEAKENING' or mtf != t['dir'] or (market.get('score',50)<65 if long else market.get('score',50)>35))
-    if weak and r>=1 and product_in_profit and not old.get('weak'):
+    # Earlier advisory within the existing profit-weak notification group.
+    # The short-frame condition is not a confirmed reversal or entry signal.
+    early=exit_review.get('earlyOpposition') is True and r>=.5
+    if exit_review.get('shortFramesRecovered') is True:
+        old.pop('earlyOppositionNotified',None)
+    standard=weak and r>=1 and product_in_profit
+    if early and not old.get('earlyOppositionNotified') and not old.get('weak') and now-old.get('earlyOppositionAt',-300000)>=300000:
+        add('profit-weak','TRADE-HINWEIS · Frühe Gegenbewegung',
+            f"{t['dir']} · Geschlossene 1m/5m-Kerzen gegen den Trade; kein bestätigter Trendwechsel. Goldmodell {r:.1f}R; Stop/Position und Original-Geldkurs selbst prüfen.")
+        events[-1]['data'].update(signalBarAt=exit_review['rangeAt'],comparisonOnly=True,affectsApproval=False)
+        old.update(earlyOppositionNotified=True,earlyOppositionAt=now)
+    elif standard and not old.get('weak'):
         add('profit-weak', 'TRADE-WARNUNG · Gewinn schützen', f"{t['dir']} · Aktueller Modell-Stop {level_text(t,old['stop'])}. Momentum schwächer bei {r:.1f}R (Goldplan). Stop/Position prüfen.")
-    old['weak'] = weak and r>=1 and product_in_profit
+        if early:old.update(earlyOppositionNotified=True,earlyOppositionAt=now)
+    elif early and old.get('weak'):
+        old['earlyOppositionNotified']=True
+    old['weak'] = standard or (early and bool(old.get('earlyOppositionNotified')))
     return result()
 
 

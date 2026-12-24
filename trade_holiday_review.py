@@ -89,6 +89,7 @@ def pause_state(state, previous, requested, now):
     state.pop('stopCostGap',None)
     state.pop('acquisitionEvidence',None)
     state.pop('continuedCalculation',None)
+    state.pop('exitProtectionEvidence',None)
     if (previous or {}).get('journalConnected')==requested.get('tradeId')+':v2':
         state['journalConnected']=previous['journalConnected']
     return state
@@ -173,13 +174,18 @@ def replay(rows, snapshot, bounds=None):
              firstGivebackAt=None,firstGivebackBeforeSaleCostsCHF=None,
              exitCostScenarioCHF=None,scenarioMarkCHF=None,truncated=False,
              rowsConsidered=len(rows),excludedRows=0,duplicateRows=0,completeTimelineVerified=False,
-             strategyComparisons=[],winnerConfirmed=False)
+             strategyComparisons=[],winnerConfirmed=False,observedRanking=[],
+             rankingStatus='insufficient-original-observations',recommendationTiming=None)
     ident=identity(snapshot.get('product'))
     if not ident or snapshot.get('purchaseIdentity')!=ident:
         return out
     if len(rows)>=MAX_REPLAY:
         return dict(out,status='bounded-history-incomplete',truncated=True)
     seen={}
+    quote_pairs={}
+    conflicting=0
+    advisory=None
+    fx_original=True
     excluded=0
     duplicates=0
     purchase=snapshot.get('purchase') or {}
@@ -213,8 +219,32 @@ def replay(rows, snapshot, bounds=None):
         key=(q.get('source'),at)
         if key in seen:
             duplicates+=1
+            if quote_pairs[key]!=(q.get('bid'),q.get('ask')):
+                conflicting+=1
+        else:
+            quote_pairs[key]=(q.get('bid'),q.get('ask'))
+        if key not in seen and ident[2]=='EUR' and a.get('fxOriginalClockVerified') is not True:
+            fx_original=False
         seen.setdefault(key,value)
-    out.update(excludedRows=excluded,duplicateRows=duplicates)
+        # Only the actual recorded advisory belonging to this exact trade.
+        # The quote is a contemporaneous reference mark, not a sale price.
+        events=p.get('recommendations')
+        if isinstance(events,list) and isinstance(snapshot.get('tradeId'),str):
+            for event in events[:32]:
+                d=event.get('data') if isinstance(event,dict) else None
+                if not isinstance(d,dict):continue
+                generated=d.get('generatedAt')
+                if (d.get('tradeId')!=snapshot['tradeId'] or d.get('kind')!='trade'
+                    or d.get('test') is True or d.get('eventKind') not in EXIT_ADVISORIES
+                    or not positive(generated) or not at<=generated<=recorded_ms
+                    or generated-at>90000 or recorded_ms-generated>90000
+                    or (bounds and not bounds[0].timestamp()*1000<=generated<=bounds[1].timestamp()*1000)):
+                    continue
+                if advisory is None or generated<advisory['generatedAt']:
+                    advisory=dict(generatedAt=generated,quoteAt=at,eventKind=d['eventKind'],source=q['source'])
+    out.update(excludedRows=excluded,duplicateRows=duplicates,conflictingOriginalClocks=conflicting)
+    if conflicting:
+        return dict(out,status='conflicting-original-quotes',rankingStatus='conflicting-original-quotes')
     if len(seen)<3 or len({k[0] for k in seen})!=1:
         return out
     points=sorted([(at,value) for (_,at),value in seen.items()])
@@ -231,7 +261,16 @@ def replay(rows, snapshot, bounds=None):
     if first:
         out.update(firstGivebackAt=first[0],firstGivebackBeforeSaleCostsCHF=first[1])
     out['strategyComparisons']=compare_observed_strategies(points)
-    out['strategyComparisonScope']='same observed marks, no hypothetical order fills, no profitability ranking'
+    out['strategyComparisonScope']='same observed marks; no hypothetical fills or confirmed strategy profitability'
+    if not excluded and fx_original:
+        out['observedRanking']=rank_observed(out['strategyComparisons'])
+        out['rankingStatus']='bounded-observed-marks-only'
+    else:
+        out['rankingStatus']='excluded-observations-no-ranking' if excluded else 'original-fx-clock-not-verified'
+    if advisory and advisory['source']==next(iter(seen))[0]:
+        out['recommendationTiming']=review_advisory(points,advisory)
+        if out['recommendationTiming'] and (excluded or not fx_original):
+            out['recommendationTiming']['status']='partial-observed-advisory-timing-only'
     # A documented historical sale fee can support a retrospective scenario,
     # never a beforehand-known fee or an executed hypothetical sale.
     settlement=snapshot.get('settlement') or {}
@@ -241,6 +280,8 @@ def replay(rows, snapshot, bounds=None):
                     'Zwei abgeglichene Original-Mailbelege, keine direkte DEGIRO-API')):
         out.update(exitCostScenarioCHF=fee,scenarioMarkCHF=final-fee,
                    scenarioKind='retrospective-known-sale-fee-only')
+        for row in out['strategyComparisons']:
+            row['retrospectiveSaleFeeScenarioCHF']=row['comparisonMarkBeforeSaleCostsCHF']-fee
     return out
 
 
@@ -268,5 +309,49 @@ def compare_observed_strategies(points):
             triggerMarkBeforeSaleCostsCHF=trigger[1] if trigger else None,
             observedPeakBeforeTriggerCHF=trigger[2] if trigger else peak,
             lastObservedAt=final_at,lastObservedBeforeSaleCostsCHF=final,
+            comparisonAt=trigger[0] if trigger else final_at,
+            comparisonMarkBeforeSaleCostsCHF=trigger[1] if trigger else final,
+            comparisonBasis='first-observed-crossing' if trigger else 'last-observation-no-exit',
             hypotheticalFill=None,netProfitCHF=None,executionVerified=False))
     return results
+
+
+EXIT_ADVISORIES={'profit-weak','reversal','product-giveback','stop-hit','risk-exit','personal-risk','ko-hit'}
+
+
+def rank_observed(rows):
+    # Equal marks share a rank. A no-crossing rule uses the final observation,
+    # labelled as such; never treat it as an execution.
+    ordered=sorted(rows,key=lambda row:(-round(row['comparisonMarkBeforeSaleCostsCHF'],2),row['rule']))
+    result=[]
+    rank=None
+    previous=None
+    for i,row in enumerate(ordered,1):
+        mark=row['comparisonMarkBeforeSaleCostsCHF']
+        cents=round(mark,2)
+        if cents!=previous:rank=i
+        result.append(dict(rule=row['rule'],rank=rank,markBeforeSaleCostsCHF=mark,
+            at=row['comparisonAt'],basis=row['comparisonBasis'],executionVerified=False))
+        previous=cents
+    return result
+
+
+def review_advisory(points, advisory):
+    # Use the first observed mark for that original quote clock, not a
+    # favorable duplicate FX re-mark or a fabricated execution.
+    at=advisory['quoteAt']; generated=advisory['generatedAt']
+    mark=next((value for stamp,value in points if stamp==at),None)
+    if mark is None:return None
+    before=[value for stamp,value in points if stamp<=at]
+    after=[value for stamp,value in points if stamp>generated]
+    prior=max(before)
+    return dict(status='observed-advisory-timing-only',eventKind=advisory['eventKind'],
+        generatedAt=generated,quoteAt=at,referenceMarkBeforeSaleCostsCHF=mark,
+        earlierObservedPeakCHF=prior,priorGivebackCHF=max(0.,prior-mark),
+        laterObservations=len(after),laterBestObservedCHF=max(after) if after else None,
+        laterWorstObservedCHF=min(after) if after else None,
+        possibleEarlierExitCostCHF=max(0.,max(after)-mark) if after else None,
+        possibleFurtherLossCHF=max(0.,mark-min(after)) if after else None,
+        finalObservedCHF=after[-1] if after else None,
+        executionVerified=False,tooEarlyConfirmed=False,tooLateConfirmed=False)
+
