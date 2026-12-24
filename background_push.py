@@ -625,11 +625,18 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
             observed=trade_protection_observation.evidence(actual['product'],pair,previous_evidence,now)
             if observed is not None:
                 state['productProfitEvidence']={**observed,'tradeId':actual['tradeId']}
-                if observed.get('givebackAlert') and healthy and trade_monitor_open(now):
-                    add('product-giveback', 'TRADE-HINWEIS · Beobachteter Gewinnrückgang',
-                        'Originaler Anbieter-Geldkurs: beobachteter Bruttogewinn unter dem bisherigen Höchststand. '
-                        'Aktuellen DEGIRO-Kurs, Kosten und vorhandenen Stop selbst prüfen. Keine Netto- oder Ausführungsbestätigung.')
+                urgency=trade_exit_quality.product_urgency(observed,previous_evidence,state.get('exitProtectionEvidence'),now)
+                if (urgency or observed.get('givebackAlert') and healthy) and trade_monitor_open(now):
+                    c=actual['product']['currency']
+                    add('product-giveback', 'TRADE-WARNUNG · Erheblicher beobachteter Gewinnrückgang' if urgency else 'TRADE-HINWEIS · Beobachteter Gewinnrückgang',
+                        f"Originaler Anbieter-Geldkurs {observed['bid']:.4f} {c}: beobachteter Bruttogewinn {observed['profitGross']:+.2f} {c}, "
+                        f"Höchststand {observed['peakGross']:+.2f} {c}, Rückgang {observed['givebackGross']:.2f} {c}. "
+                        + ('Goldanalyse nicht aktuell; nur Produktbeobachtung. ' if not healthy else '')
+                        + 'Aktuellen DEGIRO-Kurs, Kosten und vorhandenen Stop selbst prüfen. Keine Netto- oder Ausführungsbestätigung.')
                     events[-1]['data']['productQuoteAt']=observed.get('dataAt')
+                    if urgency:
+                        state['productProfitEvidence'].update(urgentPeakAt=observed['peakAt'],warnedPeakAt=observed['peakAt'])
+                        events[-1]['data']['protectionUrgency']=urgency
                 elif observed.get('givebackAlert'):
                     state['productProfitEvidence'].update(givebackAlert=False,warnedPeakAt=previous_evidence.get('warnedPeakAt'))
             else:
@@ -896,7 +903,7 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     state['trade'] = old
     session = market.get('session') or {}
     if session.get('closeReminder') and session.get('date') and old.get('intradayEndDate') != session['date']:
-        add('intraday-end', 'INTRADAY · Tagesende', 'Bobs Tagesende-Zeit 21:45 (Zürich) ist erreicht. Offene Position und Schließung bei DEGIRO prüfen. Produkthandelszeiten können abweichen. Keine automatische Order.')
+        add('intraday-end', 'INTRADAY · Tagesende', 'Bobs Tagesende-Zeit 21:45 (Zürich) ist erreicht; regulär noch höchstens 15 Minuten bis Ende von Bobs 22:00-Überwachungsfenster. Offene Position, tatsächliche Produkt-Handelszeit und Stop bei DEGIRO prüfen; Handelszeit kann früher enden. Keine automatische Order.')
         old['intradayEndDate'] = session['date']
         events[-1]['tag'] = 'bob-intraday-end-' + t['tradeId']
     if market_closed or not market.get('priceFresh') or not positive(market.get('price')):
@@ -1004,9 +1011,13 @@ def advance(previous, settings, market, general, trade_enabled, now=None, log=Tr
     notified_stop = old.get('notifiedStop', stop)
     change = abs(desired-notified_stop)
     minimum = max((market.get('atr') or 0)*.25, risk*.1, .01)
-    if change >= minimum and now-old.get('stopUpdateAt', -300000) >= 300000:
+    urgent_change=change>=minimum and trade_exit_quality.urgent_stop(t,market,exit_review,old,desired,notified_stop,now)
+    if change >= minimum and (now-old.get('stopUpdateAt', -300000) >= 300000 or urgent_change):
         add('profit-protection' if stage else 'trailing-stop', 'TRADE-WARNUNG · Stop nachziehen', f"{t['dir']} · Neuer Modell-Stop {level_text(t,desired)} (zuletzt gemeldet {level_text(t,notified_stop)}); {r:.1f}R (Goldplan). Bei DEGIRO selbst anpassen.")
         old.update(notifiedStop=desired, stopUpdateAt=now)
+        if urgent_change:
+            old.update(urgentStopAt=now,urgentStopBarAt=exit_review['minuteCloseAt'])
+            events[-1]['data']['protectionUrgency']='material-model-stop-tightening'
     elif change > .0001:
         audit('trailing-stop', 'suppressed', 'Änderung zu klein oder letzte Meldung weniger als fünf Minuten her')
     old.setdefault('notifiedStop', stop)
@@ -1099,7 +1110,7 @@ def compose_events(events):
     priority = {'ko-hit': 0, 'stop-hit': 1, 'personal-risk': 2, 'reversal': 3,
                 'risk-exit': 3, 'data-unavailable': 4, 'stop-near': 5, 'product-profit-gap': 5, 'product-giveback': 5, 'target-extension': 6, 'target': 7,
                 'signal-change': 7, 'market-scenario': 7}
-    ordered = sorted(events, key=lambda e: priority.get(e['data']['eventKind'], 8))
+    ordered = sorted(events, key=lambda e: min(priority.get(e['data']['eventKind'],8),3.5) if e['data'].get('protectionUrgency') in ('gross-purchase-mark-crossed','material-observed-giveback','material-model-stop-tightening') else priority.get(e['data']['eventKind'],8))
     message = copy.deepcopy(ordered[0])
     urgent = ordered[0]['data']['eventKind'] in ('ko-hit', 'stop-hit', 'reversal', 'risk-exit')
     advisory = {'target', 'target-extension', 'trailing-stop', 'profit-protection', 'profit-weak', 'product-profit-gap', 'product-giveback', 'signal-change', 'market-scenario', 'initial-stop', 'risk-warning', 'risk-confirmed'}
