@@ -563,6 +563,40 @@ class BackgroundDelivery(PushMonitorTests):
             self.assertEqual(push_server.run_background({}),1)
             self.assertTrue(any('UPDATE subscriptions SET background_state' in c.args[0] for c in conn.execute.call_args_list))
 
+    def test_partial_push_retry_preserves_failed_checkpoint(self):
+        db,conn=self.connection();settings=b.config({})
+        now=int(push_server.time.time()*1000)
+        previous={'notifiedDirection':'SHORT'}
+        market={'ready':True,'dataAt':now}
+        first={'title':'fixture','body':'ordinary','tag':'ordinary',
+               'data':{'kind':'general','eventKind':'signal-change','dataAt':now,'expiresAt':now+180000}}
+        second={'title':'fixture','body':'risk','tag':'risk',
+                'data':{'kind':'general','eventKind':'risk-warning','riskOnly':True,'dataAt':now,'expiresAt':now+180000}}
+        def tested_state(*args,**kwargs):
+            return {'notifiedDirection':'LONG'},[copy.deepcopy(first),copy.deepcopy(second)]
+        def row(state):
+            return [(1,{},True,False,False,settings,state,None,None)]
+        def writes():
+            return [json.loads(c.args[1][0]) for c in conn.execute.call_args_list
+                    if c.args[0].startswith('UPDATE subscriptions SET background_state')]
+        conn.execute.return_value.fetchall.return_value=row(previous)
+        with patch.object(push_server.rule_learning,'tick'),patch.object(push_server.rule_learning,'policy',return_value={}),patch.object(push_server,'db',db),patch.object(push_server.background_push,'analyze',return_value=market),patch.object(push_server.background_push,'advance',side_effect=tested_state),patch.object(push_server,'vapid',return_value='x'),patch.object(push_server,'webpush',side_effect=[None,push_server.WebPushException('fixture failure')]) as send:
+            self.assertEqual(push_server.run_background({}),1)
+            self.assertEqual(send.call_count,2)
+        self.assertEqual(len(writes()),1)
+        retry=writes()[0]
+        self.assertEqual(retry['notifiedDirection'],'SHORT')
+        self.assertEqual(len(retry['partialPushAccepted']),1)
+        conn.reset_mock()
+        conn.execute.return_value.fetchall.return_value=row(retry)
+        with patch.object(push_server.rule_learning,'tick'),patch.object(push_server.rule_learning,'policy',return_value={}),patch.object(push_server,'db',db),patch.object(push_server.background_push,'analyze',return_value=market),patch.object(push_server.background_push,'advance',side_effect=tested_state),patch.object(push_server,'vapid',return_value='x'),patch.object(push_server,'webpush') as send:
+            self.assertEqual(push_server.run_background({}),1)
+            send.assert_called_once()
+            self.assertEqual(json.loads(send.call_args.kwargs['data'])['data']['eventKind'],'risk-warning')
+        self.assertEqual(len(writes()),1)
+        self.assertEqual(writes()[0]['notifiedDirection'],'LONG')
+        self.assertNotIn('partialPushAccepted',writes()[0])
+
 if __name__=='__main__':unittest.main()
 
 class IntradayEndTests(unittest.TestCase):

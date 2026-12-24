@@ -7,6 +7,7 @@ import product_trade_history
 import trade_risk_review
 import trade_completion_notice
 import trade_protection_context
+import trade_holiday_review
 import trade_protection_observation
 
 def init(conn):
@@ -239,6 +240,11 @@ def handle(conn,action,payload):
         previous=conn.execute('SELECT active,snapshot FROM bob_real_trades WHERE id=%s FOR UPDATE',(tid,)).fetchone()
         if previous and previous[1].get('product') and (previous[1]['product'].get('currency','EUR')!=(snapshot.get('product') or {}).get('currency','EUR')):
             raise ValueError('Produktwährung eines gespeicherten Trades darf nicht geändert werden')
+        if previous and previous[0] and active:
+            old_identity=trade_protection_observation.identity(previous[1].get('product'))
+            new_identity=trade_protection_observation.identity(snapshot.get('product'))
+            if (previous[1].get('dir') and previous[1]['dir']!=snapshot.get('dir')) or (old_identity is not None and old_identity!=new_identity):
+                raise ValueError('Aktive Trade-Identität darf nicht ohne Kauf-/Verkaufsabgleich geändert werden')
         if t.get('settlement') is not None:
             if active:raise ValueError('Abrechnung nur für geschlossenen Trade')
             if (snapshot.get('product') or {}).get('currency','EUR')!='EUR':raise ValueError('Für CHF-Produkte die native CHF-Ausführung erfassen')
@@ -270,7 +276,12 @@ def handle(conn,action,payload):
         if previous and previous[0] and active and previous[1].get('dir')==snapshot['dir']:
             old_stop=previous[1].get('stop')
             if background_push.positive(old_stop):snapshot['stop']=(max if snapshot['dir']=='LONG' else min)(old_stop,snapshot['stop'])
-        if active:settings['trade']['stop']=snapshot['stop']
+            old_target=previous[1].get('target')
+            if background_push.positive(old_target):
+                snapshot['target']=(max if snapshot['dir']=='LONG' else min)(old_target,snapshot['target']) if background_push.positive(snapshot['target']) else old_target
+        if active:
+            settings['trade']['stop']=snapshot['stop']
+            settings['trade']['target']=snapshot['target']
         conn.execute('''INSERT INTO bob_real_trades(id,active,snapshot,settings) VALUES(%s,%s,%s::jsonb,%s::jsonb)
           ON CONFLICT(id) DO UPDATE SET active=excluded.active,snapshot=excluded.snapshot,settings=excluded.settings,updated_at=now()''',
           (tid,active,json.dumps(snapshot),json.dumps(settings)))
@@ -350,6 +361,7 @@ def observe(conn,bundle):
                 stop=(evidence.get('planAfter') or {}).get('stop')
                 product_stop=background_push.product_price({**model,'fxScenario':point['fxRate']},stop)
                 evidence['productEvidence']={**point,'stop':product_stop,'provenance':'contemporaneous-model-not-broker'}
+                next_state['stopCostGap']=trade_holiday_review.stop_cost_gap(next_state.get('acquisitionEvidence'),product_stop,next_state.get('productProfitEvidence'),int(time.time()*1000),point)
                 # Compare cached broker observation, not an order mutation.
                 try:
                     import snaptrade_bridge
@@ -358,6 +370,8 @@ def observe(conn,bundle):
                     next_state['cachedStopReview']={'status':'cached-stop-review-unavailable','brokerVerified':False,'activeStopVerified':False}
             else:
                 next_state.pop('cachedStopReview',None)
+                next_state.pop('stopCostGap',None)
+            evidence['stopCostGap']=next_state.get('stopCostGap')
             evidence['cachedStopReview']=next_state.get('cachedStopReview')
 
             evidence['delivery']='Nur protokolliert; tatsächlicher Push-Versand wird separat erfasst'
