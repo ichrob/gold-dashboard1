@@ -15,6 +15,12 @@ class SharedSpotTests(unittest.TestCase):
     def setUp(self):
         for name, value in [('_retry_at',0),('_route',0),('_quote',None),('_attempted',float('-inf')),('_error',None),('_near_expiry_retried_at',None)]:
             p=patch.object(s,name,value);p.start();self.addCleanup(p.stop)
+        # These tests exercise primary provider clock/retry semantics. Model
+        # an explicitly cold independent standby, not whatever cache another
+        # full-suite test happened to leave warm. Separate fallback tests
+        # exercise valid and invalid standby observations.
+        for target in ('xaus_spot.peek','spot_daily_change.peek_spot'):
+            p=patch(target,return_value=None);p.start();self.addCleanup(p.stop)
         self.now=datetime.now(timezone.utc)
         self.payload=dict(symbol='XAU',name='Gold',currency='USD',exchangeRate=1,price=4141.8,updatedAt=self.now.isoformat())
 
@@ -248,3 +254,4 @@ class SharedSpotTests(unittest.TestCase):
             self.assertEqual(s._route,0)
 
 if __name__=='__main__':unittest.main()
+
