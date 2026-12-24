@@ -29,6 +29,18 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(144, 144))
         }
         when (intent.getStringExtra("mode")) {
+            "biometric_navigation" -> {
+                val id = intent.getStringExtra("fixture_run_id")
+                if (id == null || !Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").matches(id)) { finish(); return }
+                layout.addView(TextView(this).apply { text = "Bob Testlauf: " + id })
+                layout.addView(Button(this).apply {
+                    text = "Testseite öffnen"; isAllCaps = false
+                    setOnClickListener {
+                        isEnabled = false
+                        layout.addView(TextView(this@MainActivity).apply { text = "Testziel erreicht: " + id })
+                    }
+                })
+            }
             "large" -> {
                 repeat(450) { index -> layout.addView(TextView(this).apply {
                     text = "Element $index"; textSize = 1f; importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES

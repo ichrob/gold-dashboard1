@@ -255,6 +255,7 @@ class WorkflowActivity : Activity() {
         }
         button(settingsPanel, "Kostenlosen KI-Zugang prüfen") { checkAi() }
         button(settingsPanel, "Selbsttest durchführen") { ownerOverride(); startActivity(Intent(this,WorkflowSelfTestActivity::class.java)) }
+        button(settingsPanel, "Biometrischer App-übergreifender Test") { ownerOverride(); startActivity(Intent(this,BiometricFixtureActivity::class.java)) }
         button(settingsPanel, "Details / manuelle Schritte") { showPanel("Details / manuelle Schritte", detailsPanel) }
         label(settingsPanel, "Keine Echtgeldorders oder Zahlungen durch die allgemeine Bedienhilfe; die sichere lokale DEGIRO-Anmeldung bleibt separat verfügbar. Keine kostenpflichtige KI-Ausweichlösung.")
 

@@ -3,6 +3,8 @@
           xmlns:tools="http://schemas.android.com/tools">
     <!-- Network carries paired diagnostics and explicitly started morning-list images to private Bob. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only the explicit, fixed offline navigation fixture uses strong biometric authentication. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -15,6 +17,7 @@
         <package android:name="ch.robert.bobsecuritycontrol" />
         <package android:name="ch.robert.bobowner151" />
         <package android:name="ch.robert.bobowner26" />
+        <package android:name="org.bob.workflowfixture" />
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
         <package android:name="nl.degiro.trader" />
         <package android:name="com.termux" />
@@ -44,6 +47,7 @@
         </activity>
         <activity android:name=".LocalPinActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity android:name=".WorkflowSelfTestActivity" android:exported="false" />
+        <activity android:name=".BiometricFixtureActivity" android:exported="false" />
         <activity android:name=".GeminiChatActivity" android:exported="false" />
         <activity android:name=".WorkflowActivity" android:exported="false" />
         <service android:name=".WorkflowService" android:exported="true"
