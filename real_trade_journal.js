@@ -24,6 +24,79 @@
   const rows=labels.map(rule=>({rule,totalMarkCHF:totals.get(rule)})).sort((a,b)=>b.totalMarkCHF-a.totalMarkCHF||a.rule.localeCompare(b.rule));
   return {cases,rows,winnerConfirmed:false};
  }
+ // Additional statistics stay in the browser and use the same paired
+ // already-loaded original observations. No selection/tuning or extra query.
+ function pairedExitStats(samples){
+  const labels=Object.keys(ruleLabels),pairs=new Map(labels.map(k=>[k,[]]));
+  for(const r of samples){
+   if(r?.rankingStatus!=='bounded-observed-marks-only'||r.winnerConfirmed!==false||!Array.isArray(r.observedRanking)||r.observedRanking.length!==labels.length)continue;
+   const by=new Map(r.observedRanking.map(x=>[x.rule,x]));
+   if(by.size!==labels.length||!labels.every(k=>Number.isFinite(by.get(k)?.markBeforeSaleCostsCHF)&&by.get(k)?.executionVerified===false))continue;
+   const hold=by.get(labels[0]).markBeforeSaleCostsCHF;
+   const delta=labels.map(k=>by.get(k).markBeforeSaleCostsCHF-hold);
+   if(delta.every(Number.isFinite))labels.forEach((k,i)=>pairs.get(k).push(delta[i]));
+  }
+  const n=pairs.get(labels[0]).length;
+  if(n<5)return {cases:n,rows:[],status:'insufficient-sample',ruleChanged:false};
+  const rows=labels.slice(1).map(rule=>{
+   const values=pairs.get(rule).sort((a,b)=>a-b),mid=Math.floor(n/2);
+   const median=n%2?values[mid]:values[mid-1]/2+values[mid]/2;
+   return {rule,medianDeltaCHF:median,better:values.filter(x=>x>.005).length,
+    worse:values.filter(x=>x<-.005).length,tied:values.filter(x=>Math.abs(x)<=.005).length,
+    minDeltaCHF:values[0],maxDeltaCHF:values[n-1]};
+  });
+  return {cases:n,rows,status:'descriptive-paired-only',ruleChanged:false};
+ }
+ // Fee scenario: known purchase liability already includes acquisition fees.
+ // Future fees are not supplied by this function, and are never assumed zero.
+ function feeScenario(c,fee){
+  if(c?.status!=='estimated-before-sale-costs'||c.fxOriginalClockVerified!==true||
+     !Number.isFinite(c.beforeSaleCostsCHF)||!Number.isFinite(fee)||fee<0)return null;
+  const value=c.beforeSaleCostsCHF-fee;
+  return Number.isFinite(value)?value:null;
+ }
+ function feeBreakEven(c,fee){
+  if(feeScenario(c,fee)===null||!Number.isFinite(c.acquisitionTotalCHF)||c.acquisitionTotalCHF<=0||
+     !Number.isFinite(c.breakEvenBeforeSaleCostsProduct)||c.breakEvenBeforeSaleCostsProduct<=0)return null;
+  const value=c.breakEvenBeforeSaleCostsProduct*(1+fee/c.acquisitionTotalCHF);
+  return Number.isFinite(value)?value:null;
+ }
+ function workflowMinutes(quoteAt){
+  if(!Number.isFinite(quoteAt)||quoteAt<=0)return null;
+  try{
+   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(quoteAt)).map(p=>[p.type,p.value]));
+   const m=Number(parts.hour)*60+Number(parts.minute);
+   return ['Mon','Tue','Wed','Thu','Fri'].includes(parts.weekday)&&Number.isFinite(m)&&m>=480&&m<1320?1320-m:null;
+  }catch(_){return null;}
+ }
+ function localReceiptKey(d){
+  const kind=d?.eventKind,id=d?.tradeId,at=d?.generatedAt;
+  if(d?.kind!=='trade'||d.test===true||typeof id!=='string'||!id||id.length>100||!Number.isSafeInteger(at)||at<=0||!['product-giveback','profit-protection','trailing-stop','profit-weak','product-profit-gap','intraday-end','data-unavailable','stop-hit','stop-near','ko-risk-critical','ko-risk-warning','ko-hit','reversal','risk-exit','personal-risk'].includes(kind))return null;
+  return JSON.stringify([id,at,kind]);
+ }
+ function receiptLine(message,records,outcome){
+  const key=localReceiptKey(message?.data);
+  if(!key)return null;
+  const record=Array.isArray(records)?records.find(r=>r?.key===key):null;
+  const now=Date.now();
+  if(record&&Number.isSafeInteger(record.at)&&record.at<=now&&record.at>=message.data.generatedAt&&now-record.at<=7*86400000){
+   if(record.state==='clicked')return 'Dieses Gerät: Benachrichtigung angeklickt oder bestätigt · '+time(record.at)+'. Keine Handelsbestätigung.';
+   if(record.state==='show-resolved')return 'Dieses Gerät: Browser-Anzeigeaufruf erfolgreich · '+time(record.at)+'. Sichtbarkeit am Android-Bildschirm nicht unabhängig bestätigt.';
+  }
+  return outcome==='provider-accepted'?'Push-Dienst: angenommen. Für dieses Gerät keine Anzeigequittung verfügbar; kein Nachweis eines Ausfalls.':'Gerätequittung nicht belegt; Versandstatus separat prüfen.';
+ }
+ async function readLocalReceipts(){
+  try{const cache=await caches.open('bob-push-settings'),response=await cache.match('/__bob_local_trade_receipts_v2__');const rows=response?await response.json():[];return Array.isArray(rows)?rows.slice(-32):[];}catch(_){return [];}
+ }
+ function netFeePanel(t){
+  const c=t.acquisitionEvidence;if(c?.status!=='estimated-before-sale-costs'||c.fxOriginalClockVerified!==true||!Number.isFinite(c.beforeSaleCostsCHF))return null;
+  const box=document.createElement('details'),title=document.createElement('summary');title.textContent='Verkaufskosten-Szenario (freiwillig, nur dieses Gerät)';box.append(title);
+  const label=document.createElement('label'),input=document.createElement('input'),out=document.createElement('p');
+  label.textContent='Dokumentierter oder angenommener gesamter Verkaufsaufwand CHF';input.type='number';input.min='0';input.step='0.01';input.placeholder='Unbekannt';label.append(input);box.append(label,out);
+  const update=()=>{const value=input.value.trim()===''?null:feeScenario(c,Number(input.value));
+   const threshold=value===null?null:feeBreakEven(c,Number(input.value));out.textContent=value===null?'Zukünftige Verkaufskosten unbekannt; kein Nettogewinn bestätigt.':'Bedingter Wert vor Ausführung: '+moneyCHF(value)+(threshold===null?'':' · rechnerischer Geldkurs zur Kostendeckung '+threshold.toFixed(4)+' '+(t.snapshot?.product?.currency||'Produktwährung'))+' · kein bestätigter Nettogewinn, keine Order.';};
+  input.addEventListener('input',update);update();return box;
+ }
  function reviewProtection(r){
   if(!r)return [];
   const lines=['Ausstiegsvergleich · ausschliesslich beobachtete Referenzwerte, vor unbekannten Verkaufskosten. Keine simulierte oder echte Ausführung.'];
@@ -43,15 +116,29 @@
   const r=compareExitSamples(exitSamples.values());node.replaceChildren();
   const p=document.createElement('p');p.textContent=r.cases<2?'Vergleich über mehrere Fälle: mindestens zwei vergleichbare, in dieser Sitzung geöffnete Originalserien benötigt.':'Vergleich über '+r.cases+' bereits geöffnete, gemeinsam auswertbare Fälle · Summe beobachteter CHF-Referenzwerte vor Verkaufskosten, kein ausgeführter Gewinn und kein allgemeiner Strategievorteil.';node.append(p);
   for(const row of r.rows){const q=document.createElement('p');q.textContent=ruleLabels[row.rule]+': '+moneyCHF(row.totalMarkCHF);node.append(q);}
+  const stats=pairedExitStats(exitSamples.values()),note=document.createElement('p');
+  note.textContent=stats.cases<5?'Paarvergleich: mindestens fünf geeignete geöffnete Fälle für beschreibende Streuung nötig.':'Paarvergleich je Fall gegen Halten: Median und Streuung beobachteter Werte, keine unabhängige Validierung und keine automatische Regeländerung.';node.append(note);
+  for(const row of stats.rows){const q=document.createElement('p');q.textContent=ruleLabels[row.rule]+': Median-Abweichung '+moneyCHF(row.medianDeltaCHF)+' · '+row.better+' höher / '+row.tied+' gleich / '+row.worse+' tiefer · Bereich '+moneyCHF(row.minDeltaCHF)+' bis '+moneyCHF(row.maxDeltaCHF);node.append(q);}
  }
  function activeProtectionLines(t){
-  const r=t.exitProtectionEvidence,c=t.acquisitionEvidence,lines=[];
+  const r=t.exitProtectionEvidence,c=t.acquisitionEvidence,q=t.observedProductProtection,lines=[];
   if(r?.status==='observed-model-only'){
    lines.push('Modell-Gewinnschutz: '+(r.earlyOpposition?'kurze Gegenbewegung, kein bestätigter Trendwechsel. ':'')+'Modell-Stopp '+(Number.isFinite(r.modelStopGold)?r.modelStopGold.toFixed(2)+' USD/oz':'nicht belegt')+' · 5m-Spanne aus zwei Original-True-Ranges '+(Number.isFinite(r.meanTrueRangeGold)?r.meanTrueRangeGold.toFixed(2)+' USD/oz':'nicht belegt')+' · kein Broker-Stopp.');
+   if(r.trendProtection)lines.push('Trendkontext: '+({'aligned-trend':'vier native Zeitebenen in Handelsrichtung; Schutzmarke bleibt erhalten','broad-opposition':'vier native Zeitebenen gegen die Position; engeres Schutzmodell','short-opposition':'kurze Gegenbewegung; kein bestätigter Trendwechsel','mixed-or-unverified':'gemischt oder längere native Zeitebenen nicht belegt'}[r.trendProtection]||'nicht belegt')+'.');
   }else lines.push('Volatilitätsbasierte Modell-Empfehlung: aktuelle Originaldaten noch nicht vollständig.');
   if(c?.status==='estimated-before-sale-costs'){
    lines.push('Offener Trade · Geldkurs-Referenz vor Verkaufskosten: '+moneyCHF(c.beforeSaleCostsCHF)+' · Kauf-Gesamtbelastung '+moneyCHF(c.acquisitionTotalCHF)+' (Kaufkosten enthalten '+moneyCHF(c.acquisitionFeesCHF)+') · beobachteter Geldkurs-Erlös '+moneyCHF(c.indicativeBidProceedsCHF)+' · Spread '+moneyCHF(c.spreadCHF)+' (im Geldkurs bereits berücksichtigt) · weitere Verkaufskosten unbekannt.'+(c.fxOriginalClockVerified===false?' Original-FX-Zeit nicht bestätigt.':''));
   }
+  if(q?.brokerVerified===false&&Number.isFinite(q.bid)&&Number.isFinite(q.ask)&&q.ask>=q.bid&&Number.isFinite(q.dataAt)){
+   const cur=t.snapshot?.product?.currency||'Produktwährung';
+   lines.push('Original beobachteter Anbieter-Geldkurs '+q.bid.toFixed(4)+' '+cur+' · Brief '+q.ask.toFixed(4)+' '+cur+' · Quellzeit '+time(q.dataAt)+' · Brutto '+(Number.isFinite(q.profitGross)?q.profitGross.toFixed(2):'nicht belegt')+' '+cur+' · Höchststand '+(Number.isFinite(q.peakGross)?q.peakGross.toFixed(2):'nicht belegt')+' '+cur+' · Rückgang '+(Number.isFinite(q.givebackGross)?q.givebackGross.toFixed(2):'nicht belegt')+' '+cur+'. Kein bestätigter DEGIRO-Ausführungskurs.');
+  }
+  if(c?.status==='estimated-before-sale-costs'&&Number.isFinite(c.exitFeeBudgetBeforeLossCHF))lines.push('Verbleibender rechnerischer Spielraum für weitere Verkaufskosten: '+moneyCHF(c.exitFeeBudgetBeforeLossCHF)+' · beobachteter Höchststand vor Verkaufskosten '+moneyCHF(c.peakBeforeSaleCostsCHF)+' · Rückgang '+moneyCHF(c.givebackBeforeSaleCostsCHF)+'. Kein gesicherter Nettogewinn.');
+  if(c?.status==='estimated-before-sale-costs'&&Number.isFinite(c.breakEvenBeforeSaleCostsProduct)){
+   lines.push('Kostendeckung vor weiteren Verkaufskosten: rechnerischer Produkt-Geldkurs '+c.breakEvenBeforeSaleCostsProduct.toFixed(4)+' '+(t.snapshot?.product?.currency||'Produktwährung')+' · '+(Number.isFinite(c.beforeSaleCostsCHF)&&c.beforeSaleCostsCHF<=0?'beobachteter Erlös deckt Kaufbelastung nicht vollständig':'kein gesicherter Nettogewinn'));
+  }
+  const minutes=workflowMinutes(q?.dataAt??r?.dataAt);
+  if(minutes!==null)lines.push('Zum Originaldatenzeitpunkt noch '+minutes+' Min. bis zum regulären Ende von Bobs Überwachungsfenster 22:00 (Zürich). Tatsächliche Produkt-Handelszeiten können abweichen; kein Börsenzeiten-Nachweis.');
   return lines;
  }
  function reviewLines(e){
@@ -99,7 +186,7 @@
   }
   return box;
  }
- async function history(id,root,before){try{const r=await request('read',{tradeId:id,before});if(!before){root.replaceChildren();if(r.evaluation){root.append(renderEvaluation(r.evaluation));if(r.evaluation.protectionReplay){exitSamples.set(id,r.evaluation.protectionReplay);}else exitSamples.delete(id);refreshExitComparison();}if(r.stopReview)root.append(renderStopReview(r.stopReview,id));}for(const e of r.events){root.append(details(time(e.at)+' · '+({'observation':'Markt und Empfehlungen','trade-opened':'Beginn der Aufzeichnung','trade-updated':'Trade-Plan aktualisiert','trade-closed-in-bob':'In Bob beendet','push-delivery':'Push-Versand','browser-event':'App-Ereignis','observation-error':'Aufzeichnungslücke'}[e.kind]||e.kind),e.payload));}if(r.more){const b=document.createElement('button');b.textContent='Ältere Einträge laden';b.onclick=()=>{b.remove();history(id,root,r.nextBefore);};root.append(b);}if(!r.events.length&&!r.evaluation&&!r.stopReview)root.textContent='Noch keine Einträge.';}catch(e){root.textContent='Verlauf nicht abrufbar: '+e.message;}}
+ async function history(id,root,before){try{const r=await request('read',{tradeId:id,before});if(!before){root.replaceChildren();if(r.evaluation){root.append(renderEvaluation(r.evaluation));if(r.evaluation.protectionReplay){exitSamples.set(id,r.evaluation.protectionReplay);}else exitSamples.delete(id);refreshExitComparison();}if(r.stopReview)root.append(renderStopReview(r.stopReview,id));}const receipts=await readLocalReceipts();for(const e of r.events){if(e.kind==='push-delivery'){const line=receiptLine(e.payload?.message,receipts,e.payload?.outcome);if(line){const p=document.createElement('p');p.textContent=line;root.append(p);}}root.append(details(time(e.at)+' · '+({'observation':'Markt und Empfehlungen','trade-opened':'Beginn der Aufzeichnung','trade-updated':'Trade-Plan aktualisiert','trade-closed-in-bob':'In Bob beendet','push-delivery':'Push-Versand','browser-event':'App-Ereignis','observation-error':'Aufzeichnungslücke'}[e.kind]||e.kind),e.payload));}if(r.more){const b=document.createElement('button');b.textContent='Ältere Einträge laden';b.onclick=()=>{b.remove();history(id,root,r.nextBefore);};root.append(b);}if(!r.events.length&&!r.evaluation&&!r.stopReview)root.textContent='Noch keine Einträge.';}catch(e){root.textContent='Verlauf nicht abrufbar: '+e.message;}}
  function executionForm(t){
  const currency=t.snapshot.product?.currency||'EUR',entryKey='entry'+currency,exitKey='exit'+currency,feesKey='fees'+currency;
  const form=document.createElement('form'),heading=document.createElement('p'),fields={};heading.textContent='Tatsächliche Ausführung in '+currency+' erfassen (Gesamtverkauf; Teilverkäufe hier noch nicht abbildbar).';form.append(heading);
@@ -111,7 +198,7 @@
  const b=document.createElement('button'),note=document.createElement('p');b.type='submit';b.textContent='Ausführung speichern';form.append(b,note);
  form.onsubmit=async e=>{e.preventDefault();b.disabled=true;try{const actualExecution=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,Number(v.value)]));const settlement=Object.values(extra).some(i=>i.value.trim())?{...Object.fromEntries(Object.entries(extra).map(([k,i])=>[k,/CHF|FX/.test(k)?Number(i.value):i.value.trim()])),exitReason:reason.value}:undefined;await request('write',{trade:{...t.snapshot,actualExecution,...(settlement?{settlement}:{})},timeframe:'15m'});if(settlement){result.textContent='Ergebnis nach Kosten: '+(settlement.saleTotalCHF-settlement.purchaseTotalCHF).toFixed(2)+' CHF · Verkauf '+time(settlement.soldAt);}note.textContent='Gespeichert · Ergebnis nach eingetragenen Kosten: '+((actualExecution[exitKey]-actualExecution[entryKey])*actualExecution.quantity-actualExecution[feesKey]).toFixed(2)+' '+currency+'. Angaben nicht mit DEGIRO abgeglichen.';}catch(err){note.textContent='Nicht gespeichert: '+err.message;}finally{b.disabled=false;}};return form;
  }
- async function load(){await flush();try{const r=await request('read',{}),root=el('realTradeList');root.replaceChildren();const comparison=document.createElement('section');comparison.id='bobExitSampleComparison';root.append(comparison);refreshExitComparison();if(r.automaticMonitor){const p=document.createElement('p');p.textContent='Automatischer Überwachungsstart: '+r.automaticMonitor.message+(r.automaticMonitor.checkedAt?' · Stand '+time(r.automaticMonitor.checkedAt):'');root.append(p);}for(const t of r.trades){const d=document.createElement('details'),s=document.createElement('summary'),body=document.createElement('div');s.textContent=time(t.openedAt)+' · '+(t.snapshot.product?.isin||'Goldreferenz ohne Produktdaten')+' · '+t.snapshot.dir+' · '+(t.snapshot.consumed?'Kaufbeleg · abgeschlossener Trade':t.snapshot.recordOnly?'Kauf erfasst · Überwachung offen':t.active?'aktiv':'in Bob beendet');d.append(s,details('Erfasster Trade und Produktwerte',t.snapshot));if(t.monitorTiming){const p=document.createElement('p');p.textContent='Überwachungsbeginn: '+time(t.monitorTiming.startedAt)+' · '+Math.round(t.monitorTiming.delaySeconds/60)+' Minuten nach Kauf'+(t.monitorTiming.timezoneAssumed?' (Belegzeit als Schweizer Ortszeit angenommen)':'');d.append(p);}if(t.active){const note=document.createElement('p');note.textContent=t.pushDevices>0?'Server-Push: '+t.pushDevices+' registrierte Geräte mit diesem Trade verbunden. Empfang am Handy erst durch Test bestätigt.':'Serverüberwachung aktiv. Kein Gerät für diesen Trade verbunden: Auf dem Handy Trade-Push einschalten und Gerät registrieren.';d.append(note);for(const line of activeProtectionLines(t)){const p=document.createElement('p');p.textContent=line;d.append(p);}}if(!t.active&&!t.snapshot.recordOnly)d.append(executionForm(t));d.append(body);d.addEventListener('toggle',()=>{if(d.open&&!body.childNodes.length)history(t.id,body);});root.append(d);}if(!r.trades.length)root.textContent='Noch kein echter Trade protokolliert. Nach deinem Kauf den Trade unter „Mein Trade“ erfassen und aktivieren.';}catch(e){status('Echte Trades nicht abrufbar: '+e.message);}}
+ async function load(){await flush();try{const r=await request('read',{}),root=el('realTradeList');root.replaceChildren();const comparison=document.createElement('section');comparison.id='bobExitSampleComparison';root.append(comparison);refreshExitComparison();if(r.automaticMonitor){const p=document.createElement('p');p.textContent='Automatischer Überwachungsstart: '+r.automaticMonitor.message+(r.automaticMonitor.checkedAt?' · Stand '+time(r.automaticMonitor.checkedAt):'');root.append(p);}for(const t of r.trades){const d=document.createElement('details'),s=document.createElement('summary'),body=document.createElement('div');s.textContent=time(t.openedAt)+' · '+(t.snapshot.product?.isin||'Goldreferenz ohne Produktdaten')+' · '+t.snapshot.dir+' · '+(t.snapshot.consumed?'Kaufbeleg · abgeschlossener Trade':t.snapshot.recordOnly?'Kauf erfasst · Überwachung offen':t.active?'aktiv':'in Bob beendet');d.append(s,details('Erfasster Trade und Produktwerte',t.snapshot));if(t.monitorTiming){const p=document.createElement('p');p.textContent='Überwachungsbeginn: '+time(t.monitorTiming.startedAt)+' · '+Math.round(t.monitorTiming.delaySeconds/60)+' Minuten nach Kauf'+(t.monitorTiming.timezoneAssumed?' (Belegzeit als Schweizer Ortszeit angenommen)':'');d.append(p);}if(t.active){const note=document.createElement('p');note.textContent=t.pushDevices>0?'Server-Push: '+t.pushDevices+' registrierte Geräte mit diesem Trade verbunden. Empfang am Handy erst durch Test bestätigt.':'Serverüberwachung aktiv. Kein Gerät für diesen Trade verbunden: Auf dem Handy Trade-Push einschalten und Gerät registrieren.';d.append(note);for(const line of activeProtectionLines(t)){const p=document.createElement('p');p.textContent=line;d.append(p);}const fee=netFeePanel(t);if(fee)d.append(fee);}if(!t.active&&!t.snapshot.recordOnly)d.append(executionForm(t));d.append(body);d.addEventListener('toggle',()=>{if(d.open&&!body.childNodes.length)history(t.id,body);});root.append(d);}if(!r.trades.length)root.textContent='Noch kein echter Trade protokolliert. Nach deinem Kauf den Trade unter „Mein Trade“ erfassen und aktivieren.';}catch(e){status('Echte Trades nicht abrufbar: '+e.message);}}
 
 
  let latestReadAt=0;
@@ -309,7 +396,7 @@
    el('purchaseStatus').textContent=queue.length?'Überwachung lokal vorbereitet; Serverspeicherung wird erneut versucht.':'Überwachung automatisch gestartet und gespeichert · Stopp und Ziel in '+(p.currency||'EUR')+' pro Stück (geschätzt).';
   }catch(err){workflowError='Datenabruf noch offen: '+err.message;el('purchaseStatus').textContent=workflowError;}finally{preparing=false;}
  }
- window.BobRealTrades={reviewLines,reviewProtection,compareExitSamples,activeProtectionLines,knownPurchases:()=>latestTrades,monitorStatus:()=>({fresh:Date.now()-latestReadAt<90000,at:latestReadAt,pending:latestTrades.filter(t=>t.snapshot.recordOnly&&!t.snapshot.consumed).length,active:latestTrades.find(t=>t.active&&t.id===window.BobTradeSync?.current()?.tradeId)}),capture,load,reconcileClosed,workflowState,renderWorkflow,refreshClosure:loadPurchases};
+ window.BobRealTrades={reviewLines,reviewProtection,compareExitSamples,pairedExitStats,feeScenario,feeBreakEven,workflowMinutes,localReceiptKey,receiptLine,activeProtectionLines,knownPurchases:()=>latestTrades,monitorStatus:()=>({fresh:Date.now()-latestReadAt<90000,at:latestReadAt,pending:latestTrades.filter(t=>t.snapshot.recordOnly&&!t.snapshot.consumed).length,active:latestTrades.find(t=>t.active&&t.id===window.BobTradeSync?.current()?.tradeId)}),capture,load,reconcileClosed,workflowState,renderWorkflow,refreshClosure:loadPurchases};
  document.addEventListener('DOMContentLoaded',()=>{el('realTradeLoad')?.addEventListener('click',load);purchasePanel();if(window.BobTradeSync?.current?.()?.active)loadPurchases();else flush();});
  document.addEventListener('click',e=>{if(e.target.closest?.('[data-view="learning"]'))load();purchasePanel();});
  if(typeof navigator!=='undefined'&&navigator.serviceWorker)navigator.serviceWorker.addEventListener('message',event=>{if(event.data?.type==='BOB_PUSH_CLICK'&&event.data.data?.kind==='trade'){location.hash='trade';loadPurchases();}});

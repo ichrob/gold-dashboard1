@@ -324,13 +324,21 @@ def handle(conn,action,payload):
                     and 0<=now_ms-review['dataAt']<=60000):
                     item['exitProtectionEvidence']={k:review.get(k) for k in (
                         'status','dataAt','earlyOpposition','trendPhase','meanTrueRangeGold','rangeAt',
-                        'modelStopGold','modelStopChanged','candidateGoldStop','brokerVerified')}
+                        'modelStopGold','modelStopChanged','candidateGoldStop','brokerVerified','trendProtection')}
                 if (session_open and cost.get('status')=='estimated-before-sale-costs'
                     and background_push.positive(cost.get('quoteAt'))
                     and 0<=now_ms-cost['quoteAt']<=90000):
                     item['acquisitionEvidence']={k:cost.get(k) for k in (
                         'status','quoteAt','fxOriginalClockVerified','beforeSaleCostsCHF','spreadCHF','acquisitionTotalCHF',
-                        'acquisitionFeesCHF','indicativeBidProceedsCHF','exitFeeBudgetBeforeLossCHF','netProfitCHF')}
+                        'acquisitionFeesCHF','indicativeBidProceedsCHF','exitFeeBudgetBeforeLossCHF','netProfitCHF',
+                        'peakBeforeSaleCostsCHF','givebackBeforeSaleCostsCHF','breakEvenBeforeSaleCostsProduct')}
+                quote=stored.get('productProfitEvidence') or {}
+                if (session_open and quote.get('status')=='observed-gross-only'
+                    and quote.get('tradeId')==item['id'] and quote.get('brokerVerified') is False
+                    and background_push.positive(quote.get('dataAt'))
+                    and 0<=now_ms-quote['dataAt']<=90000):
+                    item['observedProductProtection']={k:quote.get(k) for k in (
+                        'bid','ask','dataAt','profitGross','peakGross','givebackGross','source','brokerVerified')}
         devices=conn.execute("SELECT trade_enabled,active_trade,background_config FROM subscriptions").fetchall()
         for item in result['trades']:
             item['pushDevices']=sum(1 for enabled,active,cfg in devices if enabled and active and

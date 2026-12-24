@@ -148,9 +148,42 @@ function pushSummary(details) {
   return summary;
 }
 
+// Local, bounded trade-notification receipt view. This never creates a
+// server request or proves a native Android display. No price/body/proof
+// is stored; exact semantic trade + generation time + event kind only.
+const LOCAL_TRADE_RECEIPTS_V2='/__bob_local_trade_receipts_v2__';
+const LOCAL_TRADE_KINDS=new Set(['product-giveback','profit-protection','trailing-stop','profit-weak','product-profit-gap','intraday-end','data-unavailable','stop-hit','stop-near','ko-risk-critical','ko-risk-warning','ko-hit','reversal','risk-exit','personal-risk']);
+let localTradeReceiptWork=Promise.resolve();
+function localTradeReceiptIdentity(details){
+  const id=details?.tradeId,at=details?.generatedAt,kind=details?.eventKind;
+  if(details?.kind!=='trade'||details.test===true||typeof id!=='string'||!id||id.length>100||
+    !Number.isSafeInteger(at)||at<=0||!LOCAL_TRADE_KINDS.has(kind))return null;
+  return [id,at,kind];
+}
+function recordLocalTradeReceipt(identity,state){
+  if(!Array.isArray(identity)||identity.length!==3||!['show-resolved','clicked'].includes(state))return Promise.resolve();
+  const [id,at,kind]=identity;
+  const now=Date.now();
+  if(typeof id!=='string'||!id||id.length>100||!Number.isSafeInteger(at)||at<=0||at>now||
+      now-at>7*86400000||!LOCAL_TRADE_KINDS.has(kind))return Promise.resolve();
+  const key=JSON.stringify(identity);
+  const work=localTradeReceiptWork.then(async()=>{
+    const cache=await caches.open('bob-push-settings'),old=await cache.match(LOCAL_TRADE_RECEIPTS_V2);
+    let rows=old?await old.json():[];
+    rows=Array.isArray(rows)?rows.filter(r=>r&&typeof r.key==='string'&&Number.isSafeInteger(r.at)&&r.at<=now&&now-r.at<=7*86400000&&['show-resolved','clicked'].includes(r.state)).slice(-32):[];
+    const previous=rows.find(r=>r.key===key);
+    if(previous?.state==='clicked'||previous?.state===state)return;
+    rows=rows.filter(r=>r.key!==key);
+    rows.push({key,at:now,state});
+    await cache.put(LOCAL_TRADE_RECEIPTS_V2,new Response(JSON.stringify(rows.slice(-32)),{headers:{'Content-Type':'application/json'}}));
+  }).catch(()=>{}); // local evidence is optional; never block normal display
+  localTradeReceiptWork=work;return work;
+}
+
 self.addEventListener("push", event => {
   const data = safeJson(event);
   const details = data.data || data;
+  const localTradeReceipt=localTradeReceiptIdentity(details);
   const title = data.title || "Bob";
   const options = {
     body: data.body || "",
@@ -160,7 +193,7 @@ self.addEventListener("push", event => {
     renotify: Boolean(data.renotify),
     actions: [{action:"receipt-confirm", title:"Empfang bestätigen"}],
     requireInteraction: Boolean(data.requireInteraction),
-    data: { ...pushSummary(details), url: details.url || "/", kind: details.kind || "general", signalId: details.signalId || null, tradeId:details.tradeId||null, riskOnly:details.riskOnly===true, portfolioManaged:details.portfolioManaged===true, portfolioAnchor:details.portfolioManaged===true?details.portfolioAnchor:undefined, expiresAt:details.expiresAt, receiptId:details.receiptId, receiptExpiry:details.receiptExpiry, receiptProof:details.receiptProof }
+    data: { ...pushSummary(details), localTradeReceipt, url: details.url || "/", kind: details.kind || "general", signalId: details.signalId || null, tradeId:details.tradeId||null, riskOnly:details.riskOnly===true, portfolioManaged:details.portfolioManaged===true, portfolioAnchor:details.portfolioManaged===true?details.portfolioAnchor:undefined, expiresAt:details.expiresAt, receiptId:details.receiptId, receiptExpiry:details.receiptExpiry, receiptProof:details.receiptProof }
   };
   event.waitUntil((async()=>{
     if(Number.isFinite(details.expiresAt)&&Date.now()>=details.expiresAt)return;
@@ -221,7 +254,7 @@ self.addEventListener("push", event => {
       if(prefs.general!==true||!Number.isFinite(details.expiresAt)||Date.now()>=details.expiresAt)return;
     }
     await self.registration.showNotification(title, options);
-    await reportPushReceipt(details, 'show-resolved');
+    await Promise.all([recordLocalTradeReceipt(localTradeReceipt,'show-resolved'),reportPushReceipt(details, 'show-resolved')]);
   })());
 });
 
@@ -239,6 +272,7 @@ self.addEventListener("notificationclick", event => {
   event.notification.close();
   event.waitUntil(Promise.all([
     reportPushReceipt(details, "clicked"),
+    recordLocalTradeReceipt(details.localTradeReceipt,'clicked'),
     // A dedicated acknowledgement action should not unexpectedly open Bob;
     // a normal notification tap retains the existing navigation behavior.
     event.action === "receipt-confirm" ? Promise.resolve() :

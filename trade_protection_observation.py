@@ -142,7 +142,8 @@ def evidence(product, pair, previous, now):
         givebackGross=None, netProfit=None, netPeak=None,
         netStatus='unknown-total-costs-and-execution', brokerVerified=False,
         modelStopChanged=False, givebackState='unknown', declines=previous.get('declines',0), givebackAlert=False,
-        lastObservedGross=previous.get('lastObservedGross'), warnedPeakAt=previous.get('warnedPeakAt'))
+        lastObservedGross=previous.get('lastObservedGross'), warnedPeakAt=previous.get('warnedPeakAt'),
+        urgentPeakAt=previous.get('urgentPeakAt'))
     if not isinstance(pair, dict) or pair.get('identity') != ident:
         return out
     at = pair.get('dataAt')
@@ -153,7 +154,7 @@ def evidence(product, pair, previous, now):
         return out
     # Different venue/source or changed position meaning: start a new observed series.
     if previous.get('source') != pair['source']:
-        out.update(peakGross=None, peakAt=None, warnedPeakAt=None, declines=0, lastObservedGross=None)
+        out.update(peakGross=None, peakAt=None, warnedPeakAt=None, urgentPeakAt=None, declines=0, lastObservedGross=None)
     elif positive(previous.get('lastObservedAt')):
         if at < previous['lastObservedAt'] or (at == previous['lastObservedAt'] and pair['bid'] != previous.get('lastBid')):
             return dict(out, status='conflicting-or-older-original-clock',

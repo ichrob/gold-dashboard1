@@ -4,7 +4,7 @@ from trade_protection_observation import positive, identity
 
 SOURCES={'biquote · XAU/USD Broker/MT5','XAUS · datierte XAU/USD-Historie'}
 MAX_GAP=180000
-VERSION='observed-exit-protection-v1'
+VERSION='observed-exit-protection-v2'
 
 
 def unavailable():
@@ -63,7 +63,18 @@ def assess(t, market, previous, now):
         peak=max(peak,p) if sign==1 else min(peak,p)
     current_r=sign*(p-entry)/risk
     peak_r=sign*(peak-entry)/risk
-    multiplier=1.0 if against else 1.5
+    # Wider trend context may strengthen an existing, conservative stop
+    # hypothesis; it never loosens a ratcheted stop. Derived 30m is not
+    # an independent native source, so only native co-sourced frames qualify.
+    fifteen,thirty=frames.get('15m'),frames.get('30m')
+    broad=(original_frame(fifteen,900000,now) and original_frame(thirty,1800000,now)
+           and fifteen['source']==thirty['source']==five['source']
+           and at>=max(fifteen['closeAt'],thirty['closeAt']))
+    broad_against=broad and against and fifteen['direction']==thirty['direction']==opposite
+    broad_aligned=broad and recovered and fifteen['direction']==thirty['direction']==side
+    trend_mode=('broad-opposition' if broad_against else 'aligned-trend' if broad_aligned
+                else 'short-opposition' if against else 'mixed-or-unverified')
+    multiplier=.75 if broad_against else 1.0 if against else 1.5
     buffer=max(.25*risk,multiplier*width)
     clearance=max(.10*risk,.5*width)
     candidate=peak-sign*buffer
@@ -80,4 +91,59 @@ def assess(t, market, previous, now):
                 currentR=current_r,peakR=peak_r,bufferGold=buffer,
                 earlyOpposition=against,shortFramesRecovered=recovered,
                 trendPhase=(market.get('tradeTrendEvidence') or {}).get('phase'),
+                trendProtection=trend_mode,
                 candidateGoldStop=candidate,modelOnly=True)
+
+
+def product_urgency(observed, previous, trend, now):
+    """Original observed product bids, no stop/order or net execution claim.
+    Reuse the existing quote series; one urgent escalation per positive peak.
+    A new source, stale quote, repeated timestamp or long gap cannot escalate.
+    Fixed thresholds are model hypotheses, not validated trading rules.
+    """
+    if not isinstance(observed,dict) or observed.get('status')!='observed-gross-only':
+        return None
+    old=previous if isinstance(previous,dict) else {}
+    if old.get('identity')!=observed.get('identity') or old.get('source')!=observed.get('source'):
+        return None
+    at=observed.get('dataAt');before=old.get('lastObservedAt')
+    peak=observed.get('peakGross');gross=observed.get('profitGross');giveback=observed.get('givebackGross')
+    if (not all(positive(x) for x in (at,before,peak,giveback,observed.get('bid'),observed.get('ask')))
+        or not 0<=now-at<=90000 or not 0<at-before<=MAX_GAP
+        or type(gross) not in (int,float) or not math.isfinite(gross)):
+        return None
+    ident=observed.get('identity')
+    if not isinstance(ident,list) or len(ident)!=5 or not positive(ident[4]):
+        return None
+    if old.get('urgentPeakAt')==observed.get('peakAt'):
+        return None
+    prev=old.get('lastObservedGross')
+    if type(prev) not in (int,float) or not math.isfinite(prev) or gross>=prev:
+        return None
+    spread=(observed['ask']-observed['bid'])*ident[4]
+    if spread<0 or not math.isfinite(spread):
+        return None
+    mode=trend.get('trendProtection') if isinstance(trend,dict) and trend.get('status')=='observed-model-only' else None
+    # Crossing the observed gross purchase mark is independent of Gold.
+    # For earlier escalation, require an actual distinct drop, materially
+    # beyond quoted spread, accompanied by original short/broad opposition.
+    crossed=prev>0 and gross<=0
+    fraction=.30 if mode=='broad-opposition' else .50
+    adverse=mode in ('broad-opposition','short-opposition')
+    material=adverse and giveback>=max(peak*fraction,2*spread) and prev-gross>=max(peak*.10,spread)
+    if not (crossed or material):
+        return None
+    return 'gross-purchase-mark-crossed' if crossed else 'material-observed-giveback'
+
+
+def urgent_stop(t, market, review, old, desired, notified, now):
+    """A bounded bypass of regular cooldown only for material new evidence.
+    Existing minimum change, direction guards, and urgent exit/KO rules stay.
+    """
+    if (review.get('status')!='observed-model-only' or review.get('trendProtection')!='broad-opposition'
+        or not positive(review.get('minuteCloseAt')) or old.get('urgentStopBarAt')==review['minuteCloseAt']
+        or not all(positive(x) for x in (desired,notified,t.get('initialRisk'),t.get('entry')))
+        or now-old.get('urgentStopAt',-60000)<60000):
+        return False
+    sign=1 if t.get('dir')=='LONG' else -1
+    return (sign*(desired-notified)>=.5*t['initialRisk'] and sign*(desired-t['entry'])>0)
