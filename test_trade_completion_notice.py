@@ -12,7 +12,9 @@ class CompletionNoticeTests(unittest.TestCase):
         self.assertIn('trade_enabled=TRUE AND active_trade=TRUE',sql)
         self.assertIn("background_config->'trade'->>'tradeId' IS NULL OR",sql)
         self.assertIn('ON CONFLICT DO NOTHING',sql)
-        self.assertEqual(args,('fixture-trade',)*7)
+        self.assertIn("trade_enabled=TRUE AND jsonb_typeof(background_state->'portfolioSeen')='array'",sql)
+        self.assertIn("background_state->'portfolioSeen' ? %s",sql)
+        self.assertEqual(args,('fixture-trade',)*8)
 
     def test_claim_commits_before_send_and_acceptance_is_not_display(self):
         conn=Mock()
@@ -43,3 +45,4 @@ class CompletionNoticeTests(unittest.TestCase):
         self.assertIn("n.status='pending'",conn.execute.call_args.args[0])
         self.assertEqual(notice.message('fixture',1)['tag'],notice.message('fixture',2)['tag'])
         self.assertNotEqual(notice.message('fixture',1)['tag'],notice.message('other',1)['tag'])
+

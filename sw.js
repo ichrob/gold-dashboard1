@@ -160,7 +160,7 @@ self.addEventListener("push", event => {
     renotify: Boolean(data.renotify),
     actions: [{action:"receipt-confirm", title:"Empfang bestätigen"}],
     requireInteraction: Boolean(data.requireInteraction),
-    data: { ...pushSummary(details), url: details.url || "/", kind: details.kind || "general", signalId: details.signalId || null, tradeId:details.tradeId||null, riskOnly:details.riskOnly===true, expiresAt:details.expiresAt, receiptId:details.receiptId, receiptExpiry:details.receiptExpiry, receiptProof:details.receiptProof }
+    data: { ...pushSummary(details), url: details.url || "/", kind: details.kind || "general", signalId: details.signalId || null, tradeId:details.tradeId||null, riskOnly:details.riskOnly===true, portfolioManaged:details.portfolioManaged===true, portfolioAnchor:details.portfolioManaged===true?details.portfolioAnchor:undefined, expiresAt:details.expiresAt, receiptId:details.receiptId, receiptExpiry:details.receiptExpiry, receiptProof:details.receiptProof }
   };
   event.waitUntil((async()=>{
     if(Number.isFinite(details.expiresAt)&&Date.now()>=details.expiresAt)return;
@@ -204,8 +204,15 @@ self.addEventListener("push", event => {
       // Server-journal plans are shared across this private Bob account.
       // Keep the device opt-out and protect a different locally active trade.
       const journal=details.journalManaged===true&&typeof details.tradeId==='string'&&!!details.tradeId;
-      if(!details.test&&!journal&&!prefs.activeTrade)return;
-      if(!details.test&&details.tradeId&&details.tradeId!==prefs.tradeId&&(!journal||prefs.activeTrade))return;
+      // The server may route other exactly identified journal positions to a
+      // opted-in device, but only if its currently selected anchor agrees.
+      const portfolio=details.portfolioManaged===true&&journal&&details.tradeId.length<=100&&
+        /^bob-portfolio-trade-[0-9a-f]{32}$/.test(options.tag)&&Number.isFinite(details.expiresAt)&&
+        (prefs.activeTrade?(typeof details.portfolioAnchor==='string'&&details.portfolioAnchor===prefs.tradeId&&details.tradeId!==prefs.tradeId):
+          (details.portfolioAnchor===null&&!prefs.tradeId));
+      if(details.portfolioManaged===true&&!portfolio)return;
+      if(!portfolio&&!details.test&&!journal&&!prefs.activeTrade)return;
+      if(!portfolio&&!details.test&&details.tradeId&&details.tradeId!==prefs.tradeId&&(!journal||prefs.activeTrade))return;
     }
     if(String(details.kind||'').startsWith('product-')){
       const cache=await caches.open('bob-push-settings');
@@ -263,7 +270,13 @@ self.addEventListener("message", event => {
     const general=event.data.general===true,trade=event.data.trade===true,activeTrade=event.data.activeTrade===true;
     await cache.put('/__bob_push_preferences__',new Response(JSON.stringify({general,trade,activeTrade,risk:event.data.risk===true,riskMarket:(event.data.riskMarket??event.data.risk)===true,tradeId:event.data.tradeId||null})));
     {const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.riskOnly===true&&(n.data.kind==='general'?(event.data.riskMarket??event.data.risk)!==true:event.data.risk!==true)).forEach(n=>n.close());}
-    if(!trade||!activeTrade){const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.kind==='trade').forEach(n=>n.close());}
+    {const notices=await self.registration.getNotifications();notices.filter(n=>{
+      const d=n.data;if(d?.kind!=='trade')return false;
+      if(!trade)return true;
+      if(d.portfolioManaged!==true)return !activeTrade;
+      return activeTrade?d.portfolioAnchor!==event.data.tradeId||d.tradeId===event.data.tradeId:
+        d.portfolioAnchor!==null||!!event.data.tradeId;
+    }).forEach(n=>n.close());}
     if(!trade){const notices=await self.registration.getNotifications();notices.filter(n=>n.data?.kind==='trade-closure').forEach(n=>n.close());}
     if(!general){const notifications=await self.registration.getNotifications({tag:'bob-product-selection'});notifications.forEach(n=>n.close());}
     await flushQueuedReceipts();
@@ -299,3 +312,4 @@ self.addEventListener("fetch", event => {
     });
   }));
 });
+

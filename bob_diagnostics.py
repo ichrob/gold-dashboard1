@@ -1824,7 +1824,7 @@ ACQUISITION_EVIDENCE=shape('status','quoteAt','fxAt','beforeSaleCostsCHF','peakB
 TRADE_TREND_EVIDENCE=shape('phase','comparisonOnly','affectsApproval','reversalConfirmed',frames={tf:shape('available','direction','source','closeAt','count','derivedFrom') for tf in ('1m','5m','15m','30m')})
 CACHED_STOP_REVIEW=shape('status','brokerVerified','activeStopVerified','modelStop','cachedStop','difference','originalStatusAt','coverageVerified','ordersPlaced','orderType','retrievedAt','positionsSourceAt','currency')
 STOP_COST_GAP=shape('status','modelStop','observedBid','breakEvenBeforeSaleCostsProduct','belowAcquisitionCost','distanceToAcquisitionCost','modelStopChanged','brokerVerified','saleCostsKnown')
-STATE = shape('healthy','dataStatus','direction','mtf','journalCheckedAt',lastAnalysis=ANALYSIS,
+STATE = shape('healthy','dataStatus','direction','mtf','journalCheckedAt','portfolioPendingCount','portfolioAcceptedCount',lastAnalysis=ANALYSIS,
     continuedCalculation=shape('available','stale','marketClosed','computedAt','dataAt','price','score','analysisBarAt','stopDistance','targetDistance','targetStatus','productEstimate',plan=PLAN),
     productProfitEvidence=PRODUCT_PROFIT_EVIDENCE,acquisitionEvidence=ACQUISITION_EVIDENCE,tradeTrendEvidence=TRADE_TREND_EVIDENCE,cachedStopReview=CACHED_STOP_REVIEW,stopCostGap=STOP_COST_GAP,tradePause=shape('status','checkedAt','currentQuoteVerified'),
     trade=shape('dir','entry','stop','target','initialRisk'),
@@ -1870,7 +1870,7 @@ def stored_details(conn, trades_only=False):
         'tradeMonitoring':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'active',active,'direction',snapshot->'dir','product',snapshot->'product','state',state) FROM bob_real_trades ORDER BY updated_at DESC LIMIT 10",
             shape('updatedAt','active','direction',product=shape('isin','currency','entry'),state=STATE)),
         'tradeEvents':lambda:rows("SELECT jsonb_build_object('at',recorded_at,'kind',kind,'evidence',payload) FROM bob_real_trade_events ORDER BY seq DESC LIMIT 20",
-            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget',analysisSnapshot=INDICATORS,productProfitEvidence=PRODUCT_PROFIT_EVIDENCE,acquisitionEvidence=ACQUISITION_EVIDENCE,tradeTrendEvidence=TRADE_TREND_EVIDENCE,cachedStopReview=CACHED_STOP_REVIEW,stopCostGap=STOP_COST_GAP))),
+            shape('at','kind',evidence=shape('at','outcome','error','delivery','dataAt','price','direction','decisionReason','suggestedStop','suggestedTarget','portfolioManaged',analysisSnapshot=INDICATORS,productProfitEvidence=PRODUCT_PROFIT_EVIDENCE,acquisitionEvidence=ACQUISITION_EVIDENCE,tradeTrendEvidence=TRADE_TREND_EVIDENCE,cachedStopReview=CACHED_STOP_REVIEW,stopCostGap=STOP_COST_GAP))),
         'pushObservations':lambda:rows("SELECT jsonb_build_object('updatedAt',updated_at,'generalEnabled',general_enabled,'tradeEnabled',trade_enabled,'activeTrade',active_trade,'state',background_state) FROM subscriptions ORDER BY updated_at DESC LIMIT 10",
             shape('updatedAt','generalEnabled','tradeEnabled','activeTrade',state=STATE)),
     }

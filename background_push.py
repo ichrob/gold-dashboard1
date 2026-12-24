@@ -364,6 +364,15 @@ def analyze(bundle, settings, *, priority=None, collector_observation=None):
                     result['observedProductQuote']=snaptrade_bridge.cached_holding_pair(trade.get('product'),int(time.time()*1000))
             except Exception:
                 pass  # Optional existing cache; never block Gold/KO monitoring.
+        if result['observedProductQuote'] is None:
+            try:
+                if trade_monitor_open():
+                    from quote_runtime import peek_recent
+                    product=trade.get('product') or {}
+                    pair=trade_protection_observation.validated_pair(product,peek_recent(product.get('isin')),int(time.time()*1000))
+                    if pair is not None:result['observedProductQuote']={**pair,'holdingObservation':True}
+            except Exception:
+                pass  # Read-only fallback from the existing bounded source cache.
         try:
             result['tradeTrendEvidence']=trade_protection_context.trend(bundle,trade.get('dir'),int(time.time()*1000))
         except (TypeError,ValueError,AttributeError,ArithmeticError):
