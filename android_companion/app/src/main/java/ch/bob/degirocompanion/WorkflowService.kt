@@ -78,6 +78,8 @@ class WorkflowService : AccessibilityService() {
     private var biometricFixture: BiometricFixtureSession? = null
     /** Never starts the general workflow engine or a caller-selected app. */
     internal fun startBiometricFixture(permit: BiometricFixturePermit): Boolean {
+        // Accessibility service/session state belongs to the main looper.
+        if (Looper.myLooper() != handler.looper) return false
         if (!BiometricFixtureSession.isTrustedFixture(this) || BobSecurityV25Store.practiceLocked(this) ||
             !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this)) ||
             !permit.claimStart(SystemClock.elapsedRealtime())) return false
