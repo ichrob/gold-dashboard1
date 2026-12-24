@@ -8,6 +8,7 @@ import trade_risk_review
 import trade_completion_notice
 import trade_protection_context
 import trade_holiday_review
+import trade_portfolio_alerts
 import trade_protection_observation
 
 def init(conn):
@@ -333,9 +334,16 @@ def handle(conn,action,payload):
 
 def observe(conn,bundle):
     # Runs independently of notification permission, including with the app closed.
-    for tid,settings,state,snapshot in conn.execute('SELECT id,settings,state,snapshot FROM bob_real_trades WHERE active=TRUE FOR UPDATE').fetchall():
+    rows=conn.execute('SELECT id,settings,state,snapshot FROM bob_real_trades WHERE active=TRUE FOR UPDATE').fetchall()
+    active_ids={row[0] for row in rows}
+    pending=[]
+    for tid,settings,state,snapshot in rows:
         now=int(time.time()*1000)
-        if now-state.get('journalCheckedAt',0)<25000:continue
+        if now-state.get('journalCheckedAt',0)<25000:
+            if len(active_ids)>1:
+                items=trade_portfolio_alerts.live_alerts(state.get('portfolioOutbox'),tid,now)
+                if items:pending.append((tid,items))
+            continue
         try:
             # Record estimates independently of the notification and technical-analysis pipelines.
             # Only correctly sourced, fresh spot/FX pairs produce historical points.
@@ -375,11 +383,21 @@ def observe(conn,bundle):
             evidence['cachedStopReview']=next_state.get('cachedStopReview')
 
             evidence['delivery']='Nur protokolliert; tatsächlicher Push-Versand wird separat erfasst'
+            if len(active_ids)>1:
+                items=trade_portfolio_alerts.remember(state,tid,events,int(time.time()*1000))
+                next_state['portfolioOutbox']=items
+                next_state['portfolioPendingCount']=len(items)
+            else:
+                next_state.pop('portfolioOutbox',None)
+                next_state.pop('portfolioPendingCount',None)
             event(conn,tid,'observation',evidence,str(now))
             next_state['journalCheckedAt']=now
             conn.execute('UPDATE bob_real_trades SET state=%s::jsonb,updated_at=now() WHERE id=%s',(json.dumps(next_state),tid))
+            if len(active_ids)>1 and next_state.get('portfolioOutbox'):
+                pending.append((tid,next_state['portfolioOutbox']))
         except Exception as exc:
             event(conn,tid,'observation-error',{'error':type(exc).__name__,'at':now},str(now))
+    return active_ids,pending
 
 
 def sale_matches(snapshot, receipt):

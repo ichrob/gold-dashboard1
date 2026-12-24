@@ -1,5 +1,6 @@
 """Start observation of a reported purchase server-side; never place orders."""
 import json, threading, time
+import re
 from datetime import datetime, timezone
 import background_push as bp
 import product_trade_history as curve
@@ -9,6 +10,9 @@ import trade_protection_observation
 _lock=threading.Lock()
 _state={'status':'waiting','message':'Warte auf eindeutigen Kaufbeleg.','checkedAt':None}
 _last=0
+MAX_AUTO_ACTIVE=4
+MAX_CACHED_CANDIDATES=8
+_additional_last=float('-inf')
 
 def timing(snapshot):
     purchase=snapshot.get('purchase') or {}
@@ -123,12 +127,14 @@ def tick(db,bundle,quote_fetch=None,lookup=None):
     from product_quotes import get_quote
     from trade_reference import historical_lookup
     quote_fetch=quote_fetch or get_quote;lookup=lookup or historical_lookup
-    _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat(),candidateCount=None,coverage='single-auto-activation-not-full-depot',activeJournalCount=None)
+    _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat(),candidateCount=None,cachedCandidateCount=None,additionalCoverage=None,coverage='bounded-distinct-receipts-cached-additional-positions-not-full-depot',activeJournalCount=None)
     with db() as conn:
         active=conn.execute('SELECT id,snapshot,count(*) OVER() FROM bob_real_trades WHERE active=TRUE ORDER BY opened_at LIMIT 1').fetchone()
     if active:
         _state.update(status='active',activeJournalCount=active[2],message='Aktive Journal-Trades registriert; primärer Originalkursabruf und vorhandene Depotbeobachtungen separat prüfen.')
         check_active_terminal(db,active[0],active[1],quote_fetch)
+        if active[2]<MAX_AUTO_ACTIVE and additional_due(bundle):
+            try_cached_additional(db,bundle)
         return
     with db() as conn:
         rows=conn.execute('SELECT message_id,payload FROM bob_trade_email_import ORDER BY imported_at DESC LIMIT 100').fetchall()
@@ -141,14 +147,24 @@ def tick(db,bundle,quote_fetch=None,lookup=None):
                 if isinstance(key,str) and len(key)==64:candidates[key]=(mid,r)
         _state['candidateCount']=len(candidates)
         if len(candidates)!=1:
-            _state.update(status='waiting',message='Kein eindeutiger offener Kaufbeleg für heute.');return
-        digest,(mid,receipt)=next(iter(candidates.items()))
-        tid='degiro-email-'+digest
-        old=conn.execute('SELECT active,snapshot FROM bob_real_trades WHERE id=%s',(tid,)).fetchone()
-        if old and not old[1].get('recordOnly'):
-            _state.update(status='closed',message='Bereits abgeschlossenen Trade nicht erneut starten.');return
+            _state.update(status='waiting',message='Kein einzelner offener Kaufbeleg für den gewöhnlichen Abruf; vorhandene Produktbeobachtungen separat prüfen.')
+            if len(candidates)<=1 or not additional_due(bundle):return
+            digest=None
+        else:digest,(mid,receipt)=next(iter(candidates.items()))
+        if digest is not None:
+            tid='degiro-email-'+digest
+            old=conn.execute('SELECT active,snapshot FROM bob_real_trades WHERE id=%s',(tid,)).fetchone()
+            if old and not old[1].get('recordOnly'):
+                _state.update(status='closed',message='Bereits abgeschlossenen Trade nicht erneut starten.');return
+    if digest is None:
+        try_cached_additional(db,bundle)
+        return
+    activate(db,bundle,mid,receipt,quote_fetch(receipt['isin']),lookup)
+
+def activate(db,bundle,mid,receipt,quote,lookup, *, additional=False):
+    import real_trade_journal as journal
     # Network and expensive analysis happen outside the database transaction.
-    product=product_reference(quote_fetch(receipt['isin']),receipt,lookup)
+    product=product_reference(quote,receipt,lookup)
     point=curve.calculate(product,bundle.get('spots'))
     if not point:raise ValueError('Frisches Gold-/FX-Paar für Überwachung fehlt')
     product['fxScenario']=point['fxRate']
@@ -165,20 +181,107 @@ def tick(db,bundle,quote_fetch=None,lookup=None):
     with db() as conn:
         # Serialize against imports, and re-read receipts to catch a sale during lookup.
         conn.execute('SELECT pg_advisory_xact_lock(72143619)')
-        if conn.execute('SELECT 1 FROM bob_real_trades WHERE active=TRUE LIMIT 1').fetchone():return
-        result=workflow.import_purchase(conn,{'emailReceiptId':mid,'direction':product['direction']})
+        if additional:
+            current=conn.execute('SELECT id,snapshot FROM bob_real_trades WHERE active=TRUE FOR UPDATE').fetchall()
+            if not distinct_slot(current,receipt['isin']):return False
+            result=workflow.import_purchase(conn,{'emailReceiptId':mid,'direction':product['direction']},allow_distinct_active=True)
+        else:
+            if conn.execute('SELECT 1 FROM bob_real_trades WHERE active=TRUE LIMIT 1').fetchone():return False
+            result=workflow.import_purchase(conn,{'emailReceiptId':mid,'direction':product['direction']})
         old=conn.execute('SELECT active,snapshot FROM bob_real_trades WHERE id=%s FOR UPDATE',(result['tradeId'],)).fetchone()
-        if not old or not old[1].get('recordOnly'):return
+        if not old or not old[1].get('recordOnly'):return False
         now=datetime.now(timezone.utc).isoformat()
         trade=dict(old[1],active=True,recordOnly=False,dir=product['direction'],product=product,
           entry=plan['entry'],stop=plan['stop'],target=plan['target'],
           initialRisk=abs(plan['entry']-plan['stop']),monitorStartedAt=now)
         journal.handle(conn,'write',{'trade':trade,'timeframe':'15m'})
         journal.event(conn,trade['tradeId'],'server-monitor-started',
-          {'at':now,'source':'Kauf-Mail + geprüfte Produkt-/Marktdaten','brokerOrder':False},'server-start')
+          {'at':now,'source':'Kauf-Mail + geprüfte Produkt-/Marktdaten','cachedOnly':additional,'brokerOrder':False},'server-start')
         journal.sync_devices(conn)
         conn.commit()
     _state.update(status='active',message='Überwachung automatisch auf dem Server gestartet.')
+    if additional:_state.update(activeJournalCount=len(current)+1,additionalCoverage='cached-distinct-position-activated')
+    return True
+
+
+def additional_due(bundle):
+    global _additional_last
+    now=time.monotonic()
+    if (bundle.get('spots') or {}).get('is_genuine_xauusd_spot') is not True or not bp.trade_monitor_open() or now-_additional_last<60:return False
+    _additional_last=now
+    return True
+
+def distinct_slot(rows, isin):
+    """Only distinct product identities; never merge or guess multiple fills."""
+    if len(rows)>=MAX_AUTO_ACTIVE:return False
+    return all((snapshot.get('product') or {}).get('isin') not in (None,'',isin)
+               for _,snapshot in rows)
+
+def bundle_reference(raw, currency, bundle, now=None):
+    """Existing original Gold/FX bundle only; no historical provider request."""
+    now=int(time.time()*1000) if now is None else now
+    spots=bundle.get('spots') or {}
+    fx=spots.get('usd_eur_meta') or {}
+    stamp=trade_protection_observation.clock
+    qt,gt,ft=(stamp(x) for x in (raw,spots.get('spot_price_as_of'),fx.get('fetchedAt')))
+    if (currency!='EUR' or spots.get('is_genuine_xauusd_spot') is not True
+            or spots.get('spot_error') or fx.get('error')
+            or not all(bp.positive(x) for x in (spots.get('xaus'),fx.get('rate')))
+            or any(v is None or not 0<=now-v<=90000 for v in (qt,gt,ft))
+            or now-gt>60000 or max(qt,gt,ft)-min(qt,gt,ft)>60000
+            or stamp(fx.get('sourceAt'))!=ft):
+        return {'available':False}
+    return dict(available=True,originalTime=raw,maxSkewSeconds=(max(qt,gt,ft)-min(qt,gt,ft))/1000,
+                goldReference=spots['xaus'],fxReference=fx['rate'])
+
+def cached_activation_quote(receipt, raw, now):
+    if not isinstance(raw,dict) or raw.get('priceKind')!='issuer-bid-ask':return None
+    meta=raw.get('metadata') or {}
+    identity=dict(isin=receipt['isin'],direction=meta.get('direction') or (raw.get('productModel') or {}).get('direction'),
+                  currency='EUR',entry=receipt['priceEur'],quantity=receipt['quantity'])
+    pair=trade_protection_observation.validated_pair(identity,raw,now)
+    if (not pair or pair['source']!=raw.get('source') or pair['bidAt']!=trade_protection_observation.clock(raw.get('bidAt'))
+            or pair['askAt']!=trade_protection_observation.clock(raw.get('askAt'))):return None
+    return {**raw,'analysisQuote':{k:raw.get(k) for k in ('isin','bid','ask','bidAt','askAt','currency','source')}}
+
+def try_cached_additional(db,bundle,peek=None):
+    """At most one new distinct paper monitoring plan per existing worker run."""
+    if peek is None:
+        from quote_runtime import peek_recent
+        peek=peek_recent
+    with db() as conn:
+        active=conn.execute('SELECT id,snapshot FROM bob_real_trades WHERE active=TRUE').fetchall()
+        rows=conn.execute('SELECT message_id,payload FROM bob_trade_email_import ORDER BY imported_at DESC LIMIT 100').fetchall()
+        records=[p.get('result') or {} for _,p in rows]
+        candidates={}
+        for mid,payload in rows:
+            r=payload.get('result') or {}
+            digest=r.get('orderIdDigest')
+            if not isinstance(digest,str) or not re.fullmatch(r'[0-9a-f]{64}',digest):continue
+            if workflow.eligible_purchase(r,records) and distinct_slot(active,r['isin']):
+                candidates.setdefault(digest,(mid,r))
+        conflicts={digest for digest in candidates if any((other.get('orderIdDigest')==digest and other.get('isin')!=candidates[digest][1]['isin']) for other in records)}
+        choices=[]
+        bounded=[(digest,mid,r) for digest,(mid,r) in candidates.items() if digest not in conflicts][:MAX_CACHED_CANDIDATES]
+        if bounded:
+            existing={key:(is_active,snapshot) for key,is_active,snapshot in conn.execute(
+                'SELECT id,active,snapshot FROM bob_real_trades WHERE id=ANY(%s)',
+                (['degiro-email-'+digest for digest,_,_ in bounded],)).fetchall()}
+            for digest,mid,r in bounded:
+                old=existing.get('degiro-email-'+digest)
+                if not old or (not old[0] and old[1].get('recordOnly')):choices.append((mid,r))
+    _state.update(candidateCount=len(candidates),cachedCandidateCount=len(choices))
+    for mid,r in choices:
+        raw=cached_activation_quote(r,peek(r['isin']),int(time.time()*1000))
+        if raw is None:continue
+        try:
+            ref=lambda when,currency:bundle_reference(when,currency,bundle)
+            if activate(db,bundle,mid,r,raw,ref,additional=True):return True
+        except ValueError:
+            pass
+        break  # At most one expensive analysis/activation attempt per cycle.
+    _state['additionalCoverage']='waiting-for-original-cached-evidence'
+    return False
 
 def enqueue(db,bundle):
     global _last

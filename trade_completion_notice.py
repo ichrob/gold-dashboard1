@@ -18,13 +18,15 @@ def enqueue(conn, trade_id):
     """Called in the same transaction as an automatic closure, before detach."""
     conn.execute("""INSERT INTO bob_trade_completion_notice(trade_id,subscription_id)
         SELECT %s,id FROM subscriptions
-        WHERE trade_enabled=TRUE AND active_trade=TRUE
+        WHERE (trade_enabled=TRUE AND active_trade=TRUE
           AND (background_config->'trade'->>'tradeId'=%s OR
                background_config->>'journalTradeId'=%s OR trade_monitor->>'tradeId'=%s)
           AND (background_config->'trade'->>'tradeId' IS NULL OR background_config->'trade'->>'tradeId'=%s)
           AND (background_config->>'journalTradeId' IS NULL OR background_config->>'journalTradeId'=%s)
-          AND (trade_monitor->>'tradeId' IS NULL OR trade_monitor->>'tradeId'=%s)
-        ON CONFLICT DO NOTHING""",(trade_id,)*7)
+          AND (trade_monitor->>'tradeId' IS NULL OR trade_monitor->>'tradeId'=%s))
+          OR (trade_enabled=TRUE AND jsonb_typeof(background_state->'portfolioSeen')='array'
+              AND background_state->'portfolioSeen' ? %s)
+        ON CONFLICT DO NOTHING""",(trade_id,)*8)
 
 
 def message(trade_id, now=None):
@@ -69,3 +71,4 @@ def deliver(db, send):
                 conn.commit()
             count+=1
     return count
+

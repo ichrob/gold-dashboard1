@@ -172,7 +172,8 @@ def replay(rows, snapshot, bounds=None):
              observedPeakCHF=None,finalObservedCHF=None,givebackObservedCHF=None,
              firstGivebackAt=None,firstGivebackBeforeSaleCostsCHF=None,
              exitCostScenarioCHF=None,scenarioMarkCHF=None,truncated=False,
-             rowsConsidered=len(rows),excludedRows=0,duplicateRows=0,completeTimelineVerified=False)
+             rowsConsidered=len(rows),excludedRows=0,duplicateRows=0,completeTimelineVerified=False,
+             strategyComparisons=[],winnerConfirmed=False)
     ident=identity(snapshot.get('product'))
     if not ident or snapshot.get('purchaseIdentity')!=ident:
         return out
@@ -229,6 +230,8 @@ def replay(rows, snapshot, bounds=None):
                finalObservedCHF=final,givebackObservedCHF=max(0,peak-final))
     if first:
         out.update(firstGivebackAt=first[0],firstGivebackBeforeSaleCostsCHF=first[1])
+    out['strategyComparisons']=compare_observed_strategies(points)
+    out['strategyComparisonScope']='same observed marks, no hypothetical order fills, no profitability ranking'
     # A documented historical sale fee can support a retrospective scenario,
     # never a beforehand-known fee or an executed hypothetical sale.
     settlement=snapshot.get('settlement') or {}
@@ -239,3 +242,31 @@ def replay(rows, snapshot, bounds=None):
         out.update(exitCostScenarioCHF=fee,scenarioMarkCHF=final-fee,
                    scenarioKind='retrospective-known-sale-fee-only')
     return out
+
+
+def compare_observed_strategies(points):
+    """Fixed paper comparison: evaluate thresholds only on observed marks.
+
+    No extrapolation, interpolation, fill price, recommendation or tuning.
+    Every mark is before unknown sale costs; no claim of avoiding a loss.
+    """
+    rules=(('hold-to-last-observation',None),
+           ('positive-peak-break-even',1.0),
+           ('giveback-50pct-of-observed-positive-peak',0.5),
+           ('giveback-25pct-of-observed-positive-peak',0.25))
+    results=[]
+    for name,fraction in rules:
+        peak=points[0][1]; trigger=None
+        for at,value in points[1:]:
+            peak=max(peak,value)
+            if fraction is not None and peak>0 and value<peak and value<=peak*(1-fraction):
+                trigger=(at,value,peak)
+                break
+        final_at,final=points[-1]
+        results.append(dict(rule=name,status='observed-threshold-crossing' if trigger else 'no-observed-crossing',
+            triggerAt=trigger[0] if trigger else None,
+            triggerMarkBeforeSaleCostsCHF=trigger[1] if trigger else None,
+            observedPeakBeforeTriggerCHF=trigger[2] if trigger else peak,
+            lastObservedAt=final_at,lastObservedBeforeSaleCostsCHF=final,
+            hypotheticalFill=None,netProfitCHF=None,executionVerified=False))
+    return results

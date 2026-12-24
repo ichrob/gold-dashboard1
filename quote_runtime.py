@@ -121,3 +121,25 @@ def run(isin, fetch):
         print('BOB_PRODUCT_RUNTIME source_failed',flush=True)
         with _LOCK:
             return _unavailable_with_evidence(isin, 'PRODUCT_SOURCE_FAILED', time.monotonic())
+
+
+
+def peek_recent(isin, max_age=90):
+    """Inspect an already completed source response; never queue any work."""
+    if not _LOCK.acquire(blocking=False):
+        return None
+    try:
+        item=_RETAINED.get(isin)
+        current=_READY.get(isin)
+        pending=_PENDING.get(isin)
+        if (not item or isin in _FAILURES or (pending and not pending.done())
+                or (current and current[1].get('sourceFailure'))
+                or not 0<=time.monotonic()-item[0]<=max_age):
+            return None
+        if pending and getattr(pending,'_bob_completed_at',float('inf'))>item[0]:return None
+        result=item[1]
+        if result.get('sourceFailure') or result.get('retainedAfterSourceFailure'):
+            return None
+        return copy.deepcopy(result)
+    finally:
+        _LOCK.release()

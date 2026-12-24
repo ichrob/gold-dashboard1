@@ -15,6 +15,7 @@ import phone_access_handoff
 import fibonacci_monitor
 import background_push
 import trade_holiday_review
+import trade_portfolio_alerts
 import idle_work_schedule as idle_work
 import background_handoff
 import bob_session_store
@@ -1107,7 +1108,19 @@ def run_background(bundle, *, collector_observation=None):
                     print('BOB_BACKGROUND selection_failed='+type(exc).__name__,flush=True)
         try:
             if background_push.trade_monitor_open():
-                with conn.transaction():real_trade_journal.observe(conn,bundle)
+                with conn.transaction():portfolio=real_trade_journal.observe(conn,bundle)
+                if portfolio and portfolio[1] and background_push.trade_monitor_open():
+                    def portfolio_send(sub,msg,ttl):
+                        webpush(subscription_info=sub,data=json.dumps(msg,separators=(',',':')),
+                                vapid_private_key=vapid(conn),vapid_claims={'sub':VAPID_SUBJECT},ttl=ttl)
+                        return True
+                    def portfolio_log(tid,sid,msg,outcome,key):
+                        with conn.transaction():
+                            real_trade_journal.event(conn,tid,'push-delivery',
+                                {'at':int(time.time()*1000),'message':msg,'outcome':outcome,'portfolioManaged':True,
+                                 'dataAt':msg['data'].get('dataAt'),'note':'Annahme ist kein bestätigter Handyempfang; separates Journal-Ereignis'},
+                                'portfolio:'+str(sid)+':'+key+':'+outcome)
+                    sent+=trade_portfolio_alerts.deliver(conn,*portfolio,portfolio_send,portfolio_log)
         except Exception as exc:
             print('BOB_REAL_TRADE error='+type(exc).__name__,flush=True)
         # A single independent campaign, even with no devices subscribed to Push.

@@ -48,7 +48,7 @@ def eligible_purchase(receipt, receipts, now=None):
         return False
 
 
-def import_purchase(conn, payload):
+def import_purchase(conn, payload, *, allow_distinct_active=False):
     import json
     import real_trade_journal as journal
     mid = payload.get('emailReceiptId')
@@ -68,7 +68,7 @@ def import_purchase(conn, payload):
         p = snapshot.get('product') or {}
         if key == tid:
             return {'ok': True, 'tradeId': key, 'duplicate': True}
-        if snapshot.get('active') or (p.get('isin') == receipt['isin'] and p.get('entry') == receipt['priceEur'] and p.get('quantity') == receipt['quantity']):
+        if (snapshot.get('active') and (not allow_distinct_active or not p.get('isin') or p.get('isin') == receipt['isin'])) or (p.get('isin') == receipt['isin'] and p.get('entry') == receipt['priceEur'] and p.get('quantity') == receipt['quantity']):
             raise ValueError('Vorhandener Trade oder gleicher Kauf bereits gespeichert; keine doppelte Übernahme')
     purchase = {'transactionId': digest, 'at': receipt.get('executedAt'), 'executedLocal': receipt.get('executedLocal'),
                 'feesCHF': receipt.get('costsChf'), 'totalCHF': receipt.get('totalChf'),
