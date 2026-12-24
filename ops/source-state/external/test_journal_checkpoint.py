@@ -179,11 +179,37 @@ class CheckpointTests(unittest.TestCase):
         self.client.put_object.assert_not_called()
 
     def test_version_appearing_after_claim_prevents_upload(self):
-        self.client.list_object_versions.side_effect = [{}, {"Versions": [{"VersionId":"other"}]}]
-        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload"):
+        self.client.list_object_versions.side_effect = [
+            {"IsTruncated": False}, {"IsTruncated": False, "Versions": [{"VersionId": "other"}]},
+        ]
+        with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload") as claim:
             with self.assertRaises(ValueError):
                 j.archive(self.client, self.reader, j.GZIP_BYTES, allow_new=True)
+        claim.assert_called_once_with()
+        self.assertEqual(self.client.list_object_versions.call_count, 2)
         self.client.put_object.assert_not_called()
+
+    def test_invalid_version_pages_block_before_source_and_after_claim(self):
+        valid = {"IsTruncated": False, "KeyMarker": "", "VersionIdMarker": "", "MaxKeys": 2}
+        for invalid in (
+                {}, {**valid, "IsTruncated": None}, {**valid, "IsTruncated": 0},
+                {**valid, "KeyMarker": j.KEY}, {**valid, "VersionIdMarker": "previous"},
+                {**valid, "Delimiter": "/"}, {**valid, "NextKeyMarker": "more"},
+                {**valid, "Name": "other"}, {**valid, "Prefix": "other/"},
+                {**valid, "MaxKeys": 0}, {**valid, "Versions": {}}, {**valid, "DeleteMarkers": None}):
+            for pages in ([invalid], [valid, invalid]):
+                with self.subTest(pages=pages):
+                    self.reader.reset_mock()
+                    self.client.reset_mock()
+                    self.client.list_object_versions.side_effect = pages
+                    with patch.object(j, "build", return_value=b"same"), patch.object(j, "reserve_upload") as claim:
+                        with self.assertRaisesRegex(ValueError, "Ambiguous archive versions"):
+                            j.archive(self.client, self.reader, j.GZIP_BYTES, allow_new=True)
+                    self.assertEqual(self.client.list_object_versions.call_count, len(pages))
+                    self.assertEqual(self.reader.call_count, len(pages) - 1)
+                    self.assertEqual(claim.call_count, len(pages) - 1)
+                    self.client.put_object.assert_not_called()
+                    self.client.get_object.assert_not_called()
 
     def test_missing_version_stops_retry_before_download(self):
         self.client.head_object.side_effect = None

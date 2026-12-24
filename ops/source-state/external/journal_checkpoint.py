@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 from urllib.request import Request, build_opener
 
+from b2_archive_admission import list_first_page_versions
 from verify_archive import verify_download
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -216,8 +217,7 @@ def reserve_upload():
 
 
 def assert_no_remote_version(client):
-    versions = client.list_object_versions(Bucket=BUCKET, Prefix=KEY, MaxKeys=2)
-    if versions.get("IsTruncated") or versions.get("Versions") or versions.get("DeleteMarkers"):
+    if list_first_page_versions(client, BUCKET, KEY):
         raise ValueError("Prior B2 version or hide marker requires owner review")
 
 

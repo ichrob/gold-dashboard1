@@ -247,6 +247,32 @@ def _read_version(client, location, version, gzip_sha, gzip_bytes, check_fresh, 
             "counts": verify({**download, "Body": io.BytesIO(restored)})}
 
 
+def list_first_page_versions(client, bucket, key):
+    """Read the complete ungrouped first page or reject an ambiguous result."""
+    max_keys = 2
+    objects = client.list_object_versions(Bucket=bucket,
+                                          Prefix=key, MaxKeys=max_keys)
+    if not isinstance(objects, dict):
+        raise ValueError("Ambiguous archive versions")
+    versions = objects.get("Versions", [])
+    markers = objects.get("DeleteMarkers", [])
+    # This request asks for the first page without markers or grouping.
+    # Some S3 implementations echo omitted string fields as empty strings.
+    paging_fields = ("KeyMarker", "VersionIdMarker", "NextKeyMarker",
+                     "NextVersionIdMarker", "Delimiter")
+    response_max_keys = objects.get("MaxKeys", max_keys)
+    if (objects.get("IsTruncated") is not False
+            or any(objects.get(field, "") != "" for field in paging_fields)
+            or objects.get("CommonPrefixes", []) != []
+            or type(response_max_keys) is not int or response_max_keys != max_keys
+            or objects.get("Name", bucket) != bucket
+            or objects.get("Prefix", key) != key
+            or not isinstance(markers, list) or markers
+            or not isinstance(versions, list) or len(versions) > 1):
+        raise ValueError("Ambiguous archive versions")
+    return versions
+
+
 def guarded_publish(client, location, packed, original_sha, *, expected_owner, claim, check_fresh, verify):
     """Use one pre-reserved attempt; never create a second hidden/current version.
 
@@ -266,27 +292,7 @@ def guarded_publish(client, location, packed, original_sha, *, expected_owner, c
     _private_owner(client, location["Bucket"], expected_owner)
     if check_fresh() != "allowed":
         raise RuntimeError("B2 quota evidence expired before version listing")
-    max_keys = 2
-    objects = client.list_object_versions(Bucket=location["Bucket"],
-                                          Prefix=location["Key"], MaxKeys=max_keys)
-    if not isinstance(objects, dict):
-        raise ValueError("Ambiguous archive versions")
-    versions = objects.get("Versions", [])
-    markers = objects.get("DeleteMarkers", [])
-    # This request asks for the first page without markers or grouping.
-    # Some S3 implementations echo omitted string fields as empty strings.
-    paging_fields = ("KeyMarker", "VersionIdMarker", "NextKeyMarker",
-                     "NextVersionIdMarker", "Delimiter")
-    response_max_keys = objects.get("MaxKeys", max_keys)
-    if (objects.get("IsTruncated") is not False
-            or any(objects.get(field, "") != "" for field in paging_fields)
-            or objects.get("CommonPrefixes", []) != []
-            or type(response_max_keys) is not int or response_max_keys != max_keys
-            or objects.get("Name", location["Bucket"]) != location["Bucket"]
-            or objects.get("Prefix", location["Key"]) != location["Key"]
-            or not isinstance(markers, list) or markers
-            or not isinstance(versions, list) or len(versions) > 1):
-        raise ValueError("Ambiguous archive versions")
+    versions = list_first_page_versions(client, location["Bucket"], location["Key"])
     if versions:
         v = versions[0]
         if (not isinstance(v, dict) or v.get("Key") != location["Key"] or v.get("IsLatest") is not True
