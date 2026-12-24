@@ -326,6 +326,8 @@ def observe(conn,bundle):
             next_state,events=background_push.advance(state,settings,market,False,True)
             evidence={k:market.get(k) for k in ('baseDirection','learningPolicy','direction','ready','priceFresh','price','dataAt','analysisBarAt','decisionReason','score','context','trendContext','plan','suggestedStop','suggestedTarget','ruleVersion','entryTimingGate','entryQuality','minuteEntry','analysisWarnings')}
             evidence['planAfter']=next_state.get('trade');evidence['recommendations']=events
+            if next_state.get('productProfitEvidence') is not None:
+                evidence['productProfitEvidence']=next_state['productProfitEvidence']
             model=(settings.get('trade') or {}).get('product')
             point=product_trade_history.calculate(model,bundle.get('spots'))
             if point:
@@ -622,8 +624,13 @@ def device_plan(settings, active, journals, closed=()):
         return None
     # Preserve gains in the central monitor when attaching a new device.
     watched=state.get('trade') or {}
-    if watched.get('tradeId')==tid and background_push.positive(watched.get('stop')):
+    if watched.get('tradeId')==tid and watched.get('dir')==plan.get('dir') and background_push.positive(watched.get('stop')):
         plan['stop']=(max if plan['dir']=='LONG' else min)(plan['stop'],watched['stop'])
+        # A device joining after target extension must receive the same
+        # target as the central journal, rather than resurrecting the old one.
+        if background_push.positive(watched.get('target')):
+            current=plan.get('target')
+            plan['target']=(max if plan['dir']=='LONG' else min)(current,watched['target']) if background_push.positive(current) else watched['target']
     settings.update(trade=plan,journalTradeId=tid)
     return settings,True
 

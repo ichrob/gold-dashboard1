@@ -60,4 +60,85 @@ class ContinuedCalculation(unittest.TestCase):
         self.assertFalse(state['continuedCalculation']['stale'])
         self.assertEqual(state['continuedCalculation']['dataAt'],230000)
 
+class FinalTradeSnapshot(unittest.TestCase):
+    def setup_case(self, side, trade_id='coherent'):
+        long=side=='LONG'
+        return b.config({'trade':{'active':True,'tradeId':trade_id,'instrument':'XAU/USD',
+            'dir':side,'entry':100,'stop':90 if long else 110,
+            'initialRisk':10,'target':120 if long else 80}})
+    def market(self, side, price, now, **extra):
+        long=side=='LONG'
+        return dict(ready=True,priceFresh=True,price=price,dataAt=now,
+            direction=side,mtf=side,score=80 if long else 20,atr=4,
+            continuedPlan={'tradeId':'coherent','stop':90 if long else 110,
+                           'target':120 if long else 80},**extra)
+    def check_snapshot(self, state, side, price):
+        trade=state['trade'];calc=state['continuedCalculation'];sign=1 if side=='LONG' else -1
+        self.assertEqual(calc['plan']['stop'],trade['stop'])
+        self.assertEqual(calc['plan']['target'],trade['target'])
+        self.assertAlmostEqual(calc['stopDistance'],sign*(price-trade['stop']))
+        self.assertAlmostEqual(calc['targetDistance'],sign*(trade['target']-price))
+    def test_same_cycle_and_followup_after_trailing_and_target_extension(self):
+        for side in ('LONG','SHORT'):
+            with self.subTest(side=side):
+                long=side=='LONG';now=1800000000000;settings=self.setup_case(side)
+                market=self.market(side,120 if long else 80,now,
+                    suggestedTarget=145 if long else 55,
+                    analysisBarAt=now-60000,macd=2 if long else -2,signal=0,
+                    suggestedTargetPlan={'entrySuitable':True},
+                    trendContext={'available':True,'intact':True,'direction':side,'phase':'CONTINUATION'})
+                state,_=b.advance({},settings,market,False,True,now=now,log=False)
+                self.check_snapshot(state,side,market['price'])
+                self.assertEqual(state['continuedCalculation']['targetStatus'],'active')
+                price=121 if long else 79
+                state,_=b.advance(state,settings,self.market(side,price,now+30000),False,True,now=now+30000,log=False)
+                self.check_snapshot(state,side,price)
+                crossed=state['trade']['stop']-1 if long else state['trade']['stop']+1
+                state,events=b.advance(state,settings,self.market(side,crossed,now+60000),False,True,now=now+60000,log=False)
+                self.check_snapshot(state,side,crossed)
+                self.assertLess(state['continuedCalculation']['stopDistance'],0)
+                self.assertIn('stop-hit',[e['data']['eventKind'] for e in events])
+    def test_reached_target_not_labelled_active(self):
+        now=1800000000000
+        for side in ('LONG','SHORT'):
+            long=side=='LONG';settings=self.setup_case(side)
+            state,_=b.advance({},settings,self.market(side,125 if long else 75,now),False,True,now=now,log=False)
+            self.assertEqual(state['continuedCalculation']['targetStatus'],'reached-or-obsolete')
+    def test_outage_does_not_restore_initial_stop_or_extend_source_clock(self):
+        now=1800000000000
+        settings=self.setup_case('LONG')
+        state,_=b.advance({},settings,self.market('LONG',115,now),False,True,now=now,log=False)
+        state,_=b.advance(state,settings,{'ready':False,'priceFresh':False},False,True,now=now+30000,log=False)
+        self.check_snapshot(state,'LONG',115)
+        self.assertTrue(state['continuedCalculation']['stale'])
+        self.assertEqual(state['continuedCalculation']['dataAt'],now)
+    def test_missing_plan_cannot_import_previous_trade_thresholds(self):
+        now=1800000000000
+        settings=self.setup_case('LONG','new-trade')
+        market=self.market('LONG',110,now)
+        state,_=b.advance({},settings,market,False,True,now=now,log=False)
+        self.assertIsNone(state['continuedCalculation']['plan'])
+        self.assertEqual(state['continuedCalculation']['stopDistance'],10)
+    def test_stop_warning_rearms_only_after_two_fresh_clear_observations(self):
+        now=1800000000000
+        settings=self.setup_case('LONG')
+        state,events=b.advance({},settings,self.market('LONG',89,now),False,True,now=now,log=False)
+        self.assertIn('stop-hit',[e['data']['eventKind'] for e in events])
+        state,_=b.advance(state,settings,self.market('LONG',95,now+30000),False,True,now=now+30000,log=False)
+        state,_=b.advance(state,settings,self.market('LONG',95,now+30000),False,True,now=now+40000,log=False)
+        self.assertTrue(state['trade']['stopHitSent'])
+        state,_=b.advance(state,settings,self.market('LONG',95,now+60000),False,True,now=now+60000,log=False)
+        self.assertFalse(state['trade'].get('stopHitSent',False))
+        state,events=b.advance(state,settings,self.market('LONG',89,now+90000),False,True,now=now+90000,log=False)
+        self.assertIn('stop-hit',[e['data']['eventKind'] for e in events])
+    def test_outage_resets_recovery_sequence(self):
+        now=1800000000000
+        settings=self.setup_case('LONG')
+        state,_=b.advance({},settings,self.market('LONG',89,now),False,True,now=now,log=False)
+        state,_=b.advance(state,settings,self.market('LONG',95,now+30000),False,True,now=now+30000,log=False)
+        state,_=b.advance(state,settings,{'ready':False,'priceFresh':False},False,True,now=now+60000,log=False)
+        state,_=b.advance(state,settings,self.market('LONG',95,now+90000),False,True,now=now+90000,log=False)
+        self.assertTrue(state['trade']['stopHitSent'])
+
+
 if __name__=='__main__':unittest.main()
