@@ -331,6 +331,36 @@ class PublishTests(unittest.TestCase):
             self.client.put_object.assert_not_called()
             self.client.get_object.assert_not_called()
 
+    def test_listing_must_match_first_ungrouped_page(self):
+        for fields in (
+                {"KeyMarker": self.location["Key"]},
+                {"VersionIdMarker": "previous-version"},
+                {"Delimiter": "/", "CommonPrefixes": [{"Prefix": "test/"}]},
+                {"CommonPrefixes": [{"Prefix": "test/"}]},
+                {"MaxKeys": 0}):
+            with self.subTest(fields=fields):
+                self.client.reset_mock()
+                self.client.get_object.return_value = self.download()
+                self.client.list_object_versions.return_value = {
+                    "Name": self.location["Bucket"], "Prefix": self.location["Key"],
+                    "IsTruncated": False, **fields,
+                }
+                with self.assertRaisesRegex(ValueError, "Ambiguous archive versions"):
+                    self.run_publish()
+                self.client.put_object.assert_not_called()
+                self.client.get_object.assert_not_called()
+
+    def test_first_page_accepts_empty_optional_echo_fields(self):
+        self.client.list_object_versions.return_value = {
+            "Name": self.location["Bucket"], "Prefix": self.location["Key"],
+            "IsTruncated": False, "KeyMarker": "", "VersionIdMarker": "",
+            "Delimiter": "", "CommonPrefixes": [], "MaxKeys": 2,
+        }
+        self.assertTrue(self.run_publish()["created"])
+        self.client.list_object_versions.assert_called_once_with(
+            Bucket=self.location["Bucket"], Prefix=self.location["Key"], MaxKeys=2)
+        self.client.put_object.assert_called_once()
+
     def test_expired_before_transfer_blocks_upload(self):
         self.fresh.return_value = "quota-evidence-stale"
         with self.assertRaises(RuntimeError):

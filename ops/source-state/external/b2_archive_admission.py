@@ -266,14 +266,22 @@ def guarded_publish(client, location, packed, original_sha, *, expected_owner, c
     _private_owner(client, location["Bucket"], expected_owner)
     if check_fresh() != "allowed":
         raise RuntimeError("B2 quota evidence expired before version listing")
+    max_keys = 2
     objects = client.list_object_versions(Bucket=location["Bucket"],
-                                          Prefix=location["Key"], MaxKeys=2)
+                                          Prefix=location["Key"], MaxKeys=max_keys)
     if not isinstance(objects, dict):
         raise ValueError("Ambiguous archive versions")
     versions = objects.get("Versions", [])
     markers = objects.get("DeleteMarkers", [])
+    # This request asks for the first page without markers or grouping.
+    # Some S3 implementations echo omitted string fields as empty strings.
+    paging_fields = ("KeyMarker", "VersionIdMarker", "NextKeyMarker",
+                     "NextVersionIdMarker", "Delimiter")
+    response_max_keys = objects.get("MaxKeys", max_keys)
     if (objects.get("IsTruncated") is not False
-            or objects.get("NextKeyMarker") or objects.get("NextVersionIdMarker")
+            or any(objects.get(field, "") != "" for field in paging_fields)
+            or objects.get("CommonPrefixes", []) != []
+            or type(response_max_keys) is not int or response_max_keys != max_keys
             or objects.get("Name", location["Bucket"]) != location["Bucket"]
             or objects.get("Prefix", location["Key"]) != location["Key"]
             or not isinstance(markers, list) or markers

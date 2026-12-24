@@ -1,0 +1,206 @@
+name: Bob Offline Fixture 2707 – einmalige Originalsignierung
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Nur eigener Offline-Test #2707: SIGN FIXTURE 2707"
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: bob-fixture-2707-original-once
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: a350e42cfd9f9dee71b06021616046f09a8695ae
+  FIXTURE_PACKAGE: org.bob.workflowfixture
+jobs:
+  build:
+    if: github.repository == 'ichrob/gold-dashboard1' && github.actor == 'ichrob' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.confirm == 'SIGN FIXTURE 2707'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      unsigned_sha: ${{ steps.proof.outputs.sha }}
+    steps:
+      - name: Verify one dispatch, exact checked source and green current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api "$api/actions/workflows/bob-fixture-2707-once.yml/runs?event=workflow_dispatch&per_page=100" |
+            jq -e --argjson id "$GITHUB_RUN_ID" '.total_count == 1 and .workflow_runs[0].id == $id and .workflow_runs[0].run_attempt == 1' >/dev/null
+          for id in 51565239329 51565239436 51565239372 51565239659 51565239373; do
+            gh api "$api/actions/runs/$id" | jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY" '.head_sha == $sha and .event == "pull_request" and .repository.full_name == $repo and .status == "completed" and .conclusion == "success"' >/dev/null
+          done
+          gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success" |
+            jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha and .conclusion == "success")' >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Require immutable reviewed source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          test -n "$manager"
+          "$manager" 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+          cache-disabled: true
+      - name: Build non-debuggable unsigned own fixture only (no signing secrets)
+        run: gradle -p android_companion :workflowfixture:assembleRelease --no-daemon --stacktrace
+      - name: Check exact fixture package, no permissions, non-debuggable and hash
+        id: proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=android_companion/workflowfixture/build/outputs/apk/release/workflowfixture-release-unsigned.apk
+          test -s "$source"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/aapt" dump badging "$source" > "$RUNNER_TEMP/badging"
+          grep -Fq "package: name='$FIXTURE_PACKAGE' versionCode='1'" "$RUNNER_TEMP/badging"
+          ! grep -q 'application-debuggable' "$RUNNER_TEMP/badging"
+          "$bt/aapt" dump permissions "$source" > "$RUNNER_TEMP/permissions"
+          ! grep -Eq 'uses-permission|uses-implied-permission' "$RUNNER_TEMP/permissions"
+          if "$bt/apksigner" verify "$source" >/dev/null 2>&1; then echo "Expected unsigned APK"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/unsigned-fixture"
+          cp "$source" "$RUNNER_TEMP/unsigned-fixture/fixture-unsigned.apk"
+          sha="$(sha256sum "$RUNNER_TEMP/unsigned-fixture/fixture-unsigned.apk" | cut -d' ' -f1)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-2707-unsigned-not-for-installation
+          path: ${{ runner.temp }}/unsigned-fixture/fixture-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+  sign:
+    needs: build
+    if: github.repository == 'ichrob/gold-dashboard1' && github.actor == 'ichrob' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.confirm == 'SIGN FIXTURE 2707'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixture-2707-unsigned-not-for-installation
+          path: ${{ runner.temp }}/unsigned-fixture
+      - name: Check exact input independently, before key is available
+        env:
+          INPUT_SHA: ${{ needs.build.outputs.unsigned_sha }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          [[ "$INPUT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          apk="$RUNNER_TEMP/unsigned-fixture/fixture-unsigned.apk"
+          test -s "$apk"
+          echo "$INPUT_SHA  $apk" | sha256sum -c -
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          test -n "$manager"
+          "$manager" 'build-tools;35.0.0'
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -Fq "package: name='$FIXTURE_PACKAGE' versionCode='1'" "$RUNNER_TEMP/badging"
+          ! grep -q 'application-debuggable' "$RUNNER_TEMP/badging"
+          "$bt/aapt" dump permissions "$apk" > "$RUNNER_TEMP/permissions"
+          ! grep -Eq 'uses-permission|uses-implied-permission' "$RUNNER_TEMP/permissions"
+          "$bt/zipalign" -P 16 -f 4 "$apk" "$RUNNER_TEMP/fixture-aligned.apk"
+      - name: Sign only fixed own offline fixture and encrypt immediately
+        env:
+          STORE_B64: ${{ secrets.BOB_ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.BOB_ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BOB_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.BOB_ANDROID_KEY_PASSWORD }}
+          CERT_PIN: ${{ vars.BOB_ANDROID_CERT_SHA256 }}
+          INPUT_SHA: ${{ needs.build.outputs.unsigned_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$(mktemp -d "$RUNNER_TEMP/fixture2707-key.XXXXXXXX")"
+          trap 'rm -rf -- "$private"; rm -f -- "$RUNNER_TEMP/fixture-aligned.apk"' EXIT
+          for name in STORE_B64 STORE_PASS KEY_ALIAS KEY_PASS CERT_PIN; do
+            test -n "${!name:-}"
+          done
+          pin="$(printf '%s' "$CERT_PIN" | tr '[:upper:]' '[:lower:]' | tr -d ': \r\n ')"
+          [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s' "$STORE_B64" | base64 --decode > "$private/store.p12"
+          unset STORE_B64
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          apk="$private/Bob-Offline-Fixture-2707.apk"
+          "$bt/apksigner" sign --ks "$private/store.p12" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$apk" "$RUNNER_TEMP/fixture-aligned.apk"
+          unset STORE_PASS KEY_PASS
+          rm -f "$private/store.p12"
+          "$bt/apksigner" verify --verbose --print-certs "$apk" > "$private/verified"
+          test "$(grep -c '^Signer #[0-9][0-9]* certificate SHA-256 digest:' "$private/verified")" = 1
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$private/verified" | tr '[:upper:]' '[:lower:]' | tr -d ': \r\n ')"
+          [[ "$actual" == "$pin" ]]
+          "$bt/aapt" dump badging "$apk" > "$private/badging"
+          grep -Fq "package: name='$FIXTURE_PACKAGE' versionCode='1'" "$private/badging"
+          ! grep -q 'application-debuggable' "$private/badging"
+          "$bt/aapt" dump permissions "$apk" > "$private/permissions"
+          ! grep -Eq 'uses-permission|uses-implied-permission' "$private/permissions"
+          cat > "$private/recipient.crt" <<'CERTIFICATE'
+          -----BEGIN CERTIFICATE-----
+          MIIETTCCArWgAwIBAgIUdjPPz7BRg1MsedSzyJwSksKYH9cwDQYJKoZIhvcNAQEL
+          BQAwNjE0MDIGA1UEAwwrQm9iIE9mZmxpbmUgRml4dHVyZSAyNzA3IE9uZS1UaW1l
+          IFRyYW5zcG9ydDAeFw0yNjEyMjQxMjAyNDJaFw0yNjEyMjYxMjAyNDJaMDYxNDAy
+          BgNVBAMMK0JvYiBPZmZsaW5lIEZpeHR1cmUgMjcwNyBPbmUtVGltZSBUcmFuc3Bv
+          cnQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDhf/hcJ1bxZs4w4nBm
+          9hGG1LLRj42TjWNSmIlWLcns+23jPKrRZBV9Q1ZOPQgquptlWVbGVXOnXuPs6mb/
+          ju8g3GirOFGVmgdVOEuVEmrMWVJ1C9uEL5MRfolKZH9HLYycar0UmhbAavA8Pi5h
+          8wpcdxKSEjK+O115fAWjCDepQG8L1qYOnnPeYGdxpY8K58z/6YNmzjd3H/Zp1eGS
+          wtimlG0yfWEYhxEeATFkhXejcBmESATFrMb8DSnCCHtSxWIm+f7o/Iykw7T+9WQu
+          /guqgBjwwuVqAbw4SU2TwAsPttd+vLnunSkyjcrnlp9zcu/+/WSOMmpbmCH7v4/n
+          lIvxVzVsyFNOQBTiguLfey+1faL6xMANvs77I85aNzj1FGYqnHwdJa9Zvccw1YZU
+          X+OVFrea/VXmrHnXsJqimqHbvekW1X+B/kjE8KVUnfejfKjGhjGUsRFHyGAulH2s
+          VqKnAXUAnOTm4kNQwt8vnpnnk3Dcv0xGH728Rhwqs8k6ZAsCAwEAAaNTMFEwHQYD
+          VR0OBBYEFDZzNtUtahS6vX1bHgpARfpNxaVbMB8GA1UdIwQYMBaAFDZzNtUtahS6
+          vX1bHgpARfpNxaVbMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGB
+          AAaeww00zyvZgMhABw7bQpR8lHDErrE4ilqL58G2D9MaY/wvKZ3pBqrZU9jk1rXk
+          z+vWfrzwD/UEmlKMwHtsyDYQvd64yJWErKlap7gPHugyb2UrqgYycaLQDxovnb6D
+          7j+fawEDVHG4e2V0TdzjIarCT5UgWYRky0ATDHjJhEYu8hSiINWmA43b2O56GG5A
+          R2uJBQbSIecj/em7VKFO5dna+H8MIKYWIcS6ZV7dZvQfiHzqPF2PVhiKJwPTxiT6
+          m5wpFusiAnBluFyvtrqyt9xlhhzVjrpGEgGYWVdbg41iLQWTnr6t+sb2WVN9/VmJ
+          kl62B5oyUobrAQa3yM9NuuKMPac66XJqjYFRUER+QUUDiSDoTx/sEQHg3Lpk/U6z
+          9yQhjthAAKSRzwemRWc8qHMjQQUWbd/TD4oK6G2XvBgzQvxOnwaPC+SB2wv8ACZX
+          kcts1d3Wj018Anh6G7TIZyrRXscfkrl7OqNhsw6jwDpwDFlDM8JiiPzREAaiaQ4u
+          tA==
+          -----END CERTIFICATE-----
+          CERTIFICATE
+          test "$(openssl x509 -in "$private/recipient.crt" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')" = cc50217acc8d3990432dc0a66ebbe1e40760d0e7860c9c1e5964c4c75ec01955
+          mkdir -p "$RUNNER_TEMP/encrypted-fixture"
+          out="$RUNNER_TEMP/encrypted-fixture/Bob-Offline-Fixture-2707.apk.cms"
+          openssl cms -encrypt -binary -aes-256-gcm -in "$apk" -outform DER -out "$out" "$private/recipient.crt"
+          test -s "$out"
+          printf 'SOURCE=%s\nPACKAGE=%s\nVERSION=1\nUNSIGNED_SHA256=%s\nCERT_SHA256=%s\nSIGNED_SHA256=%s\nCIPHERTEXT_SHA256=%s\nSCOPE=OWN_OFFLINE_FIXTURE_ONLY\n' "$SOURCE_SHA" "$FIXTURE_PACKAGE" "$INPUT_SHA" "$actual" "$(sha256sum "$apk" | cut -d' ' -f1)" "$(sha256sum "$out" | cut -d' ' -f1)" > "$RUNNER_TEMP/encrypted-fixture/proof.txt"
+          echo 'Verified exact offline package, zero requested permissions, pinned original certificate, authenticated encrypted transport.'
+      - name: Upload ciphertext and nonsecret verification receipt only
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixture-2707-original-encrypted
+          path: ${{ runner.temp }}/encrypted-fixture/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove any temporary signing material
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "$RUNNER_TEMP"/fixture2707-key.* "$RUNNER_TEMP/unsigned-fixture" "$RUNNER_TEMP/fixture-aligned.apk"
