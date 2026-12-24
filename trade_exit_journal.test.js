@@ -22,7 +22,7 @@ test('historical display labels marks, costs and timing without claiming orders'
  const r=review([1,0,2,3]);
  r.strategyComparisons[0].retrospectiveSaleFeeScenarioCHF=.5;
  r.recommendationTiming={generatedAt:1800000000000,referenceMarkBeforeSaleCostsCHF:1,priorGivebackCHF:2,possibleEarlierExitCostCHF:3,possibleFurtherLossCHF:4};
- const text=Array.from(journal.reviewProtection(r)).join(' ');
+ const text=Array.from(journal.reviewLines({protectionReplay:r})).join(' ');
  assert.match(text,/Keine simulierte oder echte Ausführung/);assert.match(text,/historischer Verkaufsgebühr/);
  assert.match(text,/Kein Nachweis eines zu frühen oder zu späten Verkaufs/);
  assert.match(Array.from(journal.reviewProtection({strategyComparisons:[]})).join(' '),/kein historischer Gewinner/);

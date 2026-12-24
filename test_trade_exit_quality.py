@@ -211,6 +211,21 @@ class CostAndReplayTests(unittest.TestCase):
         self.assertTrue(payload['exitProtectionEvidence']['earlyOpposition'])
         self.assertIn('profit-weak',[e['data']['eventKind'] for e in payload['recommendations']])
         self.assertIn('Nur protokolliert',payload['delivery'])
+    def test_unchanged_frame_not_duplicated_in_append_only_review(self):
+        import json
+        from unittest.mock import Mock
+        import real_trade_journal as j
+        s=settings()
+        with patch.object(b,'trade_monitor_open',return_value=True):
+            old,_=b.advance({},s,market(106),False,True,now=BASE,log=False)
+        old['journalCheckedAt']=BASE
+        conn=Mock()
+        conn.execute.return_value.fetchall.return_value=[('fixture',s,old,s['trade'])]
+        with patch.object(j.time,'time',return_value=(BASE+30000)/1000),patch.object(b,'trade_monitor_open',return_value=True),patch.object(b,'analyze',return_value=market(106,BASE+30000)),patch.object(j.product_trade_history,'append'),patch.object(j.product_trade_history,'calculate',return_value=None),patch.object(j,'event') as event:
+            j.observe(conn,{})
+        state=json.loads(conn.execute.call_args.args[1][0])
+        self.assertEqual(state['exitProtectionEvidence']['status'],'observed-model-only')
+        self.assertNotIn('exitProtectionEvidence',event.call_args.args[3])
     def test_foreign_fake_or_late_advisory_not_inferred(self):
         for change in ({'tradeId':'foreign'},{'test':True},{'generatedAt':NOW+999999},{'kind':'general'}):
             s,rows=self.fixture()

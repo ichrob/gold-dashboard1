@@ -378,11 +378,25 @@ def observe(conn,bundle):
                     next_state['acquisitionEvidence']=trade_protection_context.preserve_acquisition_peak(costs,state.get('acquisitionEvidence'),snapshot)
                 except (TypeError,ValueError,AttributeError,ArithmeticError):
                     next_state['acquisitionEvidence']={'status':'acquisition-evidence-unavailable','brokerVerified':False,'netProfitCHF':None}
-                evidence['acquisitionEvidence']=next_state['acquisitionEvidence']
+                # Derived display-only figures already exist in the overwritten
+                # current state. Do not duplicate them in every append-only row.
+                evidence['acquisitionEvidence']={k:v for k,v in next_state['acquisitionEvidence'].items()
+                    if k not in ('acquisitionTotalCHF','acquisitionFeesCHF','indicativeBidProceedsCHF',
+                                'indicativeAskValueCHF','bidAskSpreadProduct','spreadAlreadyInBid',
+                                'acquisitionFeesAlreadyInTotal','exitFeeBudgetBeforeLossCHF','exitFeesCHF')}
             else:
                 next_state.pop('acquisitionEvidence',None)
             evidence['tradeTrendEvidence']=next_state.get('tradeTrendEvidence')
-            evidence['exitProtectionEvidence']=next_state.get('exitProtectionEvidence')
+            # Preserve changed protection decisions and new original-frame
+            # context, not another copy of the same model state every cycle.
+            new_exit=next_state.get('exitProtectionEvidence') or {}
+            old_exit=state.get('exitProtectionEvidence') or {}
+            if (new_exit.get('modelStopChanged') is True or
+                new_exit.get('status')!=old_exit.get('status') or
+                new_exit.get('minuteCloseAt')!=old_exit.get('minuteCloseAt')):
+                if new_exit:
+                    evidence['exitProtectionEvidence']={k:v for k,v in new_exit.items()
+                        if k!='series'}
             model=(settings.get('trade') or {}).get('product')
             point=product_trade_history.calculate(model,bundle.get('spots'))
             if point:
