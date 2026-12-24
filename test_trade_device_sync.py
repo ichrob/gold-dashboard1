@@ -26,6 +26,22 @@ class DevicePlanTest(unittest.TestCase):
     def test_central_stop_never_loosened(self):
         self.j['real-1'][1]['trade']['stop']=4300
         cfg,_=device_plan({},False,self.j);self.assertEqual(cfg['trade']['stop'],4200)
+    def test_extended_target_and_stop_are_synchronized_for_both_directions(self):
+        for side in ('SHORT','LONG'):
+            short=side=='SHORT'
+            old={'tradeId':'real-1','active':True,'dir':side,'stop':4200,'target':4100 if short else 4300}
+            watched={**old,'stop':4180 if short else 4220,'target':4000 if short else 4400}
+            cfg,on=device_plan({},False,{'real-1':({'trade':old},{'trade':watched})})
+            self.assertTrue(on)
+            self.assertEqual(cfg['trade']['stop'],watched['stop'])
+            self.assertEqual(cfg['trade']['target'],watched['target'])
+            self.assertEqual(old['stop'],4200)
+    def test_wrong_direction_is_not_applied(self):
+        old=self.plan
+        watched={**old,'dir':'LONG','stop':4000,'target':3900}
+        cfg,_=device_plan({},False,{'real-1':({'trade':old},{'trade':watched})})
+        self.assertEqual(cfg['trade']['stop'],4200)
+        self.assertNotIn('target',cfg['trade'])
     def test_no_journal_no_activation(self):
         self.assertIsNone(device_plan({},False,{}))
 class CloseTradePushTests(unittest.TestCase):

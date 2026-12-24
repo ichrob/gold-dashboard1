@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import background_push as bp
 import product_trade_history as curve
 import trade_workflow as workflow
+import trade_protection_observation
 
 _lock=threading.Lock()
 _state={'status':'waiting','message':'Warte auf eindeutigen Kaufbeleg.','checkedAt':None}
@@ -96,6 +97,7 @@ def check_active_terminal(db, tid, snapshot, quote_fetch):
         quote=quote_fetch(isin)
     except Exception:
         quote={}
+    trade_protection_observation.capture(tid,product,quote,int(time.time()*1000))
     evidence=terminal_evidence(product,quote)
     if not evidence:
         # A valid, current original active status needs no second request.
@@ -121,11 +123,11 @@ def tick(db,bundle,quote_fetch=None,lookup=None):
     from product_quotes import get_quote
     from trade_reference import historical_lookup
     quote_fetch=quote_fetch or get_quote;lookup=lookup or historical_lookup
-    _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat())
+    _state.update(status='checking',checkedAt=datetime.now(timezone.utc).isoformat(),candidateCount=None,coverage='single-confirmed-purchase-not-full-depot')
     with db() as conn:
         active=conn.execute('SELECT id,snapshot FROM bob_real_trades WHERE active=TRUE ORDER BY opened_at LIMIT 1').fetchone()
     if active:
-        _state.update(status='active',message='Serverüberwachung läuft.')
+        _state.update(status='active',message='Aktiver Trade im Journal registriert; aktuelle Beobachtungen separat prüfen.')
         check_active_terminal(db,active[0],active[1],quote_fetch)
         return
     with db() as conn:
@@ -137,6 +139,7 @@ def tick(db,bundle,quote_fetch=None,lookup=None):
             if workflow.eligible_purchase(r,records):
                 key=r.get('orderIdDigest')
                 if isinstance(key,str) and len(key)==64:candidates[key]=(mid,r)
+        _state['candidateCount']=len(candidates)
         if len(candidates)!=1:
             _state.update(status='waiting',message='Kein eindeutiger offener Kaufbeleg für heute.');return
         digest,(mid,receipt)=next(iter(candidates.items()))
