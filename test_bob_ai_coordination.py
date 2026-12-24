@@ -153,6 +153,112 @@ class CoordinationTests(unittest.TestCase):
                 issue("scanner-unreachable", 10, title="unexpected text")]
         self.assertEqual(c.verified_cases(rows), [(1, "scanner-unreachable")])
 
+    def test_long_history_does_not_starve_later_cases(self):
+        rows = [issue("product-quote-evidence-missing", 1),
+                issue("push-unhealthy", 2), issue("scanner-unreachable", 3)]
+        comments = {1: [{"body": "evidence", "user": {"login": "ichrob"}}] * 855}
+        posts = []
+        def requester(method, path, *, token, repo, data=None):
+            number = int(path.split("/")[2])
+            if method == "GET":
+                return comment_page(path, comments.get(number, []))
+            posts.append(number)
+            comments.setdefault(number, []).append({
+                "body": data["body"], "user": {"login": "github-actions[bot]"}})
+            return {}
+        with patch.object(c, "open_issue_rows", return_value=rows):
+            with self.assertRaises(c.HandoffCoverageError) as partial:
+                c.coordinate(token="x", repo=c.REPO, requester=requester)
+            self.assertEqual(partial.exception.added, 2)
+            self.assertEqual(partial.exception.blocked, ((1, "comment-list-too-large"),))
+            self.assertEqual(posts, [2, 3])
+            with self.assertRaises(c.HandoffCoverageError) as retry:
+                c.coordinate(token="x", repo=c.REPO, requester=requester)
+            self.assertEqual(retry.exception.added, 0)
+            self.assertEqual(posts, [2, 3])
+
+    def test_oversized_response_isolated_but_unexpected_error_fatal(self):
+        rows = [issue("product-quote-evidence-missing", 1),
+                issue("push-unhealthy", 2)]
+        for error, expected in (("GitHub response too large", [2]),
+                                ("invalid-comment-list", [])):
+            with self.subTest(error=error):
+                posts = []
+                def requester(method, path, *, token, repo, data=None):
+                    number = int(path.split("/")[2])
+                    if method == "GET":
+                        if number == 1:
+                            raise ValueError(error)
+                        return []
+                    posts.append(number)
+                    return {}
+                with patch.object(c, "open_issue_rows", return_value=rows):
+                    with self.assertRaisesRegex(ValueError, error):
+                        c.coordinate(token="x", repo=c.REPO, requester=requester)
+                self.assertEqual(posts, expected)
+
+    def test_partial_cli_keeps_nonzero_and_sanitized_counts(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        output = StringIO()
+        with patch.object(c, "coordinate", side_effect=c.HandoffCoverageError(
+                2, [(1, "comment-list-too-large")])), redirect_stderr(output):
+            with self.assertRaises(SystemExit) as stopped:
+                c.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(output.getvalue(), "Bob AI handoffs partial: created=2 blocked=1\n"
+                         "Bob AI handoff diagnostic: stage=comment-read code=comment-list-too-large\n")
+
+    def test_diagnostics_are_stage_specific_and_never_leak_raw_exceptions(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from urllib.error import HTTPError, URLError
+        private = "PRIVATE_TEST_SENTINEL"
+        for stage, exc, expected in (
+            ("inventory", HTTPError("https://example.invalid/" + private, 403, private, {}, None), "http-403"),
+            ("comment-read", HTTPError("https://example.invalid/" + private, 429, private, {}, None), "http-429"),
+            ("comment-write", URLError(TimeoutError(private)), "timeout"),
+            ("inventory", ValueError("Issue-Suche unvollständig"), "search-incomplete"),
+            ("comment-read", ValueError(private), "invalid-data"),
+            ("comment-write", RuntimeError(private), "unexpected"),
+        ):
+            with self.subTest(stage=stage, expected=expected):
+                def failure(**kwargs):
+                    kwargs["report_stage"](stage)
+                    raise exc
+                output = StringIO()
+                with patch.object(c, "coordinate", side_effect=failure), redirect_stderr(output):
+                    with self.assertRaises(SystemExit) as stopped:
+                        c.main()
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertIn("stage=" + stage + " code=" + expected, output.getvalue())
+                self.assertNotIn(private, output.getvalue())
+
+    def test_stage_reporting_does_not_add_requests_or_change_result(self):
+        rows = [issue("push-unhealthy", 5)]
+        for fail_at in (None, "inventory", "comment-read", "comment-write"):
+            stages, calls = [], []
+            def inventory(**kwargs):
+                if fail_at == "inventory":
+                    raise ValueError("Issue-Suche unvollständig")
+                return rows
+            def requester(method, path, **kwargs):
+                calls.append(method)
+                if method == "GET" and fail_at == "comment-read":
+                    raise ValueError("invalid-comment-list")
+                if method == "POST" and fail_at == "comment-write":
+                    raise RuntimeError("synthetic")
+                return [] if method == "GET" else {}
+            with patch.object(c, "open_issue_rows", side_effect=inventory):
+                if fail_at:
+                    with self.assertRaises(Exception):
+                        c.coordinate(token="x", repo=c.REPO, requester=requester, report_stage=stages.append)
+                    self.assertEqual(stages[-1], fail_at)
+                else:
+                    self.assertEqual(c.coordinate(token="x", repo=c.REPO, requester=requester, report_stage=stages.append), 1)
+            self.assertEqual(calls, {"inventory": [], "comment-read": ["GET"],
+                                    "comment-write": ["GET", "POST"], None: ["GET", "POST"]}[fail_at])
+
 
 if __name__ == "__main__":
     unittest.main()

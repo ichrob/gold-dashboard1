@@ -140,6 +140,29 @@ def restore_version(client, location, version_id, digest, size, *, gzip_digest, 
     return verify_download({**download, "Body": io.BytesIO(packed)}, digest, size, require_compact=True)
 
 
+def publish_receipt(path, receipt):
+    """Publish a complete private receipt under a new name without replacing one."""
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=".b2-receipt-", delete=False) as out:
+            pending = Path(out.name)
+            json.dump(receipt, out, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(pending, path)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+    # A failure after the link leaves the complete receipt for reconciliation.
+    directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, nargs="?")
@@ -200,7 +223,8 @@ def main():
             source = args.snapshot.read_bytes()
         digest, size = hashlib.sha256(source).hexdigest(), len(source)
         with tempfile.TemporaryDirectory() as before:
-            counts = restore(source, before, require_compact=args.require_compact)
+            counts = restore(source, before, require_compact=(
+                args.guarded_proof_file is not None or args.require_compact))
     key = f"bob/operations/{digest}.sql.gz"
     if args.guarded_proof_file is not None:
         # The new path is explicit; do not silently move the existing archive
@@ -251,7 +275,7 @@ def main():
             location = {"Bucket": args.bucket, "Key": key}
             options = dict(expected_owner=scope, claim=claim, check_fresh=current_admission,
                            verify=lambda download: verify_download(
-                               download, digest, size, require_compact=reading or args.require_compact))
+                               download, digest, size, require_compact=True))
             if reading:
                 receipt = guarded_restore(client, location, args.version_id, digest,
                                           args.gzip_sha256, args.gzip_bytes, **options)
@@ -263,11 +287,7 @@ def main():
                             "reservationId": args.reservation_id})
             # Never overwrite an existing receipt. An ambiguous or failed
             # local receipt write is NOT a provider re-upload authorization.
-            fd = os.open(args.guarded_result_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
-                json.dump(receipt, out, sort_keys=True)
-                out.flush()
-                os.fsync(out.fileno())
+            publish_receipt(args.guarded_result_file, receipt)
             print("Guarded B2 archive readback and restore verified")
         except Exception as exc:
             # Never print private receipt contents, endpoint responses or keys.

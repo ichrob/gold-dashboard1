@@ -54,17 +54,22 @@ class MainActivity : Activity() {
     private var navigateHandy: ((String, String?) -> Unit)? = null
     private var handyPage = "Start"
     private var homeLocalStatus: TextView? = null
+    private var productRereadStatus: TextView? = null
 
     private fun showHandyPage(page: String, group: String? = null) {
         navigateHandy?.invoke(page, group)
     }
 
     private fun refreshHomeStatus() {
+        if (handyPage == "Produkte") productRereadStatus?.text = ProductRereadMarks.summary(this)
         val reader = if (ProductReadDiagnostics.connected) "verbunden" else "nicht verbunden"
         val workflow = if (WorkflowService.instance != null) "verbunden" else "nicht verbunden"
         val activity = if (MorningReadRun.running || GoldSearchRun.running) "Produktlesen aktiv"
             else if (WorkflowService.instance?.hasActiveSession() == true) "Auftrag aktiv" else "Kein aktiver Leselauf erkannt"
-        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader · Auftragsdienst: $workflow\nServerstatus nicht live geprüft."
+        homeLocalStatus?.textSize = BobDisplayV2.textSize(this)
+        homeLocalStatus?.setTypeface(null, if (BobDisplayV3.strong(this)) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        val separator = if (BobDisplayV3.separateLines(this)) "\n" else " · "
+        homeLocalStatus?.text = "Gerätestatus · $activity\nProduktlesedienst: $reader${separator}Auftragsdienst: $workflow\nServerstatus nicht live geprüft." + BobUiBridgeActivity.statusSuffix(this)
     }
     private lateinit var chatShareStatus: TextView
     private val remoteAudit by lazy { RemoteAuditStore(this) }
@@ -167,6 +172,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        MorningListDelivery.requestLocalCompaction(this)
         refreshHomeStatus()
         if (!localEscrowOpening) termuxCheckLabel?.text = TermuxBridge.displayStatus(this)
         workModeStatus?.text = BobWorkMode.status(this)
@@ -237,6 +243,7 @@ class MainActivity : Activity() {
         label("Deine wichtigsten Funktionen", home)
         section = products
         label("Produkte und DEGIRO-Leser")
+        productRereadStatus = label(ProductRereadMarks.summary(this), products).apply { setTextIsSelectable(true) }
         button("Goldprodukte direkt öffnen") { quickOpen(PhoneTask.OPEN_PRODUCTS) }
         
         // Reuse the ALREADY INSTALLED, signed Bob-Handy accessibility
@@ -341,12 +348,13 @@ class MainActivity : Activity() {
             backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF247245.toInt())
             setTextColor(android.graphics.Color.WHITE)
         }
+        button("Bob Handy · V19 Depot und Forschung") { NativePortfolioView.show(this) }
         button("Bob direkt öffnen") { quickOpen(PhoneTask.OPEN_BOB) }
         button("🎤 Bob zuhören lassen – einmal tippen") { openSpeechRecognizer() }
         section = developer
         label("Aufträge, Entwicklung und Testberichte")
         button("Bob Entwickler · Arbeitszentrale öffnen") {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://entwickler.robsimon.workers.dev/"))) }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://bob-entwickler.robsimon.workers.dev/"))) }
                 .onFailure { AlertDialog.Builder(this).setMessage("Bob Entwickler konnte nicht geöffnet werden.").setPositiveButton("OK", null).show() }
         }
         button("Mit Gemini an Bob arbeiten") {
@@ -357,6 +365,48 @@ class MainActivity : Activity() {
             startActivity(Intent(this, WorkflowActivity::class.java))
         }
         button("Fehlerdiagnose direkt öffnen") { quickOpen(PhoneTask.OPEN_PROBLEMS) }
+        // Owner-configured private Page; no network work until an explicit tap.
+        val centralPagePrefs = getSharedPreferences("bob_private_error_page_v1", MODE_PRIVATE)
+        fun configureErrorPage() {
+            val input = EditText(this).apply {
+                hint = "https://chatgpt.com/space/page_…"
+                setSingleLine(true)
+                setText(centralPagePrefs.getString("url", "").orEmpty())
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            }
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("Private Fehlerzentrale einrichten")
+                .setMessage("Füge den Link zu deiner persönlichen Bob Fehlerübersicht ein. Er bleibt lokal auf diesem Gerät. Die Anmeldung erfolgt nur bei ChatGPT.")
+                .setView(input)
+                .setPositiveButton("Speichern", null)
+                .setNegativeButton("Abbrechen", null)
+                .setNeutralButton("Link entfernen") { _, _ ->
+                    centralPagePrefs.edit().remove("url").apply()
+                }.create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val url = PrivateErrorPageLink.validated(input.text.toString())
+                    if (url == null) input.error = "Nur ein vollständiger HTTPS-Link zu einer privaten ChatGPT Page."
+                    else {
+                        centralPagePrefs.edit().putString("url", url).apply()
+                        dialog.dismiss()
+                    }
+                }
+            }
+            dialog.show()
+        }
+        button("Zentrale Fehlerübersicht öffnen") {
+            val url = PrivateErrorPageLink.validated(centralPagePrefs.getString("url", "").orEmpty())
+            if (url == null) configureErrorPage()
+            else runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+            }.onFailure {
+                AlertDialog.Builder(this).setMessage("Fehlerzentrale konnte nicht geöffnet werden.")
+                    .setPositiveButton("OK", null).show()
+            }
+        }
+        button("Link zur Fehlerzentrale einrichten / ändern") { configureErrorPage() }
+
         section = products
         button("DEGIRO-Leser · Einrichtung und Einzelprüfungen") {
             startActivity(Intent(this, ProductReadActivity::class.java))

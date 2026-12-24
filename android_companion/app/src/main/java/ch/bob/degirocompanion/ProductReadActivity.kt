@@ -47,6 +47,7 @@ class ProductReadActivity : Activity() {
     private var pendingGoalQuery: String? = null
     private val capabilityActions = mutableMapOf<String, () -> Unit>()
     private var displayedRequestActive = false
+    private var displayedListDelivery = ""
     private var reviewAutoReturn: WorkflowReviewGoals.AutoReturn? = null
     // Tracks only our own request to open Samsung settings. The Android back
     // stack itself belongs to Samsung and cannot be closed by Bob.
@@ -54,11 +55,15 @@ class ProductReadActivity : Activity() {
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusTick = object : Runnable {
         override fun run() {
-            if (PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running || displayedRequestActive != ProductReadRequest.active(SystemClock.elapsedRealtime())) refresh()
+            MorningListDelivery.requestLocalCompaction(this@ProductReadActivity)
+            if (PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running ||
+                displayedRequestActive != ProductReadRequest.active(SystemClock.elapsedRealtime()) ||
+                displayedListDelivery != MorningListDelivery.status(this@ProductReadActivity)) refresh()
             if (!checkReviewAutoReturn()) statusHandler.postDelayed(this, 1000)
         }
     }
     private lateinit var result: TextView
+    private lateinit var rereadMarks: TextView
     /** Never overwritten by the once-per-second read-status refresh. */
     private lateinit var readerSetup: Button
     private lateinit var startFeedback: TextView
@@ -142,6 +147,8 @@ class ProductReadActivity : Activity() {
         button("Prüfung stoppen") { requestStopConfirmation() }
         result=TextView(this).apply { textSize=18f;setTextIsSelectable(true) }
         container.addView(result)
+        rereadMarks = TextView(this).apply { textSize=16f; setTextIsSelectable(true) }
+        container.addView(rereadMarks)
         container.addView(TextView(this).apply { tag = "pin_probe_status"; text = PinReadinessProbe.message; textSize = 18f })
         container.addView(TextView(this).apply { text="Morgenliste: Gold suchen, Hebelprodukte öffnen, Tastatur schließen, bis zu vier Listenbilder der zehn Top Ergebnisse mit Scrollen aufnehmen und an Bob übertragen. Android 14 oder neuer erforderlich." })
         container.addView(TextView(this).apply { text="Ein Start: DEGIRO öffnen, bekannte Fingerabdruck-Hinweise falls möglich schließen und eine sicher eingerichtete PIN einmal nur lokal eingeben. Erst wenn die Marktseite bestätigt ist, Gold und Hebelprodukte suchen, zehn Listenplätze übergeben und anhand des von Bob bestätigten Feldplans ausschließlich noch fehlende Produktangaben nachlesen. Ohne lokal eingerichtete PIN muss DEGIRO bereits angemeldet sein. Kein wiederholter PIN-Versuch. Bei unbekannter Login-Seite, Sperrbildschirm oder Orderansicht wird gestoppt. Die Kontokopfzeile wird bei Bildern ausgeschnitten. Bereits gespeicherte Originalbelege bleiben erhalten; ein fehlerhafter Lauf überschreibt keine gültige Liste. Handy entsperrt lassen, während des Laufs nicht bedienen. STOPP beendet den Ablauf. Keine Orders und keine automatische Handelsfreigabe." })
@@ -846,23 +853,30 @@ class ProductReadActivity : Activity() {
             val saved=org.json.JSONObject(MorningReadRun.refreshSourceSnapshot(this) ?: error("Zuerst eine Goldliste einlesen."))
             val ids=saved.getJSONArray("isins")
             val names=(0 until ids.length()).map { ids.getString(it) }.toTypedArray()
-            val checked=BooleanArray(names.size)
+            val batch=saved.getString("listBatchId")
+            val suggested=ProductRereadMarks.suggested(this,batch,names.toList())
+            val checked=BooleanArray(names.size) { names[it] in suggested }
+            val labels=names.map { ProductRereadMarks.label(this,batch,it) }.toTypedArray()
             AlertDialog.Builder(this).setTitle("Produktkurse gezielt auffrischen")
-                .setMultiChoiceItems(names,checked) { dialog,which,value ->
+                .setMultiChoiceItems(labels,checked) { dialog,which,value ->
                     if(value && checked.count { it }>3) {
                         checked[which]=false
                         (dialog as AlertDialog).listView.setItemChecked(which,false)
                         android.widget.Toast.makeText(this,"Höchstens drei Produkte pro Lauf.",android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }.setNegativeButton("Abbrechen",null)
-                .setPositiveButton("Ausgewählte Kurse lesen") { _,_ ->
+                .setNeutralButton("Angemeldet · nur lesen") { _,_ ->
+                    requestQuoteRefresh(saved,names.filterIndexed { i,_ -> checked[i] },alreadyLoggedInReadOnly=true)
+                }.setPositiveButton("Ausgewählte Kurse lesen") { _,_ ->
                     requestQuoteRefresh(saved,names.filterIndexed { i,_ -> checked[i] })
                 }.show()
         }.onFailure { result.text=it.message ?: "Kursauffrischung nicht verfügbar." }
     }
     private fun requestQuoteRefresh(saved:org.json.JSONObject, selected:List<String>,
-                                    testOnly:Boolean=false, formDraft:StopLossPrefillDraft?=null) {
+                                    testOnly:Boolean=false, formDraft:StopLossPrefillDraft?=null,
+                                    alreadyLoggedInReadOnly:Boolean=false) {
         runCatching {
+            check(!alreadyLoggedInReadOnly || (!testOnly && formDraft==null)) { "Nur für die gewöhnliche Produktkurslesung." }
             check(if(testOnly) selected.size==1 else selected.size in 1..3) {
                 if(testOnly) "Navigationstest: genau eine ISIN erforderlich."
                 else "Ein bis drei Produkte auswählen."
@@ -894,13 +908,17 @@ class ProductReadActivity : Activity() {
                             !ProductReadRequest.active(SystemClock.elapsedRealtime()) && !LoginToReadHandoff.pending(SystemClock.elapsedRealtime())) { "Anderer Lauf aktiv; keine zweite Bedienung gestartet." }
                         val launch=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE) ?: error("DEGIRO-App fehlt.")
                         MorningReadRun.rememberRefreshSource(this,saved.toString())
+                        ProductRereadMarks.confirmRefresh(this, saved.getString("listBatchId"), reply, plan)
                         val intent=LoginToReadHandoff.DetailRefresh(saved.getString("listBatchId"),saved.getString("listUploadedAt"),plan,formDraft)
                         // A previous idle entry-read or settings session must
                         // not be re-used as an unrelated product-read session.
                         // Owner explicitly chose this refresh/test now; any
                         // already running detail, login or search was blocked.
                         if(PhoneRemote.active()) PhoneRemote.stop(this,"STOPPED")
-                        if(LocalPinVault.exists(this)) {
+                        // The explicit already-logged-in option never loads the PIN or starts
+                        // an authentication probe. It reuses the existing no-PIN product
+                        // reader; protected/login views still stop that reader.
+                        if(!alreadyLoggedInReadOnly && LocalPinVault.exists(this)) {
                             check(PhoneDiagnostics.keypadTestVerified(this) && LocalPinVault.available(this)) { "Lokale PIN-Einrichtung prüfen und Handy entsperren." }
                             secret=LocalPinVault.load(this)
                             LoginToReadHandoff.arm(SystemClock.elapsedRealtime(),detailRefresh=intent)
@@ -913,7 +931,9 @@ class ProductReadActivity : Activity() {
                             ProductReadRequest.start(SystemClock.elapsedRealtime())
                         }
                         result.text=(if(testOnly) "NAVIGATIONSTEST · " else "") +
-                            "${plan.size} ausgewählte Produkte werden gelesen; ${selected.size-plan.size} bestätigte beendete Produkte ausgelassen. Ohne gespeicherte PIN muss DEGIRO angemeldet sein."
+                            "${plan.size} ausgewählte Produkte werden gelesen; ${selected.size-plan.size} bestätigte beendete Produkte ausgelassen. " +
+                            if(alreadyLoggedInReadOnly) "Nur bereits angemeldete DEGIRO-Ansicht; keine PIN-Prüfung. Bei Anmeldung stoppt der Leser."
+                            else "Ohne gespeicherte PIN muss DEGIRO angemeldet sein."
                         startActivity(launch)
                     }.onFailure {
                         if(started) {
@@ -1248,11 +1268,13 @@ class ProductReadActivity : Activity() {
                 it.resolveInfo.serviceInfo.name == ProductReadService::class.java.name }
     }
     private fun refresh() {
+        rereadMarks.text=ProductRereadMarks.summary(this)
         window.decorView.findViewWithTag<TextView>("pin_probe_status")?.text = PinReadinessProbe.message
         displayedRequestActive = ProductReadRequest.active(SystemClock.elapsedRealtime())
         val value = ProductReadSession.get(SystemClock.elapsedRealtime())
         primary.text=if(PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running) "Läuft · DEGIRO öffnen" else "Bob starten"
         val delivery=MorningListDelivery.status(this)
+        displayedListDelivery=delivery
         val current=when {
             GoldSearchRun.running -> "Goldsuche läuft · vollständige Gold-Hebelproduktliste mit zehn Einträgen prüfen"
             MorningReadRun.running -> delivery+"\n\nFehlende Produktangaben lesen: "+MorningReadRun.summary()

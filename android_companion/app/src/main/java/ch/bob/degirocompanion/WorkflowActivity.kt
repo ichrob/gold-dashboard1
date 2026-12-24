@@ -424,7 +424,7 @@ class WorkflowActivity : Activity() {
 
     private fun showSecurityRules(returnToCatalog: Boolean = false) {
         panelDialog?.dismiss()
-        val current = WorkflowSecuritySettings.load(this)
+        val current = WorkflowSecuritySettings.loadBase(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 12, 24, 12)
@@ -434,7 +434,7 @@ class WorkflowActivity : Activity() {
         }
         explain("Deine fünf beibehaltenen Hochschutzpunkte:\n" + WorkflowProtectionSummary.retained.entries.joinToString("\n") { (number, description) -> "$number. $description" })
         explain("Weitere, derzeit gültige technische Voraussetzungen:\n" + WorkflowProtectionSummary.otherConditions.entries.joinToString("\n") { (number, description) -> "$number. $description" })
-        explain("Zusätzliche Einschränkungen kannst du selbst bestimmen:")
+        explain("Zusätzliche Einschränkungen kannst du selbst bestimmen. Eine in Bob Owner V25 aktivierte lokale KI-Sperre wirkt unabhängig weiter.")
         val readOnly = CheckBox(this).apply {
             text = "Allgemeine App-Aufträge nur lesen · keine automatischen Klicks oder Eingaben"
             isChecked = current.readOnlyWorkflows; layout.addView(this)
@@ -457,7 +457,7 @@ class WorkflowActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val next = WorkflowSecurityPreferences(readOnly.isChecked, offline.isChecked)
                 ownerOverride()
-                if (WorkflowSecuritySettings.save(this, next) && WorkflowSecuritySettings.load(this) == next) {
+                if (WorkflowSecuritySettings.save(this, next) && WorkflowSecuritySettings.loadBase(this) == next) {
                     updateCloud()
                     status.text = "Hochschutz-Einstellungen gespeichert. Bestehende Aufträge gestoppt."
                     dialog.dismiss()
@@ -724,6 +724,7 @@ class WorkflowActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::output.isInitialized) {
+            if (::cloud.isInitialized) updateCloud()
             WorkflowService.endDemonstration(); refresh()
             updateRoutineResult()
             if (reviewReturned) resumeReview() else showRecordedDemonstration(false)

@@ -56,6 +56,49 @@ class DetailsTest(unittest.TestCase):
         self.assertEqual(a.reader_terminal_isins(db,[dict(isin=active)],NOW),set())
         self.assertNotIn('quote',products[0])
 
+    def test_dynamic_bnp_terminal_read_plan_requires_exact_fresh_issuer_proof(self):
+        active='DE000FE2JJ20'
+        proof=dict(issuerVerified=True, issuerTerminal=True, issuerStatus=2,
+                   issuerRawStatus=None, issuerQuoteFailureProvider='BNP',
+                   secondaryInactive=False)
+        row=dict(isin=ISIN,state='terminated',identityEvidence='source-matched',
+                 source='BNP Paribas · offizielle Produktdaten',sourceStatusEvidence=proof)
+        audit=dict(lastCheckedAt=datetime.fromtimestamp(NOW-60,timezone.utc).isoformat(),
+                   items=[row])
+        products=[dict(isin=ISIN),dict(isin=active)]
+        class Db:
+            def execute(self,sql,params=()):
+                self.sql=sql
+                return self
+            def fetchone(self):
+                return ('bob_degiro_product_audit',) if self.sql.startswith('SELECT to_regclass(') else (audit,)
+        db=Db()
+        ended=a.reader_terminal_isins(db,products,NOW)
+        self.assertEqual(ended,{ISIN})
+        self.assertEqual([p['isin'] for p in a.detail_plan(products,products,NOW,ended)],[active])
+        self.assertEqual(a.refresh_plan(products,products,[ISIN],ended),[])
+        for change in [dict(issuerVerified=False),dict(issuerTerminal=False),
+                       dict(issuerStatus=1),dict(issuerStatus=True),
+                       dict(issuerRawStatus=1),dict(issuerQuoteFailureProvider='SG'),
+                       dict(secondaryInactive=True)]:
+            row['sourceStatusEvidence']={**proof,**change}
+            self.assertEqual(a.reader_terminal_isins(db,products,NOW),set())
+        row['sourceStatusEvidence']=proof
+        for key,value in [('state','incomplete'),('identityEvidence','list-confirmed'),
+                          ('source','comdirect Informer · öffentliche Produktdaten')]:
+            old=row[key]
+            row[key]=value
+            self.assertEqual(a.reader_terminal_isins(db,products,NOW),set())
+            row[key]=old
+        for at in [NOW+1,NOW-14*3600-1]:
+            audit['lastCheckedAt']=datetime.fromtimestamp(at,timezone.utc).isoformat()
+            self.assertEqual(a.reader_terminal_isins(db,products,NOW),set())
+        audit['lastCheckedAt']=datetime.fromtimestamp(NOW-60,timezone.utc).isoformat()
+        products[0]['quote']=dict(isin=ISIN,productVerified=True,metadata={'status':1})
+        self.assertEqual(a.reader_terminal_isins(db,products,NOW),set())
+        del products[0]['quote']
+        self.assertEqual(a.reader_terminal_isins(db,[dict(isin=active)],NOW),set())
+
     def test_exact_dated_bnp_knockouts_skip_futile_sunday_detail_reads(self):
         from public_product_terms import TERMINAL
         now = datetime(2026,11,22,6,0,tzinfo=timezone.utc).timestamp()
@@ -110,6 +153,29 @@ class DetailsTest(unittest.TestCase):
         self.assertEqual(a.reader_terminal_isins(db,products,now),set(ended))
         audit['lastCheckedAt']=datetime.fromtimestamp(now-14*3600-1,timezone.utc).isoformat()
         self.assertEqual(a.reader_terminal_isins(db,products,now),set())
+
+    def test_new_dated_official_bnp_knockout_is_not_scheduled_for_read(self):
+        from public_product_terms import get_product, TERMINAL
+        ended='DE000BY8XE44'
+        other='DE000FE2JJ20'
+        now=datetime(2026,12,16,13,0,tzinfo=timezone.utc).timestamp()
+        with patch('public_product_terms.open_public_page') as external:
+            record=get_product(ended)
+            external.assert_not_called()
+        self.assertEqual(TERMINAL[ended]['confirmedOn'],'2026-12-16')
+        self.assertEqual(record['metadata']['ko'],3652.1276)
+        self.assertEqual(record['terminalEvidence']['originalEventDate'],'2026-12-16')
+        self.assertFalse(record['eligible'])
+        self.assertFalse(record['terminalEvidence']['tradeApproved'])
+        self.assertNotIn('bid',record)
+        self.assertNotIn('ask',record)
+        rows=[dict(isin=ended),dict(isin=other)]
+        products=[dict(isin=ended),dict(isin=other)]
+        self.assertEqual([x['isin'] for x in a.detail_plan(rows,products,now)],[other])
+        self.assertEqual(a.refresh_plan(rows,products,[ended,other]),
+                         [dict(isin=other,missingFields=['Geld','Brief','Anzeigezeit','Hebel'])])
+        products[0]['quote']=dict(isin=ended,productVerified=True,metadata={'status':1})
+        self.assertIn(ended,[x['isin'] for x in a.detail_plan(rows,products,now)])
 
     def test_list_status_uses_server_audit_not_screenshot_quote_metadata(self):
         active='DE000FE2JJ20'

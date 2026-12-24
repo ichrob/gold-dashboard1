@@ -3,8 +3,10 @@
 Runs inside existing watchdog job, not a second paid service or LLM.
 No model invocation, code execution, position change, or auto-merge.
 """
+import json
 import os
 import sys
+from urllib.error import HTTPError, URLError
 
 from bob_issue_watchdog import CODES, issue_title, github_request, open_issue_rows
 
@@ -158,31 +160,109 @@ def trusted_handoff_exists(*, number, code, token, repo, requester):
     raise ValueError("GitHub response too large")
 
 
-def coordinate(*, token, repo, requester=github_request, limit=MAX_PER_RUN):
+class HandoffCoverageError(ValueError):
+    """Only bounded comment-history failures; other errors remain fatal."""
+    def __init__(self, added, blocked):
+        self.added = added
+        self.blocked = tuple(blocked)
+        super().__init__(self.blocked[0][1])
+
+
+def coordinate(*, token, repo, requester=github_request, limit=MAX_PER_RUN,
+               report_stage=lambda stage: None):
+    report_stage("configuration")
     if not token or repo != REPO or type(limit) is not int or not 1 <= limit <= MAX_PER_RUN:
         raise ValueError("configuration-denied")
+    report_stage("inventory")
     cases = verified_cases(open_issue_rows(token=token, repo=repo, requester=requester))
     added = 0
+    blocked = []
     for number, code in cases:
         if added >= limit:
             break
-        if trusted_handoff_exists(number=number, code=code, token=token,
-                                  repo=repo, requester=requester):
+        report_stage("comment-read")
+        try:
+            if trusted_handoff_exists(number=number, code=code, token=token,
+                                      repo=repo, requester=requester):
+                continue
+        except ValueError as exc:
+            if str(exc) not in ("comment-list-too-large", "GitHub response too large"):
+                raise
+            # A partial history is never proof of absence. Isolate this case
+            # without publishing a duplicate or starving the remaining cases.
+            blocked.append((number, str(exc)))
             continue
+        report_stage("comment-write")
         requester("POST", f"/issues/{number}/comments", token=token, repo=repo,
                   data={"body": handoff(code, number)})
         added += 1
+    if blocked:
+        raise HandoffCoverageError(added, blocked)
     return added
 
 
+# Only fixed internal codes; never serialize an exception, URL, header or payload.
+_ERROR_CODES = {
+    "configuration-denied": "configuration-denied",
+    "invalid-issue-list": "invalid-issue-list",
+    "invalid-comment-list": "invalid-comment-list",
+    "comment-list-too-large": "comment-list-too-large",
+    "GitHub response too large": "response-too-large",
+    "Issue-Suche unvollständig": "search-incomplete",
+    "Issue-Suche zu umfangreich": "search-too-large",
+    "Issue-Liste ungültig": "inventory-invalid",
+    "Issue-Liste unvollständig": "inventory-incomplete",
+}
+
+
+def safe_error_code(exc):
+    if isinstance(exc, HTTPError):
+        return {
+            401: "http-401", 403: "http-403", 404: "http-404",
+            429: "http-429", 422: "http-422",
+            500: "http-5xx", 502: "http-5xx", 503: "http-5xx",
+            504: "http-5xx",
+        }.get(exc.code, "http-other")
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, URLError):
+        return "timeout" if isinstance(exc.reason, TimeoutError) else "transport"
+    if isinstance(exc, json.JSONDecodeError):
+        return "invalid-json"
+    if type(exc) is ValueError:
+        return _ERROR_CODES.get(str(exc), "invalid-data")
+    return "unexpected"
+
+
 def main():
+    stage = "configuration"
+
+    def set_stage(value):
+        nonlocal stage
+        stage = value
+
     try:
         count = coordinate(token=os.environ.get("GITHUB_TOKEN"),
-                           repo=os.environ.get("GITHUB_REPOSITORY"))
+                           repo=os.environ.get("GITHUB_REPOSITORY"),
+                           report_stage=set_stage)
         print("Bob AI handoffs created: " + str(count))
-    except Exception:
-        # No raw headers, tokens, private diagnostic text or exception dumps.
-        print("Bob AI handoff unavailable (watchdog remains independent).", file=sys.stderr)
+    except HandoffCoverageError as exc:
+        print("Bob AI handoffs partial: created=" + str(exc.added)
+              + " blocked=" + str(len(exc.blocked)), file=sys.stderr)
+        # The two known bounded-read reasons, not issue numbers or raw text.
+        reasons = {reason for _, reason in exc.blocked}
+        print("Bob AI handoff diagnostic: stage=comment-read code=" +
+              ("mixed-bounds" if len(reasons) > 1 else
+               "comment-list-too-large" if reasons == {"comment-list-too-large"}
+               else "response-too-large" if reasons == {"GitHub response too large"}
+               else "unknown-bounds"), file=sys.stderr)
+        sys.exit(1)
+    except Exception as exc:
+        # Fixed stage and class only; preserve the original failure signal.
+        print("Bob AI handoff unavailable (watchdog remains independent).",
+              file=sys.stderr)
+        print("Bob AI handoff diagnostic: stage=" + stage +
+              " code=" + safe_error_code(exc), file=sys.stderr)
         sys.exit(1)
 
 

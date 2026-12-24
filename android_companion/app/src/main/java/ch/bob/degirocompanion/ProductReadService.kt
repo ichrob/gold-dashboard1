@@ -120,6 +120,13 @@ class ProductReadService : AccessibilityService() {
     private var listBusy = false
     private var listScrolled = false
     private var listScrollTries = 0
+    private var listScrollRecoveryUsed = false
+    private var listScrollStartedAt = 0L
+    private var listScrollFrame: Rect? = null
+    private var listScrollOriginalAnchors: List<MorningListRegions.Anchor>? = null
+    private fun resetStationaryScrollRecovery() {
+        listScrollRecoveryUsed=false;listScrollStartedAt=0L;listScrollFrame=null;listScrollOriginalAnchors=null
+    }
     // Once per owner-started Gold list: make the fourth photo cover a new
     // observed viewport instead of repeating the identical verified footer.
     private var listGapReframeSent = false
@@ -143,6 +150,7 @@ class ProductReadService : AccessibilityService() {
         listGenericTurboFallback=false;listGoldPreviewConfirmed=false
         listVerifiedPreviewFallback=false;listGenericTurboBackAt=0L
         listBusy=false; listScrolled=false; listScrollTries=0; listGapReframeSent=false; listGapReframeAttempted=false
+        resetStationaryScrollRecovery()
         listFirstIds=emptyList(); listSeenIds.clear(); listCoveredIds.clear(); listCropTop=null; listWindowId=null; while(listImages.length()>0) listImages.remove(0)
         listBatch=java.util.UUID.randomUUID().toString().replace("-","")
     }
@@ -2241,10 +2249,12 @@ class ProductReadService : AccessibilityService() {
             ProductReadRequest.cancel()
             return
         }
-        // A fourth pixel-identical image cannot independently prove a missing
-        // tenth product. Retain the three originals and submit them honestly
+        // A pixel-identical reframe cannot independently prove a missing
+        // tenth product. Retain the originals and submit them honestly
         // instead of wasting server OCR on a replayed footer.
-        if(listGapReframeSent && listImages.length()==3 &&
+        val fourthReframe=listGapReframeSent && listImages.length()==3
+        val thirdReframe=listGapReframeSent && listImages.length()==2
+        if((fourthReframe || thirdReframe) &&
             (0 until listImages.length()).any { i ->
                 listImages.getJSONObject(i).optString("png")==image.optString("png")
             }) {
@@ -2264,6 +2274,7 @@ class ProductReadService : AccessibilityService() {
         listFirstIds=ids;listSeenIds.addAll(ids)
         listCoveredIds.addAll(capturedRowCoverage(image,ids))
         listScrolled=false;listScrollTries=0
+        resetStationaryScrollRecovery()
         saveListCheckpoint()
         if(listSeenIds.size==10 && listCoveredIds.size==10) deliverMorningList(generation)
         else if(listImages.length()>=4) {
@@ -2318,6 +2329,47 @@ class ProductReadService : AccessibilityService() {
         fun fail(code:String) { lastNavigationIssue=code;ProductReadRequest.cancel() }
         if(android.os.Build.VERSION.SDK_INT<34) { fail("LIST_CAPTURE_ANDROID_VERSION");return }
         if(!PhoneRemote.active() || !GoldSearchRun.running || keyboardVisible()) return
+        // A semantic scroll can be accepted without moving the list. Retry
+        // at most once per captured page, only when the same product anchors
+        // are still at the same physical positions in the original window.
+        // Never infer progress from the accepted action or bypass capture gates.
+        if(listScrolled && !listScrollRecoveryUsed && !listGapReframeSent &&
+            listImages.length()>0 && root.windowId==listWindowId &&
+            root.packageName?.toString()==ProductScreenEvidence.PACKAGE && action.isins==listFirstIds &&
+            !MorningListEndPolicy.maySubmitAtEnd(descriptions,listImages.length(),listSeenIds,action.isins,action)) {
+            val frame=Rect();root.getBoundsInScreen(frame)
+            val crop=listCropTop
+            if(crop!=null && frame==listScrollFrame && listScrollStartedAt>0L &&
+                MorningListRegions.mayRetryStationaryScroll(listScrollOriginalAnchors,
+                    morningListAnchors(nodes,descriptions,action.isins,root.windowId,frame,crop),
+                    action.isins,frame.height()-crop,SystemClock.elapsedRealtime()-listScrollStartedAt,
+                    listScrollRecoveryUsed)) {
+                listScrollRecoveryUsed=true
+                listScrolled=false;listScrollTries=0
+                // Fall through to the existing verified target selection;
+                // no alternate gesture, no synthetic row or extra upload.
+            }
+        }
+        // A verified footer after just two originals can hide a skipped
+        // boundary row. Even if the prior scroll reported success, prefer
+        // the existing one-shot short reframe over premature partial upload.
+        val earlyGapReframe=root.windowId==listWindowId &&
+            root.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+            MorningListEndPolicy.needsEarlyGapReframe(descriptions,listImages.length(),
+                listSeenIds,action.isins,action,listGapReframeAttempted)
+        // One specific observed gap: two originals, first four semantic
+        // rows and second five disjoint identities. The WebView may reject
+        // its next advertised forward scroll before publishing a footer.
+        // Only reuse the existing guarded reframe from the captured page;
+        // this does not grant permission to submit at an unverified end.
+        val disjointGapReframe=root.windowId==listWindowId &&
+            root.packageName?.toString()==ProductScreenEvidence.PACKAGE &&
+            listImages.length()==2 && action.isins==listFirstIds &&
+            listImages.getJSONObject(0).has("appText") &&
+            listImages.getJSONObject(1).has("localOcr") &&
+            MorningListEndPolicy.needsDisjointPageReframe(descriptions,listImages.length(),
+                listSeenIds,listCoveredIds,action.isins,action,listGapReframeAttempted)
+        if(earlyGapReframe || disjointGapReframe) listScrolled=false
         var footerRecapture=false
         if(listImages.length()>0 && !listScrolled &&
             action.isins.all { it in listSeenIds }) {
@@ -2329,7 +2381,8 @@ class ProductReadService : AccessibilityService() {
             // bounded verified-footer recapture over scrolling the same rows.
             // This is never a click or an authorization of a product/order.
             val footerFirst=root.windowId==listWindowId &&
-                (MorningListEndPolicy.needsFooterRecapture(descriptions,listImages.length(),
+                (earlyGapReframe ||
+                 MorningListEndPolicy.needsFooterRecapture(descriptions,listImages.length(),
                     listSeenIds,action.isins,action) ||
                  MorningListEndPolicy.needsUncoveredFooterCapture(descriptions,listImages.length(),
                     listSeenIds,listCoveredIds,action.isins,action))
@@ -2360,7 +2413,9 @@ class ProductReadService : AccessibilityService() {
             // a short distance inside the SAME independently verified Gold
             // result list to expose a clipped boundary row. One attempt only.
             // Never send a gesture on an unverified window, form or launcher.
-            if(footerFirst && listImages.length()==3 && !listGapReframeAttempted) {
+            val fourthGapReframe=footerFirst && listImages.length()==3 && !listGapReframeAttempted
+            if(fourthGapReframe || (footerFirst && earlyGapReframe && !listGapReframeAttempted) ||
+                (disjointGapReframe && !listGapReframeAttempted)) {
                 listGapReframeAttempted=true
                 val backward=nodes.indices.filter { i ->
                     val n=nodes[i];val d=descriptions[i]
@@ -2441,8 +2496,13 @@ class ProductReadService : AccessibilityService() {
                             ProductReadDiagnostics.Outcome.LIST_GAP_REFRAME_REJECTED)
                     }
                 }
-                // If no bounded gesture is possible, retain the original
-                // fourth-photo path and its strict ten-row server validation.
+                // If an early reframe cannot safely move, submit the existing
+                // originals honestly instead of capturing the same footer.
+                // The original fourth-photo path remains unchanged.
+                if(earlyGapReframe) {
+                    deliverMorningList(listGeneration)
+                    return
+                }
             }
             val candidates=if(footerFirst) emptyList() else nodes.indices.filter { i ->
                 val n=nodes[i]; val d=descriptions[i]
@@ -2485,6 +2545,13 @@ class ProductReadService : AccessibilityService() {
             } else {
                 if(++listScrollTries>2) { fail("LIST_SCROLL_NO_PROGRESS");return }
                 lastNavigation=SystemClock.elapsedRealtime()
+                listScrollStartedAt=lastNavigation
+                val frame=Rect();root.getBoundsInScreen(frame)
+                listScrollFrame=frame
+                listScrollOriginalAnchors=listCropTop?.let { crop ->
+                    if(root.windowId==listWindowId) morningListAnchors(nodes,descriptions,action.isins,root.windowId,frame,crop)
+                    else null
+                }
                 listScrolled=nodes[chosen].performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                 if(listScrolled) ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LIST_SCROLL_SENT)
                 if(!listScrolled) fail("LIST_SCROLL_REJECTED")

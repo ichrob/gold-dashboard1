@@ -198,10 +198,22 @@ class BudgetTests(unittest.TestCase):
                  "--gzip-bytes", str(len(payload)), "--reservation-id", "restore",
                  "--guarded-result-file", str(folder / "restore.json")]
         with patch.dict(sys.modules, modules), patch.dict(os.environ, env), patch.object(sys, "path", sys.path.copy()):
+            legacy_source = source + (
+                b"\nDROP TABLE bob_health_samples_v2; DROP TABLE bob_health_flags_v2;")
+            with tempfile.TemporaryDirectory() as scratch:
+                self.assertEqual(len(verify_archive.restore(legacy_source, scratch)), 4)
+            (folder / "snapshot.sql").write_bytes(legacy_source)
+            with patch.object(sys, "argv", upload):
+                with self.assertRaisesRegex(ValueError, "Missing operational tables"):
+                    verify_archive.main()
+            fake_boto.client.assert_not_called()
+            self.assertFalse((folder / "receipt.json").exists())
+            (folder / "snapshot.sql").write_bytes(source)
             with patch.object(sys, "argv", upload):
                 verify_archive.main()
             with patch.object(sys, "argv", pinned):
                 verify_archive.main()
+        self.assertEqual((folder / "receipt.json").stat().st_mode & 0o777, 0o600)
         receipt = json.loads((folder / "receipt.json").read_text())
         restored = json.loads((folder / "restore.json").read_text())
         self.assertEqual(receipt["counts"], restored["counts"])
@@ -211,6 +223,38 @@ class BudgetTests(unittest.TestCase):
         self.assertFalse(restored["created"])
         client.put_object.assert_called_once()
         self.assertEqual(client.get_object.call_count, 2)
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_save_failure_does_not_publish_partially_written_receipt(self):
+        def interrupted(_receipt, out, **_kwargs):
+            out.write('{"incomplete":')
+            raise OSError("interrupted")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            with patch.object(verify_archive.json, "dump", side_effect=interrupted):
+                with self.assertRaises(OSError):
+                    verify_archive.publish_receipt(path, {"complete": True})
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_publish_cannot_replace_a_competing_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            path.write_text('{"owner":"first"}')
+            with self.assertRaises(FileExistsError):
+                verify_archive.publish_receipt(path, {"owner": "second"})
+            self.assertEqual(json.loads(path.read_text()), {"owner": "first"})
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
+    def test_failed_directory_sync_keeps_complete_receipt_for_reconciliation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            with patch.object(verify_archive.os, "fsync", side_effect=[None, OSError("interrupted")]):
+                with self.assertRaises(OSError):
+                    verify_archive.publish_receipt(path, {"complete": True})
+            self.assertEqual(json.loads(path.read_text()), {"complete": True})
+            self.assertEqual(list(Path(directory).iterdir()), [path])
 
 
 class PublishTests(unittest.TestCase):
@@ -272,7 +316,14 @@ class PublishTests(unittest.TestCase):
         ambiguous = [{"IsTruncated": True},
                      {"IsTruncated": False, "DeleteMarkers": [{"VersionId": "hidden"}]},
                      {"IsTruncated": False, "Versions": [{"Key": "unrelated"}]},
-                     {"IsTruncated": False, "Versions": [{}, {}]}]
+                     {"IsTruncated": False, "Versions": [{}, {}]},
+                     {"IsTruncated": False, "NextKeyMarker": "next"},
+                     {"IsTruncated": False, "NextVersionIdMarker": "next"},
+                     {"IsTruncated": False, "Name": "other"},
+                     {"IsTruncated": False, "Prefix": "other"},
+                     {"IsTruncated": False, "DeleteMarkers": None},
+                     {"IsTruncated": False, "Versions": {}},
+                     {"IsTruncated": False, "Versions": [False]}]
         for response in ambiguous:
             self.client.list_object_versions.return_value = response
             with self.assertRaises(ValueError):
@@ -287,8 +338,28 @@ class PublishTests(unittest.TestCase):
         self.client.put_object.assert_not_called()
         self.client.get_object.assert_not_called()
 
+    def test_receipt_expiry_prevents_the_next_provider_request(self):
+        for allowed, expected in (
+                (0, []), (1, ["get_bucket_acl"]),
+                (2, ["get_bucket_acl", "list_object_versions"])):
+            self.client.reset_mock()
+            self.fresh.side_effect = ["allowed"] * allowed + ["quota-evidence-stale"]
+            with self.assertRaises(RuntimeError):
+                self.run_publish()
+            self.assertEqual([call[0] for call in self.client.mock_calls], expected)
+
+    def test_expired_pinned_restore_prevents_bucket_read(self):
+        self.fresh.return_value = "quota-evidence-stale"
+        with self.assertRaises(RuntimeError):
+            b2.guarded_restore(
+                self.client, self.location, "revision", self.digest,
+                hashlib.sha256(self.payload).hexdigest(), len(self.payload),
+                expected_owner="fixture", claim=self.claim, check_fresh=self.fresh,
+                verify=self.verify)
+        self.assertEqual(self.client.mock_calls, [])
+
     def test_expired_after_upload_does_not_acknowledge_or_retry(self):
-        self.fresh.side_effect = ["allowed", "quota-evidence-stale"]
+        self.fresh.side_effect = ["allowed"] * 3 + ["quota-evidence-stale"]
         with self.assertRaises(RuntimeError):
             self.run_publish()
         self.client.put_object.assert_called_once()

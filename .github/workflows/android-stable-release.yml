@@ -8,6 +8,10 @@ name: Bob Android – dauerhafte signierte App
 on:
   workflow_dispatch:
     inputs:
+      promotion_id:
+        description: 'Only for a verified Android bot promotion'
+        required: false
+        type: string
       ci_run_id:
         description: 'Optional exact successful Bob CI push run ID for current main'
         required: false
@@ -27,8 +31,7 @@ concurrency:
 
 jobs:
   signed-release:
-    # workflow_run receives repository-write access, so only successful PUSH
-    # CI on main may use it. PR, manual-CI and scheduled CI events are excluded.
+    # Normal push CI or verified Bob Android promotion followed by exact main CI.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
@@ -63,6 +66,7 @@ jobs:
       - name: Require green Bob main CI for this exact commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROMOTION_ID: ${{ inputs.promotion_id }}
           BOB_MANUAL_CI_RUN_ID: ${{ inputs.ci_run_id }}
         shell: bash
         run: |
@@ -74,7 +78,36 @@ jobs:
             [[ "$BOB_MANUAL_CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || { echo "::error::Invalid CI run ID"; exit 1; }
             run_id="$BOB_MANUAL_CI_RUN_ID"
           fi
-          if [[ -n "$run_id" ]]; then
+          if [[ -n "${PROMOTION_ID:-}" ]]; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$GITHUB_ACTOR" = 'github-actions[bot]'
+            [[ "$PROMOTION_ID" =~ ^[1-9][0-9]{0,19}$ && -n "$run_id" ]]
+            # Only the bot's main CI for the exact tested, already-promoted commit.
+            api="repos/$GITHUB_REPOSITORY/actions/runs"
+            test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+            subject="$(git show -s --format=%s HEAD)"
+            [[ "$subject" =~ ^Bob\ Android\ [0-9a-f]{64}\ via\ ([0-9]+)\ \[skip\ render\]$ ]]
+            promotion="${BASH_REMATCH[1]}"
+            test "$promotion" = "$PROMOTION_ID"
+            for i in {1..30}; do
+              if [[ "$(gh api "$api/$promotion" --jq .status)" == completed ]]; then break; fi
+              sleep 4
+            done
+            parent="$(git show -s --format=%P HEAD)"
+            gh api "$api/$run_id" | jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and
+              .head_repository.full_name==$repo and .repository.full_name==$repo and .run_attempt==1 and
+              .path==".github/workflows/ci.yml" and .actor.login=="github-actions[bot]" and .conclusion=="success"' >/dev/null
+            gh api "$api/$run_id/jobs" | jq -e 'any(.jobs[]; .name=="Validate Bob" and .conclusion=="success")' >/dev/null
+            gh api "$api/$promotion" | jq -e --arg sha "$parent" --arg repo "$GITHUB_REPOSITORY" '
+              .head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and
+              .repository.full_name==$repo and .head_repository.full_name==$repo and .run_attempt==1 and
+              .path==".github/workflows/bob-android-approved.yml" and .conclusion=="success" and
+              (.actor.id==334265115 or .actor.id==362824144)' >/dev/null
+            gh api "$api/$promotion/jobs" | jq -e '
+              [.jobs[]|select(.conclusion=="success")|.name]|sort==["prepare","promote","verify"]' >/dev/null
+            test "$(git ls-remote origin "refs/heads/bob/android-$promotion" | cut -f1)" = "$GITHUB_SHA"
+          elif [[ -n "$run_id" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
               jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
                 .head_sha == $sha and .head_branch == "main" and .event == "push" and
@@ -267,6 +300,7 @@ jobs:
     # developer workflow never receives this key and cannot publish this app.
     if: >-
       github.repository == 'ichrob/gold-dashboard1' &&
+      !inputs.promotion_id &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'workflow_run' &&

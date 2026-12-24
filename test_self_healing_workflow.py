@@ -23,6 +23,67 @@ class SelfHealingWorkflowTriggerTests(unittest.TestCase):
         self.assertIn("  schedule:\n", workflow)
         self.assertIn("  workflow_dispatch:\n", workflow)
 
+    def test_github_only_publication_guard_preserves_regular_monitoring(self):
+        workflow = Path(".github/workflows/bob-self-healing.yml").read_text(
+            encoding="utf-8"
+        )
+        guard, monitor = workflow.split("  monitor:", 1)
+        title = "Bob KI-Handoff #2656 GitHub-only [skip render]"
+        self.assertIn("github.event_name == 'push' && (startsWith", guard)
+        self.assertIn("github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'", guard)
+        self.assertEqual(guard.count(title), 3)
+        self.assertEqual(guard.count("Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]"), 3)
+        self.assertEqual(guard.count("Bob Watchdog #2656 clock evidence GitHub-only [skip render]"), 3)
+        self.assertIn("fetch-depth: 2", guard)
+        self.assertIn("persist-credentials: false", guard)
+        self.assertNotIn("onrender.com", guard)
+        self.assertNotIn("python bob_issue_watchdog.py", guard)
+        self.assertIn("needs: publication-guard", monitor)
+        self.assertIn("always() && !cancelled() && needs.publication-guard.result == 'skipped'", monitor)
+        self.assertIn("python bob_issue_watchdog.py", monitor)
+
+    def test_publication_guard_uses_exact_parent_and_changed_paths(self):
+        import subprocess
+        import tempfile
+
+        workflow = Path(".github/workflows/bob-self-healing.yml").read_text(
+            encoding="utf-8"
+        )
+        shell = workflow.split("      - name: Verify GitHub-only squash scope", 1)[1].split("  monitor:", 1)[0]
+        shell = "\n".join(line[10:] for line in shell.split("        run: |\n", 1)[1].splitlines()) + "\n"
+        title = "Bob KI-Handoff #2656 GitHub-only [skip render]"
+        paths = [
+            ".github/workflows/bob-self-healing.yml",
+            "bob_ai_coordination.py",
+            "test_bob_ai_coordination.py",
+            "test_self_healing_workflow.py",
+        ]
+        for bad in (None, "extra", "wrong-title", "missing", "diagnostics", "clock", "clock-wrong-scope"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                def git(*args):
+                    return subprocess.run(["git", *args], cwd=tmp, check=True,
+                                          capture_output=True, text=True)
+                git("init", "-q")
+                git("config", "user.email", "test@example.invalid")
+                git("config", "user.name", "synthetic")
+                git("commit", "--allow-empty", "-qm", "base")
+                selected = paths[:-1] if bad == "missing" else paths
+                if bad == "clock":
+                    selected = [paths[0], "ops/cloudflare-watchdog/worker.mjs",
+                                "ops/cloudflare-watchdog/worker.test.mjs", paths[-1]]
+                for name in selected + (["server.py"] if bad == "extra" else []):
+                    path = Path(tmp) / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("synthetic", encoding="utf-8")
+                git("add", ".")
+                git("commit", "-qm", title + " extra" if bad == "wrong-title" else
+                    "Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]" if bad == "diagnostics" else
+                    "Bob Watchdog #2656 clock evidence GitHub-only [skip render]" if bad in ("clock", "clock-wrong-scope") else title)
+                result = subprocess.run(["bash", "-c", shell], cwd=tmp,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, bad in (None, "diagnostics", "clock"))
+                self.assertEqual("BOB_2656_GITHUB_ONLY_SCOPE_VERIFIED" in result.stdout, bad in (None, "diagnostics", "clock"))
+
 
 if __name__ == "__main__":
     unittest.main()

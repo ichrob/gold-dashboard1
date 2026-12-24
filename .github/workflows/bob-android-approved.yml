@@ -1,0 +1,160 @@
+name: Bob Entwickler Android – freigegebene Änderung vorbereiten
+on:
+  workflow_dispatch:
+    inputs:
+      security_recipe:
+        description: 'Only the exact fixed order-audit-v1 protection improvement'
+        type: string
+        required: false
+        default: ''
+      promote:
+        description: 'Exakten öffentlichen Diff nach bestandenen Tests in main übernehmen und signierte APK bauen'
+        type: boolean
+        default: false
+      base:
+        required: true
+        description: Geprüfter main Commit (40 Zeichen)
+      patch:
+        required: true
+        description: Freigegebener Git Diff in Base64
+      digest:
+        required: true
+        description: SHA256 des freigegebenen Diffs
+permissions: {}
+concurrency:
+  group: android-exact-${{ inputs.base }}-${{ inputs.digest }}
+  cancel-in-progress: false
+jobs:
+  prepare:
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.diff.outputs.candidate }}
+    if: github.triggering_actor == github.actor && ((github.actor == 'ichrob' && github.actor_id == '334265115') || (github.actor == 'bob-entwickler-start-fjgxbzex[bot]' && github.actor_id == '362824144')) && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nur freigegebene Kotlin-Dateien als Zweig vorbereiten
+        id: diff
+        env:
+          BASE: ${{ inputs.base }}
+          PATCH: ${{ inputs.patch }}
+          DIGEST: ${{ inputs.digest }}
+          SECURITY_RECIPE: ${{ inputs.security_recipe }}
+          PROMOTE: ${{ inputs.promote }}
+        run: |
+          set -eu
+          test "$BASE" = "$GITHUB_SHA"
+          test "$BASE" = "$(git rev-parse HEAD)"
+          printf '%s' "$PATCH" | base64 -d > "$RUNNER_TEMP/change.diff"
+          test "$(sha256sum "$RUNNER_TEMP/change.diff" | cut -d' ' -f1)" = "$DIGEST"
+          git apply --cached "$RUNNER_TEMP/change.diff"
+          python3 - <<'PY'
+          import subprocess,re
+          paths=subprocess.check_output(['git','diff','--cached','--no-renames','--name-only','-z']).split(b'\0')[:-1]
+          if not 1 <= len(paths) <= 12: raise SystemExit(1)
+          for p in paths:
+              if not re.fullmatch(rb'android_companion/app/src/(main|test)/java/ch/bob/degirocompanion/[A-Za-z0-9_]+\.kt',p): raise SystemExit(1)
+              if not subprocess.check_output(['git','ls-files','-s','--',p]).startswith(b'100644 '): raise SystemExit(1)
+          PY
+          if [ -n "$SECURITY_RECIPE" ]; then
+            test "$SECURITY_RECIPE" = order-audit-v1
+            test "$PROMOTE" = true
+            python3 ops/ci/verify-order-audit-recipe.py
+          fi
+          git diff --cached --check
+          branch="bob/android-$GITHUB_RUN_ID"
+          git -c user.name=github-actions -c user.email=github-actions[bot]@users.noreply.github.com commit -m "Bob Android $DIGEST via $GITHUB_RUN_ID [skip render]"
+          echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git push origin "HEAD:refs/heads/$branch"
+          printf '### Änderung zum Prüfen\n[Pull Request öffnen](https://github.com/ichrob/gold-dashboard1/compare/main...%s?expand=1)\n\nSHA256: %s\n' "$branch" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    if: ${{ inputs.promote && github.run_attempt == 1 }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    timeout-minutes: 39
+    steps:
+      - name: Check exact candidate with independent read-only workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="bob/android-$GITHUB_RUN_ID"
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/commits/$branch" --jq .sha)" = "$CANDIDATE"
+          for wf in ci.yml android-companion.yml; do
+            gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$branch"
+          done
+          for i in {1..135}; do
+            done_count=0
+            for wf in ci.yml android-companion.yml; do
+              list="$(gh api -X GET "$api/actions/workflows/$wf/runs" -f branch="$branch" -f head_sha="$CANDIDATE" -f event=workflow_dispatch)"
+              n="$(jq '.workflow_runs|length' <<<"$list")"
+              if [[ "$n" == 0 ]]; then continue; fi
+              test "$n" = 1
+              jq -e --arg b "$branch" --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" --arg wf ".github/workflows/$wf" '
+                .workflow_runs[0] | .head_branch==$b and .head_sha==$sha and .path==$wf and
+                .head_repository.full_name==$repo and .run_attempt==1 and .actor.login=="github-actions[bot]"' <<<"$list" >/dev/null
+              if [[ "$(jq -r '.workflow_runs[0].status' <<<"$list")" == completed ]]; then
+                jq -e '.workflow_runs[0].conclusion=="success"' <<<"$list" >/dev/null
+                run="$(jq -r '.workflow_runs[0].id' <<<"$list")"
+                gh api "$api/actions/runs/$run/jobs" | jq -e --arg wf "$wf" '
+                  if $wf=="ci.yml" then any(.jobs[]; .name=="Validate Bob" and .conclusion=="success")
+                  else (.jobs|length)>=2 and all(.jobs[]; .conclusion=="success") end' >/dev/null
+                echo "$wf succeeded in $run"
+                done_count=$((done_count+1))
+              fi
+            done
+            if [[ "$done_count" == 2 ]]; then exit 0; fi
+            sleep 15
+          done
+          exit 1
+  promote:
+    if: ${{ inputs.promote && github.run_attempt == 1 }}
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Fast-forward only the verified commit and request main CI
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+          DIGEST: ${{ inputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "refs/heads/bob/android-$GITHUB_RUN_ID"
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          test "$(git show -s --format=%P "$CANDIDATE")" = "$GITHUB_SHA"
+          test "$(git show -s --format=%s "$CANDIDATE")" = "Bob Android $DIGEST via $GITHUB_RUN_ID [skip render]"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git push --force-with-lease="refs/heads/main:$GITHUB_SHA" origin "$CANDIDATE:refs/heads/main"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$CANDIDATE"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
+          api="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          for i in {1..135}; do
+            list="$(gh api -X GET "$api" -f branch=main -f event=workflow_dispatch -f head_sha="$CANDIDATE")"
+            rows="$(jq --arg sha "$CANDIDATE" '[.workflow_runs[]|select(.head_sha==$sha and .actor.login=="github-actions[bot]" and .run_attempt==1)]' <<<"$list")"
+            if [[ "$(jq length <<<"$rows")" == 1 && "$(jq -r '.[0].status' <<<"$rows")" == completed ]]; then
+              jq -e '.[0].conclusion=="success"' <<<"$rows" >/dev/null
+              test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$CANDIDATE"
+              gh workflow run android-stable-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f ci_run_id="$(jq -r '.[0].id' <<<"$rows")" -f promotion_id="$GITHUB_RUN_ID"
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
+

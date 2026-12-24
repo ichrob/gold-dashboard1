@@ -371,23 +371,26 @@ def examine(product, quote, now_ms, list_uploaded_at=None, confirmed_list_factor
     # SG's verified factor response intentionally has no live quote/term fields.
     # Accept its existing productType spelling as well as the canonical type;
     # an excluded factor is not fifteen independent missing-data incidents.
-    # One exact, immutable issuer identification also excludes a factor even
+    # Exact public issuer identification also excludes a factor even
     # when the ordinary quote adapter cannot parse the future-based instrument.
     # BNP's official product details: derivate.bnpparibas.com/product-details/DE000PU0D101/
     # This is identity/type evidence ONLY, never a fresh bid/ask or KO record.
-    official_factor = isin == 'DE000PU0D101'
+    sg_factor = isin == 'DE000FG9V0X8'
+    official_factor = sg_factor or isin == 'DE000PU0D101'
     list_factor = (confirmed_list_factor is True
                    and _confirmed_constant_leverage_label(product))
     issuer_factor = verified and 'FACTOR' in (metadata.get('type'), metadata.get('productType'))
     if issuer_factor or official_factor or list_factor:
         return dict(isin=isin, direction=direction, state='excluded-factor', excluded=True,
             missing=['factor'], messages=[CODES['factor']],
-            source=('BNP Paribas · offizieller Faktor-15-Produktnachweis' if official_factor
+            source=('Société Générale · offizieller Faktor-12-Produktnachweis' if sg_factor
+                    else 'BNP Paribas · offizieller Faktor-15-Produktnachweis' if official_factor
                     else 'DEGIRO-Goldliste · Constant Leverage (Originalzeile)'
                     if list_factor else str(quote.get('source') or 'Emittent')[:80]),
             sourceStatusEvidence=dict(issuerVerified=verified, issuerProductType='FACTOR',
                 issuerStatus=metadata.get('status'),
-                officialReference=('https://derivate.bnpparibas.com/product-details/DE000PU0D101/'
+                officialReference=('https://www.sg-zertifikate.de/product-details/fg9v0x' if sg_factor
+                    else 'https://derivate.bnpparibas.com/product-details/DE000PU0D101/'
                     if official_factor else None)),
             timeEvidence=dict(missing=[], leverageBasis='unavailable', terms={}),
             quoteSourceAt=None, leverageSourceAt=None, issuerLeverageObservation=None,
@@ -1259,6 +1262,63 @@ _HANDSET_SCREEN_FIELDS = {
 }
 
 
+def broker_display_quote(item, now_ms):
+    """Separate DEGIRO display proof from independently dated issuer evidence.
+
+    Only project an existing list-bound, validated handset observation. The
+    displayed minute has no confirmed timezone, and capture/receipt clocks are
+    not quote clocks. This object is never an input to the ranking or order gate.
+    """
+    if (item.get('state') in ('terminated', 'excluded-factor') or
+            not isinstance(item.get('isin'), str) or not valid_isin(item['isin'])):
+        return None
+    observation = item.get('handsetObservation') or {}
+    if (not isinstance(observation, dict) or observation.get('researchOnly') is not True or
+            observation.get('historicalOnly') is not True or
+            observation.get('tradeApproved') is not False or
+            observation.get('executionConfirmed') is not False or
+            observation.get('sourceTime') is not None or
+            observation.get('code') not in ('COMPLETE', 'PARTIAL') or
+            observation.get('quoteQuality')):
+        return None
+    fields = observation.get('fields') or {}
+    if not isinstance(fields, dict):
+        return None
+    currency = fields.get('Währung')
+    if currency not in ('EUR', 'CHF') or item.get('nativeCurrency') not in (None, '', currency):
+        return None
+    def number(value):
+        return float(value.replace(',', '.')) if isinstance(value, str) and re.fullmatch(r'\d{1,9}(?:[,.]\d{1,4})?', value) else None
+    bid, ask = number(fields.get('Geld')), number(fields.get('Brief'))
+    if not (_positive(bid) and _positive(ask) and ask >= bid):
+        return None
+    displayed = fields.get('Anzeigezeit')
+    if not isinstance(displayed, str) or not re.fullmatch(r'\d{2}/\d{2}/\d{4} \d{2}:\d{2}', displayed):
+        return None
+    try:
+        datetime.strptime(displayed, '%d/%m/%Y %H:%M')
+    except ValueError:
+        return None
+    observed, received = observation.get('observedAt'), observation.get('receivedAt')
+    if not (_recent(observed, now_ms, 86_400_000) and _recent(received, now_ms, 86_400_000)):
+        return None
+    if _time_ms(observed) > _time_ms(received):
+        return None
+    venue = fields.get('Handelsplatz')
+    if not isinstance(venue, str) or not re.fullmatch(r'[\w ./-]{2,48}', venue):
+        return None
+    evidence = item.get('brokerVenueEvidence') or {}
+    expected = evidence.get('venue') if isinstance(evidence, dict) else None
+    if isinstance(expected, str) and expected.casefold() != venue.casefold():
+        return None
+    return dict(isin=item['isin'], kind='degiro-display-observation',
+                source='DEGIRO-App', bid=bid, ask=ask, currency=currency, venue=venue,
+                displayedTime=displayed, displayTimePrecision='minute', displayTimezone=None,
+                observedAt=observed, receivedAt=received, sourceTime=None,
+                historicalOnly=True, researchOnly=True, current=False,
+                executionConfirmed=False, tradeApproved=False, rankingsEligible=False)
+
+
 def handset_reconciliation(item):
     """Project a targeted, read-only follow-up without promoting screen data."""
     observation = item.get("handsetObservation") or {}
@@ -1391,6 +1451,12 @@ def read(conn, now_ms=None, *, source_context=None):
             ]
             report['handsetResearchOnly'] = True
             report['handsetReadCount'] = len(handset)
+            # Read-only projection of the very same observations; no additional
+            # DB or provider request, and no change to the independent audit.
+            for item in report['items']:
+                proof = broker_display_quote(item, now_ms)
+                if proof is not None:
+                    item['brokerDisplayQuote'] = proof
         # Count only current, non-excluded, non-terminal rows. Keep legacy
         # handsetReadCount intact for callers that use historical observations.
         eligible = [item for item in report.get('items', [])
@@ -1461,4 +1527,5 @@ def public_help_codes(report):
         if missing & {"identity", "list-identity", "direction", "underlying", "currency", "strike", "ratio", "maturity"}:
             codes.add("product-terms-evidence-missing")
     return sorted(codes & PUBLIC_HELP_CODES)
+
 

@@ -1,0 +1,13 @@
+package ch.bob.degirocompanion;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class BobDisplayV3ProtocolTest {
+ private static final String ID="12345678-1234-1234-1234-123456789abc", OTHER="12345678-1234-1234-1234-123456789abd";
+ private static void reject(Runnable r){try {r.run();fail("Invalid input accepted");}catch(IllegalArgumentException expected){}}
+ @Test public void readRoundtrip(){var q=BobDisplayV3Protocol.parse(BobDisplayV3Protocol.read(ID));var a=BobDisplayV3Protocol.verify(q,BobDisplayV3Protocol.result(ID,0,"standard","normal"));assertEquals(0,a.rev);assertEquals("standard",a.layout);assertEquals("normal",a.contrast);}
+ @Test public void allWhitelistedCombinations(){for(String f:new String[]{"standard","lines"})for(String s:new String[]{"normal","strong"}){var q=BobDisplayV3Protocol.parse(BobDisplayV3Protocol.set(ID,5,f,s));var a=BobDisplayV3Protocol.verify(q,BobDisplayV3Protocol.result(ID,6,f,s));assertEquals(6,a.rev);assertEquals(f,a.layout);assertEquals(s,a.contrast);}}
+ @Test public void malformedAndUnauthorisedFields(){reject(()->BobDisplayV3Protocol.parse(null));reject(()->BobDisplayV3Protocol.read("invalid"));reject(()->BobDisplayV3Protocol.set(ID,0,"trade","strong"));reject(()->BobDisplayV3Protocol.set(ID,0,"lines","admin"));reject(()->BobDisplayV3Protocol.set(ID,-1,"lines","strong"));reject(()->BobDisplayV3Protocol.set(ID,1000000000,"lines","strong"));reject(()->BobDisplayV3Protocol.parse("BOBUI3|"+ID+"|read|extra"));reject(()->BobDisplayV3Protocol.parse("BOBUI3|"+ID+"|set|01|date|large"));reject(()->BobDisplayV3Protocol.parse("BOBUI3|"+ID+"|set|9999999999|date|large"));}
+ @Test public void rejectWrongReply(){var q=BobDisplayV3Protocol.parse(BobDisplayV3Protocol.set(ID,8,"lines","strong"));reject(()->BobDisplayV3Protocol.verify(q,BobDisplayV3Protocol.result(OTHER,9,"lines","strong")));reject(()->BobDisplayV3Protocol.verify(q,BobDisplayV3Protocol.result(ID,8,"lines","strong")));reject(()->BobDisplayV3Protocol.verify(q,BobDisplayV3Protocol.result(ID,9,"standard","strong")));reject(()->BobDisplayV3Protocol.verify(q,BobDisplayV3Protocol.result(ID,9,"lines","normal")));reject(()->BobDisplayV3Protocol.verify(q,BobDisplayV3Protocol.read(ID)));}
+ @Test public void v1ProtocolRemainsIndependent(){var q=BobUiProtocol.parse(BobUiProtocol.read(ID));assertEquals("read",q.mode);assertTrue(BobUiProtocol.verify(q,BobUiProtocol.result(ID,4,true)).show);assertNotEquals(BobUiProtocol.ACTION,BobDisplayV3Protocol.ACTION);reject(()->BobDisplayV3Protocol.parse(BobUiProtocol.read(ID)));reject(()->BobUiProtocol.parse(BobDisplayV3Protocol.read(ID)));}
+}

@@ -74,13 +74,16 @@ the current source snapshot and bucket options, pass:
   (publication only, required).
 * `--reservation-id`: unique, never-reused one-attempt identity.
 * `--guarded-result-file`: new private path for immutable version, both byte
-  receipts, source digest and restored table counts.
+  receipts, source digest and restored table counts. The complete private
+  receipt is published atomically on the same filesystem without overwrite.
 
 For independent restore use the existing pinned restore options
 (`--restore-sha256`, `--source-bytes`, `--version-id`,
 `--gzip-sha256`, `--gzip-bytes`) plus the quota, reservation and result
 options, without source-decision file. Never fallback to a newer version.
 
+The guarded publisher and pinned restore require all six journal tables.
+The guard rechecks applicable receipts before every provider request.
 The optional publisher verifies the private bucket owner, checks versions
 including hidden markers, issues at most one upload, independently reads the
 exact returned version, and runs the existing gzip digest and SQLite

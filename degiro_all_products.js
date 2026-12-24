@@ -110,6 +110,21 @@ function auditQuote(info,now,reportStatus){
  });
  return quotes.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))[0]||null;
 }
+// A broker display is a separate historical observation, never a source for
+// x.quote, currentObserved, the evidence contract or the ranking gates.
+function brokerDisplayQuote(info){
+ const q=info?.brokerDisplayQuote;
+ if(!q||q.isin!==info.isin||!validIsin(q.isin)||factorExcluded(info)||info.state==='terminated'||
+  q.kind!=='degiro-display-observation'||q.source!=='DEGIRO-App'||q.researchOnly!==true||
+  q.historicalOnly!==true||q.current!==false||q.sourceTime!==null||q.displayTimezone!==null||
+  q.executionConfirmed!==false||q.tradeApproved!==false||q.rankingsEligible!==false||
+  !['EUR','CHF'].includes(q.currency)||typeof q.bid!=='number'||typeof q.ask!=='number'||
+  !Number.isFinite(q.bid)||!Number.isFinite(q.ask)||q.bid<=0||q.ask<q.bid||
+  typeof q.displayedTime!=='string'||!/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/.test(q.displayedTime)||
+  typeof q.venue!=='string'||!q.venue.trim()||q.venue.length>48)return null;
+ return {bid:q.bid,ask:q.ask,currency:q.currency,displayedTime:q.displayedTime,venue:q.venue,
+  historicalOnly:true,tradeApproved:false};
+}
 function safeAudit(report){
  if(!report||!Array.isArray(report.items))return {items:[],status:'unavailable',checkedAt:null};
  const status=['ok','partial','stale'].includes(report.status)?report.status:'unavailable';
@@ -159,7 +174,7 @@ function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
   if(!indexed.has(isin))indexed.set(isin,{
    isin,name:isin,quantity:null,currency:'',csvValue:'',csvPrice:'',inDepot:false,
    inWatchlist:false,inAudit:false,direction:'',productKind:'unverified',
-   quote:null,sourceStatus:'',quoteSourceAt:null,auditStatus:'',tradeApproved:false,
+   quote:null,brokerDisplayQuote:null,sourceStatus:'',quoteSourceAt:null,auditStatus:'',tradeApproved:false,
    degiroConnected:false,executableQuote:false,rankingEligible:false
   });
   return indexed.get(isin);
@@ -192,6 +207,7 @@ function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
   if(factorExcluded(info))x.productKind='factor';
   x.quoteSourceAt=safeTime(info.quoteSourceAt);
   x.rankingProof=rankingProof(info,a.status,now);
+  x.brokerDisplayQuote=brokerDisplayQuote(info);
   if(!x.direction&&['LONG','SHORT'].includes(info.direction))x.direction=info.direction;
   if(!x.inDepot&&!x.inWatchlist&&typeof info.name==='string')x.name=info.name.slice(0,180);
   const observation=auditQuote(info,now,a.status);
@@ -362,6 +378,12 @@ function mount(){
     'Bob-Prüfbeobachtung vom '+formatAt(x.quoteSourceAt)+
     ' (Kursdaten hier nicht bestätigt; kein DEGIRO-Ausführungskurs).'));
   }else card.append(el(doc,'p','dg-unified-subtle','Keine aktuelle, datierte Vergleichsquote verfügbar.'));
+  if(x.brokerDisplayQuote&&x.productKind!=='factor'){
+   const q=x.brokerDisplayQuote;
+   card.append(el(doc,'p','dg-unified-meta','DEGIRO-Kursanzeige-Nachweis: Geld '+showMoney(q.bid,q.currency)+', Brief '+showMoney(q.ask,q.currency)));
+   card.append(el(doc,'p','dg-unified-subtle',q.venue+' · Anzeigezeit '+q.displayedTime+
+    ' (Minute, Zeitzone nicht bestätigt) · historische Brokeranzeige, kein Live- oder Ausführungskurs.'));
+  }
   if(x.inAudit&&x.auditStatus!=='ok')card.append(el(doc,'p','dg-unified-subtle',
    'Bob-Prüfbericht '+(x.auditStatus==='stale'?'veraltet':x.auditStatus==='partial'?'nur teilweise geprüft':'momentan nicht erreichbar')+'.'));
   if(x.rankingProof){
@@ -437,7 +459,7 @@ function mount(){
  });
  setTimeout(()=>paint(),2000);
 }
-const api={validIsin,factorExcluded,readWatchlist,updateEvidenceHistory,safeTime,numericPrice,quoteObservation,auditQuote,safeAudit,rankingProof,combine,summary,zurichQuotePhase,quotePhaseMessage,mount};
+const api={validIsin,factorExcluded,readWatchlist,updateEvidenceHistory,safeTime,numericPrice,quoteObservation,auditQuote,brokerDisplayQuote,safeAudit,rankingProof,combine,summary,zurichQuotePhase,quotePhaseMessage,mount};
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.BobDegiroAllProducts=api;
 if(!root.document)return;

@@ -38,6 +38,22 @@ const missingProof=combined.rankingProof({...originalProof,state:'incomplete',
  missing:['quote','ko-time','leverage-time','quote']},'ok',proofNow);
 assert.equal(missingProof.state,'incomplete');
 assert.deepEqual(missingProof.missing,['Geld-/Briefpaar','KO-Gültigkeitszeit','Hebelzeit']);
+const display={isin:ids[6],kind:'degiro-display-observation',source:'DEGIRO-App',
+ bid:13.06,ask:13.07,currency:'EUR',venue:'Example OTC',displayedTime:'20/10/2026 03:59',
+ displayTimezone:null,sourceTime:null,researchOnly:true,historicalOnly:true,current:false,
+ executionConfirmed:false,tradeApproved:false,rankingsEligible:false};
+const displayItem={isin:ids[6],state:'incomplete',missing:['quote','quote-time'],brokerDisplayQuote:display};
+const displayed=combined.combine(null,[],{status:'ok',items:[displayItem]},[],proofNow)[0];
+assert.equal(displayed.brokerDisplayQuote.bid,13.06);
+assert.equal(displayed.quote,null,'Broker screen is not an independently dated quote');
+assert.equal(displayed.quoteSourceAt,null);
+assert.equal(displayed.rankingProof.state,'incomplete');
+assert.equal(displayed.rankingEligible,false);
+assert.equal(displayed.tradeApproved,false);
+assert.equal(combined.summary([displayed],{status:'ok',items:[displayItem]}).currentObserved,0);
+for(const changed of [{isin:ids[1]},{current:true},{ask:1},{tradeApproved:true},{sourceTime:'2026-10-20T02:00:00Z'}])
+ assert.equal(combined.brokerDisplayQuote({...displayItem,brokerDisplayQuote:{...display,...changed}}),null);
+assert.equal(combined.brokerDisplayQuote({...displayItem,state:'terminated'}),null);
 assert.equal(combined.rankingProof({...originalProof,state:'incomplete',
  missing:['unrecognized-issuer-check']},'ok',proofNow).state,'incomplete');
 assert.deepEqual(combined.rankingProof({...originalProof,state:'incomplete',

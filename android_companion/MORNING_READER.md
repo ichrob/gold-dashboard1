@@ -235,3 +235,47 @@ Server-Signalkette ohne Produktivwrites. Ein grüner Emulator oder
 synthetischer Server-Test **ersetzt nicht** die echte Samsung-Abnahme
 des Suchfelds, ISIN-Eingabe, Seitenlesens und Rückwegs. Während
 des physischen Tests das Samsung **entsperrt** lassen.
+
+
+## Verlustfreie lokale Verdichtung alter bestätigter Goldlisten (15.12.2026)
+
+Bob Handy prüft beim Öffnen der App bzw. bei ruhender Leseansicht ältere
+bestätigte lokale Original-JSON-Dateien. Die neuesten drei bestätigten
+Listen bleiben unkomprimiert; ausstehende, abgelehnte, doppelte/Legacy-
+Aufnahmen und Checkpoints werden nicht verändert. Die Arbeit ist auf eine
+kurze, niedrig priorisierte lokale Ausführung beschränkt und bricht bei
+einem neuen Leselauf möglichst früh ab.
+
+Eine ältere bestätigte Datei wird nur dann durch ihr kleineres privates
+GZIP-Archiv ersetzt, wenn dieses vollständig geschrieben, synchronisiert,
+aus dem endgültigen Dateipfad wieder gelesen und bis EOF bytegenau mit dem
+Original verglichen wurde. Ein vorhandenes abweichendes/defektes Archiv,
+ein Abbruch oder fehlender Speicher lässt die Originaldatei unverändert.
+Das Archiv enthält die vollständigen ursprünglichen JSON-Bytes und kann
+durch GZIP-Dekompression wiederhergestellt werden. Es bleiben keine
+bewusst verworfenen Bild- oder Textbestandteile zurück.
+
+Die Anzeige unterscheidet lokale komprimierte Archive und weiterhin
+ausstehende **unabhängige externe** Wiederherstellungsnachweise. Die
+lokale Verdichtung ist kein externes Backup und gibt niemals die
+endgültige Entfernung des komprimierten Originals frei. Keine neue
+Netzwerkverbindung, keine Render-/Cloud-Schreiblast, kein Termux, keine
+Änderung der Server-Produktliste, der Simulationen oder der Detailprotokolle.
+Die Geräteabnahme erfordert eine signierte APK und den tatsächlichen
+Wiederherstellungs-/Speicherstatus auf dem Samsung.
+
+
+**Abgrenzung:** Der frühere Name `morning-list-received-*` konnte auch für
+endgültig abgelehnte oder überholte Aufnahmen entstehen. Er allein ist kein
+Bestätigungsnachweis. Nur exakt batchgebundene `synced`-Quittungen mit zehn
+Produkten erzeugen zukünftig `morning-list-confirmed-*`. Ablehnungen und
+`superseded` bleiben getrennt. Historische received-Originale und bereits
+bytegenau komprimierte GZIP-Archive werden nicht gelöscht, umbenannt oder weiter
+komprimiert, solange der ursprüngliche Bestätigungsnachweis fehlt. Die neuesten
+drei explizit bestätigten Listen (inklusive Zeitstempel-Gleichständen) bleiben
+immer geschützt; bei unklaren Zeitstempeln wird nicht komprimiert. Eine
+Kollision mit einer historischen Version desselben Batchs bleibt separat
+lokal gespeichert. Anzeige: getrennte Anzahl historischer und neuer
+Bestätigungsfälle; kein neuer Telemetrie-Feldversand an den bestehenden
+strikt validierenden Empfänger. Lokale Anzeige ist kein entfernt beobachteter
+Wiederherstellungsnachweis. Externer Restore und Löschung bleiben gesperrt.

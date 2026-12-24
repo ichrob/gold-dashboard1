@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuoteLayoutTest {
-    @Test fun wrappedLeverageInOcrTitleUsesOneTextLayer() {
+    @Test fun wrappedOcrLeverageTitleRetainsExplicitValueAndRejectsMissingValue() {
         fun line(text: String, top: Int) = QuoteLayout.Line(text, 0, top, 480, top + 20)
         val rows = listOf(line("SG Gold Turbo BEST Open-End Call", 10),
             line("BAR 3100 BP 3100 Bv 10 LV", 45), line("8.75", 80))

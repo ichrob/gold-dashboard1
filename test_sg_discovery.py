@@ -188,7 +188,7 @@ class SGDiscoveryTests(unittest.TestCase):
     def test_new_products_are_checked_at_sg_before_bnp(self):
         # These exact ISINs were present in the user's persisted DEGIRO list,
         # but previously were routed only to BNP because SG had no fixed ID.
-        for isin in ('DE000FC0WTL1', 'DE000FG5GUP8'):
+        for isin in ('DE000FC0WTL1', 'DE000FG5GUP8', 'DE000FH12345'):
             with self.subTest(isin=isin):
                 product, props = self.fixture(isin, 'CBDE', 'EUR', 8162101)
                 self.assertTrue(quotes.sg_on_demand_candidate(isin))
@@ -221,7 +221,7 @@ class SGDiscoveryTests(unittest.TestCase):
                 self.assertLessEqual(fetch.call_count, 2)
 
     def test_on_demand_discovery_rejects_non_matching_or_invalid_prefix(self):
-        for isin in ('DE000FG8NHQ0', 'DE000PJ9NCK0', 'US0378331005', ''):
+        for isin in ('DE000FG8NHQ0', 'DE000FH12340', 'DE000PJ9NCK0', 'US0378331005', ''):
             self.assertFalse(quotes.sg_on_demand_candidate(isin))
         with patch.object(quotes, 'get_sg_quote') as sg, \
              patch.object(quotes, 'get_bnp_quote', return_value={'found': False}) as bnp:

@@ -19,8 +19,8 @@ PANEL = r'''<section id="bobProductAudit" class="card">
 </div>
 </section>
 <section id="bobHandyReadEvidence" class="card">
-<h3>DEGIRO Handy · gespeicherte Lesewerte</h3>
-<p class="small">Historische App-Anzeigen, ausdrücklich ungeprüft. Keine aktuellen Handelskurse, kein DEGIRO-Ordernachweis und keine Handelsfreigabe.</p>
+<h3>DEGIRO Handy · Kursanzeige-Nachweise</h3>
+<p class="small">Abgelesene Geld-/Briefkurse mit angezeigter Zeit; getrennt von unabhängigen Emittenten-Nachweisen. Keine bestätigten Live- oder Ausführungskurse und keine Handelsfreigabe.</p>
 <div id="bobHandyReadEvidenceItems" role="status"></div>
 </section>
 <section id="bobDegiroExecutionResearch" class="card">
@@ -270,6 +270,10 @@ PANEL = r'''<section id="bobProductAudit" class="card">
     const row=document.createElement('details');row.dataset.isin=item.isin;row.open=oldOpen.get(item.isin)===true;
     const summary=document.createElement('summary');
     summary.textContent=item.isin+' · '+(item.state==='terminated'?'Beendet · historische Handy-Beobachtung':latestCode==='COMPLETE'?'Angeforderte Felder gelesen':latestCode==='PARTIAL'?'Teilweise gelesen':'Lesung nicht abgeschlossen');
+    const broker=item.brokerDisplayQuote;
+    const brokerShown=item.state!=='terminated'&&broker?.isin===item.isin&&
+     broker.kind==='degiro-display-observation'&&broker.historicalOnly===true&&broker.tradeApproved===false&&broker.current===false;
+    if(brokerShown)summary.textContent+=' · DEGIRO-Kursanzeige erfasst';
     row.append(summary);
     const display=document.createElement('p');display.className='small';display.style.whiteSpace='pre-line';
     const vals=read.fields||{};
@@ -289,6 +293,9 @@ PANEL = r'''<section id="bobProductAudit" class="card">
      (Array.isArray(read.missingFields)&&read.missingFields.length===1&&read.missingFields[0]==='Hebel'?
       '\nHinweis: DEGIRO-Hebel aus dieser Lesung nicht belegt. Separate Emittenten-Recherche: '+leverageObservationLabel(item,r.status):'')+
      '\nKeine Handelsfreigabe. Erfassungszeit ist keine Kurszeit. Emittenten-/KO-Nachweise bleiben separat.';
+    if(brokerShown)display.textContent+='\nDEGIRO-Kursanzeige-Nachweis: Geld '+safe(broker.bid)+' / Brief '+safe(broker.ask)+' '+safe(broker.currency)+
+     ' · '+safe(broker.venue)+' · Anzeigezeit '+safe(broker.displayedTime)+
+     ' (Minute, Zeitzone nicht bestätigt). Beobachtete Originalanzeige; kein unabhängiger Emittenten- oder Ausführungsnachweis.';
     for(const [key,label] of Object.entries({ko:'KO-Schwelle',strike:'Basispreis',ratio:'Bezugsverhältnis',leverage:'Hebel'})){
      const evidence=item.fieldRecovery?.observations?.[key];
      if(!Number.isFinite(evidence?.value))continue;
@@ -428,7 +435,7 @@ PANEL = r'''<section id="bobProductAudit" class="card">
    const title=document.createElement('b');title.textContent='Quellenvergleich (keine Handelsfreigabe):';
    comparison.append(title);
    if(!obs.length){
-     const empty=document.createElement('p');empty.textContent='Noch kein zweiter datierter Kursnachweis verfügbar. Bob erfindet keine Quellzeit.';comparison.append(empty);
+    const empty=document.createElement('p');empty.textContent='Noch kein unabhängiger datierter Vergleichskurs verfügbar. Bob erfindet keine Quellzeit.';comparison.append(empty);
    }
    for(const q of obs){
      const p=document.createElement('p');
@@ -493,10 +500,18 @@ PANEL = r'''<section id="bobProductAudit" class="card">
     })();
    latestReport=report;
    window.BobProductAuditReport=report;
-   window.BobManualTop3?.refreshHandset?.();
-   window.BobDegiro?.refreshVenueAssessment?.();
-   if(!byId('bobProductAuditItems')?.contains(document.activeElement))render(report);
-  }catch(_){latestReport=null;window.BobProductAuditReport=null;render({status:'unavailable',items:[]});window.BobManualTop3?.refreshHandset?.();}
+   // A rendering exception is not an HTTP/report failure. One panel must
+   // never erase a valid shared report for all the other product views.
+   try{window.BobManualTop3?.refreshHandset?.();}catch(_){console.warn('Bob: Budgetdarstellung fehlgeschlagen');}
+   try{window.BobDegiro?.refreshVenueAssessment?.();}catch(_){console.warn('Bob: Handelsplatzdarstellung fehlgeschlagen');}
+   try{if(!byId('bobProductAuditItems')?.contains(document.activeElement))render(report);}
+   catch(_){console.warn('Bob: Produktbericht-Darstellung fehlgeschlagen');}
+  }catch(_){
+   latestReport=null;
+   if(!window.BobProductAuditReadPool?.read)window.BobProductAuditReport=null;
+   try{render({status:'unavailable',items:[]});}catch(_){console.warn('Bob: Produktbericht-Fehlerdarstellung fehlgeschlagen');}
+   try{window.BobManualTop3?.refreshHandset?.();}catch(_){console.warn('Bob: Budgetdarstellung fehlgeschlagen');}
+  }
   finally{clearTimeout(timer);busy=false;}
  }
  function init(){mount();

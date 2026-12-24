@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -12,7 +13,8 @@ import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
-/** Local-only exact dialog matching. No input traversal, screenshots or generic back. */
+/** Local-only exact dialog matching. No generic back or PIN/input screen capture.
+ * A small, ephemeral banner crop is permitted only for the proven post-PIN promotion. */
 internal class LocalLoginDialogs {
     private val budget = LoginDialogBudget()
     private var workflowRefreshAttempted = false
@@ -28,8 +30,8 @@ internal class LocalLoginDialogs {
         "Favoriten", "Portfolio", "Nach Produkttyp durchsuchen", "Alle löschen", "Mit Namen, ISIN oder Symbol suchen")
     private val blockers = listOf("Haben Sie Ihren Code vergessen?",
         "Forgot your passcode?", "Forgot your code?", "PassCode",
-        LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER,
-        "Abbrechen", "Cancel", "Schließen", "Order bestätigen", "Fingerabdruck", "Biometric")
+        LoginDialogPolicy.NOTICE, LoginDialogPolicy.OFFER, LoginDialogPolicy.PROMO_TITLE, LoginDialogPolicy.PROMO_CTA,
+        "Abbrechen", "Cancel", "Schließen", "Bestätigen", "Order bestätigen", "Fingerabdruck", "Biometric")
     var unrecognizedCheck: LoginDialogCheck? = null
         private set
     private val started = SystemClock.elapsedRealtime()
@@ -37,11 +39,13 @@ internal class LocalLoginDialogs {
     private var postSince = 0L
     private var homeSince = 0L
     private var pending = false
+    private var lastPromoCapture = -10000L
+    private var promoCaptureMisses = 0
     private var lastDegiroScan = LoginOwnerContext.DegiroScan.NOT_SEEN
     private val queries = listOf("PassCode", "TouchID", "Face/Touch ID",
         "Abbrechen", "Cancel", "Schließen", "Bestätigen", "DEGIRO", "Fingerabdruck", "fingerprint",
         "Märkte", "Indizes", "News", "Terminkalender", "Favoriten", "Portfolio",
-        "Mit Namen, ISIN oder Symbol suchen",
+        "Mit Namen, ISIN oder Symbol suchen", LoginDialogPolicy.PROMO_TITLE, LoginDialogPolicy.PROMO_CTA,
         "Haben Sie Ihren Code vergessen?", "Forgot your passcode?", "Forgot your code?")
     private fun bounds(n: AccessibilityNodeInfo) = Rect().also { n.getBoundsInScreen(it) }
     private fun safe(n: AccessibilityNodeInfo, pkg: String, window: Int) = n.isVisibleToUser &&
@@ -130,6 +134,7 @@ internal class LocalLoginDialogs {
             // rather than searchable node.text. Retain only exact fixed labels.
             listOf(n.text, n.contentDescription).forEach { label ->
                 if (label != null && LocalWorkflow.biometricWord.containsMatchIn(label)) collected += "Biometric"
+                if (LoginDialogPolicy.promoTitle(label)) collected += LoginDialogPolicy.PROMO_TITLE
                 LoginMarketPromptPolicy.exactFixedLabel(label, fixed)?.let(collected::add)
             }
             for (i in 0 until n.childCount) {
@@ -168,7 +173,8 @@ internal class LocalLoginDialogs {
                 for (node in matches) {
                     if (safe(node, ProductScreenEvidence.PACKAGE, root.windowId) &&
                         listOf(node.text, node.contentDescription).any {
-                            LoginDialogPolicy.normalize(it).equals(marker, ignoreCase = true)
+                            LoginDialogPolicy.normalize(it).equals(marker, ignoreCase = true) ||
+                                (marker == LoginDialogPolicy.PROMO_TITLE && LoginDialogPolicy.promoTitle(it))
                         }) {
                         observed += marker
                         break
@@ -274,7 +280,7 @@ internal class LocalLoginDialogs {
                     override fun childCount(node: AccessibilityNodeInfo) = node.childCount
                     override fun child(node: AccessibilityNodeInfo, index: Int) = node.getChild(index)
                     override fun release(node: AccessibilityNodeInfo) { node.recycle() }
-                }, { value -> queries.any { value.contains(it, ignoreCase = true) } }) { node ->
+                }, { value -> value in LoginDialogPolicy.promoCloseLabels || queries.any { value.contains(it, ignoreCase = true) } }) { node ->
                     nodes += AccessibilityNodeInfo.obtain(node)
                 }
                 if (!complete) {
@@ -296,7 +302,7 @@ internal class LocalLoginDialogs {
                 if (kind == null) {
                     budget.resetObservation()
                     val waiting = budget.waiting
-                    val suspicious = trustedSystem || labels.any { it in setOf("Abbrechen", "Cancel", "Schließen", LoginDialogPolicy.OFFER, LoginDialogPolicy.NOTICE) }
+                    val suspicious = trustedSystem || LoginDialogPolicy.promoPresent(labels) || labels.any { it in setOf("Abbrechen", "Cancel", "Schließen", LoginDialogPolicy.OFFER, LoginDialogPolicy.NOTICE) }
                     if (suspicious) {
                         homeSince = 0L
                         if (unknownSince == 0L) unknownSince = now
@@ -325,7 +331,13 @@ internal class LocalLoginDialogs {
                     if (budget.waiting == kind) return true
                     budget.gone()
                 }
-                val negatives = if (kind == LoginDialogPolicy.Kind.NOTICE) setOf("Schließen") else setOf("Abbrechen", "Cancel")
+                val promo = kind == LoginDialogPolicy.Kind.PORTFOLIO_PROMO
+                val promoCrop = if (promo) promoCrop(root, nodes) ?: return fail("LOCAL_PIN_DIALOG_BLOCKED") else null
+                val negatives = when (kind) {
+                    LoginDialogPolicy.Kind.NOTICE -> setOf("Schließen")
+                    LoginDialogPolicy.Kind.PORTFOLIO_PROMO -> LoginDialogPolicy.promoCloseLabels
+                    else -> setOf("Abbrechen", "Cancel")
+                }
                 val candidates = mutableListOf<AccessibilityNodeInfo>()
                 try {
                     for (label in nodes.filter { LoginDialogPolicy.normalize(it.text) in negatives || LoginDialogPolicy.normalize(it.contentDescription) in negatives }) {
@@ -347,8 +359,16 @@ internal class LocalLoginDialogs {
                             }
                         } finally { target?.recycle() }
                     }
-                    val target = candidates.singleOrNull() ?: return fail("LOCAL_PIN_DIALOG_BLOCKED")
+                    // Only a small isolated close control inside the banner area is eligible.
+                    val eligible = if (promoCrop != null) candidates.filter { promoCrop.contains(bounds(it)) } else candidates
+                    if (promoCrop != null && candidates.isEmpty()) {
+                        return capturePromoCross(service, root, foreground, promoCrop, now)
+                    }
+                    val target = eligible.singleOrNull() ?: return fail("LOCAL_PIN_DIALOG_BLOCKED")
                     val box = bounds(target)
+                    if (promo && (box.width() > bounds(root).width() / 5 || box.height() > bounds(root).width() / 5))
+                        return fail("LOCAL_PIN_DIALOG_BLOCKED")
+                    if (promoCrop != null && currentPromoCrop(root) != promoCrop) return fail("LOCAL_PIN_DIALOG_BLOCKED")
                     val signature = "$kind:${root.windowId}:${target.viewIdResourceName}:${target.className}:$box"
                     if (!budget.stable(signature, now)) return true
                     if (!budget.reserve(kind, now)) return fail("LOCAL_PIN_DIALOG_REPEATED")
@@ -359,12 +379,104 @@ internal class LocalLoginDialogs {
                         listOf(LoginDialogPolicy.normalize(it.text), LoginDialogPolicy.normalize(it.contentDescription)) }.toSet()
                     if (LoginDialogPolicy.identify(degiro, trustedSystem, associated, currentLabels, afterEntry, owner) != kind)
                         return fail("LOCAL_PIN_DIALOG_BLOCKED")
+                    if (promoCrop != null && currentPromoCrop(root) != promoCrop) return fail("LOCAL_PIN_DIALOG_BLOCKED")
                     if (!dispatch(service, target, root, foreground, box, trustedSystem)) return fail("LOCAL_PIN_DIALOG_ACTION_FAILED")
                     budget.accepted(kind)
                     return true
                 } finally { candidates.forEach { it.recycle() } }
             } finally { foreground.recycle() }
         } finally { nodes.forEach { it.recycle() }; root.recycle() }
+    }
+    // The banner area is derived from the current heading and call-to-action, not a saved device coordinate.
+    private fun promoCrop(root: AccessibilityNodeInfo, nodes: List<AccessibilityNodeInfo>): Rect? {
+        fun matches(predicate: (CharSequence?) -> Boolean) = nodes.filter { n ->
+            safe(n, ProductScreenEvidence.PACKAGE, root.windowId) && inRoot(n, root, ProductScreenEvidence.PACKAGE) &&
+                listOf(n.text, n.contentDescription).any(predicate)
+        }.map(::bounds).distinct().singleOrNull()
+        val title = matches(LoginDialogPolicy::promoTitle) ?: return null
+        val cta = matches { LoginDialogPolicy.normalize(it) == LoginDialogPolicy.PROMO_CTA } ?: return null
+        val frame = bounds(root); val w = frame.width()
+        if (w !in 240..2400 || !frame.contains(title) || !frame.contains(cta) || title.isEmpty || cta.isEmpty ||
+            cta.top <= title.bottom || title.centerX() !in frame.left + w / 4..frame.right - w / 4) return null
+        val area = Rect(frame.left + w * 72 / 100, (title.top - w * 45 / 100).coerceAtLeast(frame.top),
+            frame.left + w * 97 / 100, title.top - w * 8 / 100)
+        return area.takeIf { !it.isEmpty && frame.contains(it) }
+    }
+    private fun currentPromoCrop(root: AccessibilityNodeInfo): Rect? {
+        val scan = marketInputHints(root)
+        if (!scan.complete || scan.blockedBy != null || !LoginDialogPolicy.promoConfirmed(scan.markers)) return null
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            val complete = LoginDialogNodeScan.collect(root, object : LoginDialogNodeScan.Access<AccessibilityNodeInfo> {
+                override fun safe(node: AccessibilityNodeInfo) = this@LocalLoginDialogs.safe(node, ProductScreenEvidence.PACKAGE, root.windowId)
+                override fun labels(node: AccessibilityNodeInfo) = listOf(node.text, node.contentDescription)
+                override fun childCount(node: AccessibilityNodeInfo) = node.childCount
+                override fun child(node: AccessibilityNodeInfo, index: Int) = node.getChild(index)
+                override fun release(node: AccessibilityNodeInfo) { node.recycle() }
+            }, { LoginDialogPolicy.promoTitle(it) || it == LoginDialogPolicy.PROMO_CTA }) { nodes += AccessibilityNodeInfo.obtain(it) }
+            return if (complete) promoCrop(root, nodes) else null
+        } finally { nodes.forEach { it.recycle() } }
+    }
+    @android.annotation.TargetApi(34)
+    private fun capturePromoCross(service: AccessibilityService, root: AccessibilityNodeInfo,
+        foreground: AccessibilityWindowInfo, crop: Rect, now: Long): Boolean {
+        marketsReadiness.clear()
+        if (Build.VERSION.SDK_INT < 34 || currentPromoCrop(root) != crop || foreground.displayId != Display.DEFAULT_DISPLAY)
+            return fail("LOCAL_PIN_DIALOG_BLOCKED")
+        if (now - lastPromoCapture < 650) return true
+        val frame = bounds(root)
+        val window = root.windowId
+        val report = PinReadinessProbe.reportId
+        lastPromoCapture = now; pending = true
+        fun active() = PinReadinessProbe.loginDialogsAllowed && PinReadinessProbe.reportId == report
+        try {
+            service.takeScreenshotOfWindow(window, service.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+                override fun onFailure(errorCode: Int) { pending = false; if (active()) fail("LOCAL_PIN_DIALOG_BLOCKED") }
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    val buffer = result.hardwareBuffer
+                    val candidate = try {
+                        if (!active()) null else Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.let { source ->
+                            try {
+                                if (source.width != frame.width() || source.height != frame.height()) null else {
+                                    val region = Bitmap.createBitmap(source, crop.left - frame.left, crop.top - frame.top, crop.width(), crop.height())
+                                    try {
+                                        val readable = region.copy(Bitmap.Config.ARGB_8888, false)
+                                        try { readable?.let { LoginPromoCross.locate(it.width, it.height, frame.width(), it::getPixel) } }
+                                        finally { readable?.recycle() }
+                                    } finally { if (region !== source) region.recycle() }
+                                }
+                            } finally { source.recycle() }
+                        }
+                    } catch (_: RuntimeException) { null } finally { buffer.close(); pending = false }
+                    if (!active()) return
+                    if (candidate == null) {
+                        budget.resetObservation()
+                        if (++promoCaptureMisses >= 3) fail("LOCAL_PIN_DIALOG_BLOCKED")
+                        return
+                    }
+                    promoCaptureMisses = 0
+                    val fresh = service.rootInActiveWindow ?: return
+                    try {
+                        if (fresh.windowId != window || !safe(fresh, ProductScreenEvidence.PACKAGE, window) ||
+                            bounds(fresh) != frame || currentPromoCrop(fresh) != crop) { budget.resetObservation(); return }
+                        val x = crop.left + candidate.x; val y = crop.top + candidate.y
+                        val box = Rect(x - 5, y - 5, x + 5, y + 5)
+                        if (!crop.contains(box)) return
+                        val at = SystemClock.elapsedRealtime()
+                        if (!budget.stable("PROMO_VISUAL:$window:$x:$y:$crop", at)) return
+                        val windows = service.windows
+                        try {
+                            val current = windows.singleOrNull { it.id == window && it.isActive && it.isFocused } ?: return
+                            val kind = LoginDialogPolicy.Kind.PORTFOLIO_PROMO
+                            if (!budget.reserve(kind, at)) { fail("LOCAL_PIN_DIALOG_REPEATED"); return }
+                            if (!dispatch(service, null, fresh, current, box, false)) { fail("LOCAL_PIN_DIALOG_ACTION_FAILED"); return }
+                            budget.accepted(kind)
+                        } finally { windows.forEach { it.recycle() } }
+                    } finally { fresh.recycle() }
+                }
+            })
+        } catch (_: RuntimeException) { pending = false; return fail("LOCAL_PIN_DIALOG_BLOCKED") }
+        return true
     }
     // Failure-only metadata: do not query labels or search for actionable nodes in another app.
     private fun ownerContext(service: AccessibilityService, root: AccessibilityNodeInfo, now: Long): LoginOwnerContext {
@@ -400,9 +512,10 @@ internal class LocalLoginDialogs {
         } else null
         return LoginOwnerContext(kind, focusedKind, sameWindow, budget.fingerprintProgress(now), packageEvidence, lastDegiroScan)
     }
-    private fun dispatch(service: AccessibilityService, target: AccessibilityNodeInfo, root: AccessibilityNodeInfo,
+    private fun dispatch(service: AccessibilityService, target: AccessibilityNodeInfo?, root: AccessibilityNodeInfo,
         foreground: AccessibilityWindowInfo, box: Rect, system: Boolean): Boolean {
-        if (!PinReadinessProbe.loginDialogsAllowed || !LocalPinVault.available(service) || PhoneRemote.active() ||
+        if (!PinReadinessProbe.loginDialogsAllowed || (service.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked ||
+            !LocalPinVault.available(service) || PhoneRemote.active() ||
             MorningReadRun.running || GoldSearchRun.running || ProductReadRequest.active(SystemClock.elapsedRealtime()) ||
             !service.getSharedPreferences("product_reader", Context.MODE_PRIVATE).getBoolean("enabled", false)) return false
         val screen = bounds(root)
@@ -418,7 +531,7 @@ internal class LocalLoginDialogs {
         try { if (active.windowId != root.windowId || active.packageName != root.packageName || !safe(active, root.packageName.toString(), root.windowId)) return false }
         finally { active.recycle() }
         // System dialogs: only the exposed negative action, never a coordinate fallback.
-        if (system) return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (system) return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         pending = true
         val run = PinReadinessProbe.reportId
         val path = Path().apply { moveTo(point.first.toFloat(), point.second.toFloat()) }

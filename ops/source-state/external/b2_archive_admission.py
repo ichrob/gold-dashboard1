@@ -261,16 +261,27 @@ def guarded_publish(client, location, packed, original_sha, *, expected_owner, c
         raise ValueError("Invalid immutable archive identity")
     if claim(original_sha, len(packed)) != "reserved":
         raise RuntimeError("B2 quota claim denied")
+    if check_fresh() != "allowed":
+        raise RuntimeError("B2 quota evidence expired before bucket verification")
     _private_owner(client, location["Bucket"], expected_owner)
+    if check_fresh() != "allowed":
+        raise RuntimeError("B2 quota evidence expired before version listing")
     objects = client.list_object_versions(Bucket=location["Bucket"],
                                           Prefix=location["Key"], MaxKeys=2)
+    if not isinstance(objects, dict):
+        raise ValueError("Ambiguous archive versions")
     versions = objects.get("Versions", [])
-    if (objects.get("IsTruncated") is not False or objects.get("DeleteMarkers")
-            or len(versions) > 1):
+    markers = objects.get("DeleteMarkers", [])
+    if (objects.get("IsTruncated") is not False
+            or objects.get("NextKeyMarker") or objects.get("NextVersionIdMarker")
+            or objects.get("Name", location["Bucket"]) != location["Bucket"]
+            or objects.get("Prefix", location["Key"]) != location["Key"]
+            or not isinstance(markers, list) or markers
+            or not isinstance(versions, list) or len(versions) > 1):
         raise ValueError("Ambiguous archive versions")
     if versions:
         v = versions[0]
-        if (v.get("Key") != location["Key"] or v.get("IsLatest") is not True
+        if (not isinstance(v, dict) or v.get("Key") != location["Key"] or v.get("IsLatest") is not True
                 or v.get("Size") != len(packed)):
             raise ValueError("Existing archive identity differs")
         version = v.get("VersionId")
@@ -296,6 +307,8 @@ def guarded_restore(client, location, version, original_sha, gzip_sha, gzip_byte
         raise ValueError("Invalid independent version receipt")
     if claim(original_sha, gzip_bytes) != "reserved":
         raise RuntimeError("B2 quota claim denied")
+    if check_fresh() != "allowed":
+        raise RuntimeError("B2 quota evidence expired before bucket verification")
     _private_owner(client, location["Bucket"], expected_owner)
     return _read_version(client, location, version, gzip_sha, gzip_bytes,
                          check_fresh, verify, created=False)
