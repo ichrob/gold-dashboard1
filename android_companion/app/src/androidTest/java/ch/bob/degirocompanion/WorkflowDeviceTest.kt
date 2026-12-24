@@ -1164,6 +1164,8 @@ class WorkflowDeviceTest {
         assertTrue(prefs.edit().clear().commit())
         assertTrue(BiometricFixtureSession.isTrustedFixture(context))
         val grant = BiometricFixturePermit.fromBiometricResult(id,SystemClock.elapsedRealtime(),true)!!
+        // An off-main call must fail without consuming the grant.
+        assertFalse(WorkflowService.instance!!.startBiometricFixture(grant))
         main { assertTrue(WorkflowService.instance!!.startBiometricFixture(grant)) }
         context.startActivity(Intent().setClassName(app,app + ".MainActivity")
             .putExtra("mode",BiometricFixturePermit.MODE).putExtra(BiometricFixturePermit.EXTRA_ID,id)
