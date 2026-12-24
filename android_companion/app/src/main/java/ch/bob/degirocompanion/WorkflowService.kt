@@ -74,7 +74,25 @@ class WorkflowService : AccessibilityService() {
         progressView = null
     }
     private var selected = ""
-    internal fun hasActiveSession(): Boolean = selected.isNotEmpty()
+    internal fun hasActiveSession(): Boolean = selected.isNotEmpty() || biometricFixture != null
+    private var biometricFixture: BiometricFixtureSession? = null
+    /** Never starts the general workflow engine or a caller-selected app. */
+    internal fun startBiometricFixture(permit: BiometricFixturePermit): Boolean {
+        if (!BiometricFixtureSession.isTrustedFixture(this) ||
+            !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(this)) ||
+            !permit.claimStart(SystemClock.elapsedRealtime())) return false
+        finish("Neuer Offline-Navigationstest")
+        run = null
+        val session = BiometricFixtureSession(this, handler, permit) { outcome ->
+            biometricFixture = null
+            serviceInfo = serviceInfo.apply { packageNames = arrayOf(packageName) }
+            message = "Offline-Navigationstest: " + outcome
+        }
+        biometricFixture = session
+        serviceInfo = serviceInfo.apply { packageNames = arrayOf(BiometricFixturePermit.PACKAGE, packageName) }
+        session.start()
+        return true
+    }
     private data class StopLossPortfolioRun(val started: Long, val startedElapsed: Long = SystemClock.elapsedRealtime(),
         var attempts: Int = 0, var accepted: Int = 0, var code: String = "PORTFOLIO_NOT_CONFIRMED",
         var detailAttempted: Boolean = false, var evidence: String = "", var savedProgress: String = "",
@@ -971,6 +989,8 @@ class WorkflowService : AccessibilityService() {
         }.start()
     }
     private fun finish(reason: String) {
+        biometricFixture?.abort()
+        biometricFixture = null
         val reportId = screenshotReportId
         screenshotReportId = null
         stopLossPortfolioRun?.let {
@@ -1121,6 +1141,10 @@ class WorkflowService : AccessibilityService() {
     }
     override fun onServiceConnected() { instance = this; finish("Bereit · lokal starten") }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (biometricFixture != null) {
+            if (event?.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) biometricFixture?.abort()
+            return
+        }
         val recorder = demonstration
         if (recorder != null) demonstrationAllEvents++
         if (recorder != null && event?.packageName?.toString() == selected &&
