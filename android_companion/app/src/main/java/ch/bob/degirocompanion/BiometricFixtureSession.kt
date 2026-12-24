@@ -20,23 +20,22 @@ internal class BiometricFixtureSession(
     private var accepted = false
 
     fun start() {
-        record("RUNNING")
+        if (!record("RUNNING")) { finish("REPORT_WRITE_FAILED"); return }
         handler.postDelayed(this, 200)
     }
     fun abort() = finish("STOPPED")
-    private fun record(outcome: String) {
+    private fun record(outcome: String): Boolean =
         service.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("runId", permit.id).putString("state", outcome)
             .putInt("clicks", clicks).putBoolean("biometricVerified", true)
             .putBoolean("destinationVerified", outcome == "PASSED")
             .putLong("at", System.currentTimeMillis()).commit()
-    }
     private fun finish(outcome: String) {
         if (ended) return
         ended = true
         handler.removeCallbacks(this)
-        record(outcome)
-        completed(outcome)
+        val stored = record(outcome)
+        completed(if (stored) outcome else "REPORT_WRITE_FAILED")
     }
     private fun nodes(root: AccessibilityNodeInfo, label: String) =
         root.findAccessibilityNodeInfosByText(label).filter {
@@ -48,6 +47,7 @@ internal class BiometricFixtureSession(
     override fun run() {
         if (ended) return
         if (!permit.fresh(SystemClock.elapsedRealtime()) || !trusted() || !unlocked() ||
+            BobSecurityV25Store.practiceLocked(service) ||
             !WorkflowSecuritySettings.permitsExecution(WorkflowSecuritySettings.load(service))) {
             finish("AUTH_OR_SCOPE_EXPIRED"); return
         }
