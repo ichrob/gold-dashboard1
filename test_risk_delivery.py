@@ -6,11 +6,11 @@ from unittest.mock import MagicMock,patch
 import push_server as p
 
 class RiskDeliveryTests(unittest.TestCase):
-    def run_delivery(self, fail_second=False):
+    def run_delivery(self, fail_second=False, previous=None):
         db=MagicMock();conn=db.return_value.__enter__.return_value
         now=int(time.time()*1000)
         cfg={'riskEnabled':True,'timeframe':'15m','trade':None}
-        conn.execute.return_value.fetchall.return_value=[(1,{},True,False,False,cfg,{},None,None)]
+        conn.execute.return_value.fetchall.return_value=[(1,{},True,False,False,cfg,previous or {},None,None)]
         def event(kind,risk):
             return {'title':'fixture','body':'fixture','tag':'fixture','data':{'kind':'general','eventKind':kind,'riskOnly':risk,'dataAt':now,'expiresAt':now+(60000 if risk else 180000)}}
         events=[event('signal-change',False),event('risk-warning',True)]
@@ -34,5 +34,17 @@ class RiskDeliveryTests(unittest.TestCase):
         count,writes=self.run_delivery();self.assertEqual(count,2);self.assertEqual(len(writes),1)
         self.assertTrue(json.loads(writes[0].args[1][0])['risk']['enabled'])
     def test_partial_failure_keeps_previous_checkpoint(self):
-        count,writes=self.run_delivery(True);self.assertEqual(count,1);self.assertFalse(writes)
+        previous={'risk':{'enabled':True,'checkedAt':1},'notifiedDirection':'SHORT'}
+        count,writes=self.run_delivery(True,previous)
+        self.assertEqual(count,1)
+        self.assertEqual(len(writes),1)
+        saved=json.loads(writes[0].args[1][0])
+        accepted=saved.pop('partialPushAccepted')
+        self.assertEqual(saved,previous) # No failed risk or trade checkpoint consumed.
+        self.assertEqual(len(accepted),1) # Provider accepted only the ordinary group.
+        key,expiry=next(iter(accepted.items()))
+        self.assertRegex(key,r'^[0-9a-f]{64}$')
+        self.assertGreater(expiry,int(time.time()*1000))
+        self.assertLessEqual(expiry,int(time.time()*1000)+180000)
 if __name__=='__main__':unittest.main()
+
