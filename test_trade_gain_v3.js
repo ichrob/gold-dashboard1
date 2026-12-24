@@ -156,3 +156,12 @@ test('integrated existing workflow renders V3 and local offline status without e
  assert.match(el.tradeWorkflow.textContent,/GRAU – Datenabdeckung eingeschränkt/);assert.match(el.tradeWorkflow.textContent,/Browser offline/);
  assert.equal(calls.length,1);
 });
+test('historical replay assembles only already opened contiguous pages, bounded to 2000 rows',()=>{
+ const {t,points,review}=historical();
+ const first=v.historyPage(null,{events:points.slice(3),evaluation:{protectionReplay:review},more:true,nextBefore:4},null);
+ assert.equal(first.complete,false);assert.equal(v.historyPage(first,{events:points.slice(0,3),more:false},2),null);
+ const second=v.historyPage(first,{events:points.slice(0,3),more:false},4);
+ assert.equal(second.complete,true);assert.equal(v.replayPoints(t,second.events,second.review,false).points.length,5);
+ assert.equal(v.historyPage({...first,count:2000},{events:[points[0]],more:false},4),null);
+ assert.equal(v.historyPage(second,{events:[points[0]],more:false},4),null);
+});

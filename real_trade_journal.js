@@ -224,11 +224,17 @@
    const last=records.filter(x=>{try{const k=JSON.parse(x.key);return Array.isArray(k)&&k[0]===t?.id&&fresh(k[1],now,7*86400000)&&fresh(x.at,now,7*86400000)&&x.at>=k[1]&&['clicked','show-resolved'].includes(x.state);}catch(_){return false;}}).sort((a,b)=>b.at-a.at)[0];
    return {data:online!==false&&fresh(readAt,now,90000)&&!!q,online:online!==false,connected,permission:permission||'unknown',receipt:last||null};
   }
+  function historyPage(previous,r,before){
+   const cache=before?previous:{events:[],review:r.evaluation?.protectionReplay,expected:null,count:0};
+   if(!cache||before&&(cache.complete||cache.expected!==before)||!Array.isArray(r.events)||cache.count+r.events.length>2000)return null;
+   const selected=r.events.filter(x=>x.kind==='observation').map(e=>({kind:e.kind,seq:e.seq,at:e.at,payload:{productProfitEvidence:e.payload?.productProfitEvidence,acquisitionEvidence:e.payload?.acquisitionEvidence}}));
+   return {...cache,events:[...cache.events,...selected],count:cache.count+r.events.length,expected:r.more?r.nextBefore:null,complete:r.more===false};
+  }
   function replayPoints(t,events,review,more){
    const s=t?.snapshot,ident=identity(s);
-   // Full single page only; the existing V2 replay independently rejects
-   // excluded data, gaps and missing FX. Never add a journal request.
-   if(!ident||t.active!==false||s.active!==false||more||review?.rankingStatus!=='bounded-observed-marks-only'||!Array.isArray(events)||events.length>500||
+   // Full already-loaded pages only; the existing V2 replay independently
+   // rejects excluded data, gaps and missing FX. Never add a journal request.
+   if(!ident||t.active!==false||s.active!==false||more||review?.rankingStatus!=='bounded-observed-marks-only'||!Array.isArray(events)||events.length>2000||
       JSON.stringify(s.purchaseIdentity)!==JSON.stringify(ident))return null;
    const seen=new Map(),rows=events.filter(e=>e.kind==='observation').slice().sort((a,b)=>a.seq-b.seq);
    for(const e of rows){const q=e.payload?.productProfitEvidence,a=e.payload?.acquisitionEvidence,at=clock(e.at);
@@ -267,9 +273,9 @@
    const k=Math.floor(valid.length/2),summary=v=>({n:v.length,median:med(v.map(x=>x.delta)),positive:v.filter(x=>x.delta>.005).length,negative:v.filter(x=>x.delta<-.005).length});
    return {cases:valid.length,status:'chronological-shadow-only',earlier:summary(valid.slice(0,k)),later:summary(valid.slice(k)),ruleChanged:false};
   }
-  return {version,identity,frame,technical,quote,protect,stopCheck,health,replayPoints,partial,replayLadder,learning};
+  return {version,identity,frame,technical,quote,protect,stopCheck,health,historyPage,replayPoints,partial,replayLadder,learning};
  })();
- const gainV3States=new Map(),gainV3StopHistory=new Map(),gainV3Cases=new Map();
+ const gainV3States=new Map(),gainV3StopHistory=new Map(),gainV3Cases=new Map(),gainV3Pages=new Map();
  let gainV3Receipts=[];
  const v3number=x=>Number.isFinite(x)?x.toFixed(4):'nicht belegt';
  function gainV3Lines(t,bundle,now,readAt,online,permission,plan){
@@ -281,7 +287,7 @@
   const stop=h.data?gainV3.stopCheck(t,gainV3StopHistory.get(t.id),now,plan):null;
   const model=p.state,modelHit=p.status==='observed-model-level-crossed',red=h.data&&(modelHit||['critical','stored-barrier-crossed'].includes(tech.ko?.status)||tech.trend?.opposing);
   const yellow=h.data&&(tech.momentum?.weakening||tech.accel?.against||tech.fib?.warning||tech.trend?.weakening||tech.ko?.shrinking||tech.ko?.status==='warning'||p.spreadWarning);
-  const quality=!h.data||!tech.momentum||!tech.trend||!tech.fib||!tech.ko||p.status==='conflicting-quote'||p.status==='out-of-order';
+  const quality=!h.data||!tech.momentum||!tech.trend||!tech.fib||!tech.ko||p.status!=='observed-model-only'||(model?.points?.length??0)<4||!h.connected||h.permission==='denied';
   const severity=!h.data?'GRAU – Datenabdeckung eingeschränkt':red?'ROT – Modell-Risikohinweis':yellow?'GELB – Beobachtung verschlechtert':quality?'GRAU – Teilnachweise fehlen':'GRÜN – aktuell kein V3-Warnmerkmal; kein Sicherheitsnachweis';
   const text=[
    severity+' · ausschliesslich lokale Modellhinweise; V2-Hintergrundwarnungen unverändert.',
@@ -300,26 +306,34 @@
  }
  const finiteV3=Number.isFinite;
  function renderGainV3(root,trades,plan){
-  const section=document.createElement('section'),head=document.createElement('h3');section.id='bobGainProtectionV3';head.textContent='Gewinnschutz V3 · lokale Modellanalyse';section.append(head);
+  const section=document.createElement('section'),head=document.createElement('h3');section.id='bobGainProtectionV3';section.className='card';head.textContent='Gewinnschutz V3 · lokale Modellanalyse';section.append(head);
   const active=trades.filter(t=>t.active&&!t.snapshot?.test&&!t.snapshot?.recordOnly),now=Date.now();
   for(const key of gainV3States.keys())if(!active.some(t=>t.id===key))gainV3States.delete(key);
   if(!active.length){const p=document.createElement('p');p.textContent='Wartet auf belegten aktiven Trade. Keine neue Hintergrundüberwachung oder Order.';section.append(p);}
   const online=typeof navigator==='undefined'?undefined:navigator.onLine,permission=typeof Notification==='undefined'?'unbekannt':Notification.permission;
   for(const t of active.slice(0,8)){const d=document.createElement('details'),title=document.createElement('summary');d.open=true;title.textContent=t.snapshot.product?.isin||'Produktidentität offen';d.append(title);
    const current=window.BobTradeSync?.current?.(),lines=gainV3Lines(t,window.liveBundleCache,now,latestReadAt,online,permission,current?.tradeId===t.id?plan:null);
-   for(const line of lines){const p=document.createElement('p');p.textContent=line;d.append(p);}section.append(d);}
+   lines.forEach((line,i)=>{const p=document.createElement('p');p.textContent=line;if(i===0){p.setAttribute('role','status');p.style.fontWeight='600';p.style.color=line.startsWith('ROT')?'#b91c1c':line.startsWith('GELB')?'#a16207':line.startsWith('GRÜN')?'#15803d':'';}d.append(p);});section.append(d);}
   if(active.length>8){const p=document.createElement('p');p.textContent='Lokale V3-Ansicht auf acht Trades begrenzt; weitere Serverüberwachung hier nicht bewertet.';section.append(p);}
-  root.append(section);
+  // Prefer the existing Mein Trade view, outside its collapsed purchase form.
+  const visible=el('bob-view-trade'),old=el('bobGainProtectionV3');
+  if(old&&old!==section)old.remove();
+  (visible||root).append(section);
  }
- function v3History(t,r,root){
+ function v3History(t,r,root,before){
   if(!t)return;
   if(t.active){const e=r.events?.find(e=>e.kind==='observation');if(e)gainV3StopHistory.set(t.id,e);while(gainV3StopHistory.size>8)gainV3StopHistory.delete(gainV3StopHistory.keys().next().value);}
   if(t.active)return;
-  const replay=gainV3.replayPoints(t,r.events,r.evaluation?.protectionReplay,r.more),sample=gainV3.replayLadder(replay);
+  // Reuse pages the user has already opened via the existing older-events
+  // button; never fetch them on our own. Keep only bounded observation fields.
+  const cache=gainV3.historyPage(gainV3Pages.get(t.id),r,before);
+  if(cache)gainV3Pages.set(t.id,cache);else gainV3Pages.delete(t.id);
+  while(gainV3Pages.size>4)gainV3Pages.delete(gainV3Pages.keys().next().value);
+  const replay=cache?.complete?gainV3.replayPoints(t,cache.events,cache.review,false):null,sample=gainV3.replayLadder(replay);
   if(sample)gainV3Cases.set(t.id,sample);else gainV3Cases.delete(t.id);
   while(gainV3Cases.size>100)gainV3Cases.delete(gainV3Cases.keys().next().value);
-  const box=document.createElement('details'),title=document.createElement('summary'),note=document.createElement('p');title.textContent='V3 · Teilgewinn und historischer Schattenvergleich';box.append(title,note);
-  note.textContent=sample?'Beobachtete V3-Modellmarke gegenüber letzter Beobachtung: '+moneyCHF(sample.delta)+' Differenz vor Verkaufskosten.'+(sample.exitAt?' Modellmarke erstmals erreicht '+time(sample.exitAt)+'; danach mögliche weitere Aufwärtsbewegung '+moneyCHF(sample.possibleMissedUpside)+', möglicher Rückgang '+moneyCHF(sample.possibleAvoidedDrawdown)+'.':' Keine beobachtete Modellmarke erreicht.')+' Kein hypothetischer Fill.':'Keine vollständige, geeignete Originalserie auf dieser bereits geladenen Seite; keine Vergleichszahl.';
+  const box=document.createElement('details'),title=document.createElement('summary'),note=document.createElement('p');box.setAttribute('data-v3-history','');root.querySelector('[data-v3-history]')?.remove();title.textContent='V3 · Teilgewinn und historischer Schattenvergleich';box.append(title,note);
+  note.textContent=sample?'Beobachtete V3-Modellmarke gegenüber letzter Beobachtung: '+moneyCHF(sample.delta)+' Differenz vor Verkaufskosten.'+(sample.exitAt?' Modellmarke erstmals erreicht '+time(sample.exitAt)+'; danach mögliche weitere Aufwärtsbewegung '+moneyCHF(sample.possibleMissedUpside)+', möglicher Rückgang '+moneyCHF(sample.possibleAvoidedDrawdown)+'.':' Keine beobachtete Modellmarke erreicht.')+' Kein hypothetischer Fill.':'Keine vollständige, geeignete Originalserie in den bereits geladenen Seiten (maximal 2’000 Einträge); keine Vergleichszahl.';
   if(replay){const label=document.createElement('label'),input=document.createElement('input'),out=document.createElement('p');label.textContent='Angenommene Kosten je Verkauf (CHF, einschliesslich aller zusätzlichen Kosten)';input.type='number';input.min='0';input.step='.01';input.placeholder='Unbekannt';label.append(input);box.append(label,out);
    const update=()=>{const result=input.value.trim()!==''?gainV3.partial(replay,Number(input.value)):null;
     out.textContent=result?.status==='observed-marks-fee-scenario'?'Beobachtungs-Szenario: '+result.units+' Stück zur ersten beobachteten Marke, deren anteiliger Wert die angenommene Verkaufsgebühr übersteigt, Rest zur letzten Marke. Teilverkauf '+moneyCHF(result.split)+' vs. Halten '+moneyCHF(result.hold)+' · Differenz '+moneyCHF(result.delta)+'. Keine Ausführung, Gebührenannahme.':result?.status==='no-observed-trigger'?'Keine geeignete erste Marke für diese Kostenannahme.':'Stückzahl, Originaldaten oder vollständige Kostenannahme fehlen.';};
@@ -417,7 +431,7 @@
   }
   return box;
  }
- async function history(id,root,before){try{const r=await request('read',{tradeId:id,before});if(!before){root.replaceChildren();if(r.evaluation){root.append(renderEvaluation(r.evaluation));if(r.evaluation.protectionReplay){exitSamples.set(id,r.evaluation.protectionReplay);}else exitSamples.delete(id);refreshExitComparison();}if(r.stopReview)root.append(renderStopReview(r.stopReview,id));try{v3History(r.trades?.find(t=>t.id===id),r,root);}catch(_){const p=document.createElement('p');p.textContent='V3-Vergleich nicht verfügbar; Originaljournal bleibt erhalten.';root.append(p);}}const receipts=await readLocalReceipts();gainV3Receipts=receipts;for(const e of r.events){if(e.kind==='push-delivery'){const line=receiptLine(e.payload?.message,receipts,e.payload?.outcome);if(line){const p=document.createElement('p');p.textContent=line;root.append(p);}}root.append(details(time(e.at)+' · '+({'observation':'Markt und Empfehlungen','trade-opened':'Beginn der Aufzeichnung','trade-updated':'Trade-Plan aktualisiert','trade-closed-in-bob':'In Bob beendet','push-delivery':'Push-Versand','browser-event':'App-Ereignis','observation-error':'Aufzeichnungslücke'}[e.kind]||e.kind),e.payload));}if(r.more){const b=document.createElement('button');b.textContent='Ältere Einträge laden';b.onclick=()=>{b.remove();history(id,root,r.nextBefore);};root.append(b);}if(!r.events.length&&!r.evaluation&&!r.stopReview)root.textContent='Noch keine Einträge.';}catch(e){root.textContent='Verlauf nicht abrufbar: '+e.message;}}
+ async function history(id,root,before){try{const r=await request('read',{tradeId:id,before});if(!before){root.replaceChildren();if(r.evaluation){root.append(renderEvaluation(r.evaluation));if(r.evaluation.protectionReplay){exitSamples.set(id,r.evaluation.protectionReplay);}else exitSamples.delete(id);refreshExitComparison();}if(r.stopReview)root.append(renderStopReview(r.stopReview,id));}try{v3History(r.trades?.find(t=>t.id===id),r,root,before);}catch(_){const p=document.createElement('p');p.textContent='V3-Vergleich nicht verfügbar; Originaljournal bleibt erhalten.';root.append(p);}const receipts=await readLocalReceipts();gainV3Receipts=receipts;for(const e of r.events){if(e.kind==='push-delivery'){const line=receiptLine(e.payload?.message,receipts,e.payload?.outcome);if(line){const p=document.createElement('p');p.textContent=line;root.append(p);}}root.append(details(time(e.at)+' · '+({'observation':'Markt und Empfehlungen','trade-opened':'Beginn der Aufzeichnung','trade-updated':'Trade-Plan aktualisiert','trade-closed-in-bob':'In Bob beendet','push-delivery':'Push-Versand','browser-event':'App-Ereignis','observation-error':'Aufzeichnungslücke'}[e.kind]||e.kind),e.payload));}if(r.more){const b=document.createElement('button');b.textContent='Ältere Einträge laden';b.onclick=()=>{b.remove();history(id,root,r.nextBefore);};root.append(b);}if(!r.events.length&&!r.evaluation&&!r.stopReview)root.textContent='Noch keine Einträge.';}catch(e){root.textContent='Verlauf nicht abrufbar: '+e.message;}}
  function executionForm(t){
  const currency=t.snapshot.product?.currency||'EUR',entryKey='entry'+currency,exitKey='exit'+currency,feesKey='fees'+currency;
  const form=document.createElement('form'),heading=document.createElement('p'),fields={};heading.textContent='Tatsächliche Ausführung in '+currency+' erfassen (Gesamtverkauf; Teilverkäufe hier noch nicht abbildbar).';form.append(heading);
