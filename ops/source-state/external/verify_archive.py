@@ -31,8 +31,9 @@ def restore(dump, directory, *, require_compact=False):
         if compact <= tables:
             invalid = db.execute("""
                 SELECT 1 FROM bob_health_samples_v2 s
-                JOIN bob_operations_v1 e ON e.id=s.event_id
-                WHERE e.stage!='health' OR e.observed!=s.observed OR json_type(s.flags)!='array'
+                LEFT JOIN bob_operations_v1 e ON e.id=s.event_id
+                WHERE e.id IS NULL OR e.stage!='health' OR e.observed!=s.observed
+                  OR json_type(s.flags)!='array'
                   OR json_array_length(s.flags)=0 OR json_array_length(s.flags)!=(
                     SELECT count(DISTINCT j.value->>0) FROM json_each(s.flags) j)
                   OR json_array_length(s.flags)!=(
