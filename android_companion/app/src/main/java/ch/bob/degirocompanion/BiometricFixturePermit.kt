@@ -5,11 +5,13 @@ internal class BiometricFixturePermit private constructor(val id: String, privat
     private var started = false
     private var attempted = false
     fun fresh(now: Long) = issued > 0 && now >= issued && now - issued <= TTL_MS
+    @Synchronized
     fun claimStart(now: Long): Boolean {
         if (started || !fresh(now)) return false
         started = true
         return true
     }
+    @Synchronized
     fun claimClick(now: Long, app: String, sameSigner: Boolean, matchingMarker: Boolean): Boolean {
         if (!started || attempted || !fresh(now) || app != PACKAGE || !sameSigner || !matchingMarker) return false
         attempted = true
