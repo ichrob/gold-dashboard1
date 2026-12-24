@@ -308,10 +308,29 @@ def handle(conn,action,payload):
             if item['snapshot'].get('recordOnly') and any(settled_purchase(item['snapshot'],closed) for closed in settled):
                 item['snapshot']={**item['snapshot'],'consumed':True}
         states={i:s for i,s in conn.execute('SELECT id,state FROM bob_real_trades WHERE active=TRUE').fetchall()}
+        now_ms=int(time.time()*1000)
+        session_open=bool(states) and background_push.trade_monitor_open(now_ms)
         for item in result['trades']:
             if item['active']:
                 selected=device_plan({},False,{item['id']:({'trade':item['snapshot']},states.get(item['id']) or {})})
                 if selected:item['snapshot']=selected[0]['trade']
+                # Reuse the already loaded active state. A stale calculation
+                # is never displayed as current; no new query or live fetch.
+                stored=states.get(item['id']) or {}
+                review=stored.get('exitProtectionEvidence') or {}
+                cost=stored.get('acquisitionEvidence') or {}
+                if (session_open and review.get('status')=='observed-model-only'
+                    and background_push.positive(review.get('dataAt'))
+                    and 0<=now_ms-review['dataAt']<=60000):
+                    item['exitProtectionEvidence']={k:review.get(k) for k in (
+                        'status','dataAt','earlyOpposition','trendPhase','meanTrueRangeGold','rangeAt',
+                        'modelStopGold','modelStopChanged','candidateGoldStop','brokerVerified')}
+                if (session_open and cost.get('status')=='estimated-before-sale-costs'
+                    and background_push.positive(cost.get('quoteAt'))
+                    and 0<=now_ms-cost['quoteAt']<=90000):
+                    item['acquisitionEvidence']={k:cost.get(k) for k in (
+                        'status','quoteAt','fxOriginalClockVerified','beforeSaleCostsCHF','spreadCHF','acquisitionTotalCHF',
+                        'acquisitionFeesCHF','indicativeBidProceedsCHF','exitFeeBudgetBeforeLossCHF','netProfitCHF')}
         devices=conn.execute("SELECT trade_enabled,active_trade,background_config FROM subscriptions").fetchall()
         for item in result['trades']:
             item['pushDevices']=sum(1 for enabled,active,cfg in devices if enabled and active and
@@ -363,6 +382,7 @@ def observe(conn,bundle):
             else:
                 next_state.pop('acquisitionEvidence',None)
             evidence['tradeTrendEvidence']=next_state.get('tradeTrendEvidence')
+            evidence['exitProtectionEvidence']=next_state.get('exitProtectionEvidence')
             model=(settings.get('trade') or {}).get('product')
             point=product_trade_history.calculate(model,bundle.get('spots'))
             if point:

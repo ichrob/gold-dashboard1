@@ -67,6 +67,14 @@ def trend(bundle, side, now):
                 frames[tf] = observation(native, step, True)
                 continue
         frames[tf] = observation(native, step)
+        if tf == '5m' and native:
+            # Reuse the three already validated originals. This is the mean
+            # of two true ranges, NOT a 14-period ATR or an added data read.
+            spans=[max(b['high']-b['low'],abs(b['high']-a['close']),abs(b['low']-a['close']))
+                   for a,b in zip(native,native[1:])]
+            width=sum(spans)/2
+            if positive(width):
+                frames[tf].update(meanTrueRangeGold=width,trueRangeCount=2)
     phase = 'insufficient-evidence'
     if side in ('LONG','SHORT') and all(v['available'] for v in frames.values()):
         opposite = 'SHORT' if side == 'LONG' else 'LONG'
@@ -115,20 +123,27 @@ def acquisition_view(snapshot, evidence, market, previous, now):
         return dict(out,status='purchase-cost-conflict')
     def rate(code):
         item = (market.get('fxByCurrency') or {}).get(code) or {}
-        at = clock(item.get('fetchedAt'))
-        if (at is None or not 0 <= now-at <= 90000 or
+        fetched = clock(item.get('fetchedAt'))
+        source_at = clock(item.get('sourceAt'))
+        original = source_at is not None
+        at = source_at if original else fetched
+        if (fetched is None or at is None or not 0 <= now-fetched <= 90000
+            or not 0 <= now-at <= 90000 or at>fetched or
+            ('sourceAt' in item and item.get('sourceAt') is not None and not original) or
             abs(at-evidence['dataAt']) > 60000 or item.get('error') or
             not positive(item.get('rate'))):
             return None
-        return item['rate'],at
+        return item['rate'],at,original
     conversion = 1.
     fx_at = None
+    fx_original = currency=='CHF'
     if currency == 'EUR':
         eur,chf = rate('EUR'),rate('CHF')
         if not eur or not chf or abs(eur[1]-chf[1])>60000:
             return dict(out,status='missing-co-timed-fx')
         conversion = chf[0]/eur[0]
         fx_at = min(eur[1],chf[1])
+        fx_original = eur[2] and chf[2]
     if not positive(conversion) or not positive(qty*conversion):
         return dict(out,status='invalid-fx-conversion')
     money = evidence['bid']*qty*conversion-total
@@ -143,9 +158,15 @@ def acquisition_view(snapshot, evidence, market, previous, now):
         peak = money
     peak = max(peak,money)
     return dict(out,status='estimated-before-sale-costs',series=key,
-                quoteAt=evidence['dataAt'],fxAt=fx_at,beforeSaleCostsCHF=money,
+                quoteAt=evidence['dataAt'],fxAt=fx_at,fxOriginalClockVerified=fx_original,beforeSaleCostsCHF=money,
                 peakBeforeSaleCostsCHF=peak,givebackBeforeSaleCostsCHF=max(0.,peak-money),
                 spreadCHF=spread,breakEvenBeforeSaleCostsProduct=threshold,
+                acquisitionTotalCHF=total,acquisitionFeesCHF=fee,
+                indicativeBidProceedsCHF=evidence['bid']*qty*conversion,
+                indicativeAskValueCHF=evidence['ask']*qty*conversion,
+                bidAskSpreadProduct=evidence['ask']-evidence['bid'],
+                spreadAlreadyInBid=True,acquisitionFeesAlreadyInTotal=True,
+                exitFeeBudgetBeforeLossCHF=max(0.,money),exitFeesCHF=None,
                 purchaseEvidence='reported-execution-receipt',netStatus='exit-costs-unknown')
 
 
