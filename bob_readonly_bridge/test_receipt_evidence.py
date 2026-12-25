@@ -57,6 +57,17 @@ class ReceiptTest(unittest.TestCase):
         self.assertIsNone(parse_agentmail({"from":"foo@other.example","labels":["received"],"subject":"DEGIRO - Transaktionsbestätigung: Kauf","html":"ok"},lambda *_:None,lambda x:x))
     def test_missing_auth_preserved(self):
         f=complete();s=build(f);e=s["orders"][0]["receiptEvidence"];self.assertIs(e["senderAuthenticated"],False);self.assertIs(e["timezoneConfirmed"],False);self.assertIs(s["orders"][0]["executionMatched"],False)
+    def test_conflict_blocks_comparison(self):
+        f=complete();f["receipts"][0]["side"]="SELL"
+        s=build(f);self.assertEqual(compare_manual(s)["state"],"RECEIPT_CONFLICT")
+    def test_ambiguity_blocks_comparison(self):
+        f=complete();f["receipts"]*=2
+        self.assertEqual(compare_manual(build(f))["state"],"AMBIGUOUS_RECEIPTS")
+    def test_excluded_unknown_currency_not_candidate_gap(self):
+        f=complete();f["audit"]["total"]=2
+        f["audit"]["items"].append({"isin":J,"state":"excluded-factor","direction":"LONG"})
+        r=summary(build(f));self.assertEqual(r["products"],2);self.assertEqual(r["knownCurrency"],1)
+        self.assertEqual(r["nonExcludedNonTerminatedProducts"],1);self.assertEqual(r["nonExcludedNonTerminatedWithCurrency"],1)
     def test_unknown_currency_blocked(self):
         f=complete();f["receipts"][0]["currency"]="UNKNOWN";self.assertEqual(build(f)["orders"][0]["receiptEvidence"]["state"],"INVALID_RECEIPT")
 if __name__=="__main__":unittest.main()

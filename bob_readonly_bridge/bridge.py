@@ -117,9 +117,10 @@ def build(doc):
             "products":products,"orders":orders,"activities":activities,"activitiesReadSucceeded":st.get("activitiesReadSucceeded") is True,"sourceScope":"READ_ONLY_OBSERVATIONS_NO_EXECUTION","realOrdersCreated":0}
 def summary(s):
     p=s["products"]; o=s["orders"]
+    candidates=[x for x in p if x["sourceState"] and x["sourceState"]!="terminated" and not x["sourceState"].startswith("excluded")]
     from collections import Counter
     return {"schema":VERSION,"fetchedAt":s["fetchedAt"],"auditAt":s["auditAt"],"listAt":s["listAt"],"handyImportedAt":s["handyImportedAt"],"handyRevision":s["handyRevision"],"snaptradeOrdersFetchedAt":s["snaptradeOrdersFetchedAt"],"products":len(p),
-        "knownCurrency":sum(bool(x["currency"]) for x in p),"currencyCounts":dict(Counter(x["currency"] or "UNKNOWN" for x in p)),"productStates":dict(Counter(x["sourceState"] for x in p)),"historicalHandy":sum(x["historicalHandy"] is not None for x in p),
+        "knownCurrency":sum(bool(x["currency"]) for x in p),"nonExcludedNonTerminatedProducts":len(candidates),"nonExcludedNonTerminatedWithCurrency":sum(bool(x["currency"]) for x in candidates),"nonExcludedNonTerminatedWithQuoteTime":sum(bool(x["quoteSourceAt"]) for x in candidates),"currencyCounts":dict(Counter(x["currency"] or "UNKNOWN" for x in p)),"productStates":dict(Counter(x["sourceState"] for x in p)),"historicalHandy":sum(x["historicalHandy"] is not None for x in p),
         "withTerms":sum(bool(x["terms"]) for x in p),"withKO":sum("ko" in x["terms"] for x in p),"withRatio":sum("ratio" in x["terms"] for x in p),"withHistoricalKO":sum(bool(obj(x["historicalHandy"]).get("displayedKo")) for x in p),
         "withSourceQuoteTime":sum(bool(x["quoteSourceAt"]) for x in p),"currencyConflicts":sum(x["currencyConflict"] for x in p),"orders":len(o),"reportedOrderStates":dict(Counter(x["reportedStatus"] for x in o)),
         "receiptIdentityMatches":sum(x["receiptEvidence"]["state"]=="EXACT_REF_SIDE_QTY_RECEIPT_PENDING_AUTH" for x in o),"receiptEvidenceStates":dict(Counter(x["receiptEvidence"]["state"] for x in o)),"activities":len(s["activities"]),"activitiesReadSucceeded":s["activitiesReadSucceeded"],"activitiesWithCurrency":sum(bool(x["currency"]) for x in s["activities"]),"activityOrderMatches":0,"ordersWithCurrency":sum(bool(x["currency"]) for x in o),"ordersWithISIN":sum(len(x["legs"])==1 and bool(x["legs"][0]["isin"]) for x in o),"approvedProducts":0,"brokerExecutionMatches":0,"realOrdersCreated":0}
@@ -137,6 +138,8 @@ def compare(s,manual):
     if len(found)!=1: return {"state":"NOT_OBSERVED","executionMatched":False}
     o=found[0]; leg=o["legs"][0] if len(o["legs"])==1 else {}
     receipt=obj(o.get("receiptEvidence")); receipt_ok=receipt.get("state")=="EXACT_REF_SIDE_QTY_RECEIPT_PENDING_AUTH"
+    if receipt.get("state") in ("RECEIPT_CONFLICT","AMBIGUOUS_RECEIPTS","INVALID_RECEIPT"):
+        return {"state":receipt["state"],"executionMatched":False,"receiptEvidenceState":receipt["state"]}
     ei=leg.get("isin") or (receipt.get("isin") if receipt_ok else None)
     ec=o["currency"] or (receipt.get("currency") if receipt_ok else None)
     mismatches=[]; absent=[]
