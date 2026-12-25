@@ -759,6 +759,7 @@ class MainActivity : Activity() {
         commandStatus = label("Noch kein Handy-Auftrag geprüft. Erst prüfen, dann jede Aktion einzeln bestätigen.")
         // User must deliberately select a recipient in Android's share sheet.
         button("🔎 Diagnose an ChatGPT teilen") { shareDeviceDiagnostics() }
+        button("Bob V3 · Lesediagnose") { startActivity(Intent(this, V3ReadReceiptActivity::class.java)) }
         button("🎙️ Über Tastatur-Mikrofon sprechen (Alternative)") {
             taskApproval.clear()
             clearVoicePlan()

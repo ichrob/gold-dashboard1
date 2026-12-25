@@ -1,0 +1,58 @@
+name: Bob V3 Android read-only candidate
+on:
+  push:
+    branches: ['lab/bob-v3-android-20261225']
+    paths:
+      - '.github/workflows/bob-v3-android-compile.yml'
+      - 'android_companion/app/src/**'
+      - 'bob_readonly_bridge/**'
+permissions:
+  contents: read
+jobs:
+  handy-debug:
+    if: github.repository == 'ichrob/gold-dashboard1' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+          cache-disabled: true
+      - name: Shared read-only export and pure JVM checks (synthetic only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd bob_readonly_bridge
+          python3 -m unittest -v test_bridge test_receipt_evidence test_monitor test_android_export
+          python3 - <<'PY'
+          from test_bridge import fixture,STAMP
+          from bridge import build,time_num
+          from monitor import health
+          from export_android import render
+          from pathlib import Path
+          Path('/tmp/bob-v3-test.txt').write_text(render(health(build(fixture()),time_num(STAMP))),encoding='ascii')
+          PY
+          mkdir -p /tmp/bob-v3-jvm
+          javac -encoding UTF-8 --release 17 -d /tmp/bob-v3-jvm android_reference/V3ReadReceipt.java android_reference/ReceiptTest.java
+          java -cp /tmp/bob-v3-jvm ReceiptTest /tmp/bob-v3-test.txt 1798192800000
+      - name: Android 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          test -n "$sdkmanager"
+          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile disposable Handy debug app; no signature or artifact upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ops/ci/retry-maven-central.sh gradle -p android_companion :app:assembleDebug --no-daemon --stacktrace
+          apk=android_companion/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='ch.bob.degirocompanion.stable.voicetest'"
