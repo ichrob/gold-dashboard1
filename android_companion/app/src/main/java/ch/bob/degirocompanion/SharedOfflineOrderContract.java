@@ -6,6 +6,7 @@ import java.security.MessageDigest;
 /** Fixed local Budget fixture, never a broker order or authorization. No Android or network APIs. */
 public final class SharedOfflineOrderContract {
     public static final String KEY = "shared_offline_order_v1";
+    public static final String HASH_KEY = "shared_offline_order_sha256";
     public static final String PREPARATION = "BOB_OFFLINE_V1|FIXTURE-LOCAL-BUDGET|EUR|BUY_PAPER|1|407|500|93|FEES_NOT_MODELED";
     private SharedOfflineOrderContract() {}
     public static String digest(String ascii) {

@@ -117,7 +117,7 @@ internal object LocalBudgetTestScreen {
                     activity.getSharedPreferences("offline_order_trace_v1", android.content.Context.MODE_PRIVATE)
                         .edit().putString("proof", traceProof).putString("cache_proof", cacheProof).putInt("local_clicks", clickCount)
                         .putString(SharedOfflineOrderContract.KEY, sharedProof)
-                        .putString("shared_offline_order_sha256", sharedProofDigest)
+                        .putString(SharedOfflineOrderContract.HASH_KEY, sharedProofDigest)
                         .putLong("at_ms", System.currentTimeMillis()).commit()
                 } catch (_: RuntimeException) { false }
                 if (!traceSaved) { stop("LOCAL_TRACE_STORAGE_FAILED"); return }
@@ -125,6 +125,8 @@ internal object LocalBudgetTestScreen {
                 val receipt = Intent()
                     .putExtra(OfflineOrderTraceLab.KEY, traceProof)
                     .putExtra(CachedOrderJournalAdapter.PROOF_KEY, cacheProof)
+                    .putExtra(SharedOfflineOrderContract.KEY, sharedProof)
+                    .putExtra(SharedOfflineOrderContract.HASH_KEY, sharedProofDigest)
                     .putExtra("outcome", "LOCAL_CLICK_OK")
                     .putExtra("observed_label", "Bestätigen")
                     .putExtra("click_count", clickCount)

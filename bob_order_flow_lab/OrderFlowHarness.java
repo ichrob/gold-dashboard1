@@ -18,6 +18,14 @@ public class OrderFlowHarness {
             SharedOfflineOrderContract.proof(a[2], false);
             throw new AssertionError("Unverified click accepted");
         } catch (IllegalArgumentException expected) {}
+        OwnerOfflineReview.HandyReceipt actual = OwnerOfflineReview.reviewHandyReceipt(true, a[3], a[4]);
+        OwnerOfflineReview.HandyReceipt expected = "UNKNOWN".equals(a[2])
+                ? OwnerOfflineReview.HandyReceipt.VERIFIED_LOCAL_UNKNOWN : OwnerOfflineReview.HandyReceipt.INVALID;
+        if (actual != expected
+                || OwnerOfflineReview.reviewHandyReceipt(false, a[3], a[4]) != OwnerOfflineReview.HandyReceipt.INVALID
+                || OwnerOfflineReview.reviewHandyReceipt(true, null, null) != OwnerOfflineReview.HandyReceipt.LEGACY_ONLY
+                || OwnerOfflineReview.reviewHandyReceipt(true, a[3], null) != OwnerOfflineReview.HandyReceipt.INVALID)
+            throw new AssertionError("Handy local receipt improperly classified");
         System.out.println("BOB_SHARED_PAPER_PROOF " + a[2] + " " + a[4]);
     }
 }
