@@ -255,6 +255,11 @@ class MainActivity : Activity() {
         section = trade
         label("Mein Trade und Betriebsmodus")
         button("Mein Trade direkt öffnen") { quickOpen(PhoneTask.OPEN_TRADE) }
+        button("Echtgeld-Sicherheitsmodul · V8") {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://bob-entwickler.robsimon.workers.dev/#geldschutz"))) }
+                .onFailure { AlertDialog.Builder(this).setMessage("V8 konnte nicht geöffnet werden. Der bestehende Echtgeldschutz bleibt unverändert.").setPositiveButton("OK", null).show() }
+        }
+        label("V8-Prüflabor: fiktive Daten, keine Handelsfreigabe oder Orderübermittlung.")
         label("BOB-ARBEITSMODUS · ohne Bluetooth")
         workModeStatus = label(BobWorkMode.status(this))
         label("4 oder 8 Stunden Bob-Arbeitsfenster: Der Server überwacht den Markt unabhängig vom Handy. " +
