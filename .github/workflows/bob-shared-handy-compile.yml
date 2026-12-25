@@ -1,0 +1,49 @@
+name: Bob Shared Handy Debug Compile
+on:
+  push:
+    branches: ['lab/bob-shared-order-flow-20261225']
+    paths:
+      - '.github/workflows/bob-shared-handy-compile.yml'
+      - 'android_companion/app/src/**'
+permissions:
+  contents: read
+jobs:
+  handy-debug:
+    if: github.repository == 'ichrob/gold-dashboard1' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+          cache-disabled: true
+      - name: Android 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          test -n "$sdkmanager"
+          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile and test disposable Handy source candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ops/ci/retry-maven-central.sh gradle -p android_companion :app:assembleDebug :app:testDebugUnitTest --tests 'ch.bob.degirocompanion.SharedOfflineOrderContractTest' --no-daemon --stacktrace
+          apk=android_companion/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='ch.bob.degirocompanion.stable.voicetest'"
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          p = Path("android_companion/app/build/test-results/testDebugUnitTest/TEST-ch.bob.degirocompanion.SharedOfflineOrderContractTest.xml")
+          root = ET.parse(p).getroot()
+          assert root.attrib["tests"] == "5", root.attrib
+          assert root.attrib["failures"] == root.attrib["errors"] == "0", root.attrib
+          print("BOB_HANDY_SHARED_NATIVE_UNIT_TESTS 5/5")
+          PY
