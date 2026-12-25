@@ -63,7 +63,8 @@ def listing():
         return [dict(row) for row in db.execute("SELECT id,task,path,created,updated,archived FROM drafts ORDER BY created DESC,id DESC")]
 
 def get(ident):
-    if not isinstance(ident,str) or len(ident)!=32:
+    if (not isinstance(ident,str) or len(ident)!=32
+            or any(c not in "0123456789abcdef" for c in ident)):
         raise ValueError("Ungültige Entwurfs-ID.")
     with connection() as db:
         row=db.execute("SELECT * FROM drafts WHERE id=?",(ident,)).fetchone()
@@ -98,3 +99,4 @@ def check_base(ident, source_reader):
     match=digest==draft["proposal"]["base_sha256"]
     return {"matches":match,"current_sha256":digest,
             "status":"Ausgangsversion unverändert" if match else "Ausgangsversion verändert; Vorschlag neu erstellen"}
+
