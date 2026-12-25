@@ -18,7 +18,7 @@ internal object LocalToolsDiagnosticsPolicy {
     enum class SurfaceState { PENDING, OK, INCOMPLETE }
 
     enum class Event {
-        BUILD_FIRST_CHECK, BUILD_UPDATED_CHECK, BUILD_CHECK_UNCERTAIN,
+        BUILD_FIRST_CHECK, BUILD_UPDATED_CHECK, BUILD_CHECK_UNCERTAIN, BUILD_CHECK_RECOVERED,
         STATUS_CHANGED, SURFACE_OK, SURFACE_INCOMPLETE, PROBE_RECEIVED,
         TOOL_OPEN_FAILED, HANDOFF_FAILED, REPORT_FAILED
     }
@@ -35,13 +35,15 @@ internal object LocalToolsDiagnosticsPolicy {
         }
     }
 
-    fun needsBuildCheck(current: Long?, checked: Long): Boolean =
-        current != null && current > 0 && checked != current
+    fun needsBuildCheck(current: Long?, checked: Long, complete: Boolean = true): Boolean =
+        current != null && current > 0 && (checked != current || !complete)
 
-    fun surfaceState(attached: Boolean, truncated: Boolean, markers: List<Int>, probeDeclared: Boolean): SurfaceState {
+    fun surfaceState(attached: Boolean, truncated: Boolean, markers: List<Int>, probeDeclared: Boolean,
+                     expectedActions: Int, validActions: Int, clickable: Int, unlabelled: Int): SurfaceState {
         if (!attached) return SurfaceState.PENDING
         return if (!truncated && markers.isNotEmpty() &&
-            markers.all { it == 1 } && probeDeclared) SurfaceState.OK
+            markers.all { it == 1 } && probeDeclared && expectedActions > 0 &&
+            validActions == expectedActions && clickable == expectedActions && unlabelled == 0) SurfaceState.OK
         else SurfaceState.INCOMPLETE
     }
 

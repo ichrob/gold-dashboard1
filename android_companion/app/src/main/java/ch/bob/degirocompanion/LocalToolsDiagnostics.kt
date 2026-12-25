@@ -64,22 +64,27 @@ internal object LocalToolsDiagnostics {
         return Snapshot(System.currentTimeMillis(), build(context), states)
     }
 
-    /** One lightweight check on the first foreground start of each installed build. */
+    /** Reuse the foreground status observation. An uncertain first check may recover;
+     * never journal repeated unchanged uncertain observations or start a background task. */
     @Synchronized
-    fun checkAfterUpdate(context: Context) {
+    fun checkAfterUpdate(context: Context, read: Snapshot? = null) {
         runCatching {
             val store = prefs(context)
-            val current = build(context)
+            val current = if (read != null) read.build else build(context)
             val previous = store.getLong("checked_build", 0)
-            if (!LocalToolsDiagnosticsPolicy.needsBuildCheck(current, previous)) return
-            val observed = snapshot(context)
+                .takeIf { store.getLong("checked_at", 0) > 0 } ?: 0L
+            val complete = store.getBoolean("checked_complete", false)
+            if (!LocalToolsDiagnosticsPolicy.needsBuildCheck(current, previous, complete)) return
+            val observed = read ?: snapshot(context)
             val verifiedBuild = observed.build ?: return
             if (verifiedBuild != current) return
+            if (previous == verifiedBuild && !observed.complete) return
             store.edit().putLong("checked_build", verifiedBuild)
                 .putLong("checked_at", observed.at)
                 .putBoolean("checked_complete", observed.complete).apply()
             val code = when {
                 !observed.complete -> LocalToolsDiagnosticsPolicy.Event.BUILD_CHECK_UNCERTAIN
+                previous == verifiedBuild -> LocalToolsDiagnosticsPolicy.Event.BUILD_CHECK_RECOVERED
                 previous == 0L -> LocalToolsDiagnosticsPolicy.Event.BUILD_FIRST_CHECK
                 else -> LocalToolsDiagnosticsPolicy.Event.BUILD_UPDATED_CHECK
             }

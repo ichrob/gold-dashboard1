@@ -36,8 +36,8 @@ jobs:
     # Explicitly audited GitHub-only releases; no Render, broker, provider or DB access.
     # A mismatch fails visibly and never suppresses scheduled/manual monitoring.
     if: >-
-      (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]') || startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]') || startsWith(github.event.head_commit.message, 'Bob Watchdog #2656 clock evidence GitHub-only [skip render]'))) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && (startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]') || startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]') || startsWith(github.event.workflow_run.head_commit.message, 'Bob Watchdog #2656 clock evidence GitHub-only [skip render]')))
+      (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]') || startsWith(github.event.head_commit.message, 'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]') || startsWith(github.event.head_commit.message, 'Bob Watchdog #2656 clock evidence GitHub-only [skip render]') || startsWith(github.event.head_commit.message, 'Bob Handy: lokale Diagnose #2724 GitHub-only [skip render]'))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && (startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 GitHub-only [skip render]') || startsWith(github.event.workflow_run.head_commit.message, 'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]') || startsWith(github.event.workflow_run.head_commit.message, 'Bob Watchdog #2656 clock evidence GitHub-only [skip render]') || startsWith(github.event.workflow_run.head_commit.message, 'Bob Handy: lokale Diagnose #2724 GitHub-only [skip render]')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -53,16 +53,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          marker=BOB_2656_GITHUB_ONLY_SCOPE_VERIFIED
           case "$(git show -s --format=%s HEAD)" in
             'Bob KI-Handoff #2656 GitHub-only [skip render]'|'Bob KI-Handoff #2656 diagnostics GitHub-only [skip render]')
               expected=(.github/workflows/bob-self-healing.yml bob_ai_coordination.py test_bob_ai_coordination.py test_self_healing_workflow.py) ;;
             'Bob Watchdog #2656 clock evidence GitHub-only [skip render]')
               expected=(.github/workflows/bob-self-healing.yml ops/cloudflare-watchdog/worker.mjs ops/cloudflare-watchdog/worker.test.mjs test_self_healing_workflow.py) ;;
+            'Bob Handy: lokale Diagnose #2724 GitHub-only [skip render]')
+              expected=(
+                .github/workflows/bob-self-healing.yml
+                android_companion/app/src/androidTest/java/ch/bob/degirocompanion/LocalToolsDiagnosticsDeviceTest.kt
+                android_companion/app/src/main/java/ch/bob/degirocompanion/LocalAutomationToolsActivity.kt
+                android_companion/app/src/main/java/ch/bob/degirocompanion/LocalToolsDiagnostics.kt
+                android_companion/app/src/main/java/ch/bob/degirocompanion/LocalToolsDiagnosticsPolicy.kt
+                android_companion/app/src/main/res/values/bob_tools_ids.xml
+                android_companion/app/src/test/java/ch/bob/degirocompanion/LocalToolsDiagnosticsPolicyTest.kt
+                docs/bob_android_tools_live.md
+                test_self_healing_workflow.py
+              )
+              marker=BOB_ANDROID_2724_GITHUB_ONLY_SCOPE_VERIFIED ;;
             *) exit 1 ;;
           esac
           test "$(git show -s --format=%P HEAD | wc -w)" -eq 1
           diff -u <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort) <(git diff --name-only --no-renames HEAD^ HEAD | LC_ALL=C sort)
-          echo 'BOB_2656_GITHUB_ONLY_SCOPE_VERIFIED'
+          echo "$marker"
   monitor:
     needs: publication-guard
     # Explicitly audited Android-only releases. Keep scheduled/manual checks and other deployments intact.

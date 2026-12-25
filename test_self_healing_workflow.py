@@ -42,6 +42,51 @@ class SelfHealingWorkflowTriggerTests(unittest.TestCase):
         self.assertIn("always() && !cancelled() && needs.publication-guard.result == 'skipped'", monitor)
         self.assertIn("python bob_issue_watchdog.py", monitor)
 
+    def test_android_2724_publication_guard_exact_scope_only(self):
+        import subprocess
+        import tempfile
+
+        workflow = Path(".github/workflows/bob-self-healing.yml").read_text(encoding="utf-8")
+        guard, monitor = workflow.split("  monitor:", 1)
+        title = "Bob Handy: lokale Diagnose #2724 GitHub-only [skip render]"
+        self.assertEqual(guard.count(title), 3)
+        self.assertNotIn(title, monitor)
+        self.assertIn("needs.publication-guard.result == 'skipped'", monitor)
+        shell = guard.split("      - name: Verify GitHub-only squash scope", 1)[1]
+        shell = "\n".join(line[10:] for line in shell.split("        run: |\n", 1)[1].splitlines()) + "\n"
+        paths = [
+            ".github/workflows/bob-self-healing.yml",
+            "android_companion/app/src/androidTest/java/ch/bob/degirocompanion/LocalToolsDiagnosticsDeviceTest.kt",
+            "android_companion/app/src/main/java/ch/bob/degirocompanion/LocalAutomationToolsActivity.kt",
+            "android_companion/app/src/main/java/ch/bob/degirocompanion/LocalToolsDiagnostics.kt",
+            "android_companion/app/src/main/java/ch/bob/degirocompanion/LocalToolsDiagnosticsPolicy.kt",
+            "android_companion/app/src/main/res/values/bob_tools_ids.xml",
+            "android_companion/app/src/test/java/ch/bob/degirocompanion/LocalToolsDiagnosticsPolicyTest.kt",
+            "docs/bob_android_tools_live.md",
+            "test_self_healing_workflow.py",
+        ]
+        for bad in (None, "extra", "missing", "wrong-title"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                def git(*args):
+                    return subprocess.run(["git", *args], cwd=tmp, check=True,
+                                          capture_output=True, text=True)
+                git("init", "-q")
+                git("config", "user.email", "test@example.invalid")
+                git("config", "user.name", "synthetic")
+                git("commit", "--allow-empty", "-qm", "base")
+                selected = paths[:-1] if bad == "missing" else paths
+                for name in selected + (["server.py"] if bad == "extra" else []):
+                    path = Path(tmp) / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("synthetic", encoding="utf-8")
+                git("add", ".")
+                git("commit", "-qm", title + " extra" if bad == "wrong-title" else title)
+                result = subprocess.run(["bash", "-c", shell], cwd=tmp,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, bad is None)
+                self.assertEqual("BOB_ANDROID_2724_GITHUB_ONLY_SCOPE_VERIFIED" in result.stdout,
+                                 bad is None)
+
     def test_publication_guard_uses_exact_parent_and_changed_paths(self):
         import subprocess
         import tempfile
