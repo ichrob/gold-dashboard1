@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="bob_tools_title" />
+    <item type="id" name="bob_tools_automate" />
+    <item type="id" name="bob_tools_autoinput" />
+    <item type="id" name="bob_tools_voiceaccess" />
+    <item type="id" name="bob_tools_appium" />
+</resources>
