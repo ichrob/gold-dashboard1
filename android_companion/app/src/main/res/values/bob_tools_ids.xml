@@ -5,4 +5,8 @@
     <item type="id" name="bob_tools_autoinput" />
     <item type="id" name="bob_tools_voiceaccess" />
     <item type="id" name="bob_tools_appium" />
+    <item type="id" name="bob_tools_selfcheck" />
+    <item type="id" name="bob_tools_probe_status" />
+    <item type="id" name="bob_tools_probe" />
+    <item type="id" name="bob_tools_report" />
 </resources>
