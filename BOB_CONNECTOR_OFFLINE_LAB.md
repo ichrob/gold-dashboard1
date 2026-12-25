@@ -80,3 +80,12 @@ created or the real MCP probe does not return all three passing checks, the
 mandatory SDK test fails. No test results may be inferred from the workflow
 definition; only the completed run is evidence. The V1 36-case local suite
 also passed again with the fifth tool present but the SDK absent locally.
+
+### Verified V2 result (25 December 2026)
+
+Original wheel SHA-256 verified; package 3.0.36 installed; dependency check
+passed. The real MCP client received all three model checks as true and the
+36 regression cases passed in the network-isolated run. This is acceptance of
+the isolated read-model and synthetic simulation scope, not broker connectivity
+or live trading. See [run 51748604320](https://github.com/ichrob/gold-dashboard1/actions/runs/51748604320)
+and the machine-readable `bob_connector_lab_v2_acceptance.json`.

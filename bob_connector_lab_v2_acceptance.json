@@ -1,0 +1,34 @@
+{
+  "date": "2026-12-25",
+  "testedCommit": "83d32cbdce8a099f71b5cc79864572f8d2dc7f70",
+  "runId": 51748604320,
+  "jobId": 159976014074,
+  "runUrl": "https://github.com/ichrob/gold-dashboard1/actions/runs/51748604320",
+  "conclusion": "success",
+  "completedAt": "2026-12-25T07:36:57.2068797Z",
+  "wheelSha256": "adadd5c8f7c42191108f9897b7b704c29b0a8cdf161b2b722acdc03cd4df97a0",
+  "wheelVerified": true,
+  "dependenciesChecked": true,
+  "regressionTests": 36,
+  "failed": 0,
+  "fixtureMatrixCombinations": 36,
+  "sdkModelProof": {
+    "accountConnected": false,
+    "actualBrokerCompatibility": "NOT_TESTED",
+    "clientCreated": false,
+    "expectedVersion": "3.0.36",
+    "installedVersion": "3.0.36",
+    "models": {
+      "openOrdersReadModel": true,
+      "portfolioReadModel": true,
+      "warrantsSearchModel": true
+    },
+    "realOrders": 0,
+    "scope": "LOCAL_SDK_MODELS_ONLY",
+    "status": "MODEL_FIXTURE_PASSED"
+  },
+  "scope": "Original connector package + local MCP + existing Bob simulator; read-only schema compatibility and synthetic receipts",
+  "networkIsolation": "unprivileged network namespace plus Python audit hook; no broker access",
+  "productionAcceptance": "NOT_TESTED",
+  "realOrders": 0
+}
