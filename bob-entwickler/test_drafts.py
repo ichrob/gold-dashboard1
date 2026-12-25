@@ -58,6 +58,21 @@ class DraftTests(unittest.TestCase):
             drafts.archive(ident,"false")
         self.assertEqual(drafts.get(ident)["archived"],0)
 
+    def test_get_rejects_invalid_id_before_opening_database(self):
+        invalid = (None, 123, b"a"*32, "", "a"*31, "a"*33,
+                   "g"*32, "A"*32, "a"*31+"\n", "a"*31+" ", "０"*32)
+        with patch.object(drafts,"connection") as connect:
+            for ident in invalid:
+                with self.subTest(ident=ident):
+                    with self.assertRaisesRegex(ValueError,"^Ungültige Entwurfs-ID\\.$"):
+                        drafts.get(ident)
+            connect.assert_not_called()
+
+    def test_get_accepts_exact_lowercase_hex_id(self):
+        ident="0123456789abcdef"*2
+        drafts.save("Beispiel",self.proposal,self.original,ident=ident)
+        self.assertEqual(drafts.get(ident)["id"],ident)
+
     def test_auto_save_in_proposal_flow(self):
         response={"message":{"content":json.dumps({"replacement":"x = 2\n","summary":"Test"})}}
         with patch.object(app,"MODEL","test"),patch.object(app,"read_source",return_value=self.original),patch.object(app,"request_json",return_value=response),patch.object(app,"github") as git:
@@ -67,3 +82,4 @@ class DraftTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
