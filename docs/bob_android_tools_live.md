@@ -15,4 +15,16 @@ Das Skript prüft nur feste Bob-Markierungen; es bricht bei abweichender Vorderg
 
 Die Diagnose ist eine echte Geräteprüfung, keine Simulation. Installiert bzw. aktiviert bedeutet nicht, dass ein Dienst erfolgreich zusammenarbeitet. Die Drittanbieter-Automatisierung von Echtgeldorders ist nicht Bestandteil der Integration. Die bestehende Freigabe-/Orderlogik bleibt unverändert. DEGIRO unterstützt keine automatisierten Trades bzw. Drittanbieter-Automatisierung: https://www.degiro.ch/helpdesk/de/handelsplattform/verwendung-der-handelsplattform/kann-ich-mit-degiro-automatisierte-trades-oder
 
-Quellcode-Kandidat: noch nicht gebaut, originalsigniert oder auf dem Gerät verifiziert. Keine Render-/Termux-Änderungen.
+
+
+## Lokaldiagnose ohne Entwicklungsrechner
+
+Bob Handy → Entwickler → Android-Werkzeuge. Kein Appium-Server, Android-Debugging, Root, Render oder Termux für die lokale Bob-Prüfung nötig. Die vorhandene externe Appium-Prüfung bleibt optional und separat.
+
+- Drei fest definierte Apps: Paketstatus beim Öffnen, Zurückkehren und alle 15 Sekunden ausschliesslich bei geöffneter/aktiver Werkzeugansicht. Keine Hintergrundüberwachung. Status "unbekannt" bleibt offen. Keine fremden Dienste werden aktiviert oder gesteuert.
+- Automatische Erstprüfung beim ersten Vordergrundstart jedes installierten Builds. Separater Zeitstempel, Build und Vollständigkeit; das ist kein Nachweis einer erfolgreich bedienten Fremd-App.
+- Analyse ausschliesslich des privaten View-Hierarchie-Wurzelelements der Bob-Werkzeugansicht, begrenzt auf 256 Elemente und Tiefe 16. Erwartete eindeutige Markierungen, anklickbare Elemente im Layout und sichtbare Elemente, unbeschriftete Elemente sowie deklarierter Listener des lokalen Prüfknopfs. Es werden keine Texte oder Screenshots gesammelt. Keine Analyse einer Fremd-App.
+- Automatische Strukturprüfung; die manuelle harmlose Bedienprobe bestätigt, dass ein Ereignis in Bob angekommen ist. Kein programmgesteuerter Klick in der produktiven App. Die Quelle eines empfangenen Ereignisses kann nicht zuverlässig bestimmt werden. Installiert/aktiviert bedeutet nicht erfolgreich ausgeführte Automate- oder AutoInput-Abläufe.
+- Privates, begrenztes lokales Protokoll (24 feste Ereigniscodes, Build, Zeit). Keine willkürlichen Fehlermeldungen, Konto- oder Orderdaten. Statuswechsel werden protokolliert, nicht jeder Prüfintervall.
+- Zusammenfassenden Bericht anzeigen oder auf ausdrücklichen Druck per Android-Teilen-Dialog an ein selbst gewähltes Ziel übergeben. Kein automatischer Upload, keine neuen Berechtigungen, keine neue Serveranbindung. Der Bericht ist lokaler Befund und kein authentifizierter Fernnachweis.
+- CI: reine Status-/Protokoll-Unit-Tests und echte Android-Instrumentierung der lokalen Bob-Ansicht; nur der harmlose Bob-Prüfknopf wird im Instrumentierungstest ausgelöst. Keine DEGIRO-Interaktion; die Originalsignatur bleibt der bestehenden Stable-Release-Pipeline vorbehalten.
