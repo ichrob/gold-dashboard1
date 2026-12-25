@@ -104,3 +104,33 @@ The last test compares the reported historical order terms and original
 confirmation identity; it does not create an order or manufacture a prepared
 order. Aggregate counts only. No raw original or normalized personal data
 belongs in GitHub or public logs.
+
+## V3 — read-time quality and order-history lifecycle
+
+The V2 envelope stays compatible, and the existing MCP read tools remain
+available. The catalogue now recalculates the 90-second reference quote
+freshness at actual read time: a timestamp which was invalid at assembly
+cannot later become valid. Fresh reference quotes are still **not** proven
+DEGIRO executable quotes. The new fifth tool, `bob_readonly_health`, provides
+aggregate product quality, host-order-read age (75 minutes for an hourly
+reader), reported order lifecycle, quantity contradictions, and differences
+against the previous valid snapshot of this running MCP process. Receipt
+corroboration, actual independent execution and data freshness remain separate.
+
+Repeated observations do not create orders; missing history rows are not
+interpreted as cancellation or execution. A same-time alteration of provider
+order fields is rejected; later independent mail-receipt enrichment is
+permitted. Invalid JSON, a missing file or rollback yields explicit unavailable
+health rather than a green current status. Restarting the MCP process resets
+its in-memory baseline; this monitor does not implement a durable broker order
+ledger, automatic retry, authentication, or an Android transport. The app/host
+can consume the aggregate response schema `bob-readonly-monitor-v3` through an
+authorized private transport; none is installed by this update. All outputs
+are observation-only, including when no issue is identified.
+
+Additional software checks:
+`python -m unittest -v test_bridge test_receipt_evidence test_monitor`
+`python test_mcp_monitor.py`
+`python test_refresh.py`
+`python test_mcp.py /private/snapshot.json`
+No orders, account changes, new service, fees or provider calls from the module.

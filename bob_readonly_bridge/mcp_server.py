@@ -7,10 +7,14 @@ def guard(event,args):
 def main():
     from bridge import load_snapshot, summary, compare, replace_snapshot
     path=os.environ["BOB_READONLY_SNAPSHOT"]
+    from monitor import at_read, health, delta
     snapshot=load_snapshot(path)
+    previous=None
     def current():
-        nonlocal snapshot
-        snapshot=replace_snapshot(snapshot,load_snapshot(path))
+        nonlocal snapshot,previous
+        new=replace_snapshot(snapshot,load_snapshot(path))
+        if new != snapshot:
+            previous,snapshot=snapshot,new
         return snapshot
     sys.addaudithook(guard)
     from mcp.server.fastmcp import FastMCP
@@ -22,7 +26,7 @@ def main():
         return summary(current())
     @app.tool(annotations=hints)
     def bob_readonly_catalog()->dict:
-        s=current()
+        s=at_read(current())
         return {"schema":s["schema"],"auditAt":s["auditAt"],"listAt":s["listAt"],"products":s["products"]}
     @app.tool(annotations=hints)
     def bob_readonly_order_observations()->dict:
@@ -31,5 +35,16 @@ def main():
     @app.tool(annotations=hints)
     def bob_readonly_compare(brokerOrderRef:str,isin:str,currency:str,side:str,quantity:str,limit:str|None=None,orderType:str="LIMIT",stop:str|None=None)->dict:
         return compare(current(),dict(brokerOrderRef=brokerOrderRef,isin=isin,currency=currency,side=side,quantity=quantity,limit=limit,orderType=orderType,stop=stop))
+    @app.tool(annotations=hints)
+    def bob_readonly_health()->dict:
+        # Invalid/missing/rolled-back input must not appear healthy or silently
+        # turn the last good observation into a current broker reading.
+        try:
+            s=current()
+        except (OSError,ValueError,KeyError,TypeError):
+            return {"monitorSchema":"bob-readonly-monitor-v3","scope":"READ_ONLY_OBSERVATIONS",
+                    "state":"SNAPSHOT_UNAVAILABLE_OR_REJECTED","lastValidSnapshotAt":snapshot["fetchedAt"],
+                    "brokerExecutionVerified":0,"canSubmitOrder":False,"realOrdersCreated":0}
+        return {**health(s),"state":"OBSERVATIONS_AVAILABLE","transition":delta(previous,s)}
     app.run(transport="stdio")
 if __name__=="__main__": main()

@@ -9,7 +9,7 @@ async def run(path):
     async with stdio_client(p) as (r,w):
         async with ClientSession(r,w) as session:
             await session.initialize(); names={t.name for t in (await session.list_tools()).tools}
-            assert names=={"bob_readonly_summary","bob_readonly_catalog","bob_readonly_order_observations","bob_readonly_compare"}
+            assert names=={"bob_readonly_summary","bob_readonly_catalog","bob_readonly_order_observations","bob_readonly_compare","bob_readonly_health"}
             async def call(name,args):
                 result=await session.call_tool(name,args); assert not result.isError
                 return result.structuredContent or json.loads(result.content[0].text)
@@ -19,6 +19,7 @@ async def run(path):
             assert c["realOrdersCreated"]==0
             d=await call("bob_readonly_compare",{"brokerOrderRef":"not-present","isin":"invalid","currency":"EUR","side":"BUY","quantity":"1","limit":"1"})
             assert d["state"]=="INVALID_REFERENCE"
+            h=await call("bob_readonly_health",{});assert h["canSubmitOrder"] is False and h["brokerExecutionVerified"]==0
             z=await session.call_tool("place_order",{}); assert z.isError
             print(json.dumps({"mcpTools":len(names),"protocolChecks":"PASS","unknownOrderMethodRejected":True,"aggregate":a},sort_keys=True))
 if __name__=="__main__": asyncio.run(run(sys.argv[1]))

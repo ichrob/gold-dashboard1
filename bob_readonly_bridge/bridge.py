@@ -157,6 +157,13 @@ def replace_snapshot(old,new):
         a,b=time_num(old.get(k)),time_num(new.get(k))
         if a is not None and (b is None or b<a): raise ValueError("snapshot rollback: "+k)
     if old["listAt"]==new["listAt"] and {x["isin"] for x in old["products"]}!={x["isin"] for x in new["products"]}: raise ValueError("same list timestamp with conflicting membership")
+    if old["snaptradeOrdersFetchedAt"]==new["snaptradeOrdersFetchedAt"]:
+        # A late email receipt can enrich evidence, but cannot silently change
+        # the order-history payload associated with the SAME host read.
+        def provider_rows(s):
+            return [{k:v for k,v in o.items() if k!="receiptEvidence"} for o in s["orders"]]
+        if provider_rows(old)!=provider_rows(new):
+            raise ValueError("same order read timestamp with conflicting provider observations")
     return new
 def load_snapshot(path):
     f=Path(path)
