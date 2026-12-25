@@ -60,3 +60,47 @@ order creation, modification, cancellation or credential code exists.
 Tests use synthetic fixtures, except the final test may be applied locally to
 an authorized acquired snapshot. The public repository never receives actual
 product list, account identifiers, order details, or receipt contents.
+
+## V2 — original confirmation evidence and order type coverage
+
+For the same existing authorized Bob DEGIRO inbox, use only received
+confirmation mails from the exact observed DEGIRO sender domain and matching
+confirmation subject. The host may add `agentmailConfirmations` (original
+message result objects with from, labels, subject, timestamp and HTML) to the
+private input envelope. No new inbox, forwarding, account, broker login or
+notification. Treat sender header, content and local execution time as
+untrusted observations, not independent authentication.
+
+Reuse the existing Bob `trade_email_import.py` and `trade_document_import.py`
+from the pinned repository revision (Git blob SHA-1 respectively
+fc0ca5c11b02ee588c96df227e8d43265e58b542 and
+240c70225966901c071436394cdcc6c0e88439cd). The host must check those exact
+blobs before running. The parser recognizes explicit EUR execution price,
+ISIN, quantity, side and order-ID; it marks the original local time and
+authentication as unconfirmed. No other mailbox content is consumed.
+
+The bridge correlates a unique exact order-ID digest and verifies single leg,
+EXECUTED status, side and quantity. Existing independent evidence conflicts
+block enrichment; duplicate receipts are ambiguous. All receipt fields stay
+under `receiptEvidence`; the original missing SnapTrade currency and instrument
+are never overwritten. The historical receipt may support an identity
+comparison but cannot verify an independently authenticated fill, UTC time,
+current quote or trade availability. Rejected orders without a confirmation
+remain unassociated. No matching by price/date similarity, ticker or guessed
+currency.
+
+The read-only comparison additionally supports explicit STOP, STOP_LIMIT and
+MARKET terms as well as LIMIT. For STOP, require the exact previously observed
+stop value; for STOP_LIMIT require both; for MARKET require neither. Never
+substitute execution price for a limit or stop. A historical receipt plus
+reported order terms is not an original manual order-preparation record.
+
+Run:
+`python -m unittest -v test_bridge test_receipt_evidence`
+`python test_refresh.py`
+`python test_mcp.py /private/snapshot.json`
+`python test_mcp_receipts.py /private/snapshot.json`
+The last test compares the reported historical order terms and original
+confirmation identity; it does not create an order or manufacture a prepared
+order. Aggregate counts only. No raw original or normalized personal data
+belongs in GitHub or public logs.

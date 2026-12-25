@@ -29,7 +29,7 @@ def main():
         s=current()
         return {"source":"snaptrade_order_history","fetchedAt":s["snaptradeOrdersFetchedAt"],"orders":s["orders"],"activities":s["activities"],"activitiesReadSucceeded":s["activitiesReadSucceeded"],"realOrdersCreated":0}
     @app.tool(annotations=hints)
-    def bob_readonly_compare(brokerOrderRef:str,isin:str,currency:str,side:str,quantity:str,limit:str)->dict:
-        return compare(current(),dict(brokerOrderRef=brokerOrderRef,isin=isin,currency=currency,side=side,quantity=quantity,limit=limit))
+    def bob_readonly_compare(brokerOrderRef:str,isin:str,currency:str,side:str,quantity:str,limit:str|None=None,orderType:str="LIMIT",stop:str|None=None)->dict:
+        return compare(current(),dict(brokerOrderRef=brokerOrderRef,isin=isin,currency=currency,side=side,quantity=quantity,limit=limit,orderType=orderType,stop=stop))
     app.run(transport="stdio")
 if __name__=="__main__": main()

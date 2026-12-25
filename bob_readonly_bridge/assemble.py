@@ -29,7 +29,7 @@ def assemble(raw):
         items.append({**pick(x,fields),"fieldRecovery":{"observations":{k:pick(obj(terms[k]),("value","source","at","reviewedAt","conditionVerified","validityUnconfirmed")) for k in TERM_FIELDS if k in terms}},"sourceObservations":[pick(q,("bid","ask","bidAt","askAt","currency","source","isinBound")) for q in arr(x.get("sourceObservations"))]})
     orders=[]
     for x in arr(order_result["orders"]):
-        orders.append({**pick(x,("brokerage_order_id","status","price_currency","order_type","limit_price","time_placed","time_executed","execution_price")),"legs":[{**pick(y,("action","total_quantity","filled_quantity","status","execution_price")),"instrument":pick(obj(y.get("instrument")),("isin",))} for y in arr(x.get("legs"))]})
+        orders.append({**pick(x,("brokerage_order_id","status","price_currency","order_type","limit_price","stop_price","time_placed","time_executed","execution_price")),"legs":[{**pick(y,("action","total_quantity","filled_quantity","status","execution_price")),"instrument":pick(obj(y.get("instrument")),("isin",))} for y in arr(x.get("legs"))]})
     result={"fetchedAt":raw["assembledAt"],"audit":{**pick(a,("readOnly","status","total","lastCheckedAt","listUploadedAt")),"items":items},
         "handy":{"revision":m.get("revision"),"receivedAt":m.get("receivedAt"),"items":[pick(x,("isin","currency","displayedBid","displayedAsk","displayedKo","displayedLeverage","observedAt","sourceTime","displayedTime")) for x in arr(obj(m.get("importAssessment")).get("items"))]},
         "snaptrade":{"connection":{"broker":"DEGIRO","type":"read","disabled":False,"allowsTrading":False},"personalFree":True,"ordersReadSucceeded":True,"ordersFetchedAt":raw["ordersReceivedAt"],"orders":orders}}
@@ -37,6 +37,12 @@ def assemble(raw):
     if isinstance(act.get("data"),list) and raw.get("activityAccountId")==raw.get("orderAccountId"):
         result["snaptrade"]["activitiesReadSucceeded"]=True
         result["snaptrade"]["activities"]=[{**pick(x,("id","type","trade_date","price","units","external_reference_id")),"currency":obj(x.get("currency")).get("code"),"isin":obj(x.get("instrument")).get("isin") or obj(x.get("symbol")).get("isin")} for x in arr(act["data"])]
+    if isinstance(raw.get("agentmailConfirmations"),list):
+        # Reuse the original parser from Bob's pinned project root; validate file
+        # digests in the host before importing the modules.
+        from trade_email_import import parse_confirmation, confirmation_html_text
+        from receipt_evidence import parse_agentmail
+        result["receipts"]=[v for x in arr(raw["agentmailConfirmations"]) if (v:=parse_agentmail(x,parse_confirmation,confirmation_html_text)) is not None]
     build(result)
     return result
 def write_private(path,snap):
@@ -55,5 +61,7 @@ if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("original_results");p.add_argument("private_snapshot");args=p.parse_args()
     inp=Path(args.original_results)
     if inp.stat().st_size>32_000_000: raise ValueError("oversize original input")
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parent.parent))
     snap=assemble(json.loads(inp.read_text()));write_private(args.private_snapshot,snap)
     print(json.dumps(summary(build(snap)),sort_keys=True))

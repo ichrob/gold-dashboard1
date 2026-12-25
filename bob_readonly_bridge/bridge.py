@@ -6,7 +6,7 @@ import json, re, hashlib, argparse
 from pathlib import Path
 from typing import Any
 
-VERSION = "bob-readonly-bridge-v1"
+VERSION = "bob-readonly-bridge-v2"
 MAX_ITEMS = 1000
 CURRENCIES = {"CHF", "EUR", "USD", "GBP", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK"}
 TERM_FIELDS = ("ko", "ratio", "strike", "currency", "direction", "type", "underlying", "maturity", "lastTradingDay", "issuer", "quanto")
@@ -79,7 +79,7 @@ def order(raw):
             "executionPrice":money(leg.get("execution_price"))})
     status=raw.get("status")
     return {"brokerOrderRef":ref,"reportedStatus":status if status in STATES else "UNKNOWN","currency":currency(raw.get("price_currency")),
-            "orderType":label(raw.get("order_type")),"limit":money(raw.get("limit_price")),"placedAt":stamp(raw.get("time_placed")),"executionAt":stamp(raw.get("time_executed")),
+            "orderType":label(raw.get("order_type")),"limit":money(raw.get("limit_price")),"stop":money(raw.get("stop_price")),"placedAt":stamp(raw.get("time_placed")),"executionAt":stamp(raw.get("time_executed")),
             "executionPrice":money(raw.get("execution_price")),"legs":legs,"source":"snaptrade_order_history","sourceFreshnessConfirmed":False,"executionMatched":False}
 def activity(raw):
     raw=obj(raw)
@@ -107,6 +107,8 @@ def build(doc):
     current=index(audit.get("items"),lambda x:isin(x.get("isin")))
     products=[product(v,latest.get(k),now) for k,v in sorted(current.items())]
     orders=[order(v) for _,v in sorted(index(st.get("orders"),lambda x:label(x.get("brokerage_order_id"),256)).items())]
+    from receipt_evidence import enrich
+    orders=enrich(orders,doc.get("receipts"))
     activities=[]
     if st.get("activitiesReadSucceeded") is True:
         activities=[activity(v) for _,v in sorted(index(st.get("activities"),lambda x:label(x.get("id"),256)).items())]
@@ -120,24 +122,32 @@ def summary(s):
         "knownCurrency":sum(bool(x["currency"]) for x in p),"currencyCounts":dict(Counter(x["currency"] or "UNKNOWN" for x in p)),"productStates":dict(Counter(x["sourceState"] for x in p)),"historicalHandy":sum(x["historicalHandy"] is not None for x in p),
         "withTerms":sum(bool(x["terms"]) for x in p),"withKO":sum("ko" in x["terms"] for x in p),"withRatio":sum("ratio" in x["terms"] for x in p),"withHistoricalKO":sum(bool(obj(x["historicalHandy"]).get("displayedKo")) for x in p),
         "withSourceQuoteTime":sum(bool(x["quoteSourceAt"]) for x in p),"currencyConflicts":sum(x["currencyConflict"] for x in p),"orders":len(o),"reportedOrderStates":dict(Counter(x["reportedStatus"] for x in o)),
-        "activities":len(s["activities"]),"activitiesReadSucceeded":s["activitiesReadSucceeded"],"activitiesWithCurrency":sum(bool(x["currency"]) for x in s["activities"]),"activityOrderMatches":0,"ordersWithCurrency":sum(bool(x["currency"]) for x in o),"ordersWithISIN":sum(len(x["legs"])==1 and bool(x["legs"][0]["isin"]) for x in o),"approvedProducts":0,"brokerExecutionMatches":0,"realOrdersCreated":0}
+        "receiptIdentityMatches":sum(x["receiptEvidence"]["state"]=="EXACT_REF_SIDE_QTY_RECEIPT_PENDING_AUTH" for x in o),"receiptEvidenceStates":dict(Counter(x["receiptEvidence"]["state"] for x in o)),"activities":len(s["activities"]),"activitiesReadSucceeded":s["activitiesReadSucceeded"],"activitiesWithCurrency":sum(bool(x["currency"]) for x in s["activities"]),"activityOrderMatches":0,"ordersWithCurrency":sum(bool(x["currency"]) for x in o),"ordersWithISIN":sum(len(x["legs"])==1 and bool(x["legs"][0]["isin"]) for x in o),"approvedProducts":0,"brokerExecutionMatches":0,"realOrdersCreated":0}
 def compare(s,manual):
     """Compare only an explicitly referenced, manually submitted broker order; never executes."""
     m=obj(manual); ref=label(m.get("brokerOrderRef"),256)
-    i=isin(m.get("isin")); c=currency(m.get("currency")); q=money(m.get("quantity")); l=money(m.get("limit")); side=m.get("side")
-    if not all([ref,i,c,q,l]) or side not in ("BUY","SELL"): return {"state":"INVALID_REFERENCE","executionMatched":False}
+    i=isin(m.get("isin")); c=currency(m.get("currency")); q=money(m.get("quantity")); l=money(m.get("limit")); z=money(m.get("stop")); side=m.get("side")
+    typ=m.get("orderType","LIMIT")
+    if not all([ref,i,c,q]) or side not in ("BUY","SELL") or typ not in ("LIMIT","STOP","STOP_LIMIT","MARKET"):
+        return {"state":"INVALID_REFERENCE","executionMatched":False}
+    if ((typ in ("LIMIT","STOP_LIMIT")) != bool(l) or (typ in ("STOP","STOP_LIMIT")) != bool(z)
+            or (m.get("limit") is not None and l is None) or (m.get("stop") is not None and z is None)):
+        return {"state":"INVALID_REFERENCE","executionMatched":False}
     found=[x for x in s["orders"] if x["brokerOrderRef"]==ref]
     if len(found)!=1: return {"state":"NOT_OBSERVED","executionMatched":False}
     o=found[0]; leg=o["legs"][0] if len(o["legs"])==1 else {}
+    receipt=obj(o.get("receiptEvidence")); receipt_ok=receipt.get("state")=="EXACT_REF_SIDE_QTY_RECEIPT_PENDING_AUTH"
+    ei=leg.get("isin") or (receipt.get("isin") if receipt_ok else None)
+    ec=o["currency"] or (receipt.get("currency") if receipt_ok else None)
     mismatches=[]; absent=[]
-    for k,actual,want in (("isin",leg.get("isin"),i),("currency",o["currency"],c),("side",leg.get("side"),side),("quantity",leg.get("quantity"),q),("limit",o["limit"],l)):
+    for k,actual,want in (("isin",ei,i),("currency",ec,c),("side",leg.get("side"),side),("quantity",leg.get("quantity"),q)) + ((("limit",o["limit"],l),) if typ in ("LIMIT","STOP_LIMIT") else ()) + ((("stop",o.get("stop"),z),) if typ in ("STOP","STOP_LIMIT") else ()):
         if actual is None: absent.append(k)
         elif actual!=want: mismatches.append(k)
     if len(o["legs"])!=1: absent.append("single_leg")
-    if o["orderType"]!="LIMIT": mismatches.append("order_type")
-    state="MISMATCH" if mismatches else "INSUFFICIENT_EVIDENCE" if absent else "REPORTED_ORDER_MATCH"
+    if o["orderType"]!=typ: mismatches.append("order_type")
+    state="MISMATCH" if mismatches else "INSUFFICIENT_EVIDENCE" if absent else "HISTORICAL_RECEIPT_IDENTITY_MATCH" if receipt_ok and (not leg.get("isin") or not o["currency"]) else "REPORTED_ORDER_MATCH"
     return {"state":state,"missing":absent,"mismatched":mismatches,"reportedStatus":o["reportedStatus"],"executionMatched":False,
-            "note":"Read-only comparison. No proof of actual execution price, fill, or fresh broker state."}
+            "receiptEvidenceState":receipt.get("state"),"note":"Read-only comparison. Receipt identity may corroborate historical fields; no independent proof of execution price, fill, sender authenticity or fresh broker state."}
 def replace_snapshot(old,new):
     # Fresh fetches may refresh orders independently; never roll back product list/evidence.
     for k in ("fetchedAt","listAt","auditAt","snaptradeOrdersFetchedAt"):
