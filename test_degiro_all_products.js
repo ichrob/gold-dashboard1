@@ -192,6 +192,13 @@ const injected=combined.combine(saved,watchlist,{status:'ok',items:[
 ]},[],Date.now());
 assert.equal(injected.length,12,'Bad server ISIN rejected');
 assert(injected.every(x=>x.tradeApproved===false&&x.executableQuote===false),'Server flags cannot grant trade');
+const koRow=(info)=>combined.combine(null,[],{status:'stale',items:[{isin:ids[11],direction:'LONG',...info}]},[],originalNow)[0];
+const evidence={value:3210,at:'2026-10-19T20:00:00Z',source:'Testquelle',conditionVerified:true};
+assert.deepEqual(koRow({fieldRecovery:{observations:{ko:evidence}}}).koObservation,
+ {value:3210,at:'2026-10-19T20:00:00.000Z',source:'Testquelle',conditionVerified:true});
+for(const value of [0,-1,'3210',Infinity,null])assert.equal(koRow({fieldRecovery:{observations:{ko:{...evidence,value}}}}).koObservation,null);
+assert.equal(koRow({state:'terminated',fieldRecovery:{observations:{ko:evidence}}}).koObservation,null);
+assert.equal(koRow({fieldRecovery:{observations:{ko:evidence}}}).tradeApproved,false);
 assert.equal(combined.readWatchlist({getItem:()=>'{'}).length,0);
 console.log('DEGIRO unified products: holdings/watchlist/audit union, freshness, safety and dedupe passed');
 
@@ -219,3 +226,4 @@ assert.equal(repaired.items[0].lastSeenAt,new Date(observed1).toISOString(),'Fut
 assert.equal(repaired.items[0].brokerTradeable,false);
 assert.equal(combined.updateEvidenceHistory({getItem:()=>null,setItem(){}},[],new Date(observed1).toISOString(),observed2).saved,false,'Silent write failure cannot report success');
 console.log('History safety: corrupt store, future timestamps, invalid clock and silent write failure passed');
+

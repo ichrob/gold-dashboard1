@@ -18,8 +18,10 @@ const csv=[
 ].join('\n');
 const audit={
  status:'stale',lastCheckedAt:'2026-10-19T19:34:00Z',
- items:ids.slice(4,12).map(isin=>({isin,direction:'SHORT',
+ items:ids.slice(4,12).map((isin,i)=>({isin,direction:i===7?'LONG':'SHORT',
   state:'analysis-evidence-complete',quoteSourceAt:'2026-10-19T19:33:00Z',
+  ...(i===7?{fieldRecovery:{observations:{ko:{value:3210,at:'2026-10-19T19:33:00Z',source:'Testquelle',conditionVerified:false}}},
+   sourceObservations:[{bid:4.07,ask:4.09,bidAt:'2026-10-19T19:33:00Z',askAt:'2026-10-19T19:33:00Z',currency:'EUR',source:'Testquelle',researchOnly:true}]}:{}),
   tradeApproved:false,degiroVerified:false}))
 };
 const origin='https://bob.local.test';
@@ -59,8 +61,8 @@ const html='<!doctype html><html><head><meta charset="utf-8"><meta name="viewpor
   });
   await page.waitForFunction(()=>document.querySelector('#dgExportStatus')?.textContent?.includes('dauerhaft in Bob'));
   await page.evaluate(items=>localStorage.setItem('bobDegiroProductsV2',
-   JSON.stringify({version:2,products:items.map(isin=>({
-    isin,name:'Screenshot Watched '+isin,direction:'SHORT'})),
+   JSON.stringify({version:2,products:items.map((isin,i)=>({
+    isin,name:'Screenshot Watched '+isin,direction:i===7?'LONG':'SHORT'})),
     listUploadedAt:'2026-10-19T06:29:00Z'})),ids.slice(4,12));
   await page.locator('#dgUnifiedRefresh').click();
   await page.waitForFunction(()=>document.querySelector('#dgUnifiedSummary')?.textContent?.includes('12 verschiedene Produkte'));
@@ -80,6 +82,14 @@ const html='<!doctype html><html><head><meta charset="utf-8"><meta name="viewpor
 
   assert((await page.locator('#dgUnifiedCards').innerText()).includes('Zusätzlicher Handelsplatzbeleg für Analyse und Simulation nicht erforderlich'));
   assert((await page.locator('#dgUnifiedCards').innerText()).includes('Faktorprodukt'));
+  const longCard=page.locator('.dg-unified-card').filter({has:page.locator('.dg-direction-long')});
+  assert.equal(await longCard.count(),1);
+  assert(await page.locator('.dg-direction-short').count()>0);
+  assert.equal(await longCard.locator('.dg-direction-long').evaluate(n=>getComputedStyle(n).color),'rgb(20, 83, 45)');
+  assert.equal(await page.locator('.dg-direction-short').first().evaluate(n=>getComputedStyle(n).color),'rgb(127, 29, 29)');
+  assert.match(await longCard.locator('.dg-price-grid').innerText(),/Geld 4\.07 EUR\s+Brief 4\.09 EUR/);
+  assert.match(await longCard.innerText(),/Knock-out \(KO\): 3210/);
+  assert.match(await longCard.innerText(),/Gültigkeit offen/);
   await page.locator('#dgUnifiedFilter').selectOption('depot');
   assert.equal(await page.locator('#dgUnifiedCards .dg-unified-card').count(),5);
   await page.locator('#dgUnifiedFilter').selectOption('watch');
@@ -113,3 +123,4 @@ const html='<!doctype html><html><head><meta charset="utf-8"><meta name="viewpor
   console.log('DEGIRO combined products UI passed: 12 unique, 5 depot, 8 watched, refresh, mobile and privacy');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
