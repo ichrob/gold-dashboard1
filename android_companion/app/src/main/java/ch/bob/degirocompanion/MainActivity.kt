@@ -353,6 +353,9 @@ class MainActivity : Activity() {
         button("🎤 Bob zuhören lassen – einmal tippen") { openSpeechRecognizer() }
         section = developer
         label("Aufträge, Entwicklung und Testberichte")
+        button("Android-Werkzeuge · Automate, AutoInput, Voice Access, Appium") {
+            startActivity(Intent(this, LocalAutomationToolsActivity::class.java))
+        }
         button("Bob Entwickler · Arbeitszentrale öffnen") {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://bob-entwickler.robsimon.workers.dev/"))) }
                 .onFailure { AlertDialog.Builder(this).setMessage("Bob Entwickler konnte nicht geöffnet werden.").setPositiveButton("OK", null).show() }
