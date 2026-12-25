@@ -31,6 +31,20 @@ class LocalToolsDiagnosticsDeviceTest {
             scenario.onActivity { activity ->
                 val probe = activity.findViewById<Button>(R.id.bob_tools_probe)
                 val probeState = activity.findViewById<TextView>(R.id.bob_tools_probe_status)
+                val controls = LocalAutomationToolsActivity.actionIds
+                assertEquals(13, controls.size)
+                assertEquals(13, controls.distinct().size)
+                for (id in controls) {
+                    val control = activity.findViewById<Button>(id)
+                    assertNotNull(control)
+                    assertTrue(control.isEnabled && control.isClickable && control.isShown)
+                    assertTrue(control.hasOnClickListeners())
+                    assertTrue(control.text.isNotBlank() || !control.contentDescription.isNullOrBlank())
+                }
+                val refresh = activity.findViewById<Button>(R.id.bob_tools_refresh)
+                assertTrue(refresh.performClick())
+                val surface = activity.findViewById<TextView>(R.id.bob_tools_selfcheck)
+                assertTrue(surface.text.toString().contains("lokale Bedienelemente 13/13"))
                 assertTrue(probe.isEnabled)
                 assertTrue(probe.hasOnClickListeners())
                 assertTrue(probeState.text.toString().contains("noch kein Ereignis"))
@@ -48,4 +62,31 @@ class LocalToolsDiagnosticsDeviceTest {
             }
         }
     }
+
+    @Test fun incompleteBuildCheckRecoversWithoutDuplicateJournalEntries() {
+        // Debug instrumentation only; synthetic status observations, not external app tests.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = context.getSharedPreferences("bob_local_tools_diagnostics_v1", 0)
+        val build = LocalToolsDiagnostics.build(context) ?: error("Test build unavailable")
+        assertTrue(store.edit().clear().commit())
+        try {
+            val unknown = LocalToolsDiagnostics.tools.associate { it.key to LocalToolsDiagnosticsPolicy.ToolState.SERVICE_UNKNOWN }
+            val known = LocalToolsDiagnostics.tools.associate { it.key to LocalToolsDiagnosticsPolicy.ToolState.DISABLED }
+            val first = LocalToolsDiagnostics.Snapshot(100L, build, unknown)
+            LocalToolsDiagnostics.checkAfterUpdate(context, first)
+            assertEquals(false, LocalToolsDiagnostics.lastBuildCheck(context)?.complete)
+            LocalToolsDiagnostics.checkAfterUpdate(context, first.copy(at = 200L))
+            assertEquals(1, LocalToolsDiagnostics.journal(context)?.size)
+            LocalToolsDiagnostics.checkAfterUpdate(context, LocalToolsDiagnostics.Snapshot(300L, build, known))
+            assertEquals(true, LocalToolsDiagnostics.lastBuildCheck(context)?.complete)
+            assertEquals(300L, LocalToolsDiagnostics.lastBuildCheck(context)?.at)
+            LocalToolsDiagnostics.checkAfterUpdate(context, LocalToolsDiagnostics.Snapshot(400L, build, known))
+            assertEquals(listOf(LocalToolsDiagnosticsPolicy.Event.BUILD_CHECK_UNCERTAIN,
+                LocalToolsDiagnosticsPolicy.Event.BUILD_CHECK_RECOVERED),
+                LocalToolsDiagnostics.journal(context)?.map { it.event })
+        } finally {
+            assertTrue(store.edit().clear().commit())
+        }
+    }
+
 }

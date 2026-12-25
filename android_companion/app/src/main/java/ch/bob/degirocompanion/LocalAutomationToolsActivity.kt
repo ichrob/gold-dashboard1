@@ -24,6 +24,16 @@ import ch.bob.degirocompanion.LocalToolsDiagnosticsPolicy.SurfaceState
  * broker commands, permission changes, remote control or background work.
  */
 class LocalAutomationToolsActivity : Activity() {
+    companion object {
+        // Fixed controls on this single Bob-owned screen. No external windows inspected.
+        internal val actionIds = listOf(
+            R.id.bob_tools_refresh, R.id.bob_tools_probe, R.id.bob_tools_report, R.id.bob_tools_share,
+            R.id.bob_tools_automate_open, R.id.bob_tools_automate_store,
+            R.id.bob_tools_autoinput_open, R.id.bob_tools_autoinput_store,
+            R.id.bob_tools_voiceaccess_open, R.id.bob_tools_voiceaccess_store,
+            R.id.bob_tools_accessibility, R.id.bob_tools_appium_docs, R.id.bob_tools_back
+        )
+    }
     private val tools = LocalToolsDiagnostics.tools
     private val statusViews = mutableMapOf<String, TextView>()
     private lateinit var column: LinearLayout
@@ -44,7 +54,7 @@ class LocalAutomationToolsActivity : Activity() {
     private data class Surface(
         val state: SurfaceState, val count: Int, val clickable: Int,
         val visibleClickable: Int, val unlabelledClickable: Int,
-        val uniqueMarkers: Int, val totalMarkers: Int, val probeDeclared: Boolean,
+        val uniqueMarkers: Int, val totalMarkers: Int, val validActions: Int, val probeDeclared: Boolean,
         val at: Long
     )
 
@@ -69,7 +79,8 @@ class LocalAutomationToolsActivity : Activity() {
             setPadding(0, dp(8), 0, dp(4))
             column.addView(this)
         }
-        fun button(value: String, action: () -> Unit) = Button(this).apply {
+        fun button(controlId: Int, value: String, action: () -> Unit) = Button(this).apply {
+            id = controlId
             text = value
             isAllCaps = false
             minHeight = dp(48)
@@ -94,14 +105,14 @@ class LocalAutomationToolsActivity : Activity() {
         probeView = label("Bedienprobe: noch kein Ereignis in dieser Ansicht").apply { id = R.id.bob_tools_probe_status }
         note = label("Nur Bobs eigene Diagnoseansicht. Status bedeutet nicht, dass fremde Dienste arbeiten. " +
             "Keine Fremd-App-Abläufe, Rechtevergabe oder Orderdaten.")
-        button("Status aktualisieren") { refreshStatus() }
-        button("Bob-Bedienprobe auslösen") { receiveProbe() }.id = R.id.bob_tools_probe
-        button("Diagnosebericht anzeigen") {
+        button(R.id.bob_tools_refresh, "Status aktualisieren") { refreshStatus() }
+        button(R.id.bob_tools_probe, "Bob-Bedienprobe auslösen") { receiveProbe() }
+        button(R.id.bob_tools_report, "Diagnosebericht anzeigen") {
             refreshStatus()
             AlertDialog.Builder(this).setTitle("Lokaler Bericht für Bob Owner und Entwickler")
                 .setMessage(report()).setPositiveButton("Schliessen", null).show()
-        }.id = R.id.bob_tools_report
-        button("Diagnosebericht bewusst teilen") {
+        }
+        button(R.id.bob_tools_share, "Diagnosebericht bewusst teilen") {
             refreshStatus()
             val handoff = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -118,32 +129,36 @@ class LocalAutomationToolsActivity : Activity() {
         for (tool in tools) {
             label(tool.label, 20f)
             label(tool.purpose)
-            button(tool.label + " öffnen") { openTool(tool) }
-            button(tool.label + " im Play Store ansehen") {
+            val (openId, storeId) = when (tool.key) {
+                "automate" -> R.id.bob_tools_automate_open to R.id.bob_tools_automate_store
+                "autoinput" -> R.id.bob_tools_autoinput_open to R.id.bob_tools_autoinput_store
+                else -> R.id.bob_tools_voiceaccess_open to R.id.bob_tools_voiceaccess_store
+            }
+            button(openId, tool.label + " öffnen") { openTool(tool) }
+            button(storeId, tool.label + " im Play Store ansehen") {
                 launch(Intent(Intent.ACTION_VIEW,
                     Uri.parse("https://play.google.com/store/apps/details?id=" + tool.pkg)),
                     "Play Store konnte nicht geöffnet werden.")
             }
         }
-        button("Android-Bedienungshilfen öffnen (persönliche Einstellung)") {
+        button(R.id.bob_tools_accessibility, "Android-Bedienungshilfen öffnen (persönliche Einstellung)") {
             launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
                 "Android-Einstellungen konnten nicht geöffnet werden.")
         }
         label("Appium", 20f)
         label("Externe Gerätediagnose bleibt optional. Die obige Lokaldiagnose benötigt für die " +
             "Bob-eigene Ansicht keinen Rechner. Appium- oder Fremd-App-Funktion wird damit nicht bescheinigt.")
-        button("Appium-Dokumentation öffnen") {
+        button(R.id.bob_tools_appium_docs, "Appium-Dokumentation öffnen") {
             launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://appium.io/docs/en/latest/")),
                 "Dokumentation konnte nicht geöffnet werden.")
         }
-        button("Zurück zu Bob") { finish() }
+        button(R.id.bob_tools_back, "Zurück zu Bob") { finish() }
         setContentView(ScrollView(this).apply { addView(column) })
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
-        LocalToolsDiagnostics.checkAfterUpdate(this)
         refreshStatus()
         // The first actual hierarchy check must wait for attachment.
         column.post { if (resumed) scanOwnContent() }
@@ -167,6 +182,7 @@ class LocalAutomationToolsActivity : Activity() {
         if (!resumed) return
         val read = LocalToolsDiagnostics.snapshot(this)
         observation = read
+        LocalToolsDiagnostics.checkAfterUpdate(this, read)
         for (tool in tools) {
             val state = read.states[tool.key] ?: LocalToolsDiagnosticsPolicy.ToolState.INSTALL_UNKNOWN
             statusViews[tool.key]?.text = tool.label + ": " + state.display
@@ -190,12 +206,13 @@ class LocalAutomationToolsActivity : Activity() {
         if (!resumed || !column.isAttachedToWindow) return
         val ids = listOf(R.id.bob_tools_title, R.id.bob_tools_automate, R.id.bob_tools_autoinput,
             R.id.bob_tools_voiceaccess, R.id.bob_tools_appium, R.id.bob_tools_selfcheck,
-            R.id.bob_tools_probe_status, R.id.bob_tools_probe, R.id.bob_tools_report)
+            R.id.bob_tools_probe_status) + actionIds
         val markers = ids.associateWith { 0 }.toMutableMap()
         var count = 0
         var clickable = 0
         var visibleClickable = 0
         var unlabelledClickable = 0
+        var validActions = 0
         var probeDeclared = false
         var truncated = false
         fun walk(view: View, depth: Int) {
@@ -206,16 +223,16 @@ class LocalAutomationToolsActivity : Activity() {
             count++
             if (view.id in markers) markers[view.id] = markers.getValue(view.id) + 1
             val enabledClickable = view.isEnabled && view.isClickable && view.isShown
+            val labelled = !view.contentDescription.isNullOrBlank() ||
+                (view is TextView && !view.text.isNullOrBlank())
             if (enabledClickable) {
                 clickable++
                 if (view.getGlobalVisibleRect(Rect())) visibleClickable++
-                val labelled = !view.contentDescription.isNullOrBlank() ||
-                    (view is TextView && !view.text.isNullOrBlank())
                 if (!labelled) unlabelledClickable++
             }
-            if (view.id == R.id.bob_tools_probe) {
-                probeDeclared = view is Button && enabledClickable && view.hasOnClickListeners()
-            }
+            val validAction = view is Button && enabledClickable && labelled && view.hasOnClickListeners()
+            if (view.id in actionIds && validAction) validActions++
+            if (view.id == R.id.bob_tools_probe) probeDeclared = validAction
             if (view is ViewGroup) {
                 for (i in 0 until view.childCount) {
                     if (count >= LocalToolsDiagnosticsPolicy.MAX_VIEWS) {
@@ -227,9 +244,10 @@ class LocalAutomationToolsActivity : Activity() {
             }
         }
         walk(column, 0)
-        val state = LocalToolsDiagnosticsPolicy.surfaceState(true, truncated, markers.values.toList(), probeDeclared)
+        val state = LocalToolsDiagnosticsPolicy.surfaceState(true, truncated, markers.values.toList(),
+            probeDeclared, actionIds.size, validActions, clickable, unlabelledClickable)
         val result = Surface(state, count, clickable, visibleClickable, unlabelledClickable,
-            markers.values.count { it == 1 }, ids.size, probeDeclared, System.currentTimeMillis())
+            markers.values.count { it == 1 }, ids.size, validActions, probeDeclared, System.currentTimeMillis())
         surface = result
         checkView.text = surfaceText(result)
         if (state != lastLoggedSurface) {
@@ -244,7 +262,8 @@ class LocalAutomationToolsActivity : Activity() {
         return "Oberfläche: " + label + " · feste Markierungen " + result.uniqueMarkers + "/" + result.totalMarkers +
             " · Elemente " + result.count + " · anklickbar im Layout " + result.clickable +
             " · im sichtbaren Ausschnitt " + result.visibleClickable + " · ohne Beschriftung " +
-            result.unlabelledClickable + " · Prüftaste " + (if (result.probeDeclared) "vorhanden" else "nicht nachgewiesen")
+            result.unlabelledClickable + " · lokale Bedienelemente " + result.validActions + "/" + actionIds.size +
+            " (Struktur/Listener, keine Fremdaktion) · Prüftaste " + (if (result.probeDeclared) "vorhanden" else "nicht nachgewiesen")
     }
 
     private fun receiveProbe() {
@@ -266,7 +285,7 @@ class LocalAutomationToolsActivity : Activity() {
         val read = observation
         val checked = LocalToolsDiagnostics.lastBuildCheck(this@LocalAutomationToolsActivity)
         val events = LocalToolsDiagnostics.journal(this@LocalAutomationToolsActivity)
-        appendLine("BOB-LOKALDIAGNOSE/1 · Bob Owner / Bob Entwickler")
+        appendLine("BOB-LOKALDIAGNOSE/2 · Bob Owner / Bob Entwickler")
         appendLine("Geltungsbereich: eigene Bob-Werkzeugansicht, keine Fremd-App-Funktionsprüfung")
         appendLine("Build: " + (read?.build?.toString() ?: "unbekannt"))
         appendLine("Statuszeit (UTC): " + LocalToolsDiagnostics.utc(read?.at ?: 0L))

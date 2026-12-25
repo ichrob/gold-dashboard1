@@ -9,4 +9,15 @@
     <item type="id" name="bob_tools_probe_status" />
     <item type="id" name="bob_tools_probe" />
     <item type="id" name="bob_tools_report" />
+    <item type="id" name="bob_tools_refresh" />
+    <item type="id" name="bob_tools_share" />
+    <item type="id" name="bob_tools_automate_open" />
+    <item type="id" name="bob_tools_automate_store" />
+    <item type="id" name="bob_tools_autoinput_open" />
+    <item type="id" name="bob_tools_autoinput_store" />
+    <item type="id" name="bob_tools_voiceaccess_open" />
+    <item type="id" name="bob_tools_voiceaccess_store" />
+    <item type="id" name="bob_tools_accessibility" />
+    <item type="id" name="bob_tools_appium_docs" />
+    <item type="id" name="bob_tools_back" />
 </resources>

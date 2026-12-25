@@ -24,13 +24,16 @@ class LocalToolsDiagnosticsPolicyTest {
         assertTrue(LocalToolsDiagnosticsPolicy.needsBuildCheck(11821L, 0L))
         assertTrue(LocalToolsDiagnosticsPolicy.needsBuildCheck(11820L, 11821L))
         assertFalse(LocalToolsDiagnosticsPolicy.needsBuildCheck(11821L, 11821L))
+        assertTrue(LocalToolsDiagnosticsPolicy.needsBuildCheck(11821L, 11821L, false))
+        assertFalse(LocalToolsDiagnosticsPolicy.needsBuildCheck(null, 11821L, false))
+        assertFalse(LocalToolsDiagnosticsPolicy.needsBuildCheck(0L, 11821L, false))
         assertFalse(LocalToolsDiagnosticsPolicy.needsBuildCheck(null, 11821L))
         assertFalse(LocalToolsDiagnosticsPolicy.needsBuildCheck(0L, 0L))
     }
 
     @Test fun surfaceRequiresAttachmentUniqueMarkersAndDeclaredProbe() {
         fun state(attached: Boolean, capped: Boolean, markers: List<Int>, probe: Boolean) =
-            LocalToolsDiagnosticsPolicy.surfaceState(attached, capped, markers, probe)
+            LocalToolsDiagnosticsPolicy.surfaceState(attached, capped, markers, probe, 13, 13, 13, 0)
         assertEquals(SurfaceState.OK, state(true, false, listOf(1,1,1), true))
         assertEquals(SurfaceState.PENDING, state(false, false, listOf(1), true))
         assertEquals(SurfaceState.INCOMPLETE, state(true, true, listOf(1), true))
@@ -38,6 +41,16 @@ class LocalToolsDiagnosticsPolicyTest {
         assertEquals(SurfaceState.INCOMPLETE, state(true, false, listOf(1,2), true))
         assertEquals(SurfaceState.INCOMPLETE, state(true, false, listOf(1), false))
         assertEquals(SurfaceState.INCOMPLETE, state(true, false, emptyList(), true))
+    }
+
+    @Test fun surfaceRequiresAllFixedControlsAndNoUnlabelledOrUnexpectedClickables() {
+        fun state(valid: Int, clickable: Int, unlabelled: Int) =
+            LocalToolsDiagnosticsPolicy.surfaceState(true, false, List(20) { 1 }, true, 13, valid, clickable, unlabelled)
+        assertEquals(SurfaceState.OK, state(13, 13, 0))
+        assertEquals(SurfaceState.INCOMPLETE, state(12, 13, 0))
+        assertEquals(SurfaceState.INCOMPLETE, state(13, 14, 0))
+        assertEquals(SurfaceState.INCOMPLETE, state(13, 12, 0))
+        assertEquals(SurfaceState.INCOMPLETE, state(13, 13, 1))
     }
 
     @Test fun boundedLogOnlyRetainsTypedEventsAndNoArbitraryContent() {
