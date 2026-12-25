@@ -125,6 +125,15 @@ function brokerDisplayQuote(info){
  return {bid:q.bid,ask:q.ask,currency:q.currency,displayedTime:q.displayedTime,venue:q.venue,
   historicalOnly:true,tradeApproved:false};
 }
+// Same field-recovery evidence used by the existing audit panel. Display only;
+// never derive KO validity or any eligibility from a numeric observation.
+function koObservation(info){
+ const e=info?.fieldRecovery?.observations?.ko;
+ if(!validIsin(info?.isin)||factorExcluded(info)||info.state==='terminated'||
+  typeof e?.value!=='number'||!Number.isFinite(e.value)||e.value<=0)return null;
+ return {value:e.value,at:safeTime(e.at),source:typeof e.source==='string'?e.source.slice(0,120):'Produktrecherche',
+  conditionVerified:e.conditionVerified===true};
+}
 function safeAudit(report){
  if(!report||!Array.isArray(report.items))return {items:[],status:'unavailable',checkedAt:null};
  const status=['ok','partial','stale'].includes(report.status)?report.status:'unavailable';
@@ -174,7 +183,7 @@ function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
   if(!indexed.has(isin))indexed.set(isin,{
    isin,name:isin,quantity:null,currency:'',csvValue:'',csvPrice:'',inDepot:false,
    inWatchlist:false,inAudit:false,direction:'',productKind:'unverified',
-   quote:null,brokerDisplayQuote:null,sourceStatus:'',quoteSourceAt:null,auditStatus:'',tradeApproved:false,
+   quote:null,brokerDisplayQuote:null,koObservation:null,sourceStatus:'',quoteSourceAt:null,auditStatus:'',tradeApproved:false,
    degiroConnected:false,executableQuote:false,rankingEligible:false
   });
   return indexed.get(isin);
@@ -208,6 +217,7 @@ function combine(depot,watchlist,audit,visibleQuotes=[],now=Date.now()){
   x.quoteSourceAt=safeTime(info.quoteSourceAt);
   x.rankingProof=rankingProof(info,a.status,now);
   x.brokerDisplayQuote=brokerDisplayQuote(info);
+  x.koObservation=koObservation(info);
   if(!x.direction&&['LONG','SHORT'].includes(info.direction))x.direction=info.direction;
   if(!x.inDepot&&!x.inWatchlist&&typeof info.name==='string')x.name=info.name.slice(0,180);
   const observation=auditQuote(info,now,a.status);
@@ -285,6 +295,12 @@ function mount(){
  '#dgCombinedProducts .dg-isin{font-family:monospace;font-size:14px;user-select:text}',
  '#dgCombinedProducts .dg-unified-meta{font-size:13px;line-height:1.6}',
  '#dgCombinedProducts .dg-unified-subtle{font-size:12px;opacity:.82;line-height:1.5}',
+ '#dgCombinedProducts .dg-direction{display:inline-block;padding:4px 9px;border-radius:6px;font-size:14px;font-weight:700}',
+ '#dgCombinedProducts .dg-direction-long{background:#dcfce7;color:#14532d;border:1px solid #15803d}',
+ '#dgCombinedProducts .dg-direction-short{background:#fee2e2;color:#7f1d1d;border:1px solid #b91c1c}',
+ '#dgCombinedProducts .dg-price-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:6px 0}',
+ '#dgCombinedProducts .dg-price-grid p{border:1px solid #cbd5e1;border-radius:7px;padding:7px;margin:0;font-size:15px;font-weight:650}',
+ '#dgCombinedProducts .dg-ko-observation{border:1px solid #cbd5e1;border-radius:7px;padding:7px;font-size:15px;font-weight:650}',
  '#dgCombinedProducts .dg-unified-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}',
  '#dgCombinedProducts .dg-depot-missing{border:1px solid #b9c8d8;border-radius:12px;padding:12px;margin:12px 0}',
  '#dgCombinedProducts .dg-depot-missing p{font-size:14px;line-height:1.55;margin:6px 0}',
@@ -364,13 +380,13 @@ function mount(){
    card.append(el(doc,'p','','Bestand laut CSV: '+x.quantity+' Stück'+
     (x.currency?' · '+x.currency:'')+' · Schlusskurs '+showMoney(x.csvPrice||'—',x.currency)));
   }else card.append(el(doc,'p','','Nicht als Depotposition im letzten CSV nachgewiesen.'));
-  if(x.direction)card.append(el(doc,'p','','Beobachtete Richtung: '+x.direction));
+  if(['LONG','SHORT'].includes(x.direction))card.append(el(doc,'p','dg-direction dg-direction-'+x.direction.toLowerCase(),'Beobachtete Richtung: '+x.direction));
   if(x.productKind==='factor')card.append(el(doc,'p','','Faktorprodukt · aus der Gold-Knock-out-Auswahl ausgeschlossen.'));
   if(x.quote){
    const q=x.quote;
-   card.append(el(doc,'p','dg-unified-meta',
-    (q.fresh?'Datierte Emittenten-/Vergleichsbeobachtung':'Veraltete Emittenten-/Vergleichsbeobachtung')+
-    ': Geld '+showMoney(q.bid,q.currency)+', Brief '+showMoney(q.ask,q.currency)));
+   card.append(el(doc,'p','dg-unified-meta',q.fresh?'Datierte Emittenten-/Vergleichsbeobachtung':'Veraltete Emittenten-/Vergleichsbeobachtung'));
+   const prices=el(doc,'div','dg-price-grid');
+   prices.append(el(doc,'p','','Geld '+showMoney(q.bid,q.currency)),el(doc,'p','','Brief '+showMoney(q.ask,q.currency)));card.append(prices);
    card.append(el(doc,'p','dg-unified-subtle',q.source+' · Originalzeit '+formatAt(q.at)+
     ' · kein DEGIRO-Ausführungskurs'));
   }else if(x.quoteSourceAt){
@@ -380,9 +396,17 @@ function mount(){
   }else card.append(el(doc,'p','dg-unified-subtle','Keine aktuelle, datierte Vergleichsquote verfügbar.'));
   if(x.brokerDisplayQuote&&x.productKind!=='factor'){
    const q=x.brokerDisplayQuote;
-   card.append(el(doc,'p','dg-unified-meta','DEGIRO-Kursanzeige-Nachweis: Geld '+showMoney(q.bid,q.currency)+', Brief '+showMoney(q.ask,q.currency)));
+   card.append(el(doc,'p','dg-unified-meta','DEGIRO-Kursanzeige-Nachweis'));
+   const prices=el(doc,'div','dg-price-grid');
+   prices.append(el(doc,'p','','Geld '+showMoney(q.bid,q.currency)),el(doc,'p','','Brief '+showMoney(q.ask,q.currency)));card.append(prices);
    card.append(el(doc,'p','dg-unified-subtle',q.venue+' · Anzeigezeit '+q.displayedTime+
     ' (Minute, Zeitzone nicht bestätigt) · historische Brokeranzeige, kein Live- oder Ausführungskurs.'));
+  }
+  if(x.productKind!=='factor'){
+   const k=x.koObservation;
+   card.append(el(doc,'p','dg-ko-observation','Knock-out (KO): '+(k?k.value:'nicht belegt')));
+   if(k)card.append(el(doc,'p','dg-unified-subtle',k.source+' · '+(k.at?'Quellenzeit '+formatAt(k.at):'Originalzeit offen')+
+    ' · '+(k.conditionVerified?'Gültigkeit im Bericht bestätigt; aktuelle Gültigkeit separat prüfen':'Gültigkeit offen')+' · keine Handelsfreigabe'));
   }
   if(x.inAudit&&x.auditStatus!=='ok')card.append(el(doc,'p','dg-unified-subtle',
    'Bob-Prüfbericht '+(x.auditStatus==='stale'?'veraltet':x.auditStatus==='partial'?'nur teilweise geprüft':'momentan nicht erreichbar')+'.'));
@@ -466,3 +490,4 @@ if(!root.document)return;
 if(root.document.readyState==='loading')root.document.addEventListener('DOMContentLoaded',mount);
 else mount();
 })(typeof globalThis!=='undefined'?globalThis:this);
+
