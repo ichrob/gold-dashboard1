@@ -8,7 +8,7 @@ internal object GoldSearchRun {
     var searchOnlyQuery: String? = null; private set
     val openingProduct get() = running && searchOnlyQuery?.let(SeriesEvidence::validIsin) == true
     val query get() = searchOnlyQuery ?: "Gold"
-    fun start() { searchOnlyQuery=null;running=true;lastCode=null;lastEventAt=null }
+    fun start() { HandsetArchiveActivityFence.invalidate();searchOnlyQuery=null;running=true;lastCode=null;lastEventAt=null }
     fun startSearch(query: String) {
         require(DegiroGoal.acceptsQuery(query))
         start(); searchOnlyQuery=query

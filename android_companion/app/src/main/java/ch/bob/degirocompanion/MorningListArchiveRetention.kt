@@ -21,7 +21,7 @@ internal object MorningListArchiveRetention {
         else -> throw IllegalArgumentException("Unknown archive classification")
     }
 
-    fun archiveOriginal(pending: java.io.File, target: java.io.File) {
+    fun archiveOriginal(pending: java.io.File, target: java.io.File) = synchronized(MorningListArchiveCompactor.lifecycleLock()) {
         // A previous "received" file may be a different payload with the same batch.
         val alternate = if (isConfirmedName(target.name)) java.io.File(target.parentFile,
             target.name.replace("morning-list-confirmed-", "morning-list-received-")) else null
@@ -31,6 +31,7 @@ internal object MorningListArchiveRetention {
             java.io.File(target.parentFile, "morning-list-previous-" + java.util.UUID.randomUUID() + ".json")
         } else target
         java.nio.file.Files.move(pending.toPath(), destination.toPath())
+        Unit
     }
 
     data class Entry(val name: String, val modifiedAtMs: Long)

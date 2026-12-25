@@ -108,6 +108,8 @@ internal object PhoneRemote {
     var onStop:((String)->Unit)?=null
     var message="Handy-Sitzung ausgeschaltet."
         private set
+    // Observation only, including an expired/in-flight session awaiting STOP.
+    internal fun archiveBlocked()=session.isNotEmpty() || busy
     fun sessionId()=session
     fun active()=session.isNotEmpty() && SystemClock.elapsedRealtime()<deadline
     fun ownerConfirmationAllowed(profile:String)=active() && settingsOnly &&
@@ -119,6 +121,7 @@ internal object PhoneRemote {
               ownerConfirmedProfile:String?=null, entryReadOnly:Boolean=false,
               resumeAfterOwnerUnlock:Boolean=false,
               unlockRehearsalOnly:Boolean=false) {
+        HandsetArchiveActivityFence.invalidate()
         require(!unlockRehearsalOnly || (entryReadOnly && resumeAfterOwnerUnlock &&
             !accountSettingsOnly && ownerConfirmedProfile==null)) {
             "Sperrtest nur nach ausdrücklichem lokalen Start, ohne Kontoauftrag."

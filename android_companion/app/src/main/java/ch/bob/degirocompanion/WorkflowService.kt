@@ -822,6 +822,7 @@ class WorkflowService : AccessibilityService() {
         return beginInternal(packageName,steps,screenshot,"","")
     }
     private fun beginInternal(app: String, steps: List<WorkflowStep>?, screenshot: Boolean, goal: String, title: String, request: String = ""): Boolean {
+        HandsetArchiveActivityFence.invalidate()
         epoch++ // Invalidate activity proposals from every preceding owner request.
         finish("Neue Sitzung")
         ownerLimits = WorkflowOwnerSettings.load(this)

@@ -97,6 +97,7 @@ internal object DegiroStopLossReadOnly {
 /** Only status codes in memory, never broker text, ISIN, PIN, prices or account data. */
 internal object DegiroReadOnlySession {
     private var running=false
+    internal fun archiveBlocked()=running
     private var deadline=0L
     var onStart:(()->Unit)?=null
     var status="Noch keine DEGIRO-Nur-Lesen-Pruefung gestartet."
@@ -105,6 +106,7 @@ internal object DegiroReadOnlySession {
         private set
 
     fun start(now:Long):Boolean {
+        HandsetArchiveActivityFence.invalidate()
         if(running)return false
         running=true;deadline=now+45_000L;lastCode="LAEUFT"
         status="DEGIRO-Nur-Lesen-Pruefung aktiv (max. 45 Sekunden). Nichts wird angeklickt."

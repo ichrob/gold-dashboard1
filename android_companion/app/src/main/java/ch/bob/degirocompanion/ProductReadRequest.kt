@@ -25,6 +25,7 @@ internal object ProductReadRequest {
      * Gold-list run may select a finite 120-second / 60-attempt budget, always
      * inside the owner's existing unlocked read session. No auto-renewal. */
     fun start(now: Long, maxDurationMillis: Long = DEFAULT_DURATION_MILLIS, maxAttempts: Int = DEFAULT_ATTEMPTS) {
+        HandsetArchiveActivityFence.invalidate()
         require(maxDurationMillis in MIN_DURATION_MILLIS..MAX_DURATION_MILLIS && maxAttempts in 1..MAX_ATTEMPTS)
         endReason = End.STOPPED; startedAt = now; lastAttempt = null; attempts = 0
         durationMillis = maxDurationMillis; attemptLimit = maxAttempts

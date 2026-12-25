@@ -21,9 +21,15 @@ internal object MorningListDelivery {
     private val archiveExecutor=Executors.newSingleThreadExecutor { work ->
         Thread(work,"Bob-List-Compaction").apply { priority=Thread.MIN_PRIORITY }
     }
+    // Shared with the compactor's static synchronized operation. Future
+    // external journal/cleanup must take this exact lock; never hold it
+    // across networking or an owner-session callback.
+    internal val archiveLifecycleLock=MorningListArchiveCompactor.lifecycleLock()
     private val archiveBusy=java.util.concurrent.atomic.AtomicBoolean(false)
     private val archiveAbort=java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var nextArchiveAttempt=0L
+    // Main-thread snapshot; archiveBusy is the worker's atomic state.
+    internal fun archiveBlocked()=waiting || archiveBusy.get()
     private var generation=0
     private var screenLease:PowerManager.WakeLock?=null
     var waiting=false
@@ -93,12 +99,17 @@ internal object MorningListDelivery {
 
     /** Only local, lossless compaction. No remote access or permanent archive deletion. */
     fun requestLocalCompaction(c:Context) {
-        if(waiting || PhoneRemote.active() || MorningReadRun.running || GoldSearchRun.running || PinReadinessProbe.running) {
+        val observed=HandsetArchiveActivityFence.observe()
+        if(HandsetArchiveAndroidLocalState.foregroundBusy()) {
             archiveAbort.set(true)
             return
         }
         val now=android.os.SystemClock.elapsedRealtime()
         if(now<nextArchiveAttempt || !archiveBusy.compareAndSet(false,true)) return
+        // Invalidate any previously issued external archive permit, without
+        // erasing a foreground invalidation that occurred during the idle check.
+        val token=HandsetArchiveActivityFence.beginIfCurrent(observed)
+        if(token==null){archiveBusy.set(false);return}
         archiveAbort.set(false)
         nextArchiveAttempt=now+30_000L
         val context=c.applicationContext
@@ -107,7 +118,7 @@ internal object MorningListDelivery {
             try {
                 val deadline=android.os.SystemClock.elapsedRealtime()+12_000L
                 saved=MorningListArchiveCompactor.compact(context.filesDir,System.currentTimeMillis(),12) {
-                    archiveAbort.get() || android.os.SystemClock.elapsedRealtime()>=deadline
+                    archiveAbort.get() || !token.current() || android.os.SystemClock.elapsedRealtime()>=deadline
                 }
                 if(saved>0) {
                     val p=prefs(context)
@@ -125,11 +136,16 @@ internal object MorningListDelivery {
     private fun archivePending(c:Context,body:JSONObject,batch:String,prefix:String) {
         require(batch.matches(Regex("[a-f0-9]{32}")))
         val safePrefix=MorningListArchiveRetention.prefix(prefix,body.optBoolean("serverReceived",false))
-        val outbox=file(c)
-        outbox.openRead().use { } // Recover an interrupted AtomicFile write first.
-        val target=File(c.filesDir,"morning-list-"+safePrefix+"-"+batch+".json")
-        // Preserve a previous version even if another payload reuses the batch.
-        MorningListArchiveRetention.archiveOriginal(outbox.baseFile,target)
+        HandsetArchiveActivityFence.invalidate() // foreground capture takes priority
+        archiveAbort.set(true)
+        synchronized(archiveLifecycleLock) {
+            archiveAbort.set(true)
+            val outbox=file(c)
+            outbox.openRead().use { } // Recover an interrupted AtomicFile write first.
+            val target=File(c.filesDir,"morning-list-"+safePrefix+"-"+batch+".json")
+            // Preserve a previous version even if another payload reuses the batch.
+            MorningListArchiveRetention.archiveOriginal(outbox.baseFile,target)
+        }
         cancel()
         reviewReceivedHistory(c)
     }
@@ -162,14 +178,24 @@ internal object MorningListDelivery {
     private fun status(c:Context,text:String) { prefs(c).edit().putString("status",text).apply() }
     fun cancel() { generation++;waiting=false }
     fun save(c:Context,body:JSONObject) {
+        HandsetArchiveActivityFence.invalidate()
         archiveAbort.set(true)
-        keepEvidencePrivate(c)
-        val f=file(c);val stream=f.startWrite()
-        try { stream.write(JSONObject(body.toString()).put("localRecognitionRevision",CAPTURE_REVISION).toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream) }
-        catch(e:Exception) { f.failWrite(stream);throw e }
+        synchronized(archiveLifecycleLock) {
+            archiveAbort.set(true)
+            keepEvidencePrivate(c)
+            val f=file(c);val stream=f.startWrite()
+            try { stream.write(JSONObject(body.toString()).put("localRecognitionRevision",CAPTURE_REVISION).toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream) }
+            catch(e:Exception) { f.failWrite(stream);throw e }
+        }
     }
     fun resume(c:Context):Boolean {
-        val body=runCatching { JSONObject(String(file(c).readFully(),Charsets.UTF_8)) }.getOrNull() ?: return false
+        HandsetArchiveActivityFence.invalidate()
+        archiveAbort.set(true)
+        val body=synchronized(archiveLifecycleLock) {
+            archiveAbort.set(true)
+            // AtomicFile.readFully can restore a backup and remove a partial file.
+            runCatching { JSONObject(String(file(c).readFully(),Charsets.UTF_8)) }.getOrNull()
+        } ?: return false
         val images=body.optJSONArray("images") ?: return false
         if(body.optInt("localRecognitionRevision")<CAPTURE_REVISION) {
             // Only reached on a new user-started run. Keep the exact legacy
