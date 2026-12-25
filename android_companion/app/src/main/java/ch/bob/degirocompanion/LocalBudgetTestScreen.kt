@@ -99,6 +99,15 @@ internal object LocalBudgetTestScreen {
             if (LocalBudgetClickPolicy.isVerified(dispatched, clickCount, status.text.toString() == success)
                 && !button.isEnabled && fixtureMatches()) {
                 // Only fixed synthetic transition scenarios; no DEGIRO or broker status.
+                // The click alone is not a fill: record UNKNOWN in the common offline contract.
+                val sharedPreparation = SharedOfflineOrderContract.PREPARATION
+                val sharedDigest = SharedOfflineOrderContract.digest(sharedPreparation)
+                val sharedProof = SharedOfflineOrderContract.proof("UNKNOWN", true)
+                val sharedProofDigest = SharedOfflineOrderContract.digest(sharedProof)
+                if (!SharedOfflineOrderContract.review(sharedPreparation, sharedDigest) ||
+                    !SharedOfflineOrderContract.verify("UNKNOWN", sharedProof, sharedProofDigest)) {
+                    stop("LOCAL_SHARED_CONTRACT_FAILED"); return
+                }
                 val traceProof = OfflineOrderTraceLab.proof()
                 val cacheProof = CachedOrderJournalAdapter.proof()
                 if (!OfflineOrderTraceLab.verified(traceProof) || !CachedOrderJournalAdapter.verified(cacheProof)) {
@@ -107,6 +116,8 @@ internal object LocalBudgetTestScreen {
                 val traceSaved = try {
                     activity.getSharedPreferences("offline_order_trace_v1", android.content.Context.MODE_PRIVATE)
                         .edit().putString("proof", traceProof).putString("cache_proof", cacheProof).putInt("local_clicks", clickCount)
+                        .putString(SharedOfflineOrderContract.KEY, sharedProof)
+                        .putString(SharedOfflineOrderContract.HASH_KEY, sharedProofDigest)
                         .putLong("at_ms", System.currentTimeMillis()).commit()
                 } catch (_: RuntimeException) { false }
                 if (!traceSaved) { stop("LOCAL_TRACE_STORAGE_FAILED"); return }
@@ -114,6 +125,8 @@ internal object LocalBudgetTestScreen {
                 val receipt = Intent()
                     .putExtra(OfflineOrderTraceLab.KEY, traceProof)
                     .putExtra(CachedOrderJournalAdapter.PROOF_KEY, cacheProof)
+                    .putExtra(SharedOfflineOrderContract.KEY, sharedProof)
+                    .putExtra(SharedOfflineOrderContract.HASH_KEY, sharedProofDigest)
                     .putExtra("outcome", "LOCAL_CLICK_OK")
                     .putExtra("observed_label", "Bestätigen")
                     .putExtra("click_count", clickCount)
