@@ -38,6 +38,12 @@ def main():
         return lab.replay(scenario, profile)
 
     @app.tool(annotations=hints)
+    def bob_lab_sdk_model_probe() -> dict:
+        """Inspect installed connector read-only data models locally, never call DEGIRO."""
+        from bob_connector_sdk_models import probe
+        return probe()
+
+    @app.tool(annotations=hints)
     def bob_lab_matrix() -> dict:
         """Run every fixed synthetic scenario against the nine isolated labels."""
         return lab.matrix()

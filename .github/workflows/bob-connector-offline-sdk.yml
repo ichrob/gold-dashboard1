@@ -1,0 +1,54 @@
+name: Bob Connector Offline SDK Lab
+on:
+  push:
+    branches: ['lab/bob-connector-offline-20261225']
+    paths:
+      - '.github/workflows/bob-connector-offline-sdk.yml'
+      - 'bob_connector_sdk_models.py'
+      - 'bob_connector_lab_mcp.py'
+      - 'test_bob_connector_lab.py'
+permissions:
+  contents: read
+jobs:
+  models:
+    if: github.repository == 'ichrob/gold-dashboard1' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Obtain and verify original published connector wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/bob-sdk-lab-venv"
+          py="$RUNNER_TEMP/bob-sdk-lab-venv/bin/python"
+          mkdir -p "$RUNNER_TEMP/bob-sdk-lab-wheels"
+          "$py" -m pip download --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps \
+            --retries 1 --timeout 20 --dest "$RUNNER_TEMP/bob-sdk-lab-wheels" degiro-connector==3.0.36
+          cd "$RUNNER_TEMP/bob-sdk-lab-wheels"
+          echo 'adadd5c8f7c42191108f9897b7b704c29b0a8cdf161b2b722acdc03cd4df97a0  degiro_connector-3.0.36-py3-none-any.whl' | sha256sum --check
+          "$py" -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: \
+            --retries 1 --timeout 20 ./degiro_connector-3.0.36-py3-none-any.whl 'mcp==1.29.0'
+          "$py" -m pip check
+      - name: Run Bob MCP and original SDK model tests with networking disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bob-sdk-lab-home"
+          # Fail instead of running online if the network namespace cannot be created.
+          # The tests run as the original unprivileged runner UID, with an empty environment.
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+            HOME="$RUNNER_TEMP/bob-sdk-lab-home" PATH=/usr/bin:/bin \
+            PYTHONDONTWRITEBYTECODE=1 BOB_REQUIRE_CONNECTOR_SDK=1 \
+            "$RUNNER_TEMP/bob-sdk-lab-venv/bin/python" -m unittest -v \
+            test_bob_connector_lab test_vollautomatisch_engine test_broker_bridge \
+            test_degiro_sandbox.SandboxTests.test_replay_and_duplicate_protection \
+            test_degiro_sandbox.SandboxTests.test_retry_after_sale_never_reopens \
+            test_degiro_sandbox.SandboxTests.test_conflicting_key_and_stop_loosening \
+            test_degiro_sandbox.SandboxTests.test_invalid_events_do_not_mutate \
+            test_degiro_sandbox.SandboxTests.test_receipts_cannot_mutate_internal_state

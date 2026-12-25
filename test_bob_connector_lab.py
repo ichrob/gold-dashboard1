@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -146,7 +147,8 @@ class ActualMCPTests(unittest.TestCase):
                     self.assertEqual(init.serverInfo.name, "bob-connector-offline-lab")
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
-                                     {"bob_lab_status", "bob_lab_catalog", "bob_lab_replay", "bob_lab_matrix"})
+                                     {"bob_lab_status", "bob_lab_catalog", "bob_lab_replay", "bob_lab_matrix",
+                                      "bob_lab_sdk_model_probe"})
                     for t in tools.tools:
                         self.assertTrue(t.annotations.readOnlyHint)
                         self.assertFalse(t.annotations.openWorldHint)
@@ -160,6 +162,20 @@ class ActualMCPTests(unittest.TestCase):
                     result = await call("bob_lab_replay", {"scenario": "target", "profile": "ema3000nov"})
                     self.assertEqual((result["buyPaper"], result["sellPaper"]), (1, 1))
                     self.assertEqual((await call("bob_lab_matrix"))["count"], 36)
+                    probe = await call("bob_lab_sdk_model_probe")
+                    self.assertFalse(probe["accountConnected"])
+                    self.assertFalse(probe["clientCreated"])
+                    self.assertEqual(probe["realOrders"], 0)
+                    if os.environ.get("BOB_REQUIRE_CONNECTOR_SDK") == "1":
+                        self.assertEqual(probe["status"], "MODEL_FIXTURE_PASSED", probe)
+                        self.assertEqual(len(probe["models"]), 3)
+                        print("BOB_SDK_MODEL_PROOF " + json.dumps(probe, sort_keys=True))
+                    elif status["sdk"]["installedVersion"] is None:
+                        self.assertEqual(probe["status"], "NOT_INSTALLED")
+                    else:
+                        self.assertIn(probe["status"], {"MODEL_FIXTURE_PASSED",
+                            "VERSION_MISMATCH", "MODEL_IMPORT_OR_VALIDATION_FAILED",
+                            "MODEL_VALIDATION_FAILED"})
                     for name, args in (("confirm_order", {}),
                                        ("bob_lab_replay", {"scenario": "live", "profile": "ema3000nov"}),
                                        ("bob_lab_replay", {"scenario": "target", "profile": "liveAccount"})):

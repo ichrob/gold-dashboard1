@@ -62,3 +62,21 @@ Treat the fixture acceptance as passed, the actual connector compatibility
 and any account/broker authorization as **not verified**. DEGIRO's published
 terms prohibit automated trading; a sanctioned broker interface would be
 needed for real automated orders.
+
+## V2: original package model compatibility
+
+The V1 receipt above records the previous local run. V2 adds the fifth local
+MCP tool `bob_lab_sdk_model_probe`: it imports only SDK data models when the
+pinned package is installed, constructs fixed fictional read-model objects,
+and reports three booleans for portfolio, open-orders and warrants-search
+schema compatibility. No broker API client, account/session creation, live
+requests or order method is implemented or invoked.
+
+The isolated branch-only GitHub Actions workflow uses a standard public-repo
+Linux runner, pinned original wheel SHA-256, no checkout credentials, no cache
+or deployment, and an unprivileged network namespace with a clean environment
+for tests. If the package is absent, incompatible, the namespace cannot be
+created or the real MCP probe does not return all three passing checks, the
+mandatory SDK test fails. No test results may be inferred from the workflow
+definition; only the completed run is evidence. The V1 36-case local suite
+also passed again with the fifth tool present but the SDK absent locally.
