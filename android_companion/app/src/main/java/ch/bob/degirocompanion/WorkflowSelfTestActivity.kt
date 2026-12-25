@@ -12,7 +12,18 @@ import android.widget.TextView
 
 /** Fixed offline surface. No intent arguments, external app or AI calls. */
 class WorkflowSelfTestActivity : Activity() {
-    companion object { internal var active = false; private set }
+    companion object {
+        internal var active = false; private set
+        // Fixed local OCR fixture only. Allow spaces introduced within the exact
+        // six digits, not substitutions, extra digits, or partial/stale markers.
+        private val fixtureLine = Regex("""Bob[ \t]+Test[ \t]+([0-9](?:[ \t]*[0-9]){5})""")
+        internal fun matchesFixtureMarker(text: String, marker: String): Boolean {
+            if (!Regex("""Bob Test [0-9]{6}""").matches(marker)) return false
+            val found = text.lineSequence().mapNotNull { fixtureLine.matchEntire(it.trim()) }
+                .map { it.groupValues[1].filter { c -> c in '0'..'9' } }.toList()
+            return found.singleOrNull() == marker.substringAfterLast(' ')
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var surface: LinearLayout
     private lateinit var status: TextView
@@ -39,7 +50,7 @@ class WorkflowSelfTestActivity : Activity() {
                     addStop()
                     if (WorkflowService.instance?.beginSelfTest(true) != true) { complete(false,"Lesedienst nicht verfügbar"); return }
                 }
-            } else if (WorkflowService.screenshotText.contains(marker)) {
+            } else if (matchesFixtureMarker(WorkflowService.screenshotText, marker)) {
                 complete(true,"Selbsttest bestanden: Klicken, Texteingabe, Bestätigen, Ergebnisprüfung und Screenshot-Lesen bestätigt."); return
             }
             handler.postDelayed(this,250)

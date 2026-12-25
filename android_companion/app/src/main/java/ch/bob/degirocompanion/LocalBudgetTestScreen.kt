@@ -98,7 +98,22 @@ internal object LocalBudgetTestScreen {
             }
             if (LocalBudgetClickPolicy.isVerified(dispatched, clickCount, status.text.toString() == success)
                 && !button.isEnabled && fixtureMatches()) {
+                // Only fixed synthetic transition scenarios; no DEGIRO or broker status.
+                val traceProof = OfflineOrderTraceLab.proof()
+                val cacheProof = CachedOrderJournalAdapter.proof()
+                if (!OfflineOrderTraceLab.verified(traceProof) || !CachedOrderJournalAdapter.verified(cacheProof)) {
+                    stop("LOCAL_TRACE_REGRESSION_FAILED"); return
+                }
+                val traceSaved = try {
+                    activity.getSharedPreferences("offline_order_trace_v1", android.content.Context.MODE_PRIVATE)
+                        .edit().putString("proof", traceProof).putString("cache_proof", cacheProof).putInt("local_clicks", clickCount)
+                        .putLong("at_ms", System.currentTimeMillis()).commit()
+                } catch (_: RuntimeException) { false }
+                if (!traceSaved) { stop("LOCAL_TRACE_STORAGE_FAILED"); return }
+                // Preserve the exact visible success marker; synthetic proofs are stored separately.
                 val receipt = Intent()
+                    .putExtra(OfflineOrderTraceLab.KEY, traceProof)
+                    .putExtra(CachedOrderJournalAdapter.PROOF_KEY, cacheProof)
                     .putExtra("outcome", "LOCAL_CLICK_OK")
                     .putExtra("observed_label", "Bestätigen")
                     .putExtra("click_count", clickCount)
