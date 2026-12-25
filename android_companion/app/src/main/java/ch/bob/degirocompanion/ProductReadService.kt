@@ -788,7 +788,20 @@ class ProductReadService : AccessibilityService() {
                     }
                     val sameSummary=draft.budgetCents!=null && summaryWindowId==root.windowId &&
                         refs.none { it.isEditable } && OrderSummaryEvidence.safeSummaryViewport(captions)
-                    val footer=sameSummary && OrderSummaryEvidence.footerVisible(captions)
+                    val footer=sameSummary && run {
+                        val rootRect=android.graphics.Rect()
+                        root.getBoundsInScreen(rootRect)
+                        val viewport=OrderSummaryEvidence.Bounds(rootRect.left,rootRect.top,rootRect.right,rootRect.bottom)
+                        val positioned=refs.flatMap { node ->
+                            val bounds=android.graphics.Rect()
+                            node.getBoundsInScreen(bounds)
+                            val geometry=OrderSummaryEvidence.Bounds(bounds.left,bounds.top,bounds.right,bounds.bottom)
+                            listOf(node.text,node.contentDescription).map { label ->
+                                OrderSummaryEvidence.PositionedCaption(label,geometry)
+                            }
+                        }
+                        OrderSummaryEvidence.footerVisibleInViewport(positioned,viewport)
+                    }
                     val complete=if(draft.budgetCents!=null) footer else confirmation
                     if(sameSummary && !footer && now<previewDeadline && summaryScrolls<4) {
                         // Scroll only a uniquely identified scroll container on the known read-only summary.
